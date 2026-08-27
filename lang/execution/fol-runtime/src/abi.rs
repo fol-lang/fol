@@ -225,6 +225,32 @@ pub fn handle_produced_null(symbol: &str) -> ! {
     std::process::abort()
 }
 
+/// Narrow a FOL container's length to the width the provider declared.
+///
+/// C spells a buffer length either way -- `size_t` in zlib, `int` in expat --
+/// and the pairing accepts both, so the conversion is the place where a length
+/// that does not fit has to be caught. A bare cast would wrap: a `vec` past
+/// `INT_MAX` handed to an `int` parameter arrives as a *negative* count, and a
+/// provider reading that walks off the front of memory FOL owns.
+///
+/// The generic target is what makes one helper serve every width; the caller
+/// is the adapter's own signature, so the type is the provider's.
+pub fn require_buffer_length<T>(length: usize, symbol: &str) -> T
+where
+    T: TryFrom<usize>,
+{
+    match T::try_from(length) {
+        Ok(value) => value,
+        Err(_) => {
+            eprintln!(
+                "fol runtime fault: a buffer of {length} element(s) does not fit the length type \
+                 '{symbol}' declares. Passing it would hand C a count it cannot represent."
+            );
+            std::process::abort()
+        }
+    }
+}
+
 /// Refuse a callback invocation whose context pointer is not the one FOL gave.
 ///
 /// Same reasoning as the panic path: there is nothing to return that would be

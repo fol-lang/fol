@@ -919,8 +919,10 @@ fn buffer_positions(
         role: "length",
     })?;
 
-    // A count, not a number: a signed length can be negative, and there is no
-    // buffer of -1 elements for FOL to hand over.
+    // A count, not a number. C spells one either way -- `size_t` in zlib,
+    // `int` in expat -- so both are accepted and the difference is carried to
+    // the adapter, which is where a length that does not fit the provider's
+    // width has to be refused rather than wrapped.
     let length_type = project_type(
         symbol,
         function.parameters()[length].ty(),
@@ -930,13 +932,13 @@ fn buffer_positions(
     )?;
     let counts = matches!(
         types.get(length_type),
-        Some(AbiType::Scalar(fol_abi::AbiScalar::Int(width))) if !width.is_signed()
+        Some(AbiType::Scalar(fol_abi::AbiScalar::Int(_)))
     );
     if !counts {
         return Err(ImportRejection::BufferShapeMismatch {
             symbol: symbol.to_string(),
             parameter: use_.length.clone(),
-            expected: "an unsigned integer",
+            expected: "an integer",
         });
     }
 

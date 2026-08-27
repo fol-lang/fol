@@ -462,7 +462,13 @@ pub fn render_core_instruction_in_workspace(
                             true => format!("{slice}.as_mut_ptr()"),
                             false => format!("{slice}.as_ptr()"),
                         };
-                        return Ok(format!("{address}, {slice}.len() as _"));
+                        // Checked, not cast. The provider's own width decides
+                        // what fits, and `as _` on a length that does not
+                        // wraps silently -- which for a signed `int` length is
+                        // a negative count handed to C.
+                        return Ok(format!(
+                            "{address}, rt::require_buffer_length({slice}.len(), {symbol:?})"
+                        ));
                     }
                     // A record is passed as its fields, matching the adapter,
                     // which rebuilds the provider's struct from them -- and

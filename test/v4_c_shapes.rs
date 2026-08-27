@@ -284,6 +284,11 @@ const SHAPES: &[Shape] = &[
         header: "typedef struct S *T; T make(void); int32_t probe(T t); void probe_free(T t);",
         defs: "struct S { int32_t v; }; T make(void){ return 0; } \
                int32_t probe(T t){ (void)t; return 0; } void probe_free(T t){ (void)t; }" },
+    // A signed buffer length. `XML_Parse` takes `int`, and so does most of C;
+    // the count is narrowed at the boundary rather than refused there.
+    Shape { name: "buffer_pair_signed_length", verdict: Verdict::Binds, overlay: BUFFER,
+        header: "uint32_t probe(const uint8_t *b, int n);",
+        defs: "uint32_t probe(const uint8_t *b, int n){ (void)b; return (uint32_t)n; }" },
     Shape { name: "result_with_out_length", verdict: Verdict::BindsButUnusable("the pointer+out-length result convention", "uses a pointer type"), overlay: INFALLIBLE,
         header: "const char *probe(int32_t v, size_t *len);",
         defs: "const char *probe(int32_t v, size_t *len){ (void)v; *len=0; return 0; }" },
