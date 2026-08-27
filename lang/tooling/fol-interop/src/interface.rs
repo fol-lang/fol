@@ -40,7 +40,7 @@ pub fn project_imported_interface(
     // both `int` on this target. Without resolving them every stdint-typed
     // declaration -- which is most real headers, and every header FOL itself
     // generates -- would be refused as a named aggregate.
-    let shapes = collect_shapes(bundle);
+    let shapes = collect_shapes(bundle, overlay);
 
     let mut projected: Vec<&str> = Vec::new();
     for item in bundle.projection().items() {
@@ -383,21 +383,9 @@ fn callback_positions(
     // Everything after the context is what a FOL routine value receives.
     let mut projected = Vec::new();
     for argument in signature.iter().skip(usize::from(context.is_some())) {
-        projected.push(project_type(
-            symbol,
-            argument,
-            types,
-            shapes,
-            &fol_abi::PointerContract::default(),
-        )?);
+        projected.push(callback_type_at(symbol, argument, types, shapes)?);
     }
-    let result = project_type(
-        symbol,
-        return_type,
-        types,
-        shapes,
-        &fol_abi::PointerContract::default(),
-    )?;
+    let result = callback_type_at(symbol, return_type, types, shapes)?;
     let has_context = context.is_some();
     let type_id = types.intern(AbiType::Callback {
         parameters: projected,
@@ -882,14 +870,63 @@ struct Shapes<'a> {
     /// record being projected. Without this the projection recurses until the
     /// stack ends.
     in_progress: std::cell::RefCell<Vec<parc::contract::DeclarationId>>,
+    /// The record each declared handle domain is a pointer to, and its domain.
+    ///
+    /// A `[handle.X]` table names a domain and its destroy, never a C type, so
+    /// nothing here says which record `X` is. The destroy answers it: a
+    /// consumer's handle *is* its single pointer parameter, which is the rule
+    /// the overlay already resolves consumers by. Learning it once means a
+    /// pointer to that record is recognisable where no overlay key can reach --
+    /// inside a callback's signature, which is where `lua_CFunction` and
+    /// `sqlite3_exec`'s row callback live.
+    handle_records: std::collections::HashMap<parc::contract::DeclarationId, String>,
 }
 
-fn collect_shapes(bundle: &GenerationBundle) -> Shapes<'_> {
+/// One position inside a callback's signature.
+///
+/// A declared handle domain is recognised here and nowhere else in a callback,
+/// because a callback's positions cannot be named by the overlay: `handle` and
+/// `handle_role` describe the *routine's* own signature. Without this a
+/// provider that hands its handle back to the closure -- `lua_CFunction` takes
+/// `lua_State *`, `sqlite3_exec`'s row callback takes the connection -- was
+/// refused as "incomplete, so it cannot be read through", naming a record the
+/// author had already declared a domain for.
+///
+/// The handle is borrowed: it is live for the call the provider is making, and
+/// a closure that consumed it would release something the provider still owns.
+fn callback_type_at(
+    symbol: &str,
+    ty: &RustType,
+    types: &mut AbiTypeTable,
+    shapes: &Shapes<'_>,
+) -> Result<AbiTypeId, ImportRejection> {
+    if let RustTypeKind::Pointer(pointee) = resolve_alias(ty, &shapes.aliases).kind() {
+        if let RustTypeKind::Named { declaration, .. } =
+            resolve_alias(pointee, &shapes.aliases).kind()
+        {
+            if let Some(domain) = shapes.handle_records.get(declaration) {
+                return Ok(types.intern(AbiType::OpaqueHandle {
+                    name: domain.clone(),
+                }));
+            }
+        }
+    }
+    project_type(
+        symbol,
+        ty,
+        types,
+        shapes,
+        &fol_abi::PointerContract::default(),
+    )
+}
+
+fn collect_shapes<'a>(bundle: &'a GenerationBundle, overlay: &AnnotationOverlay) -> Shapes<'a> {
     let mut shapes = Shapes {
         aliases: TypeAliases::new(),
         records: std::collections::HashMap::new(),
         enums: std::collections::HashMap::new(),
         in_progress: std::cell::RefCell::new(Vec::new()),
+        handle_records: std::collections::HashMap::new(),
     };
     for item in bundle.projection().items() {
         match item {
@@ -903,6 +940,46 @@ fn collect_shapes(bundle: &GenerationBundle) -> Shapes<'_> {
                 shapes.enums.insert(entry.declaration(), entry);
             }
             _ => {}
+        }
+    }
+
+    // Each domain's record, read off its destroy. Done after the aliases are
+    // known, because a real header spells the destroy's parameter as the
+    // typedef (`void lua_close(lua_State *)`) rather than the tag.
+    for domain in overlay.handles() {
+        let Some(destroy) = bundle
+            .projection()
+            .items()
+            .iter()
+            .find_map(|item| match item {
+                RustItem::Function(function) if function.link_name() == domain.destroy => {
+                    Some(function)
+                }
+                _ => None,
+            })
+        else {
+            continue;
+        };
+        let pointers: Vec<&RustType> = destroy
+            .parameters()
+            .iter()
+            .map(|parameter| resolve_alias(parameter.ty(), &shapes.aliases))
+            .filter(|ty| matches!(ty.kind(), RustTypeKind::Pointer(_)))
+            .collect();
+        // Exactly one, for the same reason a consumer is resolved that way: a
+        // destroy with two pointers has no unambiguous handle.
+        let [only] = pointers[..] else {
+            continue;
+        };
+        let RustTypeKind::Pointer(pointee) = only.kind() else {
+            continue;
+        };
+        if let RustTypeKind::Named { declaration, .. } =
+            resolve_alias(pointee, &shapes.aliases).kind()
+        {
+            shapes
+                .handle_records
+                .insert(*declaration, domain.name.clone());
         }
     }
     shapes

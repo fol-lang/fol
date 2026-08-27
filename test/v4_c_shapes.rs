@@ -102,12 +102,23 @@ enum Verdict {
     Binds,
     /// Refused deliberately; the phrase must appear in the diagnostic.
     Refused(&'static str),
-    /// Refused, and that is the defect. `plan/V4_GAPS.md` carries the reason.
+    /// Refused at bind, and that is the defect. `plan/V4_GAPS.md` carries the
+    /// reason.
+    ///
+    /// Unconstructed while the corpus has none. It stays as the vocabulary for
+    /// the next shape found refused, which is what
+    /// `the_blocker_count_is_what_the_gap_plan_records` counts; deleting it
+    /// would leave the next finding nowhere to go.
+    #[allow(dead_code)]
     Blocker(&'static str),
     /// Binds, writes a manifest, and is then refused when a FOL package
     /// mounts it. The gate holds one stage late, and a manifest is written as
     /// evidence for a surface no program can use.
-    BindsButUnusable(&'static str),
+    ///
+    /// The first phrase says why it matters; the second must appear in the
+    /// mount failure, so a row cannot start failing for an unrelated reason
+    /// and still look accounted for.
+    BindsButUnusable(&'static str, &'static str),
 }
 
 struct Shape {
@@ -157,7 +168,7 @@ const SHAPES: &[Shape] = &[
     Shape { name: "enum_explicit_values", verdict: Verdict::Binds, overlay: INFALLIBLE,
         header: "enum E { A = 5, B = 9 }; enum E probe(int32_t v);",
         defs: "enum E probe(int32_t v){ (void)v; return A; }" },
-    Shape { name: "pointer_to_pointer", verdict: Verdict::BindsButUnusable("argv, and every out-pointer-to-pointer"), overlay: INFALLIBLE,
+    Shape { name: "pointer_to_pointer", verdict: Verdict::BindsButUnusable("argv, and every out-pointer-to-pointer", "uses a pointer type"), overlay: INFALLIBLE,
         header: "int32_t probe(char **argv);", defs: "int32_t probe(char **argv){ (void)argv; return 0; }" },
 
     // ---- typedefs: complete shapes resolve, opaque ones do not ----------
@@ -173,11 +184,11 @@ const SHAPES: &[Shape] = &[
         header: "typedef enum { A, B } E; int32_t probe(E e);", defs: "int32_t probe(E e){ return (int32_t)e; }" },
 
     // ---- strings and buffers --------------------------------------------
-    Shape { name: "const_char_star", verdict: Verdict::BindsButUnusable("passing a string to a C routine, which every C library takes"), overlay: INFALLIBLE,
+    Shape { name: "const_char_star", verdict: Verdict::BindsButUnusable("passing a string to a C routine, which every C library takes", "uses a pointer type"), overlay: INFALLIBLE,
         header: "int32_t probe(const char *s);", defs: "int32_t probe(const char *s){ return s[0]; }" },
-    Shape { name: "returned_c_string", verdict: Verdict::BindsButUnusable("returning a string, equally universal"), overlay: INFALLIBLE,
+    Shape { name: "returned_c_string", verdict: Verdict::BindsButUnusable("returning a string, equally universal", "uses a pointer type"), overlay: INFALLIBLE,
         header: "const char *probe(int32_t v);", defs: "const char *probe(int32_t v){ (void)v; return 0; }" },
-    Shape { name: "result_with_out_length", verdict: Verdict::BindsButUnusable("the pointer+out-length result convention"), overlay: INFALLIBLE,
+    Shape { name: "result_with_out_length", verdict: Verdict::BindsButUnusable("the pointer+out-length result convention", "uses a pointer type"), overlay: INFALLIBLE,
         header: "const char *probe(int32_t v, size_t *len);",
         defs: "const char *probe(int32_t v, size_t *len){ (void)v; *len=0; return 0; }" },
     Shape { name: "buffer_pair_const", verdict: Verdict::Binds, overlay: BUFFER,
@@ -198,12 +209,22 @@ const SHAPES: &[Shape] = &[
     Shape { name: "handle_typedef_other_name", verdict: Verdict::Binds, overlay: HANDLE,
         header: "typedef struct T_s T; T *probe(int32_t s); void probe_free(T *t);",
         defs: "struct T_s { int32_t v; }; T *probe(int32_t s){ (void)s; return 0; } void probe_free(T *t){ (void)t; }" },
-    // A callback that hands the handle back. The declared handle domain is not
-    // consulted inside a callback signature, so `[A1006]` refuses `T` there
-    // while the same `T *` binds fine as the routine's own return. A callback
-    // returning `int32_t` beside it binds, which is how this was isolated.
+    // A callback that hands the handle back. The *projection* half is done: the
+    // domain cannot be named per position inside a callback, so the record it
+    // points at is learned from the domain's own destroy -- a consumer's handle
+    // *is* its single pointer parameter. `lua_CFunction` and `sqlite3_exec`'s
+    // row callback are this shape.
+    //
+    // What remains is the adapter: FOL renders the handle `*mut c_void` and the
+    // provider declares `*mut T`, so the two function-pointer types differ.
+    // Same ABI, but `as` cannot bridge fn pointers and this tree contains no
+    // `transmute` by choice, so the fix is to name the provider's own alias
+    // rather than re-render the shape.
     Shape { name: "handle_callback_returns_handle",
-        verdict: Verdict::Blocker("an opaque handle inside a callback signature"),
+        verdict: Verdict::BindsButUnusable(
+            "an opaque handle inside a callback signature",
+            "expected `T`, found `c_void`",
+        ),
         overlay: HANDLE_MAKER,
         header: "typedef struct T T; typedef T *(*maker)(int32_t); \
                  T *probe(maker m); void probe_free(T *t);",
@@ -224,7 +245,7 @@ const SHAPES: &[Shape] = &[
     // a mutable pointer is an out-parameter whose writes have to come back,
     // and nothing copies them back yet. Only `const` is mapped.
     Shape { name: "struct_by_mut_pointer",
-        verdict: Verdict::BindsButUnusable("an out-parameter struct, whose writes nothing returns"),
+        verdict: Verdict::BindsButUnusable("an out-parameter struct, whose writes nothing returns", "uses a pointer type"),
         overlay: INFALLIBLE,
         header: "struct S { int32_t a; int32_t b; }; void probe(struct S *s);",
         defs: "void probe(struct S *s){ s->a = 1; }" },
@@ -332,7 +353,7 @@ const SHAPES: &[Shape] = &[
         header: "typedef int32_t (*fp)(int32_t); fp probe(int32_t v);",
         defs: "static int32_t helper(int32_t v){ return v; } fp probe(int32_t v){ (void)v; return helper; }" },
     Shape { name: "array_parameter",
-        verdict: Verdict::BindsButUnusable("an array decays before FOL sees it"), overlay: INFALLIBLE,
+        verdict: Verdict::BindsButUnusable("an array decays before FOL sees it", "uses a pointer type"), overlay: INFALLIBLE,
         header: "int32_t probe(int32_t values[10]);", defs: "int32_t probe(int32_t values[10]){ return values[0]; }" },
 ];
 
@@ -500,7 +521,7 @@ fn every_c_construct_lands_where_the_gap_plan_says() {
         );
 
         match &shape.verdict {
-            Verdict::Binds | Verdict::BindsButUnusable(_) if !ok => wrong.push(format!(
+            Verdict::Binds | Verdict::BindsButUnusable(..) if !ok => wrong.push(format!(
                 "{}: expected to bind, was refused:\n{output}",
                 shape.name
             )),
@@ -528,7 +549,7 @@ fn every_c_construct_lands_where_the_gap_plan_says() {
                     ));
                 }
             }
-            Verdict::BindsButUnusable(why) => {
+            Verdict::BindsButUnusable(why, at_mount) => {
                 let (mounted, report) = mounts(&root, &compiler, &temp);
                 if mounted {
                     wrong.push(format!(
@@ -536,9 +557,9 @@ fn every_c_construct_lands_where_the_gap_plan_says() {
                          here and in plan/V4_GAPS.md.",
                         shape.name
                     ));
-                } else if !report.contains("uses a pointer type") {
+                } else if !report.contains(at_mount) {
                     wrong.push(format!(
-                        "{}: refused at mount, but not as a pointer type:\n{report}",
+                        "{}: refused at mount, but not for {at_mount:?}:\n{report}",
                         shape.name
                     ));
                 }
@@ -568,7 +589,7 @@ fn the_blocker_count_is_what_the_gap_plan_records() {
         .collect();
     assert_eq!(
         blockers,
-        vec!["handle_callback_returns_handle"],
+        Vec::<&str>::new(),
         "plan/V4_GAPS.md names these blockers; this list and that one move together"
     );
 }
