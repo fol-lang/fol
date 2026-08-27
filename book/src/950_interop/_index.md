@@ -273,6 +273,37 @@ is what borrowing looks like. FOL never passes it: the adapter owns the
 storage, and reads it only for a status the overlay called success.
 `examples/v4_c_sqlite` is the whole path against a real database.
 
+A routine that touches **more than one domain** names the extra ones. A
+statement is prepared from a connection, so `sqlite3_prepare_v2` is handed one
+handle and produces another; libgit2 spells nearly its whole API that way:
+
+```c
+int st_make(DB *db, ST **out);
+```
+
+```toml
+[routine.st_make]
+error = "status"
+status_ok = [0]
+out = "out"
+handle = "ST"
+handle_role = "produces"
+handle_borrows = ["db"]
+```
+
+Only the *parameters* are named, never their domains. Which domain a pointer
+belongs to was measured from the header -- a domain's record is the pointee of
+its own destroy -- so restating it would be a second spelling that could
+disagree with the first. What cannot be measured, and so is declared, is that
+the pointer is a handle at all rather than a struct FOL should read through. A
+parameter named here that is not a pointer to some domain's record is refused,
+not guessed: the author has said "handle" about something that is not one, and
+treating it as an address anyway is how a destroy reaches the wrong thing.
+
+Every handle named this way is **borrowed**. A routine may consume at most one,
+and that one is the `handle_role = "consumes"` handle, so a release always has
+exactly one place to look.
+
 The **domain is the identity**. It becomes a distinct ABI type, so a handle
 from one provider can never reach another provider's destroy — that is a type
 error rather than a runtime hazard. Four ways of making the identity incoherent
@@ -288,6 +319,29 @@ consumed exactly once, explicitly, on every path. The domain becomes a FOL type
 in the import's namespace, so a program writes `wid::Widget` and the compiler
 proves the release. `examples/v4_c_opaque_handle` is the whole path, and the
 four `examples/fail_v4_c_handle_*` packages are the misuses C would compile.
+
+### Slots FOL does not pass
+
+C carries parameters its own documentation tells callers to leave null:
+optional out-parameters nobody wants the answer from, reserved slots kept for a
+future version. `sqlite3_prepare_v2` has one -- `pzTail` is where the unused
+tail of the SQL would go, and there is none when the string holds one
+statement.
+
+```toml
+[routine.sqlite3_prepare_v2]
+pass_null = ["pzTail"]
+```
+
+The parameter leaves FOL's signature entirely. The adapter passes a null typed
+by the provider's own declaration, which is the only place the pointee is
+named. Only a pointer may be declared this way -- nothing else has a null a
+provider would recognise -- and it is part of the interface, so adding or
+removing one invalidates every caller, exactly as unpairing a buffer does.
+
+This is not a way to skip a parameter FOL cannot yet spell. It says the
+provider is being given nothing, and the provider has to be one that accepts
+nothing there.
 
 ### Buffers
 

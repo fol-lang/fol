@@ -528,6 +528,18 @@ fn render_routine(routine: &ImportedRoutine) -> String {
         ),
         _ => "null".to_string(),
     };
+    let handle_borrows = routine
+        .handle_borrows
+        .iter()
+        .map(|name| quoted(name))
+        .collect::<Vec<_>>()
+        .join(",");
+    let pass_null = routine
+        .pass_null
+        .iter()
+        .map(|name| quoted(name))
+        .collect::<Vec<_>>()
+        .join(",");
     let strings = routine
         .strings
         .iter()
@@ -537,9 +549,9 @@ fn render_routine(routine: &ImportedRoutine) -> String {
     format!(
         "{{\"buffer\":{buffer},\"callback\":{callback},\"convention\":{},\
          \"effects\":{{\"allocates\":{},\"hosted\":{}}},\
-         \"error\":{},\"fol_name\":{},\"handle\":{handle},\"owned_buffer\":{owned},\
+         \"error\":{},\"fol_name\":{},\"handle\":{handle},\"handle_borrows\":[{handle_borrows}],\"owned_buffer\":{owned},\
          \"origin\":{{\"column\":{},\"file\":{},\"line\":{}}},\
-         \"parameters\":[{parameters}],\"result\":{},\"strings\":[{strings}],\"symbol\":{}}}",
+         \"parameters\":[{parameters}],\"pass_null\":[{pass_null}],\"result\":{},\"strings\":[{strings}],\"symbol\":{}}}",
         quoted(routine.convention.as_str()),
         routine.effects.allocates,
         routine.effects.hosted,
@@ -919,6 +931,36 @@ fn read_routine(
         handle: read_handle(entry.field("handle")?)?,
         callback: read_callback(entry.field("callback")?)?,
         buffer: read_buffer(entry.field("buffer")?)?,
+        handle_borrows: {
+            let mut names = std::collections::BTreeSet::new();
+            for value in entry.array_field("handle_borrows")? {
+                names.insert(
+                    value
+                        .as_str()
+                        .ok_or(ImportManifestError::Json(JsonError::WrongType {
+                            field: "handle_borrows".to_string(),
+                            expected: "a string",
+                        }))?
+                        .to_string(),
+                );
+            }
+            names
+        },
+        pass_null: {
+            let mut names = std::collections::BTreeSet::new();
+            for value in entry.array_field("pass_null")? {
+                names.insert(
+                    value
+                        .as_str()
+                        .ok_or(ImportManifestError::Json(JsonError::WrongType {
+                            field: "pass_null".to_string(),
+                            expected: "a string",
+                        }))?
+                        .to_string(),
+                );
+            }
+            names
+        },
         strings: {
             let mut names = std::collections::BTreeSet::new();
             for value in entry.array_field("strings")? {
@@ -1281,6 +1323,8 @@ mod tests {
                         callback: None,
                         buffer: None,
                         strings: Default::default(),
+                        handle_borrows: Default::default(),
+                        pass_null: Default::default(),
                         owned_buffer: None,
                         owned_destroy: None,
                         origin: AbiSourceOrigin {
@@ -1319,6 +1363,8 @@ mod tests {
                         callback: None,
                         buffer: None,
                         strings: Default::default(),
+                        handle_borrows: Default::default(),
+                        pass_null: Default::default(),
                         owned_buffer: None,
                         owned_destroy: None,
                         origin: AbiSourceOrigin {

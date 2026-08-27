@@ -182,6 +182,28 @@ fn project_routine(
             &fol_abi::PointerContract::default(),
         )?,
     };
+    // A nulled slot must be a pointer: nothing else has a null the provider
+    // would recognise, and a declaration C contradicts is refused rather than
+    // silently believed.
+    for name in &annotation.pass_null {
+        let found = function.parameters().iter().enumerate().find(|(index, p)| {
+            p.source_name()
+                .map(|source| source.original == *name)
+                .unwrap_or_else(|| format!("arg{index}") == *name)
+        });
+        let is_pointer = found.is_some_and(|(_, p)| {
+            matches!(
+                resolve_alias(p.ty(), &shapes.aliases).kind(),
+                RustTypeKind::Pointer(_)
+            )
+        });
+        if !is_pointer {
+            return Err(ImportRejection::UnnullablePassNull {
+                symbol: symbol.to_string(),
+                parameter: name.clone(),
+            });
+        }
+    }
     let mut parameters = Vec::new();
     let default_contract = fol_abi::PointerContract::default();
     for (index, parameter) in function.parameters().iter().enumerate() {
@@ -197,6 +219,13 @@ fn project_routine(
             Some((position, domain)) if *position == index => types.intern(AbiType::OpaqueHandle {
                 name: domain.clone(),
             }),
+            // A handle this routine is handed but does not own. Which domain it
+            // is comes from the header rather than the overlay: the pointee is
+            // the same record that domain's own destroy takes.
+            _ if annotation.handle_borrows.contains(&name) => {
+                let domain = borrowed_handle_domain(&symbol, &name, parameter.ty(), shapes)?;
+                types.intern(AbiType::OpaqueHandle { name: domain })
+            }
             // The out-parameter keeps its pointer layer, because that is what
             // the status convention writes through and what
             // `verify_status_mapping` requires. Only the pointee changes: an
@@ -280,6 +309,8 @@ fn project_routine(
         handle: annotation.handle.clone(),
         callback: annotation.callback.clone(),
         buffer: annotation.buffer.clone(),
+        handle_borrows: annotation.handle_borrows.clone(),
+        pass_null: annotation.pass_null.clone(),
         strings: annotation.strings.clone(),
         owned_buffer: annotation.owned_buffer.clone(),
         owned_destroy: annotation
@@ -514,11 +545,22 @@ fn handle_positions(
         });
     }
 
+    // Only the pointers the overlay has *not* accounted for. A parameter named
+    // in `handle_borrows` is a handle the author declared, so leaving it in
+    // would make a routine handed two handles ambiguous about a fact that was
+    // never in doubt.
     let pointers: Vec<usize> = function
         .parameters()
         .iter()
         .enumerate()
-        .filter(|(_, parameter)| matches!(parameter.ty().kind(), RustTypeKind::Pointer(_)))
+        .filter(|(index, parameter)| {
+            let named = parameter
+                .source_name()
+                .map(|name| name.original.clone())
+                .unwrap_or_else(|| format!("arg{index}"));
+            matches!(parameter.ty().kind(), RustTypeKind::Pointer(_))
+                && !annotation.handle_borrows.contains(&named)
+        })
         .map(|(index, _)| index)
         .collect();
     let [index] = pointers[..] else {
@@ -912,6 +954,34 @@ struct Shapes<'a> {
     handle_records: std::collections::HashMap<parc::contract::DeclarationId, String>,
 }
 
+/// The domain a declared borrowed-handle parameter belongs to.
+///
+/// The overlay names the parameter; the header says which domain it is, because
+/// a domain's record is the pointee of its own destroy. Refused rather than
+/// guessed when the parameter is not a pointer to such a record: the author has
+/// said "this is a handle" about something that is not one, and treating it as
+/// an address anyway is how a destroy ends up called on the wrong thing.
+fn borrowed_handle_domain(
+    symbol: &str,
+    parameter: &str,
+    ty: &RustType,
+    shapes: &Shapes<'_>,
+) -> Result<String, ImportRejection> {
+    if let RustTypeKind::Pointer(pointee) = resolve_alias(ty, &shapes.aliases).kind() {
+        if let RustTypeKind::Named { declaration, .. } =
+            resolve_alias(pointee, &shapes.aliases).kind()
+        {
+            if let Some(domain) = shapes.handle_records.get(declaration) {
+                return Ok(domain.clone());
+            }
+        }
+    }
+    Err(ImportRejection::UnknownHandleBorrow {
+        symbol: symbol.to_string(),
+        parameter: parameter.to_string(),
+    })
+}
+
 /// One position inside a callback's signature.
 ///
 /// A declared handle domain is recognised here and nowhere else in a callback,
@@ -990,10 +1060,25 @@ fn collect_shapes<'a>(bundle: &'a GenerationBundle, overlay: &AnnotationOverlay)
         else {
             continue;
         };
+        // Only the pointers the destroy's own overlay has not accounted for:
+        // a destroy that is also handed another domain's handle names it, and
+        // that name is what keeps its own handle unambiguous.
+        let borrowed = overlay
+            .routine(&domain.destroy)
+            .map(|annotation| annotation.handle_borrows.clone())
+            .unwrap_or_default();
         let pointers: Vec<&RustType> = destroy
             .parameters()
             .iter()
-            .map(|parameter| resolve_alias(parameter.ty(), &shapes.aliases))
+            .enumerate()
+            .filter(|(index, parameter)| {
+                let named = parameter
+                    .source_name()
+                    .map(|name| name.original.clone())
+                    .unwrap_or_else(|| format!("arg{index}"));
+                !borrowed.contains(&named)
+            })
+            .map(|(_, parameter)| resolve_alias(parameter.ty(), &shapes.aliases))
             .filter(|ty| matches!(ty.kind(), RustTypeKind::Pointer(_)))
             .collect();
         // Exactly one, for the same reason a consumer is resolved that way: a
@@ -1092,8 +1177,9 @@ fn project_record(
         }
         gerc::RustRecordKind::Opaque => {
             return Err(reject(format!(
-                "'{name}' is incomplete, so it cannot be read through; declare it as a handle \
-                 domain to pass it as an address"
+                "'{name}' is incomplete, so it cannot be read through; declare a handle domain \
+                 for it, then name it: 'handle'/'handle_role' for the handle this routine \
+                 owns or releases, 'handle_borrows' for one it is only handed"
             )))
         }
     }

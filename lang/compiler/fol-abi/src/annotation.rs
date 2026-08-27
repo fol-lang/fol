@@ -256,6 +256,33 @@ pub struct RoutineAnnotation {
     pub owned_buffer: Option<OwnedBufferUse>,
     /// Declared pointer contracts, by parameter name.
     pub pointers: BTreeMap<String, PointerContract>,
+    /// Parameters that are handles this routine borrows for the call.
+    ///
+    /// `handle` and `handle_role` describe the one handle a routine *owns* a
+    /// relationship with -- the one it produces or consumes -- and a routine
+    /// has at most one of those. It may still be handed others: SQLite's
+    /// `sqlite3_prepare_v2` borrows a connection and produces a statement, and
+    /// libgit2 spells nearly its whole API that way. Without this, the second
+    /// handle is an incomplete record nothing may read through, and the
+    /// routine is refused.
+    ///
+    /// Only the *parameters* are named, not their domains. Which domain each
+    /// one is was measured from the header -- a domain's record is the pointee
+    /// of its own destroy -- so restating it here would be a second spelling
+    /// that could disagree with the first. What cannot be measured, and so is
+    /// declared, is that the pointer is a handle at all rather than a struct
+    /// FOL should read through.
+    pub handle_borrows: BTreeSet<String>,
+    /// Pointer parameters FOL does not pass, and the adapter passes null for.
+    ///
+    /// C libraries carry optional out-parameters and reserved slots their own
+    /// documentation tells callers to leave null: `sqlite3_prepare_v2`'s
+    /// `pzTail` is where the unused tail of the SQL would go, and reserved
+    /// `void *` slots are everywhere. Declaring one removes it from FOL's
+    /// signature entirely rather than making FOL spell a null it has no type
+    /// for. It is part of the interface, so adding or removing one invalidates
+    /// callers -- the same as unpairing a buffer.
+    pub pass_null: BTreeSet<String>,
 }
 
 /// The accepted overlay for one import.
@@ -637,6 +664,8 @@ struct PendingRoutine {
     buffer_capacity: Option<String>,
     /// `nullable`, `transferred`, and `retained` sets, by parameter name.
     pointers: BTreeMap<String, PointerContract>,
+    handle_borrows: BTreeSet<String>,
+    pass_null: BTreeSet<String>,
 }
 
 /// Which kind of table the parser is currently inside.
@@ -877,6 +906,21 @@ impl<'a> Parser<'a> {
                 let names =
                     parse_string_array(value).ok_or(AnnotationError::MalformedLine { line })?;
                 routine.strings.extend(names);
+            }
+            // Handles this routine is handed but does not own. The domain of
+            // each is measured from the header, so only the parameters are
+            // named here.
+            "handle_borrows" => {
+                let names =
+                    parse_string_array(value).ok_or(AnnotationError::MalformedLine { line })?;
+                routine.handle_borrows.extend(names);
+            }
+            // Slots the provider's own documentation says to leave null. FOL
+            // never sees them, so there is nothing for it to spell.
+            "pass_null" => {
+                let names =
+                    parse_string_array(value).ok_or(AnnotationError::MalformedLine { line })?;
+                routine.pass_null.extend(names);
             }
             "nullable" | "transferred" | "retained" | "reads" | "writes" | "reads_writes" => {
                 let names =
@@ -1268,6 +1312,8 @@ impl PendingRoutine {
             owned_buffer,
             strings: self.strings,
             pointers: self.pointers,
+            handle_borrows: self.handle_borrows,
+            pass_null: self.pass_null,
         })
     }
 }

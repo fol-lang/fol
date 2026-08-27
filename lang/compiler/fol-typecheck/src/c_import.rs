@@ -151,12 +151,9 @@ fn routine_type_for(
     // A routine that only *borrows* a handle takes a loan, not the handle: a
     // by-value parameter would consume it, and `widget_size(w)` would leave the
     // caller with nothing to release. The role is the only thing that says
-    // which, because a C pointer parameter looks identical either way.
-    let borrows = routine
-        .handle
-        .as_ref()
-        .is_some_and(|use_| use_.role == fol_abi::HandleRole::Borrows);
-
+    // which, because a C pointer parameter looks identical either way -- and it
+    // is decided per parameter, because a routine handed two handles releases
+    // at most one of them.
     let mut param_names = Vec::new();
     let mut params = Vec::new();
     for parameter in routine.call_parameters() {
@@ -168,11 +165,10 @@ fn routine_type_for(
             parameter.type_id,
             &format!("imported routine {:?}", routine.symbol),
         )?;
-        if borrows
-            && matches!(
-                types.get(parameter.type_id),
-                Some(AbiType::OpaqueHandle { .. })
-            )
+        if matches!(
+            types.get(parameter.type_id),
+            Some(AbiType::OpaqueHandle { .. })
+        ) && routine.handle_parameter_is_borrowed(&parameter.name)
         {
             checked = typed.type_table_mut().intern(CheckedType::Borrowed {
                 inner: checked,
@@ -498,6 +494,8 @@ mod tests {
                     callback: None,
                     buffer: None,
                     strings: Default::default(),
+                    handle_borrows: Default::default(),
+                    pass_null: Default::default(),
                     owned_buffer: None,
                     owned_destroy: None,
                     origin: AbiSourceOrigin::default(),
@@ -534,6 +532,8 @@ mod tests {
                     callback: None,
                     buffer: None,
                     strings: Default::default(),
+                    handle_borrows: Default::default(),
+                    pass_null: Default::default(),
                     owned_buffer: None,
                     owned_destroy: None,
                     origin: AbiSourceOrigin::default(),

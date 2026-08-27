@@ -250,6 +250,8 @@ mod tests {
                     callback: None,
                     buffer: None,
                     strings: Default::default(),
+                    handle_borrows: Default::default(),
+                    pass_null: Default::default(),
                     owned_buffer: None,
                     owned_destroy: None,
                     origin: AbiSourceOrigin::default(),

@@ -149,6 +149,41 @@ const HANDLE_MAKER: &str = "[handle.T]\ndestroy = \"probe_free\"\n\n\
      [routine.probe_free]\nerror = \"infallible\"\n\
      handle = \"T\"\nhandle_role = \"consumes\"\n";
 
+// Two domains in one routine, which is how every real library that hands out
+// more than one kind of resource is spelled: `sqlite3_prepare_v2` is given a
+// connection and produces a statement, and libgit2 does it everywhere. The
+// overlay names only the borrowed *parameters* -- which domain each belongs to
+// is read off that domain's own destroy.
+const TWO_DOMAINS: &str = "[handle.T]\ndestroy = \"probe_free\"\n\n\
+     [handle.U]\ndestroy = \"other_free\"\n\n\
+     [routine.probe]\nerror = \"status\"\nstatus_ok = [0]\nstatus_error = [1]\n\
+     out = \"out\"\n\
+     handle = \"U\"\nhandle_role = \"produces\"\nhandle_borrows = [\"t\"]\n\n\
+     [routine.make]\nerror = \"infallible\"\nhandle = \"T\"\n\
+     handle_role = \"produces\"\n\n[routine.probe_free]\nerror = \"infallible\"\n\
+     handle = \"T\"\nhandle_role = \"consumes\"\n\n\
+     [routine.other_free]\nerror = \"infallible\"\n\
+     handle = \"U\"\nhandle_role = \"consumes\"\n";
+
+// A routine handed two live handles and owning neither, and a destroy that is
+// itself handed another domain's handle -- the shape that makes "exactly one
+// pointer parameter" the wrong rule to resolve a handle by.
+const BORROW_ONLY: &str = "[handle.T]\ndestroy = \"probe_free\"\n\n\
+     [handle.U]\ndestroy = \"other_free\"\n\n\
+     [routine.probe]\nerror = \"infallible\"\nhandle_borrows = [\"t\", \"u\"]\n\n\
+     [routine.make]\nerror = \"infallible\"\nhandle = \"T\"\n\
+     handle_role = \"produces\"\n\n[routine.other]\nerror = \"infallible\"\n\
+     handle = \"U\"\nhandle_role = \"produces\"\n\n\
+     [routine.probe_free]\nerror = \"infallible\"\n\
+     handle = \"T\"\nhandle_role = \"consumes\"\n\n\
+     [routine.other_free]\nerror = \"infallible\"\n\
+     handle = \"U\"\nhandle_role = \"consumes\"\nhandle_borrows = [\"t\"]\n";
+
+// A slot the provider's own documentation says to leave null. Nothing else
+// makes a `const char **` parameter reachable: FOL has no type for one, and
+// `sqlite3_prepare_v2` cannot be called without deciding what goes there.
+const PASS_NULL: &str = "[routine.probe]\nerror = \"infallible\"\n\
+     pass_null = [\"tail\"]\n";
 const BUFFER: &str = "[routine.probe]\nerror = \"infallible\"\n\
      buffer = \"b\"\nbuffer_length = \"n\"\n";
 
@@ -220,6 +255,33 @@ const SHAPES: &[Shape] = &[
         header: "typedef struct T T; typedef T *(*maker)(int32_t); \
                  T *probe(maker m); void probe_free(T *t);",
         defs: "struct T { int32_t v; }; T *probe(maker m){ (void)m; return 0; } void probe_free(T *t){ (void)t; }" },
+
+    // A producer handed another domain's handle. Refused until the overlay
+    // could say which parameters are handles it is only *lent*: the second one
+    // was an incomplete record nothing may read through, and before that the
+    // borrow-ness of a handle parameter was a property of the whole routine,
+    // so the lent one was consumed and the caller was left holding null.
+    Shape { name: "handle_borrowed_second_domain", verdict: Verdict::Binds,
+        overlay: TWO_DOMAINS,
+        header: "typedef struct T T; typedef struct U U; T *make(void); \
+                 int32_t probe(T *t, U **out); void probe_free(T *t); void other_free(U *u);",
+        defs: "struct T { int32_t v; }; struct U { int32_t v; }; T *make(void){ return 0; } \
+               int32_t probe(T *t, U **out){ (void)t; *out = 0; return 0; } \
+               void probe_free(T *t){ (void)t; } void other_free(U *u){ (void)u; }" },
+    Shape { name: "handle_two_borrows", verdict: Verdict::Binds,
+        overlay: BORROW_ONLY,
+        header: "typedef struct T T; typedef struct U U; T *make(void); U *other(void); \
+                 int32_t probe(T *t, U *u); void probe_free(T *t); void other_free(T *t, U *u);",
+        defs: "struct T { int32_t v; }; struct U { int32_t v; }; T *make(void){ return 0; } \
+               U *other(void){ return 0; } int32_t probe(T *t, U *u){ (void)t;(void)u; return 0; } \
+               void probe_free(T *t){ (void)t; } void other_free(T *t, U *u){ (void)t;(void)u; }" },
+    // The same `const char **` the `pointer_to_pointer` row above binds but
+    // cannot use, declared as a slot FOL is not given. That is what makes
+    // `sqlite3_prepare_v2` reachable at all.
+    Shape { name: "pass_null_pointer_to_pointer", verdict: Verdict::Binds,
+        overlay: PASS_NULL,
+        header: "int32_t probe(int32_t v, const char **tail);",
+        defs: "int32_t probe(int32_t v, const char **tail){ if (tail) *tail = 0; return v; }" },
 
     // ---- structs ---------------------------------------------------------
     Shape { name: "struct_by_value", verdict: Verdict::Binds, overlay: INFALLIBLE,

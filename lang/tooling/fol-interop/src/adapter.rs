@@ -173,7 +173,7 @@ fn render_adapter(
             let call_args = routine
                 .parameters
                 .iter()
-                .map(|parameter| cast_argument(&interface.types, parameter))
+                .map(|parameter| cast_argument(&interface.types, routine, parameter))
                 .collect::<Vec<_>>()
                 .join(", ");
             // A `void` provider and a value-returning one render the same
@@ -249,7 +249,7 @@ fn render_adapter(
                 if position == index {
                     call_args.push(out_argument.to_string());
                 } else {
-                    call_args.push(cast_argument(&interface.types, parameter));
+                    call_args.push(cast_argument(&interface.types, routine, parameter));
                 }
             }
             let call_args = call_args.join(", ");
@@ -388,7 +388,7 @@ fn owned_buffer_body(
             if position == length_index || Some(position) == capacity_index {
                 format!("&mut {}", rust_param_name(&parameter.name))
             } else {
-                cast_argument(&interface.types, parameter)
+                cast_argument(&interface.types, routine, parameter)
             }
         })
         .collect::<Vec<_>>()
@@ -508,7 +508,22 @@ fn record_field_param(parameter: &str, field: &str) -> String {
     rust_param_name(&format!("{parameter}__{field}"))
 }
 
-fn cast_argument(types: &AbiTypeTable, parameter: &fol_abi::AbiParameter) -> String {
+fn cast_argument(
+    types: &AbiTypeTable,
+    routine: &ImportedRoutine,
+    parameter: &fol_abi::AbiParameter,
+) -> String {
+    // A slot FOL was never given. The null is typed by the provider's own
+    // declaration at the call, which is the only place the pointee is named.
+    if routine.pass_null.contains(&parameter.name) {
+        return match types.get(parameter.type_id) {
+            Some(AbiType::Pointer {
+                mutability: fol_abi::AbiMutability::Const,
+                ..
+            }) => "core::ptr::null()".to_string(),
+            _ => "core::ptr::null_mut()".to_string(),
+        };
+    }
     let name = rust_param_name(&parameter.name);
     match types.get(parameter.type_id) {
         Some(AbiType::OpaqueHandle { .. }) => format!("{name} as *mut _"),
@@ -760,6 +775,8 @@ mod tests {
                     callback: None,
                     buffer: None,
                     strings: Default::default(),
+                    handle_borrows: Default::default(),
+                    pass_null: Default::default(),
                     owned_buffer: None,
                     owned_destroy: None,
                     origin: AbiSourceOrigin::default(),
@@ -791,6 +808,8 @@ mod tests {
                     callback: None,
                     buffer: None,
                     strings: Default::default(),
+                    handle_borrows: Default::default(),
+                    pass_null: Default::default(),
                     owned_buffer: None,
                     owned_destroy: None,
                     origin: AbiSourceOrigin::default(),

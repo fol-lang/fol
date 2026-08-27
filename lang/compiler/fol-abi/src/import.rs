@@ -42,6 +42,18 @@ pub struct ImportedRoutine {
     pub buffer: Option<crate::annotation::BufferUse>,
     /// Parameters the overlay declared NUL-terminated C strings.
     pub strings: std::collections::BTreeSet<String>,
+    /// Parameters carrying handles this routine is only handed.
+    ///
+    /// A routine consumes at most one handle -- the one its `handle` use names
+    /// with role `consumes` -- so every other handle parameter is a loan. This
+    /// set is what says which parameters are handles at all; the domain each
+    /// belongs to was measured from the header.
+    pub handle_borrows: std::collections::BTreeSet<String>,
+    /// Pointer parameters FOL does not pass and the adapter nulls.
+    ///
+    /// Interface, not provenance: a caller's arity depends on it, exactly as
+    /// it does on a paired buffer.
+    pub pass_null: std::collections::BTreeSet<String>,
     /// The owned buffer domain this routine produces or consumes.
     ///
     /// A producer's result is memory FOL must not free itself, so the adapter
@@ -58,6 +70,22 @@ pub struct ImportedRoutine {
 }
 
 impl ImportedRoutine {
+    /// Whether a handle parameter is lent rather than given.
+    ///
+    /// A routine consumes at most one handle, and that one is the handle its
+    /// `handle_role = "consumes"` names, so everything else it is handed is a
+    /// loan. Deciding by exclusion rather than by a per-parameter key means a
+    /// borrower cannot be spelled two ways that disagree.
+    pub fn handle_parameter_is_borrowed(&self, name: &str) -> bool {
+        if self.handle_borrows.contains(name) {
+            return true;
+        }
+        !matches!(
+            self.handle.as_ref().map(|use_| use_.role),
+            Some(crate::annotation::HandleRole::Consumes)
+        )
+    }
+
     /// The parameter carrying the success value under a status mapping.
     ///
     /// Returned as an index because lowering needs the position, and resolving
@@ -137,12 +165,13 @@ impl ImportedRoutine {
         self.parameters
             .iter()
             .enumerate()
-            .filter(|(index, _)| {
+            .filter(|(index, parameter)| {
                 Some(*index) != out
                     && Some(*index) != context
                     && Some(*index) != length
                     && Some(*index) != reported
                     && Some(*index) != capacity
+                    && !self.pass_null.contains(&parameter.name)
             })
             .map(|(_, parameter)| parameter)
             .collect()
@@ -261,6 +290,11 @@ pub enum ImportRejection {
         domain: String,
         found: String,
     },
+    /// A parameter declared a borrowed handle is not a pointer to any
+    /// declared domain's record.
+    UnknownHandleBorrow { symbol: String, parameter: String },
+    /// A parameter declared `pass_null` is not a pointer.
+    UnnullablePassNull { symbol: String, parameter: String },
     /// A status-returning handle producer's out-parameter is not a `T **`.
     HandleOutIsNotAPointerToPointer {
         symbol: String,
@@ -349,6 +383,8 @@ impl ImportRejection {
             Self::UnwritableOutParameter { .. } => "unwritable-out-parameter",
             Self::CapabilityTooStrong { .. } => "capability-too-strong",
             Self::HandleResultIsNotAPointer { .. } => "handle-result-is-not-a-pointer",
+            Self::UnknownHandleBorrow { .. } => "unknown-handle-borrow",
+            Self::UnnullablePassNull { .. } => "unnullable-pass-null",
             Self::HandleOutIsNotAPointerToPointer { .. } => {
                 "handle-out-is-not-a-pointer-to-pointer"
             }
@@ -367,6 +403,8 @@ impl ImportRejection {
     pub fn symbol(&self) -> &str {
         match self {
             Self::UnsupportedIntegerWidth { symbol, .. }
+            | Self::UnknownHandleBorrow { symbol, .. }
+            | Self::UnnullablePassNull { symbol, .. }
             | Self::UnsupportedFloatWidth { symbol, .. }
             | Self::OverAlignedScalar { symbol, .. }
             | Self::UnsupportedDeclaration { symbol, .. }
@@ -461,6 +499,17 @@ impl std::fmt::Display for ImportRejection {
                 f,
                 "'{symbol}' is annotated as producing handle domain '{domain}', but it returns \
                  {found} rather than a pointer; a handle is the address the destroy takes back"
+            ),
+            Self::UnknownHandleBorrow { symbol, parameter } => write!(
+                f,
+                "'{symbol}' declares parameter '{parameter}' a borrowed handle, but it is not a \
+                 pointer to any declared domain's record; a domain's record is whatever its \
+                 destroy takes"
+            ),
+            Self::UnnullablePassNull { symbol, parameter } => write!(
+                f,
+                "'{symbol}' declares parameter '{parameter}' passed as null, but it is not a \
+                 pointer; nothing else has a null the provider would recognise"
             ),
             Self::HandleOutIsNotAPointerToPointer {
                 symbol,
@@ -1012,6 +1061,8 @@ mod tests {
             callback: None,
             buffer: None,
             strings: Default::default(),
+            handle_borrows: Default::default(),
+            pass_null: Default::default(),
             owned_buffer: None,
             owned_destroy: None,
             origin: AbiSourceOrigin::default(),
@@ -1042,6 +1093,8 @@ mod tests {
             callback: None,
             buffer: None,
             strings: Default::default(),
+            handle_borrows: Default::default(),
+            pass_null: Default::default(),
             owned_buffer: None,
             owned_destroy: None,
             origin: AbiSourceOrigin::default(),
@@ -1072,6 +1125,8 @@ mod tests {
                     callback: None,
                     buffer: None,
                     strings: Default::default(),
+                    handle_borrows: Default::default(),
+                    pass_null: Default::default(),
                     owned_buffer: None,
                     owned_destroy: None,
                     origin: AbiSourceOrigin::default(),
