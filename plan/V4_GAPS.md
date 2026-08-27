@@ -48,6 +48,22 @@ Three verdicts matter and are not the same:
 | B4 | callback with no context (`int (*)(lua_State*)`) | ~~REFUSED~~ **closed** | FOL |
 | B5 | `const char *s` as a parameter | ~~unmountable~~ **closed** | FOL |
 | B6 | an opaque handle inside a callback signature | REFUSED — **open** | FOL |
+| B7 | a handle produced through a `T **` out-parameter | ~~unusable~~ **closed** | FOL |
+
+**B7 is closed**, and it is what turned SQLite from a header FOL can read into
+a library FOL can use. `sqlite3_open` returns a status and writes its handle
+through `sqlite3 **`; the status convention already has to name its out
+parameter, so that is where the handle is taken from rather than adding a
+second key that could disagree with the first. It took four layers -- the
+projection, the adapter's `addr_of_mut!` bridge, adopting the handle inside the
+`Ok` arm rather than around the carrier, and the recoverable local's
+placeholder. `examples/v4_c_sqlite` opens `:memory:`, borrows the handle, and
+closes it; `test/v4_c_sqlite.rs` also checks that a path SQLite refuses reaches
+FOL as a failure, because a lane that only ever succeeds proves nothing about
+the status mapping.
+
+Still out of reach for a non-handle pointee: `char **` and `struct foo **`
+(the `pointer_to_pointer` row) have no domain to say what the pointee is.
 
 **B2 is closed.** GERC refused the *declaration* `typedef struct T T;` as an
 opaque record in a by-value Rust position. The target of a typedef is a name

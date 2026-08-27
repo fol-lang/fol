@@ -47,9 +47,33 @@ from those pins. H7 is certified against this exact snapshot:
 
 | Stage | Package | Contract | Pinned revision |
 |---|---|---|---|
-| PARC | `follang-parc 0.16.0` | source package schema 2 | `fffe6a2f7191b3618231a7603664fe18eceba4c1` |
-| LINC | `follang-linc 0.1.0` with `native-inspection` | link-analysis schema 2 | `891269daafcbb2c81182309e1be3ecd49a773543` |
-| GERC | `follang-gerc 0.1.0` with `pipeline-native` | generation domain 1 | `6ece4d3a0a3312c5056e8434a18279c561c7e83a` |
+| PARC | `follang-parc 0.16.0` | source package schema 2 | `bb1939a71c10da6585a7525248afca0827044406` |
+| LINC | `follang-linc 0.1.0` with `native-inspection` | link-analysis schema 2 | `dc0d181a2415f7dafc906134eb96a29f6caf515e` |
+| GERC | `follang-gerc 0.1.0` with `pipeline-native` | generation domain 1 | `cca644a1e69dd68bb4e68a871d205e9da5301e38` |
+
+### Reading the host's own system headers
+
+By default the search inputs are exactly what the author wrote: §4.13 disables
+ambient `CPATH`/SDK discovery, so a scan cannot quietly depend on the machine.
+That is also why a header including `<stdio.h>` does not read -- not because
+the file is missing, but because `stdint.h` is written against the compiler's
+predefined macros (`__INT8_TYPE__` and some four hundred others) and nothing
+else supplies them.
+
+`--host-system-headers` asks the C compiler for its own include roots and
+predefines and **expands them into explicit roots and defines** before the scan
+runs. The scan keeps its rule, the manifest records every root and macro, and
+the fingerprint covers them -- so two machines whose compilers disagree produce
+visibly different identities rather than the same identity over different
+headers. The author's own `--define`s are written last and are never displaced.
+
+It is off by default because it trades hermeticity for reach, and that trade
+should be a decision rather than a default.
+
+A `build.fol` asks for the same thing with `system_headers = "host"` on its
+`add_c_import` record, and reaches the same expansion -- so a header that binds
+by hand also builds from the graph. Any other value is refused rather than
+ignored: a declaration nobody reads is one the author believes is in force.
 
 The three components are **git dependencies pinned by revision**, not sibling
 path dependencies, so a fresh clone of this repository builds and tests without
@@ -234,6 +258,20 @@ by one call, lent to many, and released by one. A producer's handle is its
 result; a borrower's or consumer's is its single pointer parameter, and a
 routine with more than one pointer parameter is refused rather than having its
 handle chosen by position.
+
+A producer that reports a **status** instead of returning the handle writes it
+through an out-parameter, which is how most C libraries actually spell it:
+
+```c
+int sqlite3_open(const char *filename, sqlite3 **ppDb);
+```
+
+That needs no extra key. `error = "status"` must already name its `out`
+parameter, so that parameter is where the handle is taken from, and it must be
+a pointer *to* the handle -- a single pointer would be the handle itself, which
+is what borrowing looks like. FOL never passes it: the adapter owns the
+storage, and reads it only for a status the overlay called success.
+`examples/v4_c_sqlite` is the whole path against a real database.
 
 The **domain is the identity**. It becomes a distinct ABI type, so a handle
 from one provider can never reach another provider's destroy — that is a type
