@@ -976,11 +976,14 @@ fn hostile_headers_are_refused_by_name_and_never_panic() {
             "int probe(struct outer o) { return o.x + o.z; }",
             Some("anonymous struct member"),
         ),
+        // Ordinary C, and it binds: a record crosses as its fields, and a
+        // field that is itself a record contributes its own the same way.
+        // Only an *anonymous* member is refused, and for a different reason.
         (
             "nested_record",
             "struct inner { int a; };\nstruct outer2 { struct inner i; };\nint probe(struct outer2 v);",
             "int probe(struct outer2 v) { return v.i.a; }",
-            Some("which is itself a record"),
+            None,
         ),
         (
             "union_param",

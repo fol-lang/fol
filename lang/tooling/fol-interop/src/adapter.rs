@@ -78,6 +78,34 @@ pub fn adapter_module_name(alias: &str) -> String {
     format!("cimp__{alias}")
 }
 
+/// Every scalar a record contributes, with the parameter name carrying it.
+///
+/// A record crosses as its fields because FOL's struct has FOL's layout, and a
+/// field that is itself a record contributes its own fields the same way. The
+/// walk is depth-first and **sorted by name at every level**, which is the
+/// contract this side shares with the call site: the two lists have to line up
+/// positionally, and declaration order is not something either can guess. A
+/// mismatch here is silent and produces transposed values, which is why the
+/// sort lives in one place both directions call.
+fn flatten_record(
+    types: &AbiTypeTable,
+    prefix: &str,
+    fields: &[fol_abi::AbiField],
+    out: &mut Vec<(String, AbiTypeId)>,
+) {
+    let mut ordered: Vec<&fol_abi::AbiField> = fields.iter().collect();
+    ordered.sort_by(|left, right| left.name.cmp(&right.name));
+    for field in ordered {
+        let path = format!("{prefix}__{}", field.name);
+        match types.get(field.type_id) {
+            Some(AbiType::Record { fields, .. }) => {
+                flatten_record(types, &path, fields, out);
+            }
+            _ => out.push((path, field.type_id)),
+        }
+    }
+}
+
 fn render_adapter(
     interface: &ImportedInterface,
     routine: &ImportedRoutine,
@@ -90,25 +118,20 @@ fn render_adapter(
         // has FOL's layout, so it cannot be handed to C; the provider's struct
         // is built here instead, from values whose types C itself measured.
         if let Some((_, fields, _)) = record_behind(&interface.types, parameter.type_id) {
-            // By field name, not by declaration order.
-            //
-            // This list and the call site have to agree, and they disagreed:
-            // the adapter took declaration order while the backend emits from
-            // FOL's own lowered record, whose fields are sorted. A struct
-            // whose declaration order was not already alphabetical therefore
-            // arrived with its fields **transposed** -- silently, with no
-            // diagnostic and a wrong answer. `struct point { int x; int y; }`
-            // hid it for a whole milestone by being alphabetical already.
-            //
-            // Sorting here is what makes them agree. The provider's own field
-            // order is untouched: `cast_argument` rebuilds the struct by name.
-            let mut ordered: Vec<&fol_abi::AbiField> = fields.iter().collect();
-            ordered.sort_by(|left, right| left.name.cmp(&right.name));
-            for field in ordered {
+            // Sorted by name at every level, which is the contract with the
+            // call site. The adapter once took declaration order while the
+            // backend emitted from FOL's own sorted record, so a struct whose
+            // declaration order was not already alphabetical arrived with its
+            // fields **transposed** -- silently, with a wrong answer.
+            // `struct point { int x; int y; }` hid it for a whole milestone by
+            // being alphabetical already.
+            let mut flattened = Vec::new();
+            flatten_record(&interface.types, &parameter.name, fields, &mut flattened);
+            for (path, type_id) in flattened {
                 params.push(format!(
                     "{}: {}",
-                    record_field_param(&parameter.name, &field.name),
-                    rust_scalar(&interface.types, field.type_id, &routine.symbol)?
+                    rust_param_name(&path),
+                    rust_scalar(&interface.types, type_id, &routine.symbol)?
                 ));
             }
             continue;
@@ -303,18 +326,18 @@ fn render_adapter(
             // rebuilds from.
             if let Some((record, fields)) = out_record(&interface.types, routine, index) {
                 let mut field_types = Vec::with_capacity(fields.len());
-                let mut zeroed = Vec::with_capacity(fields.len());
+
                 let mut read_back = Vec::with_capacity(fields.len());
-                for field in &fields {
-                    let name = rust_param_name(&field.name);
-                    let ty = rust_scalar(&interface.types, field.type_id, &routine.symbol)?;
-                    zeroed.push(format!("{name}: <{ty} as Default>::default()"));
-                    read_back.push(format!("__fol_out.{name}"));
-                    field_types.push(ty);
+                let mut leaves = Vec::new();
+                read_back_record(&interface.types, "__fol_out", &fields, &mut leaves);
+                for (path, type_id) in &leaves {
+                    field_types.push(rust_scalar(&interface.types, *type_id, &routine.symbol)?);
+                    read_back.push(path.clone());
                 }
-                let raw_crate = crate::anchor::H7_RAW_CRATE_NAME;
+                let zeroed = default_record(&interface.types, &record, &fields);
+
                 let body = format!(
-                    "        let mut __fol_out = {raw_crate}::{record} {{ {} }};\n\
+                    "        let mut __fol_out = {zeroed};\n\
                      \x20       // SAFETY: `{raw}` is the LINC-certified declaration of a symbol\n\
                      \x20       // this provider defines. `__fol_out` is a live local of the\n\
                      \x20       // provider's own record type, so the address handed over is\n\
@@ -325,7 +348,6 @@ fn render_adapter(
                      \x20           {success_arms} => Ok(({})),\n\
                      \x20           other => Err(other),\n\
                      \x20       }}\n",
-                    zeroed.join(", "),
                     read_back.join(", "),
                 );
                 return Ok(format!(
@@ -570,6 +592,52 @@ fn out_target<'a>(
 /// are what cross. Sorted by name for the same reason the input path sorts
 /// them -- the call site rebuilds from this order, and declaration order is not
 /// something both sides can agree on without saying so.
+/// The provider's struct with every scalar at its default, nested included.
+///
+/// Built explicitly rather than derived: this crate does not control GERC's
+/// projected types and cannot require `Default` of them, and a `zeroed()`
+/// would be an assumption about padding nobody stated.
+fn default_record(types: &AbiTypeTable, record: &str, fields: &[fol_abi::AbiField]) -> String {
+    let assigned = fields
+        .iter()
+        .map(|field| {
+            let value = match types.get(field.type_id) {
+                Some(AbiType::Record {
+                    name: nested,
+                    fields: inner,
+                }) => default_record(types, nested, inner),
+                _ => "Default::default()".to_string(),
+            };
+            format!("{}: {value}", rust_param_name(&field.name))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{}::{record} {{ {assigned} }}",
+        crate::anchor::H7_RAW_CRATE_NAME
+    )
+}
+
+/// Every scalar the out record hands back, in the flattening's order.
+fn read_back_record(
+    types: &AbiTypeTable,
+    prefix: &str,
+    fields: &[fol_abi::AbiField],
+    out: &mut Vec<(String, AbiTypeId)>,
+) {
+    let mut ordered: Vec<&fol_abi::AbiField> = fields.iter().collect();
+    ordered.sort_by(|left, right| left.name.cmp(&right.name));
+    for field in ordered {
+        let path = format!("{prefix}.{}", rust_param_name(&field.name));
+        match types.get(field.type_id) {
+            Some(AbiType::Record { fields, .. }) => {
+                read_back_record(types, &path, fields, out);
+            }
+            _ => out.push((path, field.type_id)),
+        }
+    }
+}
+
 fn out_record(
     types: &AbiTypeTable,
     routine: &ImportedRoutine,
@@ -602,17 +670,47 @@ fn out_pointee(
     rust_scalar(types, *target, &routine.symbol)
 }
 
+/// Rebuild the provider's struct from the flattened parameters.
+///
+/// Recursive for the same reason the flattening is: a field that is itself a
+/// record has its own fields on the wire, and the struct C receives has to be
+/// whole again before the address is taken. Field *names* here are the
+/// provider's own, so the assignment order in the literal is irrelevant --
+/// only the parameter paths have to match the flattening, and both are built
+/// from the same walk.
+fn rebuild_record(
+    types: &AbiTypeTable,
+    prefix: &str,
+    record: &str,
+    fields: &[fol_abi::AbiField],
+) -> String {
+    let assigned = fields
+        .iter()
+        .map(|field| {
+            let path = format!("{prefix}__{}", field.name);
+            let value = match types.get(field.type_id) {
+                Some(AbiType::Record {
+                    name: nested,
+                    fields: inner,
+                }) => rebuild_record(types, &path, nested, inner),
+                _ => rust_param_name(&path),
+            };
+            format!("{}: {value}", rust_param_name(&field.name))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!(
+        "{}::{record} {{ {assigned} }}",
+        crate::anchor::H7_RAW_CRATE_NAME
+    )
+}
+
 /// One argument as it is passed to the raw provider.
 ///
 /// A handle crosses the adapter boundary as `*mut c_void` and reaches the
 /// provider as its own opaque pointee. `as *mut _` bridges the two without
 /// this crate ever naming GERC's projected struct: the target type is inferred
 /// from the callee's declared parameter.
-/// The adapter parameter carrying one field of a flattened record.
-fn record_field_param(parameter: &str, field: &str) -> String {
-    rust_param_name(&format!("{parameter}__{field}"))
-}
-
 fn cast_argument(
     types: &AbiTypeTable,
     routine: &ImportedRoutine,
@@ -638,21 +736,7 @@ fn cast_argument(
         _ if record_behind(types, parameter.type_id).is_some() => {
             let (record, fields, behind_pointer) =
                 record_behind(types, parameter.type_id).expect("checked");
-            let assigned = fields
-                .iter()
-                .map(|field| {
-                    format!(
-                        "{}: {}",
-                        rust_param_name(&field.name),
-                        record_field_param(&parameter.name, &field.name)
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(", ");
-            let built = format!(
-                "{}::{record} {{ {assigned} }}",
-                crate::anchor::H7_RAW_CRATE_NAME
-            );
+            let built = rebuild_record(types, &parameter.name, record, fields);
             // A temporary lives to the end of the enclosing statement, which
             // is the raw call itself -- so the provider reads it for exactly
             // as long as it is entitled to.

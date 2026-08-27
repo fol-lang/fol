@@ -482,13 +482,9 @@ pub fn render_core_instruction_in_workspace(
                         .and_then(|type_id| type_table.get(type_id))
                     {
                         let base = rendered.trim_end_matches(".clone()").to_string();
-                        return Ok(fields
-                            .iter()
-                            .map(|(field, _)| {
-                                format!("{base}.{}", crate::escape_rust_field_ident(field))
-                            })
-                            .collect::<Vec<_>>()
-                            .join(", "));
+                        let mut places = Vec::new();
+                        foreign_record_places(type_table, &base, fields, &mut places);
+                        return Ok(places.join(", "));
                     }
                     Ok(match handle_passing(type_table, routine, *arg) {
                         Some(HandlePassing::Owned) => format!("{rendered}.into_raw()"),
@@ -588,26 +584,8 @@ pub fn render_core_instruction_in_workspace(
                 let ok_value = if adopts_handle {
                     adopt("__fol_ok")
                 } else if let Some((type_id, fields)) = &ok_record {
-                    let mut ordered: Vec<&(String, fol_lower::LoweredTypeId)> =
-                        fields.iter().collect();
-                    ordered.sort_by(|left, right| left.0.cmp(&right.0));
-                    let assigned = ordered
-                        .iter()
-                        .enumerate()
-                        .map(|(position, (name, _))| {
-                            format!(
-                                "{}: __fol_ok.{position}",
-                                crate::escape_rust_field_ident(name)
-                            )
-                        })
-                        .collect::<Vec<_>>()
-                        .join(", ");
-                    format!(
-                        "{} {{ {assigned} }}",
-                        crate::types::render_rust_type_in_workspace(
-                            workspace, type_table, *type_id
-                        )?
-                    )
+                    let mut cursor = 0usize;
+                    rebuild_foreign_record(workspace, type_table, *type_id, fields, &mut cursor)?
                 } else {
                     "__fol_ok".to_string()
                 };
@@ -2049,6 +2027,66 @@ enum HandlePassing {
 /// Read off the lowered type rather than the routine's ABI record, so the
 /// answer is the same one the emitted Rust type is built from and the two
 /// cannot disagree.
+/// Every scalar place a foreign record contributes, in the adapter's order.
+/// Rebuild FOL's record from the tuple the adapter returned.
+///
+/// The tuple is the flattening read back, so a nested field consumes as many
+/// positions as it contributes and the cursor walks the same order both sides
+/// built.
+fn rebuild_foreign_record(
+    workspace: Option<&LoweredWorkspace>,
+    type_table: &fol_lower::LoweredTypeTable,
+    type_id: fol_lower::LoweredTypeId,
+    fields: &[(String, fol_lower::LoweredTypeId)],
+    cursor: &mut usize,
+) -> BackendResult<String> {
+    let mut ordered: Vec<&(String, fol_lower::LoweredTypeId)> = fields.iter().collect();
+    ordered.sort_by(|left, right| left.0.cmp(&right.0));
+    let mut assigned = Vec::with_capacity(ordered.len());
+    for (name, field_type) in ordered {
+        let value = match type_table.get(*field_type) {
+            Some(fol_lower::LoweredType::ForeignRecord { fields, .. }) => {
+                rebuild_foreign_record(workspace, type_table, *field_type, fields, cursor)?
+            }
+            _ => {
+                let position = *cursor;
+                *cursor += 1;
+                format!("__fol_ok.{position}")
+            }
+        };
+        assigned.push(format!("{}: {value}", crate::escape_rust_field_ident(name)));
+    }
+    Ok(format!(
+        "{} {{ {} }}",
+        crate::types::render_rust_type_in_workspace(workspace, type_table, type_id)?,
+        assigned.join(", ")
+    ))
+}
+
+///
+/// Depth-first and sorted by name at each level, which is the contract the
+/// adapter's own flattening follows. The two lists line up positionally and
+/// nothing checks that at runtime, so both walks sort in the same place for
+/// the same reason: a mismatch is silent and transposes values.
+fn foreign_record_places(
+    type_table: &fol_lower::LoweredTypeTable,
+    base: &str,
+    fields: &[(String, fol_lower::LoweredTypeId)],
+    out: &mut Vec<String>,
+) {
+    let mut ordered: Vec<&(String, fol_lower::LoweredTypeId)> = fields.iter().collect();
+    ordered.sort_by(|left, right| left.0.cmp(&right.0));
+    for (name, type_id) in ordered {
+        let place = format!("{base}.{}", crate::escape_rust_field_ident(name));
+        match type_table.get(*type_id) {
+            Some(fol_lower::LoweredType::ForeignRecord { fields, .. }) => {
+                foreign_record_places(type_table, &place, fields, out);
+            }
+            _ => out.push(place),
+        }
+    }
+}
+
 fn handle_passing(
     type_table: &fol_lower::LoweredTypeTable,
     routine: &fol_lower::LoweredRoutine,

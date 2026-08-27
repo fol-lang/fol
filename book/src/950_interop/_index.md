@@ -389,6 +389,27 @@ FOL's struct has FOL's layout and the address C receives has to be one the
 adapter made. An out-parameter is the same fact in the other direction, and the
 fields are sorted by name on both sides — declaration order is not something
 two layers can agree on without saying so.
+
+A field that is itself a struct crosses the same way, one level further down:
+the flattening is depth-first. `struct O { struct I inner; int x; }` reaches
+the adapter as `inner`'s fields followed by `x`, and the provider's struct is
+rebuilt whole before its address is taken.
+
+Both walks sort by name **at every level**, and that is load-bearing rather
+than tidy. The two lists line up positionally and nothing checks it at runtime,
+so a walk that disagreed by one position would transpose values silently — which
+is what happened once, when the adapter took declaration order and the call site
+took FOL's sorted order.
+
+An **anonymous** member is still refused, for a different reason. C makes its
+fields part of the outer struct, so `o.x` is valid there, while the projection
+puts them behind a generated name that is a content hash: FOL's view of the
+struct would not be C's, and the name is not one a program could write. Give the
+member a name, or lift it into a named struct.
+
+An **array** field is also still refused. It needs a different mechanism rather
+than more of this one — `char name[256]` would flatten to 256 parameters.
+
 ### Slots FOL does not pass
 
 C carries parameters its own documentation tells callers to leave null:

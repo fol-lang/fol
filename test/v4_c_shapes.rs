@@ -397,10 +397,17 @@ const SHAPES: &[Shape] = &[
         verdict: Verdict::Refused("does not cross yet"), overlay: INFALLIBLE,
         header: "struct P { int32_t x, y; }; struct P probe(int32_t v);",
         defs: "struct P probe(int32_t v){ struct P p={v,v}; return p; }" },
-    Shape { name: "struct_nested_field",
-        verdict: Verdict::Refused("which is itself a record"), overlay: INFALLIBLE,
+    Shape { name: "struct_nested_field", verdict: Verdict::Binds, overlay: INFALLIBLE,
         header: "struct I { int32_t a; }; struct O { struct I i; }; int32_t probe(struct O o);",
         defs: "int32_t probe(struct O o){ return o.i.a; }" },
+    // Non-alphabetical at both levels, which is the only arrangement that can
+    // catch a flattening that disagrees with the call site by one position.
+    Shape { name: "struct_nested_unsorted", verdict: Verdict::Binds, overlay: INFALLIBLE,
+        header: "struct I { int32_t zulu; int32_t bravo; }; \
+                 struct O { struct I nested; int32_t yankee; int32_t alpha; }; \
+                 int32_t probe(struct O o);",
+        defs: "int32_t probe(struct O o){ return o.nested.zulu * 1000 + o.nested.bravo * 100 \
+               + o.yankee * 10 + o.alpha; }" },
     Shape { name: "struct_anonymous_member",
         verdict: Verdict::Refused("anonymous struct member"), overlay: INFALLIBLE,
         header: "struct O { struct { int32_t x; }; int32_t z; }; int32_t probe(struct O o);",
