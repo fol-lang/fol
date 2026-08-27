@@ -287,6 +287,15 @@ pub struct ResolvedProgram {
     /// providing file-bound isolation. `None` for packages that have no Build source units.
     pub build_stdlib_scope: Option<ScopeId>,
     namespace_scopes: BTreeMap<String, ScopeId>,
+    /// Namespaces synthesized from C import manifests, kept apart from the
+    /// package namespaces above.
+    ///
+    /// A package is named after its directory, so an import aliased the same
+    /// collides with it. One flat map made that a silent loss: whichever wrote
+    /// last owned the name, and the package writes first. Two maps let the
+    /// import answer `alias::` while the package keeps the scope its own
+    /// namespace-scoped declarations are collected into.
+    c_import_scopes: BTreeMap<String, ScopeId>,
     syntax_scopes: BTreeMap<SyntaxNodeId, ScopeId>,
     mounted_package_roots: BTreeMap<String, ScopeId>,
     /// Routine symbols that are imported C declarations rather than FOL ones.
@@ -389,6 +398,7 @@ impl ResolvedProgram {
             syntax,
             program_scope,
             build_stdlib_scope: None,
+            c_import_scopes: BTreeMap::new(),
             namespace_scopes,
             syntax_scopes: BTreeMap::new(),
             mounted_package_roots: BTreeMap::new(),
@@ -483,7 +493,17 @@ impl ResolvedProgram {
     /// foreign surface as an ordinary namespace, and it has no source units to
     /// derive one from.
     pub(crate) fn register_namespace_scope(&mut self, namespace: String, scope_id: ScopeId) {
-        self.namespace_scopes.insert(namespace, scope_id);
+        // The package keeps any name it already owns; the import is reachable
+        // through `c_import_scope`, which `use ...: pkg` consults first.
+        self.namespace_scopes
+            .entry(namespace.clone())
+            .or_insert(scope_id);
+        self.c_import_scopes.insert(namespace, scope_id);
+    }
+
+    /// The namespace a C import alias mounts, if one did.
+    pub fn c_import_scope(&self, alias: &str) -> Option<ScopeId> {
+        self.c_import_scopes.get(alias).copied()
     }
 
     pub(crate) fn register_foreign_routine(

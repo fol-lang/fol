@@ -154,12 +154,15 @@ fn c_import_namespace_scope(
     program: &ResolvedProgram,
     import: &crate::ResolvedImport,
 ) -> Option<ScopeId> {
+    // The import's own map, not the shared namespace one: a package named
+    // after its directory may own the same name, and `use alias: pkg` means
+    // the import.
     session
         .config()
         .c_imports
         .iter()
         .any(|interface| interface.alias == import.import_target)
-        .then(|| program.namespace_scope(&import.import_target))
+        .then(|| program.c_import_scope(&import.import_target))
         .flatten()
 }
 

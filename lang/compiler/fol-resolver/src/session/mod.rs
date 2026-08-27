@@ -151,6 +151,10 @@ impl ResolverSession {
         crate::inject::inject_build_stdlib_types(&mut program);
         // Foreign namespaces must exist before imports resolve, or a `pkg`
         // import naming one would be searched for in the package store.
+        // A package is named after its directory, so a directory named like an
+        // import's alias would collide with it. The import wins that name --
+        // the collision is an accident of where the source lives, and the
+        // author who wrote `use alias: pkg = {"alias"}` meant the import.
         crate::c_import::inject_c_import_namespaces(&mut program, &self.config.c_imports);
         let collected = collect::collect_top_level_symbols(&mut program)
             .and_then(|_| imports::resolve_import_targets(self, &mut program))

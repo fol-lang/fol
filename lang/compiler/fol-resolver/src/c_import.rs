@@ -34,8 +34,19 @@ pub fn synthetic_source_path(alias: &str) -> String {
 
 /// Mount each checked import as a namespace of routine symbols.
 ///
-/// Idempotent: an alias already present is left alone, so repeated resolution
-/// of the same program does not accumulate duplicates.
+/// Idempotent: an alias already mounted *as this import* is left alone, so
+/// repeated resolution of the same program does not accumulate duplicates.
+///
+/// An alias that collides with the package's own namespace still mounts, and
+/// the import is what `alias::` reaches. A package is named after its
+/// directory, so such a collision is an accident of where the source happens
+/// to live, and an author who wrote `use alias: pkg = {"alias"}` meant the
+/// import. The package keeps the scope its own namespace-scoped declarations
+/// are collected into; only what the *name* resolves to differs.
+///
+/// This used to skip silently, which lost the whole import and reported
+/// nothing: every call through it failed as "could not resolve", pointing at
+/// the author's own code.
 pub fn inject_c_import_namespaces(program: &mut ResolvedProgram, interfaces: &[ImportedInterface]) {
     for interface in interfaces {
         inject_one(program, interface);
@@ -43,7 +54,10 @@ pub fn inject_c_import_namespaces(program: &mut ResolvedProgram, interfaces: &[I
 }
 
 fn inject_one(program: &mut ResolvedProgram, interface: &ImportedInterface) {
-    if program.namespace_scope(&interface.alias).is_some() {
+    // Idempotent for *this* import, so repeated resolution does not duplicate
+    // its routines. A package namespace of the same name is not this import
+    // and does not stop it mounting.
+    if program.c_import_scope(&interface.alias).is_some() {
         return;
     }
 
@@ -276,6 +290,40 @@ mod tests {
             .symbols_in_scope(scope)
             .iter()
             .all(|symbol| symbol.kind == SymbolKind::Routine));
+    }
+
+    /// An alias the package already owns still mounts, and the import wins it.
+    ///
+    /// A package is named after its directory, so a directory called `demo`
+    /// beside an import aliased `demo` collides by accident of layout. This
+    /// used to skip the import silently, losing the whole namespace: every
+    /// call through it failed as "could not resolve", pointing at the author's
+    /// own code rather than at the import that had not mounted.
+    #[test]
+    fn an_alias_the_package_already_owns_still_mounts() {
+        let mut program = empty_program();
+        let package_scope = program
+            .namespace_scope("demo")
+            .expect("the package owns its own name first");
+
+        inject_c_import_namespaces(&mut program, &[interface("demo", &["add_one"])]);
+
+        let import_scope = program
+            .c_import_scope("demo")
+            .expect("the import mounts despite the collision");
+        assert_ne!(
+            import_scope, package_scope,
+            "the import gets its own scope rather than joining the package's"
+        );
+        assert_eq!(
+            program.namespace_scope("demo"),
+            Some(package_scope),
+            "the package keeps the scope its own declarations are collected into"
+        );
+        assert!(program
+            .source_units
+            .iter()
+            .any(|unit| unit.path == synthetic_source_path("demo")));
     }
 
     #[test]

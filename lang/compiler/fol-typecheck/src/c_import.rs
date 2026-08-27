@@ -40,7 +40,7 @@ pub(crate) fn hydrate_c_import_symbol_types(
 
     let mut errors = Vec::new();
     for interface in interfaces {
-        let Some(scope_id) = typed.resolved().namespace_scope(&interface.alias) else {
+        let Some(scope_id) = typed.resolved().c_import_scope(&interface.alias) else {
             // The resolver declined to mount it, which it already reported.
             continue;
         };
@@ -260,7 +260,7 @@ fn success_type_for(
 
 /// The nominal FOL type for a mounted C record, if the resolver mounted it.
 fn foreign_record_type(typed: &mut TypedProgram, alias: &str, name: &str) -> Option<CheckedTypeId> {
-    let scope_id = typed.resolved().namespace_scope(alias)?;
+    let scope_id = typed.resolved().c_import_scope(alias)?;
     let symbol = typed
         .resolved()
         .symbols_in_scope(scope_id)

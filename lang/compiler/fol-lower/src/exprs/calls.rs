@@ -2161,7 +2161,7 @@ fn foreign_signature(
     let scope = typed_package
         .program
         .resolved()
-        .namespace_scope(&binding.alias)?;
+        .c_import_scope(&binding.alias)?;
     let symbol = typed_package
         .program
         .resolved()
