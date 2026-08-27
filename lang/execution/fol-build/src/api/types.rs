@@ -327,6 +327,10 @@ pub struct BuildCImportRequest {
     /// without these the dynamic form cannot resolve what it needs.
     pub library_paths: Vec<String>,
     pub defines: Vec<String>,
+    /// Where the C system headers come from. `Some("host")` asks the compiler
+    /// for its own include roots and predefined macros, which is the only way
+    /// a real `<stdio.h>` reads; `None` reads only what is declared.
+    pub system_headers: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

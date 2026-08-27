@@ -347,19 +347,38 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
     let revisions = compiled_component_revisions();
 
     let policy = strict_compile_only_policy(temporary_parent)?;
-    let toolchain =
-        CertifiedCToolchain::observe(&artifact.target, compiler, c_import.dialect.as_deref())?;
+    let toolchain = CertifiedCToolchain::observe(
+        &artifact.target,
+        compiler.clone(),
+        c_import.dialect.as_deref(),
+    )?;
     // The H7 smoke has no overlay: it takes the single-declaration header
     // whole, which is what makes its anchor check meaningful.
     // Built from the declaration rather than passed in: the search paths are a
     // property of the import, and reading them here keeps `H7InteropRequest`
     // from carrying a copy that could disagree with the graph.
-    let search = crate::source::HeaderSearch {
+    let mut search = crate::source::HeaderSearch {
         include_roots: c_import.include_roots.clone(),
         system_include_roots: c_import.system_include_roots.clone(),
         defines: c_import.defines.clone(),
         sysroot: c_import.sysroot.clone(),
     };
+    // `system_headers = "host"` is the graph's spelling of the same request
+    // `tool bind c --host-system-headers` makes, and it reaches the same
+    // expansion, so a header that binds by hand builds from a `build.fol`.
+    // Anything else is refused rather than ignored: a value nobody reads is a
+    // declaration the author believes is in force.
+    match c_import.system_headers.as_deref() {
+        None => {}
+        Some("host") => search
+            .extend_from_compiler(&compiler)
+            .map_err(H7InteropError::Source)?,
+        Some(other) => {
+            return Err(H7InteropError::UnknownSystemHeaders {
+                value: other.to_string(),
+            })
+        }
+    }
     // The same closure `bind c` selects. Without this the build scans the whole
     // header and rejects it outright for any unsupported declaration, so a
     // header that bound cleanly would fail to compile -- and Section 4.13's
@@ -709,6 +728,10 @@ pub enum H7InteropError {
     LibrarySearchPathsUnsupported {
         first: String,
     },
+    /// `system_headers` named a source this build does not know.
+    UnknownSystemHeaders {
+        value: String,
+    },
     MultipleCImports,
     ExistingGeneratedInputs,
     InvalidPath {
@@ -773,6 +796,12 @@ impl std::fmt::Display for H7InteropError {
             }
             Self::MissingCImport => formatter.write_str(
                 "H7 interop artifact has no authoritative C import attachment",
+            ),
+            Self::UnknownSystemHeaders { value } => write!(
+                formatter,
+                "system_headers = \"{value}\" is not a source this build knows; the only one is \
+                 \"host\", which asks the C compiler for its own include roots and predefined \
+                 macros"
             ),
             Self::LibrarySearchPathsUnsupported { first } => write!(
                 formatter,

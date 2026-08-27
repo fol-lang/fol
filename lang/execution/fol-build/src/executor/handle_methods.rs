@@ -857,6 +857,8 @@ impl BuildBodyExecutor {
                 let library_paths =
                     self.resolve_c_import_strings(method, fields, "library_paths")?;
                 let defines = self.resolve_c_import_strings(method, fields, "defines")?;
+                let system_headers =
+                    self.resolve_optional_c_import_string(method, fields, "system_headers")?;
                 self.output.operations.push(BuildEvaluationOperation {
                     origin: None,
                     kind: BuildEvaluationOperationKind::ArtifactAddCImport {
@@ -874,6 +876,7 @@ impl BuildBodyExecutor {
                             include_roots,
                             system_include_roots,
                             defines,
+                            system_headers,
                             library_paths,
                         },
                     },

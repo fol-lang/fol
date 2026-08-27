@@ -165,6 +165,9 @@ pub struct BuildCImportAttachment {
     pub include_roots: Vec<String>,
     pub system_include_roots: Vec<String>,
     pub defines: Vec<String>,
+    /// Where the C system headers come from. `Some("host")` asks the compiler
+    /// for its own roots and predefines; `None` reads only what is declared.
+    pub system_headers: Option<String>,
     /// Directories the linker searches for the provider's own dependencies.
     pub library_paths: Vec<String>,
 }
@@ -187,6 +190,9 @@ pub struct BuildCImportDeclaration {
     pub include_roots: Vec<String>,
     pub system_include_roots: Vec<String>,
     pub defines: Vec<String>,
+    /// Where the C system headers come from. `Some("host")` asks the compiler
+    /// for its own roots and predefines; `None` reads only what is declared.
+    pub system_headers: Option<String>,
     /// Directories the linker searches for the provider's own dependencies.
     pub library_paths: Vec<String>,
 }
@@ -213,6 +219,7 @@ impl BuildCImportDeclaration {
             include_roots: self.include_roots,
             system_include_roots: self.system_include_roots,
             defines: self.defines,
+            system_headers: self.system_headers,
             library_paths: self.library_paths,
         }
     }
@@ -1090,6 +1097,7 @@ mod tests {
                 sysroot: None,
                 include_roots: Vec::new(),
                 system_include_roots: Vec::new(),
+                system_headers: None,
                 library_paths: Vec::new(),
                 defines: Vec::new(),
             }
