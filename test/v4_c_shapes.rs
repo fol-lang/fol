@@ -204,6 +204,18 @@ const HANDLE_BESIDE_NULL: &str = "[handle.T]\ndestroy = \"probe_free\"\n\n\
      handle = \"T\"\nhandle_role = \"borrows\"\n\n\
      [routine.probe_free]\nerror = \"infallible\"\n\
      handle = \"T\"\nhandle_role = \"consumes\"\n";
+// The other way round from SQLite's: `XML_Parser` is already
+// `struct XML_ParserStruct *`, a typedef *to* a pointer rather than a name for
+// the record. Resolving a handle by "is this a pointer" has to look through
+// the alias, or every library spelled this way has no pointer parameters at
+// all.
+const HANDLE_TYPEDEF_POINTER: &str = "[handle.T]\ndestroy = \"probe_free\"\n\n\
+     [routine.make]\nerror = \"infallible\"\nhandle = \"T\"\n\
+     handle_role = \"produces\"\n\n\
+     [routine.probe]\nerror = \"infallible\"\nhandle = \"T\"\n\
+     handle_role = \"borrows\"\n\n\
+     [routine.probe_free]\nerror = \"infallible\"\n\
+     handle = \"T\"\nhandle_role = \"consumes\"\n";
 const BUFFER: &str = "[routine.probe]\nerror = \"infallible\"\n\
      buffer = \"b\"\nbuffer_length = \"n\"\n";
 
@@ -265,6 +277,13 @@ const SHAPES: &[Shape] = &[
         defs: "struct T { int32_t v; }; T *make(void){ return 0; } \
                int32_t probe(T *t, size_t *len){ (void)t; if (len) *len = 0; return 0; } \
                void probe_free(T *t){ (void)t; }" },
+    // expat's spelling, and libxml2's, and X11's. `typedef struct S *H;` makes
+    // the handle an alias to a pointer rather than a pointer to an alias.
+    Shape { name: "handle_typedef_to_pointer", verdict: Verdict::Binds,
+        overlay: HANDLE_TYPEDEF_POINTER,
+        header: "typedef struct S *T; T make(void); int32_t probe(T t); void probe_free(T t);",
+        defs: "struct S { int32_t v; }; T make(void){ return 0; } \
+               int32_t probe(T t){ (void)t; return 0; } void probe_free(T t){ (void)t; }" },
     Shape { name: "result_with_out_length", verdict: Verdict::BindsButUnusable("the pointer+out-length result convention", "uses a pointer type"), overlay: INFALLIBLE,
         header: "const char *probe(int32_t v, size_t *len);",
         defs: "const char *probe(int32_t v, size_t *len){ (void)v; *len=0; return 0; }" },

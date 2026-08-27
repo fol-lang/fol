@@ -154,7 +154,7 @@ fn project_routine(
     // identified first and skipped, rather than projected and then replaced:
     // projecting it would mean refusing the one shape the overlay just
     // declared legal.
-    let handle_positions = handle_positions(&symbol, function, annotation)?;
+    let handle_positions = handle_positions(&symbol, function, annotation, shapes)?;
     // The callback's two positions, and the `AbiType::Callback` its function
     // pointer becomes. Resolved before projection for the same reason a handle
     // is: `project_type` refuses a function pointer by design, so replacing it
@@ -483,6 +483,7 @@ fn handle_positions(
     symbol: &str,
     function: &RustFunction,
     annotation: &fol_abi::RoutineAnnotation,
+    shapes: &Shapes<'_>,
 ) -> Result<HandlePositions, ImportRejection> {
     let Some(use_) = &annotation.handle else {
         return Ok(HandlePositions::default());
@@ -516,10 +517,14 @@ fn handle_positions(
             // `T **` and nothing else. A single pointer would make the handle
             // the address itself, which is the borrow shape, and the release
             // this domain owes would be owed on the wrong address.
-            let doubly = match parameter.ty().kind() {
-                RustTypeKind::Pointer(target) => {
-                    matches!(target.kind(), RustTypeKind::Pointer(_))
-                }
+            // Through aliases at both layers: `XML_Parser` is
+            // `struct XML_ParserStruct *`, so a `T **` may be spelled with the
+            // pointer on either side of the typedef, or on neither.
+            let doubly = match resolve_alias(parameter.ty(), &shapes.aliases).kind() {
+                RustTypeKind::Pointer(target) => matches!(
+                    resolve_alias(target, &shapes.aliases).kind(),
+                    RustTypeKind::Pointer(_)
+                ),
                 _ => false,
             };
             if !doubly {
@@ -536,7 +541,10 @@ fn handle_positions(
                 out_parameter: Some((index, use_.domain.clone())),
             });
         }
-        if !matches!(function.return_type().kind(), RustTypeKind::Pointer(_)) {
+        if !matches!(
+            resolve_alias(function.return_type(), &shapes.aliases).kind(),
+            RustTypeKind::Pointer(_)
+        ) {
             return Err(ImportRejection::HandleResultIsNotAPointer {
                 symbol: symbol.to_string(),
                 domain: use_.domain.clone(),
@@ -562,8 +570,10 @@ fn handle_positions(
                 .source_name()
                 .map(|name| name.original.clone())
                 .unwrap_or_else(|| format!("arg{index}"));
-            matches!(parameter.ty().kind(), RustTypeKind::Pointer(_))
-                && !overlay_claims_parameter(annotation, &named)
+            matches!(
+                resolve_alias(parameter.ty(), &shapes.aliases).kind(),
+                RustTypeKind::Pointer(_)
+            ) && !overlay_claims_parameter(annotation, &named)
         })
         .map(|(index, _)| index)
         .collect();
