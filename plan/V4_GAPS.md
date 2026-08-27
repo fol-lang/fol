@@ -57,6 +57,7 @@ Three verdicts matter and are not the same:
 | B13 | a shared provider with dependencies of its own | ~~REFUSED~~ **closed** | FOL |
 | B14 | a handle spelled `typedef struct S *H;` | ~~REFUSED~~ **closed** | FOL |
 | B15 | a signed buffer length (`int`, not `size_t`) | ~~REFUSED~~ **closed** | FOL |
+| B16 | a struct the provider writes through an out-parameter | ~~unusable~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -164,6 +165,25 @@ With those, expat runs: its version string, a parser handle created with a
 nulled parameter, a document parsed through a signed-length buffer pair, and
 `mismatched tag` -- expat's own words -- read back through `XML_ErrorString`.
 
+
+**B16 is closed.** `stat(path, &st)` is the shape -- a struct the provider
+fills in -- and it is how `gettimeofday`, `git_oid` and a great deal of libgit2
+report their results. The projection already accepted it; the *adapter*
+refused, because a record has no scalar spelling.
+
+It needed the mirror of a rule the argument direction already follows. FOL's
+struct has FOL's layout, so a record argument crosses as its fields and the
+adapter rebuilds the provider's struct to lend it. Out-parameters are the same
+fact read backwards: the adapter owns the provider's own struct, hands over its
+address, and hands the fields back as a tuple that the call site rebuilds FOL's
+record from -- with the fields sorted by name on both sides, which is what a
+declaration order neither side can guess at requires.
+
+The status convention carries it, so the writes are only read on a code the
+overlay called success; on any other code the storage is never touched.
+`status_record_out_unsorted` pins the ordering with a struct declared
+`{zebra, alpha}`, because an alphabetical fixture is exactly what hid a
+transposition in the argument direction for a whole milestone.
 **B11 is closed, in PARC.** `luaconf.h` decides whether `int` is 32 bits with
 `((UINT_MAX >> 30) >= 3)`, and PARC refused every `#if` containing an unsigned
 operand -- which also refused zlib's `zconf.h` and glibc's `bits/wchar.h`, all
