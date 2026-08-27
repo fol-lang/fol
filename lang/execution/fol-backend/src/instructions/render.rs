@@ -569,9 +569,45 @@ pub fn render_core_instruction_in_workspace(
                      __fol_handle }}"
                 )
             };
+            // A record out-parameter arrives as a tuple of its fields, sorted
+            // by name, because FOL's struct has FOL's layout and the adapter
+            // is linked without the runtime. Rebuilding here is the mirror of
+            // the argument path, which passes a record as its fields for the
+            // same reason.
+            let ok_record = instruction
+                .result
+                .and_then(|result_id| routine.locals.get(result_id))
+                .and_then(|local| local.type_id)
+                .and_then(|type_id| match type_table.get(type_id) {
+                    Some(fol_lower::LoweredType::ForeignRecord { fields, .. }) => {
+                        Some((type_id, fields.clone()))
+                    }
+                    _ => None,
+                });
             let expression = if error_type.is_some() {
                 let ok_value = if adopts_handle {
                     adopt("__fol_ok")
+                } else if let Some((type_id, fields)) = &ok_record {
+                    let mut ordered: Vec<&(String, fol_lower::LoweredTypeId)> =
+                        fields.iter().collect();
+                    ordered.sort_by(|left, right| left.0.cmp(&right.0));
+                    let assigned = ordered
+                        .iter()
+                        .enumerate()
+                        .map(|(position, (name, _))| {
+                            format!(
+                                "{}: __fol_ok.{position}",
+                                crate::escape_rust_field_ident(name)
+                            )
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!(
+                        "{} {{ {assigned} }}",
+                        crate::types::render_rust_type_in_workspace(
+                            workspace, type_table, *type_id
+                        )?
+                    )
                 } else {
                     "__fol_ok".to_string()
                 };

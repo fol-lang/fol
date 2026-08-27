@@ -262,7 +262,7 @@ fn render_adapter(
                     parameter: out_parameter.clone(),
                 }
             })?;
-            let out_type = out_pointee(&interface.types, routine, index)?;
+
             let status_type = rust_scalar(&interface.types, routine.result, &routine.symbol)?;
 
             // The out storage belongs to the adapter, so a caller cannot
@@ -297,6 +297,48 @@ fn render_adapter(
                 .collect::<Vec<_>>()
                 .join(" | ");
 
+            // A record out-parameter is its own shape: the storage is the
+            // provider's own struct, built here because FOL's has FOL's
+            // layout, and the fields come back as a tuple the call site
+            // rebuilds from.
+            if let Some((record, fields)) = out_record(&interface.types, routine, index) {
+                let mut field_types = Vec::with_capacity(fields.len());
+                let mut zeroed = Vec::with_capacity(fields.len());
+                let mut read_back = Vec::with_capacity(fields.len());
+                for field in &fields {
+                    let name = rust_param_name(&field.name);
+                    let ty = rust_scalar(&interface.types, field.type_id, &routine.symbol)?;
+                    zeroed.push(format!("{name}: <{ty} as Default>::default()"));
+                    read_back.push(format!("__fol_out.{name}"));
+                    field_types.push(ty);
+                }
+                let raw_crate = crate::anchor::H7_RAW_CRATE_NAME;
+                let body = format!(
+                    "        let mut __fol_out = {raw_crate}::{record} {{ {} }};\n\
+                     \x20       // SAFETY: `{raw}` is the LINC-certified declaration of a symbol\n\
+                     \x20       // this provider defines. `__fol_out` is a live local of the\n\
+                     \x20       // provider's own record type, so the address handed over is\n\
+                     \x20       // valid and aligned for the whole call, and its fields are\n\
+                     \x20       // read below only on a status the overlay called success.\n\
+                     \x20       let __fol_status = unsafe {{ {raw}({call_args}) }};\n\
+                     \x20       match __fol_status {{\n\
+                     \x20           {success_arms} => Ok(({})),\n\
+                     \x20           other => Err(other),\n\
+                     \x20       }}\n",
+                    zeroed.join(", "),
+                    read_back.join(", "),
+                );
+                return Ok(format!(
+                    "    #[inline]\n    pub fn {name}({params}) -> Result<({}), {status_type}> {{\n{body}    }}\n",
+                    field_types
+                        .iter()
+                        .map(|ty| format!("{ty}, "))
+                        .collect::<String>(),
+                    name = rust_param_name(&routine.fol_name),
+                ));
+            }
+
+            let out_type = out_pointee(&interface.types, routine, index)?;
             // A plain `Result`, not the FOL runtime's carrier: this crate is
             // linked without the runtime, and the call site converts. That
             // keeps the adapter layer dependency-free.
@@ -518,6 +560,31 @@ fn out_target<'a>(
         return None;
     };
     types.get(*target)
+}
+
+/// The record an out-parameter writes, when it writes one.
+///
+/// `stat(path, &st)` is the shape, and it is the other half of the record
+/// rule the input direction already follows: FOL's struct has FOL's layout, so
+/// the storage C writes into has to be one this adapter made, and the fields
+/// are what cross. Sorted by name for the same reason the input path sorts
+/// them -- the call site rebuilds from this order, and declaration order is not
+/// something both sides can agree on without saying so.
+fn out_record(
+    types: &AbiTypeTable,
+    routine: &ImportedRoutine,
+    index: usize,
+) -> Option<(String, Vec<fol_abi::AbiField>)> {
+    let parameter = &routine.parameters[index];
+    let Some(AbiType::Pointer { target, .. }) = types.get(parameter.type_id) else {
+        return None;
+    };
+    let Some(AbiType::Record { name, fields }) = types.get(*target) else {
+        return None;
+    };
+    let mut ordered = fields.clone();
+    ordered.sort_by(|left, right| left.name.cmp(&right.name));
+    Some((name.clone(), ordered))
 }
 
 fn out_pointee(

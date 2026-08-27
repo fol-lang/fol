@@ -204,6 +204,10 @@ const HANDLE_BESIDE_NULL: &str = "[handle.T]\ndestroy = \"probe_free\"\n\n\
      handle = \"T\"\nhandle_role = \"borrows\"\n\n\
      [routine.probe_free]\nerror = \"infallible\"\n\
      handle = \"T\"\nhandle_role = \"consumes\"\n";
+// A struct the provider writes into, reported through the status convention.
+// `stat(path, &st)` is the shape, and `gettimeofday`, and half of libgit2.
+const STATUS_RECORD_OUT: &str = "[routine.probe]\nerror = \"status\"\n\
+     status_ok = [0]\nstatus_error = [1]\nout = \"out\"\n";
 // The other way round from SQLite's: `XML_Parser` is already
 // `struct XML_ParserStruct *`, a typedef *to* a pointer rather than a name for
 // the record. Resolving a handle by "is this a pointer" has to look through
@@ -364,10 +368,24 @@ const SHAPES: &[Shape] = &[
     // a mutable pointer is an out-parameter whose writes have to come back,
     // and nothing copies them back yet. Only `const` is mapped.
     Shape { name: "struct_by_mut_pointer",
-        verdict: Verdict::BindsButUnusable("an out-parameter struct, whose writes nothing returns", "uses a pointer type"),
+        verdict: Verdict::BindsButUnusable("an out-parameter struct with no status convention to report through", "uses a pointer type"),
         overlay: INFALLIBLE,
         header: "struct S { int32_t a; int32_t b; }; void probe(struct S *s);",
         defs: "void probe(struct S *s){ s->a = 1; }" },
+    // The writes do reach FOL when the routine says how it reports success:
+    // the adapter owns the provider's own struct, hands over its address, and
+    // returns the fields only on a status the overlay called success.
+    Shape { name: "status_record_out_parameter", verdict: Verdict::Binds,
+        overlay: STATUS_RECORD_OUT,
+        header: "struct S { int32_t a; int32_t b; }; int32_t probe(int32_t v, struct S *out);",
+        defs: "int32_t probe(int32_t v, struct S *out){ out->a = v; out->b = v + 1; return 0; }" },
+    // Declaration order that is not already alphabetical, which is what hid a
+    // transposition in the argument direction for a whole milestone.
+    Shape { name: "status_record_out_unsorted", verdict: Verdict::Binds,
+        overlay: STATUS_RECORD_OUT,
+        header: "struct S { int32_t zebra; int32_t alpha; }; \
+                 int32_t probe(int32_t v, struct S *out);",
+        defs: "int32_t probe(int32_t v, struct S *out){ out->zebra = v; out->alpha = v + 1; return 0; }" },
     // The same parameter as `struct_by_const_pointer`, accepted -- because an
     // unrelated by-value use elsewhere makes GERC materialise the definition.
     // Neither the declaration nor the overlay differs.

@@ -359,6 +359,36 @@ in the import's namespace, so a program writes `wid::Widget` and the compiler
 proves the release. `examples/v4_c_opaque_handle` is the whole path, and the
 four `examples/fail_v4_c_handle_*` packages are the misuses C would compile.
 
+
+### A struct the provider fills in
+
+`stat(path, &st)` is the shape: the caller supplies the storage and C writes
+into it. It reaches FOL through the status convention, because that is what
+says when the writes are worth reading:
+
+```c
+int probe(int32_t v, struct S *out);
+```
+
+```toml
+[routine.probe]
+error = "status"
+status_ok = [0]
+status_error = [1]
+out = "out"
+```
+
+The record comes back as FOL's own value. The adapter owns the provider's
+struct, hands over its address, and reads the fields only on a code the overlay
+called success — on any other code the storage is never touched, because an
+unenumerated status means the provider did not say it wrote anything.
+
+This is the argument rule read backwards. A record *argument* crosses as its
+fields, and the adapter rebuilds the provider's struct to lend it, because
+FOL's struct has FOL's layout and the address C receives has to be one the
+adapter made. An out-parameter is the same fact in the other direction, and the
+fields are sorted by name on both sides — declaration order is not something
+two layers can agree on without saying so.
 ### Slots FOL does not pass
 
 C carries parameters its own documentation tells callers to leave null:
