@@ -52,6 +52,7 @@ Three verdicts matter and are not the same:
 | B8 | a routine touching two handle domains at once | ~~REFUSED~~ **closed** | FOL |
 | B9 | a `T **` slot the provider says to leave null | ~~unusable~~ **closed** | FOL |
 | B10 | a returned `const char *` | ~~unusable~~ **closed** | FOL |
+| B11 | unsigned `#if` arithmetic (`PARC-E2113`) | ~~REFUSED~~ **closed (PARC)** | PARC |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -121,6 +122,34 @@ because C guarantees no encoding and one bad byte in a message is not a reason
 to end a process.
 
 The example now prints SQLite's own `near "FROM": syntax error`.
+
+**B11 is closed, in PARC.** `luaconf.h` decides whether `int` is 32 bits with
+`((UINT_MAX >> 30) >= 3)`, and PARC refused every `#if` containing an unsigned
+operand -- which also refused zlib's `zconf.h` and glibc's `bits/wchar.h`, all
+of them package-scoped. This was not something PARC could not know: C evaluates
+`#if` operands at `intmax_t`/`uintmax_t` and specifies each operator there
+exactly, and PARC already had the target width. The evaluator now carries
+signedness per value and applies the usual arithmetic conversions.
+
+The neighbouring refusals stayed, because they are boundaries rather than gaps:
+signed overflow is undefined, and `~` or a shift on a *signed* negative operand
+turns on a representation this dialect does not fix. `~` on an unsigned operand
+is now allowed, since at a known width no representation question is left.
+
+Two consequences worth recording. The two `PARC-P0002` recovery errors in
+`lauxlib.h` were *downstream* of this one and disappeared with it. And with
+`--host-system-headers`, Lua now binds through real glibc: `lua.h`, `lauxlib.h`
+and everything `stdio.h` drags in. The remaining friction is that the
+`linux-headers` root has to be named with `--system-include-root`, because it
+is a separate store path the compiler does not report.
+
+Widening this also exposed a FOL-side bug of my own making. Resolving a handle
+as "the one pointer parameter" skipped the pointers named in `handle_borrows`
+but not the ones named by every *other* key, so `lua_pushstring(lua_State *,
+const char *)` and `lua_tolstring(lua_State *, int, size_t *)` were both
+refused as ambiguous about a fact the overlay had already stated. The rule is
+now "the handle is the one pointer nothing else claims", over strings, nulled
+slots, buffers, callbacks, out-parameters and borrowed handles alike.
 
 **B2 is closed.** GERC refused the *declaration* `typedef struct T T;` as an
 opaque record in a by-value Rust position. The target of a typedef is a name
@@ -466,7 +495,8 @@ chosen for what it exercises, in increasing order of demand:
   **"selected source closure has 1 blocker(s)"**, against 96,000 lines. FOL had
   `blockers()` and discarded it. Each diagnostic is now printed with the header
   line it came from, which is the only reason this milestone made progress.
-  `defines = {"Z_SOLO"}` skips the block.
+  `defines = {"Z_SOLO"}` used to skip the block; PARC evaluates the conditional
+  now (B11), so zlib binds as it ships.
 
   **`compress`/`uncompress` still cannot cross.** Their `uLongf *destLen` is an
   in/out length pointer — capacity in, actual out — and the buffer pairing
@@ -522,8 +552,9 @@ answers matching the published constants — 907060870 and 103547413 for
 
 **Two do not, and for one reason rather than many.** PARC rejects a *whole
 header* for constructs in declarations FOL never selects. zlib escaped through
-`Z_SOLO`; SQLite and Lua have no equivalent, because what they use is
-`va_list`, which nearly every non-trivial C library has somewhere.
+`Z_SOLO`, and no longer needs even that; SQLite and Lua have no equivalent,
+because what they use is `va_list`, which nearly every non-trivial C library
+has somewhere.
 
 Three sibling-side limits blocked real headers, and they compounded — any one
 refused a header entirely:
@@ -531,7 +562,7 @@ refused a header entirely:
 | Limit | Seen in | State |
 |---|---|---|
 | `__builtin_va_list` unmodelled | SQLite, Lua | moot — recovery scopes to the declaration it destroyed; `sqlite3.h` binds |
-| conditional outside the exact subset (`PARC-E2113`) | zlib's `zconf.h`, glibc's `bits/wchar.h` | **open**, and still package-scoped |
+| conditional outside the exact subset (`PARC-E2113`) | zlib's `zconf.h`, glibc's `bits/wchar.h`, Lua's `luaconf.h` | **closed** in PARC (B11) |
 | alias to an opaque record (B2) | SQLite, Lua | fixed in GERC |
 
 **The highest-value change is not in FOL.** It is for a declaration PARC cannot
