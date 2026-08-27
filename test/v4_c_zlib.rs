@@ -242,9 +242,13 @@ fn a_blocked_header_names_the_lines_that_blocked_it() {
 /// is outside every configured mapping root"*. Every real header that includes
 /// a system header hit it.
 ///
-/// The proof that the root is now readable is the logical path in the
-/// diagnostic: `system0/stdarg.h`. What follows -- PARC refusing
-/// `__builtin_va_list` -- is a separate limit, recorded in `plan/V4_GAPS.md`.
+/// The header also declares a `va_list` routine the overlay does not select.
+/// PARC cannot model `__builtin_va_list`, and that used to reject the whole
+/// header over a declaration nobody asked for; it is now scoped to that
+/// declaration, so the selected routine binds beside it.
+///
+/// That is also why this no longer reads the logical root name out of the
+/// failure text: there is no failure left to read.
 #[test]
 fn a_system_include_root_is_reachable() {
     let Some((compiler, temp, _)) = require_or_skip() else {
@@ -330,7 +334,19 @@ fn a_system_include_root_is_reachable() {
         "a declared system include root must have a mapping rule:\n{output}"
     );
     assert!(
-        output.contains("system0/"),
-        "the diagnostic should show the root was read under its logical name:\n{output}"
+        output.contains("bound 1 routine(s)"),
+        "the selected routine binds beside an unselected `va_list` neighbour:\n{output}"
+    );
+
+    // The root reached the manifest as the author wrote it, which is what the
+    // scan is reproducible against. Its *logical* name is an internal identity
+    // that surfaces only when a file from the root contributes a declaration or
+    // a diagnostic; the mapping rule's existence is what the absence of
+    // "outside every configured mapping root" above proves.
+    let manifest = std::fs::read_to_string(root.join("interop/p.folabi.json"))
+        .expect("the bind should have written a manifest");
+    assert!(
+        manifest.contains(&*gcc_include.to_string_lossy()),
+        "the declared system root should be recorded among the scan's inputs"
     );
 }
