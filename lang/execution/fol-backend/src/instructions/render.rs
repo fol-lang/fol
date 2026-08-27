@@ -2025,6 +2025,32 @@ fn buffer_is_mutable(
     )
 }
 
+/// One position in a trampoline's `extern "C"` signature.
+///
+/// Everywhere else a handle is `rt::FolHandle`, and values convert across the
+/// adapter boundary with `as_raw`. Here there is no value to convert: this
+/// signature and the adapter's parameter must be the *same* Rust type or
+/// neither compiles, because Rust does not cast between function-pointer types
+/// and this tree contains no `transmute`.
+///
+/// The adapter re-exports the provider's own pointee under a name derived from
+/// the domain, and this spells that -- reached through the adapter crate, which
+/// is the only one the generated crate depends on.
+fn extern_signature_type(
+    type_table: &fol_lower::LoweredTypeTable,
+    type_id: fol_lower::LoweredTypeId,
+) -> BackendResult<String> {
+    match type_table.get(type_id) {
+        Some(fol_lower::LoweredType::ForeignHandle { alias, domain }) => Ok(format!(
+            "*mut {}::{}::{}",
+            crate::mangle::FOREIGN_ADAPTER_CRATE,
+            crate::mangle::foreign_adapter_module_name(alias),
+            fol_abi::handle_pointee_alias(domain),
+        )),
+        _ => crate::types::render_rust_type(type_table, type_id),
+    }
+}
+
 /// The `extern "C"` shim a provider calls back through.
 ///
 /// C takes a bare function pointer, and a Rust closure is not one: it carries
@@ -2068,18 +2094,37 @@ fn render_callback_trampoline(
     let mut params = Vec::new();
     let mut forwarded = Vec::new();
     for (index, param) in signature.params.iter().enumerate() {
-        let rendered = crate::types::render_rust_type(type_table, *param)?;
+        let rendered = extern_signature_type(type_table, *param)?;
         params.push(format!("__fol_a{index}: {rendered}"));
-        forwarded.push(format!("__fol_a{index}"));
+        // A handle arrives as the provider's own pointer and the closure takes
+        // FOL's. Adopting rather than cloning would owe a release the provider
+        // still owns, so it is rebuilt as the borrowed view the closure needs.
+        forwarded.push(match type_table.get(*param) {
+            Some(fol_lower::LoweredType::ForeignHandle { .. }) => {
+                format!("rt::FolHandle::from_raw(__fol_a{index}.cast())")
+            }
+            _ => format!("__fol_a{index}"),
+        });
     }
     let params = params.join(", ");
     let forwarded = forwarded.join(", ");
     let result = match signature.return_type {
-        Some(return_type) => format!(
-            " -> {}",
-            crate::types::render_rust_type(type_table, return_type)?
-        ),
+        Some(return_type) => format!(" -> {}", extern_signature_type(type_table, return_type)?),
         None => String::new(),
+    };
+    // The closure hands back FOL's handle; the provider is waiting for its own
+    // pointer. Same address, and the cast is on a value, which is the whole
+    // reason the signatures had to agree first.
+    let result_cast = match signature.return_type {
+        Some(return_type)
+            if matches!(
+                type_table.get(return_type),
+                Some(fol_lower::LoweredType::ForeignHandle { .. })
+            ) =>
+        {
+            ".as_raw().cast()"
+        }
+        _ => "",
     };
 
     // The symbol as a Rust string literal, so the runtime message names the
@@ -2134,7 +2179,7 @@ fn render_callback_trampoline(
          \x20       }};\n\
          \x20       match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| \
          __fol_closure({forwarded}))) {{\n\
-         \x20           Ok(__fol_value) => __fol_value,\n\
+         \x20           Ok(__fol_value) => __fol_value{result_cast},\n\
          \x20           Err(_) => rt::callback_panicked({named}),\n\
          \x20       }}\n\
          \x20   }}\n"

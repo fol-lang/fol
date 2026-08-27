@@ -421,7 +421,7 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
     // job is to prove one measured symbol survives to the final binary.
     let safe_layer = match overlay.as_ref() {
         Some(overlay) => {
-            let interface = crate::interface::project_imported_interface(
+            let (interface, pointees) = crate::interface::project_imported_interface(
                 &c_import.alias,
                 artifact.target.clone(),
                 &source,
@@ -430,8 +430,9 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
                 capability_model(artifact.fol_model),
             )
             .map_err(H7InteropError::ImportRejected)?;
-            let rendered = crate::adapter::render_adapter_module(&interface, H7_RAW_CRATE_NAME)
-                .map_err(H7InteropError::Adapter)?;
+            let rendered =
+                crate::adapter::render_adapter_module(&interface, H7_RAW_CRATE_NAME, &pointees)
+                    .map_err(H7InteropError::Adapter)?;
             SafeLayer::Adapters {
                 source: format!("pub use {H7_RAW_CRATE_NAME} as _raw;\n{rendered}").into_bytes(),
             }

@@ -10,8 +10,8 @@
 //! caller reaches the adapter, never the extern.
 
 use fol_abi::{
-    AbiScalar, AbiType, AbiTypeId, AbiTypeTable, ImportErrorConvention, ImportedInterface,
-    ImportedRoutine,
+    handle_pointee_alias, AbiScalar, AbiType, AbiTypeId, AbiTypeTable, ImportErrorConvention,
+    ImportedInterface, ImportedRoutine,
 };
 
 /// Render the adapter module for one import.
@@ -22,6 +22,7 @@ use fol_abi::{
 pub fn render_adapter_module(
     interface: &ImportedInterface,
     raw_crate: &str,
+    pointees: &crate::interface::HandlePointees,
 ) -> Result<String, AdapterError> {
     let mut rendered = String::new();
     rendered.push_str(&format!(
@@ -43,6 +44,17 @@ pub fn render_adapter_module(
         interface.alias,
         adapter_module_name(&interface.alias),
     ));
+
+    // The shared spelling, one per domain, before anything refers to it.
+    for (domain, provider) in pointees {
+        rendered.push_str(&format!(
+            "    pub use {raw_crate}::{provider} as {};\n",
+            handle_pointee_alias(domain)
+        ));
+    }
+    if !pointees.is_empty() {
+        rendered.push('\n');
+    }
 
     for routine in &interface.routines {
         // A buffer domain's release gets no adapter. FOL cannot call it -- it
@@ -554,6 +566,23 @@ fn rust_param_name(name: &str) -> String {
     }
 }
 
+/// One position inside a callback's signature.
+///
+/// A handle is `*mut c_void` everywhere else here, and the generated crate
+/// converts values across that with `as_raw`. Inside a function pointer there
+/// is no value to convert: the two signatures must be the *same Rust type* or
+/// neither compiles. Both sides therefore spell the re-exported provider type.
+fn callback_component(
+    types: &AbiTypeTable,
+    type_id: AbiTypeId,
+    symbol: &str,
+) -> Result<String, AdapterError> {
+    if let Some(AbiType::OpaqueHandle { name }) = types.get(type_id) {
+        return Ok(format!("*mut {}", handle_pointee_alias(name)));
+    }
+    rust_scalar(types, type_id, symbol)
+}
+
 fn rust_scalar(
     types: &AbiTypeTable,
     type_id: AbiTypeId,
@@ -640,12 +669,12 @@ fn rust_scalar(
                 } else {
                     rendered.push_str(", ");
                 }
-                rendered.push_str(&rust_scalar(types, *parameter, symbol)?);
+                rendered.push_str(&callback_component(types, *parameter, symbol)?);
             }
             rendered.push(')');
             if !matches!(types.get(*result), Some(AbiType::Void)) {
                 rendered.push_str(" -> ");
-                rendered.push_str(&rust_scalar(types, *result, symbol)?);
+                rendered.push_str(&callback_component(types, *result, symbol)?);
             }
             rendered.push('>');
             rendered
@@ -772,8 +801,8 @@ mod tests {
 
     #[test]
     fn an_infallible_adapter_calls_the_raw_symbol_directly() {
-        let rendered =
-            render_adapter_module(&scalar_interface(), "fol_raw").expect("adapters should render");
+        let rendered = render_adapter_module(&scalar_interface(), "fol_raw", &Default::default())
+            .expect("adapters should render");
 
         assert!(
             rendered.contains("pub fn add_one(value: i32) -> i32"),
@@ -787,8 +816,8 @@ mod tests {
 
     #[test]
     fn a_status_adapter_owns_the_out_storage_and_checks_before_reading_it() {
-        let rendered =
-            render_adapter_module(&scalar_interface(), "fol_raw").expect("adapters should render");
+        let rendered = render_adapter_module(&scalar_interface(), "fol_raw", &Default::default())
+            .expect("adapters should render");
 
         // The caller's signature has no out-parameter.
         assert!(
@@ -814,8 +843,8 @@ mod tests {
 
     #[test]
     fn an_unenumerated_status_is_a_failure_rather_than_a_success() {
-        let rendered =
-            render_adapter_module(&scalar_interface(), "fol_raw").expect("adapters should render");
+        let rendered = render_adapter_module(&scalar_interface(), "fol_raw", &Default::default())
+            .expect("adapters should render");
 
         // The catch-all arm must come last and must be the Err arm: treating an
         // unknown code as success would read uninitialized out storage.
@@ -826,8 +855,8 @@ mod tests {
 
     #[test]
     fn every_unsafe_call_is_inside_an_adapter() {
-        let rendered =
-            render_adapter_module(&scalar_interface(), "fol_raw").expect("adapters should render");
+        let rendered = render_adapter_module(&scalar_interface(), "fol_raw", &Default::default())
+            .expect("adapters should render");
 
         // Two routines, two unsafe blocks, no others.
         assert_eq!(rendered.matches("unsafe {").count(), 2, "got:\n{rendered}");
@@ -848,8 +877,8 @@ mod tests {
         // If either spelling moves, generated code stops resolving, so the two
         // are asserted equal here rather than left to agree by habit.
         assert_eq!(adapter_module_name("c_math"), "cimp__c_math");
-        let rendered =
-            render_adapter_module(&scalar_interface(), "fol_raw").expect("adapters should render");
+        let rendered = render_adapter_module(&scalar_interface(), "fol_raw", &Default::default())
+            .expect("adapters should render");
         assert!(
             rendered.contains("pub mod cimp__c_math {"),
             "got:\n{rendered}"
@@ -860,14 +889,55 @@ mod tests {
     fn a_c_parameter_named_for_a_rust_keyword_keeps_its_spelling() {
         let mut interface = scalar_interface();
         interface.routines[0].parameters[0].name = "type".to_string();
-        let rendered =
-            render_adapter_module(&interface, "fol_raw").expect("adapters should render");
+        let rendered = render_adapter_module(&interface, "fol_raw", &Default::default())
+            .expect("adapters should render");
 
         assert!(
             rendered.contains("pub fn add_one(r#type: i32)"),
             "a provider's parameter name is not ours to rename; got:\n{rendered}"
         );
         assert!(rendered.contains("(r#type)"), "got:\n{rendered}");
+    }
+
+    /// Inside a callback a handle is the re-exported provider type, not
+    /// `c_void`, and both crates derive that name the same way.
+    ///
+    /// Everywhere else a handle is an address the two sides cast between. In a
+    /// function pointer there is nothing to cast: the adapter's parameter and
+    /// the generated trampoline must be the *same* Rust type, or neither
+    /// compiles. `fol_abi::handle_pointee_alias` is what keeps the two
+    /// spellings from drifting, so this asserts the emitted text uses it.
+    #[test]
+    fn a_handle_inside_a_callback_uses_the_shared_provider_spelling() {
+        let mut interface = scalar_interface();
+        let handle = interface.types.intern(AbiType::OpaqueHandle {
+            name: "Widget".to_string(),
+        });
+        let callback = interface.types.intern(AbiType::Callback {
+            parameters: vec![handle],
+            result: handle,
+            context: false,
+        });
+        interface.routines[0].parameters[0].type_id = callback;
+
+        let pointees =
+            std::collections::BTreeMap::from([("Widget".to_string(), "Widget_9f2c".to_string())]);
+        let rendered = render_adapter_module(&interface, "fol_raw", &pointees)
+            .expect("a callback adapter should render");
+
+        let shared = fol_abi::handle_pointee_alias("Widget");
+        assert!(
+            rendered.contains(&format!("pub use fol_raw::Widget_9f2c as {shared};")),
+            "the provider's own type is re-exported once, got:\n{rendered}"
+        );
+        assert!(
+            rendered.contains(&format!("fn(*mut {shared}) -> *mut {shared}")),
+            "and the callback spells it on both sides, got:\n{rendered}"
+        );
+        assert!(
+            !rendered.contains("fn(*mut core::ffi::c_void) -> *mut core::ffi::c_void"),
+            "a handle in a callback must not fall back to c_void, got:\n{rendered}"
+        );
     }
 
     /// A handle crosses as a bare address, cast at the raw call in both
@@ -886,8 +956,8 @@ mod tests {
         interface.routines[0].result = handle;
         interface.routines[0].parameters[0].type_id = handle;
 
-        let rendered =
-            render_adapter_module(&interface, "fol_raw").expect("a handle adapter should render");
+        let rendered = render_adapter_module(&interface, "fol_raw", &Default::default())
+            .expect("a handle adapter should render");
         assert!(
             rendered.contains("pub fn add_one(value: *mut core::ffi::c_void)"),
             "got:\n{rendered}"
@@ -914,7 +984,7 @@ mod tests {
         interface.routines[0].result = record;
 
         assert_eq!(
-            render_adapter_module(&interface, "fol_raw"),
+            render_adapter_module(&interface, "fol_raw", &Default::default()),
             Err(AdapterError::UnsupportedType {
                 symbol: "c_math_add_one".to_string(),
                 detail: "a record type".to_string(),

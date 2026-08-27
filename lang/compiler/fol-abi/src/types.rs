@@ -258,3 +258,30 @@ impl AbiTypeTable {
         self.intern(AbiType::Scalar(AbiScalar::Int(width)))
     }
 }
+
+/// The type name a handle domain's provider-side pointee is re-exported under.
+///
+/// One address, three Rust types: `rt::FolHandle` in the generated crate,
+/// `*mut c_void` in the adapter, `*mut T` in GERC's raw crate. Values convert
+/// across those freely, and that is enough everywhere except inside a function
+/// pointer, where the two signatures must be the *same* type or neither
+/// compiles -- `as` does not convert function pointers, and this tree contains
+/// no `transmute`.
+///
+/// So the adapter, the only crate that can name GERC's type, re-exports it
+/// under this name, and the generated crate spells the same thing. Both derive
+/// it from the domain alone, which is why it lives here: the two callers are in
+/// different crates and a second spelling would be a second thing to disagree.
+pub fn handle_pointee_alias(domain: &str) -> String {
+    let sanitized: String = domain
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("__fol_pointee__{sanitized}")
+}

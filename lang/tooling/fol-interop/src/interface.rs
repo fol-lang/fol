@@ -31,7 +31,7 @@ pub fn project_imported_interface(
     bundle: &GenerationBundle,
     overlay: &AnnotationOverlay,
     model: CapabilityModel,
-) -> Result<ImportedInterface, Vec<ImportRejection>> {
+) -> Result<(ImportedInterface, HandlePointees), Vec<ImportRejection>> {
     let mut types = AbiTypeTable::new();
     let mut routines = Vec::new();
     let mut rejections = Vec::new();
@@ -80,13 +80,43 @@ pub fn project_imported_interface(
     }
 
     routines.sort_by(|left, right| left.symbol.cmp(&right.symbol));
-    Ok(ImportedInterface {
-        alias: alias.to_string(),
-        target,
-        types,
-        routines,
-    })
+    // Each domain's provider-side Rust type, so the adapter can re-export a
+    // name every crate on the path can spell. See `HandlePointees`.
+    let pointees = shapes
+        .handle_records
+        .iter()
+        .filter_map(|(declaration, domain)| {
+            let record = shapes.records.get(declaration)?;
+            Some((domain.clone(), record.rust_name().as_str().to_string()))
+        })
+        .collect();
+    Ok((
+        ImportedInterface {
+            alias: alias.to_string(),
+            target,
+            types,
+            routines,
+        },
+        pointees,
+    ))
 }
+
+/// Each handle domain's provider-side Rust type name, by domain.
+///
+/// A handle is the same machine address in all three generated crates and a
+/// different Rust *type* in each: FOL's `rt::FolHandle`, the adapter's
+/// `*mut c_void`, and GERC's `*mut T`. That is invisible until one appears
+/// inside a function pointer, where Rust's nominal typing makes the three
+/// spellings incompatible even though `FolHandle` is `repr(transparent)` over
+/// exactly the address the others carry.
+///
+/// No cast fixes it -- `as` does not convert between function-pointer types,
+/// and this tree contains no `transmute` -- so instead the adapter re-exports
+/// one name and the other crates spell that. This map is what it needs to do
+/// so, and it is carried beside the interface rather than inside it because
+/// the interface is also built from a parsed manifest, where no provider type
+/// is in scope and none is needed.
+pub type HandlePointees = std::collections::BTreeMap<String, String>;
 
 fn project_routine(
     function: &RustFunction,

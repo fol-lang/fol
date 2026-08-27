@@ -175,7 +175,9 @@ pub fn bind_c(request: BindCRequest<'_>) -> Result<ImportManifest, BindCError> {
     }
 
     let target_triple = request.target.as_str().to_string();
-    let interface = project_imported_interface(
+    // The pointee map matters only where adapters are generated; a manifest
+    // records the interface alone.
+    let (interface, _pointees) = project_imported_interface(
         request.alias,
         request.target,
         &source,

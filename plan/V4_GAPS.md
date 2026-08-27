@@ -47,7 +47,7 @@ Three verdicts matter and are not the same:
 | B3 | `typedef int32_t (*F)(void*, int32_t);` as a callback | ~~REFUSED~~ **closed** | FOL |
 | B4 | callback with no context (`int (*)(lua_State*)`) | ~~REFUSED~~ **closed** | FOL |
 | B5 | `const char *s` as a parameter | ~~unmountable~~ **closed** | FOL |
-| B6 | an opaque handle inside a callback signature | ~~REFUSED~~ **binds; unusable at the adapter** | FOL |
+| B6 | an opaque handle inside a callback signature | ~~REFUSED~~ **closed** | FOL |
 | B7 | a handle produced through a `T **` out-parameter | ~~unusable~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
@@ -72,19 +72,27 @@ both alias walks; a by-value *use* of the alias is still refused, because the
 alias walk recurses at the caller's position. `sqlite3.h` now binds, including
 `sqlite3` as a consumed/borrowed handle.
 
-**B6 is half closed.** The projection recognises it now: a `[handle.X]` table
+**B6 is closed.** The projection was the first half: a `[handle.X]` table
 names a domain and a destroy, never a C type, so nothing said which record `X`
 is. The destroy answers it -- a consumer's handle *is* its single pointer
 parameter, the rule the overlay already resolves consumers by -- and learning
 that once makes the record recognisable where no overlay key can reach, which
 is inside a callback signature.
 
-What remains is the adapter. FOL renders the handle `*mut c_void` and the
-provider declares `*mut T`; the ABI is identical but the two function-pointer
-types are not, `as` cannot bridge fn pointers, and this tree contains no
-`transmute` by choice. The fix is to name the provider's own alias for the
-callback rather than re-render its shape, which needs that alias plumbed into
-`AbiType::Callback`. Recorded as `BindsButUnusable`, which is what it is.
+The second half was the adapter, and it was not what it looked like. A handle
+is one address with three Rust spellings -- `rt::FolHandle` in the generated
+crate, `*mut c_void` in the adapter, `*mut T` in GERC's -- and `FolHandle` is
+`repr(transparent)` over exactly that address, so the ABI always agreed. Only
+Rust's nominal typing did not, and only inside a function pointer, where the
+signatures must be the same *type* rather than merely the same layout. There
+were two such mismatches, not one; the second was invisible because the anchor
+crate compiles first.
+
+No cast crosses it: `as` does not convert function pointers, and this tree
+contains no `transmute`. So the adapter -- the only crate that can name GERC's
+type -- re-exports it, and the generated crate spells the same name. Neither
+needs new data to do so: both derive it from the domain through
+`fol_abi::handle_pointee_alias`, which exists so the two cannot disagree.
 
 B6 was found by the row that was meant to cover B2's declarator half: a
 callback returning `T *` was refused with `[A1006] 'T' is incomplete` even where

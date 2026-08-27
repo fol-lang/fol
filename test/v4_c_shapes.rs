@@ -209,22 +209,13 @@ const SHAPES: &[Shape] = &[
     Shape { name: "handle_typedef_other_name", verdict: Verdict::Binds, overlay: HANDLE,
         header: "typedef struct T_s T; T *probe(int32_t s); void probe_free(T *t);",
         defs: "struct T_s { int32_t v; }; T *probe(int32_t s){ (void)s; return 0; } void probe_free(T *t){ (void)t; }" },
-    // A callback that hands the handle back. The *projection* half is done: the
-    // domain cannot be named per position inside a callback, so the record it
-    // points at is learned from the domain's own destroy -- a consumer's handle
-    // *is* its single pointer parameter. `lua_CFunction` and `sqlite3_exec`'s
-    // row callback are this shape.
-    //
-    // What remains is the adapter: FOL renders the handle `*mut c_void` and the
-    // provider declares `*mut T`, so the two function-pointer types differ.
-    // Same ABI, but `as` cannot bridge fn pointers and this tree contains no
-    // `transmute` by choice, so the fix is to name the provider's own alias
-    // rather than re-render the shape.
-    Shape { name: "handle_callback_returns_handle",
-        verdict: Verdict::BindsButUnusable(
-            "an opaque handle inside a callback signature",
-            "expected `T`, found `c_void`",
-        ),
+    // A callback that hands the handle back -- `lua_CFunction`, and
+    // `sqlite3_exec`'s row callback. Two halves had to meet. The domain cannot
+    // be named per position inside a callback, so the record it points at is
+    // learned from the domain's own destroy; and the handle is one address with
+    // three Rust spellings, which only matters inside a function pointer, where
+    // the signatures must be the same type rather than merely the same ABI.
+    Shape { name: "handle_callback_returns_handle", verdict: Verdict::Binds,
         overlay: HANDLE_MAKER,
         header: "typedef struct T T; typedef T *(*maker)(int32_t); \
                  T *probe(maker m); void probe_free(T *t);",

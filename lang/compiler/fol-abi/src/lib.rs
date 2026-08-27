@@ -52,7 +52,7 @@ pub use metadata::{
 };
 pub use sha256::{sha256, sha256_hex};
 pub use types::{
-    AbiEscape, AbiField, AbiMutability, AbiNullability, AbiOwnership, AbiScalar, AbiType,
-    AbiTypeId, AbiTypeTable, AbiVariant,
+    handle_pointee_alias, AbiEscape, AbiField, AbiMutability, AbiNullability, AbiOwnership,
+    AbiScalar, AbiType, AbiTypeId, AbiTypeTable, AbiVariant,
 };
 pub use verify::{verify_export_set, verify_type, verify_type_at, AbiPosition, CandidateType};
