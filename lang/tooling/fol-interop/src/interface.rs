@@ -1036,6 +1036,29 @@ struct Shapes<'a> {
     handle_records: std::collections::HashMap<parc::contract::DeclarationId, String>,
 }
 
+impl Shapes<'_> {
+    /// The declaration of a record by the name the header gives it.
+    ///
+    /// Only a borrow-only domain needs this: every other domain's record is
+    /// the pointee of its own destroy, which is measured rather than named.
+    fn record_named(&self, wanted: &str) -> Option<parc::contract::DeclarationId> {
+        // By the name the *header* gives it. An opaque record's projected Rust
+        // name carries a content hash, because two headers may each declare a
+        // `struct Ctx` that is not the same type -- so the overlay names what
+        // the C source says and the match is made here.
+        self.records
+            .iter()
+            .find(|(_, record)| {
+                record
+                    .source()
+                    .name()
+                    .is_some_and(|name| name.original == wanted)
+                    || record.rust_name().as_str() == wanted
+            })
+            .map(|(declaration, _)| *declaration)
+    }
+}
+
 /// The domain a declared borrowed-handle parameter belongs to.
 ///
 /// The overlay names the parameter; the header says which domain it is, because
@@ -1125,16 +1148,29 @@ fn collect_shapes<'a>(bundle: &'a GenerationBundle, overlay: &AnnotationOverlay)
         }
     }
 
-    // Each domain's record, read off its destroy. Done after the aliases are
-    // known, because a real header spells the destroy's parameter as the
-    // typedef (`void lua_close(lua_State *)`) rather than the tag.
+    // Each domain's record. Read off its destroy where there is one, because a
+    // real header spells that parameter as the typedef (`void lua_close(
+    // lua_State *)`) rather than the tag -- and read off the domain's own
+    // `record` key where there is not, which is how a borrow-only domain says
+    // which type it is.
     for domain in overlay.handles() {
+        if let Some(named) = domain.record.as_deref() {
+            if let Some(declaration) = shapes.record_named(named) {
+                shapes
+                    .handle_records
+                    .insert(declaration, domain.name.clone());
+            }
+            continue;
+        }
+        let Some(destroy_symbol) = domain.destroy.as_deref() else {
+            continue;
+        };
         let Some(destroy) = bundle
             .projection()
             .items()
             .iter()
             .find_map(|item| match item {
-                RustItem::Function(function) if function.link_name() == domain.destroy => {
+                RustItem::Function(function) if function.link_name() == destroy_symbol => {
                     Some(function)
                 }
                 _ => None,
@@ -1145,7 +1181,7 @@ fn collect_shapes<'a>(bundle: &'a GenerationBundle, overlay: &AnnotationOverlay)
         // Only the pointers the destroy's own overlay has not accounted for:
         // a destroy that is also handed another domain's handle names it, and
         // that name is what keeps its own handle unambiguous.
-        let claimed = overlay.routine(&domain.destroy);
+        let claimed = domain.destroy.as_deref().and_then(|d| overlay.routine(d));
         let pointers: Vec<&RustType> = destroy
             .parameters()
             .iter()

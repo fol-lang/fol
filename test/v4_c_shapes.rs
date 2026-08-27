@@ -213,6 +213,17 @@ const STATUS_RECORD_OUT: &str = "[routine.probe]\nerror = \"status\"\n\
 // the record. Resolving a handle by "is this a pointer" has to look through
 // the alias, or every library spelled this way has no pointer parameters at
 // all.
+// A domain the caller never releases. `sqlite3_context` and `sqlite3_value`
+// are the shape -- SQLite hands them to a user function and reclaims them --
+// and between them they carry a fifth of SQLite's API. With no destroy to read
+// the record off, the domain says which type it is.
+const NO_DESTROY_DOMAIN: &str = "[handle.T]\nrecord = \"T\"\n\n\
+     [routine.probe]\nerror = \"infallible\"\nhandle_borrows = [\"t\"]\n";
+// The same domain claiming ownership it cannot have: no release exists, so a
+// producer would hand FOL a resource it can never give back.
+const BORROW_ONLY_OWNED: &str = "[handle.T]\nrecord = \"T\"\n\n\
+     [routine.probe]\nerror = \"infallible\"\nhandle = \"T\"\n\
+     handle_role = \"produces\"\n";
 const HANDLE_TYPEDEF_POINTER: &str = "[handle.T]\ndestroy = \"probe_free\"\n\n\
      [routine.make]\nerror = \"infallible\"\nhandle = \"T\"\n\
      handle_role = \"produces\"\n\n\
@@ -283,6 +294,15 @@ const SHAPES: &[Shape] = &[
                void probe_free(T *t){ (void)t; }" },
     // expat's spelling, and libxml2's, and X11's. `typedef struct S *H;` makes
     // the handle an alias to a pointer rather than a pointer to an alias.
+    // No destroy anywhere: the provider owns it and reclaims it itself.
+    Shape { name: "handle_borrow_only_domain", verdict: Verdict::Binds,
+        overlay: NO_DESTROY_DOMAIN,
+        header: "typedef struct T T; int32_t probe(T *t);",
+        defs: "struct T { int32_t v; }; int32_t probe(T *t){ (void)t; return 0; }" },
+    Shape { name: "handle_borrow_only_cannot_be_owned",
+        verdict: Verdict::Refused("can only be borrowed"), overlay: BORROW_ONLY_OWNED,
+        header: "typedef struct T T; T *probe(int32_t v);",
+        defs: "struct T { int32_t v; }; T *probe(int32_t v){ (void)v; return 0; }" },
     Shape { name: "handle_typedef_to_pointer", verdict: Verdict::Binds,
         overlay: HANDLE_TYPEDEF_POINTER,
         header: "typedef struct S *T; T make(void); int32_t probe(T t); void probe_free(T t);",

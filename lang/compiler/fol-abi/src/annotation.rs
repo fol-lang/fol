@@ -120,7 +120,20 @@ pub struct HandleUse {
 pub struct HandleDomain {
     pub name: String,
     /// The exact C symbol that releases a handle of this domain.
-    pub destroy: String,
+    ///
+    /// Absent for a **borrow-only** domain: an opaque type the caller never
+    /// frees, because the provider owns it. `sqlite3_context` and
+    /// `sqlite3_value` are the shape -- SQLite hands them to a user function
+    /// and reclaims them itself -- and between them they carry a fifth of
+    /// SQLite's API. A domain with no destroy owes no release, so FOL may be
+    /// lent one and lend it on, and may never produce or consume one.
+    pub destroy: Option<String>,
+    /// The C record this domain's handle points at.
+    ///
+    /// Inferred from the destroy when there is one: a domain's record is the
+    /// pointee of its own release. A borrow-only domain has no release to read
+    /// it from, so it says which type it is.
+    pub record: Option<String>,
 }
 
 /// A routine's synchronous callback, named by the overlay.
@@ -483,6 +496,12 @@ pub enum AnnotationError {
         domain: String,
         destroy: String,
     },
+    /// A routine claims to own a handle of a domain that has no release.
+    BorrowOnlyHandleOwned {
+        symbol: String,
+        domain: String,
+        role: &'static str,
+    },
 }
 
 impl AnnotationError {
@@ -633,6 +652,16 @@ impl std::fmt::Display for AnnotationError {
                 "routine '{symbol}' consumes handle domain '{domain}', whose declared destroy is '{destroy}'; \
                  a domain has exactly one release"
             ),
+            Self::BorrowOnlyHandleOwned {
+                symbol,
+                domain,
+                role,
+            } => write!(
+                f,
+                "routine '{symbol}' declares handle_role = \"{role}\" for domain '{domain}', which \
+                 names no destroy; a domain with no release owes none, so it can only be \
+                 borrowed"
+            ),
         }
     }
 }
@@ -691,7 +720,7 @@ struct Parser<'a> {
     version: Option<u32>,
     order: Vec<String>,
     pending: BTreeMap<String, PendingRoutine>,
-    handles: BTreeMap<String, Option<String>>,
+    handles: BTreeMap<String, (Option<String>, Option<String>)>,
     buffers: BTreeMap<String, Option<String>>,
     current: Option<Table>,
 }
@@ -743,7 +772,7 @@ impl<'a> Parser<'a> {
                     domain: domain.to_string(),
                 });
             }
-            self.handles.insert(domain.to_string(), None);
+            self.handles.insert(domain.to_string(), (None, None));
             self.current = Some(Table::Handle(domain.to_string()));
             return Ok(());
         }
@@ -827,20 +856,25 @@ impl<'a> Parser<'a> {
 
         let symbol = match table {
             Table::Handle(domain) => {
-                if key != "destroy" {
+                if key != "destroy" && key != "record" {
                     return Err(AnnotationError::UnknownKey {
                         line,
                         key: key.to_string(),
                     });
                 }
-                let destroy = parse_string(value).ok_or(AnnotationError::MalformedLine { line })?;
-                if !is_c_identifier(&destroy) {
+                let named = parse_string(value).ok_or(AnnotationError::MalformedLine { line })?;
+                if !is_c_identifier(&named) {
                     return Err(AnnotationError::InvalidSymbol {
                         line,
-                        symbol: destroy,
+                        symbol: named,
                     });
                 }
-                self.handles.insert(domain, Some(destroy));
+                let slot = self.handles.entry(domain).or_insert((None, None));
+                if key == "destroy" {
+                    slot.0 = Some(named);
+                } else {
+                    slot.1 = Some(named);
+                }
                 return Ok(());
             }
             Table::Buffer(domain) => {
@@ -1013,17 +1047,29 @@ impl<'a> Parser<'a> {
         }
 
         let mut handles = BTreeMap::new();
-        for (name, destroy) in self.handles {
-            let destroy = destroy.ok_or(AnnotationError::MissingKey {
-                symbol: name.clone(),
-                key: "destroy",
-            })?;
-            handles.insert(name.clone(), HandleDomain { name, destroy });
+        for (name, (destroy, record)) in self.handles {
+            // One of the two, because either alone identifies the type: a
+            // destroy's pointee is the domain's record, and a borrow-only
+            // domain has no destroy to read it from, so it names the record.
+            if destroy.is_none() && record.is_none() {
+                return Err(AnnotationError::MissingKey {
+                    symbol: name.clone(),
+                    key: "destroy",
+                });
+            }
+            handles.insert(
+                name.clone(),
+                HandleDomain {
+                    name,
+                    destroy,
+                    record,
+                },
+            );
         }
 
-        // The three cross-checks that make a handle domain trustworthy. Each
-        // catches an overlay that would compile into a program owing a release
-        // it cannot perform.
+        // The cross-checks that make a handle domain trustworthy. Each catches
+        // an overlay that would compile into a program owing a release it
+        // cannot perform -- or claiming ownership of something it never had.
         for routine in routines.values() {
             let Some(use_) = &routine.handle else {
                 continue;
@@ -1034,19 +1080,35 @@ impl<'a> Parser<'a> {
                     domain: use_.domain.clone(),
                 });
             };
-            if use_.role == HandleRole::Consumes && domain.destroy != routine.symbol {
+            let Some(destroy) = domain.destroy.as_ref() else {
+                // No release exists, so nothing can own one of these. A
+                // producer would hand FOL a resource with no way to give it
+                // back, and a consumer would call a destroy that is not there.
+                if use_.role != HandleRole::Borrows {
+                    return Err(AnnotationError::BorrowOnlyHandleOwned {
+                        symbol: routine.symbol.clone(),
+                        domain: domain.name.clone(),
+                        role: use_.role.as_str(),
+                    });
+                }
+                continue;
+            };
+            if use_.role == HandleRole::Consumes && *destroy != routine.symbol {
                 return Err(AnnotationError::ConsumerIsNotTheDestroy {
                     symbol: routine.symbol.clone(),
                     domain: domain.name.clone(),
-                    destroy: domain.destroy.clone(),
+                    destroy: destroy.clone(),
                 });
             }
         }
         for domain in handles.values() {
-            let Some(destroy) = routines.get(&domain.destroy) else {
+            let Some(named) = domain.destroy.as_ref() else {
+                continue;
+            };
+            let Some(destroy) = routines.get(named) else {
                 return Err(AnnotationError::UnboundDestroy {
                     domain: domain.name.clone(),
-                    destroy: domain.destroy.clone(),
+                    destroy: named.clone(),
                 });
             };
             let consumes = destroy.handle.as_ref().is_some_and(|use_| {
@@ -1055,7 +1117,7 @@ impl<'a> Parser<'a> {
             if !consumes {
                 return Err(AnnotationError::DestroyRoleMismatch {
                     domain: domain.name.clone(),
-                    destroy: domain.destroy.clone(),
+                    destroy: named.clone(),
                 });
             }
         }
@@ -1670,7 +1732,7 @@ effects = ["allocates"]
         let overlay = AnnotationOverlay::parse(HANDLE_OVERLAY).expect("overlay should parse");
 
         let domain = overlay.handle("Widget").expect("the domain is declared");
-        assert_eq!(domain.destroy, "widget_free");
+        assert_eq!(domain.destroy.as_deref(), Some("widget_free"));
 
         let roles: Vec<(&str, HandleRole)> = overlay
             .routines()

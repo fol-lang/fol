@@ -199,11 +199,18 @@ impl ImportedInterface {
 
     /// Every handle domain this interface produces, in name order.
     pub fn handle_domains(&self) -> Vec<&str> {
+        // Every domain that appears in a *signature*, not only those a routine
+        // names with `handle_role`. A borrow-only domain names no role
+        // anywhere -- it is only ever lent, through `handle_borrows` or a
+        // callback parameter -- and mounting by role alone left its type
+        // unresolvable at the very places it is used.
         let mut domains: Vec<&str> = self
-            .routines
+            .types
             .iter()
-            .filter_map(|routine| routine.handle.as_ref())
-            .map(|use_| use_.domain.as_str())
+            .filter_map(|(_, ty)| match ty {
+                crate::types::AbiType::OpaqueHandle { name } => Some(name.as_str()),
+                _ => None,
+            })
             .collect();
         domains.sort_unstable();
         domains.dedup();
