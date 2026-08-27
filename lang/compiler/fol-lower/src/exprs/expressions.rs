@@ -741,6 +741,7 @@ fn lower_expression_observed_inner(
             source_unit_id,
             scope_id,
             LoweredUnaryOp::Neg,
+            expected_type,
             operand,
         ),
         AstNode::UnaryOp {
@@ -756,6 +757,7 @@ fn lower_expression_observed_inner(
             source_unit_id,
             scope_id,
             LoweredUnaryOp::Not,
+            None,
             operand,
         ),
         AstNode::UnaryOp {
@@ -3122,9 +3124,14 @@ fn lower_unary_op(
     source_unit_id: SourceUnitId,
     scope_id: ScopeId,
     op: LoweredUnaryOp,
+    expected_type: Option<LoweredTypeId>,
     operand: &AstNode,
 ) -> Result<LoweredValue, LoweringError> {
-    let operand_val = lower_expression(
+    // The width reaches the literal through here. `-1` is unary minus over a
+    // bare `1`, which defaults to `int` on its own, so without this the
+    // operand is lowered 64 bits wide and no negative sized-int literal
+    // survives to the backend.
+    let operand_val = lower_expression_expected(
         typed_package,
         type_table,
         checked_type_map,
@@ -3133,6 +3140,10 @@ fn lower_unary_op(
         cursor,
         source_unit_id,
         scope_id,
+        match op {
+            LoweredUnaryOp::Neg => expected_type,
+            LoweredUnaryOp::Not => None,
+        },
         operand,
     )?;
     let result_type = match op {

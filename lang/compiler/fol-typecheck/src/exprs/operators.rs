@@ -1304,7 +1304,15 @@ pub(crate) fn type_unary_op(
         return Ok(TypedExpr::value(borrowed));
     }
 
-    let operand_raw = type_node(typed, resolved, context, operand)?;
+    // A negative literal has no other spelling: `-1` is unary minus over `1`,
+    // so the width the context asked for has to reach the operand or every
+    // sized-int literal below zero is unwritable.
+    let operand_raw = match op {
+        UnaryOperator::Neg => {
+            super::type_node_with_expectation(typed, resolved, context, operand, expected_type)?
+        }
+        _ => type_node(typed, resolved, context, operand)?,
+    };
     let operand_expr = plain_value_expr(
         typed,
         context,

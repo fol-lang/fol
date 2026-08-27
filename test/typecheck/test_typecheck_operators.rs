@@ -302,3 +302,39 @@ fn nested_arithmetic_typechecks() {
     )]);
     assert!(!typed.type_table().is_empty());
 }
+
+/// A negative literal takes the width the context asked for.
+///
+/// `-1` is unary minus over a bare `1`, and a bare int literal is `int` on its
+/// own -- so without threading the expectation to the operand, no sized-int
+/// literal below zero could be written at all.
+#[test]
+fn a_negative_literal_takes_the_expected_width() {
+    let typed = typecheck_fixture_folder(&[(
+        "main.fol",
+        "fun[] main(): int = {\n\
+        \x20    var a: int[32] = -1;\n\
+        \x20    var b: int[16] = -300;\n\
+        \x20    var c: int[64] = -2;\n\
+        \x20    return 0;\n\
+         };\n",
+    )]);
+    assert!(!typed.type_table().is_empty());
+}
+
+/// An unsigned width has no negative values, and says so at the literal.
+#[test]
+fn a_negative_literal_is_refused_at_an_unsigned_width() {
+    let errors = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        "fun[] main(): int = {\n\
+        \x20    var a: int[u32] = -1;\n\
+        \x20    return 0;\n\
+         };\n",
+    )]);
+
+    assert!(
+        errors.iter().any(|error| error.to_string().contains("u32")),
+        "the refusal should name the unsigned width, got: {errors:?}"
+    );
+}

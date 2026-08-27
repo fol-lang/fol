@@ -1340,3 +1340,38 @@ fn index_faults_present_as_branded_fol_runtime_faults() {
     );
     std::fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn negative_literals_reach_the_backend_at_their_declared_width() {
+    // Typecheck and lowering both have to carry the width to the operand.
+    // Fixing only the first left `-1: int[32]` lowered 64 bits wide and rustc
+    // refused the assignment, so the proof is that it runs, not that it checks.
+    let root = write_hosted_app(
+        "v3_negative_width_literals",
+        "use std: pkg = {\"std\"};\n\
+             fun[] main(): int = {\n\
+             \x20   var a: int[32] = -1;\n\
+             \x20   var b: int[16] = -300;\n\
+             \x20   var c: int[64] = -70000;\n\
+             \x20   var zero32: int[32] = 0;\n\
+             \x20   var zero16: int[16] = 0;\n\
+             \x20   var zero64: int[64] = 0;\n\
+             \x20   var sum: int = 0;\n\
+             \x20   when(.lt(a, zero32)) {\n\
+             \x20       case(true) { sum = sum + 1; }\n\
+             \x20       * { sum = sum; }\n\
+             \x20   };\n\
+             \x20   when(.lt(b, zero16)) {\n\
+             \x20       case(true) { sum = sum + 2; }\n\
+             \x20       * { sum = sum; }\n\
+             \x20   };\n\
+             \x20   when(.lt(c, zero64)) {\n\
+             \x20       case(true) { sum = sum + 4; }\n\
+             \x20       * { sum = sum; }\n\
+             \x20   };\n\
+             \x20   return std::io::echo_int(sum);\n\
+             };\n",
+    );
+    assert_successful_stdout(&root, "7\n");
+    std::fs::remove_dir_all(root).ok();
+}
