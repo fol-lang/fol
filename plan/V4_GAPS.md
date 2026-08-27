@@ -49,6 +49,8 @@ Three verdicts matter and are not the same:
 | B5 | `const char *s` as a parameter | ~~unmountable~~ **closed** | FOL |
 | B6 | an opaque handle inside a callback signature | ~~REFUSED~~ **closed** | FOL |
 | B7 | a handle produced through a `T **` out-parameter | ~~unusable~~ **closed** | FOL |
+| B8 | a routine touching two handle domains at once | ~~REFUSED~~ **closed** | FOL |
+| B9 | a `T **` slot the provider says to leave null | ~~unusable~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -64,6 +66,41 @@ the status mapping.
 
 Still out of reach for a non-handle pointee: `char **` and `struct foo **`
 (the `pointer_to_pointer` row) have no domain to say what the pointee is.
+
+**B8 is closed**, and it is what turned SQLite from a database FOL can open
+into one FOL can query. `sqlite3_prepare_v2` is handed a connection and
+produces a statement; libgit2 spells nearly its whole API that way. Two things
+were wrong. The second handle was an incomplete record nothing may read
+through, which `handle_borrows` now declares -- naming only the *parameters*,
+because which domain each belongs to is measured from that domain's own
+destroy. And borrow-ness was a property of the whole *routine*: the lent handle
+was passed by value, so `st_make([bor]db)` consumed `db`, left the caller
+holding null, and the next call through it segfaulted. It is decided per
+parameter now -- a routine consumes at most one handle, the one its
+`handle_role = "consumes"` names, and everything else it is handed is a loan.
+Resolving a handle by "exactly one pointer parameter" had to learn about the
+declared ones too, in both places that rule appears.
+
+**B9 is closed.** `sqlite3_prepare_v2` also takes `const char **pzTail`, a slot
+SQLite's own documentation says to leave null. That is `pass_null`: the
+parameter leaves FOL's signature entirely and the adapter passes a null typed
+by the provider's own declaration. Only a pointer may be declared this way, and
+it is interface rather than provenance -- adding or removing one invalidates
+every caller. It is not a way to skip a parameter FOL cannot spell; it says the
+provider is being given nothing.
+
+`examples/v4_c_sqlite` now runs `SELECT 6*7` and reads 42 back: open, prepare
+across two domains, step, read the column, finalize, close -- with both handles
+proved released exactly once on every path.
+
+Two language holes surfaced on the way, neither of them about C. SQLite's
+`nByte` is `-1` for "read to the NUL", and **no negative sized-int literal was
+writable at all**: `-1` is unary minus over a bare `1`, the expected width never
+reached the operand, and both typecheck and lowering had to carry it. Separately
+the backend rendered every float constant as `f64::from_bits(..)`, so **no
+`flt[32]` literal compiled**, positive or negative. Both are guarded by runtime
+proofs rather than by checks, because in each case the first half of the fix
+type-checked and still would not build.
 
 **B2 is closed.** GERC refused the *declaration* `typedef struct T T;` as an
 opaque record in a by-value Rust position. The target of a typedef is a name

@@ -28,3 +28,39 @@ handle_role = "borrows"
 error = "infallible"
 handle = "sqlite3"
 handle_role = "consumes"
+
+# A statement is a second domain, prepared *from* a connection. The connection
+# is lent, not given -- `handle_borrows` is what says so, and it is why the
+# routine can name two domains without either being chosen by position.
+#
+# `pzTail` is where SQLite would report the unused tail of the SQL. Its own
+# documentation says to pass NULL when there is none, and there is none here:
+# one statement, one string. FOL never sees the slot.
+[handle.sqlite3_stmt]
+destroy = "sqlite3_finalize"
+
+[routine.sqlite3_prepare_v2]
+error = "status"
+status_ok = [0]
+status_error = [1]
+out = "ppStmt"
+string = ["zSql"]
+handle = "sqlite3_stmt"
+handle_role = "produces"
+handle_borrows = ["db"]
+pass_null = ["pzTail"]
+
+[routine.sqlite3_step]
+error = "infallible"
+handle = "sqlite3_stmt"
+handle_role = "borrows"
+
+[routine.sqlite3_column_int]
+error = "infallible"
+handle = "sqlite3_stmt"
+handle_role = "borrows"
+
+[routine.sqlite3_finalize]
+error = "infallible"
+handle = "sqlite3_stmt"
+handle_role = "consumes"

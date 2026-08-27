@@ -1,20 +1,29 @@
-// FOL holding a real SQLite connection. SQLite's own header, unmodified, and
-// the system's own `libsqlite3.a`.
+// FOL running a query against a real SQLite. SQLite's own header, unmodified,
+// and the system's own `libsqlite3.a`.
 //
 // zlib proved a header FOL did not choose could be read. This proves its
-// central value can be held. A connection is `typedef struct sqlite3 sqlite3;`
-// -- the spelling every real C library uses for a handle -- and it arrives
-// through a `sqlite3 **` out-parameter rather than as a result:
+// central values can be held and used together. A connection is `typedef
+// struct sqlite3 sqlite3;` -- the spelling every real C library uses for a
+// handle -- and it arrives through a `sqlite3 **` out-parameter rather than as
+// a result:
 //
 //     int sqlite3_open(const char *filename, sqlite3 **ppDb);
 //
-// FOL never passes `ppDb`. The status convention hides it, the adapter owns
-// the storage, and the handle is only read for a status the overlay called
-// success. On this side it is a linear resource: consumed exactly once, on
-// every path, by the destroy its domain names.
+// A statement is a second domain, and preparing one is the shape that makes
+// the boundary real: the connection is *lent* while the statement is produced.
+//
+//     int sqlite3_prepare_v2(sqlite3 *db, const char *zSql, int nByte,
+//                            sqlite3_stmt **ppStmt, const char **pzTail);
+//
+// FOL passes neither `ppStmt` nor `pzTail`. The status convention hides the
+// first, the overlay nulls the second -- SQLite's own documentation says to --
+// and the adapter owns both slots. On this side both handles are linear
+// resources: consumed exactly once, on every path, by the destroy their domain
+// names, and a borrow cannot stand in for either.
 //
 // The answers do not depend on SQLite's version. `sqlite3_total_changes` on a
-// fresh connection is zero in every SQLite ever shipped.
+// fresh connection is zero in every SQLite ever shipped, and `SELECT 6*7` is
+// 42 in all of them.
 
 use std: pkg = {"std"};
 use sq: pkg = {"sq"};
@@ -34,7 +43,31 @@ fun[] main(): int / str = {
         * { std::io::echo_int(0); }
     };
 
-    // The one consumption. Reading `db` after this is a compile error.
+    // Two domains in one call. `db` is lent for the duration; `st` is a new
+    // linear resource this routine now owes a release for. `-1` is SQLite's
+    // "read to the terminating NUL".
+    var sql: str = "SELECT 6*7";
+    var st: sq::sqlite3_stmt =
+        sq::sqlite3_prepare_v2([bor]db, [bor]sql, -1) || report "sqlite3_prepare_v2 failed";
+
+    var rc: int[32] = sq::sqlite3_step([bor]st);
+    var row: int[32] = 100;
+    when(.eq(rc, row)) {
+        case(true) {
+            var first: int[32] = 0;
+            var answer: int[32] = sq::sqlite3_column_int([bor]st, first);
+            var product: int[32] = 42;
+            when(.eq(answer, product)) {
+                case(true) { std::io::echo_int(42); }
+                * { std::io::echo_int(0); }
+            };
+        }
+        * { std::io::echo_int(0); }
+    };
+
+    // The two consumptions. Reading either after its own is a compile error,
+    // and finalizing the statement is owed whether the step found a row or not.
+    var closed: int[32] = sq::sqlite3_finalize([mov]st);
     sq::sqlite3_close([mov]db);
     std::io::echo_int(7);
     return 0;

@@ -159,9 +159,10 @@ const BIND_ARGS: &[&str] = &[
     "interop/sq.folabi.json",
 ];
 
-/// FOL opens a real database, holds the handle, and gives it back.
+/// FOL opens a real database, runs a query through it, and gives both handles
+/// back.
 #[test]
-fn fol_opens_a_real_sqlite_database_and_closes_it() {
+fn fol_queries_a_real_sqlite_database_and_closes_it() {
     let Some((compiler, temp, archive)) = require_or_skip() else {
         eprintln!("skipping: no C toolchain or no system SQLite");
         return;
@@ -173,22 +174,29 @@ fn fol_opens_a_real_sqlite_database_and_closes_it() {
     let (ok, output) = run_folc(&root, &compiler, &temp, BIND_ARGS);
     assert!(ok, "binding real SQLite should succeed:\n{output}");
     assert!(
-        output.contains("bound 3 routine(s)"),
-        "the handle's produce, borrow, and consume should bind:\n{output}"
+        output.contains("bound 7 routine(s)"),
+        "both domains -- produce, borrow, consume, and a prepare that spans them \
+         -- should bind:\n{output}"
     );
 
     let (_, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
-    // 5 is the borrow reading zero changes on a fresh connection; 7 is reached
-    // only after the destroy consumed the handle. Two markers rather than one,
-    // so a run that opened but never closed cannot pass.
-    assert!(
-        output.lines().any(|line| line.trim() == "5"),
-        "a borrowed handle should read zero changes on a fresh connection:\n{output}"
-    );
-    assert!(
-        output.lines().any(|line| line.trim() == "7"),
-        "the handle should reach its destroy:\n{output}"
-    );
+    // Three markers rather than one, so no partial run can pass: 5 is the
+    // borrow reading zero changes on a fresh connection, 42 is a row SQLite
+    // actually computed and FOL actually read, and 7 is reached only after
+    // both destroys consumed their handles.
+    for (marker, what) in [
+        (
+            "5",
+            "a borrowed handle should read zero changes on a fresh connection",
+        ),
+        ("42", "SELECT 6*7 should reach FOL as 42"),
+        ("7", "both handles should reach their destroy"),
+    ] {
+        assert!(
+            output.lines().any(|line| line.trim() == marker),
+            "{what}:\n{output}"
+        );
+    }
 }
 
 /// The status the provider reports is the status FOL reports.
