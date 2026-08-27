@@ -267,6 +267,93 @@ pub struct HeaderSearch {
     pub sysroot: Option<String>,
 }
 
+impl HeaderSearch {
+    /// Add the C compiler's own include roots and predefined macros.
+    ///
+    /// Real system headers cannot be read without the predefines: `stdint.h`
+    /// is written against `__INT8_TYPE__` and some four hundred others, and
+    /// nothing else supplies them, so without this every typedef in it fails
+    /// and the declarations depending on them vanish.
+    ///
+    /// They are *expanded into the explicit inputs* rather than turned into a
+    /// scan mode. §4.13's rule that the inputs are what the author wrote still
+    /// holds, the manifest records every root and macro, and the fingerprint
+    /// covers them -- so a machine whose compiler disagrees produces a visibly
+    /// different identity rather than the same one over different headers.
+    ///
+    /// The author's own roots and defines keep their place at the front: a
+    /// `--define` that contradicts a predefine is written last and wins.
+    ///
+    /// Shared by `tool bind c` and the build graph so the two cannot drift into
+    /// reading the same compiler differently.
+    pub fn extend_from_compiler(&mut self, compiler: &Path) -> Result<(), InteropSourceError> {
+        // `-E -Wp,-v` prints the angled search list between two banners.
+        let listing = ask_compiler(compiler, &["-E", "-Wp,-v", "-"])?;
+        let mut roots = Vec::new();
+        let mut inside = false;
+        for line in listing.lines() {
+            if line.starts_with("#include <...>") {
+                inside = true;
+                continue;
+            }
+            if line.starts_with("End of search list") {
+                break;
+            }
+            if inside {
+                let root = line.trim();
+                if !root.is_empty() && Path::new(root).is_dir() {
+                    roots.push(root.to_string());
+                }
+            }
+        }
+        if roots.is_empty() {
+            return Err(InteropSourceError::CompilerReportedNoRoots {
+                compiler: compiler.to_path_buf(),
+            });
+        }
+        self.system_include_roots.extend(roots);
+
+        for line in ask_compiler(compiler, &["-dM", "-E", "-"])?.lines() {
+            let Some(rest) = line.strip_prefix("#define ") else {
+                continue;
+            };
+            let (name, body) = rest.split_once(' ').unwrap_or((rest, ""));
+            // A function-like predefine cannot be spelled `NAME=VALUE`, and the
+            // handful that exist all paste tokens, which a scan refuses per
+            // macro anyway. Skipped rather than mangled into a different macro.
+            if name.contains('(') {
+                continue;
+            }
+            self.defines.push(if body.is_empty() {
+                name.to_string()
+            } else {
+                format!("{name}={body}")
+            });
+        }
+        Ok(())
+    }
+}
+
+/// Ask the C compiler about itself, with an empty translation unit on stdin.
+fn ask_compiler(compiler: &Path, args: &[&str]) -> Result<String, InteropSourceError> {
+    let output = std::process::Command::new(compiler)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .map_err(|source| InteropSourceError::Io {
+            operation: "run the C compiler for its own defaults",
+            path: compiler.to_path_buf(),
+            source,
+        })?;
+    // The search list goes to stderr and the macros to stdout, so both streams
+    // are kept rather than one chosen.
+    Ok(format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    ))
+}
+
 /// One declaration the C front end could not model, with what it said about it.
 ///
 /// PARC reports a stable code, a reason, and a source range per declaration.
@@ -325,6 +412,10 @@ pub enum InteropSourceError {
     NothingSelected {
         /// Why the scan could not model what it read, if it said.
         reasons: Vec<String>,
+    },
+    /// The compiler was asked for its own include roots and named none.
+    CompilerReportedNoRoots {
+        compiler: PathBuf,
     },
     Io {
         operation: &'static str,
@@ -386,6 +477,11 @@ impl std::fmt::Display for InteropSourceError {
                     .collect::<Vec<_>>()
                     .join("; ")
             ),
+            Self::CompilerReportedNoRoots { compiler } => write!(
+                formatter,
+                "{} reported no system include roots, so there is nothing to read the host's headers from",
+                compiler.display()
+            ),
             Self::NothingSelected { reasons } => {
                 formatter.write_str(
                     "the entry header declares none of the symbols the annotation overlay selects",
@@ -434,6 +530,7 @@ impl std::error::Error for InteropSourceError {
             | Self::IncludeRootOutsidePackage { .. }
             | Self::UnsupportedSource { .. }
             | Self::UnsupportedSelection(_)
+            | Self::CompilerReportedNoRoots { .. }
             | Self::NothingSelected { .. } => None,
         }
     }

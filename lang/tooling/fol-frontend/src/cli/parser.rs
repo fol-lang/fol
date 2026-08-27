@@ -1392,6 +1392,11 @@ fn parse_bind_command(
         }
         let token = cursor.advance().unwrap().to_string();
         let (key, _) = split_eq(&token);
+        // Valueless, so it is read before a value is demanded.
+        if key == "--host-system-headers" {
+            command.host_system_headers = true;
+            continue;
+        }
         let value = cursor.take_value(&token, key.trim_start_matches("--"))?;
         match key {
             "--alias" => command.alias = value,
@@ -1439,7 +1444,7 @@ fn bind_usage() -> String {
     "Usage: fol tool bind c --alias <NAME> --header <PATH> --provider <PATH> \
      --out <PATH> [--target <TRIPLE>] [--provider-kind object|static|shared] \
      [--annotations <PATH>] [--fol-model core|memo|std] \
-     [--include-root <DIR>]... [--system-include-root <DIR>]... \
+     [--include-root <DIR>]... [--system-include-root <DIR>]... [--host-system-headers] \
      [--define <NAME[=VALUE]>]... [--sysroot <DIR>] [--dialect <STD>] \
      [--library-path <DIR>]..."
         .to_string()

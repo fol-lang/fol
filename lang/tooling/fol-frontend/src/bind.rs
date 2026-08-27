@@ -68,12 +68,7 @@ pub fn bind_c_command(
         // and this command is reproducible mode.
         dialect: command.dialect.as_deref(),
         library_paths: &command.library_paths,
-        search: fol_interop::HeaderSearch {
-            include_roots: command.include_roots.clone(),
-            system_include_roots: command.system_include_roots.clone(),
-            defines: command.defines.clone(),
-            sysroot: command.sysroot.clone(),
-        },
+        search: host_search(command, compiler)?,
     })
     .map_err(|error| FrontendError::new(FrontendErrorKind::CommandFailed, format!("{error}")))?;
 
@@ -110,6 +105,34 @@ pub fn bind_c_command(
         Some(out),
     ));
     Ok(result)
+}
+
+/// The search inputs, with the compiler's own defaults expanded in when asked.
+///
+/// Expanded *here*, into explicit roots and defines, rather than handed to the
+/// scan as a mode. The scan keeps its rule that inputs are what the author
+/// wrote; the manifest records every root and macro; and the fingerprint covers
+/// them, so a machine whose compiler disagrees produces a visibly different
+/// identity rather than the same one over different headers.
+///
+/// The author's own roots and defines come first and are never displaced: a
+/// `--define` that contradicts a predefine is the author's, written last.
+fn host_search(
+    command: &BindCCommand,
+    compiler: &Path,
+) -> FrontendResult<fol_interop::HeaderSearch> {
+    let mut search = fol_interop::HeaderSearch {
+        include_roots: command.include_roots.clone(),
+        system_include_roots: command.system_include_roots.clone(),
+        defines: command.defines.clone(),
+        sysroot: command.sysroot.clone(),
+    };
+    if command.host_system_headers {
+        search
+            .extend_from_compiler(compiler)
+            .map_err(|error| invalid(format!("--host-system-headers: {error}")))?;
+    }
+    Ok(search)
 }
 
 fn resolve_target(

@@ -1127,3 +1127,98 @@ fn hostile_headers_are_refused_by_name_and_never_panic() {
         }
     }
 }
+
+/// A header including the host's real `<stdio.h>` binds, and only with the flag.
+///
+/// Real system headers are not readable without the compiler's predefined
+/// macros: `stdint.h` is written against `__INT8_TYPE__` and ~400 others, so
+/// without them every typedef in it fails and the declarations that depend on
+/// them vanish -- reported, unhelpfully, as a header that declares nothing.
+///
+/// Both halves are asserted. Without `--host-system-headers` this must still
+/// fail, or the flag is not what made the difference and the test proves
+/// nothing about it.
+#[test]
+fn the_hosts_real_system_headers_are_readable_only_with_its_predefines() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        eprintln!("skipping: no C toolchain or probe directory");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_host_headers");
+    let root = fixture.path().join("host");
+    let native = root.join("native");
+    std::fs::create_dir_all(&native).expect("native directory");
+    std::fs::create_dir_all(root.join("interop")).expect("interop directory");
+    std::fs::write(
+        native.join("probe.h"),
+        "#ifndef PROBE_H\n#define PROBE_H\n#include <stdio.h>\nint probe(int n);\n#endif\n",
+    )
+    .expect("header writable");
+    std::fs::write(
+        native.join("probe.c"),
+        "#include \"probe.h\"\nint probe(int n) { return n + 1; }\n",
+    )
+    .expect("source writable");
+    std::fs::write(
+        root.join("interop/probe.toml"),
+        "version = 1\n\n[routine.probe]\nerror = \"infallible\"\n",
+    )
+    .expect("overlay writable");
+
+    let object = native.join("probe.o");
+    let compiled = Command::new(&compiler)
+        .arg("-c")
+        .arg("-o")
+        .arg(&object)
+        .arg(native.join("probe.c"))
+        .status();
+    assert!(
+        compiled.is_ok_and(|status| status.success()),
+        "the probe must be valid C, or the test proves nothing"
+    );
+    assert!(Command::new("ar")
+        .arg("rcs")
+        .arg(native.join("libprobe.a"))
+        .arg(&object)
+        .status()
+        .is_ok_and(|status| status.success()));
+
+    let args = [
+        "tool",
+        "bind",
+        "c",
+        "--alias",
+        "probe",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--header",
+        "native/probe.h",
+        "--provider",
+        "native/libprobe.a",
+        "--provider-kind",
+        "static",
+        "--annotations",
+        "interop/probe.toml",
+        "--out",
+        "interop/probe.folabi.json",
+    ];
+
+    let (ok, output) = run_folc(&root, &compiler, &temp, &args);
+    assert!(
+        !ok,
+        "without the compiler's predefines the host's headers are unreadable, \
+         so this must fail or the flag below is not what fixed it:\n{output}"
+    );
+
+    let mut with_flag = args.to_vec();
+    with_flag.push("--host-system-headers");
+    let (ok, output) = run_folc(&root, &compiler, &temp, &with_flag);
+    assert!(
+        ok,
+        "with the compiler's own roots and predefines it should bind:\n{output}"
+    );
+    assert!(
+        output.contains("bound 1 routine(s)"),
+        "the routine beside the include should bind:\n{output}"
+    );
+}

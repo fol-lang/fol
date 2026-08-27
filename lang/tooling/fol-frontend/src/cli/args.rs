@@ -311,6 +311,19 @@ pub struct BindCCommand {
     pub system_include_roots: Vec<String>,
     /// `NAME` or `NAME=VALUE`, repeatable, in the order written.
     pub defines: Vec<String>,
+    /// Ask the C compiler for its own include roots and predefined macros.
+    ///
+    /// Off by default because §4.13 disables ambient discovery: the search
+    /// inputs are what the author wrote. This does not weaken that -- what the
+    /// compiler reports is expanded into explicit roots and defines before the
+    /// scan sees it, so the manifest records every one and the fingerprint
+    /// covers them. Two machines whose compilers disagree get *different
+    /// fingerprints*, visibly, rather than the same one over different headers.
+    ///
+    /// It exists because real system headers cannot be read without it:
+    /// `stdint.h` is written against `__INT8_TYPE__` and the rest of the
+    /// compiler's ~400 predefines, and nothing else supplies them.
+    pub host_system_headers: bool,
     /// An external sysroot the provider was built against.
     pub sysroot: Option<String>,
     /// The C standard the header is read as. `None` means c17.
