@@ -550,10 +550,9 @@ fn handle_positions(
         });
     }
 
-    // Only the pointers the overlay has *not* accounted for. A parameter named
-    // in `handle_borrows` is a handle the author declared, so leaving it in
-    // would make a routine handed two handles ambiguous about a fact that was
-    // never in doubt.
+    // Only the pointers the overlay has *not* accounted for: the handle is the
+    // one pointer nothing else claims, and counting a declared string or a
+    // nulled slot made routines ambiguous about a fact that was never in doubt.
     let pointers: Vec<usize> = function
         .parameters()
         .iter()
@@ -564,7 +563,7 @@ fn handle_positions(
                 .map(|name| name.original.clone())
                 .unwrap_or_else(|| format!("arg{index}"));
             matches!(parameter.ty().kind(), RustTypeKind::Pointer(_))
-                && !annotation.handle_borrows.contains(&named)
+                && !overlay_claims_parameter(annotation, &named)
         })
         .map(|(index, _)| index)
         .collect();
@@ -626,6 +625,36 @@ fn direction_for(
         });
     }
     Ok(declared)
+}
+
+/// Whether the overlay has already said what a parameter is.
+///
+/// The handle is resolved as "the one pointer parameter", and that rule is
+/// only sound over the pointers nothing else has claimed. `lua_pushstring`
+/// takes the state and a string; `lua_tolstring` takes the state, an index and
+/// a length slot it is told to leave null. Neither is ambiguous about which
+/// pointer is the handle -- the overlay named the others -- and counting them
+/// anyway refused both.
+fn overlay_claims_parameter(annotation: &fol_abi::RoutineAnnotation, name: &str) -> bool {
+    annotation.handle_borrows.contains(name)
+        || annotation.pass_null.contains(name)
+        || annotation.strings.contains(name)
+        || annotation
+            .buffer
+            .as_ref()
+            .is_some_and(|use_| use_.parameter == name || use_.length == name)
+        || annotation
+            .callback
+            .as_ref()
+            .is_some_and(|use_| use_.parameter == name || use_.context.as_deref() == Some(name))
+        || annotation
+            .owned_buffer
+            .as_ref()
+            .is_some_and(|use_| use_.length == name || use_.capacity.as_deref() == Some(name))
+        || matches!(
+            &annotation.error,
+            fol_abi::ImportErrorConvention::Status { out_parameter, .. } if out_parameter == name
+        )
 }
 
 /// A parameter the overlay declared a NUL-terminated C string.
@@ -1113,10 +1142,7 @@ fn collect_shapes<'a>(bundle: &'a GenerationBundle, overlay: &AnnotationOverlay)
         // Only the pointers the destroy's own overlay has not accounted for:
         // a destroy that is also handed another domain's handle names it, and
         // that name is what keeps its own handle unambiguous.
-        let borrowed = overlay
-            .routine(&domain.destroy)
-            .map(|annotation| annotation.handle_borrows.clone())
-            .unwrap_or_default();
+        let claimed = overlay.routine(&domain.destroy);
         let pointers: Vec<&RustType> = destroy
             .parameters()
             .iter()
@@ -1126,7 +1152,7 @@ fn collect_shapes<'a>(bundle: &'a GenerationBundle, overlay: &AnnotationOverlay)
                     .source_name()
                     .map(|name| name.original.clone())
                     .unwrap_or_else(|| format!("arg{index}"));
-                !borrowed.contains(&named)
+                !claimed.is_some_and(|annotation| overlay_claims_parameter(annotation, &named))
             })
             .map(|(_, parameter)| resolve_alias(parameter.ty(), &shapes.aliases))
             .filter(|ty| matches!(ty.kind(), RustTypeKind::Pointer(_)))

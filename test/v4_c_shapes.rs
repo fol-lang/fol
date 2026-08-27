@@ -186,6 +186,24 @@ const PASS_NULL: &str = "[routine.probe]\nerror = \"infallible\"\n\
      pass_null = [\"tail\"]\n";
 const STRING_RESULT: &str = "[routine.probe]\nerror = \"infallible\"\n\
      string_result = true\n";
+// A handle beside pointers the overlay has already named. `lua_pushstring`
+// takes the state and a string; `lua_tolstring` takes the state and a length
+// slot Lua's manual says to leave null. Both were refused as "2 pointer
+// parameters" until the handle search learned to skip what was declared.
+const HANDLE_BESIDE_STRING: &str = "[handle.T]\ndestroy = \"probe_free\"\n\n\
+     [routine.make]\nerror = \"infallible\"\nhandle = \"T\"\n\
+     handle_role = \"produces\"\n\n\
+     [routine.probe]\nerror = \"infallible\"\nstring = [\"s\"]\n\
+     string_result = true\nhandle = \"T\"\nhandle_role = \"borrows\"\n\n\
+     [routine.probe_free]\nerror = \"infallible\"\n\
+     handle = \"T\"\nhandle_role = \"consumes\"\n";
+const HANDLE_BESIDE_NULL: &str = "[handle.T]\ndestroy = \"probe_free\"\n\n\
+     [routine.make]\nerror = \"infallible\"\nhandle = \"T\"\n\
+     handle_role = \"produces\"\n\n\
+     [routine.probe]\nerror = \"infallible\"\npass_null = [\"len\"]\n\
+     handle = \"T\"\nhandle_role = \"borrows\"\n\n\
+     [routine.probe_free]\nerror = \"infallible\"\n\
+     handle = \"T\"\nhandle_role = \"consumes\"\n";
 const BUFFER: &str = "[routine.probe]\nerror = \"infallible\"\n\
      buffer = \"b\"\nbuffer_length = \"n\"\n";
 
@@ -231,6 +249,22 @@ const SHAPES: &[Shape] = &[
     Shape { name: "declared_string_result", verdict: Verdict::Binds, overlay: STRING_RESULT,
         header: "const char *probe(int32_t v);",
         defs: "const char *probe(int32_t v){ (void)v; return \"ok\"; }" },
+    // The two Lua shapes. Resolving a handle as "the one pointer parameter" is
+    // only sound over the pointers nothing else claims.
+    Shape { name: "handle_beside_declared_string", verdict: Verdict::Binds,
+        overlay: HANDLE_BESIDE_STRING,
+        header: "typedef struct T T; T *make(void); const char *probe(T *t, const char *s); \
+                 void probe_free(T *t);",
+        defs: "struct T { int32_t v; }; T *make(void){ return 0; } \
+               const char *probe(T *t, const char *s){ (void)t; return s; } \
+               void probe_free(T *t){ (void)t; }" },
+    Shape { name: "handle_beside_nulled_slot", verdict: Verdict::Binds,
+        overlay: HANDLE_BESIDE_NULL,
+        header: "typedef struct T T; T *make(void); int32_t probe(T *t, size_t *len); \
+                 void probe_free(T *t);",
+        defs: "struct T { int32_t v; }; T *make(void){ return 0; } \
+               int32_t probe(T *t, size_t *len){ (void)t; if (len) *len = 0; return 0; } \
+               void probe_free(T *t){ (void)t; }" },
     Shape { name: "result_with_out_length", verdict: Verdict::BindsButUnusable("the pointer+out-length result convention", "uses a pointer type"), overlay: INFALLIBLE,
         header: "const char *probe(int32_t v, size_t *len);",
         defs: "const char *probe(int32_t v, size_t *len){ (void)v; *len=0; return 0; }" },
