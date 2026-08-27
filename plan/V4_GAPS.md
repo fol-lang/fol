@@ -59,6 +59,8 @@ Three verdicts matter and are not the same:
 | B15 | a signed buffer length (`int`, not `size_t`) | ~~REFUSED~~ **closed** | FOL |
 | B16 | a struct the provider writes through an out-parameter | ~~unusable~~ **closed** | FOL |
 | B17 | a struct field that is itself a struct | ~~REFUSED~~ **closed** | FOL |
+| B18 | a struct returned by value | ~~REFUSED~~ **closed** | FOL |
+| B19 | an opaque type the caller never frees | ~~REFUSED~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -213,6 +215,54 @@ before the walk starts. The bound is incidental rather than declared, which is
 worth knowing but not worth pinning to a test: it would fix a limit nobody
 chose.
 
+**B18 is closed, and it cost almost nothing** -- which is the point worth
+recording. A record *result* was refused because "the adapter would have to
+return the provider's own struct, and nothing on FOL's side can name that
+type". True, and beside the point once the answer existed: the fields cross and
+the call site rebuilds, exactly as B16's out-parameter and B17's nesting do.
+Removing the refusal and reusing both walks was the whole change.
+
+`div()` is the shape, and `git_time`, and every small point or pair type C
+returns directly. `struct_returned_nested_unsorted` runs it nested and
+non-alphabetical at both levels, because that is the arrangement an off-by-one
+in the flattening cannot survive.
+
+**B19 came from measuring rather than guessing, and it moved the plan.** Every
+one of SQLite's 278 linkable routines was bound individually, with an overlay
+generated the way a user would write one: **157 bound, 121 did not**. Of the
+failures, roughly seventeen were the generator's own artifacts and another
+thirty-odd were it being naive about callbacks and producers -- so the true
+ceiling with a hand-written overlay is materially higher than 56%, and this
+document does not claim a number for it, because none was measured.
+
+What the breakdown did settle is which gap is largest, and it was not the one
+this file had been pointing at. **61 routines -- 22% of the API -- were blocked
+by one thing**: `sqlite3_context` and `sqlite3_value` are opaque types SQLite
+owns and the caller never frees. A handle domain had to name a `destroy`, so
+they could not be declared at all, and every user-defined-function API was out
+of reach. Array fields, the previously-named next target, block far less.
+
+A domain may now omit `destroy` and name its `record` instead. Such a handle is
+**borrow-only**: it owes no release, so it can only ever be lent, and
+`handle_role = "produces"` or `"consumes"` for one is refused by name. It
+reaches FOL the way SQLite's does -- as a callback parameter -- is read through,
+and is never released.
+
+Two things this uncovered on the way, both of which had been passing:
+
+- **A callback receiving a handle had only ever been *bound*, never run.** The
+  domain has no FOL declaration behind it, so the symbol carries no declared
+  type and lowering could not map `alias::Domain` at all. The corpus row that
+  covers B6 checks a bind, which is why nothing said so.
+- **Mounting a domain by `handle_role` was too narrow.** A borrow-only domain
+  names no role anywhere, so its type was unresolvable at exactly the places it
+  is used. Every domain appearing in a *signature* is mounted now.
+
+And one that is not about C: **a `var` type annotation inside a closure body is
+ignored** -- `var want: int[32] = 3` types as `int`, reproduced in pure FOL with
+no import involved. Recorded here because this is where it surfaced; it belongs
+to the language, not the boundary.
+
 Anonymous members are still refused, and not for the flattening's sake: C makes
 their fields part of the outer struct, and the projection puts them behind a
 GERC-generated name that is a content hash, so FOL's view of the struct would
@@ -222,7 +272,9 @@ not be C's.
 more of this one: `char name[256]` would flatten to 256 parameters. The
 straight answer is to stop flattening -- emit imported records `#[repr(C)]`, as
 the *export* direction already does, and hand C the address of FOL's own value.
-That would carry nesting and arrays alike, and is the shape to reach for next.
+That would carry nesting and arrays alike. It is not, on the evidence, the most
+valuable thing left: see B19, where measuring a whole library put array fields
+well behind borrow-only handles.
 
 **B11 is closed, in PARC.** `luaconf.h` decides whether `int` is 32 bits with
 `((UINT_MAX >> 30) >= 3)`, and PARC refused every `#if` containing an unsigned
