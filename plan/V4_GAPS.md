@@ -53,6 +53,10 @@ Three verdicts matter and are not the same:
 | B9 | a `T **` slot the provider says to leave null | ~~unusable~~ **closed** | FOL |
 | B10 | a returned `const char *` | ~~unusable~~ **closed** | FOL |
 | B11 | unsigned `#if` arithmetic (`PARC-E2113`) | ~~REFUSED~~ **closed (PARC)** | PARC |
+| B12 | `#pragma GCC diagnostic` (`PARC-P2103`) | ~~REFUSED~~ **closed (PARC)** | PARC |
+| B13 | a shared provider with dependencies of its own | ~~REFUSED~~ **closed** | FOL |
+| B14 | a handle spelled `typedef struct S *H;` | ~~REFUSED~~ **closed** | FOL |
+| B15 | a signed buffer length (`int`, not `size_t`) | ~~REFUSED~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -122,6 +126,43 @@ because C guarantees no encoding and one bad byte in a message is not a reason
 to end a process.
 
 The example now prints SQLite's own `near "FROM": syntax error`.
+
+**B12 through B15 are one library's worth of findings.** expat was picked
+because its shapes are unlike SQLite's and Lua's, and every one of these turned
+up before a single symbol bound.
+
+**B12, in PARC.** glibc's `bits/stdlib-bsearch.h` wraps a function in
+`#pragma GCC diagnostic push` / `ignored "-Wcast-qual"` / `pop`, and all three
+forced the package partial — which refused every header reaching `stdlib.h`.
+A diagnostic pragma selects which messages the *compiler* prints; it cannot
+reach a declaration, a type or a layout. The family is recorded as
+informational now (`PARC-P2105`) and no longer decides completeness. An unknown
+pragma still does: a vendor pragma may mean anything, and `#pragma pack` is
+ABI-relevant.
+
+**B13.** `libexpat.so` needs `libm.so.6`, and a shared provider carrying its
+own dependencies could not be imported at all. The resolver satisfies each
+`DT_NEEDED` from the artifacts it was handed, so `provider_dependencies` hands
+them over by **exact path** — which is what the certified profile resolves, and
+the reason `library_paths` stays refused: a search path asks it to go looking.
+Each dependency is digested into the manifest beside the provider.
+
+**B14.** expat spells its handle `typedef struct XML_ParserStruct *XML_Parser;`
+-- an alias *to* a pointer rather than a pointer to an alias, which is also
+libxml2's spelling and X11's. Resolving a handle by "is this a pointer" looked
+at the unresolved type, so every routine in the library reported *zero* pointer
+parameters. The three pointer tests look through aliases now.
+
+**B15.** `XML_Parse` takes its length as `int`, and the buffer pairing required
+an unsigned one. The refusal was guarding something real -- a `vec` past
+`INT_MAX` cast to `int` arrives as a negative count -- so the check moved
+rather than disappearing: both signednesses bind, and the length is *narrowed*
+at the boundary by `rt::require_buffer_length`, which faults with the symbol
+named rather than wrapping.
+
+With those, expat runs: its version string, a parser handle created with a
+nulled parameter, a document parsed through a signed-length buffer pair, and
+`mismatched tag` -- expat's own words -- read back through `XML_ErrorString`.
 
 **B11 is closed, in PARC.** `luaconf.h` decides whether `int` is 32 bits with
 `((UINT_MAX >> 30) >= 3)`, and PARC refused every `#if` containing an unsigned
