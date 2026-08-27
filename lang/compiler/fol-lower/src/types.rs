@@ -797,6 +797,31 @@ pub(crate) fn declared_node_lowered_type(
     })
 }
 
+/// The lowered type of an imported handle domain, by the path that names it.
+///
+/// A domain has no FOL declaration behind it, so it never becomes a `Declared`
+/// node and the symbol carries no declared type -- which is why the ordinary
+/// lookups miss it. `bo::Ctx` is spelled exactly `alias::domain`, and that is
+/// what is matched.
+pub(crate) fn foreign_handle_lowered_type(
+    program: &fol_typecheck::TypedProgram,
+    checked_type_map: &std::collections::BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    path: &str,
+) -> Option<LoweredTypeId> {
+    let table = program.type_table();
+    (0..table.len()).find_map(|raw| {
+        let checked_id = fol_typecheck::CheckedTypeId(raw);
+        match table.get(checked_id) {
+            Some(fol_typecheck::CheckedType::ForeignHandle { alias, domain })
+                if format!("{alias}::{domain}") == path =>
+            {
+                checked_type_map.get(&checked_id).copied()
+            }
+            _ => None,
+        }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{LoweredBuiltinType, LoweredRoutineType, LoweredType, LoweredTypeTable};

@@ -2409,6 +2409,13 @@ fn resolve_fol_type_to_lowered(
                     .declared_type
                     .and_then(|id| checked_type_map.get(&id).copied())
             })
+            .or_else(|| {
+                crate::types::foreign_handle_lowered_type(
+                    &typed_package.program,
+                    checked_type_map,
+                    &path.joined(),
+                )
+            })
             .ok_or_else(|| {
                 LoweringError::with_kind(
                     LoweringErrorKind::InvalidInput,
