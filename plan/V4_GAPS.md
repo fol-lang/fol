@@ -58,6 +58,7 @@ Three verdicts matter and are not the same:
 | B14 | a handle spelled `typedef struct S *H;` | ~~REFUSED~~ **closed** | FOL |
 | B15 | a signed buffer length (`int`, not `size_t`) | ~~REFUSED~~ **closed** | FOL |
 | B16 | a struct the provider writes through an out-parameter | ~~unusable~~ **closed** | FOL |
+| B17 | a struct field that is itself a struct | ~~REFUSED~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -184,6 +185,45 @@ overlay called success; on any other code the storage is never touched.
 `status_record_out_unsorted` pins the ordering with a struct declared
 `{zebra, alpha}`, because an alphabetical fixture is exactly what hid a
 transposition in the argument direction for a whole milestone.
+
+**B17 is closed.** A record crosses as its *fields* -- FOL's struct has FOL's
+layout, so the address C receives has to be one the adapter made -- and that
+flattening stopped at one level, which refused any struct containing a struct.
+It recurses now, in all four places that walk it: the adapter's parameter list,
+its rebuild of the provider's struct, the call site's argument list, and the
+out-parameter read-back.
+
+The ordering is the whole risk. The two sides line up **positionally** and
+nothing checks it at runtime, so a walk that disagreed by one position would
+transpose values silently -- which is exactly what happened once before, when
+the adapter took declaration order and the call site took FOL's sorted order.
+Both walks now sort by name at every level, in one function each, for that
+reason.
+
+`struct_nested_unsorted` pins it with `{zulu, bravo}` inside
+`{nested, yankee, alpha}` -- non-alphabetical at both levels, which is the only
+arrangement that can catch an off-by-one. An alphabetical fixture is what hid
+the original bug for a whole milestone.
+
+There is no explicit depth bound on the flattening, and this was measured
+rather than assumed: 400 levels of nesting bind and run; 3000 are refused by
+name, by LINC's probe source limit, with a diagnostic and no panic. Self
+reference cannot recurse at all -- the projection's cycle guard refuses it
+before the walk starts. The bound is incidental rather than declared, which is
+worth knowing but not worth pinning to a test: it would fix a limit nobody
+chose.
+
+Anonymous members are still refused, and not for the flattening's sake: C makes
+their fields part of the outer struct, and the projection puts them behind a
+GERC-generated name that is a content hash, so FOL's view of the struct would
+not be C's.
+
+**Array fields remain refused**, and they need a different mechanism rather than
+more of this one: `char name[256]` would flatten to 256 parameters. The
+straight answer is to stop flattening -- emit imported records `#[repr(C)]`, as
+the *export* direction already does, and hand C the address of FOL's own value.
+That would carry nesting and arrays alike, and is the shape to reach for next.
+
 **B11 is closed, in PARC.** `luaconf.h` decides whether `int` is 32 bits with
 `((UINT_MAX >> 30) >= 3)`, and PARC refused every `#if` containing an unsigned
 operand -- which also refused zlib's `zconf.h` and glibc's `bits/wchar.h`, all
