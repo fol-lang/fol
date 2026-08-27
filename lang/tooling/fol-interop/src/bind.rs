@@ -28,7 +28,7 @@ use crate::{
 };
 
 use linc::{
-    contract::AnalysisRequest,
+    contract::{AnalysisRequest, NativeInput},
     native::{NativeAnalyzer, NativeInspector, NativeResolver, ResolverConfiguration},
 };
 
@@ -55,6 +55,14 @@ pub struct BindCRequest<'a> {
     /// Declared, never discovered: a shared provider carries a `DT_NEEDED` on
     /// its libc, and the policy resolves exact paths only.
     pub library_paths: &'a [String],
+    /// Exact paths to libraries the provider itself needs.
+    ///
+    /// A shared provider carries a `DT_NEEDED` on its libc and usually more,
+    /// and the resolver satisfies each one from the artifacts it was handed.
+    /// This is the opposite of `library_paths` rather than a way around it: a
+    /// search path is a question the certified profile will not answer, and an
+    /// exact path is the only kind of answer it accepts.
+    pub provider_dependencies: &'a [String],
 }
 
 /// Run the pipeline and return the manifest it accepted.
@@ -130,10 +138,25 @@ pub fn bind_c(request: BindCRequest<'_>) -> Result<ImportManifest, BindCError> {
         });
     }
 
-    let native_inputs = [crate::pipeline::native_input_for(
+    // The provider first, then everything it needs, each named exactly. The
+    // resolver satisfies a `DT_NEEDED` from the artifacts it was handed, so a
+    // dependency that is not here is a dependency it will refuse to guess at.
+    let mut dependencies = Vec::with_capacity(request.provider_dependencies.len());
+    for path in request.provider_dependencies {
+        dependencies.push(
+            crate::source::canonical_file(&crate::source::resolve_against(&package_root, path))
+                .map_err(|error| BindCError::Source(error.to_string()))?,
+        );
+    }
+    let mut native_inputs = vec![crate::pipeline::native_input_for(
         request.provider_kind,
         provider.clone(),
     )];
+    native_inputs.extend(
+        dependencies
+            .iter()
+            .map(|path| NativeInput::DynamicLibraryPath(path.clone())),
+    );
     let analysis_request = AnalysisRequest::try_new(&source, &native_inputs, policy)
         .map_err(|error| BindCError::Analysis(error.to_string()))?;
     let resolver = NativeResolver::new(
@@ -196,6 +219,15 @@ pub fn bind_c(request: BindCRequest<'_>) -> Result<ImportManifest, BindCError> {
             provider: relative_to(&package_root, &provider),
             provider_digest: content_digest(&provider)?,
             provider_kind: request.provider_kind.as_str().to_string(),
+            provider_dependencies: dependencies
+                .iter()
+                .map(|path| {
+                    Ok(fol_abi::ProviderDependency {
+                        path: path.display().to_string(),
+                        digest: content_digest(path)?,
+                    })
+                })
+                .collect::<Result<Vec<_>, BindCError>>()?,
             annotations: request
                 .annotations
                 .and_then(|path| path.canonicalize().ok())

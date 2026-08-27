@@ -63,6 +63,14 @@ pub struct ImportProvenance {
     pub provider_digest: String,
     /// `object`, `static`, or `shared`.
     pub provider_kind: String,
+    /// Exact paths to the provider's own dependencies, each with its digest.
+    ///
+    /// Recorded for the same reason the provider is: a dependency decides what
+    /// code actually runs, so a swapped one has to be visible. Absolute rather
+    /// than package-relative, because these are system artifacts the package
+    /// does not contain -- the compiler path beside them is absolute for the
+    /// same reason.
+    pub provider_dependencies: Vec<ProviderDependency>,
     /// The annotation overlay, package-relative, when there is one.
     pub annotations: Option<String>,
     /// Content digest of the annotation overlay, when there is one.
@@ -109,6 +117,13 @@ pub struct ImportProvenance {
     pub includes: Vec<ImportInclude>,
     /// Pinned sibling revisions, as `parc=<rev>` style entries in order.
     pub components: Vec<String>,
+}
+
+/// One library the provider needs, named exactly and digested.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProviderDependency {
+    pub path: String,
+    pub digest: String,
 }
 
 /// One package-owned header the entry pulled in, and what it said.
@@ -185,13 +200,29 @@ impl ImportManifest {
             })
             .collect::<Vec<_>>()
             .join(",");
+        // Each dependency is a pair, kept in the order the build declared:
+        // the resolver consumes them in that order, so it is part of the record.
+        let dependencies = self
+            .provenance
+            .provider_dependencies
+            .iter()
+            .map(|dependency| {
+                format!(
+                    "{{\"digest\":{},\"path\":{}}}",
+                    quoted(&dependency.digest),
+                    quoted(&dependency.path)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
         format!(
             "{{\"interface\":{interface},\"interface_fingerprint\":{},\
              \"provenance\":{{\"annotations\":{},\"annotations_digest\":{},\
              \"compiler\":{},\"compiler_digest\":{},\"components\":[{components}],\"defines\":[{}],\
              \"dialect\":{},\"header\":{},\"header_digest\":{},\
              \"include_roots\":[{}],\"includes\":[{includes}],\
-             \"provider\":{},\"provider_digest\":{},\"provider_kind\":{},\
+             \"provider\":{},\"provider_dependencies\":[{dependencies}],\
+             \"provider_digest\":{},\"provider_kind\":{},\
              \"system_include_roots\":[{}],\"sysroot\":{},\"target\":{}}},\
              \"provenance_fingerprint\":{}}}",
             quoted(&self.interface_fingerprint()),
@@ -303,6 +334,16 @@ impl ImportManifest {
                 .string_field("provider_digest")?
                 .to_string(),
             provider_kind: provenance_value.string_field("provider_kind")?.to_string(),
+            provider_dependencies: {
+                let mut resolved = Vec::new();
+                for value in provenance_value.array_field("provider_dependencies")? {
+                    resolved.push(ProviderDependency {
+                        digest: value.string_field("digest")?.to_string(),
+                        path: value.string_field("path")?.to_string(),
+                    });
+                }
+                resolved
+            },
             annotations: optional("annotations")?,
             annotations_digest: optional("annotations_digest")?,
             compiler: provenance_value.string_field("compiler")?.to_string(),
@@ -1382,6 +1423,7 @@ mod tests {
                 header_digest: digest(b"int c_math_add_one(int);\n"),
                 provider: "native/libc_math.a".to_string(),
                 provider_digest: digest(b"!<arch>\n"),
+                provider_dependencies: Vec::new(),
                 provider_kind: "static".to_string(),
                 annotations: Some("interop/c_math.toml".to_string()),
                 annotations_digest: Some(digest(b"[routine.c_math_add_one]\n")),

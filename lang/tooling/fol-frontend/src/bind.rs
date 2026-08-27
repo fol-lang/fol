@@ -68,6 +68,7 @@ pub fn bind_c_command(
         // and this command is reproducible mode.
         dialect: command.dialect.as_deref(),
         library_paths: &command.library_paths,
+        provider_dependencies: &command.provider_dependencies,
         search: host_search(command, compiler)?,
     })
     .map_err(|error| FrontendError::new(FrontendErrorKind::CommandFailed, format!("{error}")))?;

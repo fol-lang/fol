@@ -224,6 +224,7 @@ impl<'a> BuildApi<'a> {
                     system_include_roots: request.system_include_roots,
                     system_headers: request.system_headers,
                     library_paths: request.library_paths,
+                    provider_dependencies: request.provider_dependencies,
                     defines: request.defines,
                 },
             )

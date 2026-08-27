@@ -33,7 +33,8 @@ pub use import::{
 };
 pub use import_manifest::{
     canonical_import_interface_json, ImportInclude, ImportManifest, ImportManifestError,
-    ImportProvenance, StaleImportInput, IMPORT_MANIFEST_SCHEMA, IMPORT_MANIFEST_SCHEMA_VERSION,
+    ImportProvenance, ProviderDependency, StaleImportInput, IMPORT_MANIFEST_SCHEMA,
+    IMPORT_MANIFEST_SCHEMA_VERSION,
 };
 pub use interface::{
     AbiCallingConvention, AbiDirection, AbiEffects, AbiErrorContract, AbiFacing, AbiParameter,

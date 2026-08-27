@@ -326,6 +326,14 @@ pub struct BuildCImportRequest {
     /// its libc, and FOL's analysis policy resolves exact paths only, so
     /// without these the dynamic form cannot resolve what it needs.
     pub library_paths: Vec<String>,
+    /// Exact paths to libraries the provider itself needs.
+    ///
+    /// A shared provider carries a `DT_NEEDED` on its libc and often its libm,
+    /// and the resolver looks for each one among the artifacts it was handed.
+    /// Naming them here is what `library_paths` cannot be: a search path is
+    /// refused by the certified profile on purpose, and an exact path is
+    /// precisely what that profile resolves.
+    pub provider_dependencies: Vec<String>,
     pub defines: Vec<String>,
     /// Where the C system headers come from. `Some("host")` asks the compiler
     /// for its own include roots and predefined macros, which is the only way

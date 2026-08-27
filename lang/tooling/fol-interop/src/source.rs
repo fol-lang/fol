@@ -602,7 +602,7 @@ pub(crate) fn canonical_directory(path: &Path) -> Result<PathBuf, InteropSourceE
     Ok(canonical)
 }
 
-fn canonical_file(path: &Path) -> Result<PathBuf, InteropSourceError> {
+pub(crate) fn canonical_file(path: &Path) -> Result<PathBuf, InteropSourceError> {
     if !path.is_absolute() {
         return Err(InteropSourceError::InvalidHeader(path.to_owned()));
     }

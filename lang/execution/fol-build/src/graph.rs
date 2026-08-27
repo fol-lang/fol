@@ -170,6 +170,8 @@ pub struct BuildCImportAttachment {
     pub system_headers: Option<String>,
     /// Directories the linker searches for the provider's own dependencies.
     pub library_paths: Vec<String>,
+    /// Exact paths to libraries the provider itself needs.
+    pub provider_dependencies: Vec<String>,
 }
 
 /// One `add_c_import` record before the graph binds it to an artifact.
@@ -195,6 +197,8 @@ pub struct BuildCImportDeclaration {
     pub system_headers: Option<String>,
     /// Directories the linker searches for the provider's own dependencies.
     pub library_paths: Vec<String>,
+    /// Exact paths to libraries the provider itself needs.
+    pub provider_dependencies: Vec<String>,
 }
 
 impl BuildCImportDeclaration {
@@ -221,6 +225,7 @@ impl BuildCImportDeclaration {
             defines: self.defines,
             system_headers: self.system_headers,
             library_paths: self.library_paths,
+            provider_dependencies: self.provider_dependencies,
         }
     }
 }
@@ -1099,6 +1104,7 @@ mod tests {
                 system_include_roots: Vec::new(),
                 system_headers: None,
                 library_paths: Vec::new(),
+                provider_dependencies: Vec::new(),
                 defines: Vec::new(),
             }
         );

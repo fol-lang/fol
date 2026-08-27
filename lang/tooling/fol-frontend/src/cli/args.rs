@@ -330,6 +330,8 @@ pub struct BindCCommand {
     pub dialect: Option<String>,
     /// Library search roots, repeatable. May live outside the package.
     pub library_paths: Vec<String>,
+    /// Exact paths to libraries the provider itself needs.
+    pub provider_dependencies: Vec<String>,
 }
 
 /// `fol tool abi inspect` and `fol tool abi check`.

@@ -99,6 +99,45 @@ The earlier design shelled out to `git` at run time to check each sibling
 checkout's root, `HEAD`, worktree cleanliness, and origin. That could only pass
 inside a source tree — a released binary carried the build machine's paths — so
 it verified nothing for users.
+
+### A provider's own dependencies
+
+Almost every shared library on Linux needs another one: `libexpat.so` carries a
+`DT_NEEDED` on `libm.so.6` and `libc.so.6`, and those carry more. The resolver
+satisfies each one from the artifacts it was handed, so they have to be handed
+to it:
+
+```fol
+app.add_c_import({
+    alias = "xp",
+    header = header,
+    provider = provider,
+    provider_kind = "shared",
+    annotations = overlay,
+    provider_dependencies = {
+        "/nix/store/.../lib/libm.so.6",
+        "/nix/store/.../lib/libc.so.6",
+        "/nix/store/.../lib/ld-linux-x86-64.so.2",
+    },
+});
+```
+
+`fol tool bind c` takes the same thing as a repeatable `--provider-dependency`.
+
+Each one is an **exact path**, and that is the whole distinction from
+`library_paths`, which is refused. A search path asks the resolver to go
+looking, and the certified analysis profile resolves exact paths only —
+refusing it is what keeps the answer reproducible rather than dependent on what
+happened to be installed. Naming the artifact is the opposite: it is precisely
+the kind of input that profile accepts, and the build states it once.
+
+The dependencies are digested into the manifest beside the provider, for the
+same reason the provider is: a swapped one decides what code actually runs, and
+a path alone would go on looking current.
+
+This says nothing about the runtime loader. A shared provider still has to be
+findable when the program starts, which is `LD_LIBRARY_PATH`, an `RPATH`, or an
+installed library — the same as for any program that links one.
 ## Certified platforms
 
 Two lanes are promoted:

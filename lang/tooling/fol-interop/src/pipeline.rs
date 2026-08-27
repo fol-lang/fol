@@ -402,7 +402,16 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
         wanted.as_ref(),
         &search,
     )?;
-    let native_inputs = [native_input_for(provider_kind, provider.clone())];
+    // The same list the bind resolved against, in the same order: a build that
+    // saw fewer artifacts than the bind did would refuse what the manifest
+    // already accepted.
+    let mut native_inputs = vec![native_input_for(provider_kind, provider.clone())];
+    for path in &c_import.provider_dependencies {
+        native_inputs.push(NativeInput::DynamicLibraryPath(
+            crate::source::canonical_file(&crate::source::resolve_against(&package_root, path))
+                .map_err(H7InteropError::Source)?,
+        ));
+    }
     let analysis_request = AnalysisRequest::try_new(&source, &native_inputs, policy)?;
     let resolver = NativeResolver::new(
         NativeInspector::default(),
@@ -459,13 +468,20 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
     if manifest.evidence_fingerprint() != evidence_fingerprint {
         return Err(H7InteropError::FingerprintMismatch("evidence"));
     }
-    let [RustLinkAtom::Artifact(linked_provider)] = bundle.link_plan().atoms() else {
+    // The provider comes first and must be exactly the file the build named,
+    // in the role it was declared in. A mismatch here means LINC resolved
+    // something other than that file. Everything after it is a declared
+    // dependency, and the plan carries as many as the build named -- no more,
+    // because each one had to be spelled by exact path to get here.
+    let atoms = bundle.link_plan().atoms();
+    let Some(RustLinkAtom::Artifact(linked_provider)) = atoms.first() else {
         return Err(H7InteropError::UnexpectedLinkPlan);
     };
-    // The link plan must carry exactly the provider that was declared, in the
-    // role it was declared in. A mismatch here means LINC resolved something
-    // other than the file the build named.
-    if linked_provider.kind() != expected_link_kind(provider_kind)
+    if atoms.len() != 1 + c_import.provider_dependencies.len()
+        || !atoms
+            .iter()
+            .all(|atom| matches!(atom, RustLinkAtom::Artifact(_)))
+        || linked_provider.kind() != expected_link_kind(provider_kind)
         || linked_provider.canonical_path() != provider
     {
         return Err(H7InteropError::UnexpectedLinkPlan);

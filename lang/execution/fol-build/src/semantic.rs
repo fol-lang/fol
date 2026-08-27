@@ -616,6 +616,7 @@ pub fn canonical_artifact_config_shapes() -> Vec<BuildSemanticRecordShape> {
                 BuildSemanticRecordField::optional("include_roots"),
                 BuildSemanticRecordField::optional("system_include_roots"),
                 BuildSemanticRecordField::optional("library_paths"),
+                BuildSemanticRecordField::optional("provider_dependencies"),
                 BuildSemanticRecordField::optional("defines"),
                 BuildSemanticRecordField::optional("system_headers"),
             ],
@@ -1466,6 +1467,7 @@ mod config_shape_tests {
                 "include_roots".to_string(),
                 "system_include_roots".to_string(),
                 "library_paths".to_string(),
+                "provider_dependencies".to_string(),
                 "defines".to_string(),
                 "system_headers".to_string(),
             ])

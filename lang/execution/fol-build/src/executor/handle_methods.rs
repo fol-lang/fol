@@ -856,6 +856,8 @@ impl BuildBodyExecutor {
                     self.resolve_c_import_strings(method, fields, "system_include_roots")?;
                 let library_paths =
                     self.resolve_c_import_strings(method, fields, "library_paths")?;
+                let provider_dependencies =
+                    self.resolve_c_import_strings(method, fields, "provider_dependencies")?;
                 let defines = self.resolve_c_import_strings(method, fields, "defines")?;
                 let system_headers =
                     self.resolve_optional_c_import_string(method, fields, "system_headers")?;
@@ -878,6 +880,7 @@ impl BuildBodyExecutor {
                             defines,
                             system_headers,
                             library_paths,
+                            provider_dependencies,
                         },
                     },
                 });
