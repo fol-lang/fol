@@ -165,6 +165,44 @@ fn render_adapter(
         ));
     }
 
+    // A returned string is its own shape too, and for the same reason: the
+    // provider keeps its memory, so the bytes are read here and FOL is handed
+    // a string of its own.
+    if matches!(
+        interface.types.get(routine.result),
+        Some(AbiType::CopiedString)
+    ) {
+        let call_args = routine
+            .parameters
+            .iter()
+            .map(|parameter| cast_argument(&interface.types, routine, parameter))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let symbol = &routine.symbol;
+        let body = format!(
+            "        // SAFETY: `{raw}` is the LINC-certified declaration of a symbol this\n\
+             \x20       // provider defines, called with the arity and types the header\n\
+             \x20       // states and the overlay accepted.\n\
+             \x20       let __fol_text = unsafe {{ {raw}({call_args}) }};\n\
+             \x20       if __fol_text.is_null() {{\n\
+             \x20           // A provider reports 'no text' by returning NULL, the same way a\n\
+             \x20           // produced buffer does, and empty is what that is.\n\
+             \x20           return std::string::String::new();\n\
+             \x20       }}\n\
+             \x20       // SAFETY: `{symbol}` is declared to return a NUL-terminated string, and\n\
+             \x20       // the address is non-null, so the terminator bounds the read.\n\
+             \x20       let __fol_bytes = unsafe {{ core::ffi::CStr::from_ptr(__fol_text) }};\n\
+             \x20       // Lossy, because C guarantees no encoding at all and one bad byte in a\n\
+             \x20       // message is not a reason to end the process. Copied, because the\n\
+             \x20       // address is the provider's and it may reuse it on its next call.\n\
+             \x20       __fol_bytes.to_string_lossy().into_owned()\n"
+        );
+        return Ok(format!(
+            "    #[inline]\n    pub fn {}({params}) -> std::string::String {{\n{body}    }}\n",
+            rust_param_name(&routine.fol_name),
+        ));
+    }
+
     match &routine.error {
         ImportErrorConvention::Infallible => {
             // Every declared parameter, in the provider's own order -- including
@@ -638,6 +676,10 @@ fn rust_scalar(
                 fol_abi::AbiMutability::Mutable => "mut",
             }
         ),
+        // FOL's own string, not an address. This is the one place the adapter
+        // hands back an owned value: the bytes are read and copied before the
+        // call returns, so nothing FOL holds points into the provider.
+        AbiType::CopiedString => "std::string::String".to_string(),
         // Only the address: the length travels as its own parameter, which is
         // the shape C has and the reason the pairing had to be declared.
         AbiType::BorrowedSlice {

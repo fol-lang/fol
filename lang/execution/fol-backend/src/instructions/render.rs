@@ -612,6 +612,23 @@ pub fn render_core_instruction_in_workspace(
                         {
                             format!("({expression}).into()")
                         }
+                        // Same shape as the vector above: the adapter is
+                        // linked without the runtime, so it hands back a plain
+                        // `String`. A returned C string is the only way a
+                        // foreign call yields FOL text, so this is unambiguous.
+                        _ if matches!(
+                            routine
+                                .locals
+                                .get(result_id)
+                                .and_then(|local| local.type_id)
+                                .and_then(|type_id| type_table.get(type_id)),
+                            Some(fol_lower::LoweredType::Builtin(
+                                fol_lower::LoweredBuiltinType::Str
+                            ))
+                        ) =>
+                        {
+                            format!("({expression}).into()")
+                        }
                         _ => expression,
                     };
                     format!("{result} = {expression};")

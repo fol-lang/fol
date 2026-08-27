@@ -184,6 +184,8 @@ const BORROW_ONLY: &str = "[handle.T]\ndestroy = \"probe_free\"\n\n\
 // `sqlite3_prepare_v2` cannot be called without deciding what goes there.
 const PASS_NULL: &str = "[routine.probe]\nerror = \"infallible\"\n\
      pass_null = [\"tail\"]\n";
+const STRING_RESULT: &str = "[routine.probe]\nerror = \"infallible\"\n\
+     string_result = true\n";
 const BUFFER: &str = "[routine.probe]\nerror = \"infallible\"\n\
      buffer = \"b\"\nbuffer_length = \"n\"\n";
 
@@ -223,6 +225,12 @@ const SHAPES: &[Shape] = &[
         header: "int32_t probe(const char *s);", defs: "int32_t probe(const char *s){ return s[0]; }" },
     Shape { name: "returned_c_string", verdict: Verdict::BindsButUnusable("returning a string, equally universal", "uses a pointer type"), overlay: INFALLIBLE,
         header: "const char *probe(int32_t v);", defs: "const char *probe(int32_t v){ (void)v; return 0; }" },
+    // The same declaration read as text. `sqlite3_errmsg`, `lua_tostring`,
+    // `curl_easy_strerror`, `git_error_last` -- every C library reports what
+    // went wrong this way, and none of them could be asked before.
+    Shape { name: "declared_string_result", verdict: Verdict::Binds, overlay: STRING_RESULT,
+        header: "const char *probe(int32_t v);",
+        defs: "const char *probe(int32_t v){ (void)v; return \"ok\"; }" },
     Shape { name: "result_with_out_length", verdict: Verdict::BindsButUnusable("the pointer+out-length result convention", "uses a pointer type"), overlay: INFALLIBLE,
         header: "const char *probe(int32_t v, size_t *len);",
         defs: "const char *probe(int32_t v, size_t *len){ (void)v; *len=0; return 0; }" },

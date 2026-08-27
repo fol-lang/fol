@@ -152,6 +152,19 @@ pub enum AbiType {
     CString {
         mutability: AbiMutability,
     },
+    /// A NUL-terminated C string the adapter copies out of.
+    ///
+    /// The result position, where `CString` cannot stand: a returned
+    /// `const char *` points into memory the provider owns and may reuse on
+    /// its next call -- `sqlite3_errmsg` says so outright -- so lending it to
+    /// FOL would be lending something with no lifetime. Copying at the
+    /// boundary makes the question moot, because FOL never holds the
+    /// provider's address at all.
+    ///
+    /// A distinct type rather than `CString` read differently by position: the
+    /// same spelling meaning borrowed here and owned there is how the borrowed
+    /// handle came to be passed by value.
+    CopiedString,
     /// A borrowed slice of `element`.
     BorrowedSlice {
         element: AbiTypeId,
@@ -190,6 +203,7 @@ impl AbiType {
             Self::Entry { .. } => "entry",
             Self::BorrowedString => "borrowed-string",
             Self::CString { .. } => "c-string",
+            Self::CopiedString => "copied-string",
             Self::BorrowedSlice { .. } => "borrowed-slice",
             Self::OpaqueHandle { .. } => "opaque-handle",
             Self::Callback { .. } => "callback",

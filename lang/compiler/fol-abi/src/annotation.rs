@@ -283,6 +283,15 @@ pub struct RoutineAnnotation {
     /// for. It is part of the interface, so adding or removing one invalidates
     /// callers -- the same as unpairing a buffer.
     pub pass_null: BTreeSet<String>,
+    /// Whether the result is a NUL-terminated C string FOL should be handed a
+    /// copy of.
+    ///
+    /// Declared, because nothing in `const char *` says text rather than any
+    /// other `char *` -- the same reason a string *parameter* is declared. The
+    /// asymmetry is ownership: a parameter is lent to the provider for the
+    /// call, while a result points into memory the provider owns and may reuse
+    /// on its next call, so FOL is given a copy instead of an address.
+    pub string_result: bool,
 }
 
 /// The accepted overlay for one import.
@@ -666,6 +675,7 @@ struct PendingRoutine {
     pointers: BTreeMap<String, PointerContract>,
     handle_borrows: BTreeSet<String>,
     pass_null: BTreeSet<String>,
+    string_result: bool,
 }
 
 /// Which kind of table the parser is currently inside.
@@ -921,6 +931,12 @@ impl<'a> Parser<'a> {
                 let names =
                     parse_string_array(value).ok_or(AnnotationError::MalformedLine { line })?;
                 routine.pass_null.extend(names);
+            }
+            // The result, not a parameter: a returned `const char *` is text
+            // FOL is handed a copy of, because the provider keeps the memory.
+            "string_result" => {
+                routine.string_result =
+                    parse_bool(value).ok_or(AnnotationError::MalformedLine { line })?;
             }
             "nullable" | "transferred" | "retained" | "reads" | "writes" | "reads_writes" => {
                 let names =
@@ -1314,6 +1330,7 @@ impl PendingRoutine {
             pointers: self.pointers,
             handle_borrows: self.handle_borrows,
             pass_null: self.pass_null,
+            string_result: self.string_result,
         })
     }
 }
@@ -1332,6 +1349,17 @@ fn parse_string(value: &str) -> Option<String> {
 
 fn parse_integer(value: &str) -> Option<i64> {
     value.parse().ok()
+}
+
+// TOML's own spelling. A key that is one fact rather than a list of them is
+// written as a boolean, and anything else is a malformed line rather than a
+// silent false.
+fn parse_bool(value: &str) -> Option<bool> {
+    match value {
+        "true" => Some(true),
+        "false" => Some(false),
+        _ => None,
+    }
 }
 
 fn parse_integer_array(value: &str) -> Option<Vec<i64>> {

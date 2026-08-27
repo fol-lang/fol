@@ -139,6 +139,9 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
         AbiType::CString { mutability } => {
             fields.push(("mutability".to_string(), quoted(&format!("{mutability:?}"))));
         }
+        // No fields of its own: the kind is the whole fact. A copied string
+        // has no mutability, because FOL never holds the provider's address.
+        AbiType::CopiedString => {}
         AbiType::OpaqueHandle { name } => {
             fields.push(("name".to_string(), quoted(name)));
         }
@@ -600,6 +603,7 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ManifestError> {
                 _ => crate::types::AbiMutability::Mutable,
             },
         },
+        "copied-string" => AbiType::CopiedString,
         "borrowed-slice" => AbiType::BorrowedSlice {
             element: read_type_index(entry.integer_field("element")?)?,
             mutability: match entry.string_field("mutability")? {
@@ -901,6 +905,7 @@ fn expand_type(id: AbiTypeId, table: &AbiTypeTable) -> String {
             format!("slice({},{mutability:?})", expand_type(*element, table))
         }
         AbiType::CString { mutability } => format!("cstring({mutability:?})"),
+        AbiType::CopiedString => "copied cstring".to_string(),
         AbiType::OpaqueHandle { name } => format!("handle {name}"),
         AbiType::Callback {
             parameters, result, ..

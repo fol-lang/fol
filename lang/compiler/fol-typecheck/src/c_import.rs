@@ -363,6 +363,16 @@ fn checked_type_for(
             mutable: matches!(mutability, fol_abi::AbiMutability::Mutable),
         }));
     }
+    // A copied C string reaches FOL as ordinary text it owns. Owned rather
+    // than borrowed because there is nothing to borrow from: the adapter read
+    // the provider's bytes and made FOL's own string out of them before the
+    // call returned, so the provider is free to reuse its buffer immediately,
+    // which is what `sqlite3_errmsg` does.
+    if let AbiType::CopiedString = abi_type {
+        return Ok(typed
+            .type_table_mut()
+            .intern(CheckedType::Builtin(BuiltinType::Str)));
+    }
     // A declared C string reaches FOL as ordinary borrowed text. The NUL the
     // provider needs is not FOL's business: the adapter adds one for the
     // duration of the call, because FOL's own strings do not carry it.

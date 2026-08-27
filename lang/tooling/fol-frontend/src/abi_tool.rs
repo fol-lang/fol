@@ -258,6 +258,7 @@ fn c_type(types: &fol_abi::AbiTypeTable, id: fol_abi::AbiTypeId) -> String {
         )
         .trim_start()
         .to_string(),
+        Some(fol_abi::AbiType::CopiedString) => "const char *".to_string(),
         // Shown as C declares it -- a function pointer whose first parameter is
         // the context -- because that is what a consumer reading a header sees.
         Some(fol_abi::AbiType::Callback {

@@ -678,6 +678,7 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
                 AbiMutability::Mutable => "mutable",
             })
         ),
+        AbiType::CopiedString => "\"kind\":\"copied-string\"".to_string(),
         AbiType::BorrowedSlice {
             element,
             mutability,
@@ -848,6 +849,7 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ImportManifestError> {
                 _ => AbiMutability::Const,
             },
         },
+        "copied-string" => AbiType::CopiedString,
         "borrowed-slice" => AbiType::BorrowedSlice {
             element: AbiTypeId(
                 usize::try_from(entry.integer_field("element")?).map_err(|_| {

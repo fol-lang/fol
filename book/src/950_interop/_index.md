@@ -343,6 +343,39 @@ This is not a way to skip a parameter FOL cannot yet spell. It says the
 provider is being given nothing, and the provider has to be one that accepts
 nothing there.
 
+### Text coming back
+
+A returned `const char *` is how every C library reports what went wrong:
+`sqlite3_errmsg`, `lua_tostring`, `curl_easy_strerror`, `git_error_last`.
+
+```toml
+[routine.sqlite3_errmsg]
+error = "infallible"
+string_result = true
+handle = "sqlite3"
+handle_role = "borrows"
+```
+
+It is declared for the same reason a string *parameter* is: `const char *` is
+how C spells text and equally how it spells a pointer to one byte, so nothing
+measured tells them apart, and a declaration the header cannot bear -- a result
+that is not a pointer to characters -- is refused rather than believed.
+
+The difference from a parameter is **ownership**, and it is why this is a
+distinct type rather than the same one read by position. A parameter is lent to
+the provider for the length of one call. A result points into memory the
+provider owns and may reuse the moment you call it again -- SQLite documents
+exactly that for `sqlite3_errmsg` -- so lending it to FOL would be lending
+something with no lifetime to bound it. FOL is handed a **copy** instead, made
+before the call returns, and the question never arises. That is also why
+`sqlite3_libversion`, whose string is static and immortal, needs no second
+rule: copying makes the two lifetimes indistinguishable.
+
+Two decisions the copy forces, both taken where C leaves them open. A NULL
+result is the **empty string**, the same reading a produced buffer gives it.
+And the bytes are decoded **lossily**, because C guarantees no encoding at all
+and one bad byte in an error message is not a reason to end a process.
+
 ### Buffers
 
 C carries a buffer as two parameters with nothing joining them:

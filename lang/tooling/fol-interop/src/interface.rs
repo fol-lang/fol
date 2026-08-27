@@ -174,6 +174,11 @@ fn project_routine(
     let result = match handle_positions.result {
         Some(domain) => types.intern(AbiType::OpaqueHandle { name: domain }),
         None if owned.is_some() => owned.as_ref().expect("checked").type_id,
+        // Declared text. Checked against the header rather than believed: the
+        // overlay saying "string" about something that is not a pointer to
+        // characters would have the adapter read a NUL terminator off an
+        // address that has none.
+        None if annotation.string_result => copied_string_result(&symbol, function, types, shapes)?,
         None => project_type(
             &symbol,
             function.return_type(),
@@ -670,6 +675,51 @@ fn string_parameter(
             fol_abi::AbiMutability::Mutable
         },
     }))
+}
+
+/// The result of a routine the overlay declared returns text.
+///
+/// Same check as a string parameter, and the same reason: `const char *` is
+/// how C spells text and equally how it spells a pointer to one byte, so the
+/// declaration is what says which, and what is verified is that it is not
+/// absurd.
+///
+/// The type it interns is not the parameter's. FOL is handed a *copy*: the
+/// address belongs to the provider, which is free to reuse it on its next call
+/// -- `sqlite3_errmsg` documents exactly that -- so a loan of it would be a
+/// loan with no lifetime to bound it.
+fn copied_string_result(
+    symbol: &str,
+    function: &RustFunction,
+    types: &mut AbiTypeTable,
+    shapes: &Shapes<'_>,
+) -> Result<fol_abi::AbiTypeId, ImportRejection> {
+    let ty = resolve_alias(function.return_type(), &shapes.aliases);
+    let RustTypeKind::Pointer(target) = ty.kind() else {
+        return Err(ImportRejection::StringResultIsNotAPointer {
+            symbol: symbol.to_string(),
+            found: format!("{:?}", ty.kind()),
+        });
+    };
+    let element = project_type(
+        symbol,
+        target,
+        types,
+        shapes,
+        &fol_abi::PointerContract::default(),
+    )?;
+    let byte_sized = matches!(
+        types.get(element),
+        Some(AbiType::Scalar(fol_abi::AbiScalar::Int(width)))
+            if width.bits() == Some(8)
+    );
+    if !byte_sized {
+        return Err(ImportRejection::StringResultIsNotAPointer {
+            symbol: symbol.to_string(),
+            found: format!("a pointer to {:?}", target.kind()),
+        });
+    }
+    Ok(types.intern(AbiType::CopiedString))
 }
 
 /// The result type of a routine that produces an owned buffer.

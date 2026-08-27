@@ -295,6 +295,8 @@ pub enum ImportRejection {
     UnknownHandleBorrow { symbol: String, parameter: String },
     /// A parameter declared `pass_null` is not a pointer.
     UnnullablePassNull { symbol: String, parameter: String },
+    /// A routine declared to return text does not return a pointer to bytes.
+    StringResultIsNotAPointer { symbol: String, found: String },
     /// A status-returning handle producer's out-parameter is not a `T **`.
     HandleOutIsNotAPointerToPointer {
         symbol: String,
@@ -385,6 +387,7 @@ impl ImportRejection {
             Self::HandleResultIsNotAPointer { .. } => "handle-result-is-not-a-pointer",
             Self::UnknownHandleBorrow { .. } => "unknown-handle-borrow",
             Self::UnnullablePassNull { .. } => "unnullable-pass-null",
+            Self::StringResultIsNotAPointer { .. } => "string-result-is-not-a-pointer",
             Self::HandleOutIsNotAPointerToPointer { .. } => {
                 "handle-out-is-not-a-pointer-to-pointer"
             }
@@ -405,6 +408,7 @@ impl ImportRejection {
             Self::UnsupportedIntegerWidth { symbol, .. }
             | Self::UnknownHandleBorrow { symbol, .. }
             | Self::UnnullablePassNull { symbol, .. }
+            | Self::StringResultIsNotAPointer { symbol, .. }
             | Self::UnsupportedFloatWidth { symbol, .. }
             | Self::OverAlignedScalar { symbol, .. }
             | Self::UnsupportedDeclaration { symbol, .. }
@@ -510,6 +514,12 @@ impl std::fmt::Display for ImportRejection {
                 f,
                 "'{symbol}' declares parameter '{parameter}' passed as null, but it is not a \
                  pointer; nothing else has a null the provider would recognise"
+            ),
+            Self::StringResultIsNotAPointer { symbol, found } => write!(
+                f,
+                "'{symbol}' is declared to return text, but it returns {found} rather than a \
+                 pointer to characters; nothing measured tells text from any other 'char *', \
+                 so the declaration has to be one the header can bear"
             ),
             Self::HandleOutIsNotAPointerToPointer {
                 symbol,
