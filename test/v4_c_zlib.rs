@@ -164,8 +164,6 @@ fn fol_calls_real_zlib_and_agrees_with_it() {
             "static",
             "--annotations",
             "interop/z.toml",
-            "--define",
-            "Z_SOLO",
             "--out",
             "interop/z.folabi.json",
         ],
@@ -183,12 +181,22 @@ fn fol_calls_real_zlib_and_agrees_with_it() {
     );
 }
 
-/// Without the define, the failure names the header line rather than a count.
+/// A refusal names the header line that caused it, not a count.
 ///
-/// PARC refuses `#if (UINT_MAX == 0xffffffffUL)` in `zconf.h`, and the failure
-/// cascades hundreds of lines to declarations that then misparse. Before this
-/// lane, all of that arrived as *"selected source closure has 1 blocker(s)"* —
-/// a count, against a 96,000-line header.
+/// Before this lane, a construct PARC would not evaluate arrived as *"selected
+/// source closure has 1 blocker(s)"* — a count, against a header of tens of
+/// thousands of lines, with nothing saying which line or why.
+///
+/// The example used to be zlib's own `#if (UINT_MAX == 0xffffffffUL)`, which
+/// is why this lane lives here. That one is no longer refused: unsigned `#if`
+/// arithmetic is exactly what C specifies, PARC now evaluates it, and zlib
+/// binds without `Z_SOLO` at all. What remains outside the subset is what the
+/// standard genuinely leaves open, so the refusal is reproduced with one:
+/// `~` on a *signed* operand turns on a representation this dialect does not
+/// fix.
+///
+/// The construct sits in an included header rather than the entry one, because
+/// naming the file that actually blocked the scan is the whole property.
 #[test]
 fn a_blocked_header_names_the_lines_that_blocked_it() {
     let Some((compiler, temp, libz)) = require_or_skip() else {
@@ -198,6 +206,18 @@ fn a_blocked_header_names_the_lines_that_blocked_it() {
     let fixture = fol_testkit::TempFixture::new("fol_v4_zlib_blocked");
     std::fs::create_dir_all(fixture.path()).expect("fixture root");
     let root = stage(fixture.path(), &libz);
+
+    std::fs::write(
+        root.join("native/blocked.h"),
+        "#ifndef BLOCKED_H\n#define BLOCKED_H\n#if ~0\n#define CHOSEN 1\n#endif\n#endif\n",
+    )
+    .expect("the blocked header should write");
+    std::fs::write(
+        root.join("native/zlib.h"),
+        "#include \"blocked.h\"\nunsigned long crc32(unsigned long c, \
+         const unsigned char *b, unsigned int n);\n",
+    )
+    .expect("the entry header should write");
 
     let (ok, output) = run_folc(
         &root,
@@ -223,13 +243,16 @@ fn a_blocked_header_names_the_lines_that_blocked_it() {
             "interop/z.folabi.json",
         ],
     );
-    assert!(!ok, "zlib without Z_SOLO should be refused:\n{output}");
     assert!(
-        output.contains("zconf.h:") && output.contains("PARC-E2113"),
-        "the refusal should name the line and the code:\n{output}"
+        !ok,
+        "a construct outside the subset should be refused:\n{output}"
     );
     assert!(
-        output.contains("unsigned integer semantics"),
+        output.contains("blocked.h:") && output.contains("PARC-E2113"),
+        "the refusal should name the included file's line and the code:\n{output}"
+    );
+    assert!(
+        output.contains("representation semantics"),
         "the refusal should say what PARC would not evaluate:\n{output}"
     );
 }

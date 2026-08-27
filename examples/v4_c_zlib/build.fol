@@ -19,7 +19,6 @@ pro[] build(): non = {
         provider = provider,
         provider_kind = "static",
         annotations = overlay,
-        defines = {"Z_SOLO"},
     });
     graph.install(app);
     return;
