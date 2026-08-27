@@ -166,6 +166,14 @@ const SHAPES: &[Shape] = &[
         documented_as: &[],
         retired: &[],
     },
+    // The same rule, for the value a library hands out rather than the header
+    // it declares: an opaque handle, arriving through a `T **` out-parameter.
+    Shape {
+        example: "v4_c_sqlite",
+        kind: Kind::Supporting,
+        documented_as: &[],
+        retired: &[],
+    },
     Shape {
         example: "v4_c_differential",
         kind: Kind::Supporting,

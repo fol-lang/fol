@@ -77,6 +77,11 @@
           # own clang observation path need a real one on PATH.
           clang
           binutils
+          # The SQLite lane links the system's own static archive, and CI runs
+          # with `FOL_H7_REQUIRED=1`, which turns a missing provider from a
+          # skip into a failure. Declared rather than relied on: it was only in
+          # the store here because something else happened to pull it in.
+          sqlite
           gnumake
           pkg-config
           git

@@ -192,6 +192,12 @@ test-v4-c-shapes:
 test-v4-c-zlib:
 	@cargo test -p fol --test v4_c_zlib -- --nocapture
 
+# The same rule for the value a library hands out: SQLite's connection is an
+# opaque handle reached through a `sqlite3 **` out-parameter, held as a linear
+# resource, and released exactly once.
+test-v4-c-sqlite:
+	@cargo test -p fol --test v4_c_sqlite -- --nocapture
+
 # M9's platform lane: SONAME/runtime-lookup behaviour of an installed shared
 # library, its dynamic export set, and cache isolation between concurrent
 # builds. Skips the inspection tests when readelf/nm are absent.

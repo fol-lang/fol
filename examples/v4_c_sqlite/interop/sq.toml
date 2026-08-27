@@ -1,0 +1,30 @@
+version = 1
+
+# SQLite hands out its connection as `typedef struct sqlite3 sqlite3;`, the
+# opaque-handle idiom. The domain is what makes it a FOL type rather than an
+# address, so the destroy can only ever be handed one of its own.
+[handle.sqlite3]
+destroy = "sqlite3_close"
+
+# `sqlite3_open` returns a status and writes the handle through `sqlite3 **`.
+# The status convention already has to name its out parameter, so that is where
+# the handle is taken from -- a second key saying the same thing would be a
+# second thing that can disagree with the first.
+[routine.sqlite3_open]
+error = "status"
+status_ok = [0]
+status_error = [1]
+out = "ppDb"
+string = ["filename"]
+handle = "sqlite3"
+handle_role = "produces"
+
+[routine.sqlite3_total_changes]
+error = "infallible"
+handle = "sqlite3"
+handle_role = "borrows"
+
+[routine.sqlite3_close]
+error = "infallible"
+handle = "sqlite3"
+handle_role = "consumes"

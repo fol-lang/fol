@@ -1,0 +1,41 @@
+// FOL holding a real SQLite connection. SQLite's own header, unmodified, and
+// the system's own `libsqlite3.a`.
+//
+// zlib proved a header FOL did not choose could be read. This proves its
+// central value can be held. A connection is `typedef struct sqlite3 sqlite3;`
+// -- the spelling every real C library uses for a handle -- and it arrives
+// through a `sqlite3 **` out-parameter rather than as a result:
+//
+//     int sqlite3_open(const char *filename, sqlite3 **ppDb);
+//
+// FOL never passes `ppDb`. The status convention hides it, the adapter owns
+// the storage, and the handle is only read for a status the overlay called
+// success. On this side it is a linear resource: consumed exactly once, on
+// every path, by the destroy its domain names.
+//
+// The answers do not depend on SQLite's version. `sqlite3_total_changes` on a
+// fresh connection is zero in every SQLite ever shipped.
+
+use std: pkg = {"std"};
+use sq: pkg = {"sq"};
+
+fun[] main(): int / str = {
+    var path: str = ":memory:";
+    // `||` is required, not stylistic: the call is on the recoverable channel,
+    // and a handle has no fallback value, so the only way past it is to stop.
+    var db: sq::sqlite3 = sq::sqlite3_open([bor]path) || report "sqlite3_open failed";
+
+    // Borrow the live handle. A borrow cannot consume it, so the destroy below
+    // still owes exactly one release.
+    var changes: int[32] = sq::sqlite3_total_changes([bor]db);
+    var none: int[32] = 0;
+    when(.eq(changes, none)) {
+        case(true) { std::io::echo_int(5); }
+        * { std::io::echo_int(0); }
+    };
+
+    // The one consumption. Reading `db` after this is a compile error.
+    sq::sqlite3_close([mov]db);
+    std::io::echo_int(7);
+    return 0;
+};
