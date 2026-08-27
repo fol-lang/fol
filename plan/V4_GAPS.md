@@ -51,6 +51,7 @@ Three verdicts matter and are not the same:
 | B7 | a handle produced through a `T **` out-parameter | ~~unusable~~ **closed** | FOL |
 | B8 | a routine touching two handle domains at once | ~~REFUSED~~ **closed** | FOL |
 | B9 | a `T **` slot the provider says to leave null | ~~unusable~~ **closed** | FOL |
+| B10 | a returned `const char *` | ~~unusable~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -101,6 +102,25 @@ the backend rendered every float constant as `f64::from_bits(..)`, so **no
 `flt[32]` literal compiled**, positive or negative. Both are guarded by runtime
 proofs rather than by checks, because in each case the first half of the fix
 type-checked and still would not build.
+
+**B10 is closed.** A returned `const char *` is how every C library reports
+what went wrong -- `sqlite3_errmsg`, `lua_tostring`, `curl_easy_strerror`,
+`git_error_last` -- and none of them could be asked before. `string_result =
+true` declares it, for the same reason a string parameter is declared: nothing
+measured tells text from any other `char *`.
+
+What is new is the *ownership*, and it is why the result gets its own ABI type
+rather than the parameter's read by position. A parameter is lent to the
+provider for one call; a result points into memory the provider owns and may
+reuse on its next call, which SQLite documents outright. FOL is handed a copy
+made before the call returns, so nothing FOL holds points into the provider,
+and `sqlite3_libversion`'s static string needs no second rule -- copying makes
+the two lifetimes indistinguishable. A NULL result is the empty string, the
+reading a produced buffer already gives it, and the bytes are decoded lossily
+because C guarantees no encoding and one bad byte in a message is not a reason
+to end a process.
+
+The example now prints SQLite's own `near "FROM": syntax error`.
 
 **B2 is closed.** GERC refused the *declaration* `typedef struct T T;` as an
 opaque record in a by-value Rust position. The target of a typedef is a name

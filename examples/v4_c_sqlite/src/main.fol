@@ -24,6 +24,11 @@
 // The answers do not depend on SQLite's version. `sqlite3_total_changes` on a
 // fresh connection is zero in every SQLite ever shipped, and `SELECT 6*7` is
 // 42 in all of them.
+//
+// The last thing SQLite hands back is text: `sqlite3_errmsg` returns a
+// `const char *` into memory the connection owns and reuses on its next call.
+// FOL is given a copy, which is why the lifetime never has to be spelled --
+// and why `sqlite3_libversion`, whose string is static, needs no second rule.
 
 use std: pkg = {"std"};
 use sq: pkg = {"sq"};
@@ -63,6 +68,17 @@ fun[] main(): int / str = {
             };
         }
         * { std::io::echo_int(0); }
+    };
+
+    // A statement SQLite refuses, so the message below is one it computed
+    // rather than one this file wrote. `sqlite3_errmsg` returns a
+    // `const char *` into memory SQLite owns and reuses on its next call; FOL
+    // is handed a copy, so nothing here points into the connection.
+    var wrong: str = "SELECT FROM";
+    var refused: bol = check(sq::sqlite3_prepare_v2([bor]db, [bor]wrong, -1));
+    when(refused) {
+        case(true) { std::io::echo_str(sq::sqlite3_errmsg([bor]db)); }
+        * { std::io::echo_str("a broken statement was accepted"); }
     };
 
     // The two consumptions. Reading either after its own is a compile error,

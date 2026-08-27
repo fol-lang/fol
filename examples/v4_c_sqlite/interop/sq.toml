@@ -64,3 +64,18 @@ handle_role = "borrows"
 error = "infallible"
 handle = "sqlite3_stmt"
 handle_role = "consumes"
+
+# A returned `const char *`. SQLite documents this memory as its own, valid
+# only until the next call on the connection -- so FOL is handed a copy and
+# the question of how long the address lives never reaches it. The same key
+# covers `sqlite3_libversion`, whose string is static: copying makes the two
+# lifetimes indistinguishable, which is the point.
+[routine.sqlite3_errmsg]
+error = "infallible"
+string_result = true
+handle = "sqlite3"
+handle_role = "borrows"
+
+[routine.sqlite3_libversion]
+error = "infallible"
+string_result = true

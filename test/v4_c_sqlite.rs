@@ -174,22 +174,28 @@ fn fol_queries_a_real_sqlite_database_and_closes_it() {
     let (ok, output) = run_folc(&root, &compiler, &temp, BIND_ARGS);
     assert!(ok, "binding real SQLite should succeed:\n{output}");
     assert!(
-        output.contains("bound 7 routine(s)"),
+        output.contains("bound 9 routine(s)"),
         "both domains -- produce, borrow, consume, and a prepare that spans them \
-         -- should bind:\n{output}"
+         -- should bind, and so should the two that return text:\n{output}"
     );
 
     let (_, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
-    // Three markers rather than one, so no partial run can pass: 5 is the
+    // Four markers rather than one, so no partial run can pass: 5 is the
     // borrow reading zero changes on a fresh connection, 42 is a row SQLite
     // actually computed and FOL actually read, and 7 is reached only after
-    // both destroys consumed their handles.
+    // both destroys consumed their handles. The error text is SQLite's own
+    // words, which is the point: FOL did not write it and does not hold the
+    // connection's memory to read it.
     for (marker, what) in [
         (
             "5",
             "a borrowed handle should read zero changes on a fresh connection",
         ),
         ("42", "SELECT 6*7 should reach FOL as 42"),
+        (
+            "near \"FROM\": syntax error",
+            "SQLite's own error text should reach FOL as a string it owns",
+        ),
         ("7", "both handles should reach their destroy"),
     ] {
         assert!(
