@@ -591,11 +591,19 @@ fn render_local_declaration(
             let type_id = local
                 .type_id
                 .expect("routine-bearing local retains its lowered type");
-            crate::instructions::render_type_default_expr_in_workspace(
+            let inner = crate::instructions::render_type_default_expr_in_workspace(
                 Some(workspace),
                 type_table,
                 type_id,
-            )?
+            )?;
+            // The declared type carries the recoverable shell, so the
+            // placeholder has to sit inside it. A fallible handle producer --
+            // `sqlite3_open` and every `thing_create(&out)` -- is the shape
+            // that reaches here with both a handle and an error channel.
+            match recoverable_error_type_for_local(routine, local_id) {
+                Some(_) => format!("rt::FolRecover::Ok({inner})"),
+                None => inner,
+            }
         }
         _ => "Default::default()".to_string(),
     };

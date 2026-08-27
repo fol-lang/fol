@@ -545,10 +545,33 @@ pub fn render_core_instruction_in_workspace(
             // A fallible adapter returns a plain `Result`, because the adapter
             // crate is linked without the runtime. The conversion into FOL's
             // carrier happens here, where `rt` is in scope.
+            // A produced handle is adopted where the address is, which for a
+            // fallible producer is inside the `Ok` arm rather than around the
+            // whole carrier. `sqlite3_open` is the shape: a status result and
+            // the handle written through an out-parameter, so the recoverable
+            // value carries the handle and cannot be adopted from outside it.
+            let adopts_handle = instruction.result.is_some_and(|result_id| {
+                matches!(
+                    handle_passing(type_table, routine, result_id),
+                    Some(HandlePassing::Owned)
+                )
+            });
+            let adopt = |inner: &str| {
+                format!(
+                    "{{ let __fol_handle = rt::FolHandle::from_raw({inner}); \
+                     if __fol_handle.is_null() {{ rt::handle_produced_null(\"{symbol}\"); }} \
+                     __fol_handle }}"
+                )
+            };
             let expression = if error_type.is_some() {
+                let ok_value = if adopts_handle {
+                    adopt("__fol_ok")
+                } else {
+                    "__fol_ok".to_string()
+                };
                 format!(
                     "match {callee_name}({rendered_args}) {{ \
-                     Ok(__fol_ok) => rt::FolRecover::Ok(__fol_ok), \
+                     Ok(__fol_ok) => rt::FolRecover::Ok({ok_value}), \
                      Err(__fol_err) => rt::FolRecover::Err(__fol_err) }}"
                 )
             } else {
@@ -563,14 +586,16 @@ pub fn render_core_instruction_in_workspace(
                     // A producer hands back a bare address; adopting it is what
                     // makes the FOL value the thing that owes the release.
                     let expression = match handle_passing(type_table, routine, result_id) {
+                        // Already adopted inside the `Ok` arm: the address a
+                        // fallible producer hands back is in the carrier, not
+                        // around it.
+                        Some(HandlePassing::Owned) if error_type.is_some() => expression,
                         Some(HandlePassing::Owned) => {
                             // Checked rather than adopted: a producer that
                             // returns NULL owes no resource, and a handle that
                             // owes a release on nothing would call destroy on
                             // NULL later.
-                            format!(
-                                "{{ let __fol_handle = rt::FolHandle::from_raw({expression});                                  if __fol_handle.is_null() {{                                  rt::handle_produced_null(\"{symbol}\"); }} __fol_handle }}"
-                            )
+                            adopt(&expression)
                         }
                         // The adapter hands back a plain `Vec`, because it
                         // is linked without the runtime. A produced buffer is

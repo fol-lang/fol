@@ -421,7 +421,9 @@ fn mutex_wrapping_preserves_move_only_argument_transfer() {
     )
     .expect("mutex call");
 
-    assert!(rendered.contains("rt::FolMutex::from_value(l__pkg__entry__app__r30__l0__pointer)"));
+    assert!(rendered.contains(
+        "rt::FolMutex::from_value(std::mem::take(&mut l__pkg__entry__app__r30__l0__pointer))"
+    ));
     assert!(!rendered.contains("l__pkg__entry__app__r30__l0__pointer.clone()"));
     assert!(
         rendered.contains("rt::FolMutex::from_value(l__pkg__entry__app__r30__l1__count.clone())")
@@ -802,7 +804,7 @@ fn field_stores_move_unique_values_and_global_storage_rejects_them() {
 
     assert_eq!(
         field_rendered,
-        "l__pkg__entry__app__r16__l0__record.child = l__pkg__entry__app__r16__l1__child;"
+        "l__pkg__entry__app__r16__l0__record.child = std::mem::take(&mut l__pkg__entry__app__r16__l1__child);"
     );
     assert!(!field_rendered.contains(".clone()"));
     assert_eq!(global_error.kind(), BackendErrorKind::InvalidInput);

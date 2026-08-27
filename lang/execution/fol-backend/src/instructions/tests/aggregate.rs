@@ -258,11 +258,11 @@ fn aggregate_constructors_move_unique_elements_and_values() {
 
     assert_eq!(
         array_rendered,
-        "l__pkg__entry__app__r181__l3__array = [l__pkg__entry__app__r181__l0__first, l__pkg__entry__app__r181__l1__second];"
+        "l__pkg__entry__app__r181__l3__array = [std::mem::take(&mut l__pkg__entry__app__r181__l0__first), std::mem::take(&mut l__pkg__entry__app__r181__l1__second)];"
     );
     assert_eq!(
         map_rendered,
-        "l__pkg__entry__app__r181__l4__map = rt_model::FolMap::from_pairs(vec![(l__pkg__entry__app__r181__l2__key.clone(), l__pkg__entry__app__r181__l0__first)]);"
+        "l__pkg__entry__app__r181__l4__map = rt_model::FolMap::from_pairs(vec![(l__pkg__entry__app__r181__l2__key.clone(), std::mem::take(&mut l__pkg__entry__app__r181__l0__first))]);"
     );
 }
 

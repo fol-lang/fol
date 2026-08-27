@@ -261,6 +261,13 @@ pub enum ImportRejection {
         domain: String,
         found: String,
     },
+    /// A status-returning handle producer's out-parameter is not a `T **`.
+    HandleOutIsNotAPointerToPointer {
+        symbol: String,
+        domain: String,
+        parameter: String,
+        found: String,
+    },
     /// A routine that borrows or consumes a handle has no single pointer
     /// parameter to identify as the handle.
     AmbiguousHandleParameter {
@@ -342,6 +349,9 @@ impl ImportRejection {
             Self::UnwritableOutParameter { .. } => "unwritable-out-parameter",
             Self::CapabilityTooStrong { .. } => "capability-too-strong",
             Self::HandleResultIsNotAPointer { .. } => "handle-result-is-not-a-pointer",
+            Self::HandleOutIsNotAPointerToPointer { .. } => {
+                "handle-out-is-not-a-pointer-to-pointer"
+            }
             Self::AmbiguousHandleParameter { .. } => "ambiguous-handle-parameter",
             Self::UnknownCallbackParameter { .. } => "unknown-callback-parameter",
             Self::UnknownBufferParameter { .. } => "unknown-buffer-parameter",
@@ -368,6 +378,7 @@ impl ImportRejection {
             | Self::UnwritableOutParameter { symbol, .. }
             | Self::CapabilityTooStrong { symbol, .. }
             | Self::HandleResultIsNotAPointer { symbol, .. }
+            | Self::HandleOutIsNotAPointerToPointer { symbol, .. }
             | Self::AmbiguousHandleParameter { symbol, .. }
             | Self::UnknownCallbackParameter { symbol, .. }
             | Self::UnknownBufferParameter { symbol, .. }
@@ -450,6 +461,17 @@ impl std::fmt::Display for ImportRejection {
                 f,
                 "'{symbol}' is annotated as producing handle domain '{domain}', but it returns \
                  {found} rather than a pointer; a handle is the address the destroy takes back"
+            ),
+            Self::HandleOutIsNotAPointerToPointer {
+                symbol,
+                domain,
+                parameter,
+                found,
+            } => write!(
+                f,
+                "'{symbol}' returns a status and produces handle domain '{domain}', so its out \
+                 parameter '{parameter}' must be a pointer to the handle, but it is {found}; a \
+                 single pointer would be the handle itself, which is what borrowing looks like"
             ),
             Self::AmbiguousHandleParameter {
                 symbol,

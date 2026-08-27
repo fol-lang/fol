@@ -167,6 +167,28 @@ fn project_routine(
             Some((position, domain)) if *position == index => types.intern(AbiType::OpaqueHandle {
                 name: domain.clone(),
             }),
+            // The out-parameter keeps its pointer layer, because that is what
+            // the status convention writes through and what
+            // `verify_status_mapping` requires. Only the pointee changes: an
+            // opaque record FOL cannot read becomes the domain's handle.
+            _ if handle_positions
+                .out_parameter
+                .as_ref()
+                .is_some_and(|(position, _)| *position == index) =>
+            {
+                let (_, domain) = handle_positions.out_parameter.as_ref().expect("checked");
+                let handle = types.intern(AbiType::OpaqueHandle {
+                    name: domain.clone(),
+                });
+                types.intern(AbiType::Pointer {
+                    target: handle,
+                    mutability: fol_abi::AbiMutability::Mutable,
+                    nullability: fol_abi::AbiNullability::NonNull,
+                    ownership: fol_abi::AbiOwnership::Borrowed,
+                    escape: fol_abi::AbiEscape::CallScoped,
+                    destructor: None,
+                })
+            }
             _ if callback.as_ref().is_some_and(|c| c.parameter == index) => {
                 callback.as_ref().expect("checked").type_id
             }
@@ -392,6 +414,9 @@ struct HandlePositions {
     result: Option<String>,
     /// The parameter index and domain, when a parameter is the handle.
     parameter: Option<(usize, String)>,
+    /// The parameter index and domain, when the handle is *written through* a
+    /// `T **` out-parameter and the C result is a status code.
+    out_parameter: Option<(usize, String)>,
 }
 
 /// Decide which position is the handle, or say why it is not decidable.
@@ -410,6 +435,53 @@ fn handle_positions(
     };
 
     if use_.role == fol_abi::HandleRole::Produces {
+        // A producer that returns a status hands the handle back through the
+        // out-parameter the status convention already names. `sqlite3_open` is
+        // the canonical shape, and so is every `thing_create(&out)` in C.
+        //
+        // No new overlay key: `error = "status"` must name its `out`
+        // parameter anyway, and a second spelling of the same fact is a second
+        // thing that can disagree.
+        if let fol_abi::ImportErrorConvention::Status { out_parameter, .. } = &annotation.error {
+            let found = function
+                .parameters()
+                .iter()
+                .enumerate()
+                .find(|(index, parameter)| {
+                    parameter
+                        .source_name()
+                        .map(|name| name.original == *out_parameter)
+                        .unwrap_or_else(|| format!("arg{index}") == *out_parameter)
+                });
+            let Some((index, parameter)) = found else {
+                return Err(ImportRejection::UnknownOutParameter {
+                    symbol: symbol.to_string(),
+                    parameter: out_parameter.clone(),
+                });
+            };
+            // `T **` and nothing else. A single pointer would make the handle
+            // the address itself, which is the borrow shape, and the release
+            // this domain owes would be owed on the wrong address.
+            let doubly = match parameter.ty().kind() {
+                RustTypeKind::Pointer(target) => {
+                    matches!(target.kind(), RustTypeKind::Pointer(_))
+                }
+                _ => false,
+            };
+            if !doubly {
+                return Err(ImportRejection::HandleOutIsNotAPointerToPointer {
+                    symbol: symbol.to_string(),
+                    domain: use_.domain.clone(),
+                    parameter: out_parameter.clone(),
+                    found: format!("{:?}", parameter.ty().kind()),
+                });
+            }
+            return Ok(HandlePositions {
+                result: None,
+                parameter: None,
+                out_parameter: Some((index, use_.domain.clone())),
+            });
+        }
         if !matches!(function.return_type().kind(), RustTypeKind::Pointer(_)) {
             return Err(ImportRejection::HandleResultIsNotAPointer {
                 symbol: symbol.to_string(),
@@ -420,6 +492,7 @@ fn handle_positions(
         return Ok(HandlePositions {
             result: Some(use_.domain.clone()),
             parameter: None,
+            out_parameter: None,
         });
     }
 
@@ -440,6 +513,7 @@ fn handle_positions(
     Ok(HandlePositions {
         result: None,
         parameter: Some((index, use_.domain.clone())),
+        out_parameter: None,
     })
 }
 

@@ -217,10 +217,25 @@ fn render_adapter(
 
             // The out storage belongs to the adapter, so a caller cannot
             // observe it before the status has been checked.
+            // A handle out-parameter needs the same bridge a handle argument
+            // needs. The adapter holds it as `*mut c_void`, the provider
+            // declares `T **`, and `&mut` coerces to a raw pointer only when
+            // the pointee already matches -- which it does for a scalar and
+            // does not for a handle. The `as *mut _` infers its target from
+            // the callee, so this crate still never names GERC's struct.
+            let out_is_handle = matches!(
+                out_target(&interface.types, routine, index),
+                Some(AbiType::OpaqueHandle { .. })
+            );
+            let out_argument = if out_is_handle {
+                "core::ptr::addr_of_mut!(__fol_out).cast()"
+            } else {
+                "&mut __fol_out"
+            };
             let mut call_args = Vec::new();
             for (position, parameter) in routine.parameters.iter().enumerate() {
                 if position == index {
-                    call_args.push("&mut __fol_out".to_string());
+                    call_args.push(out_argument.to_string());
                 } else {
                     call_args.push(cast_argument(&interface.types, parameter));
                 }
@@ -440,6 +455,19 @@ fn release_arguments(
         })
         .collect::<Vec<_>>()
         .join(", "))
+}
+
+/// What the status out-parameter points at, before it is spelled in Rust.
+fn out_target<'a>(
+    types: &'a AbiTypeTable,
+    routine: &ImportedRoutine,
+    index: usize,
+) -> Option<&'a AbiType> {
+    let parameter = routine.parameters.get(index)?;
+    let AbiType::Pointer { target, .. } = types.get(parameter.type_id)? else {
+        return None;
+    };
+    types.get(*target)
 }
 
 fn out_pointee(

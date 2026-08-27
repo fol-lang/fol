@@ -181,7 +181,7 @@ fn runtime_shaped_echo_moves_a_unique_value() {
 
     assert_eq!(
         rendered,
-        "l__pkg__entry__app__r81__l1__shown = rt::echo(l__pkg__entry__app__r81__l0__pointer);"
+        "l__pkg__entry__app__r81__l1__shown = rt::echo(std::mem::take(&mut l__pkg__entry__app__r81__l0__pointer));"
     );
 }
 
@@ -409,7 +409,7 @@ fn runtime_shaped_error_shell_moves_a_unique_payload() {
 
     assert_eq!(
         rendered,
-        "l__pkg__entry__app__r131__l1__error = rt::FolError::new(l__pkg__entry__app__r131__l0__pointer);"
+        "l__pkg__entry__app__r131__l1__error = rt::FolError::new(std::mem::take(&mut l__pkg__entry__app__r131__l0__pointer));"
     );
 }
 

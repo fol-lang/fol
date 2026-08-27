@@ -507,8 +507,13 @@ pub fn render_transfer_expr(
         .get(local_id)
         .and_then(|local| local.type_id)
         .is_some_and(|type_id| type_table.moves_on_transfer(type_id));
+    // Same reason `LoadLocal` takes rather than moves: generated control flow
+    // is a Rust dispatch loop, so a bare move out of a named slot is a move
+    // "in the previous iteration" as far as rustc can prove, even where FOL
+    // has proven the block runs once. The sentinel keeps the slot initialized;
+    // typecheck remains the authority that forbids reading a moved slot.
     Ok(if moves {
-        name
+        format!("std::mem::take(&mut {name})")
     } else {
         format!("{name}.clone()")
     })
