@@ -393,10 +393,17 @@ const SHAPES: &[Shape] = &[
         overlay: "[routine.probe]\nerror = \"infallible\"\n\n[routine.probe_byval]\nerror = \"infallible\"\n",
         header: "struct S { int32_t a; }; int32_t probe(const struct S *s); int32_t probe_byval(struct S s);",
         defs: "int32_t probe(const struct S *s){ return s->a; } int32_t probe_byval(struct S s){ return s.a; }" },
-    Shape { name: "struct_returned_by_value",
-        verdict: Verdict::Refused("does not cross yet"), overlay: INFALLIBLE,
+    Shape { name: "struct_returned_by_value", verdict: Verdict::Binds, overlay: INFALLIBLE,
         header: "struct P { int32_t x, y; }; struct P probe(int32_t v);",
         defs: "struct P probe(int32_t v){ struct P p={v,v}; return p; }" },
+    // Returned by value, nested, and non-alphabetical at both levels: the
+    // result flattens by the same walk the argument direction uses.
+    Shape { name: "struct_returned_nested_unsorted", verdict: Verdict::Binds, overlay: INFALLIBLE,
+        header: "struct I { int32_t zulu; int32_t bravo; }; \
+                 struct O { struct I nested; int32_t yankee; int32_t alpha; }; \
+                 struct O probe(int32_t v);",
+        defs: "struct O probe(int32_t v){ struct O o; o.nested.zulu=v; o.nested.bravo=v+1; \
+               o.yankee=v+2; o.alpha=v+3; return o; }" },
     Shape { name: "struct_nested_field", verdict: Verdict::Binds, overlay: INFALLIBLE,
         header: "struct I { int32_t a; }; struct O { struct I i; }; int32_t probe(struct O o);",
         defs: "int32_t probe(struct O o){ return o.i.a; }" },

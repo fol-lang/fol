@@ -594,6 +594,14 @@ pub fn render_core_instruction_in_workspace(
                      Ok(__fol_ok) => rt::FolRecover::Ok({ok_value}), \
                      Err(__fol_err) => rt::FolRecover::Err(__fol_err) }}"
                 )
+            } else if let Some((type_id, fields)) = &ok_record {
+                // A by-value record result is the same tuple, without the
+                // carrier around it. Bound first so the rebuild reads each
+                // position once.
+                let mut cursor = 0usize;
+                let rebuilt =
+                    rebuild_foreign_record(workspace, type_table, *type_id, fields, &mut cursor)?;
+                format!("{{ let __fol_ok = {callee_name}({rendered_args}); {rebuilt} }}")
             } else {
                 format!("{callee_name}({rendered_args})")
             };

@@ -237,6 +237,37 @@ fn render_adapter(
                 .map(|parameter| cast_argument(&interface.types, routine, parameter))
                 .collect::<Vec<_>>()
                 .join(", ");
+            // A record result crosses as its fields, the mirror of a record
+            // argument: this crate cannot hand FOL the provider's struct and
+            // FOL cannot name it, so the scalars cross and the call site
+            // rebuilds. Same walk, so the same order.
+            if let Some(AbiType::Record { fields, .. }) = interface.types.get(routine.result) {
+                let mut leaves = Vec::new();
+                read_back_record(&interface.types, "__fol_result", fields, &mut leaves);
+                let mut types_out = Vec::with_capacity(leaves.len());
+                let mut reads = Vec::with_capacity(leaves.len());
+                for (path, type_id) in &leaves {
+                    types_out.push(rust_scalar(&interface.types, *type_id, &routine.symbol)?);
+                    reads.push(path.clone());
+                }
+                let body = format!(
+                    "    // SAFETY: `{raw}` is the LINC-certified declaration of a symbol this\n\
+                     \x20   // provider defines, called with the arity and types the header\n\
+                     \x20   // states and the overlay accepted.\n\
+                     \x20   let __fol_result = unsafe {{ {raw}({call_args}) }};\n\
+                     \x20   ({})\n",
+                    reads.join(", "),
+                );
+                return Ok(format!(
+                    "    #[inline]\n    pub fn {name}({params}) -> ({}) {{\n{body}    }}\n",
+                    types_out
+                        .iter()
+                        .map(|ty| format!("{ty}, "))
+                        .collect::<String>(),
+                    name = rust_param_name(&routine.fol_name),
+                ));
+            }
+
             // A `void` provider and a value-returning one render the same
             // call; only the adapter's declared return type differs.
             let returns_handle = matches!(
@@ -1186,21 +1217,43 @@ mod tests {
     }
 
     /// A shape with no handle role behind it is still refused by name.
+    /// A record result crosses as its fields, in the flattening's order.
+    ///
+    /// This lane used to assert the opposite -- that an aggregate result was
+    /// refused rather than guessed at. The refusal was right while there was
+    /// no way to hand one back; the fields are the way, and they are the same
+    /// ones a record *argument* travels as.
     #[test]
-    fn an_aggregate_type_is_refused_rather_than_guessed() {
+    fn a_record_result_crosses_as_its_fields() {
         let mut interface = scalar_interface();
+        let scalar = interface
+            .types
+            .intern(AbiType::Scalar(AbiScalar::Int(fol_types::IntWidth::I32)));
         let record = interface.types.intern(AbiType::Record {
             name: "Point".to_string(),
-            fields: Vec::new(),
+            fields: vec![
+                fol_abi::AbiField {
+                    name: "y".to_string(),
+                    type_id: scalar,
+                },
+                fol_abi::AbiField {
+                    name: "x".to_string(),
+                    type_id: scalar,
+                },
+            ],
         });
         interface.routines[0].result = record;
 
-        assert_eq!(
-            render_adapter_module(&interface, "fol_raw", &Default::default()),
-            Err(AdapterError::UnsupportedType {
-                symbol: "c_math_add_one".to_string(),
-                detail: "a record type".to_string(),
-            })
+        let rendered = render_adapter_module(&interface, "fol_raw", &Default::default())
+            .expect("a record result renders");
+        assert!(
+            rendered.contains("pub fn add_one(value: i32) -> (i32, i32, )"),
+            "got:\n{rendered}"
+        );
+        // Sorted by name, so `x` precedes `y` however the header declared them.
+        assert!(
+            rendered.contains("(__fol_result.x, __fol_result.y)"),
+            "got:\n{rendered}"
         );
     }
 }

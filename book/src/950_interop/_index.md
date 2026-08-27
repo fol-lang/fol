@@ -407,6 +407,10 @@ puts them behind a generated name that is a content hash: FOL's view of the
 struct would not be C's, and the name is not one a program could write. Give the
 member a name, or lift it into a named struct.
 
+A record **returned by value** comes back the same way — as its fields, rebuilt
+at the call site. `div()` is the shape, and every small point or pair type C
+hands back directly.
+
 An **array** field is also still refused. It needs a different mechanism rather
 than more of this one — `char name[256]` would flatten to 256 parameters.
 

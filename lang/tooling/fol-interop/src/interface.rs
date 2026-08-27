@@ -286,19 +286,10 @@ fn project_routine(
         });
     }
 
-    // A record *parameter* is flattened into its fields at the call and rebuilt
-    // inside the adapter. A record *result* would need the reverse conversion,
-    // which is not built: the adapter would have to return the provider's own
-    // struct, and nothing on FOL's side can name that type.
-    if let Some(AbiType::Record { name, .. }) = types.get(result) {
-        return Err(ImportRejection::UnsupportedDeclaration {
-            symbol: symbol.clone(),
-            detail: format!(
-                "returns record '{name}', which does not cross yet; a record crosses as a \
-                 parameter, where it is rebuilt from its fields inside the adapter"
-            ),
-        });
-    }
+    // A record result comes back as its fields, the same flattening a record
+    // parameter uses in the other direction: the adapter cannot hand FOL the
+    // provider's own struct, and FOL cannot name it, so what crosses is the
+    // scalars and the call site rebuilds.
 
     verify_status_mapping(annotation, &parameters, result, types)?;
     verify_effects(annotation, model)?;
