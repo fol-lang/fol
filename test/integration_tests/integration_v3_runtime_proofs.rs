@@ -1375,3 +1375,38 @@ fn negative_literals_reach_the_backend_at_their_declared_width() {
     assert_successful_stdout(&root, "7\n");
     std::fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn float_literals_reach_the_backend_at_their_declared_width() {
+    // The backend rendered every float constant as `f64::from_bits(..)`, which
+    // is the wrong type for an `f32` local -- so no `flt[32]` literal, positive
+    // or negative, compiled at all. The proof is that it runs.
+    let root = write_hosted_app(
+        "v3_narrow_float_literals",
+        "use std: pkg = {\"std\"};\n\
+             fun[] main(): int = {\n\
+             \x20   var narrow: flt[32] = 1.5;\n\
+             \x20   var below: flt[32] = -2.5;\n\
+             \x20   var zero32: flt[32] = 0.0;\n\
+             \x20   var wide: flt = 3.25;\n\
+             \x20   var zero: flt = 0.0;\n\
+             \x20   var sum: int = 0;\n\
+             \x20   when(.lt(zero32, narrow)) {\n\
+             \x20       case(true) { sum = sum + 1; }\n\
+             \x20       * { sum = sum; }\n\
+             \x20   };\n\
+             \x20   when(.lt(below, zero32)) {\n\
+             \x20       case(true) { sum = sum + 2; }\n\
+             \x20       * { sum = sum; }\n\
+             \x20   };\n\
+             \x20   when(.lt(zero, wide)) {\n\
+             \x20       case(true) { sum = sum + 4; }\n\
+             \x20       * { sum = sum; }\n\
+             \x20   };\n\
+             \x20   std::io::echo_int(sum);\n\
+             \x20   return 0;\n\
+             };\n",
+    );
+    assert_successful_stdout(&root, "7\n");
+    std::fs::remove_dir_all(root).ok();
+}
