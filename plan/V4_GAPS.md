@@ -258,10 +258,15 @@ Two things this uncovered on the way, both of which had been passing:
   names no role anywhere, so its type was unresolvable at exactly the places it
   is used. Every domain appearing in a *signature* is mounted now.
 
-And one that is not about C: **a `var` type annotation inside a closure body is
-ignored** -- `var want: int[32] = 3` types as `int`, reproduced in pure FOL with
-no import involved. Recorded here because this is where it surfaced; it belongs
-to the language, not the boundary.
+And one that is not about C, since fixed: **a `var` type annotation inside a
+closure body was ignored** -- `var want: int[32] = 3` typed as `int`,
+reproduced in pure FOL with no import involved. The nested-declaration walk has
+an explicit arm for `var` that shadowed the generic child walk below it, so a
+closure in an initializer was never descended into; and the arm for an
+anonymous routine walked only its signature, never its body. Both halves were
+needed. It surfaced here, but it belongs to the language rather than the
+boundary, and it was silent: the annotation was dropped, not rejected, and only
+showed up where the width later met something that had one.
 
 Anonymous members are still refused, and not for the flattening's sake: C makes
 their fields part of the outer struct, and the projection puts them behind a

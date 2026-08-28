@@ -976,14 +976,30 @@ fn lower_nested_declarations_in_node(
             name,
             type_hint,
             options,
+            value,
             ..
         }
         | AstNode::LabDecl {
             name,
             type_hint,
             options,
+            value,
             ..
         } => {
+            // The initializer is walked too. This arm shadows the generic
+            // child walk at the bottom of the match, so a closure written as
+            // `var f = fun(..) = { .. }` was never descended into -- and a
+            // `var` inside it never had its annotation recorded, so
+            // `var n: int[32]` there typed as plain `int`.
+            if let Some(value) = value {
+                lower_nested_declarations_in_node(
+                    typed,
+                    resolved,
+                    source_unit_id,
+                    current_scope,
+                    value,
+                )?;
+            }
             if let Some(type_hint) = type_hint {
                 let symbol_id = find_symbol_id_in_scope(
                     resolved,
@@ -1118,21 +1134,30 @@ fn lower_nested_declarations_in_node(
             )?;
         }
         AstNode::AnonymousFun {
+            syntax_id,
             params,
             return_type,
             error_type,
+            body,
+            inquiries,
             ..
         }
         | AstNode::AnonymousPro {
+            syntax_id,
             params,
             return_type,
             error_type,
+            body,
+            inquiries,
             ..
         }
         | AstNode::AnonymousLog {
+            syntax_id,
             params,
             return_type,
             error_type,
+            body,
+            inquiries,
             ..
         } => {
             for param in params {
@@ -1144,6 +1169,25 @@ fn lower_nested_declarations_in_node(
             if let Some(error_type) = error_type {
                 let _ = lower_type(typed, resolved, current_scope, error_type)?;
             }
+            // And into the body, in the routine's own scope. Only the
+            // signature was walked before, so declarations inside a closure
+            // were invisible to this pass.
+            let routine_scope =
+                nested_scope_for_syntax(resolved, current_scope, *syntax_id, "anonymous routine")?;
+            lower_nested_declarations_in_nodes(
+                typed,
+                resolved,
+                source_unit_id,
+                routine_scope,
+                body,
+            )?;
+            lower_nested_declarations_in_nodes(
+                typed,
+                resolved,
+                source_unit_id,
+                routine_scope,
+                inquiries,
+            )?;
         }
         AstNode::Dfr {
             syntax_id, body, ..

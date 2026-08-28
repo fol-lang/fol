@@ -1410,3 +1410,47 @@ fn float_literals_reach_the_backend_at_their_declared_width() {
     assert_successful_stdout(&root, "7\n");
     std::fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn a_declared_type_inside_a_closure_body_is_honoured() {
+    // The nested-declaration walk has an explicit arm for `var`, and that arm
+    // shadowed the generic child walk below it -- so a closure in an
+    // initializer was never descended into, and a `var` inside one never had
+    // its annotation recorded. `var n: int[32]` there typed as plain `int`,
+    // silently, and only surfaced where the width met something that had one.
+    //
+    // Nested one level further because the fix has two halves: reaching the
+    // closure at all, and then walking its body rather than only its
+    // signature.
+    let root = write_hosted_app(
+        "v3_closure_declared_types",
+        "use std: pkg = {\"std\"};\n\
+             fun[] main(): int = {\n\
+             \x20   var outer = fun(a: int[32]): int[32] = {\n\
+             \x20       var here: int[32] = 3;\n\
+             \x20       var inner = fun(b: int[32]): int[32] = {\n\
+             \x20           var deeper: int[32] = 4;\n\
+             \x20           when(.eq(b, deeper)) {\n\
+             \x20               case(true) { return 4; }\n\
+             \x20               * { return 0; }\n\
+             \x20           };\n\
+             \x20       };\n\
+             \x20       var four: int[32] = 4;\n\
+             \x20       when(.eq(a, here)) {\n\
+             \x20           case(true) { return inner(four); }\n\
+             \x20           * { return 0; }\n\
+             \x20       };\n\
+             \x20   };\n\
+             \x20   var three: int[32] = 3;\n\
+             \x20   var got: int[32] = outer(three);\n\
+             \x20   var want: int[32] = 4;\n\
+             \x20   when(.eq(got, want)) {\n\
+             \x20       case(true) { std::io::echo_int(4); }\n\
+             \x20       * { std::io::echo_int(0); }\n\
+             \x20   };\n\
+             \x20   return 0;\n\
+             };\n",
+    );
+    assert_successful_stdout(&root, "4\n");
+    std::fs::remove_dir_all(root).ok();
+}
