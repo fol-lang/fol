@@ -533,6 +533,7 @@ mod tests {
                     pass_null: Default::default(),
                     owned_buffer: None,
                     owned_destroy: None,
+                    context_setter_for: None,
                     origin: AbiSourceOrigin::default(),
                 },
                 ImportedRoutine {
@@ -571,6 +572,7 @@ mod tests {
                     pass_null: Default::default(),
                     owned_buffer: None,
                     owned_destroy: None,
+                    context_setter_for: None,
                     origin: AbiSourceOrigin::default(),
                 },
             ],

@@ -199,6 +199,7 @@ Importing, C to FOL — FOL calls a C provider through a checked manifest:
 | one synchronous callback shape | a FOL closure invoked by the provider |
 | a callback the provider keeps | a FOL closure owned by the handle that keeps it (`callback_kept_by`) |
 | a kept callback found by its keeper | `callback_context = "keeper"`: the closure receives the keeping handle, borrowed |
+| a kept callback found through user data | `context_setter` on the handle domain: FOL owns the slot and installs the keeper there |
 
 Both directions now carry named aggregates, opaque handles, and the one
 callback shape. What is still refused, rather than approximated:
@@ -709,6 +710,36 @@ as a loan for the same reason.
 
 See `examples/v4_c_lua`, where Lua code calls `twice(21)` and the answer is
 computed inside a FOL closure.
+
+#### Found through user data a setter installs
+
+expat is the third shape: its handlers receive a `void *userData`, but no
+handler setter takes one -- `XML_SetUserData(parser, p)` installs it once,
+and the parser hands it to every handler. The overlay says the slot is FOL's:
+
+```toml
+[handle.XML_Parser]
+destroy = "XML_ParserFree"
+context_setter = "XML_SetUserData"
+
+[routine.XML_SetStartElementHandler]
+error = "infallible"
+handle_borrows = ["parser"]
+callback = "handler"
+callback_context = "keeper"
+callback_kept_by = "parser"
+```
+
+`context_setter` names a selected routine that takes exactly the domain's
+handle and a `void *`; anything else is refused. Installing a kept handler
+installs the keeper's own address through it, before the installing call, and
+the trampoline finds the closure by that address as it would through any
+context. The setter itself is not mounted: a program that could call it could
+overwrite the slot every kept handler on the parser is found through. The
+handler's `void *` is hidden from the closure, as a context always is.
+
+See `examples/v4_c_callback_user_data`.
+
 
 
 ## Verification commands

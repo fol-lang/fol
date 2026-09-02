@@ -534,7 +534,7 @@ fn render_routine(routine: &ImportedRoutine) -> String {
     };
     let callback = match &routine.callback {
         Some(use_) => format!(
-            "{{\"context\":{},\"kept_by\":{},\"parameter\":{}}}",
+            "{{\"context\":{},\"context_setter\":{},\"kept_by\":{},\"parameter\":{}}}",
             match &use_.context {
                 Some(crate::annotation::CallbackContext::Parameter(context)) => {
                     format!("{{\"kind\":\"parameter\",\"name\":{}}}", quoted(context))
@@ -542,6 +542,10 @@ fn render_routine(routine: &ImportedRoutine) -> String {
                 Some(crate::annotation::CallbackContext::Keeper) => {
                     "{\"kind\":\"keeper\"}".to_string()
                 }
+                None => "null".to_string(),
+            },
+            match &use_.context_setter {
+                Some(setter) => quoted(setter),
                 None => "null".to_string(),
             },
             match &use_.kept_by {
@@ -597,11 +601,15 @@ fn render_routine(routine: &ImportedRoutine) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "{{\"buffer\":{buffer},\"callback\":{callback},\"convention\":{},\
+        "{{\"buffer\":{buffer},\"callback\":{callback},\"context_setter_for\":{},\"convention\":{},\
          \"effects\":{{\"allocates\":{},\"hosted\":{}}},\
          \"error\":{},\"fol_name\":{},\"handle\":{handle},\"handle_borrows\":[{handle_borrows}],\"owned_buffer\":{owned},\
          \"origin\":{{\"column\":{},\"file\":{},\"line\":{}}},\
          \"parameters\":[{parameters}],\"pass_null\":[{pass_null}],\"result\":{},\"strings\":[{strings}],\"symbol\":{}}}",
+        match &routine.context_setter_for {
+            Some(domain) => quoted(domain),
+            None => "null".to_string(),
+        },
         quoted(routine.convention.as_str()),
         routine.effects.allocates,
         routine.effects.hosted,
@@ -1049,6 +1057,18 @@ fn read_routine(
         },
         owned_buffer: owned.0,
         owned_destroy: owned.1,
+        context_setter_for: match entry.field("context_setter_for")? {
+            JsonValue::Null => None,
+            other => Some(
+                other
+                    .as_str()
+                    .ok_or(ImportManifestError::Json(JsonError::WrongType {
+                        field: "context_setter_for".to_string(),
+                        expected: "a string or null",
+                    }))?
+                    .to_string(),
+            ),
+        },
         origin: AbiSourceOrigin {
             file: origin_value.string_field("file")?.to_string(),
             line: u32::try_from(origin_value.integer_field("line")?).unwrap_or(0),
@@ -1155,6 +1175,7 @@ fn read_callback(
         parameter: value.string_field("parameter")?.to_string(),
         context,
         kept_by: optional_name("kept_by")?,
+        context_setter: optional_name("context_setter")?,
     }))
 }
 
@@ -1417,6 +1438,7 @@ mod tests {
                         pass_null: Default::default(),
                         owned_buffer: None,
                         owned_destroy: None,
+                        context_setter_for: None,
                         origin: AbiSourceOrigin {
                             file: "native/c_math.h".to_string(),
                             line: 7,
@@ -1457,6 +1479,7 @@ mod tests {
                         pass_null: Default::default(),
                         owned_buffer: None,
                         owned_destroy: None,
+                        context_setter_for: None,
                         origin: AbiSourceOrigin {
                             file: "native/c_math.h".to_string(),
                             line: 11,

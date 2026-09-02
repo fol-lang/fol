@@ -83,7 +83,7 @@ pub fn render_adapter_module(
         // A buffer domain's release gets no adapter. FOL cannot call it -- it
         // takes a raw address FOL never holds -- and the producer that does
         // call it reaches the certified symbol directly.
-        if !routine.is_mountable() {
+        if !routine.renders_adapter() {
             continue;
         }
         rendered.push_str(&render_adapter(interface, routine, raw_crate)?);
@@ -125,6 +125,22 @@ fn render_adapter(
                 "{}: *const {}",
                 rust_param_name(&parameter.name),
                 fol_abi::record_layout_alias(record)
+            ));
+            continue;
+        }
+        // A context setter's slot: the one `void *` an adapter takes as itself,
+        // because what goes through it is the keeper's own address, and the
+        // installing call site is the only caller.
+        if routine.context_setter_for.is_some()
+            && matches!(
+                interface.types.get(parameter.type_id),
+                Some(AbiType::Pointer { target, .. })
+                    if matches!(interface.types.get(*target), Some(AbiType::Void))
+            )
+        {
+            params.push(format!(
+                "{}: *mut core::ffi::c_void",
+                rust_param_name(&parameter.name)
             ));
             continue;
         }
@@ -883,6 +899,7 @@ mod tests {
                     pass_null: Default::default(),
                     owned_buffer: None,
                     owned_destroy: None,
+                    context_setter_for: None,
                     origin: AbiSourceOrigin::default(),
                 },
                 ImportedRoutine {
@@ -916,6 +933,7 @@ mod tests {
                     pass_null: Default::default(),
                     owned_buffer: None,
                     owned_destroy: None,
+                    context_setter_for: None,
                     origin: AbiSourceOrigin::default(),
                 },
             ],

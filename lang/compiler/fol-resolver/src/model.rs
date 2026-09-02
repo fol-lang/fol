@@ -121,6 +121,10 @@ pub struct ForeignRoutineBinding {
     /// argument is a handle of the keeper's domain, forwarded to the closure
     /// and used as the key. Only meaningful with `callback_kept_by`.
     pub callback_keeper_context: bool,
+    /// The adapter function that installs the keeper's user data, when the
+    /// kept closure is found through that rather than through a parameter
+    /// of this routine. The call site installs the keeper's own address.
+    pub callback_context_setter: Option<String>,
     /// The FOL-visible argument position of the handle that keeps the
     /// callback past the call, or `None` when the closure is lent only for
     /// the call's duration.

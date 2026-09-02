@@ -214,6 +214,10 @@ fn inject_one(program: &mut ResolvedProgram, interface: &ImportedInterface) {
                 fol_name: routine.fol_name.clone(),
                 callback_has_context: routine.callback_context_index().is_some(),
                 callback_keeper_context: routine.callback_context_is_keeper(),
+                callback_context_setter: routine
+                    .callback
+                    .as_ref()
+                    .and_then(|use_| use_.context_setter.clone()),
                 // The keeper's position among the arguments FOL passes, which
                 // is what the call site indexes; the manifest's index counts
                 // the hidden context too.
@@ -262,6 +266,7 @@ mod tests {
                     pass_null: Default::default(),
                     owned_buffer: None,
                     owned_destroy: None,
+                    context_setter_for: None,
                     origin: AbiSourceOrigin::default(),
                 })
                 .collect(),

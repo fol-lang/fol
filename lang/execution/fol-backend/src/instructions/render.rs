@@ -411,6 +411,7 @@ pub fn render_core_instruction_in_workspace(
             callback_context,
             callback_kept_by,
             callback_keeper_context,
+            callback_context_setter,
             buffer_arg,
             string_args,
         } => {
@@ -525,7 +526,10 @@ pub fn render_core_instruction_in_workspace(
                 let closure =
                     render_local_list(type_table, package_identity, routine, &[args[position]])?;
                 let closure_local = closure.trim_end_matches(".clone()").to_string();
-                let has_context = *callback_context;
+                // A trampoline takes a context when the provider hands one back,
+                // whether FOL passed it here or installed it through the keeper's
+                // own setter.
+                let has_context = *callback_context || callback_context_setter.is_some();
                 let kept = callback_kept_by.is_some();
                 trampoline = render_callback_trampoline(
                     type_table,
@@ -534,7 +538,9 @@ pub fn render_core_instruction_in_workspace(
                     symbol,
                     has_context,
                     kept,
-                    *callback_keeper_context,
+                    // Through the setter the keeper reaches the trampoline as its
+                    // context, not as a visible argument.
+                    *callback_keeper_context && callback_context_setter.is_none(),
                 )?;
                 if let Some(keeper) = *callback_kept_by {
                     // Moved into storage keyed by the keeper and this site,
@@ -548,7 +554,16 @@ pub fn render_core_instruction_in_workspace(
                          \x20   rt::callback_keep_at({keeper}, (&__FOL_SITE as *const u8) as usize, \
                          {closure_local}.clone());\n"
                     );
-                    if has_context {
+                    if let Some(setter) = callback_context_setter {
+                        // The keeper's user data is FOL's: the keeper's own
+                        // address goes there, and every kept callback on that
+                        // handle is found through it.
+                        kept_install.push_str(&format!(
+                            "    {}::{}::{setter}({keeper}, {keeper});\n",
+                            crate::mangle::FOREIGN_ADAPTER_CRATE,
+                            crate::mangle::foreign_adapter_module_name(alias),
+                        ));
+                    } else if *callback_context {
                         rendered_args.push(keeper);
                     }
                 } else {

@@ -256,6 +256,46 @@ fn a_kept_callback_is_invoked_after_the_call_returns() {
     );
 }
 
+/// A provider that hands its handlers user data installed by a separate call.
+///
+/// `relay_on` takes no context of its own; `relay_set_user` installs what the
+/// handler is handed, and the relay keeps both. FOL owns that slot: installing
+/// the handler installs the relay's address there, and the printed 7 is the
+/// same 100+1 and 100+2 as the kept fixture -- reachable only if the closure
+/// was found through the user data on each later signal.
+#[test]
+fn a_kept_callback_is_found_through_user_data_a_setter_installs() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        eprintln!("skipping: no C toolchain for the callback slice");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_cb_user_data");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let root = stage_provider(
+        fixture.path(),
+        "v4_c_callback_user_data",
+        &compiler,
+        "relay",
+    );
+
+    let (ok, output) = bind_provider(&root, &compiler, &temp, "relay");
+    assert!(ok, "binding the user-data header should succeed:\n{output}");
+    assert!(
+        output.contains("bound 5 routine(s)"),
+        "the setter binds beside the routines a program calls:\n{output}"
+    );
+
+    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
+    assert!(
+        ok,
+        "the kept handler must be reachable through the user data:\n{output}"
+    );
+    assert!(
+        output.lines().any(|line| line.trim() == "7"),
+        "both later signals should reach the kept closure:\n{output}"
+    );
+}
+
 #[test]
 fn the_manifest_records_the_pairing_and_the_callback_signature() {
     let Some((compiler, temp)) = require_or_skip() else {
@@ -272,7 +312,7 @@ fn the_manifest_records_the_pairing_and_the_callback_signature() {
     let manifest = std::fs::read_to_string(root.join("interop/tally.folabi.json"))
         .expect("the manifest should be written");
     assert!(
-        manifest.contains(r#""callback":{"context":{"kind":"parameter","name":"context"},"kept_by":null,"parameter":"step"}"#),
+        manifest.contains(r#""callback":{"context":{"kind":"parameter","name":"context"},"context_setter":null,"kept_by":null,"parameter":"step"}"#),
         "the pairing is the fact C cannot state:\n{manifest}"
     );
     assert!(

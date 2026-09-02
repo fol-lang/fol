@@ -113,6 +113,13 @@ const SHAPES: &[Shape] = &[
         documented_as: &["callback_context = \"keeper\""],
         retired: &[],
     },
+    // B23: a kept callback found through user data a separate routine installs.
+    Shape {
+        example: "v4_c_callback_user_data",
+        kind: Kind::Crossing,
+        documented_as: &["context_setter"],
+        retired: &[],
+    },
     // M10: C structs and enums inbound. The exclusion it retired outlived it
     // in `ARCHITECTURE.md` by three milestones.
     Shape {

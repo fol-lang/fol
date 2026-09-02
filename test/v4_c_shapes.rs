@@ -594,6 +594,46 @@ const SHAPES: &[Shape] = &[
         header: "int32_t probe(int32_t v, int32_t (*f)(int32_t));",
         defs: "int32_t probe(int32_t v, int32_t (*f)(int32_t)){ return f ? f(v) : v; }" },
 
+    // Found through the keeper's user data: the callback's first parameter is
+    // a `void *` the provider fills from a slot another routine installs, and
+    // the keeper's domain names that routine. FOL owns the slot.
+    Shape { name: "callback_context_via_setter", verdict: Verdict::Binds,
+        overlay: "[handle.T]\ndestroy = \"probe_free\"\ncontext_setter = \"probe_set_user\"\n\n\
+                  [routine.probe_make]\nerror = \"infallible\"\nhandle = \"T\"\n\
+                  handle_role = \"produces\"\n\n\
+                  [routine.probe_set_user]\nerror = \"infallible\"\nhandle_borrows = [\"t\"]\n\n\
+                  [routine.probe]\nerror = \"infallible\"\nhandle_borrows = [\"t\"]\n\
+                  callback = \"f\"\ncallback_context = \"keeper\"\ncallback_kept_by = \"t\"\n\n\
+                  [routine.probe_free]\nerror = \"infallible\"\nhandle = \"T\"\n\
+                  handle_role = \"consumes\"\n",
+        header: "typedef struct T T; T *probe_make(void); void probe_set_user(T *t, void *u); int32_t probe(T *t, int32_t (*f)(void *, int32_t)); void probe_free(T *t);",
+        defs: "struct T { void *u; }; T *probe_make(void){ static struct T t; return &t; } void probe_set_user(T *t, void *u){ t->u = u; } int32_t probe(T *t, int32_t (*f)(void*,int32_t)){ return f(t->u,1); } void probe_free(T *t){ (void)t; }" },
+    // The same callback with no setter declared has nothing to be found by.
+    Shape { name: "callback_context_via_setter_undeclared",
+        verdict: Verdict::Refused("must be a handle of the keeper"),
+        overlay: "[handle.T]\ndestroy = \"probe_free\"\n\n\
+                  [routine.probe_make]\nerror = \"infallible\"\nhandle = \"T\"\n\
+                  handle_role = \"produces\"\n\n\
+                  [routine.probe]\nerror = \"infallible\"\nhandle_borrows = [\"t\"]\n\
+                  callback = \"f\"\ncallback_context = \"keeper\"\ncallback_kept_by = \"t\"\n\n\
+                  [routine.probe_free]\nerror = \"infallible\"\nhandle = \"T\"\n\
+                  handle_role = \"consumes\"\n",
+        header: "typedef struct T T; T *probe_make(void); int32_t probe(T *t, int32_t (*f)(void *, int32_t)); void probe_free(T *t);",
+        defs: "struct T { void *u; }; T *probe_make(void){ static struct T t; return &t; } int32_t probe(T *t, int32_t (*f)(void*,int32_t)){ return f(t->u,1); } void probe_free(T *t){ (void)t; }" },
+    // A setter that takes anything but the handle and a `void *` cannot be
+    // handed the keeper's address.
+    Shape { name: "context_setter_wrong_shape",
+        verdict: Verdict::Refused("context setter of handle domain"),
+        overlay: "[handle.T]\ndestroy = \"probe_free\"\ncontext_setter = \"probe_set_user\"\n\n\
+                  [routine.probe_make]\nerror = \"infallible\"\nhandle = \"T\"\n\
+                  handle_role = \"produces\"\n\n\
+                  [routine.probe_set_user]\nerror = \"infallible\"\nhandle_borrows = [\"t\"]\n\n\
+                  [routine.probe]\nerror = \"infallible\"\nhandle_borrows = [\"t\"]\n\n\
+                  [routine.probe_free]\nerror = \"infallible\"\nhandle = \"T\"\n\
+                  handle_role = \"consumes\"\n",
+        header: "typedef struct T T; T *probe_make(void); void probe_set_user(T *t, int32_t u); int32_t probe(T *t); void probe_free(T *t);",
+        defs: "struct T { int u; }; T *probe_make(void){ static struct T t; return &t; } void probe_set_user(T *t, int32_t u){ t->u = u; } int32_t probe(T *t){ return t->u; } void probe_free(T *t){ (void)t; }" },
+
     // ---- refused for stated reasons --------------------------------------
     Shape { name: "variadic",
         verdict: Verdict::Refused("variadic"), overlay: INFALLIBLE,

@@ -281,6 +281,10 @@ pub enum LoweredInstrKind {
         /// a context parameter: the callback's first argument is the keeper
         /// handle, forwarded to the closure and used as the registry key.
         callback_keeper_context: bool,
+        /// The adapter function that installs the keeper's user data before
+        /// the call, when the kept closure is found through it. The keeper's
+        /// own address is what is installed.
+        callback_context_setter: Option<String>,
         /// The position in `args` holding a buffer whose length the provider
         /// takes as a separate parameter.
         ///

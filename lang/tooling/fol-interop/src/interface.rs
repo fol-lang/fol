@@ -80,6 +80,39 @@ pub fn project_imported_interface(
     }
 
     routines.sort_by(|left, right| left.symbol.cmp(&right.symbol));
+    // A domain's context setter is FOL's to call, not a program's: it takes
+    // exactly the handle and a `void *`, and it is marked so it is rendered
+    // without being mounted.
+    for domain in overlay.handles() {
+        let Some(setter) = domain.context_setter.as_deref() else {
+            continue;
+        };
+        let Some(routine) = routines.iter_mut().find(|routine| routine.symbol == setter) else {
+            continue;
+        };
+        let shape = routine.parameters.len() == 2
+            && matches!(
+                types.get(routine.parameters[0].type_id),
+                Some(AbiType::OpaqueHandle { name }) if name == &domain.name
+            )
+            && matches!(
+                types.get(routine.parameters[1].type_id),
+                Some(AbiType::Pointer { target, .. })
+                    if matches!(types.get(*target), Some(AbiType::Void))
+            );
+        if !shape {
+            rejections.push(ImportRejection::ContextSetterShape {
+                symbol: setter.to_string(),
+                domain: domain.name.clone(),
+            });
+            continue;
+        }
+        routine.context_setter_for = Some(domain.name.clone());
+    }
+    if !rejections.is_empty() {
+        rejections.sort_by(|left, right| left.symbol().cmp(right.symbol()));
+        return Err(rejections);
+    }
     // Each domain's provider-side Rust type, so the adapter can re-export a
     // name every crate on the path can spell. See `HandlePointees`.
     let pointees = shapes
@@ -159,7 +192,7 @@ fn project_routine(
     // pointer becomes. Resolved before projection for the same reason a handle
     // is: `project_type` refuses a function pointer by design, so replacing it
     // afterwards would mean refusing the shape the overlay just declared legal.
-    let callback = callback_positions(&symbol, function, annotation, types, shapes)?;
+    let callback = callback_positions(&symbol, function, annotation, overlay, types, shapes)?;
     // The buffer's two positions and the slice its address becomes. Resolved
     // before projection because the pair is one FOL value: projecting the
     // pointer on its own would produce the two unrelated parameters the
@@ -302,24 +335,25 @@ fn project_routine(
         });
     }
 
-    // A record result comes back as its fields, the same flattening a record
-    // parameter uses in the other direction: the adapter cannot hand FOL the
-    // provider's own struct, and FOL cannot name it, so what crosses is the
-    // scalars and the call site rebuilds.
-
     verify_status_mapping(annotation, &parameters, result, types)?;
     verify_effects(annotation, model)?;
 
     Ok(ImportedRoutine {
         symbol,
         fol_name: annotation.fol_name.clone(),
+        context_setter_for: None,
         convention: AbiCallingConvention::C,
         parameters,
         result,
         error: annotation.error.clone(),
         effects: annotation.effects,
         handle: annotation.handle.clone(),
-        callback: annotation.callback.clone(),
+        callback: annotation.callback.clone().map(|mut use_| {
+            use_.context_setter = callback
+                .as_ref()
+                .and_then(|positions| positions.context_setter.clone());
+            use_
+        }),
         buffer: annotation.buffer.clone(),
         handle_borrows: annotation.handle_borrows.clone(),
         pass_null: annotation.pass_null.clone(),
@@ -340,6 +374,9 @@ struct CallbackPositions {
     parameter: usize,
     /// The interned `AbiType::Callback`.
     type_id: AbiTypeId,
+    /// The keeper domain's context setter, by FOL name, when the kept closure
+    /// is found through the user data that routine installs.
+    context_setter: Option<String>,
 }
 
 /// Validate the canonical callback shape and intern the callback type.
@@ -353,6 +390,7 @@ fn callback_positions(
     symbol: &str,
     function: &RustFunction,
     annotation: &fol_abi::RoutineAnnotation,
+    overlay: &AnnotationOverlay,
     types: &mut AbiTypeTable,
     shapes: &Shapes<'_>,
 ) -> Result<Option<CallbackPositions>, ImportRejection> {
@@ -489,23 +527,44 @@ fn callback_positions(
     // own handle, which is the same pointee the keeper parameter has. It is
     // not hidden -- the closure receives it, as `lua_CFunction` receives its
     // state -- so it is projected below like any other parameter.
+    // Or the keeper's user data: the callback's first parameter is a `void *`
+    // the provider fills from a slot another routine installs -- expat's
+    // `XML_SetUserData` -- and the keeper's domain names that routine. FOL
+    // owns the slot and installs the keeper's address there, so the first
+    // parameter is hidden from the closure exactly as a context is.
+    let mut context_setter = None;
     if by_keeper {
-        let keeper = use_
-            .kept_by
-            .as_deref()
-            .and_then(named)
-            .expect("checked above");
+        let keeper_name = use_.kept_by.as_deref().expect("checked above");
+        let keeper = named(keeper_name).expect("checked above");
         let keeper_type = resolve_alias(function.parameters()[keeper].ty(), &shapes.aliases);
-        let same_pointee = match (
-            signature.first().map(|first| first.kind()),
-            keeper_type.kind(),
-        ) {
+        let first = signature
+            .first()
+            .map(|first| resolve_alias(first, &shapes.aliases));
+        let same_pointee = match (first.as_ref().map(|first| first.kind()), keeper_type.kind()) {
             (Some(RustTypeKind::Pointer(first)), RustTypeKind::Pointer(keeper)) => {
                 resolve_alias(first, &shapes.aliases) == resolve_alias(keeper, &shapes.aliases)
             }
             _ => false,
         };
-        if !same_pointee {
+        let user_data = matches!(
+            first.as_ref().map(|first| first.kind()),
+            Some(RustTypeKind::Pointer(target))
+                if matches!(resolve_alias(target, &shapes.aliases).kind(), RustTypeKind::Void)
+        );
+        if user_data {
+            let domain = borrowed_handle_domain(
+                symbol,
+                keeper_name,
+                function.parameters()[keeper].ty(),
+                shapes,
+            )?;
+            context_setter = overlay
+                .handle(&domain)
+                .and_then(|domain| domain.context_setter.as_deref())
+                .and_then(|setter| overlay.routine(setter))
+                .map(|setter| setter.fol_name.clone());
+        }
+        if !same_pointee && context_setter.is_none() {
             return Err(ImportRejection::KeeperContextNotFirst {
                 symbol: symbol.to_string(),
                 parameter: use_.parameter.clone(),
@@ -514,18 +573,22 @@ fn callback_positions(
     }
 
     // Everything after the context is what a FOL routine value receives.
+    let hidden = context.is_some() || context_setter.is_some();
     let mut projected = Vec::new();
-    for argument in signature.iter().skip(usize::from(context.is_some())) {
+    for argument in signature.iter().skip(usize::from(hidden)) {
         projected.push(callback_type_at(symbol, argument, types, shapes)?);
     }
     let result = callback_type_at(symbol, return_type, types, shapes)?;
-    let has_context = context.is_some();
     let type_id = types.intern(AbiType::Callback {
         parameters: projected,
         result,
-        context: has_context,
+        context: hidden,
     });
-    Ok(Some(CallbackPositions { parameter, type_id }))
+    Ok(Some(CallbackPositions {
+        parameter,
+        type_id,
+        context_setter,
+    }))
 }
 
 /// Which of a routine's positions carry the handle.

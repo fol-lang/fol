@@ -134,6 +134,11 @@ pub struct HandleDomain {
     /// pointee of its own release. A borrow-only domain has no release to read
     /// it from, so it says which type it is.
     pub record: Option<String>,
+    /// The routine that installs a handle's user data, when the provider
+    /// hands that data back to kept callbacks instead of a context of their
+    /// own -- expat's `XML_SetUserData`. FOL owns the slot: it installs the
+    /// keeper's address there, and the routine is not callable from FOL.
+    pub context_setter: Option<String>,
 }
 
 /// A routine's synchronous callback, named by the overlay.
@@ -165,6 +170,10 @@ pub struct CallbackUse {
     /// the keeper owns and found through the context, which is why a kept
     /// callback must have one.
     pub kept_by: Option<String>,
+    /// The routine that installs the keeper's user data, when the closure is
+    /// found through that rather than through a parameter of this routine.
+    /// Filled at bind time from the keeper domain's `context_setter`.
+    pub context_setter: Option<String>,
 }
 
 /// How a callback's closure is found when the provider invokes it.
@@ -263,6 +272,14 @@ pub struct PointerContract {
     pub retained: bool,
     /// The declared direction, or `None` to infer it from constness.
     pub direction: Option<crate::interface::AbiDirection>,
+}
+
+/// A `[handle.X]` table as written, before its cross-checks.
+#[derive(Debug, Default)]
+struct RawHandleDomain {
+    destroy: Option<String>,
+    record: Option<String>,
+    context_setter: Option<String>,
 }
 
 /// One selected declaration.
@@ -506,6 +523,11 @@ pub enum AnnotationError {
         domain: String,
         destroy: String,
     },
+    /// A domain's `context_setter` symbol has no `[routine.<symbol>]` table.
+    UnboundContextSetter {
+        domain: String,
+        setter: String,
+    },
     /// The declared destroy symbol does not consume the domain it releases.
     DestroyRoleMismatch {
         domain: String,
@@ -654,6 +676,11 @@ impl std::fmt::Display for AnnotationError {
                 f,
                 "routine '{symbol}' names handle domain '{domain}', which no '[handle.{domain}]' table declares"
             ),
+            Self::UnboundContextSetter { domain, setter } => write!(
+                f,
+                "handle domain '{domain}' names context setter '{setter}', which the overlay does not \
+                 select; add a [routine.{setter}] table"
+            ),
             Self::UnboundDestroy { domain, destroy } => write!(
                 f,
                 "handle domain '{domain}' names destroy symbol '{destroy}', which is not a selected routine; \
@@ -742,7 +769,7 @@ struct Parser<'a> {
     version: Option<u32>,
     order: Vec<String>,
     pending: BTreeMap<String, PendingRoutine>,
-    handles: BTreeMap<String, (Option<String>, Option<String>)>,
+    handles: BTreeMap<String, RawHandleDomain>,
     buffers: BTreeMap<String, Option<String>>,
     current: Option<Table>,
 }
@@ -794,7 +821,8 @@ impl<'a> Parser<'a> {
                     domain: domain.to_string(),
                 });
             }
-            self.handles.insert(domain.to_string(), (None, None));
+            self.handles
+                .insert(domain.to_string(), RawHandleDomain::default());
             self.current = Some(Table::Handle(domain.to_string()));
             return Ok(());
         }
@@ -878,7 +906,7 @@ impl<'a> Parser<'a> {
 
         let symbol = match table {
             Table::Handle(domain) => {
-                if key != "destroy" && key != "record" {
+                if key != "destroy" && key != "record" && key != "context_setter" {
                     return Err(AnnotationError::UnknownKey {
                         line,
                         key: key.to_string(),
@@ -891,11 +919,11 @@ impl<'a> Parser<'a> {
                         symbol: named,
                     });
                 }
-                let slot = self.handles.entry(domain).or_insert((None, None));
-                if key == "destroy" {
-                    slot.0 = Some(named);
-                } else {
-                    slot.1 = Some(named);
+                let slot = self.handles.entry(domain).or_default();
+                match key {
+                    "destroy" => slot.destroy = Some(named),
+                    "record" => slot.record = Some(named),
+                    _ => slot.context_setter = Some(named),
                 }
                 return Ok(());
             }
@@ -1073,7 +1101,12 @@ impl<'a> Parser<'a> {
         }
 
         let mut handles = BTreeMap::new();
-        for (name, (destroy, record)) in self.handles {
+        for (name, raw) in self.handles {
+            let RawHandleDomain {
+                destroy,
+                record,
+                context_setter,
+            } = raw;
             // One of the two, because either alone identifies the type: a
             // destroy's pointee is the domain's record, and a borrow-only
             // domain has no destroy to read it from, so it names the record.
@@ -1089,6 +1122,7 @@ impl<'a> Parser<'a> {
                     name,
                     destroy,
                     record,
+                    context_setter,
                 },
             );
         }
@@ -1128,6 +1162,14 @@ impl<'a> Parser<'a> {
             }
         }
         for domain in handles.values() {
+            if let Some(setter) = domain.context_setter.as_ref() {
+                if !routines.contains_key(setter) {
+                    return Err(AnnotationError::UnboundContextSetter {
+                        domain: domain.name.clone(),
+                        setter: setter.clone(),
+                    });
+                }
+            }
             let Some(named) = domain.destroy.as_ref() else {
                 continue;
             };
@@ -1319,16 +1361,19 @@ impl PendingRoutine {
                 parameter,
                 context: None,
                 kept_by: self.callback_kept_by,
+                context_setter: None,
             }),
             (Some(parameter), Some(context)) if context == "keeper" => Some(CallbackUse {
                 parameter,
                 context: Some(CallbackContext::Keeper),
                 kept_by: self.callback_kept_by,
+                context_setter: None,
             }),
             (Some(parameter), Some(context)) => Some(CallbackUse {
                 parameter,
                 context: Some(CallbackContext::Parameter(context)),
                 kept_by: self.callback_kept_by,
+                context_setter: None,
             }),
             (Some(_), None) => {
                 return Err(AnnotationError::MissingKey {

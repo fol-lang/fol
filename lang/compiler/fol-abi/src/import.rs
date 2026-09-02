@@ -65,6 +65,11 @@ pub struct ImportedRoutine {
     /// Resolved from the domain at bind time so the adapter never re-searches
     /// an overlay it no longer has.
     pub owned_destroy: Option<String>,
+    /// The handle domain whose user data this routine installs, when it is a
+    /// domain's `context_setter`. FOL owns that slot -- it holds the keeper's
+    /// address for kept callbacks -- so the routine is not mounted for a
+    /// program to call, only rendered for the call sites that install.
+    pub context_setter_for: Option<String>,
     /// The header location, for diagnostics and navigation.
     pub origin: AbiSourceOrigin,
 }
@@ -162,10 +167,19 @@ impl ImportedRoutine {
     /// returning -- so a FOL program has nothing to release and no address to
     /// release it with.
     pub fn is_mountable(&self) -> bool {
-        !self
-            .owned_buffer
-            .as_ref()
-            .is_some_and(|use_| use_.role == crate::annotation::BufferRole::Consumes)
+        self.context_setter_for.is_none()
+            && !self
+                .owned_buffer
+                .as_ref()
+                .is_some_and(|use_| use_.role == crate::annotation::BufferRole::Consumes)
+    }
+
+    /// Whether the adapter renders a safe function for this routine.
+    ///
+    /// Everything mounted is rendered, and so is a context setter: a program
+    /// cannot call it, but the call site that installs a kept callback does.
+    pub fn renders_adapter(&self) -> bool {
+        self.is_mountable() || self.context_setter_for.is_some()
     }
 
     /// Parameters a FOL caller passes, in order.
@@ -367,6 +381,8 @@ pub enum ImportRejection {
     /// A callback found by its keeper whose first parameter is not a handle
     /// of the keeper's domain.
     KeeperContextNotFirst { symbol: String, parameter: String },
+    /// A domain's context setter that is not `(handle, void *)`.
+    ContextSetterShape { symbol: String, domain: String },
     /// A callback that is variadic, or one whose signature FOL cannot carry.
     UnsupportedCallbackSignature {
         symbol: String,
@@ -439,6 +455,7 @@ impl ImportRejection {
             Self::KeptCallbackKeeperNotHandle { .. } => "kept-callback-keeper-not-handle",
             Self::KeptCallbackWithoutContext { .. } => "kept-callback-without-context",
             Self::KeeperContextNotFirst { .. } => "keeper-context-not-first",
+            Self::ContextSetterShape { .. } => "context-setter-shape",
             Self::UnsupportedCallbackSignature { .. } => "unsupported-callback-signature",
         }
     }
@@ -472,6 +489,7 @@ impl ImportRejection {
             | Self::KeptCallbackKeeperNotHandle { symbol, .. }
             | Self::KeptCallbackWithoutContext { symbol, .. }
             | Self::KeeperContextNotFirst { symbol, .. }
+            | Self::ContextSetterShape { symbol, .. }
             | Self::UnsupportedCallbackSignature { symbol, .. } => symbol,
         }
     }
@@ -618,6 +636,11 @@ impl std::fmt::Display for ImportRejection {
                 f,
                 "'{symbol}' finds its callback '{parameter}' by its keeper, so the callback's first \
                  parameter must be a handle of the keeper's own domain, and it is not"
+            ),
+            Self::ContextSetterShape { symbol, domain } => write!(
+                f,
+                "'{symbol}' is the context setter of handle domain '{domain}', so it must take \
+                 exactly that handle and a `void *` and nothing else"
             ),
             Self::UnknownBufferParameter {
                 symbol,
@@ -1135,6 +1158,7 @@ mod tests {
             pass_null: Default::default(),
             owned_buffer: None,
             owned_destroy: None,
+            context_setter_for: None,
             origin: AbiSourceOrigin::default(),
         };
 
@@ -1167,6 +1191,7 @@ mod tests {
             pass_null: Default::default(),
             owned_buffer: None,
             owned_destroy: None,
+            context_setter_for: None,
             origin: AbiSourceOrigin::default(),
         };
 
@@ -1199,6 +1224,7 @@ mod tests {
                     pass_null: Default::default(),
                     owned_buffer: None,
                     owned_destroy: None,
+                    context_setter_for: None,
                     origin: AbiSourceOrigin::default(),
                 })
                 .collect(),
