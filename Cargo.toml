@@ -132,6 +132,10 @@ name = "v4_c_sqlite"
 path = "test/v4_c_sqlite.rs"
 
 [[test]]
+name = "v4_c_out_record"
+path = "test/v4_c_out_record.rs"
+
+[[test]]
 name = "v4_c_lua"
 path = "test/v4_c_lua.rs"
 

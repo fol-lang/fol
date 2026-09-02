@@ -1,0 +1,26 @@
+// A C library that fills a caller-provided struct through a pointer.
+//
+// `scale` takes `struct Point *out` and writes both fields. That is the shape
+// `stat` and countless C APIs use: the caller owns the storage, the provider
+// writes into it. A record crosses by address, so FOL passes a mutable loan
+// of a value it owns:
+//
+//     bv::scale(4, [mut, bor]p);
+//
+// and the provider's writes land in FOL's own `p`, which it then reads.
+
+use std: pkg = {"std"};
+use gm: pkg = {"geom"};
+
+fun[] main(): int = {
+    var p: gm::Point = { x = 0, y = 0 };
+    gm::scale(4, [mut, bor]p);
+
+    var marker: int = 0;
+    when(p.x + p.y) {
+        is(16) { marker = 7; }
+        * { marker = 1; }
+    };
+    var shown: int = std::io::echo_int(marker);
+    return 0;
+};

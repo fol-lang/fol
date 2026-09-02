@@ -1,0 +1,6 @@
+version = 1
+
+# `out` is a mutable pointer to a record: an out-parameter the provider writes
+# through. FOL passes the address of a value it owns, so the writes land in it.
+[routine.scale]
+error = "infallible"

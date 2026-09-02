@@ -119,10 +119,14 @@ fn render_adapter(
         // `repr(C)` in declaration order and asserted, field by field, to sit
         // at the offsets GERC measured -- so the address of FOL's own value is
         // an address of the provider's own struct, and nothing is rebuilt.
-        if let Some((record, _, _)) = record_behind(&interface.types, parameter.type_id) {
+        if let Some((record, _, _, mutable)) = record_behind(&interface.types, parameter.type_id) {
             touches_record = true;
+            // A mutable pointer is an out-parameter the provider writes back
+            // through, so the adapter takes a `*mut` and the call site hands it
+            // the address of a FOL value it owns.
+            let konst = if mutable { "mut" } else { "const" };
             params.push(format!(
-                "{}: *const {}",
+                "{}: *{konst} {}",
                 rust_param_name(&parameter.name),
                 fol_abi::record_layout_alias(record)
             ));
@@ -427,18 +431,23 @@ fn render_adapter(
 /// pinned to the provider's offsets, so the address of FOL's value is the
 /// address C wants. The only difference is whether that address is read
 /// through for a by-value call, or handed on as the pointer C asked for.
+/// The record a parameter carries, whether it is behind a pointer, and whether
+/// that pointer is mutable -- an out-parameter the provider writes through.
 fn record_behind(
     types: &AbiTypeTable,
     type_id: AbiTypeId,
-) -> Option<(&str, &[fol_abi::AbiField], bool)> {
+) -> Option<(&str, &[fol_abi::AbiField], bool, bool)> {
     match types.get(type_id) {
-        Some(AbiType::Record { name, fields }) => Some((name, fields, false)),
+        Some(AbiType::Record { name, fields }) => Some((name, fields, false, false)),
         Some(AbiType::Pointer {
-            target,
-            mutability: fol_abi::AbiMutability::Const,
-            ..
+            target, mutability, ..
         }) => match types.get(*target) {
-            Some(AbiType::Record { name, fields }) => Some((name, fields, true)),
+            Some(AbiType::Record { name, fields }) => Some((
+                name,
+                fields,
+                true,
+                matches!(mutability, fol_abi::AbiMutability::Mutable),
+            )),
             _ => None,
         },
         _ => None,
@@ -664,7 +673,8 @@ fn cast_argument(
         // field at compile time. A `const` pointer parameter is that address;
         // a by-value one is a bitwise read through it.
         _ if record_behind(types, parameter.type_id).is_some() => {
-            let (_, _, behind_pointer) = record_behind(types, parameter.type_id).expect("checked");
+            let (_, _, behind_pointer, _) =
+                record_behind(types, parameter.type_id).expect("checked");
             if behind_pointer {
                 name
             } else {

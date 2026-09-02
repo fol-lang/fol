@@ -484,19 +484,22 @@ pub fn render_core_instruction_in_workspace(
                         .get(*arg)
                         .and_then(|local| local.type_id)
                         .and_then(|type_id| type_table.get(type_id));
-                    let (record, borrowed) = match local_type {
+                    // A mutable loan is an out-parameter the provider writes
+                    // through, so its address is a `*mut`; a shared loan or an
+                    // owned value is read-only to the provider and a `*const`.
+                    let (record, borrowed, mutable) = match local_type {
                         Some(fol_lower::LoweredType::ForeignRecord { alias, name, .. }) => {
-                            (Some((alias, name)), false)
+                            (Some((alias, name)), false, false)
                         }
-                        Some(fol_lower::LoweredType::Borrowed { inner, .. }) => {
+                        Some(fol_lower::LoweredType::Borrowed { inner, mutable }) => {
                             match type_table.get(*inner) {
                                 Some(fol_lower::LoweredType::ForeignRecord {
                                     alias, name, ..
-                                }) => (Some((alias, name)), true),
-                                _ => (None, false),
+                                }) => (Some((alias, name)), true, *mutable),
+                                _ => (None, false, false),
                             }
                         }
-                        _ => (None, false),
+                        _ => (None, false, false),
                     };
                     if let Some((alias, name)) = record {
                         let local = render_local_name(package_identity, routine, *arg)?;
@@ -506,6 +509,14 @@ pub fn render_core_instruction_in_workspace(
                             crate::mangle::foreign_adapter_module_name(alias),
                             fol_abi::record_layout_alias(name),
                         );
+                        if mutable {
+                            let address = if borrowed {
+                                local
+                            } else {
+                                format!("&mut {local}")
+                            };
+                            return Ok(format!("({address}) as *mut _ as *mut {raw}"));
+                        }
                         let address = if borrowed { local } else { format!("&{local}") };
                         return Ok(format!("({address}) as *const _ as *const {raw}"));
                     }

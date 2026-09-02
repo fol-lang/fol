@@ -384,12 +384,10 @@ const SHAPES: &[Shape] = &[
         overlay: INFALLIBLE,
         header: "struct S { int32_t a; int32_t b; }; int32_t probe(const struct S *s);",
         defs: "int32_t probe(const struct S *s){ return s->a; }" },
-    // Binds now that the definition reaches FOL, and still cannot be mounted:
-    // a mutable pointer is an out-parameter whose writes have to come back,
-    // and nothing copies them back yet. Only `const` is mapped.
-    Shape { name: "struct_by_mut_pointer",
-        verdict: Verdict::BindsButUnusable("an out-parameter struct with no status convention to report through", "uses a pointer type"),
-        overlay: INFALLIBLE,
+    // A mutable pointer is an out-parameter the provider writes through. The
+    // record crosses by address, so FOL passes `[mut, bor]` of its own value
+    // and the writes land in it -- no status convention needed to carry them.
+    Shape { name: "struct_by_mut_pointer", verdict: Verdict::Binds, overlay: INFALLIBLE,
         header: "struct S { int32_t a; int32_t b; }; void probe(struct S *s);",
         defs: "void probe(struct S *s){ s->a = 1; }" },
     // The writes do reach FOL when the routine says how it reports success:

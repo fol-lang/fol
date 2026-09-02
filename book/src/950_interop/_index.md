@@ -191,6 +191,7 @@ Importing, C to FOL — FOL calls a C provider through a checked manifest:
 |---|---|
 | scalars, including through `typedef` chains | the measured FOL scalar |
 | named structs and enums, as parameters | a FOL record and a FOL scalar |
+| a struct the provider fills through a pointer | a FOL record passed as a mutable loan, its writes landing in FOL's value |
 | pointers and out-parameters | a FOL value on the success channel |
 | a pointer/length pair | one borrowed FOL vector, its length derived |
 | a provider-allocated buffer | a FOL vector, copied and released in the call |
@@ -403,6 +404,10 @@ provider's struct: an argument is passed as that address, an out-parameter is
 written through it, and a value returned by C is written into storage the call
 site owns. Nothing is copied field by field, nothing is rebuilt, and the
 adapter never names FOL's type.
+
+A mutable `struct T *` is an out-parameter the provider writes through: the
+routine gets a `[mut, bor]` of a FOL value, and the writes land in it -- the
+shape `stat` and `lua_getinfo` use. See `examples/v4_c_out_record`.
 
 That is a promise about layout, and it is **checked rather than argued**. The
 adapter re-exports the provider's own struct, and the generated crate asserts

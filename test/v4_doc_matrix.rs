@@ -127,6 +127,13 @@ const SHAPES: &[Shape] = &[
         documented_as: &["callback_strings"],
         retired: &[],
     },
+    // A record the provider fills through a mutable out-parameter.
+    Shape {
+        example: "v4_c_out_record",
+        kind: Kind::Crossing,
+        documented_as: &["an out-parameter the provider writes through"],
+        retired: &[],
+    },
     // M10: C structs and enums inbound. The exclusion it retired outlived it
     // in `ARCHITECTURE.md` by three milestones.
     Shape {

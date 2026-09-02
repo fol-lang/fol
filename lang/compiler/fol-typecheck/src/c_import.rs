@@ -441,26 +441,30 @@ fn checked_type_for(
             mutable: false,
         }));
     }
-    // A `const` pointer to a record is that record. C uses a pointer here to
-    // avoid copying, not to say anything about ownership, and FOL's own record
-    // has FOL's layout -- so the address cannot be FOL's. The adapter builds
-    // the provider's struct from the fields and lends *that* for the call,
-    // which is the same rebuild a by-value record already does.
-    //
-    // Only `const`. A mutable pointer is an out-parameter whose writes have to
-    // come back, and nothing copies them back yet.
+    // A pointer to a record is that record, crossing by address: FOL passes
+    // its own value's address, the provider reads it at the offsets the layout
+    // assertion pins, and nothing is copied. A `const` pointer is a shared
+    // loan; a mutable one is an out-parameter the provider writes through, so
+    // it is a mutable loan and its writes land in FOL's own value.
     if let AbiType::Pointer {
-        target,
-        mutability: fol_abi::AbiMutability::Const,
-        ..
+        target, mutability, ..
     } = abi_type
     {
         if let Some(AbiType::Record { name, .. }) = types.get(*target) {
             let name = name.clone();
-            return foreign_record_type(typed, alias, &name).ok_or_else(|| {
+            let record = foreign_record_type(typed, alias, &name).ok_or_else(|| {
                 internal(format!(
                     "{context} points at record '{name}', which the resolver did not mount"
                 ))
+            })?;
+            return Ok(match mutability {
+                fol_abi::AbiMutability::Const => record,
+                fol_abi::AbiMutability::Mutable => {
+                    typed.type_table_mut().intern(CheckedType::Borrowed {
+                        inner: record,
+                        mutable: true,
+                    })
+                }
             });
         }
     }
