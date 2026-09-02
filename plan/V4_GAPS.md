@@ -65,6 +65,7 @@ Three verdicts matter and are not the same:
 | B21 | a callback the provider keeps past the call | ~~unusable~~ **closed** | FOL |
 | B22 | a kept callback with no context, only its keeper | ~~unusable~~ **closed** | FOL |
 | B23 | a kept callback found through user data a setter installs | ~~unusable~~ **closed** | FOL |
+| B24 | text inside a callback signature | ~~REFUSED~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -581,6 +582,26 @@ target -- PARC refuses overlapping rules -- so a target under any configured
 root is skipped. And the adapter refused the setter's own `void *` parameter
 as "a pointer type", which is right for every parameter a program passes and
 wrong for the one slot only the installing call site fills.
+
+
+**B24 is what makes an expat handler worth having.** A handler receives
+`const XML_Char *name`, and a pointer inside a callback signature was refused
+outright. `callback_strings` names such positions -- by index in the C
+signature, because a function pointer's parameters have no names -- and the
+closure receives each as a `str` of its own, copied inside the trampoline
+before the closure runs. Copied is the only honest choice: the fixture's
+provider overwrites the first name before its second call, which is what a
+real parser does with its buffer, and a loan would have read the scribble.
+A position that is not `const char *`, or that is the hidden context, is
+refused; a NULL where text was declared ends the process, naming the routine.
+`test/v4_c_expat.rs` runs the three keys together against the system's own
+`libexpat.so`: a comment handler installed by one call, its context by
+`XML_SetUserData`, and the comment's text arriving as a FOL string. The lane
+writes its package at test time because a shared provider's dependencies are
+exact paths only the running machine can name.
+
+Still open on expat's handler: `const XML_Char **atts`, a NULL-terminated
+list of name/value pairs, which wants a `vec[str]` copied the same way.
 
 
 ## 2.2 Refusals that are correct and documented
