@@ -40,10 +40,20 @@ fun[] main(): int = {
     var rc: int[32] = lu::lua_pcallk([bor]vm, 0, 1, 0, zero);
     var got: int[64] = lu::lua_tointegerx([bor]vm, -1);
     var want: int[64] = 42;
+
     when(.eq(got, want)) {
         case(true) { std::io::echo_int(7); }
         * { std::io::echo_int(0); }
     };
+
+    // A `lua_Debug` the caller owns, built with a partial initializer because
+    // its `const char *` name fields and private `CallInfo *` have no FOL
+    // literal. `lua_getstack` fills it; that the call runs at all is the
+    // proof -- FOL constructed the struct and lent it for Lua to write.
+    var ar: lu::lua_Debug = { event = 0 };
+    var levels: int[32] = lu::lua_getstack([bor]vm, 0, [mut, bor]ar);
+    var reached: int = 9;
+    std::io::echo_int(reached);
     lu::lua_close([mov]vm);
     return 0;
 };

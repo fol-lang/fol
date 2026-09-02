@@ -175,8 +175,9 @@ fn lua_calls_a_fol_closure_it_was_given() {
     let (ok, output) = run_folc(&root, &compiler, &temp, BIND_ARGS);
     assert!(ok, "binding real Lua should succeed:\n{output}");
     assert!(
-        output.contains("bound 12 routine(s)"),
-        "the state domain, the kept C function, and the stack routines should bind:\n{output}"
+        output.contains("bound 13 routine(s)"),
+        "the state domain, the kept C function, the stack routines, and the \
+         debug-record fill should bind:\n{output}"
     );
 
     let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
@@ -184,5 +185,9 @@ fn lua_calls_a_fol_closure_it_was_given() {
     assert!(
         output.lines().any(|line| line.trim() == "7"),
         "twice(21) should reach 42 through the kept FOL closure:\n{output}"
+    );
+    assert!(
+        output.lines().any(|line| line.trim() == "9"),
+        "the partially-built lua_Debug should reach lua_getstack:\n{output}"
     );
 }

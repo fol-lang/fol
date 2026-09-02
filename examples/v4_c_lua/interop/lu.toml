@@ -76,3 +76,11 @@ handle_role = "borrows"
 error = "infallible"
 handle = "lua_State"
 handle_role = "borrows"
+
+# `lua_getstack` fills a `lua_Debug` the caller owns, reporting whether the
+# level exists. The struct has fields FOL cannot spell -- `const char *`
+# names, a private `CallInfo *` -- so FOL builds it with a partial initializer
+# and passes it as a mutable loan for Lua to fill.
+[routine.lua_getstack]
+error = "infallible"
+handle_borrows = ["L"]
