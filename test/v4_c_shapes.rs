@@ -519,6 +519,14 @@ const SHAPES: &[Shape] = &[
         header: "int32_t probe(int32_t (*f)(int32_t));",
         defs: "int32_t probe(int32_t (*f)(int32_t)){ return f(1); }" },
 
+    // A C parameter with no name is `argN` to the overlay, for the callback
+    // keys exactly as for every other key.
+    Shape { name: "callback_unnamed_parameters", verdict: Verdict::Binds,
+        overlay: "[routine.probe]\nerror = \"infallible\"\ncallback = \"arg0\"\n\
+                  callback_context = \"arg1\"\n",
+        header: "int32_t probe(int32_t (*)(void *, int32_t), void *);",
+        defs: "int32_t probe(int32_t (*f)(void*,int32_t), void *c){ return f(c,1); }" },
+
     // ---- refused for stated reasons --------------------------------------
     Shape { name: "variadic",
         verdict: Verdict::Refused("variadic"), overlay: INFALLIBLE,

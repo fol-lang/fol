@@ -345,11 +345,16 @@ fn callback_positions(
     };
 
     let named = |wanted: &str| -> Option<usize> {
-        function.parameters().iter().position(|parameter| {
-            parameter
-                .source_name()
-                .is_some_and(|name| name.original == wanted)
-        })
+        function
+            .parameters()
+            .iter()
+            .enumerate()
+            .position(|(index, parameter)| {
+                parameter
+                    .source_name()
+                    .map(|name| name.original == wanted)
+                    .unwrap_or_else(|| format!("arg{index}") == wanted)
+            })
     };
     let parameter =
         named(&use_.parameter).ok_or_else(|| ImportRejection::UnknownCallbackParameter {
