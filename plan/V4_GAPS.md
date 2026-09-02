@@ -66,6 +66,7 @@ Three verdicts matter and are not the same:
 | B22 | a kept callback with no context, only its keeper | ~~unusable~~ **closed** | FOL |
 | B23 | a kept callback found through user data a setter installs | ~~unusable~~ **closed** | FOL |
 | B24 | text inside a callback signature | ~~REFUSED~~ **closed** | FOL |
+| B25 | a NULL-terminated list of text inside a callback signature | ~~REFUSED~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -600,8 +601,14 @@ refused; a NULL where text was declared ends the process, naming the routine.
 writes its package at test time because a shared provider's dependencies are
 exact paths only the running machine can name.
 
-Still open on expat's handler: `const XML_Char **atts`, a NULL-terminated
-list of name/value pairs, which wants a `vec[str]` copied the same way.
+**B25 closes the last of it**: `callback_string_lists` names a `const char **`
+position, NULL-terminated by the overlay's word rather than by anything the
+type shows, and the closure receives a `vec[str]` of its own, each element
+copied; a null list is an empty one, which is what expat hands a start handler
+for an element without attributes. The outer pointer must be mutable, because
+that is what GERC projects and what the trampoline has to spell. The expat
+lane's start-element handler now prints each element's name and its
+attribute count from a real parse.
 
 
 ## 2.2 Refusals that are correct and documented
