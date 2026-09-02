@@ -212,6 +212,19 @@ fn project_routine(
         // characters would have the adapter read a NUL terminator off an
         // address that has none.
         None if annotation.string_result => copied_string_result(&symbol, function, types, shapes)?,
+        // A function pointer handed back -- `lua_atpanic` returns the previous
+        // handler -- is an address FOL holds and hands on, never calls. Only as
+        // a result: `project_type` still refuses one as a parameter, because
+        // handing the provider an address it cannot spell would need a cast
+        // this tree does not make.
+        None if matches!(
+            resolve_alias(function.return_type(), &shapes.aliases).kind(),
+            RustTypeKind::FunctionPointer { .. }
+        ) =>
+        {
+            let token = opaque_token(types, true);
+            types.intern(token)
+        }
         None => project_type(
             &symbol,
             function.return_type(),
@@ -220,6 +233,10 @@ fn project_routine(
             &fol_abi::PointerContract::default(),
         )?,
     };
+    let result_is_function_pointer = matches!(
+        resolve_alias(function.return_type(), &shapes.aliases).kind(),
+        RustTypeKind::FunctionPointer { .. }
+    );
     // A nulled slot must be a pointer: nothing else has a null the provider
     // would recognise, and a declaration C contradicts is refused rather than
     // silently believed.
@@ -346,6 +363,7 @@ fn project_routine(
         symbol,
         fol_name: annotation.fol_name.clone(),
         context_setter_for: None,
+        result_is_function_pointer,
         convention: AbiCallingConvention::C,
         parameters,
         result,

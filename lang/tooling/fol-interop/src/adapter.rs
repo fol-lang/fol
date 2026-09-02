@@ -283,7 +283,20 @@ fn render_adapter(
                 interface.types.get(routine.result),
                 Some(AbiType::OpaqueHandle { .. })
             );
-            let body = if returns_handle {
+            let body = if routine.result_is_function_pointer {
+                // A function pointer is `Option<fn>` in the raw crate: `None`
+                // for a null, and a live one casts to a raw pointer with `as`
+                // -- no `transmute`. FOL is handed that address to hand back,
+                // never to call.
+                format!(
+                    "    // SAFETY: `{raw}` is the LINC-certified declaration of a symbol this\n\
+                     \x20   // provider defines, called with the arity and types the header\n\
+                     \x20   // states and the overlay accepted. The result is an address FOL\n\
+                     \x20   // does not call through here.\n\
+                     \x20   unsafe {{ {raw}({call_args}) }}\n\
+                     \x20       .map_or(core::ptr::null_mut(), |__fol_fp| __fol_fp as *mut core::ffi::c_void)\n"
+                )
+            } else if returns_handle {
                 // Back to `c_void` on the way out, for the same reason the
                 // arguments cast on the way in: this crate does not name the
                 // provider's projected opaque struct.
@@ -932,6 +945,7 @@ mod tests {
                     owned_buffer: None,
                     owned_destroy: None,
                     context_setter_for: None,
+                    result_is_function_pointer: false,
                     origin: AbiSourceOrigin::default(),
                 },
                 ImportedRoutine {
@@ -966,6 +980,7 @@ mod tests {
                     owned_buffer: None,
                     owned_destroy: None,
                     context_setter_for: None,
+                    result_is_function_pointer: false,
                     origin: AbiSourceOrigin::default(),
                 },
             ],

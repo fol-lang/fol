@@ -992,9 +992,13 @@ fn hostile_headers_are_refused_by_name_and_never_panic() {
             Some("is a union"),
         ),
         (
-            "function_pointer_result",
-            "typedef int (*fp)(int);\nfp probe(int v);",
-            "static int helper(int v) { return v; }\nfp probe(int v) { (void)v; return helper; }",
+            // A function pointer as a *parameter* is still refused: handing the
+            // provider an address back would need a cast this tree does not
+            // make. A fn-pointer *result* binds now (it is an address token),
+            // so the parameter is the hostile case.
+            "function_pointer_param",
+            "int probe(int (*f)(int));",
+            "int probe(int (*f)(int)) { return f(1); }",
             Some("function pointer"),
         ),
         (

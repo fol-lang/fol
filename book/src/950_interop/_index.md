@@ -217,10 +217,11 @@ callback shape. What is still refused, rather than approximated:
   the shape.
 - Variadics, bitfields, packed and flexible-array members, unions, C++
   linkage, and unknown calling conventions.
-- A function pointer as a *parameter* or a *result*: the adapter could hand
-  the provider an address only by reinterpreting it, and this tree has no
-  transmute. As a struct field it crosses as an address token FOL carries and
-  never calls.
+- A function pointer as a *parameter*: the adapter could hand the provider an
+  address only by reinterpreting it, and this tree has no `transmute`. As a
+  *result* or a struct field it crosses as an address token FOL carries and
+  never calls -- `Option<fn>` casts to a raw pointer with `as`, which the
+  parameter direction cannot do.
 - Adopting a provider's allocation rather than copying it: FOL's allocator did
   not make it and must not free it.
 - Raw pointers in an ordinary export: a raw pointer with no declared ownership

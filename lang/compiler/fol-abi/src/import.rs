@@ -70,6 +70,10 @@ pub struct ImportedRoutine {
     /// address for kept callbacks -- so the routine is not mounted for a
     /// program to call, only rendered for the call sites that install.
     pub context_setter_for: Option<String>,
+    /// Whether the C result is a function pointer, handed back as an address
+    /// token. It is `Option<fn>` in the raw crate, which casts to a raw
+    /// pointer -- but through `map_or`, not the plain `as` a real pointer uses.
+    pub result_is_function_pointer: bool,
     /// The header location, for diagnostics and navigation.
     pub origin: AbiSourceOrigin,
 }
@@ -1180,6 +1184,7 @@ mod tests {
             owned_buffer: None,
             owned_destroy: None,
             context_setter_for: None,
+            result_is_function_pointer: false,
             origin: AbiSourceOrigin::default(),
         };
 
@@ -1213,6 +1218,7 @@ mod tests {
             owned_buffer: None,
             owned_destroy: None,
             context_setter_for: None,
+            result_is_function_pointer: false,
             origin: AbiSourceOrigin::default(),
         };
 
@@ -1246,6 +1252,7 @@ mod tests {
                     owned_buffer: None,
                     owned_destroy: None,
                     context_setter_for: None,
+                    result_is_function_pointer: false,
                     origin: AbiSourceOrigin::default(),
                 })
                 .collect(),

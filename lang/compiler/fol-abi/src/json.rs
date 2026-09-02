@@ -104,6 +104,16 @@ impl JsonValue {
                 expected: "array",
             })
     }
+
+    pub fn bool_field(&self, name: &str) -> Result<bool, JsonError> {
+        match self.field(name)? {
+            JsonValue::Bool(value) => Ok(*value),
+            _ => Err(JsonError::WrongType {
+                field: name.to_string(),
+                expected: "a boolean",
+            }),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

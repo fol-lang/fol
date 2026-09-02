@@ -705,8 +705,10 @@ const SHAPES: &[Shape] = &[
     Shape { name: "volatile_parameter",
         verdict: Verdict::Refused(""), overlay: INFALLIBLE,
         header: "int32_t probe(volatile int32_t v);", defs: "int32_t probe(volatile int32_t v){ return v; }" },
-    Shape { name: "function_pointer_result",
-        verdict: Verdict::Refused("function pointer"), overlay: INFALLIBLE,
+    // A function pointer handed back -- `lua_atpanic` returns the previous
+    // handler -- is an address token: `Option<fn>` in the raw crate, cast to a
+    // raw pointer without transmute. FOL holds it and hands it on, never calls.
+    Shape { name: "function_pointer_result", verdict: Verdict::Binds, overlay: INFALLIBLE,
         header: "typedef int32_t (*fp)(int32_t); fp probe(int32_t v);",
         defs: "static int32_t helper(int32_t v){ return v; } fp probe(int32_t v){ (void)v; return helper; }" },
     Shape { name: "array_parameter",

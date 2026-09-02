@@ -617,7 +617,8 @@ fn render_routine(routine: &ImportedRoutine) -> String {
     format!(
         "{{\"buffer\":{buffer},\"callback\":{callback},\"context_setter_for\":{},\"convention\":{},\
          \"effects\":{{\"allocates\":{},\"hosted\":{}}},\
-         \"error\":{},\"fol_name\":{},\"handle\":{handle},\"handle_borrows\":[{handle_borrows}],\"owned_buffer\":{owned},\
+         \"error\":{},\"fol_name\":{},\"function_pointer_result\":{},\"handle\":{handle},\
+         \"handle_borrows\":[{handle_borrows}],\"owned_buffer\":{owned},\
          \"origin\":{{\"column\":{},\"file\":{},\"line\":{}}},\
          \"parameters\":[{parameters}],\"pass_null\":[{pass_null}],\"result\":{},\"strings\":[{strings}],\"symbol\":{}}}",
         match &routine.context_setter_for {
@@ -629,6 +630,7 @@ fn render_routine(routine: &ImportedRoutine) -> String {
         routine.effects.hosted,
         render_error(&routine.error),
         quoted(&routine.fol_name),
+        routine.result_is_function_pointer,
         routine.origin.column,
         quoted(&routine.origin.file),
         routine.origin.line,
@@ -1085,6 +1087,7 @@ fn read_routine(
                     .to_string(),
             ),
         },
+        result_is_function_pointer: entry.bool_field("function_pointer_result")?,
         origin: AbiSourceOrigin {
             file: origin_value.string_field("file")?.to_string(),
             line: u32::try_from(origin_value.integer_field("line")?).unwrap_or(0),
@@ -1496,6 +1499,7 @@ mod tests {
                         owned_buffer: None,
                         owned_destroy: None,
                         context_setter_for: None,
+                        result_is_function_pointer: false,
                         origin: AbiSourceOrigin {
                             file: "native/c_math.h".to_string(),
                             line: 7,
@@ -1537,6 +1541,7 @@ mod tests {
                         owned_buffer: None,
                         owned_destroy: None,
                         context_setter_for: None,
+                        result_is_function_pointer: false,
                         origin: AbiSourceOrigin {
                             file: "native/c_math.h".to_string(),
                             line: 11,
