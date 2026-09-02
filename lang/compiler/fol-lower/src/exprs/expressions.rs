@@ -2311,7 +2311,16 @@ fn resolve_fol_type_to_lowered(
                 .resolved()
                 .references
                 .iter()
-                .find(|r| r.syntax_id == Some(syntax_id) && r.kind == ReferenceKind::TypeName)
+                // A qualified spelling inside a `Named` type -- what a
+                // borrowed annotation carries -- is recorded under the
+                // qualified kind by the resolver.
+                .find(|r| {
+                    r.syntax_id == Some(syntax_id)
+                        && matches!(
+                            r.kind,
+                            ReferenceKind::TypeName | ReferenceKind::QualifiedTypeName
+                        )
+                })
                 .ok_or_else(|| {
                     LoweringError::with_kind(
                         LoweringErrorKind::InvalidInput,
@@ -2344,6 +2353,13 @@ fn resolve_fol_type_to_lowered(
                 typed_symbol
                     .declared_type
                     .and_then(|id| checked_type_map.get(&id).copied())
+            })
+            .or_else(|| {
+                crate::types::foreign_handle_lowered_type(
+                    &typed_package.program,
+                    checked_type_map,
+                    name,
+                )
             })
             .ok_or_else(|| {
                 LoweringError::with_kind(
@@ -2425,6 +2441,30 @@ fn resolve_fol_type_to_lowered(
                     ),
                 )
             });
+        }
+        // A loan: the checked table already holds the borrowed type the
+        // signature was checked against, and it is found by what it lends.
+        FolType::Borrowed { inner, mutable, .. } => {
+            let inner = resolve_fol_type_to_lowered(typed_package, checked_type_map, inner)?;
+            return checked_type_map
+                .iter()
+                .find(|(checked, _)| {
+                    matches!(
+                        table.get(**checked),
+                        Some(fol_typecheck::CheckedType::Borrowed {
+                            inner: lent,
+                            mutable: lent_mutably,
+                        }) if checked_type_map.get(lent) == Some(&inner)
+                            && *lent_mutably == *mutable
+                    )
+                })
+                .map(|(_, lowered)| *lowered)
+                .ok_or_else(|| {
+                    LoweringError::with_kind(
+                        LoweringErrorKind::InvalidInput,
+                        "a borrowed annotation in an anonymous routine does not map to a checked loan",
+                    )
+                });
         }
         _ => {
             return Err(LoweringError::with_kind(

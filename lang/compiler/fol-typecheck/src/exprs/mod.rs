@@ -2285,6 +2285,9 @@ fn node_contains_panic(node: &AstNode) -> bool {
 
 fn anonymous_routine_type_is_lowerable(typ: &FolType) -> bool {
     match typ {
+        // A loan of a lowerable type: what a C callback hands back as the
+        // keeper's handle, borrowed for the invocation.
+        FolType::Borrowed { inner, .. } => anonymous_routine_type_is_lowerable(inner),
         FolType::Int { .. }
         | FolType::Float { .. }
         | FolType::Bool
