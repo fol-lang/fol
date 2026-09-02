@@ -686,6 +686,26 @@ variadics and `va_list` (three, refused by design); and one callback whose
 context is not its first parameter (`sqlite3_trace_v2`).
 
 
+## 2.1b A partial initializer for imported records
+
+Records cross by address and a mutable pointer is an out-parameter (2.1a), but
+a record with a field FOL has no literal for -- an opaque pointer, a char array
+wider than any spelling -- could not be *built* to pass. FOL now lets an
+imported record be constructed naming only the fields it can, defaulting the
+rest: the value exists to be filled by the provider, so what FOL wrote first
+does not matter. The relaxation is imported-record-only, detected by the type's
+declaring symbol living in a mounted C-import scope; FOL's own records still
+require every field. The backend fills the gap with `..Default::default()`,
+which every emitted record impls.
+
+This is the piece the out-parameter shape needed to be usable rather than only
+bindable. One real target it does *not* yet reach is `lua_Debug`: GERC
+content-hashes its Rust name because of the `typedef struct lua_Debug lua_Debug;`
+self-reference, so the type is not nameable in source -- a projection gap on
+GERC's side, not a FOL one. `examples/v4_c_out_record` proves the feature with a
+clean-named struct whose private `tag` pointer FOL cannot spell.
+
+
 ## 2.2 Refusals that are correct and documented
 
 Unions anywhere, bitfields, packed layouts, flexible-array members, variadics,
