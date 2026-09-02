@@ -156,7 +156,7 @@ pub struct CallbackUse {
     /// closure was found, only a signal that the call was still live. Without
     /// one, the empty-slot check alone carries both the out-of-scope and the
     /// cross-thread refusals.
-    pub context: Option<String>,
+    pub context: Option<CallbackContext>,
     /// The parameter holding the handle that keeps the closure past the
     /// call, or `None` for a callback invoked only during it.
     ///
@@ -165,6 +165,19 @@ pub struct CallbackUse {
     /// the keeper owns and found through the context, which is why a kept
     /// callback must have one.
     pub kept_by: Option<String>,
+}
+
+/// How a callback's closure is found when the provider invokes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CallbackContext {
+    /// A `void *` parameter of the routine, handed back as the callback's
+    /// first argument. FOL fills it.
+    Parameter(String),
+    /// The callback's first argument is a handle of the keeper's own domain
+    /// -- `lua_CFunction` receives its `lua_State *` -- so the keeper is what
+    /// identifies the closure, and the handle is forwarded to it as well.
+    /// Spelled `callback_context = "keeper"`, and only meaningful kept.
+    Keeper,
 }
 
 /// A domain of owned buffers, paired with the routine that releases them.
@@ -1307,9 +1320,14 @@ impl PendingRoutine {
                 context: None,
                 kept_by: self.callback_kept_by,
             }),
+            (Some(parameter), Some(context)) if context == "keeper" => Some(CallbackUse {
+                parameter,
+                context: Some(CallbackContext::Keeper),
+                kept_by: self.callback_kept_by,
+            }),
             (Some(parameter), Some(context)) => Some(CallbackUse {
                 parameter,
-                context: Some(context),
+                context: Some(CallbackContext::Parameter(context)),
                 kept_by: self.callback_kept_by,
             }),
             (Some(_), None) => {

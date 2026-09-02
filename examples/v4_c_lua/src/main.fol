@@ -1,0 +1,49 @@
+// FOL embedding a real Lua and handing it a function to call.
+//
+// A Lua C function is `int (*)(lua_State *L)`: it takes the interpreter state
+// and nothing else -- no `void *` context. `lua_pushcclosure` keeps it on that
+// state, and Lua invokes it from later calls, here from inside `lua_pcallk`.
+// The overlay says both things:
+//
+//     [routine.lua_pushcclosure]
+//     callback = "fn"
+//     callback_context = "keeper"
+//     callback_kept_by = "L"
+//
+// The keeper is the key. The closure is stored under the state that keeps it,
+// and the state Lua hands the C function is how the trampoline finds it. That
+// same state is what the closure receives, as a borrowed handle: the provider
+// still owns it, so the closure may use it and may not release it.
+//
+// Every value below crosses the Lua stack. `twice` reads its argument from
+// slot 1 and pushes the answer; the Lua code `return twice(21)` calls it; and
+// FOL reads 42 back from the top of the stack.
+
+use std: pkg = {"std"};
+use lu: pkg = {"lu"};
+
+fun[] main(): int = {
+    var vm: lu::lua_State = lu::luaL_newstate();
+
+    lu::lua_pushcclosure([bor]vm, fun(L: lu::lua_State[bor]): int[32] = {
+        var v: int[64] = lu::lua_tointegerx(L, 1);
+        var two: int[64] = 2;
+        lu::lua_pushinteger(L, v * two);
+        return 1;
+    }, 0);
+    var name: str = "twice";
+    lu::lua_setglobal([bor]vm, [bor]name);
+
+    var code: str = "return twice(21)";
+    var loaded: int[32] = lu::luaL_loadstring([bor]vm, [bor]code);
+    var zero: int[64] = 0;
+    var rc: int[32] = lu::lua_pcallk([bor]vm, 0, 1, 0, zero);
+    var got: int[64] = lu::lua_tointegerx([bor]vm, -1);
+    var want: int[64] = 42;
+    when(.eq(got, want)) {
+        case(true) { std::io::echo_int(7); }
+        * { std::io::echo_int(0); }
+    };
+    lu::lua_close([mov]vm);
+    return 0;
+};

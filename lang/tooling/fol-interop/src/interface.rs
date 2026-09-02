@@ -199,7 +199,7 @@ fn project_routine(
         let is_pointer = found.is_some_and(|(_, p)| {
             matches!(
                 resolve_alias(p.ty(), &shapes.aliases).kind(),
-                RustTypeKind::Pointer(_)
+                RustTypeKind::Pointer(_) | RustTypeKind::FunctionPointer { .. }
             )
         });
         if !is_pointer {
@@ -258,6 +258,22 @@ fn project_routine(
             }
             _ if buffer.as_ref().is_some_and(|b| b.parameter == index) => {
                 buffer.as_ref().expect("checked").type_id
+            }
+            // A nulled function pointer. Its signature is never called, so
+            // it is not projected; what the adapter needs to know is that the
+            // provider's null for this slot is `None`, not a null address.
+            _ if annotation.pass_null.contains(&name)
+                && matches!(
+                    resolve_alias(parameter.ty(), &shapes.aliases).kind(),
+                    RustTypeKind::FunctionPointer { .. }
+                ) =>
+            {
+                let void = types.intern(AbiType::Void);
+                types.intern(AbiType::Callback {
+                    parameters: Vec::new(),
+                    result: void,
+                    context: false,
+                })
             }
             // A declared C string. Checked here rather than projected as an
             // ordinary pointer, because a pointer is what the projection would
@@ -362,18 +378,18 @@ fn callback_positions(
             parameter: use_.parameter.clone(),
             role: "function pointer",
         })?;
-    let context = match &use_.context {
-        Some(name) => {
-            Some(
-                named(name).ok_or_else(|| ImportRejection::UnknownCallbackParameter {
+    let context =
+        match &use_.context {
+            Some(fol_abi::CallbackContext::Parameter(name)) => Some(named(name).ok_or_else(
+                || ImportRejection::UnknownCallbackParameter {
                     symbol: symbol.to_string(),
                     parameter: name.clone(),
                     role: "context",
-                })?,
-            )
-        }
-        None => None,
-    };
+                },
+            )?),
+            Some(fol_abi::CallbackContext::Keeper) | None => None,
+        };
+    let by_keeper = matches!(&use_.context, Some(fol_abi::CallbackContext::Keeper));
 
     // Both halves are read through their aliases first. A real header almost
     // always names its callback type -- `typedef int (*F)(void *, int)` -- and
@@ -386,7 +402,7 @@ fn callback_positions(
     // keeper, so both must exist: a context the provider hands back, and a
     // handle this routine is lent whose destroy bounds the closure's life.
     if let Some(keeper) = &use_.kept_by {
-        if context.is_none() {
+        if use_.context.is_none() {
             return Err(ImportRejection::KeptCallbackWithoutContext {
                 symbol: symbol.to_string(),
                 parameter: use_.parameter.clone(),
@@ -399,6 +415,13 @@ fn callback_positions(
             });
         }
     }
+    // Found by its keeper: only a kept closure has a keeper to be found by.
+    if by_keeper && use_.kept_by.is_none() {
+        return Err(ImportRejection::KeptCallbackKeeperNotHandle {
+            symbol: symbol.to_string(),
+            parameter: use_.parameter.clone(),
+        });
+    }
 
     // The context must be a pointer FOL can hand an arbitrary address through.
     if let Some(context) = context {
@@ -406,7 +429,10 @@ fn callback_positions(
         if !matches!(context_type.kind(), RustTypeKind::Pointer(_)) {
             return Err(ImportRejection::CallbackShapeMismatch {
                 symbol: symbol.to_string(),
-                parameter: use_.context.clone().unwrap_or_default(),
+                parameter: match &use_.context {
+                    Some(fol_abi::CallbackContext::Parameter(name)) => name.clone(),
+                    _ => String::new(),
+                },
                 expected: "a pointer",
             });
         }
@@ -454,6 +480,33 @@ fn callback_positions(
         };
         if !matches!(first.kind(), RustTypeKind::Pointer(_)) {
             return Err(ImportRejection::CallbackContextNotFirst {
+                symbol: symbol.to_string(),
+                parameter: use_.parameter.clone(),
+            });
+        }
+    }
+    // Found by its keeper: the callback's first parameter is the keeper's
+    // own handle, which is the same pointee the keeper parameter has. It is
+    // not hidden -- the closure receives it, as `lua_CFunction` receives its
+    // state -- so it is projected below like any other parameter.
+    if by_keeper {
+        let keeper = use_
+            .kept_by
+            .as_deref()
+            .and_then(named)
+            .expect("checked above");
+        let keeper_type = resolve_alias(function.parameters()[keeper].ty(), &shapes.aliases);
+        let same_pointee = match (
+            signature.first().map(|first| first.kind()),
+            keeper_type.kind(),
+        ) {
+            (Some(RustTypeKind::Pointer(first)), RustTypeKind::Pointer(keeper)) => {
+                resolve_alias(first, &shapes.aliases) == resolve_alias(keeper, &shapes.aliases)
+            }
+            _ => false,
+        };
+        if !same_pointee {
+            return Err(ImportRejection::KeeperContextNotFirst {
                 symbol: symbol.to_string(),
                 parameter: use_.parameter.clone(),
             });
@@ -667,10 +720,13 @@ fn overlay_claims_parameter(annotation: &fol_abi::RoutineAnnotation, name: &str)
             .buffer
             .as_ref()
             .is_some_and(|use_| use_.parameter == name || use_.length == name)
-        || annotation
-            .callback
-            .as_ref()
-            .is_some_and(|use_| use_.parameter == name || use_.context.as_deref() == Some(name))
+        || annotation.callback.as_ref().is_some_and(|use_| {
+            use_.parameter == name
+                || matches!(
+                    &use_.context,
+                    Some(fol_abi::CallbackContext::Parameter(context)) if context == name
+                )
+        })
         || annotation
             .owned_buffer
             .as_ref()

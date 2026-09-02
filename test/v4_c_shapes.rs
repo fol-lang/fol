@@ -562,6 +562,38 @@ const SHAPES: &[Shape] = &[
         header: "int32_t probe(int32_t n, int32_t (*f)(void *, int32_t), void *c);",
         defs: "int32_t probe(int32_t n, int32_t (*f)(void*,int32_t), void *c){ return f(c,n); }" },
 
+    // Found by its keeper: the callback's first parameter is the keeper's
+    // own handle, as `lua_CFunction` receives its state. Nothing is hidden
+    // from the closure; the handle is the key and an argument.
+    Shape { name: "callback_context_keeper", verdict: Verdict::Binds,
+        overlay: "[handle.T]\ndestroy = \"probe_free\"\n\n\
+                  [routine.probe_make]\nerror = \"infallible\"\nhandle = \"T\"\n\
+                  handle_role = \"produces\"\n\n\
+                  [routine.probe]\nerror = \"infallible\"\nhandle_borrows = [\"t\"]\n\
+                  callback = \"f\"\ncallback_context = \"keeper\"\ncallback_kept_by = \"t\"\n\n\
+                  [routine.probe_free]\nerror = \"infallible\"\nhandle = \"T\"\n\
+                  handle_role = \"consumes\"\n",
+        header: "typedef struct T T; T *probe_make(void); int32_t probe(T *t, int32_t (*f)(T *, int32_t)); void probe_free(T *t);",
+        defs: "struct T { int x; }; T *probe_make(void){ static struct T t; return &t; } int32_t probe(T *t, int32_t (*f)(T*,int32_t)){ return f(t,1); } void probe_free(T *t){ (void)t; }" },
+    // A keeper-found callback whose first parameter is not that handle has
+    // nothing to be found by.
+    Shape { name: "callback_context_keeper_not_first",
+        verdict: Verdict::Refused("must be a handle of the keeper"),
+        overlay: "[handle.T]\ndestroy = \"probe_free\"\n\n\
+                  [routine.probe_make]\nerror = \"infallible\"\nhandle = \"T\"\n\
+                  handle_role = \"produces\"\n\n\
+                  [routine.probe]\nerror = \"infallible\"\nhandle_borrows = [\"t\"]\n\
+                  callback = \"f\"\ncallback_context = \"keeper\"\ncallback_kept_by = \"t\"\n\n\
+                  [routine.probe_free]\nerror = \"infallible\"\nhandle = \"T\"\n\
+                  handle_role = \"consumes\"\n",
+        header: "typedef struct T T; T *probe_make(void); int32_t probe(T *t, int32_t (*f)(int32_t)); void probe_free(T *t);",
+        defs: "struct T { int x; }; T *probe_make(void){ static struct T t; return &t; } int32_t probe(T *t, int32_t (*f)(int32_t)){ return f(1); } void probe_free(T *t){ (void)t; }" },
+    // A nulled function pointer: the provider's null for the slot is `None`.
+    Shape { name: "pass_null_function_pointer", verdict: Verdict::Binds,
+        overlay: "[routine.probe]\nerror = \"infallible\"\npass_null = [\"f\"]\n",
+        header: "int32_t probe(int32_t v, int32_t (*f)(int32_t));",
+        defs: "int32_t probe(int32_t v, int32_t (*f)(int32_t)){ return f ? f(v) : v; }" },
+
     // ---- refused for stated reasons --------------------------------------
     Shape { name: "variadic",
         verdict: Verdict::Refused("variadic"), overlay: INFALLIBLE,

@@ -212,10 +212,8 @@ fn inject_one(program: &mut ResolvedProgram, interface: &ImportedInterface) {
                 alias: interface.alias.clone(),
                 symbol: routine.symbol.clone(),
                 fol_name: routine.fol_name.clone(),
-                callback_has_context: routine
-                    .callback
-                    .as_ref()
-                    .is_some_and(|use_| use_.context.is_some()),
+                callback_has_context: routine.callback_context_index().is_some(),
+                callback_keeper_context: routine.callback_context_is_keeper(),
                 // The keeper's position among the arguments FOL passes, which
                 // is what the call site indexes; the manifest's index counts
                 // the hidden context too.

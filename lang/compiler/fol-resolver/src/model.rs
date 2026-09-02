@@ -117,6 +117,10 @@ pub struct ForeignRoutineBinding {
     /// shows it: a context is never a FOL parameter, so a callback with one
     /// and a callback without one look identical from FOL's side.
     pub callback_has_context: bool,
+    /// Whether the callback's closure is found by its keeper: its first
+    /// argument is a handle of the keeper's domain, forwarded to the closure
+    /// and used as the key. Only meaningful with `callback_kept_by`.
+    pub callback_keeper_context: bool,
     /// The FOL-visible argument position of the handle that keeps the
     /// callback past the call, or `None` when the closure is lent only for
     /// the call's duration.

@@ -277,6 +277,10 @@ pub enum LoweredInstrKind {
         /// past this call, or `None` when the closure is lent only for its
         /// duration. A kept closure is boxed into storage that handle owns.
         callback_kept_by: Option<usize>,
+        /// Whether the kept closure is found by its keeper rather than through
+        /// a context parameter: the callback's first argument is the keeper
+        /// handle, forwarded to the closure and used as the registry key.
+        callback_keeper_context: bool,
         /// The position in `args` holding a buffer whose length the provider
         /// takes as a separate parameter.
         ///

@@ -634,6 +634,9 @@ fn cast_argument(
                 mutability: fol_abi::AbiMutability::Const,
                 ..
             }) => "core::ptr::null()".to_string(),
+            // A nulled function pointer: GERC projects it as an `Option` of
+            // the signature, and `None` is its null.
+            Some(AbiType::Callback { .. }) => "None".to_string(),
             _ => "core::ptr::null_mut()".to_string(),
         };
     }

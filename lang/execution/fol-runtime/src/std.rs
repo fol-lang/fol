@@ -9,8 +9,8 @@ use std::sync::{Mutex, OnceLock};
 use std::thread::JoinHandle;
 
 pub use crate::abi::{
-    callback_context_invalid, callback_invoked_out_of_scope, callback_keep, callback_panicked,
-    callback_release_kept, check_recoverable, foreign_string_has_interior_nul,
+    callback_context_invalid, callback_invoked_out_of_scope, callback_keep_at, callback_kept_at,
+    callback_panicked, callback_release_kept, check_recoverable, foreign_string_has_interior_nul,
     handle_produced_null, recoverable_succeeded, require_buffer_length, FolHandle, FolRecover,
 };
 pub use crate::aggregate::{

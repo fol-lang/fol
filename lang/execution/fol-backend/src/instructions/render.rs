@@ -410,6 +410,7 @@ pub fn render_core_instruction_in_workspace(
             callback_arg,
             callback_context,
             callback_kept_by,
+            callback_keeper_context,
             buffer_arg,
             string_args,
         } => {
@@ -519,6 +520,7 @@ pub fn render_core_instruction_in_workspace(
             // which appends it for the same reason: FOL owns that slot.
             let mut trampoline = String::new();
             let mut installed_closure = None;
+            let mut kept_install = String::new();
             if let Some(position) = *callback_arg {
                 let closure =
                     render_local_list(type_table, package_identity, routine, &[args[position]])?;
@@ -532,16 +534,23 @@ pub fn render_core_instruction_in_workspace(
                     symbol,
                     has_context,
                     kept,
+                    *callback_keeper_context,
                 )?;
                 if let Some(keeper) = *callback_kept_by {
-                    // Moved into storage the keeper owns; the box's address
-                    // is the context, and it is how the trampoline finds the
-                    // closure from any later call on that handle. The keeper
-                    // is already rendered as its raw address above.
+                    // Moved into storage keyed by the keeper and this site,
+                    // which is how the trampoline finds it from any later
+                    // call on that handle. The keeper is already rendered as
+                    // its raw address above, and that address is what the
+                    // provider is handed as the context, when it takes one.
                     let keeper = rendered_args[keeper].clone();
-                    rendered_args.push(format!(
-                        "rt::callback_keep({keeper}, {closure_local}.clone())"
-                    ));
+                    kept_install = format!(
+                        "    static __FOL_SITE: u8 = 0;\n\
+                         \x20   rt::callback_keep_at({keeper}, (&__FOL_SITE as *const u8) as usize, \
+                         {closure_local}.clone());\n"
+                    );
+                    if has_context {
+                        rendered_args.push(keeper);
+                    }
                 } else {
                     installed_closure = Some(closure_local.clone());
                     if *callback_context {
@@ -765,10 +774,12 @@ pub fn render_core_instruction_in_workspace(
                 ))
             } else {
                 // A kept callback installs no slot: the closure left this
-                // frame for the keeper's storage. A consumed handle has no
-                // trampoline at all, only its release.
+                // frame for the keeper's storage, before the call, so a
+                // provider that invokes it during the installing call finds
+                // it too. A consumed handle has no trampoline at all, only
+                // its release.
                 Ok(format!(
-                    "{{\n{trampoline}{cstrings}{consumed}    {call} // c: {symbol}\n{released}    }}"
+                    "{{\n{trampoline}{cstrings}{consumed}{kept_install}    {call} // c: {symbol}\n{released}    }}"
                 ))
             }
         }
@@ -2174,6 +2185,16 @@ fn extern_signature_type(
             crate::mangle::foreign_adapter_module_name(alias),
             fol_abi::handle_pointee_alias(domain),
         )),
+        // A lent handle is the same provider pointer; the loan is FOL's
+        // view of it, built inside the trampoline.
+        Some(fol_lower::LoweredType::Borrowed { inner, .. })
+            if matches!(
+                type_table.get(*inner),
+                Some(fol_lower::LoweredType::ForeignHandle { .. })
+            ) =>
+        {
+            extern_signature_type(type_table, *inner)
+        }
         _ => crate::types::render_rust_type(type_table, type_id),
     }
 }
@@ -2200,6 +2221,7 @@ fn render_callback_trampoline(
     symbol: &str,
     has_context: bool,
     kept: bool,
+    keeper_context: bool,
 ) -> BackendResult<String> {
     let type_id = routine
         .locals
@@ -2230,6 +2252,14 @@ fn render_callback_trampoline(
         forwarded.push(match type_table.get(*param) {
             Some(fol_lower::LoweredType::ForeignHandle { .. }) => {
                 format!("rt::FolHandle::from_raw(__fol_a{index}.cast())")
+            }
+            Some(fol_lower::LoweredType::Borrowed { inner, .. })
+                if matches!(
+                    type_table.get(*inner),
+                    Some(fol_lower::LoweredType::ForeignHandle { .. })
+                ) =>
+            {
+                format!("&rt::FolHandle::from_raw(__fol_a{index}.cast())")
             }
             _ => format!("__fol_a{index}"),
         });
@@ -2278,15 +2308,25 @@ fn render_callback_trampoline(
     // live until that handle is released. There is no call window to check,
     // so there is no slot; the null check above is the whole validation.
     if kept {
+        // The keeper is the key: either the context the provider hands back,
+        // which FOL filled with the keeper's address, or the callback's own
+        // first argument when that is the keeper's handle. A lookup that
+        // finds nothing is a keeper that was released, or an address that
+        // never was one -- and both are the out-of-scope refusal.
+        let keeper = if keeper_context {
+            "__fol_a0.cast::<core::ffi::c_void>()"
+        } else {
+            "__fol_context"
+        };
         return Ok(format!(
             "    unsafe extern \"C\" fn __fol_trampoline(\
              {context_param}{params}){result} {{\n\
              {context_check}\
-             \x20       // SAFETY: the context is the address `rt::callback_keep` handed\n\
-             \x20       // the provider, a box of exactly this closure type that lives\n\
-             \x20       // until the keeper's destroy releases it.\n\
-             \x20       let __fol_closure: &{closure_type} = unsafe {{ &*(__fol_context as *const {closure_type}) }};\n\
-             \x20       let __fol_closure = __fol_closure.clone();\n\
+             \x20       let __fol_closure = rt::callback_kept_at::<{closure_type}>(\
+             {keeper}, (&__FOL_SITE as *const u8) as usize);\n\
+             \x20       let Some(__fol_closure) = __fol_closure else {{\n\
+             \x20           rt::callback_invoked_out_of_scope({named});\n\
+             \x20       }};\n\
              \x20       match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| \
              __fol_closure({forwarded}))) {{\n\
              \x20           Ok(__fol_value) => __fol_value{result_cast},\n\

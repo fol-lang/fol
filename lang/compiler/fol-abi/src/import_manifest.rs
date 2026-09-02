@@ -536,7 +536,12 @@ fn render_routine(routine: &ImportedRoutine) -> String {
         Some(use_) => format!(
             "{{\"context\":{},\"kept_by\":{},\"parameter\":{}}}",
             match &use_.context {
-                Some(context) => quoted(context),
+                Some(crate::annotation::CallbackContext::Parameter(context)) => {
+                    format!("{{\"kind\":\"parameter\",\"name\":{}}}", quoted(context))
+                }
+                Some(crate::annotation::CallbackContext::Keeper) => {
+                    "{\"kind\":\"keeper\"}".to_string()
+                }
                 None => "null".to_string(),
             },
             match &use_.kept_by {
@@ -1131,9 +1136,24 @@ fn read_callback(
             )),
         }
     };
+    let context = match value.field("context")? {
+        JsonValue::Null => None,
+        context => Some(match context.string_field("kind")? {
+            "parameter" => crate::annotation::CallbackContext::Parameter(
+                context.string_field("name")?.to_string(),
+            ),
+            "keeper" => crate::annotation::CallbackContext::Keeper,
+            _ => {
+                return Err(ImportManifestError::Json(JsonError::WrongType {
+                    field: "context.kind".to_string(),
+                    expected: "\"parameter\" or \"keeper\"",
+                }))
+            }
+        }),
+    };
     Ok(Some(crate::annotation::CallbackUse {
         parameter: value.string_field("parameter")?.to_string(),
-        context: optional_name("context")?,
+        context,
         kept_by: optional_name("kept_by")?,
     }))
 }

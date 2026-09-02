@@ -198,6 +198,12 @@ test-v4-c-zlib:
 test-v4-c-sqlite:
 	@cargo test -p fol --test v4_c_sqlite -- --nocapture
 
+# A kept callback whose first argument is its keeper: Lua's C functions
+# receive the state that holds them, and FOL's closure receives it as a
+# borrowed handle. Skips without a system Lua 5.4 archive.
+test-v4-c-lua:
+	@cargo test -p fol --test v4_c_lua -- --nocapture
+
 # M9's platform lane: SONAME/runtime-lookup behaviour of an installed shared
 # library, its dynamic export set, and cache isolation between concurrent
 # builds. Skips the inspection tests when readelf/nm are absent.

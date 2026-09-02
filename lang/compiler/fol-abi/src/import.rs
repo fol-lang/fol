@@ -101,10 +101,25 @@ impl ImportedRoutine {
 
     /// The parameter carrying a callback's opaque context, by index.
     pub fn callback_context_index(&self) -> Option<usize> {
-        let context = self.callback.as_ref()?.context.as_ref()?;
+        let Some(crate::annotation::CallbackContext::Parameter(context)) =
+            self.callback.as_ref()?.context.as_ref()
+        else {
+            return None;
+        };
         self.parameters
             .iter()
             .position(|parameter| &parameter.name == context)
+    }
+
+    /// Whether the callback's closure is identified by its keeper: the
+    /// callback's first argument is a handle of the keeper's domain.
+    pub fn callback_context_is_keeper(&self) -> bool {
+        matches!(
+            self.callback
+                .as_ref()
+                .and_then(|use_| use_.context.as_ref()),
+            Some(crate::annotation::CallbackContext::Keeper)
+        )
     }
 
     /// The parameter holding the handle that keeps this routine's callback
@@ -349,6 +364,9 @@ pub enum ImportRejection {
     KeptCallbackKeeperNotHandle { symbol: String, parameter: String },
     /// A kept callback declared with no context to be found through.
     KeptCallbackWithoutContext { symbol: String, parameter: String },
+    /// A callback found by its keeper whose first parameter is not a handle
+    /// of the keeper's domain.
+    KeeperContextNotFirst { symbol: String, parameter: String },
     /// A callback that is variadic, or one whose signature FOL cannot carry.
     UnsupportedCallbackSignature {
         symbol: String,
@@ -420,6 +438,7 @@ impl ImportRejection {
             Self::CallbackContextNotFirst { .. } => "callback-context-not-first",
             Self::KeptCallbackKeeperNotHandle { .. } => "kept-callback-keeper-not-handle",
             Self::KeptCallbackWithoutContext { .. } => "kept-callback-without-context",
+            Self::KeeperContextNotFirst { .. } => "keeper-context-not-first",
             Self::UnsupportedCallbackSignature { .. } => "unsupported-callback-signature",
         }
     }
@@ -452,6 +471,7 @@ impl ImportRejection {
             | Self::CallbackContextNotFirst { symbol, .. }
             | Self::KeptCallbackKeeperNotHandle { symbol, .. }
             | Self::KeptCallbackWithoutContext { symbol, .. }
+            | Self::KeeperContextNotFirst { symbol, .. }
             | Self::UnsupportedCallbackSignature { symbol, .. } => symbol,
         }
     }
@@ -593,6 +613,11 @@ impl std::fmt::Display for ImportRejection {
                 "'{symbol}' keeps its callback '{parameter}' past the call, and a kept callback \
                  needs a context the provider hands back to find it by; 'callback_context = \
                  \"none\"' declares there is none"
+            ),
+            Self::KeeperContextNotFirst { symbol, parameter } => write!(
+                f,
+                "'{symbol}' finds its callback '{parameter}' by its keeper, so the callback's first \
+                 parameter must be a handle of the keeper's own domain, and it is not"
             ),
             Self::UnknownBufferParameter {
                 symbol,

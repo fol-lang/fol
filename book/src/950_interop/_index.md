@@ -198,6 +198,7 @@ Importing, C to FOL — FOL calls a C provider through a checked manifest:
 | opaque handles | a `lin` linear resource with a paired destroy routine |
 | one synchronous callback shape | a FOL closure invoked by the provider |
 | a callback the provider keeps | a FOL closure owned by the handle that keeps it (`callback_kept_by`) |
+| a kept callback found by its keeper | `callback_context = "keeper"`: the closure receives the keeping handle, borrowed |
 
 Both directions now carry named aggregates, opaque handles, and the one
 callback shape. What is still refused, rather than approximated:
@@ -682,6 +683,33 @@ somewhere other than the call that installs the callback — expat's
 See `examples/v4_c_callback_kept`, and `examples/v4_c_sqlite`, whose progress
 handler is one: SQLite keeps it on the connection and fires it from inside
 `sqlite3_step`.
+
+#### Found by its keeper
+
+Some providers hand a kept callback no context at all, only the handle that
+keeps it. Lua's C functions are the shape: `int (*)(lua_State *)`, installed
+by `lua_pushcclosure(L, fn, 0)` and invoked with the same `L`. The overlay
+says the keeper is the key:
+
+```toml
+[routine.lua_pushcclosure]
+error = "infallible"
+handle_borrows = ["L"]
+callback = "fn"
+callback_context = "keeper"
+callback_kept_by = "L"
+```
+
+`callback_context = "keeper"` requires `callback_kept_by`, and the callback's
+first parameter must be a pointer to the keeper's own record; it is refused
+otherwise. Nothing is hidden from the closure: it receives that handle as a
+**borrowed** `lua_State[bor]`, because the provider still owns it, and reads
+and writes the Lua stack through it. A handle handed to any callback is typed
+as a loan for the same reason.
+
+See `examples/v4_c_lua`, where Lua code calls `twice(21)` and the answer is
+computed inside a FOL closure.
+
 
 ## Verification commands
 

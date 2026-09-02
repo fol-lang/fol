@@ -300,7 +300,17 @@ fn checked_type_for(
         let (parameters, result) = (parameters.clone(), *result);
         let mut params = Vec::new();
         for parameter in &parameters {
-            params.push(checked_type_for(typed, alias, types, *parameter, context)?);
+            let mut checked = checked_type_for(typed, alias, types, *parameter, context)?;
+            // A handle the provider hands a callback is lent for the
+            // invocation: the provider still owns it, so the closure may
+            // not release it, and a loan is the type that says so.
+            if matches!(types.get(*parameter), Some(AbiType::OpaqueHandle { .. })) {
+                checked = typed.type_table_mut().intern(CheckedType::Borrowed {
+                    inner: checked,
+                    mutable: false,
+                });
+            }
+            params.push(checked);
         }
         let return_type = match types.get(result) {
             Some(AbiType::Void) => None,

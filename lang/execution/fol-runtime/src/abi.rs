@@ -391,33 +391,53 @@ mod kept_callbacks {
     use std::collections::HashMap;
 
     thread_local! {
-        static KEPT: RefCell<HashMap<usize, Vec<Box<dyn std::any::Any>>>> =
+        static KEPT: RefCell<HashMap<(usize, usize), Box<dyn std::any::Any>>> =
             RefCell::new(HashMap::new());
     }
 
-    pub(super) fn keep(keeper: usize, closure: Box<dyn std::any::Any>) {
-        KEPT.with(|kept| kept.borrow_mut().entry(keeper).or_default().push(closure));
+    pub(super) fn keep(keeper: usize, site: usize, closure: Box<dyn std::any::Any>) {
+        KEPT.with(|kept| kept.borrow_mut().insert((keeper, site), closure));
+    }
+
+    pub(super) fn find<F: Clone + 'static>(keeper: usize, site: usize) -> Option<F> {
+        KEPT.with(|kept| {
+            kept.borrow()
+                .get(&(keeper, site))
+                .and_then(|closure| closure.downcast_ref::<F>())
+                .cloned()
+        })
     }
 
     pub(super) fn release(keeper: usize) {
-        let dropped = KEPT.with(|kept| kept.borrow_mut().remove(&keeper));
+        let dropped: Vec<_> = KEPT.with(|kept| {
+            let mut kept = kept.borrow_mut();
+            let sites: Vec<_> = kept.keys().filter(|(k, _)| *k == keeper).copied().collect();
+            sites
+                .into_iter()
+                .filter_map(|key| kept.remove(&key))
+                .collect()
+        });
         drop(dropped);
     }
 }
 
 /// Keep a closure for a provider that will invoke it after this call returns.
 ///
-/// Returns the address the provider is handed as the callback's context. The
-/// generated trampoline reads the closure back through it, so the pointee is
-/// the closure's own concrete type.
-pub fn callback_keep<F: 'static>(
+/// The keeper is the handle the closure lives as long as; the site is the
+/// installing call, so one handle keeps one closure per site and a second
+/// install through the same site replaces the first. The provider is handed
+/// the keeper's address as the context, and the trampoline looks the closure
+/// up by both -- an address that is not a live keeper finds nothing.
+pub fn callback_keep_at<F: 'static>(keeper: *mut core::ffi::c_void, site: usize, closure: F) {
+    kept_callbacks::keep(keeper as usize, site, Box::new(closure));
+}
+
+/// The closure a keeper holds for a site, if it still does.
+pub fn callback_kept_at<F: Clone + 'static>(
     keeper: *mut core::ffi::c_void,
-    closure: F,
-) -> *mut core::ffi::c_void {
-    let boxed: Box<F> = Box::new(closure);
-    let address = (&*boxed) as *const F as *mut core::ffi::c_void;
-    kept_callbacks::keep(keeper as usize, boxed);
-    address
+    site: usize,
+) -> Option<F> {
+    kept_callbacks::find(keeper as usize, site)
 }
 
 /// Drop every closure a handle kept. Called after the handle's destroy, so a
