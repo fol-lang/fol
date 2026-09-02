@@ -63,6 +63,7 @@ Three verdicts matter and are not the same:
 | B19 | an opaque type the caller never frees | ~~REFUSED~~ **closed** | FOL |
 | B20 | a struct field that is a fixed array | ~~REFUSED~~ **closed** | FOL |
 | B21 | a callback the provider keeps past the call | ~~unusable~~ **closed** | FOL |
+| B22 | a kept callback with no context, only its keeper | ~~unusable~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -526,6 +527,33 @@ several callbacks installed by one routine (SQLite's `create_function`
 family, expat's paired start/end handlers); a context set by a *different*
 routine on the same handle (expat's `XML_SetUserData`); and callbacks whose
 own signature carries an array of handles (`sqlite3_value **`).
+
+
+**B22 is the half of B21 that Lua needed.** A Lua C function receives no
+`void *` at all, only the `lua_State *` that keeps it, so B21's rule -- a kept
+callback needs a context -- refused every one of them. The context *is* the
+keeper: `callback_context = "keeper"` says the callback's first parameter is a
+handle of the keeper's domain, and the registry, now keyed by keeper and
+installing site rather than by a box address, finds the closure by it. A
+lookup that finds nothing is the same out-of-scope refusal as before, which
+also retired the raw dereference B21's trampoline did through its context.
+
+Three smaller things had to give way, each found by the real header rather
+than the corpus. A handle handed to a callback was typed as an *owned* linear
+resource, so a closure receiving one owed a release it could not perform; it
+is a loan now, in every callback. An anonymous routine could not declare a
+borrowed parameter at all -- both the typecheck gate and the lowering gate
+listed only scalars and names -- and a qualified type name written inside a
+loan was recorded by the resolver under one reference kind and looked up by
+lowering under another. And a nulled function pointer (`lua_pcallk`'s
+continuation) rendered as a null address where GERC's projection wants
+`None`. `examples/v4_c_lua` runs `return twice(21)` in a real Lua 5.4 against
+a FOL closure and reads 42 back off the stack.
+
+Still open on this front: several callbacks installed by one routine, and a
+context set by a *different* routine on the same handle (expat's
+`XML_SetUserData`), which also needs string views inside callback signatures
+before an expat handler is worth having.
 
 
 ## 2.2 Refusals that are correct and documented
