@@ -717,6 +717,9 @@ fn callback_component(
     if let Some(AbiType::CopiedString) = types.get(type_id) {
         return Ok("*const core::ffi::c_char".to_string());
     }
+    if let Some(AbiType::CopiedStringList) = types.get(type_id) {
+        return Ok("*mut *const core::ffi::c_char".to_string());
+    }
     rust_scalar(types, type_id, symbol)
 }
 
@@ -764,6 +767,7 @@ fn rust_scalar(
         // hands back an owned value: the bytes are read and copied before the
         // call returns, so nothing FOL holds points into the provider.
         AbiType::CopiedString => "std::string::String".to_string(),
+        AbiType::CopiedStringList => "std::vec::Vec<std::string::String>".to_string(),
         // Only the address: the length travels as its own parameter, which is
         // the shape C has and the reason the pairing had to be declared.
         AbiType::BorrowedSlice {

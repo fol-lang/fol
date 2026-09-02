@@ -348,7 +348,7 @@ fn the_manifest_records_the_pairing_and_the_callback_signature() {
     let manifest = std::fs::read_to_string(root.join("interop/tally.folabi.json"))
         .expect("the manifest should be written");
     assert!(
-        manifest.contains(r#""callback":{"context":{"kind":"parameter","name":"context"},"context_setter":null,"kept_by":null,"parameter":"step","strings":[]}"#),
+        manifest.contains(r#""callback":{"context":{"kind":"parameter","name":"context"},"context_setter":null,"kept_by":null,"parameter":"step","string_lists":[],"strings":[]}"#),
         "the pairing is the fact C cannot state:\n{manifest}"
     );
     assert!(

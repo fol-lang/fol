@@ -165,6 +165,17 @@ callback_context = "keeper"
 callback_kept_by = "parser"
 callback_strings = [1]
 
+# The element name is one string; the attributes are a NULL-terminated list
+# of name/value pairs, which the closure receives as a vector of strings.
+[routine.XML_SetStartElementHandler]
+error = "infallible"
+handle_borrows = ["parser"]
+callback = "handler"
+callback_context = "keeper"
+callback_kept_by = "parser"
+callback_strings = [1]
+callback_string_lists = [2]
+
 [routine.XML_Parse]
 error = "infallible"
 buffer = "s"
@@ -222,7 +233,7 @@ fn stage(fixture: &Path, library: &Path, include: &Path) -> (PathBuf, Vec<PathBu
     .expect("write build.fol");
     std::fs::write(root.join("interop/xp.toml"), OVERLAY).expect("write the overlay");
     // `<a><!--hello from expat--></a>`, as the bytes `XML_Parse` takes.
-    let document = b"<a><!--hello from expat--></a>"
+    let document = b"<a x=\"1\" y=\"2\"><!--hello from expat--><b/></a>"
         .iter()
         .map(|byte| byte.to_string())
         .collect::<Vec<_>>()
@@ -236,6 +247,11 @@ fn stage(fixture: &Path, library: &Path, include: &Path) -> (PathBuf, Vec<PathBu
              \x20   var parser: xp::XML_Parser = xp::XML_ParserCreate();\n\
              \x20   xp::XML_SetCommentHandler([bor]parser, fun(text: str) = {{\n\
              \x20       std::io::echo_str(text);\n\
+             \x20       return;\n\
+             \x20   }});\n\
+             \x20   xp::XML_SetStartElementHandler([bor]parser, fun(name: str, atts: vec[str]) = {{\n\
+             \x20       std::io::echo_str(name);\n\
+             \x20       std::io::echo_int(.len(atts));\n\
              \x20       return;\n\
              \x20   }});\n\
              \x20   var doc: vec[i8] = {{{document}}};\n\
@@ -297,8 +313,8 @@ fn expat_hands_a_kept_handler_the_comment_text() {
     let (ok, output) = run_folc(&root, &compiler, &temp, &bind);
     assert!(ok, "binding real expat should succeed:\n{output}");
     assert!(
-        output.contains("bound 5 routine(s)"),
-        "the parser domain, its setter, the kept handler, and the parse should bind:\n{output}"
+        output.contains("bound 6 routine(s)"),
+        "the parser domain, its setter, both kept handlers, and the parse should bind:\n{output}"
     );
 
     let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);

@@ -2205,6 +2205,18 @@ fn extern_signature_type(
         Some(fol_lower::LoweredType::Builtin(fol_lower::LoweredBuiltinType::Str)) => {
             Ok("*const core::ffi::c_char".to_string())
         }
+        // A list of text likewise: the provider's array of pointers, walked
+        // and copied inside the trampoline.
+        Some(fol_lower::LoweredType::Vector { element_type })
+            if matches!(
+                type_table.get(*element_type),
+                Some(fol_lower::LoweredType::Builtin(
+                    fol_lower::LoweredBuiltinType::Str
+                ))
+            ) =>
+        {
+            Ok("*mut *const core::ffi::c_char".to_string())
+        }
         // A lent handle is the same provider pointer; the loan is FOL's
         // view of it, built inside the trampoline.
         Some(fol_lower::LoweredType::Borrowed { inner, .. })
@@ -2275,6 +2287,19 @@ fn render_callback_trampoline(
             }
             Some(fol_lower::LoweredType::Builtin(fol_lower::LoweredBuiltinType::Str)) => {
                 format!("unsafe {{ rt::callback_text(__fol_a{index}, {symbol:?}) }}.into()")
+            }
+            Some(fol_lower::LoweredType::Vector { element_type })
+                if matches!(
+                    type_table.get(*element_type),
+                    Some(fol_lower::LoweredType::Builtin(
+                        fol_lower::LoweredBuiltinType::Str
+                    ))
+                ) =>
+            {
+                format!(
+                    "unsafe {{ rt::callback_text_list(__fol_a{index}.cast_const(), {symbol:?}) }}\
+                     .into_iter().map(rt_model::FolStr::from).collect::<Vec<_>>().into()"
+                )
             }
             Some(fol_lower::LoweredType::Borrowed { inner, .. })
                 if matches!(

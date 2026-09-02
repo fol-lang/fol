@@ -383,6 +383,15 @@ fn checked_type_for(
             .type_table_mut()
             .intern(CheckedType::Builtin(BuiltinType::Str)));
     }
+    // A copied list of text is a vector FOL owns, of strings it owns.
+    if let AbiType::CopiedStringList = abi_type {
+        let element_type = typed
+            .type_table_mut()
+            .intern(CheckedType::Builtin(BuiltinType::Str));
+        return Ok(typed
+            .type_table_mut()
+            .intern(CheckedType::Vector { element_type }));
+    }
     // A fixed array field is FOL's `arr[T, N]`: the same `N` elements inline,
     // at the same offset, so the record it sits in still crosses by address.
     if let AbiType::Array { element, len } = abi_type {

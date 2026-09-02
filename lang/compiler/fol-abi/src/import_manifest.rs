@@ -534,7 +534,7 @@ fn render_routine(routine: &ImportedRoutine) -> String {
     };
     let callback = match &routine.callback {
         Some(use_) => format!(
-            "{{\"context\":{},\"context_setter\":{},\"kept_by\":{},\"parameter\":{},\"strings\":[{}]}}",
+            "{{\"context\":{},\"context_setter\":{},\"kept_by\":{},\"parameter\":{},\"string_lists\":[{}],\"strings\":[{}]}}",
             match &use_.context {
                 Some(crate::annotation::CallbackContext::Parameter(context)) => {
                     format!("{{\"kind\":\"parameter\",\"name\":{}}}", quoted(context))
@@ -553,6 +553,11 @@ fn render_routine(routine: &ImportedRoutine) -> String {
                 None => "null".to_string(),
             },
             quoted(&use_.parameter),
+            use_.string_lists
+                .iter()
+                .map(|position| position.to_string())
+                .collect::<Vec<_>>()
+                .join(","),
             use_.strings
                 .iter()
                 .map(|position| position.to_string())
@@ -742,6 +747,7 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
             })
         ),
         AbiType::CopiedString => "\"kind\":\"copied-string\"".to_string(),
+        AbiType::CopiedStringList => "\"kind\":\"copied-string-list\"".to_string(),
         AbiType::Array { element, len } => {
             format!("\"element\":{},\"kind\":\"array\",\"len\":{len}", element.0)
         }
@@ -916,6 +922,7 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ImportManifestError> {
             },
         },
         "copied-string" => AbiType::CopiedString,
+        "copied-string-list" => AbiType::CopiedStringList,
         "array" => AbiType::Array {
             element: AbiTypeId(
                 usize::try_from(entry.integer_field("element")?).map_err(|_| {
@@ -1181,6 +1188,20 @@ fn read_callback(
         context,
         kept_by: optional_name("kept_by")?,
         context_setter: optional_name("context_setter")?,
+        string_lists: {
+            let mut positions = std::collections::BTreeSet::new();
+            for position in value.array_field("string_lists")? {
+                let position = position
+                    .as_i64()
+                    .and_then(|position| usize::try_from(position).ok())
+                    .ok_or(ImportManifestError::Json(JsonError::WrongType {
+                        field: "string_lists".to_string(),
+                        expected: "a position",
+                    }))?;
+                positions.insert(position);
+            }
+            positions
+        },
         strings: {
             let mut positions = std::collections::BTreeSet::new();
             for position in value.array_field("strings")? {

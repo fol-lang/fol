@@ -201,6 +201,7 @@ Importing, C to FOL — FOL calls a C provider through a checked manifest:
 | a kept callback found by its keeper | `callback_context = "keeper"`: the closure receives the keeping handle, borrowed |
 | a kept callback found through user data | `context_setter` on the handle domain: FOL owns the slot and installs the keeper there |
 | text inside a callback signature | `callback_strings`: a `const char *` position reaches the closure as its own `str` |
+| a list of text inside a callback signature | `callback_string_lists`: a NULL-terminated `const char **` position reaches the closure as its own `vec[str]` |
 
 Both directions now carry named aggregates, opaque handles, and the one
 callback shape. What is still refused, rather than approximated:
@@ -757,6 +758,10 @@ callback_context = "keeper"
 callback_kept_by = "parser"
 callback_strings = [1]
 ```
+
+A NULL-terminated list of text -- expat's attribute pairs, `const char **`
+-- is `callback_string_lists`, and reaches the closure as a `vec[str]` of its
+own, each element copied; a null list is an empty one.
 
 The closure receives that position as a `str` of its own, copied for the
 invocation. Copied rather than lent, for the same reason a returned string

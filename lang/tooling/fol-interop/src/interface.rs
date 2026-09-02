@@ -599,10 +599,44 @@ fn callback_positions(
             });
         }
     }
+    for position in &use_.string_lists {
+        // A list of text is a pointer to `const char *`; the terminator is a
+        // convention the overlay vouches for, not something the type shows.
+        let is_list = signature.get(*position).is_some_and(|argument| {
+            matches!(
+                resolve_alias(argument, &shapes.aliases).kind(),
+                RustTypeKind::Pointer(element)
+                    if !element.qualifiers().is_const
+                        && matches!(
+                        resolve_alias(element, &shapes.aliases).kind(),
+                        RustTypeKind::Pointer(target)
+                            if target.qualifiers().is_const
+                                && matches!(
+                                    resolve_alias(target, &shapes.aliases).kind(),
+                                    RustTypeKind::Scalar(
+                                        RustScalar::CChar { .. }
+                                            | RustScalar::CSignedChar { .. }
+                                            | RustScalar::CUnsignedChar { .. }
+                                    )
+                                )
+                    )
+            )
+        });
+        if !is_list || (hidden && *position == 0) {
+            return Err(ImportRejection::CallbackStringListNotText {
+                symbol: symbol.to_string(),
+                position: *position,
+            });
+        }
+    }
     let mut projected = Vec::new();
     for (position, argument) in signature.iter().enumerate().skip(usize::from(hidden)) {
         if use_.strings.contains(&position) {
             projected.push(types.intern(AbiType::CopiedString));
+            continue;
+        }
+        if use_.string_lists.contains(&position) {
+            projected.push(types.intern(AbiType::CopiedStringList));
             continue;
         }
         projected.push(callback_type_at(symbol, argument, types, shapes)?);

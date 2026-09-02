@@ -180,6 +180,10 @@ pub struct CallbackUse {
     /// provider's bytes may not outlive it. Named by position because a
     /// function pointer's parameters have no names to name them by.
     pub strings: BTreeSet<usize>,
+    /// Positions that are `const char **`: a NULL-terminated list of text,
+    /// which the closure receives as a `vec[str]` of its own, each element
+    /// copied for the invocation. expat's attribute pairs are the shape.
+    pub string_lists: BTreeSet<usize>,
 }
 
 /// How a callback's closure is found when the provider invokes it.
@@ -750,6 +754,7 @@ struct PendingRoutine {
     callback_context: Option<String>,
     callback_kept_by: Option<String>,
     callback_strings: Option<Vec<i64>>,
+    callback_string_lists: Option<Vec<i64>>,
     buffer: Option<String>,
     buffer_length: Option<String>,
     strings: std::collections::BTreeSet<String>,
@@ -988,6 +993,14 @@ impl<'a> Parser<'a> {
                     return Err(AnnotationError::MalformedLine { line });
                 }
                 routine.callback_strings = Some(positions);
+            }
+            "callback_string_lists" => {
+                let positions =
+                    parse_integer_array(value).ok_or(AnnotationError::MalformedLine { line })?;
+                if positions.iter().any(|position| *position < 0) {
+                    return Err(AnnotationError::MalformedLine { line });
+                }
+                routine.callback_string_lists = Some(positions);
             }
             "buffer" => {
                 routine.buffer =
@@ -1367,6 +1380,12 @@ impl PendingRoutine {
             .flatten()
             .filter_map(|position| usize::try_from(*position).ok())
             .collect();
+        let callback_string_lists: BTreeSet<usize> = self
+            .callback_string_lists
+            .iter()
+            .flatten()
+            .filter_map(|position| usize::try_from(*position).ok())
+            .collect();
         // A keeper with no callback names nothing to keep.
         if self.callback.is_none() && self.callback_kept_by.is_some() {
             return Err(AnnotationError::MissingKey {
@@ -1384,6 +1403,7 @@ impl PendingRoutine {
                 kept_by: self.callback_kept_by,
                 context_setter: None,
                 strings: callback_strings.clone(),
+                string_lists: callback_string_lists.clone(),
             }),
             (Some(parameter), Some(context)) if context == "keeper" => Some(CallbackUse {
                 parameter,
@@ -1391,6 +1411,7 @@ impl PendingRoutine {
                 kept_by: self.callback_kept_by,
                 context_setter: None,
                 strings: callback_strings.clone(),
+                string_lists: callback_string_lists.clone(),
             }),
             (Some(parameter), Some(context)) => Some(CallbackUse {
                 parameter,
@@ -1398,6 +1419,7 @@ impl PendingRoutine {
                 kept_by: self.callback_kept_by,
                 context_setter: None,
                 strings: callback_strings.clone(),
+                string_lists: callback_string_lists.clone(),
             }),
             (Some(_), None) => {
                 return Err(AnnotationError::MissingKey {

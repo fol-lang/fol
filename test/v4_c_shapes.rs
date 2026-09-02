@@ -659,6 +659,21 @@ const SHAPES: &[Shape] = &[
         header: "int32_t probe(int32_t (*f)(const char *, int32_t), const char *c);",
         defs: "int32_t probe(int32_t (*f)(const char*,int32_t), const char *c){ return f(c,1); }" },
 
+    // A NULL-terminated list of text -- a parser's attribute pairs -- reaches
+    // the closure as a vector of its own strings.
+    Shape { name: "callback_string_list_param", verdict: Verdict::Binds,
+        overlay: "[routine.probe]\nerror = \"infallible\"\ncallback = \"f\"\n\
+                  callback_context = \"c\"\ncallback_string_lists = [1]\n",
+        header: "int32_t probe(int32_t (*f)(void *, const char **), void *c);",
+        defs: "int32_t probe(int32_t (*f)(void*,const char**), void *c){ const char *l[] = {\"x\", 0}; return f(c,l); }" },
+    // A single string is not a list of them.
+    Shape { name: "callback_string_list_not_list",
+        verdict: Verdict::Refused("a list of text"),
+        overlay: "[routine.probe]\nerror = \"infallible\"\ncallback = \"f\"\n\
+                  callback_context = \"c\"\ncallback_string_lists = [1]\n",
+        header: "int32_t probe(int32_t (*f)(void *, const char *), void *c);",
+        defs: "int32_t probe(int32_t (*f)(void*,const char*), void *c){ return f(c,\"x\"); }" },
+
     // ---- refused for stated reasons --------------------------------------
     Shape { name: "variadic",
         verdict: Verdict::Refused("variadic"), overlay: INFALLIBLE,

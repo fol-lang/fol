@@ -472,3 +472,36 @@ pub unsafe fn callback_text(text: *const core::ffi::c_char, symbol: &str) -> Str
     let bytes = unsafe { core::ffi::CStr::from_ptr(text) };
     bytes.to_string_lossy().into_owned()
 }
+
+/// A NULL-terminated list of text a provider hands a callback, copied.
+///
+/// Each element is copied the way `callback_text` copies one, and a null list
+/// is an empty one: expat hands a start handler an attribute list that is
+/// merely empty when the element has none.
+///
+/// # Safety
+///
+/// `list` must be null or point at a NULL-terminated array of pointers, each
+/// null-free and NUL-terminated, all live for the duration of this call.
+pub unsafe fn callback_text_list(
+    list: *const *const core::ffi::c_char,
+    symbol: &str,
+) -> Vec<String> {
+    let mut items = Vec::new();
+    if list.is_null() {
+        return items;
+    }
+    let mut cursor = list;
+    loop {
+        // SAFETY: the caller upholds that the array is NULL-terminated, so
+        // every read up to and including the terminator is in bounds.
+        let element = unsafe { *cursor };
+        if element.is_null() {
+            return items;
+        }
+        // SAFETY: a non-null element the caller guarantees NUL-terminated.
+        items.push(unsafe { callback_text(element, symbol) });
+        // SAFETY: still within the array, since the terminator was not seen.
+        cursor = unsafe { cursor.add(1) };
+    }
+}

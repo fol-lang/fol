@@ -165,6 +165,11 @@ pub enum AbiType {
     /// same spelling meaning borrowed here and owned there is how the borrowed
     /// handle came to be passed by value.
     CopiedString,
+    /// A NULL-terminated list of NUL-terminated strings, `const char **`,
+    /// copied element by element at the boundary for the same reason one
+    /// string is. Inside callback signatures only: it is how a parser hands
+    /// a handler an element's attributes.
+    CopiedStringList,
     /// A fixed-size C array, `T[N]`, inside a record.
     ///
     /// Only inside a record: as a parameter an array decays to a pointer whose
@@ -215,6 +220,7 @@ impl AbiType {
             Self::BorrowedString => "borrowed-string",
             Self::CString { .. } => "c-string",
             Self::CopiedString => "copied-string",
+            Self::CopiedStringList => "copied-string-list",
             Self::Array { .. } => "array",
             Self::BorrowedSlice { .. } => "borrowed-slice",
             Self::OpaqueHandle { .. } => "opaque-handle",

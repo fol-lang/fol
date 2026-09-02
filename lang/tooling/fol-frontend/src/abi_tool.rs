@@ -259,6 +259,7 @@ fn c_type(types: &fol_abi::AbiTypeTable, id: fol_abi::AbiTypeId) -> String {
         .trim_start()
         .to_string(),
         Some(fol_abi::AbiType::CopiedString) => "const char *".to_string(),
+        Some(fol_abi::AbiType::CopiedStringList) => "const char *const *".to_string(),
         Some(fol_abi::AbiType::Array { element, len }) => {
             format!("{}[{len}]", c_type(types, *element))
         }

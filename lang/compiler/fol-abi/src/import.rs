@@ -386,6 +386,9 @@ pub enum ImportRejection {
     /// A `callback_strings` position that is not `const char *`, or is the
     /// hidden context.
     CallbackStringNotText { symbol: String, position: usize },
+    /// A `callback_string_lists` position that is not `const char **`, or is
+    /// the hidden context.
+    CallbackStringListNotText { symbol: String, position: usize },
     /// A callback that is variadic, or one whose signature FOL cannot carry.
     UnsupportedCallbackSignature {
         symbol: String,
@@ -460,6 +463,7 @@ impl ImportRejection {
             Self::KeeperContextNotFirst { .. } => "keeper-context-not-first",
             Self::ContextSetterShape { .. } => "context-setter-shape",
             Self::CallbackStringNotText { .. } => "callback-string-not-text",
+            Self::CallbackStringListNotText { .. } => "callback-string-list-not-text",
             Self::UnsupportedCallbackSignature { .. } => "unsupported-callback-signature",
         }
     }
@@ -495,6 +499,7 @@ impl ImportRejection {
             | Self::KeeperContextNotFirst { symbol, .. }
             | Self::ContextSetterShape { symbol, .. }
             | Self::CallbackStringNotText { symbol, .. }
+            | Self::CallbackStringListNotText { symbol, .. }
             | Self::UnsupportedCallbackSignature { symbol, .. } => symbol,
         }
     }
@@ -651,6 +656,12 @@ impl std::fmt::Display for ImportRejection {
                 f,
                 "'{symbol}' declares position {position} of its callback text, but that position is \
                  not a `const char *` the closure could be handed a copy of"
+            ),
+            Self::CallbackStringListNotText { symbol, position } => write!(
+                f,
+                "'{symbol}' declares position {position} of its callback a list of text, but that \
+                 position is not a NULL-terminated `const char **` the closure could be handed a \
+                 copy of"
             ),
             Self::UnknownBufferParameter {
                 symbol,
