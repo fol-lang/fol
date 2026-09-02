@@ -165,12 +165,13 @@ callback_context = "keeper"
 callback_kept_by = "parser"
 callback_strings = [1]
 
-# The element name is one string; the attributes are a NULL-terminated list
-# of name/value pairs, which the closure receives as a vector of strings.
-[routine.XML_SetStartElementHandler]
+# The paired setter installs two handlers at once. Both share the user data;
+# the name is one string in each, and only the start handler has the
+# attribute list -- a NULL-terminated list of name/value pairs.
+[routine.XML_SetElementHandler]
 error = "infallible"
 handle_borrows = ["parser"]
-callback = "handler"
+callback = ["start", "end"]
 callback_context = "keeper"
 callback_kept_by = "parser"
 callback_strings = [1]
@@ -249,9 +250,13 @@ fn stage(fixture: &Path, library: &Path, include: &Path) -> (PathBuf, Vec<PathBu
              \x20       std::io::echo_str(text);\n\
              \x20       return;\n\
              \x20   }});\n\
-             \x20   xp::XML_SetStartElementHandler([bor]parser, fun(name: str, atts: vec[str]) = {{\n\
+             \x20   xp::XML_SetElementHandler([bor]parser, fun(name: str, atts: vec[str]) = {{\n\
              \x20       std::io::echo_str(name);\n\
              \x20       std::io::echo_int(.len(atts));\n\
+             \x20       return;\n\
+             \x20   }}, fun(name: str) = {{\n\
+             \x20       std::io::echo_str(name);\n\
+             \x20       std::io::echo_int(9);\n\
              \x20       return;\n\
              \x20   }});\n\
              \x20   var doc: vec[i8] = {{{document}}};\n\

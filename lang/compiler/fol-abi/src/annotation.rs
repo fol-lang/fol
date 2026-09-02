@@ -149,8 +149,10 @@ pub struct HandleDomain {
 /// a provider the wrong context.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CallbackUse {
-    /// The parameter holding the function pointer.
-    pub parameter: String,
+    /// The parameters holding the function pointers. Several share the one
+    /// context, keeper, and text positions: expat installs a start and an end
+    /// handler in one call, and both receive the same user data.
+    pub parameters: Vec<String>,
     /// The parameter carrying the opaque context, or `None` when the provider
     /// has none.
     ///
@@ -750,7 +752,7 @@ struct PendingRoutine {
     effects: ImportEffects,
     handle: Option<String>,
     handle_role: Option<HandleRole>,
-    callback: Option<String>,
+    callback: Option<Vec<String>>,
     callback_context: Option<String>,
     callback_kept_by: Option<String>,
     callback_strings: Option<Vec<i64>>,
@@ -975,8 +977,11 @@ impl<'a> Parser<'a> {
                     Some(parsed.ok_or(AnnotationError::UnknownHandleRole { line, role })?);
             }
             "callback" => {
-                routine.callback =
-                    Some(parse_string(value).ok_or(AnnotationError::MalformedLine { line })?);
+                let parameters = parse_string(value)
+                    .map(|one| vec![one])
+                    .or_else(|| parse_string_array(value))
+                    .ok_or(AnnotationError::MalformedLine { line })?;
+                routine.callback = Some(parameters);
             }
             "callback_context" => {
                 routine.callback_context =
@@ -1398,7 +1403,7 @@ impl PendingRoutine {
             // is deliberately a word rather than an omission: leaving the key
             // out is how a typo in `callback_context` would read.
             (Some(parameter), Some(context)) if context == "none" => Some(CallbackUse {
-                parameter,
+                parameters: parameter,
                 context: None,
                 kept_by: self.callback_kept_by,
                 context_setter: None,
@@ -1406,7 +1411,7 @@ impl PendingRoutine {
                 string_lists: callback_string_lists.clone(),
             }),
             (Some(parameter), Some(context)) if context == "keeper" => Some(CallbackUse {
-                parameter,
+                parameters: parameter,
                 context: Some(CallbackContext::Keeper),
                 kept_by: self.callback_kept_by,
                 context_setter: None,
@@ -1414,7 +1419,7 @@ impl PendingRoutine {
                 string_lists: callback_string_lists.clone(),
             }),
             (Some(parameter), Some(context)) => Some(CallbackUse {
-                parameter,
+                parameters: parameter,
                 context: Some(CallbackContext::Parameter(context)),
                 kept_by: self.callback_kept_by,
                 context_setter: None,

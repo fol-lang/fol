@@ -674,6 +674,21 @@ const SHAPES: &[Shape] = &[
         header: "int32_t probe(int32_t (*f)(void *, const char *), void *c);",
         defs: "int32_t probe(int32_t (*f)(void*,const char*), void *c){ return f(c,\"x\"); }" },
 
+    // ---- several callbacks in one routine --------------------------------
+    // Two function pointers sharing one context, as expat's paired element
+    // handlers do. Each gets its own trampoline; the context is one slot.
+    Shape { name: "callback_pair", verdict: Verdict::Binds,
+        overlay: "[routine.probe]\nerror = \"infallible\"\ncallback = [\"f\", \"g\"]\n\
+                  callback_context = \"c\"\n",
+        header: "int32_t probe(int32_t (*f)(void *, int32_t), int32_t (*g)(void *, int32_t), void *c);",
+        defs: "int32_t probe(int32_t (*f)(void*,int32_t), int32_t (*g)(void*,int32_t), void *c){ return f(c,1) + g(c,2); }" },
+    // A text position one of the pair lacks is not that one's to refuse.
+    Shape { name: "callback_pair_uneven_text", verdict: Verdict::Binds,
+        overlay: "[routine.probe]\nerror = \"infallible\"\ncallback = [\"f\", \"g\"]\n\
+                  callback_context = \"c\"\ncallback_strings = [1]\n",
+        header: "int32_t probe(int32_t (*f)(void *, const char *), int32_t (*g)(void *), void *c);",
+        defs: "int32_t probe(int32_t (*f)(void*,const char*), int32_t (*g)(void*), void *c){ return f(c,\"x\") + g(c); }" },
+
     // ---- refused for stated reasons --------------------------------------
     Shape { name: "variadic",
         verdict: Verdict::Refused("variadic"), overlay: INFALLIBLE,

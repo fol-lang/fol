@@ -407,7 +407,7 @@ pub fn render_core_instruction_in_workspace(
             symbol,
             args,
             error_type,
-            callback_arg,
+            callback_args,
             callback_context,
             callback_kept_by,
             callback_keeper_context,
@@ -433,8 +433,8 @@ pub fn render_core_instruction_in_workspace(
                     // takes a bare function pointer, so the closure stays in
                     // this frame and the provider receives a trampoline plus
                     // the closure's address.
-                    if *callback_arg == Some(position) {
-                        return Ok("Some(__fol_trampoline)".to_string());
+                    if let Some(index) = callback_args.iter().position(|arg| *arg == position) {
+                        return Ok(format!("Some(__fol_trampoline_{index})"));
                     }
                     // Text a C routine reads as a NUL-terminated string.
                     // FOL's strings do not carry a NUL, so one is built here
@@ -520,28 +520,31 @@ pub fn render_core_instruction_in_workspace(
             // The context follows every declared argument, matching the adapter,
             // which appends it for the same reason: FOL owns that slot.
             let mut trampoline = String::new();
-            let mut installed_closure = None;
+            let mut installed_closures = Vec::new();
             let mut kept_install = String::new();
-            if let Some(position) = *callback_arg {
+            // Several callbacks share the one context: each gets its own
+            // trampoline, slot, and site, and the context is pushed once.
+            for (index, position) in callback_args.iter().enumerate() {
                 let closure =
-                    render_local_list(type_table, package_identity, routine, &[args[position]])?;
+                    render_local_list(type_table, package_identity, routine, &[args[*position]])?;
                 let closure_local = closure.trim_end_matches(".clone()").to_string();
                 // A trampoline takes a context when the provider hands one back,
                 // whether FOL passed it here or installed it through the keeper's
                 // own setter.
                 let has_context = *callback_context || callback_context_setter.is_some();
                 let kept = callback_kept_by.is_some();
-                trampoline = render_callback_trampoline(
+                trampoline.push_str(&render_callback_trampoline(
                     type_table,
                     routine,
-                    args[position],
+                    args[*position],
                     symbol,
+                    index,
                     has_context,
                     kept,
                     // Through the setter the keeper reaches the trampoline as its
                     // context, not as a visible argument.
                     *callback_keeper_context && callback_context_setter.is_none(),
-                )?;
+                )?);
                 if let Some(keeper) = *callback_kept_by {
                     // Moved into storage keyed by the keeper and this site,
                     // which is how the trampoline finds it from any later
@@ -549,34 +552,35 @@ pub fn render_core_instruction_in_workspace(
                     // its raw address above, and that address is what the
                     // provider is handed as the context, when it takes one.
                     let keeper = rendered_args[keeper].clone();
-                    kept_install = format!(
-                        "    static __FOL_SITE: u8 = 0;\n\
-                         \x20   rt::callback_keep_at({keeper}, (&__FOL_SITE as *const u8) as usize, \
+                    kept_install.push_str(&format!(
+                        "    static __FOL_SITE_{index}: u8 = 0;\n\
+                         \x20   rt::callback_keep_at({keeper}, (&__FOL_SITE_{index} as *const u8) as usize, \
                          {closure_local}.clone());\n"
-                    );
-                    if let Some(setter) = callback_context_setter {
-                        // The keeper's user data is FOL's: the keeper's own
-                        // address goes there, and every kept callback on that
-                        // handle is found through it.
-                        kept_install.push_str(&format!(
-                            "    {}::{}::{setter}({keeper}, {keeper});\n",
-                            crate::mangle::FOREIGN_ADAPTER_CRATE,
-                            crate::mangle::foreign_adapter_module_name(alias),
-                        ));
-                    } else if *callback_context {
-                        rendered_args.push(keeper);
-                    }
+                    ));
                 } else {
-                    installed_closure = Some(closure_local.clone());
-                    if *callback_context {
-                        // Still the closure's address, so a provider that
-                        // logs or compares its context sees something
-                        // meaningful. It is never dereferenced: the
-                        // trampoline reads the slot.
-                        rendered_args.push(format!(
-                            "(&{closure_local}) as *const _ as *mut core::ffi::c_void"
-                        ));
-                    }
+                    installed_closures.push(closure_local);
+                }
+            }
+            if let Some(keeper) = *callback_kept_by {
+                let keeper = rendered_args[keeper].clone();
+                if let Some(setter) = callback_context_setter {
+                    // The keeper's user data is FOL's: the keeper's own
+                    // address goes there, and every kept callback on that
+                    // handle is found through it.
+                    kept_install.push_str(&format!(
+                        "    {}::{}::{setter}({keeper}, {keeper});\n",
+                        crate::mangle::FOREIGN_ADAPTER_CRATE,
+                        crate::mangle::foreign_adapter_module_name(alias),
+                    ));
+                } else if *callback_context {
+                    rendered_args.push(keeper);
+                }
+            } else if let Some(first) = installed_closures.first() {
+                if *callback_context {
+                    // Still a closure's address, so a provider that logs or
+                    // compares its context sees something meaningful. It is
+                    // never dereferenced: the trampolines read their slots.
+                    rendered_args.push(format!("(&{first}) as *const _ as *mut core::ffi::c_void"));
                 }
             }
             // A consumed handle is the release of everything it kept. Its
@@ -586,7 +590,7 @@ pub fn render_core_instruction_in_workspace(
             let mut released = String::new();
             let mut consumed = String::new();
             for (position, arg) in args.iter().enumerate() {
-                if Some(position) == *callback_arg
+                if callback_args.contains(&position)
                     || handle_passing(type_table, routine, *arg) != Some(HandlePassing::Owned)
                 {
                     continue;
@@ -773,19 +777,25 @@ pub fn render_core_instruction_in_workspace(
                 } else {
                     Ok(format!("{{\n{cstrings}    {call}\n    }} // c: {symbol}"))
                 }
-            } else if let Some(closure) = installed_closure {
-                // The slot is live for exactly the duration of the call. The
+            } else if !installed_closures.is_empty() {
+                // Each slot is live for exactly the duration of the call. The
                 // previous value is restored rather than cleared so a nested
                 // call through the same site leaves the outer one usable.
+                let mut install = String::new();
+                let mut restore = String::new();
+                for (index, closure) in installed_closures.iter().enumerate() {
+                    install.push_str(&format!(
+                        "    let __fol_previous_{index} = __FOL_CALLBACK_{index}\n\
+                         \x20       .with(|__fol_slot| __fol_slot.borrow_mut().replace({closure}.clone()));\n"
+                    ));
+                    restore.push_str(&format!(
+                        "    __FOL_CALLBACK_{index}.with(|__fol_slot| {{\n\
+                         \x20       *__fol_slot.borrow_mut() = __fol_previous_{index};\n\
+                         \x20   }});\n"
+                    ));
+                }
                 Ok(format!(
-                    "{{\n{trampoline}\
-                     \x20   let __fol_previous = __FOL_CALLBACK\n\
-                     \x20       .with(|__fol_slot| __fol_slot.borrow_mut().replace({closure}.clone()));\n\
-                     {cstrings}{consumed}    {call} // c: {symbol}\n\
-                     \x20   __FOL_CALLBACK.with(|__fol_slot| {{\n\
-                     \x20       *__fol_slot.borrow_mut() = __fol_previous;\n\
-                     \x20   }});\n\
-                     {released}}}"
+                    "{{\n{trampoline}{install}{cstrings}{consumed}    {call} // c: {symbol}\n{restore}{released}}}"
                 ))
             } else {
                 // A kept callback installs no slot: the closure left this
@@ -2246,11 +2256,13 @@ fn extern_signature_type(
 /// - **A panic is contained.** Unwinding out of `extern "C"` is undefined, and
 ///   a callback has no status channel to report through, so a panic also ends
 ///   the process rather than returning something nobody computed.
+#[allow(clippy::too_many_arguments)]
 fn render_callback_trampoline(
     type_table: &fol_lower::LoweredTypeTable,
     routine: &fol_lower::LoweredRoutine,
     local_id: fol_lower::LoweredLocalId,
     symbol: &str,
+    index: usize,
     has_context: bool,
     kept: bool,
     keeper_context: bool,
@@ -2367,11 +2379,11 @@ fn render_callback_trampoline(
             "__fol_context"
         };
         return Ok(format!(
-            "    unsafe extern \"C\" fn __fol_trampoline(\
+            "    unsafe extern \"C\" fn __fol_trampoline_{index}(\
              {context_param}{params}){result} {{\n\
              {context_check}\
              \x20       let __fol_closure = rt::callback_kept_at::<{closure_type}>(\
-             {keeper}, (&__FOL_SITE as *const u8) as usize);\n\
+             {keeper}, (&__FOL_SITE_{index} as *const u8) as usize);\n\
              \x20       let Some(__fol_closure) = __fol_closure else {{\n\
              \x20           rt::callback_invoked_out_of_scope({named});\n\
              \x20       }};\n\
@@ -2401,15 +2413,15 @@ fn render_callback_trampoline(
     // outer call's slot empty while it is still running.
     Ok(format!(
         "    thread_local! {{\n\
-         \x20       static __FOL_CALLBACK: std::cell::RefCell<Option<{closure_type}>> =\n\
+         \x20       static __FOL_CALLBACK_{index}: std::cell::RefCell<Option<{closure_type}>> =\n\
          \x20           const {{ std::cell::RefCell::new(None) }};\n\
          \x20   }}\n\
-         \x20   unsafe extern \"C\" fn __fol_trampoline(\
+         \x20   unsafe extern \"C\" fn __fol_trampoline_{index}(\
          {context_param}{params}){result} {{\n\
          {context_check}\
          \x20       // Cloned out rather than borrowed across the call: the\n\
          \x20       // closure may re-enter, and a live borrow would panic.\n\
-         \x20       let __fol_closure = __FOL_CALLBACK.with(|__fol_slot| {{\n\
+         \x20       let __fol_closure = __FOL_CALLBACK_{index}.with(|__fol_slot| {{\n\
          \x20           __fol_slot.borrow().clone()\n\
          \x20       }});\n\
          \x20       let Some(__fol_closure) = __fol_closure else {{\n\

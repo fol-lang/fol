@@ -259,14 +259,14 @@ pub enum LoweredInstrKind {
         symbol: String,
         args: Vec<LoweredLocalId>,
         error_type: Option<LoweredTypeId>,
-        /// The position in `args` holding a routine value the provider will
-        /// invoke during the call.
+        /// The positions in `args` holding routine values the provider will
+        /// invoke, in the order they are declared. Several share one context.
         ///
         /// Carried here because the backend cannot tell a callback from any
         /// other routine-valued argument by its lowered type alone: both are
         /// `Rc<dyn Fn>`. Only the import manifest knows, and this is where that
         /// knowledge reaches codegen.
-        callback_arg: Option<usize>,
+        callback_args: Vec<usize>,
         /// Whether the provider's callback takes an opaque context.
         ///
         /// A context-free provider still gets a trampoline and still recovers

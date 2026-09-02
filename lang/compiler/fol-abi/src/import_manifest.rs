@@ -534,7 +534,7 @@ fn render_routine(routine: &ImportedRoutine) -> String {
     };
     let callback = match &routine.callback {
         Some(use_) => format!(
-            "{{\"context\":{},\"context_setter\":{},\"kept_by\":{},\"parameter\":{},\"string_lists\":[{}],\"strings\":[{}]}}",
+            "{{\"context\":{},\"context_setter\":{},\"kept_by\":{},\"parameters\":[{}],\"string_lists\":[{}],\"strings\":[{}]}}",
             match &use_.context {
                 Some(crate::annotation::CallbackContext::Parameter(context)) => {
                     format!("{{\"kind\":\"parameter\",\"name\":{}}}", quoted(context))
@@ -552,7 +552,11 @@ fn render_routine(routine: &ImportedRoutine) -> String {
                 Some(keeper) => quoted(keeper),
                 None => "null".to_string(),
             },
-            quoted(&use_.parameter),
+            use_.parameters
+                .iter()
+                .map(|name| quoted(name))
+                .collect::<Vec<_>>()
+                .join(","),
             use_.string_lists
                 .iter()
                 .map(|position| position.to_string())
@@ -1184,7 +1188,20 @@ fn read_callback(
         }),
     };
     Ok(Some(crate::annotation::CallbackUse {
-        parameter: value.string_field("parameter")?.to_string(),
+        parameters: {
+            let mut names = Vec::new();
+            for name in value.array_field("parameters")? {
+                names.push(
+                    name.as_str()
+                        .ok_or(ImportManifestError::Json(JsonError::WrongType {
+                            field: "parameters".to_string(),
+                            expected: "a string",
+                        }))?
+                        .to_string(),
+                );
+            }
+            names
+        },
         context,
         kept_by: optional_name("kept_by")?,
         context_setter: optional_name("context_setter")?,

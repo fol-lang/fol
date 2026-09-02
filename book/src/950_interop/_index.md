@@ -202,6 +202,7 @@ Importing, C to FOL — FOL calls a C provider through a checked manifest:
 | a kept callback found through user data | `context_setter` on the handle domain: FOL owns the slot and installs the keeper there |
 | text inside a callback signature | `callback_strings`: a `const char *` position reaches the closure as its own `str` |
 | a list of text inside a callback signature | `callback_string_lists`: a NULL-terminated `const char **` position reaches the closure as its own `vec[str]` |
+| several callbacks installed by one call | `callback = ["start", "end"]`: each gets its own trampoline; the context, keeper, and text positions are shared |
 
 Both directions now carry named aggregates, opaque handles, and the one
 callback shape. What is still refused, rather than approximated:
@@ -662,6 +663,12 @@ callback = "handler"
 callback_context = "context"
 callback_kept_by = "r"
 ```
+
+A routine that installs several callbacks at once -- expat's
+`XML_SetElementHandler(parser, start, end)` -- names them as a list:
+`callback = ["start", "end"]`. Each gets its own trampoline and, if kept, its
+own slot on the keeper; the context, the keeper, and the text positions are
+shared, and a text position one of them lacks is simply not that one's.
 
 `callback_kept_by` names a handle this routine borrows. Three things follow:
 

@@ -192,7 +192,7 @@ fn project_routine(
     // pointer becomes. Resolved before projection for the same reason a handle
     // is: `project_type` refuses a function pointer by design, so replacing it
     // afterwards would mean refusing the shape the overlay just declared legal.
-    let callback = callback_positions(&symbol, function, annotation, overlay, types, shapes)?;
+    let callbacks = callback_positions(&symbol, function, annotation, overlay, types, shapes)?;
     // The buffer's two positions and the slice its address becomes. Resolved
     // before projection because the pair is one FOL value: projecting the
     // pointer on its own would produce the two unrelated parameters the
@@ -286,8 +286,12 @@ fn project_routine(
                     destructor: None,
                 })
             }
-            _ if callback.as_ref().is_some_and(|c| c.parameter == index) => {
-                callback.as_ref().expect("checked").type_id
+            _ if callbacks.iter().any(|c| c.parameter == index) => {
+                callbacks
+                    .iter()
+                    .find(|c| c.parameter == index)
+                    .expect("checked")
+                    .type_id
             }
             _ if buffer.as_ref().is_some_and(|b| b.parameter == index) => {
                 buffer.as_ref().expect("checked").type_id
@@ -349,8 +353,8 @@ fn project_routine(
         effects: annotation.effects,
         handle: annotation.handle.clone(),
         callback: annotation.callback.clone().map(|mut use_| {
-            use_.context_setter = callback
-                .as_ref()
+            use_.context_setter = callbacks
+                .first()
                 .and_then(|positions| positions.context_setter.clone());
             use_
         }),
@@ -386,6 +390,8 @@ struct CallbackPositions {
 /// context. Every other arrangement is refused rather than guessed at, because
 /// guessing which argument is the context is how a provider gets handed an
 /// address that is not one.
+/// Every callback the overlay names, each validated against its own
+/// signature; the context, keeper, and setter are shared by all of them.
 fn callback_positions(
     symbol: &str,
     function: &RustFunction,
@@ -393,11 +399,39 @@ fn callback_positions(
     overlay: &AnnotationOverlay,
     types: &mut AbiTypeTable,
     shapes: &Shapes<'_>,
-) -> Result<Option<CallbackPositions>, ImportRejection> {
+) -> Result<Vec<CallbackPositions>, ImportRejection> {
     let Some(use_) = &annotation.callback else {
-        return Ok(None);
+        return Ok(Vec::new());
     };
+    use_.parameters
+        .iter()
+        .map(|parameter_name| {
+            callback_position_for(
+                symbol,
+                function,
+                use_,
+                annotation,
+                overlay,
+                types,
+                shapes,
+                parameter_name,
+            )
+        })
+        .collect()
+}
 
+/// One callback's position and type.
+#[allow(clippy::too_many_arguments)]
+fn callback_position_for(
+    symbol: &str,
+    function: &RustFunction,
+    use_: &fol_abi::CallbackUse,
+    annotation: &fol_abi::RoutineAnnotation,
+    overlay: &AnnotationOverlay,
+    types: &mut AbiTypeTable,
+    shapes: &Shapes<'_>,
+    parameter_name: &str,
+) -> Result<CallbackPositions, ImportRejection> {
     let named = |wanted: &str| -> Option<usize> {
         function
             .parameters()
@@ -411,9 +445,9 @@ fn callback_positions(
             })
     };
     let parameter =
-        named(&use_.parameter).ok_or_else(|| ImportRejection::UnknownCallbackParameter {
+        named(parameter_name).ok_or_else(|| ImportRejection::UnknownCallbackParameter {
             symbol: symbol.to_string(),
-            parameter: use_.parameter.clone(),
+            parameter: parameter_name.to_string(),
             role: "function pointer",
         })?;
     let context =
@@ -443,7 +477,7 @@ fn callback_positions(
         if use_.context.is_none() {
             return Err(ImportRejection::KeptCallbackWithoutContext {
                 symbol: symbol.to_string(),
-                parameter: use_.parameter.clone(),
+                parameter: parameter_name.to_string(),
             });
         }
         if named(keeper).is_none() || !annotation.handle_borrows.contains(keeper) {
@@ -457,7 +491,7 @@ fn callback_positions(
     if by_keeper && use_.kept_by.is_none() {
         return Err(ImportRejection::KeptCallbackKeeperNotHandle {
             symbol: symbol.to_string(),
-            parameter: use_.parameter.clone(),
+            parameter: parameter_name.to_string(),
         });
     }
 
@@ -485,7 +519,7 @@ fn callback_positions(
     else {
         return Err(ImportRejection::CallbackShapeMismatch {
             symbol: symbol.to_string(),
-            parameter: use_.parameter.clone(),
+            parameter: parameter_name.to_string(),
             expected: "a function pointer",
         });
     };
@@ -493,7 +527,7 @@ fn callback_positions(
     if *variadic {
         return Err(ImportRejection::UnsupportedCallbackSignature {
             symbol: symbol.to_string(),
-            parameter: use_.parameter.clone(),
+            parameter: parameter_name.to_string(),
             detail: "it is variadic, and FOL has no call form that supplies a variadic list"
                 .to_string(),
         });
@@ -501,7 +535,7 @@ fn callback_positions(
     if *abi != RustAbi::C {
         return Err(ImportRejection::UnsupportedCallbackSignature {
             symbol: symbol.to_string(),
-            parameter: use_.parameter.clone(),
+            parameter: parameter_name.to_string(),
             detail: format!("its calling convention is {abi:?}, and only C is imported"),
         });
     }
@@ -513,13 +547,13 @@ fn callback_positions(
         let Some(first) = signature.first() else {
             return Err(ImportRejection::CallbackContextNotFirst {
                 symbol: symbol.to_string(),
-                parameter: use_.parameter.clone(),
+                parameter: parameter_name.to_string(),
             });
         };
         if !matches!(first.kind(), RustTypeKind::Pointer(_)) {
             return Err(ImportRejection::CallbackContextNotFirst {
                 symbol: symbol.to_string(),
-                parameter: use_.parameter.clone(),
+                parameter: parameter_name.to_string(),
             });
         }
     }
@@ -567,7 +601,7 @@ fn callback_positions(
         if !same_pointee && context_setter.is_none() {
             return Err(ImportRejection::KeeperContextNotFirst {
                 symbol: symbol.to_string(),
-                parameter: use_.parameter.clone(),
+                parameter: parameter_name.to_string(),
             });
         }
     }
@@ -575,6 +609,11 @@ fn callback_positions(
     // Everything after the context is what a FOL routine value receives.
     let hidden = context.is_some() || context_setter.is_some();
     for position in &use_.strings {
+        // A position another of this routine's callbacks has and this one
+        // lacks is not this callback's to refuse.
+        if signature.get(*position).is_none() {
+            continue;
+        }
         // A declared text position must exist, be visible, and be `const
         // char *`: the closure is handed a copy, and only text has one.
         let is_text = signature.get(*position).is_some_and(|argument| {
@@ -600,6 +639,9 @@ fn callback_positions(
         }
     }
     for position in &use_.string_lists {
+        if signature.get(*position).is_none() {
+            continue;
+        }
         // A list of text is a pointer to `const char *`; the terminator is a
         // convention the overlay vouches for, not something the type shows.
         let is_list = signature.get(*position).is_some_and(|argument| {
@@ -647,11 +689,11 @@ fn callback_positions(
         result,
         context: hidden,
     });
-    Ok(Some(CallbackPositions {
+    Ok(CallbackPositions {
         parameter,
         type_id,
         context_setter,
-    }))
+    })
 }
 
 /// Which of a routine's positions carry the handle.
@@ -847,7 +889,7 @@ fn overlay_claims_parameter(annotation: &fol_abi::RoutineAnnotation, name: &str)
             .as_ref()
             .is_some_and(|use_| use_.parameter == name || use_.length == name)
         || annotation.callback.as_ref().is_some_and(|use_| {
-            use_.parameter == name
+            use_.parameters.iter().any(|parameter| parameter == name)
                 || matches!(
                     &use_.context,
                     Some(fol_abi::CallbackContext::Parameter(context)) if context == name

@@ -2056,12 +2056,18 @@ fn lower_foreign_call(
     // signature rather than the manifest, because that is the same source the
     // arguments were checked against, so the two cannot point at different
     // positions.
-    let callback_arg = signature.params.iter().position(|param| {
-        matches!(
-            typed_package.program.type_table().get(*param),
-            Some(fol_typecheck::CheckedType::Routine(_))
-        )
-    });
+    let callback_args: Vec<usize> = signature
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(_, param)| {
+            matches!(
+                typed_package.program.type_table().get(**param),
+                Some(fol_typecheck::CheckedType::Routine(_))
+            )
+        })
+        .map(|(position, _)| position)
+        .collect();
 
     // Which argument carries a paired buffer, read off the same signature for
     // the same reason. A borrowed vector reaches an imported signature only
@@ -2115,7 +2121,7 @@ fn lower_foreign_call(
                 symbol: binding.symbol.clone(),
                 args: lowered_args,
                 error_type,
-                callback_arg,
+                callback_args: callback_args.clone(),
                 callback_context: binding.callback_has_context,
                 callback_kept_by: binding.callback_kept_by,
                 callback_keeper_context: binding.callback_keeper_context,
@@ -2144,7 +2150,7 @@ fn lower_foreign_call(
             symbol: binding.symbol.clone(),
             args: lowered_args,
             error_type,
-            callback_arg,
+            callback_args,
             callback_context: binding.callback_has_context,
             callback_kept_by: binding.callback_kept_by,
             callback_keeper_context: binding.callback_keeper_context,

@@ -136,7 +136,7 @@ pub(super) fn verify_instruction(
             symbol,
             args,
             error_type,
-            callback_arg: _,
+            callback_args: _,
             callback_context: _,
             callback_kept_by: _,
             callback_keeper_context: _,
