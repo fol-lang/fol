@@ -459,10 +459,12 @@ const SHAPES: &[Shape] = &[
     Shape { name: "struct_function_pointer_field", verdict: Verdict::Binds, overlay: INFALLIBLE,
         header: "struct V { int32_t a; int32_t (*f)(void *); int32_t b; }; int32_t probe(const struct V *v);",
         defs: "int32_t probe(const struct V *v){ return v->a + v->b; }" },
-    Shape { name: "struct_self_referential",
-        verdict: Verdict::Refused("refers to itself"), overlay: INFALLIBLE,
-        header: "struct N { struct N *next; int32_t v; }; int32_t probe(struct N *n);",
-        defs: "int32_t probe(struct N *n){ return n->v; }" },
+    // A self-referential struct crosses now that its back-pointer is an address
+    // token: `next` is a raw pointer FOL carries and never follows, so the
+    // cycle has no infinite shape to project.
+    Shape { name: "struct_self_referential", verdict: Verdict::Binds, overlay: INFALLIBLE,
+        header: "struct N { struct N *next; int32_t v; }; int32_t probe(const struct N *n);",
+        defs: "int32_t probe(const struct N *n){ return n->v; }" },
     Shape { name: "union_parameter",
         verdict: Verdict::Refused("is a union"), overlay: INFALLIBLE,
         header: "union U { int32_t i; float f; }; int32_t probe(union U v);",

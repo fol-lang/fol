@@ -789,10 +789,11 @@ fn a_c_record_crosses_inbound_and_survives_the_call() {
 ///
 /// `struct node { struct node *next; }` is an ordinary header shape and a cycle
 /// in the type graph: the pointer's target resolves back to the record being
-/// projected. Without the guard the projection recursed until the stack ended,
-/// which is what this asserts is no longer possible.
+/// projected. It crosses because the back-pointer is an address token FOL
+/// carries and never follows, so the cycle has no infinite shape to project --
+/// the projection tokenizes the field rather than recursing into it.
 #[test]
-fn a_self_referential_record_is_refused_rather_than_recursing() {
+fn a_self_referential_record_crosses_by_tokenizing_its_back_pointer() {
     let Some((compiler, temp)) = require_or_skip() else {
         eprintln!("skipping: no C toolchain for the interop lane");
         return;
@@ -824,10 +825,13 @@ fn a_self_referential_record_is_refused_rather_than_recursing() {
         "interop/c_math.toml",
         "interop/c_math.folabi.json",
     );
-    assert!(!ok, "a self-referential record must be refused:\n{text}");
     assert!(
-        text.contains("refers to itself"),
-        "the refusal should name the cycle:\n{text}"
+        ok,
+        "a self-referential record should cross by tokenizing its pointer:\n{text}"
+    );
+    assert!(
+        text.contains("bound 1 routine"),
+        "the routine taking the node should bind:\n{text}"
     );
 
     let _ = std::fs::remove_dir_all(&root);
@@ -1002,13 +1006,13 @@ fn hostile_headers_are_refused_by_name_and_never_panic() {
             Some("function pointer"),
         ),
         (
+            // A self-referential struct crosses: its `next` back-pointer is an
+            // address token, so there is no infinite shape and no cycle to
+            // refuse. `None` means the hostile header is accepted.
             "self_referential",
-            "struct node { struct node *next; int v; };\nint probe(struct node *n);",
-            "int probe(struct node *n) { return n->v; }",
-            // Was "is incomplete", which was never true of a struct the header
-            // defines. FOL now receives the definition and its own cycle guard
-            // gives the real reason.
-            Some("refers to itself"),
+            "struct node { struct node *next; int v; };\nint probe(const struct node *n);",
+            "int probe(const struct node *n) { return n->v; }",
+            None,
         ),
         (
             "variadic",

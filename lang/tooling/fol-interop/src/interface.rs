@@ -1623,11 +1623,13 @@ fn project_record_fields(
         // a pointer, and `project_type` still refuses that -- which is why the
         // field is recognised here, before the general projection sees it.
         let type_id = match resolve_alias(field.ty(), &shapes.aliases).kind() {
-            // A pointer at something FOL cannot read through -- an incomplete
-            // type, or `void` -- is still a field with an address and a size.
-            // It crosses as an opaque token the record carries and FOL never
-            // dereferences, which is what `lua_Debug`'s private pointer is.
-            RustTypeKind::Pointer(target) if pointee_is_opaque(target, shapes) => {
+            // Any pointer a record carries is an address the provider fills and
+            // FOL never dereferences: `lua_Debug`'s private `CallInfo *`, its
+            // `const char *` name fields, a nested `struct *`. FOL cannot own
+            // the pointee at C's layout -- a FOL string is not a `char *` -- so
+            // the field crosses as a raw token FOL holds, compares, and hands
+            // back. The mutability is the pointee's constness.
+            RustTypeKind::Pointer(target) => {
                 let token = opaque_token(types, !target.qualifiers().is_const);
                 types.intern(token)
             }
@@ -1861,18 +1863,5 @@ fn opaque_token(types: &mut AbiTypeTable, mutable: bool) -> AbiType {
         ownership: AbiOwnership::Borrowed,
         escape: AbiEscape::Retained,
         destructor: None,
-    }
-}
-
-/// Whether a pointer's target is something FOL could never project: `void`,
-/// or a record the header names without defining.
-fn pointee_is_opaque(target: &RustType, shapes: &Shapes<'_>) -> bool {
-    match resolve_alias(target, &shapes.aliases).kind() {
-        RustTypeKind::Void => true,
-        RustTypeKind::Named { declaration, .. } => shapes
-            .records
-            .get(declaration)
-            .is_some_and(|record| record.kind() == gerc::RustRecordKind::Opaque),
-        _ => false,
     }
 }
