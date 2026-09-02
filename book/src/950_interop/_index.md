@@ -197,13 +197,11 @@ Importing, C to FOL — FOL calls a C provider through a checked manifest:
 | status codes | FOL's ordinary or recoverable channel, per the overlay |
 | opaque handles | a `lin` linear resource with a paired destroy routine |
 | one synchronous callback shape | a FOL closure invoked by the provider |
+| a callback the provider keeps | a FOL closure owned by the handle that keeps it (`callback_kept_by`) |
 
 Both directions now carry named aggregates, opaque handles, and the one
 callback shape. What is still refused, rather than approximated:
 
-- **Importing** a C struct as a *result*. A struct crosses as a parameter,
-  where the adapter rebuilds it from its fields; there is nowhere to put the
-  fields of one that comes back.
 - **Importing** a self-referential struct's pointed-to type. The pointer
   crosses as an opaque handle; the shape behind it does not.
 - Variadics, bitfields, packed and flexible-array members, unions, C++
@@ -642,6 +640,46 @@ not build.
 
 See `examples/v4_c_callback`, `examples/fail_v4_c_callback_panic`, and
 `examples/fail_v4_c_callback_shape`.
+
+### A callback the provider keeps
+
+The synchronous model has one window: the closure is reachable while the call
+that lent it is on the stack, and a provider that invokes it later finds the
+slot empty and is refused. Real libraries keep callbacks on purpose. SQLite's
+busy handler and hooks, expat's element handlers, and Lua's C functions are all
+installed by one call and invoked by others, and every one of them binds
+today and ends the process on first use. The overlay says who keeps it:
+
+```toml
+[routine.relay_on]
+error = "infallible"
+handle_borrows = ["r"]
+callback = "handler"
+callback_context = "context"
+callback_kept_by = "r"
+```
+
+`callback_kept_by` names a handle this routine borrows. Three things follow:
+
+- **The closure is moved, not lent.** Its captures must be owned (`[mov]`,
+  `[cpy]`, `[cln]`); a closure holding `[bor]` captures is refused, because
+  nothing bounds how long the provider will hold it.
+- **The keeper owns it.** FOL boxes the closure into storage keyed by the
+  keeper's address and passes that box's address as the context. The
+  trampoline reads the closure through the context, so there is no window:
+  any later call on that handle may invoke it. Installing a second handler
+  keeps both until the handle is released.
+- **The destroy releases it.** The `consumes` call on that domain drops every
+  closure the handle kept, after the provider's own destroy has run, so a
+  destroy that invokes the handler one last time still finds it.
+
+A kept callback needs a real context: `callback_context = "none"` with
+`callback_kept_by` is refused, because without a context there is nothing the
+provider hands back to find the closure by. A provider that keeps its context
+somewhere other than the call that installs the callback — expat's
+`XML_SetUserData` — is not yet importable.
+
+See `examples/v4_c_callback_kept`.
 
 ## Verification commands
 

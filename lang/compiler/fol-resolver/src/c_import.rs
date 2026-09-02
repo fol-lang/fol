@@ -216,6 +216,15 @@ fn inject_one(program: &mut ResolvedProgram, interface: &ImportedInterface) {
                     .callback
                     .as_ref()
                     .is_some_and(|use_| use_.context.is_some()),
+                // The keeper's position among the arguments FOL passes, which
+                // is what the call site indexes; the manifest's index counts
+                // the hidden context too.
+                callback_kept_by: routine.callback_keeper_index().and_then(|index| {
+                    routine
+                        .call_parameters()
+                        .iter()
+                        .position(|parameter| std::ptr::eq(*parameter, &routine.parameters[index]))
+                }),
             },
         );
     }

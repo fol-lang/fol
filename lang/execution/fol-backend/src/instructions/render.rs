@@ -409,6 +409,7 @@ pub fn render_core_instruction_in_workspace(
             error_type,
             callback_arg,
             callback_context,
+            callback_kept_by,
             buffer_arg,
             string_args,
         } => {
@@ -523,22 +524,57 @@ pub fn render_core_instruction_in_workspace(
                     render_local_list(type_table, package_identity, routine, &[args[position]])?;
                 let closure_local = closure.trim_end_matches(".clone()").to_string();
                 let has_context = *callback_context;
+                let kept = callback_kept_by.is_some();
                 trampoline = render_callback_trampoline(
                     type_table,
                     routine,
                     args[position],
                     symbol,
                     has_context,
+                    kept,
                 )?;
-                installed_closure = Some(closure_local.clone());
-                if *callback_context {
-                    // Still the closure's address, so a provider that logs or
-                    // compares its context sees something meaningful. It is
-                    // never dereferenced: the trampoline reads the slot.
+                if let Some(keeper) = *callback_kept_by {
+                    // Moved into storage the keeper owns; the box's address
+                    // is the context, and it is how the trampoline finds the
+                    // closure from any later call on that handle. The keeper
+                    // is already rendered as its raw address above.
+                    let keeper = rendered_args[keeper].clone();
                     rendered_args.push(format!(
-                        "(&{closure_local}) as *const _ as *mut core::ffi::c_void"
+                        "rt::callback_keep({keeper}, {closure_local}.clone())"
                     ));
+                } else {
+                    installed_closure = Some(closure_local.clone());
+                    if *callback_context {
+                        // Still the closure's address, so a provider that
+                        // logs or compares its context sees something
+                        // meaningful. It is never dereferenced: the
+                        // trampoline reads the slot.
+                        rendered_args.push(format!(
+                            "(&{closure_local}) as *const _ as *mut core::ffi::c_void"
+                        ));
+                    }
                 }
+            }
+            // A consumed handle is the release of everything it kept. Its
+            // address is taken before the call and the kept closures dropped
+            // after, so a destroy that calls back one last time still finds
+            // them.
+            let mut released = String::new();
+            let mut consumed = String::new();
+            for (position, arg) in args.iter().enumerate() {
+                if Some(position) == *callback_arg
+                    || handle_passing(type_table, routine, *arg) != Some(HandlePassing::Owned)
+                {
+                    continue;
+                }
+                let owner = render_local_list(type_table, package_identity, routine, &[*arg])?;
+                consumed.push_str(&format!(
+                    "    let __fol_raw_{position} = {owner}.into_raw();\n"
+                ));
+                rendered_args[position] = format!("__fol_raw_{position}");
+                released.push_str(&format!(
+                    "    rt::callback_release_kept(__fol_raw_{position});\n"
+                ));
             }
             // Built before the call and dropped after it. A `CString`
             // allocates, so this is the one place FOL's text is copied to
@@ -707,15 +743,13 @@ pub fn render_core_instruction_in_workspace(
             // The trampoline is a nested item, so it is scoped to this one
             // call: two call sites passing different closures cannot collide,
             // and the provider cannot reach one from anywhere else.
-            if trampoline.is_empty() {
+            if trampoline.is_empty() && consumed.is_empty() {
                 if cstrings.is_empty() {
                     Ok(format!("{call} // c: {symbol}"))
                 } else {
                     Ok(format!("{{\n{cstrings}    {call}\n    }} // c: {symbol}"))
                 }
-            } else {
-                let closure =
-                    installed_closure.expect("a rendered trampoline always installs its closure");
+            } else if let Some(closure) = installed_closure {
                 // The slot is live for exactly the duration of the call. The
                 // previous value is restored rather than cleared so a nested
                 // call through the same site leaves the outer one usable.
@@ -723,11 +757,18 @@ pub fn render_core_instruction_in_workspace(
                     "{{\n{trampoline}\
                      \x20   let __fol_previous = __FOL_CALLBACK\n\
                      \x20       .with(|__fol_slot| __fol_slot.borrow_mut().replace({closure}.clone()));\n\
-                     {call} // c: {symbol}\n\
+                     {cstrings}{consumed}    {call} // c: {symbol}\n\
                      \x20   __FOL_CALLBACK.with(|__fol_slot| {{\n\
                      \x20       *__fol_slot.borrow_mut() = __fol_previous;\n\
                      \x20   }});\n\
-                     }}"
+                     {released}}}"
+                ))
+            } else {
+                // A kept callback installs no slot: the closure left this
+                // frame for the keeper's storage. A consumed handle has no
+                // trampoline at all, only its release.
+                Ok(format!(
+                    "{{\n{trampoline}{cstrings}{consumed}    {call} // c: {symbol}\n{released}    }}"
                 ))
             }
         }
@@ -2158,6 +2199,7 @@ fn render_callback_trampoline(
     local_id: fol_lower::LoweredLocalId,
     symbol: &str,
     has_context: bool,
+    kept: bool,
 ) -> BackendResult<String> {
     let type_id = routine
         .locals
@@ -2231,6 +2273,28 @@ fn render_callback_trampoline(
     } else {
         (String::new(), String::new())
     };
+    // A kept closure is the one case the context *is* how the closure is
+    // found: it points at the box `rt::callback_keep` owns under the keeper,
+    // live until that handle is released. There is no call window to check,
+    // so there is no slot; the null check above is the whole validation.
+    if kept {
+        return Ok(format!(
+            "    unsafe extern \"C\" fn __fol_trampoline(\
+             {context_param}{params}){result} {{\n\
+             {context_check}\
+             \x20       // SAFETY: the context is the address `rt::callback_keep` handed\n\
+             \x20       // the provider, a box of exactly this closure type that lives\n\
+             \x20       // until the keeper's destroy releases it.\n\
+             \x20       let __fol_closure: &{closure_type} = unsafe {{ &*(__fol_context as *const {closure_type}) }};\n\
+             \x20       let __fol_closure = __fol_closure.clone();\n\
+             \x20       match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| \
+             __fol_closure({forwarded}))) {{\n\
+             \x20           Ok(__fol_value) => __fol_value{result_cast},\n\
+             \x20           Err(_) => rt::callback_panicked({named}),\n\
+             \x20       }}\n\
+             \x20   }}\n"
+        ));
+    }
     // The closure reaches the trampoline through a thread-local slot rather
     // than through the context pointer, and that is the whole safety property
     // here. The context is a pointer to a stack local: dereferencing it works

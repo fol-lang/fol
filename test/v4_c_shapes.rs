@@ -527,6 +527,41 @@ const SHAPES: &[Shape] = &[
         header: "int32_t probe(int32_t (*)(void *, int32_t), void *);",
         defs: "int32_t probe(int32_t (*f)(void*,int32_t), void *c){ return f(c,1); }" },
 
+    // ---- kept callbacks ---------------------------------------------------
+    // The keeper is a handle this routine borrows; the closure is moved into
+    // storage that lives as long as it, and found through the context.
+    Shape { name: "callback_kept_by_handle", verdict: Verdict::Binds,
+        overlay: "[handle.T]\ndestroy = \"probe_free\"\n\n\
+                  [routine.probe_make]\nerror = \"infallible\"\nhandle = \"T\"\n\
+                  handle_role = \"produces\"\n\n\
+                  [routine.probe]\nerror = \"infallible\"\nhandle_borrows = [\"t\"]\n\
+                  callback = \"f\"\ncallback_context = \"c\"\ncallback_kept_by = \"t\"\n\n\
+                  [routine.probe_free]\nerror = \"infallible\"\nhandle = \"T\"\n\
+                  handle_role = \"consumes\"\n",
+        header: "typedef struct T T; T *probe_make(void); int32_t probe(T *t, int32_t (*f)(void *, int32_t), void *c); void probe_free(T *t);",
+        defs: "struct T { int x; }; T *probe_make(void){ static struct T t; return &t; } int32_t probe(T *t, int32_t (*f)(void*,int32_t), void *c){ return f(c,1); } void probe_free(T *t){ (void)t; }" },
+    // Without a context there is nothing the provider hands back to find the
+    // closure by, and a kept callback has no call window to fall back on.
+    Shape { name: "callback_kept_without_context",
+        verdict: Verdict::Refused("kept callback needs a context"),
+        overlay: "[handle.T]\ndestroy = \"probe_free\"\n\n\
+                  [routine.probe_make]\nerror = \"infallible\"\nhandle = \"T\"\n\
+                  handle_role = \"produces\"\n\n\
+                  [routine.probe]\nerror = \"infallible\"\nhandle_borrows = [\"t\"]\n\
+                  callback = \"f\"\ncallback_context = \"none\"\ncallback_kept_by = \"t\"\n\n\
+                  [routine.probe_free]\nerror = \"infallible\"\nhandle = \"T\"\n\
+                  handle_role = \"consumes\"\n",
+        header: "typedef struct T T; T *probe_make(void); int32_t probe(T *t, int32_t (*f)(int32_t)); void probe_free(T *t);",
+        defs: "struct T { int x; }; T *probe_make(void){ static struct T t; return &t; } int32_t probe(T *t, int32_t (*f)(int32_t)){ return f(1); } void probe_free(T *t){ (void)t; }" },
+    // The keeper must be a handle this routine is lent: a scalar has no
+    // release to tie the closure's life to.
+    Shape { name: "callback_kept_by_non_handle",
+        verdict: Verdict::Refused("is not a handle this routine borrows"),
+        overlay: "[routine.probe]\nerror = \"infallible\"\ncallback = \"f\"\n\
+                  callback_context = \"c\"\ncallback_kept_by = \"n\"\n",
+        header: "int32_t probe(int32_t n, int32_t (*f)(void *, int32_t), void *c);",
+        defs: "int32_t probe(int32_t n, int32_t (*f)(void*,int32_t), void *c){ return f(c,n); }" },
+
     // ---- refused for stated reasons --------------------------------------
     Shape { name: "variadic",
         verdict: Verdict::Refused("variadic"), overlay: INFALLIBLE,

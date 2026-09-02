@@ -107,6 +107,15 @@ impl ImportedRoutine {
             .position(|parameter| &parameter.name == context)
     }
 
+    /// The parameter holding the handle that keeps this routine's callback
+    /// past the call, by index among all parameters.
+    pub fn callback_keeper_index(&self) -> Option<usize> {
+        let keeper = self.callback.as_ref()?.kept_by.as_ref()?;
+        self.parameters
+            .iter()
+            .position(|parameter| &parameter.name == keeper)
+    }
+
     /// The parameter carrying a paired buffer's length, by index.
     pub fn buffer_length_index(&self) -> Option<usize> {
         let use_ = self.buffer.as_ref()?;
@@ -336,6 +345,10 @@ pub enum ImportRejection {
     /// The canonical shape is `f(void *context, ...)`. A provider that puts its
     /// context last is not importable in V4 rather than being guessed at.
     CallbackContextNotFirst { symbol: String, parameter: String },
+    /// A kept callback whose keeper is not a handle this routine borrows.
+    KeptCallbackKeeperNotHandle { symbol: String, parameter: String },
+    /// A kept callback declared with no context to be found through.
+    KeptCallbackWithoutContext { symbol: String, parameter: String },
     /// A callback that is variadic, or one whose signature FOL cannot carry.
     UnsupportedCallbackSignature {
         symbol: String,
@@ -405,6 +418,8 @@ impl ImportRejection {
             Self::ContradictoryDirection { .. } => "contradictory-direction",
             Self::CallbackShapeMismatch { .. } => "callback-shape-mismatch",
             Self::CallbackContextNotFirst { .. } => "callback-context-not-first",
+            Self::KeptCallbackKeeperNotHandle { .. } => "kept-callback-keeper-not-handle",
+            Self::KeptCallbackWithoutContext { .. } => "kept-callback-without-context",
             Self::UnsupportedCallbackSignature { .. } => "unsupported-callback-signature",
         }
     }
@@ -435,6 +450,8 @@ impl ImportRejection {
             | Self::ContradictoryDirection { symbol, .. }
             | Self::CallbackShapeMismatch { symbol, .. }
             | Self::CallbackContextNotFirst { symbol, .. }
+            | Self::KeptCallbackKeeperNotHandle { symbol, .. }
+            | Self::KeptCallbackWithoutContext { symbol, .. }
             | Self::UnsupportedCallbackSignature { symbol, .. } => symbol,
         }
     }
@@ -565,6 +582,17 @@ impl std::fmt::Display for ImportRejection {
                 f,
                 "'{symbol}' names '{parameter}' as part of its callback, but that parameter is \
                  not {expected}"
+            ),
+            Self::KeptCallbackKeeperNotHandle { symbol, parameter } => write!(
+                f,
+                "'{symbol}' names '{parameter}' as the handle that keeps its callback, but that \
+                 parameter is not a handle this routine borrows; name it in 'handle_borrows'"
+            ),
+            Self::KeptCallbackWithoutContext { symbol, parameter } => write!(
+                f,
+                "'{symbol}' keeps its callback '{parameter}' past the call, and a kept callback \
+                 needs a context the provider hands back to find it by; 'callback_context = \
+                 \"none\"' declares there is none"
             ),
             Self::UnknownBufferParameter {
                 symbol,

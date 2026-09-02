@@ -117,6 +117,10 @@ pub struct ForeignRoutineBinding {
     /// shows it: a context is never a FOL parameter, so a callback with one
     /// and a callback without one look identical from FOL's side.
     pub callback_has_context: bool,
+    /// The FOL-visible argument position of the handle that keeps the
+    /// callback past the call, or `None` when the closure is lent only for
+    /// the call's duration.
+    pub callback_kept_by: Option<usize>,
 }
 
 /// What a foreign type symbol names on the C side.

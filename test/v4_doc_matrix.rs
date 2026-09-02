@@ -99,6 +99,13 @@ const SHAPES: &[Shape] = &[
         documented_as: &["a FOL closure invoked by the provider"],
         retired: &[],
     },
+    // B21: a callback the provider keeps past the call that installed it.
+    Shape {
+        example: "v4_c_callback_kept",
+        kind: Kind::Crossing,
+        documented_as: &["callback_kept_by"],
+        retired: &[],
+    },
     // M10: C structs and enums inbound. The exclusion it retired outlived it
     // in `ARCHITECTURE.md` by three milestones.
     Shape {

@@ -106,22 +106,27 @@ fn copy_tree(from: &Path, to: &Path) {
 
 /// Copy an example into scratch and build its C provider.
 fn stage(fixture: &Path, example: &str, compiler: &str) -> PathBuf {
+    stage_provider(fixture, example, compiler, "tally")
+}
+
+/// The same, for an example whose provider is not `tally`.
+fn stage_provider(fixture: &Path, example: &str, compiler: &str, provider: &str) -> PathBuf {
     let root = fixture.join(example);
     copy_tree(&repo_root().join("examples").join(example), &root);
 
     let native = root.join("native");
-    let object = native.join("tally.o");
+    let object = native.join(format!("{provider}.o"));
     let status = Command::new(compiler)
         .arg("-c")
         .arg("-o")
         .arg(&object)
-        .arg(native.join("tally.c"))
+        .arg(native.join(format!("{provider}.c")))
         .status()
         .expect("compile the C provider");
     assert!(status.success(), "{example}: the C provider should compile");
     let status = Command::new("ar")
         .arg("rcs")
-        .arg(native.join("libtally.a"))
+        .arg(native.join(format!("lib{provider}.a")))
         .arg(&object)
         .status()
         .expect("archive the C provider");
@@ -150,6 +155,16 @@ fn run_folc(root: &Path, compiler: &str, temp: &Path, args: &[&str]) -> (bool, S
 
 /// Regenerate the manifest so the test proves the pipeline, not the file.
 fn bind(root: &Path, compiler: &str, temp: &Path) -> (bool, String) {
+    bind_provider(root, compiler, temp, "tally")
+}
+
+/// The same, for a provider whose alias, header, archive, and overlay all
+/// carry its name.
+fn bind_provider(root: &Path, compiler: &str, temp: &Path, provider: &str) -> (bool, String) {
+    let header = format!("native/{provider}.h");
+    let archive = format!("native/lib{provider}.a");
+    let overlay = format!("interop/{provider}.toml");
+    let manifest = format!("interop/{provider}.folabi.json");
     run_folc(
         root,
         compiler,
@@ -159,19 +174,19 @@ fn bind(root: &Path, compiler: &str, temp: &Path) -> (bool, String) {
             "bind",
             "c",
             "--alias",
-            "tally",
+            provider,
             "--target",
             "x86_64-unknown-linux-gnu",
             "--header",
-            "native/tally.h",
+            &header,
             "--provider",
-            "native/libtally.a",
+            &archive,
             "--provider-kind",
             "static",
             "--annotations",
-            "interop/tally.toml",
+            &overlay,
             "--out",
-            "interop/tally.folabi.json",
+            &manifest,
         ],
     )
 }
@@ -206,6 +221,41 @@ fn c_invokes_a_fol_closure_during_the_call() {
 /// Both matter: the pairing is the fact C cannot state, and the signature is
 /// what the FOL closure is checked against. A manifest carrying the pairing but
 /// not the signature would type-check a closure against nothing.
+/// A provider that keeps the callback invokes it from later calls.
+///
+/// `relay_on` installs the handler and returns; `relay_signal` invokes it,
+/// twice, after that. The printed 7 stands for `first + second == 203`, which
+/// is 100+1 and 100+2: the closure's own captured base plus the value each
+/// signal carried. The synchronous model refuses exactly this replay, so the
+/// number can only come from the closure having outlived the installing call
+/// in storage the relay handle owns.
+#[test]
+fn a_kept_callback_is_invoked_after_the_call_returns() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        eprintln!("skipping: no C toolchain for the callback slice");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_cb_kept");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let root = stage_provider(fixture.path(), "v4_c_callback_kept", &compiler, "relay");
+
+    let (ok, output) = bind_provider(&root, &compiler, &temp, "relay");
+    assert!(
+        ok,
+        "binding the kept-callback header should succeed:\n{output}"
+    );
+
+    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
+    assert!(
+        ok,
+        "a kept callback must be invocable after the call:\n{output}"
+    );
+    assert!(
+        output.lines().any(|line| line.trim() == "7"),
+        "both later signals should reach the kept closure:\n{output}"
+    );
+}
+
 #[test]
 fn the_manifest_records_the_pairing_and_the_callback_signature() {
     let Some((compiler, temp)) = require_or_skip() else {
@@ -222,7 +272,7 @@ fn the_manifest_records_the_pairing_and_the_callback_signature() {
     let manifest = std::fs::read_to_string(root.join("interop/tally.folabi.json"))
         .expect("the manifest should be written");
     assert!(
-        manifest.contains(r#""callback":{"context":"context","parameter":"step"}"#),
+        manifest.contains(r#""callback":{"context":"context","kept_by":null,"parameter":"step"}"#),
         "the pairing is the fact C cannot state:\n{manifest}"
     );
     assert!(

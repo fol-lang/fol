@@ -382,6 +382,24 @@ fn callback_positions(
     // shape a provider actually ships was refused as "not a function pointer".
     let callback_type = resolve_alias(function.parameters()[parameter].ty(), &shapes.aliases);
 
+    // A kept closure is found through the context and released with its
+    // keeper, so both must exist: a context the provider hands back, and a
+    // handle this routine is lent whose destroy bounds the closure's life.
+    if let Some(keeper) = &use_.kept_by {
+        if context.is_none() {
+            return Err(ImportRejection::KeptCallbackWithoutContext {
+                symbol: symbol.to_string(),
+                parameter: use_.parameter.clone(),
+            });
+        }
+        if named(keeper).is_none() || !annotation.handle_borrows.contains(keeper) {
+            return Err(ImportRejection::KeptCallbackKeeperNotHandle {
+                symbol: symbol.to_string(),
+                parameter: keeper.clone(),
+            });
+        }
+    }
+
     // The context must be a pointer FOL can hand an arbitrary address through.
     if let Some(context) = context {
         let context_type = resolve_alias(function.parameters()[context].ty(), &shapes.aliases);

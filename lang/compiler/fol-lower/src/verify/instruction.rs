@@ -138,6 +138,7 @@ pub(super) fn verify_instruction(
             error_type,
             callback_arg: _,
             callback_context: _,
+            callback_kept_by: _,
             buffer_arg: _,
             string_args: _,
         } => {

@@ -1,0 +1,39 @@
+// A C library that keeps a callback and invokes it later.
+//
+// `relay_on` installs a handler the relay calls on every later `relay_signal`.
+// That is outside the synchronous model: the call that lent the closure has
+// returned by the time it is invoked. The overlay says who keeps it:
+//
+//     [routine.relay_on]
+//     callback = "handler"
+//     callback_context = "context"
+//     callback_kept_by = "r"
+//
+// FOL moves the closure into storage that lives as long as the relay handle,
+// and the context the provider hands back is how the trampoline finds it. The
+// closure is released when the handle is, by `relay_close`.
+
+use std: pkg = {"std"};
+use rl: pkg = {"relay"};
+
+fun[] main(): int = {
+    var relay: rl::relay = rl::relay_open();
+    var base: int[32] = 100;
+    rl::relay_on([bor]relay, fun(v: int[32])[base[cpy]]: int[32] = {
+        return base + v;
+    });
+
+    // Two signals after `relay_on` returned: 100+1 and 100+2 can only come from
+    // the kept closure being invoked with the values the provider passed.
+    var first: int[32] = rl::relay_signal([bor]relay, 1);
+    var second: int[32] = rl::relay_signal([bor]relay, 2);
+    rl::relay_close([mov]relay);
+
+    var marker: int = 0;
+    when(first + second) {
+        is(203) { marker = 7; }
+        * { marker = 1; }
+    };
+    var shown: int = std::io::echo_int(marker);
+    return 0;
+};

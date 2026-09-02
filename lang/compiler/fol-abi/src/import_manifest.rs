@@ -534,9 +534,13 @@ fn render_routine(routine: &ImportedRoutine) -> String {
     };
     let callback = match &routine.callback {
         Some(use_) => format!(
-            "{{\"context\":{},\"parameter\":{}}}",
+            "{{\"context\":{},\"kept_by\":{},\"parameter\":{}}}",
             match &use_.context {
                 Some(context) => quoted(context),
+                None => "null".to_string(),
+            },
+            match &use_.kept_by {
+                Some(keeper) => quoted(keeper),
                 None => "null".to_string(),
             },
             quoted(&use_.parameter)
@@ -1113,20 +1117,24 @@ fn read_callback(
     if matches!(value, JsonValue::Null) {
         return Ok(None);
     }
-    Ok(Some(crate::annotation::CallbackUse {
-        parameter: value.string_field("parameter")?.to_string(),
-        context: match value.field("context")? {
-            JsonValue::Null => None,
-            other => Some(
+    let optional_name = |field: &str| -> Result<Option<String>, ImportManifestError> {
+        match value.field(field)? {
+            JsonValue::Null => Ok(None),
+            other => Ok(Some(
                 other
                     .as_str()
                     .ok_or(ImportManifestError::Json(JsonError::WrongType {
-                        field: "context".to_string(),
+                        field: field.to_string(),
                         expected: "a string or null",
                     }))?
                     .to_string(),
-            ),
-        },
+            )),
+        }
+    };
+    Ok(Some(crate::annotation::CallbackUse {
+        parameter: value.string_field("parameter")?.to_string(),
+        context: optional_name("context")?,
+        kept_by: optional_name("kept_by")?,
     }))
 }
 

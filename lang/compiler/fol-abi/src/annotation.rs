@@ -157,6 +157,14 @@ pub struct CallbackUse {
     /// one, the empty-slot check alone carries both the out-of-scope and the
     /// cross-thread refusals.
     pub context: Option<String>,
+    /// The parameter holding the handle that keeps the closure past the
+    /// call, or `None` for a callback invoked only during it.
+    ///
+    /// A kept closure has no call window to be recovered from: the provider
+    /// invokes it from later calls on that handle. It is moved into storage
+    /// the keeper owns and found through the context, which is why a kept
+    /// callback must have one.
+    pub kept_by: Option<String>,
 }
 
 /// A domain of owned buffers, paired with the routine that releases them.
@@ -694,6 +702,7 @@ struct PendingRoutine {
     handle_role: Option<HandleRole>,
     callback: Option<String>,
     callback_context: Option<String>,
+    callback_kept_by: Option<String>,
     buffer: Option<String>,
     buffer_length: Option<String>,
     strings: std::collections::BTreeSet<String>,
@@ -918,6 +927,10 @@ impl<'a> Parser<'a> {
             }
             "callback_context" => {
                 routine.callback_context =
+                    Some(parse_string(value).ok_or(AnnotationError::MalformedLine { line })?);
+            }
+            "callback_kept_by" => {
+                routine.callback_kept_by =
                     Some(parse_string(value).ok_or(AnnotationError::MalformedLine { line })?);
             }
             "buffer" => {
@@ -1278,6 +1291,13 @@ impl PendingRoutine {
         // Same rule as the handle pair, for the same reason: a function pointer
         // with no named context has nothing to pass, and a context with no
         // named function pointer names nothing to pass it to.
+        // A keeper with no callback names nothing to keep.
+        if self.callback.is_none() && self.callback_kept_by.is_some() {
+            return Err(AnnotationError::MissingKey {
+                symbol: symbol.to_string(),
+                key: "callback",
+            });
+        }
         let callback = match (self.callback, self.callback_context) {
             // `none` is the declaration that the provider has no context, and
             // is deliberately a word rather than an omission: leaving the key
@@ -1285,10 +1305,12 @@ impl PendingRoutine {
             (Some(parameter), Some(context)) if context == "none" => Some(CallbackUse {
                 parameter,
                 context: None,
+                kept_by: self.callback_kept_by,
             }),
             (Some(parameter), Some(context)) => Some(CallbackUse {
                 parameter,
                 context: Some(context),
+                kept_by: self.callback_kept_by,
             }),
             (Some(_), None) => {
                 return Err(AnnotationError::MissingKey {

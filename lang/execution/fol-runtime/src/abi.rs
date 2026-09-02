@@ -374,3 +374,54 @@ mod abi_split_tests {
         assert_eq!(split_recoverable(err), Err(9));
     }
 }
+
+/// Closures a provider keeps, owned by the handle that keeps them.
+///
+/// A kept callback outlives the call that installed it, so it cannot live on
+/// that call's stack. It is boxed under the keeper's address, and the box's
+/// own address is what the provider is handed as the context: stable for as
+/// long as the entry exists, which is until the keeper is released.
+///
+/// Thread-local on purpose. The trampoline reads the closure through the
+/// context, so this table is consulted only to release; per-thread means a
+/// handle released on another thread leaks its closures rather than freeing
+/// them under a callback still running here.
+mod kept_callbacks {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    thread_local! {
+        static KEPT: RefCell<HashMap<usize, Vec<Box<dyn std::any::Any>>>> =
+            RefCell::new(HashMap::new());
+    }
+
+    pub(super) fn keep(keeper: usize, closure: Box<dyn std::any::Any>) {
+        KEPT.with(|kept| kept.borrow_mut().entry(keeper).or_default().push(closure));
+    }
+
+    pub(super) fn release(keeper: usize) {
+        let dropped = KEPT.with(|kept| kept.borrow_mut().remove(&keeper));
+        drop(dropped);
+    }
+}
+
+/// Keep a closure for a provider that will invoke it after this call returns.
+///
+/// Returns the address the provider is handed as the callback's context. The
+/// generated trampoline reads the closure back through it, so the pointee is
+/// the closure's own concrete type.
+pub fn callback_keep<F: 'static>(
+    keeper: *mut core::ffi::c_void,
+    closure: F,
+) -> *mut core::ffi::c_void {
+    let boxed: Box<F> = Box::new(closure);
+    let address = (&*boxed) as *const F as *mut core::ffi::c_void;
+    kept_callbacks::keep(keeper as usize, boxed);
+    address
+}
+
+/// Drop every closure a handle kept. Called after the handle's destroy, so a
+/// destroy that invokes the handler one last time still finds it.
+pub fn callback_release_kept(keeper: *mut core::ffi::c_void) {
+    kept_callbacks::release(keeper as usize);
+}
