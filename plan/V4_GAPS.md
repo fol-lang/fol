@@ -70,6 +70,7 @@ Three verdicts matter and are not the same:
 | B26 | several callbacks installed by one routine | ~~REFUSED~~ **closed** | FOL |
 | B27 | a struct field that is an opaque or function pointer | ~~REFUSED~~ **closed** | FOL |
 | B28 | a function pointer returned as a result | ~~REFUSED~~ **closed** | FOL |
+| B29 | a record named by a `typedef struct X X;` self-alias | ~~unusable~~ **closed (GERC)** | GERC |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -660,6 +661,26 @@ calls it, because it cannot: a function pointer as a *parameter* stays refused,
 since handing the provider an address back would need the reverse cast, which
 `as` will not make. `lua_tocfunction` binds now; `lua_atpanic`, which takes a
 handler as well as returning one, stays out on the parameter.
+
+
+**B29 is the GERC-side piece that made `lua_Debug` nameable.** A struct declared
+`typedef struct X X;` gives its name to both the completed struct and a
+redundant self-alias; GERC named the alias `X` and left the struct
+`X_<content-hash>`, which no FOL author could spell -- so the whole Lua debug
+API bound but could not be used. The fix is in GERC (pushed, repinned here): a
+complete self-typedef defers, so the struct keeps the clean name and the
+redundant alias takes the hash. It is scoped to exactly that shape -- an opaque
+struct or a pointer typedef is untouched, so SQLite's handles and expat's
+parser typedef keep their names, and no interface fingerprint moved.
+
+Two FOL-side changes rode along, both widening what a record can carry: every
+pointer field is now an address token (not only opaque or `void` pointees), so
+`lua_Debug`'s `const char *` names and its private `CallInfo *` cross as raw
+addresses FOL holds and never follows; and a self-referential struct binds for
+the same reason -- its back-pointer is a token, so there is no infinite shape.
+With the partial initializer (2.1b), FOL now builds a `lua_Debug`, lends it to
+`lua_getstack`, and reads it back: `examples/v4_c_lua` does exactly that. That
+was the last real-library construct the three headers asked for.
 
 
 ## 2.1a Measured again, after the callback slices
