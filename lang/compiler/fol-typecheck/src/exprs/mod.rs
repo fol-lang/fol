@@ -2288,6 +2288,9 @@ fn anonymous_routine_type_is_lowerable(typ: &FolType) -> bool {
         // A loan of a lowerable type: what a C callback hands back as the
         // keeper's handle, borrowed for the invocation.
         FolType::Borrowed { inner, .. } => anonymous_routine_type_is_lowerable(inner),
+        // A vector of a lowerable element: what a callback hands back as a
+        // copied list.
+        FolType::Vector { element_type } => anonymous_routine_type_is_lowerable(element_type),
         FolType::Int { .. }
         | FolType::Float { .. }
         | FolType::Bool

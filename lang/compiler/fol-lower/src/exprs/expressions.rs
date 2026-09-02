@@ -2466,6 +2466,27 @@ fn resolve_fol_type_to_lowered(
                     )
                 });
         }
+        // A vector, found the same way a loan is: by its element.
+        FolType::Vector { element_type } => {
+            let element =
+                resolve_fol_type_to_lowered(typed_package, checked_type_map, element_type)?;
+            return checked_type_map
+                .iter()
+                .find(|(checked, _)| {
+                    matches!(
+                        table.get(**checked),
+                        Some(fol_typecheck::CheckedType::Vector { element_type: held })
+                            if checked_type_map.get(held) == Some(&element)
+                    )
+                })
+                .map(|(_, lowered)| *lowered)
+                .ok_or_else(|| {
+                    LoweringError::with_kind(
+                        LoweringErrorKind::InvalidInput,
+                        "a vector annotation in an anonymous routine does not map to a checked vector",
+                    )
+                });
+        }
         _ => {
             return Err(LoweringError::with_kind(
                 LoweringErrorKind::Unsupported,

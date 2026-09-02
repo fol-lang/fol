@@ -93,8 +93,8 @@ fn v1_boundary_rejects_complex_anonymous_routine_types_before_lowering() {
     let errors = typecheck_fixture_folder_errors(&[(
         "main.fol",
         "fun[] main(): non = {\n\
-             var keep = fun[](items: vec[int]): int = {\n\
-                 return .len(items);\n\
+             var keep = fun[](items: map[str, int]): int = {\n\
+                 return 0;\n\
              };\n\
              return;\n\
          };\n",
