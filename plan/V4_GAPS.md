@@ -64,6 +64,7 @@ Three verdicts matter and are not the same:
 | B20 | a struct field that is a fixed array | ~~REFUSED~~ **closed** | FOL |
 | B21 | a callback the provider keeps past the call | ~~unusable~~ **closed** | FOL |
 | B22 | a kept callback with no context, only its keeper | ~~unusable~~ **closed** | FOL |
+| B23 | a kept callback found through user data a setter installs | ~~unusable~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -554,6 +555,32 @@ Still open on this front: several callbacks installed by one routine, and a
 context set by a *different* routine on the same handle (expat's
 `XML_SetUserData`), which also needs string views inside callback signatures
 before an expat handler is worth having.
+
+
+**B23 is expat's shape, and it is the last of the three ways a provider
+hands a kept callback its context.** A handler receives `void *userData`, no
+handler setter takes one, and `XML_SetUserData` installs it once for the whole
+parser. `context_setter` on the handle domain declares the slot FOL's: the
+setter must take exactly the handle and a `void *`, it is rendered but not
+mounted, and installing a kept handler installs the keeper's own address
+through it before the installing call -- so every handler on that parser is
+found by the same key the other two shapes use. `examples/v4_c_callback_user_data`
+is the fixture; every one of expat's 21 handler setters now binds kept.
+
+What stops an expat handler from being *worth* binding is the next gap, and
+the probe found it at the typecheck: `XML_StartElementHandler` receives
+`const XML_Char *name` and `const XML_Char **atts`, and a pointer inside a
+callback signature is refused as a type the import path does not surface.
+String views inside callback signatures -- the closure receiving `name` as a
+borrowed `str`, and `atts` as a borrowed vector of them -- are what the
+handler API needs; nothing in expat is callable without them.
+
+Two smaller things this slice corrected. The symlink-target mapping rules from
+the Lua slice collided with an explicit root that already contained the
+target -- PARC refuses overlapping rules -- so a target under any configured
+root is skipped. And the adapter refused the setter's own `void *` parameter
+as "a pointer type", which is right for every parameter a program passes and
+wrong for the one slot only the installing call site fills.
 
 
 ## 2.2 Refusals that are correct and documented
