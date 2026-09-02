@@ -62,6 +62,7 @@ Three verdicts matter and are not the same:
 | B18 | a struct returned by value | ~~REFUSED~~ **closed** | FOL |
 | B19 | an opaque type the caller never frees | ~~REFUSED~~ **closed** | FOL |
 | B20 | a struct field that is a fixed array | ~~REFUSED~~ **closed** | FOL |
+| B21 | a callback the provider keeps past the call | ~~unusable~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -495,6 +496,37 @@ would import a different shape than the provider has. An undeclared function
 pointer is still refused; the corpus holds both rows.
 `examples/v4_c_callback_no_context` has C loop 1..4 and call back with no
 context, returning 20.
+
+**B21 was found by measuring, and the measurement had been lying.** With the
+per-routine harness extended to declare every domain, producer, and callback a
+header implies, SQLite binds 258 of its 272 real routines, Lua 87 of 98, and
+expat 57 of 65. But 34, 7, and 21 of those respectively install a callback the
+provider invokes *after* the installing call returns -- SQLite's hooks and busy
+handler, every `XML_Set*Handler`, Lua's C functions -- and the synchronous
+model refuses exactly that replay at runtime, by design. A bind that ends the
+process on first use is worse than a refusal, and it was the largest gap by
+count in all three headers.
+
+The overlay now says who keeps it: `callback_kept_by` names a handle the
+routine borrows. The closure is boxed into runtime storage keyed by that
+handle's address, the box's address is the context the provider is handed, and
+the trampoline reads the closure through it rather than through the per-call
+slot. The `consumes` call on that domain drops everything the handle kept,
+after the provider's own destroy has run. Two refusals hold the shape: a kept
+callback with `callback_context = "none"` has nothing to be found by, and a
+keeper that is not a borrowed handle has no release to bound the closure's
+life. The closure must also be able to leave the frame -- which surfaced a
+language hole: `[mov]` on a closure holding `[bor]` captures bypassed every
+§5.3 egress check, so such a closure could be moved into a record, returned
+past the owner it borrowed from, and called. The operation is now refused with
+the same words every other egress uses.
+
+What this does not cover, in order of how often the headers ask for it:
+several callbacks installed by one routine (SQLite's `create_function`
+family, expat's paired start/end handlers); a context set by a *different*
+routine on the same handle (expat's `XML_SetUserData`); and callbacks whose
+own signature carries an array of handles (`sqlite3_value **`).
+
 
 ## 2.2 Refusals that are correct and documented
 
