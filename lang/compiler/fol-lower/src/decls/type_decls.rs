@@ -77,21 +77,24 @@ pub fn lower_alias_declarations(
 ///
 /// An imported record has no AST to walk, so the loop below never sees it, and
 /// without a declaration the backend has no struct to render for a type it is
-/// asked to name. The struct it emits is FOL's own -- FOL layout, FOL derives
-/// -- because the value never crosses in that form: the adapter builds the
-/// provider's struct from the fields at the call, so field order here does not
-/// decide any C offset.
+/// asked to name.
+///
+/// The fields are put back into C's declaration order here, and that order is
+/// load-bearing: the backend emits this struct `repr(C)`, so the offsets it
+/// gets are the ones C gave the record. The checked type cannot supply the
+/// order -- it keys its fields by name -- which is why the resolver carries it
+/// down from the header.
 fn lower_foreign_record_declarations(
     typed_package: &fol_typecheck::TypedPackage,
     lowered_package: &mut LoweredPackage,
 ) {
-    let bindings: Vec<(SymbolId, String)> = typed_package
+    let bindings: Vec<(SymbolId, String, Vec<String>)> = typed_package
         .program
         .resolved()
         .foreign_records()
-        .map(|(symbol_id, binding)| (symbol_id, binding.name.clone()))
+        .map(|(symbol_id, binding)| (symbol_id, binding.name.clone(), binding.field_order.clone()))
         .collect();
-    for (symbol_id, name) in bindings {
+    for (symbol_id, name, field_order) in bindings {
         let Some(runtime_type) =
             declared_node_runtime_type(typed_package, lowered_package, symbol_id)
         else {
@@ -106,9 +109,21 @@ fn lower_foreign_record_declarations(
         else {
             continue;
         };
+        // In C's declaration order, which is what decides the offsets. The
+        // checked type keys its fields by name, so the order is restored from
+        // the binding rather than read off the map; a field the order does not
+        // mention keeps its map position at the end, so a mismatch degrades to
+        // the old behaviour instead of dropping a field.
+        let mut ordered: Vec<(String, fol_typecheck::CheckedTypeId)> = fields.into_iter().collect();
+        ordered.sort_by_key(|(name, _)| {
+            field_order
+                .iter()
+                .position(|declared| declared == name)
+                .unwrap_or(usize::MAX)
+        });
         let mut lowered_fields = Vec::new();
         let mut complete = true;
-        for (field_name, field_type) in fields {
+        for (field_name, field_type) in ordered {
             match lowered_package.checked_type_map.get(&field_type).copied() {
                 Some(type_id) => lowered_fields.push(LoweredFieldLayout {
                     name: field_name,

@@ -373,6 +373,21 @@ fn checked_type_for(
             .type_table_mut()
             .intern(CheckedType::Builtin(BuiltinType::Str)));
     }
+    // A fixed array field is FOL's `arr[T, N]`: the same `N` elements inline,
+    // at the same offset, so the record it sits in still crosses by address.
+    if let AbiType::Array { element, len } = abi_type {
+        let (element, len) = (*element, *len);
+        let element_type = checked_type_for(typed, alias, types, element, context)?;
+        let size = usize::try_from(len).map_err(|_| {
+            internal(format!(
+                "imported array in {context} has {len} elements, more than this target addresses"
+            ))
+        })?;
+        return Ok(typed.type_table_mut().intern(CheckedType::Array {
+            element_type,
+            size: Some(size),
+        }));
+    }
     // A declared C string reaches FOL as ordinary borrowed text. The NUL the
     // provider needs is not FOL's business: the adapter adds one for the
     // duration of the call, because FOL's own strings do not carry it.

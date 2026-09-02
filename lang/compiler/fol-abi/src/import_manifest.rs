@@ -720,6 +720,9 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
             })
         ),
         AbiType::CopiedString => "\"kind\":\"copied-string\"".to_string(),
+        AbiType::Array { element, len } => {
+            format!("\"element\":{},\"kind\":\"array\",\"len\":{len}", element.0)
+        }
         AbiType::BorrowedSlice {
             element,
             mutability,
@@ -891,6 +894,22 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ImportManifestError> {
             },
         },
         "copied-string" => AbiType::CopiedString,
+        "array" => AbiType::Array {
+            element: AbiTypeId(
+                usize::try_from(entry.integer_field("element")?).map_err(|_| {
+                    ImportManifestError::Json(JsonError::WrongType {
+                        field: "element".to_string(),
+                        expected: "a type index",
+                    })
+                })?,
+            ),
+            len: u64::try_from(entry.integer_field("len")?).map_err(|_| {
+                ImportManifestError::Json(JsonError::WrongType {
+                    field: "len".to_string(),
+                    expected: "an element count",
+                })
+            })?,
+        },
         "borrowed-slice" => AbiType::BorrowedSlice {
             element: AbiTypeId(
                 usize::try_from(entry.integer_field("element")?).map_err(|_| {

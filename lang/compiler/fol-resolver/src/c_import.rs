@@ -134,7 +134,7 @@ fn inject_one(program: &mut ResolvedProgram, interface: &ImportedInterface) {
     // Records next, for the same reason handle domains come first: a routine's
     // signature names one, and a FOL author writes `alias::point` in type
     // position, so the symbol has to exist before anything refers to it.
-    for (name, _) in interface.record_shapes() {
+    for (name, fields) in interface.record_shapes() {
         let canonical_name = fol_types::canonical_identifier_key(name);
         let symbol_id = program.symbols.push(ResolvedSymbol {
             id: SymbolId(0),
@@ -166,6 +166,7 @@ fn inject_one(program: &mut ResolvedProgram, interface: &ImportedInterface) {
             ForeignRecordBinding {
                 alias: interface.alias.clone(),
                 name: name.to_string(),
+                field_order: fields.iter().map(|field| field.name.clone()).collect(),
             },
         );
     }

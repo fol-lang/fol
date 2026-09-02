@@ -1352,13 +1352,33 @@ fn project_record_fields(
                 "'{name}' has bitfield '{field_name}', which has no addressable storage"
             )));
         }
-        let type_id = project_type(
-            symbol,
-            field.ty(),
-            types,
-            shapes,
-            &fol_abi::PointerContract::default(),
-        )?;
+        // A fixed array *field* is `N` elements inline at the field's offset,
+        // which is what FOL's `arr[T, N]` is, so it crosses inside the record
+        // by address like any other field. Only an array *parameter* decays to
+        // a pointer, and `project_type` still refuses that -- which is why the
+        // field is recognised here, before the general projection sees it.
+        let type_id = match resolve_alias(field.ty(), &shapes.aliases).kind() {
+            RustTypeKind::FixedArray { element, elements } => {
+                let element = project_type(
+                    symbol,
+                    element,
+                    types,
+                    shapes,
+                    &fol_abi::PointerContract::default(),
+                )?;
+                types.intern(AbiType::Array {
+                    element,
+                    len: *elements,
+                })
+            }
+            _ => project_type(
+                symbol,
+                field.ty(),
+                types,
+                shapes,
+                &fol_abi::PointerContract::default(),
+            )?,
+        };
         // An anonymous member is still refused, and not for the flattening's
         // sake: C makes its fields part of the outer struct, so `o.x` is valid
         // there, while the projection puts them behind a GERC-generated field

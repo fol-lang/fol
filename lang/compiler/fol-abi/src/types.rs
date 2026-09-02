@@ -165,6 +165,17 @@ pub enum AbiType {
     /// same spelling meaning borrowed here and owned there is how the borrowed
     /// handle came to be passed by value.
     CopiedString,
+    /// A fixed-size C array, `T[N]`, inside a record.
+    ///
+    /// Only inside a record: as a parameter an array decays to a pointer whose
+    /// length C does not carry, and that is refused. As a field it is `N`
+    /// elements laid out inline at the field's offset, which is exactly what
+    /// FOL's `arr[T, N]` is -- so the record it sits in still crosses by
+    /// address, with nothing copied out.
+    Array {
+        element: AbiTypeId,
+        len: u64,
+    },
     /// A borrowed slice of `element`.
     BorrowedSlice {
         element: AbiTypeId,
@@ -204,6 +215,7 @@ impl AbiType {
             Self::BorrowedString => "borrowed-string",
             Self::CString { .. } => "c-string",
             Self::CopiedString => "copied-string",
+            Self::Array { .. } => "array",
             Self::BorrowedSlice { .. } => "borrowed-slice",
             Self::OpaqueHandle { .. } => "opaque-handle",
             Self::Callback { .. } => "callback",
@@ -298,4 +310,25 @@ pub fn handle_pointee_alias(domain: &str) -> String {
         })
         .collect();
     format!("__fol_pointee__{sanitized}")
+}
+
+/// The name a mounted C record is re-exported under, inside the adapter.
+///
+/// A record crosses by address now, so FOL's own struct has to have the
+/// provider's layout -- and a promise like that is worth checking rather than
+/// reasoning about. Re-exporting the provider's type gives the generated crate
+/// something to compare its own against, at compile time, without this crate
+/// or that one naming the other's spelling.
+pub fn record_layout_alias(name: &str) -> String {
+    let sanitized: String = name
+        .chars()
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || character == '_' {
+                character
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    format!("__fol_record__{sanitized}")
 }

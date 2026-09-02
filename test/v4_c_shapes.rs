@@ -439,10 +439,20 @@ const SHAPES: &[Shape] = &[
         verdict: Verdict::Refused("anonymous struct member"), overlay: INFALLIBLE,
         header: "struct O { struct { int32_t x; }; int32_t z; }; int32_t probe(struct O o);",
         defs: "int32_t probe(struct O o){ return o.x + o.z; }" },
-    Shape { name: "struct_array_field",
-        verdict: Verdict::Refused("array"), overlay: INFALLIBLE,
+    // A fixed array inside a record. It could not flatten -- `char name[256]`
+    // would have been 256 parameters -- and it does not need to: the record
+    // crosses by address, and `[T; N]` is the same inline layout on both sides.
+    Shape { name: "struct_array_field", verdict: Verdict::Binds, overlay: INFALLIBLE,
         header: "struct S { int32_t a[4]; }; int32_t probe(struct S s);",
-        defs: "int32_t probe(struct S s){ return s.a[0]; }" },
+        defs: "int32_t probe(struct S s){ return s.a[0] + s.a[3]; }" },
+    // The array in the middle of a non-alphabetical struct, which is the one
+    // arrangement where a reordering would move every offset after it. The
+    // emitted struct is asserted field by field against the provider's, so
+    // this binds *and* would fail to compile if the layout ever drifted.
+    Shape { name: "struct_array_field_unsorted", verdict: Verdict::Binds, overlay: INFALLIBLE,
+        header: "struct S { int32_t zulu; int8_t name[8]; int32_t alpha; }; \
+                 int32_t probe(struct S s);",
+        defs: "int32_t probe(struct S s){ return s.zulu * 100 + s.name[0] + s.name[7] + s.alpha; }" },
     Shape { name: "struct_enum_field", verdict: Verdict::Binds, overlay: INFALLIBLE,
         header: "enum E { A }; struct S { enum E e; }; int32_t probe(struct S s);",
         defs: "int32_t probe(struct S s){ return (int32_t)s.e; }" },

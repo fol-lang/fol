@@ -55,6 +55,29 @@ pub fn render_adapter_module(
     if !pointees.is_empty() {
         rendered.push('\n');
     }
+    // And one per mounted record, for the layout assertion the generated crate
+    // makes against it. A record crosses by address, so FOL's struct having the
+    // provider's layout is a promise; this is what lets it be checked instead
+    // of argued.
+    let mut records: Vec<&str> = interface
+        .types
+        .iter()
+        .filter_map(|(_, ty)| match ty {
+            AbiType::Record { name, .. } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    records.sort_unstable();
+    records.dedup();
+    for name in &records {
+        rendered.push_str(&format!(
+            "    pub use {raw_crate}::{name} as {};\n",
+            fol_abi::record_layout_alias(name)
+        ));
+    }
+    if !records.is_empty() {
+        rendered.push('\n');
+    }
 
     for routine in &interface.routines {
         // A buffer domain's release gets no adapter. FOL cannot call it -- it
@@ -78,34 +101,6 @@ pub fn adapter_module_name(alias: &str) -> String {
     format!("cimp__{alias}")
 }
 
-/// Every scalar a record contributes, with the parameter name carrying it.
-///
-/// A record crosses as its fields because FOL's struct has FOL's layout, and a
-/// field that is itself a record contributes its own fields the same way. The
-/// walk is depth-first and **sorted by name at every level**, which is the
-/// contract this side shares with the call site: the two lists have to line up
-/// positionally, and declaration order is not something either can guess. A
-/// mismatch here is silent and produces transposed values, which is why the
-/// sort lives in one place both directions call.
-fn flatten_record(
-    types: &AbiTypeTable,
-    prefix: &str,
-    fields: &[fol_abi::AbiField],
-    out: &mut Vec<(String, AbiTypeId)>,
-) {
-    let mut ordered: Vec<&fol_abi::AbiField> = fields.iter().collect();
-    ordered.sort_by(|left, right| left.name.cmp(&right.name));
-    for field in ordered {
-        let path = format!("{prefix}__{}", field.name);
-        match types.get(field.type_id) {
-            Some(AbiType::Record { fields, .. }) => {
-                flatten_record(types, &path, fields, out);
-            }
-            _ => out.push((path, field.type_id)),
-        }
-    }
-}
-
 fn render_adapter(
     interface: &ImportedInterface,
     routine: &ImportedRoutine,
@@ -113,27 +108,24 @@ fn render_adapter(
 ) -> Result<String, AdapterError> {
     let raw = format!("{raw_crate}::{}", routine.symbol);
     let mut params = Vec::new();
+    // Whether any record crosses this adapter by address. Such a function
+    // reads or writes through a raw pointer it was handed, which is what the
+    // module-wide `not_unsafe_ptr_arg_deref` denial exists to flag -- so the
+    // denial is lifted for exactly these, and the contract is stated where it
+    // is relied on.
+    let mut touches_record = false;
     for parameter in routine.call_parameters() {
-        // A record arrives as its fields rather than as a struct. FOL's struct
-        // has FOL's layout, so it cannot be handed to C; the provider's struct
-        // is built here instead, from values whose types C itself measured.
-        if let Some((_, fields, _)) = record_behind(&interface.types, parameter.type_id) {
-            // Sorted by name at every level, which is the contract with the
-            // call site. The adapter once took declaration order while the
-            // backend emitted from FOL's own sorted record, so a struct whose
-            // declaration order was not already alphabetical arrived with its
-            // fields **transposed** -- silently, with a wrong answer.
-            // `struct point { int x; int y; }` hid it for a whole milestone by
-            // being alphabetical already.
-            let mut flattened = Vec::new();
-            flatten_record(&interface.types, &parameter.name, fields, &mut flattened);
-            for (path, type_id) in flattened {
-                params.push(format!(
-                    "{}: {}",
-                    rust_param_name(&path),
-                    rust_scalar(&interface.types, type_id, &routine.symbol)?
-                ));
-            }
+        // A record arrives by address. FOL's struct for it is emitted
+        // `repr(C)` in declaration order and asserted, field by field, to sit
+        // at the offsets GERC measured -- so the address of FOL's own value is
+        // an address of the provider's own struct, and nothing is rebuilt.
+        if let Some((record, _, _)) = record_behind(&interface.types, parameter.type_id) {
+            touches_record = true;
+            params.push(format!(
+                "{}: *const {}",
+                rust_param_name(&parameter.name),
+                fol_abi::record_layout_alias(record)
+            ));
             continue;
         }
         params.push(format!(
@@ -176,6 +168,11 @@ fn render_adapter(
         ));
     }
     let params = params.join(", ");
+    let attributes = if touches_record {
+        "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n"
+    } else {
+        ""
+    };
 
     // A produced buffer is its own shape: the provider's memory is validated,
     // copied out of, and released before the call returns, so nothing FOL
@@ -237,34 +234,26 @@ fn render_adapter(
                 .map(|parameter| cast_argument(&interface.types, routine, parameter))
                 .collect::<Vec<_>>()
                 .join(", ");
-            // A record result crosses as its fields, the mirror of a record
-            // argument: this crate cannot hand FOL the provider's struct and
-            // FOL cannot name it, so the scalars cross and the call site
-            // rebuilds. Same walk, so the same order.
-            if let Some(AbiType::Record { fields, .. }) = interface.types.get(routine.result) {
-                let mut leaves = Vec::new();
-                read_back_record(&interface.types, "__fol_result", fields, &mut leaves);
-                let mut types_out = Vec::with_capacity(leaves.len());
-                let mut reads = Vec::with_capacity(leaves.len());
-                for (path, type_id) in &leaves {
-                    types_out.push(rust_scalar(&interface.types, *type_id, &routine.symbol)?);
-                    reads.push(path.clone());
-                }
+            // A record result is written into storage the call site owns. FOL
+            // cannot be handed the provider's struct by value -- it cannot name
+            // the type -- but it can hand over the address of its own, which
+            // has the same layout, and take the value back from there.
+            if let Some(AbiType::Record { name: record, .. }) = interface.types.get(routine.result)
+            {
+                let out_type = fol_abi::record_layout_alias(record);
                 let body = format!(
                     "    // SAFETY: `{raw}` is the LINC-certified declaration of a symbol this\n\
                      \x20   // provider defines, called with the arity and types the header\n\
-                     \x20   // states and the overlay accepted.\n\
-                     \x20   let __fol_result = unsafe {{ {raw}({call_args}) }};\n\
-                     \x20   ({})\n",
-                    reads.join(", "),
+                     \x20   // states and the overlay accepted. `__fol_out` is the address of a\n\
+                     \x20   // live FOL local layout-identical to this record; the generated\n\
+                     \x20   // call site is the only caller and takes that address itself.\n\
+                     \x20   unsafe {{ core::ptr::write(__fol_out, {raw}({call_args})) }}\n"
                 );
                 return Ok(format!(
-                    "    #[inline]\n    pub fn {name}({params}) -> ({}) {{\n{body}    }}\n",
-                    types_out
-                        .iter()
-                        .map(|ty| format!("{ty}, "))
-                        .collect::<String>(),
+                    "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
+                     pub fn {name}({params}{sep}__fol_out: *mut {out_type}) {{\n{body}    }}\n",
                     name = rust_param_name(&routine.fol_name),
+                    sep = if params.is_empty() { "" } else { ", " },
                 ));
             }
 
@@ -301,7 +290,7 @@ fn render_adapter(
                 ),
             };
             Ok(format!(
-                "    #[inline]\n    pub fn {}({params}){return_type} {{\n{body}    }}\n",
+                "{attributes}    #[inline]\n    pub fn {}({params}){return_type} {{\n{body}    }}\n",
                 rust_param_name(&routine.fol_name),
             ))
         }
@@ -331,7 +320,15 @@ fn render_adapter(
                 out_target(&interface.types, routine, index),
                 Some(AbiType::OpaqueHandle { .. })
             );
-            let out_argument = if out_is_handle {
+            // A record out-parameter is already the pointer the provider
+            // wants: the call site handed over the address of its own storage.
+            let out_is_record = matches!(
+                out_target(&interface.types, routine, index),
+                Some(AbiType::Record { .. })
+            );
+            let out_argument = if out_is_record {
+                "__fol_out"
+            } else if out_is_handle {
                 "core::ptr::addr_of_mut!(__fol_out).cast()"
             } else {
                 "&mut __fol_out"
@@ -351,43 +348,31 @@ fn render_adapter(
                 .collect::<Vec<_>>()
                 .join(" | ");
 
-            // A record out-parameter is its own shape: the storage is the
-            // provider's own struct, built here because FOL's has FOL's
-            // layout, and the fields come back as a tuple the call site
-            // rebuilds from.
-            if let Some((record, fields)) = out_record(&interface.types, routine, index) {
-                let mut field_types = Vec::with_capacity(fields.len());
-
-                let mut read_back = Vec::with_capacity(fields.len());
-                let mut leaves = Vec::new();
-                read_back_record(&interface.types, "__fol_out", &fields, &mut leaves);
-                for (path, type_id) in &leaves {
-                    field_types.push(rust_scalar(&interface.types, *type_id, &routine.symbol)?);
-                    read_back.push(path.clone());
-                }
-                let zeroed = default_record(&interface.types, &record, &fields);
-
+            // A record out-parameter is written straight into storage the call
+            // site owns: FOL's twin has the provider's layout, so its address
+            // is the address C wants. The provider writes on every code; the
+            // call site reads the value back only on one the overlay called
+            // success, which is what the `Result` below decides.
+            if let Some(AbiType::Record { name: record, .. }) =
+                out_target(&interface.types, routine, index)
+            {
+                let out_type = fol_abi::record_layout_alias(record);
                 let body = format!(
-                    "        let mut __fol_out = {zeroed};\n\
-                     \x20       // SAFETY: `{raw}` is the LINC-certified declaration of a symbol\n\
-                     \x20       // this provider defines. `__fol_out` is a live local of the\n\
-                     \x20       // provider's own record type, so the address handed over is\n\
-                     \x20       // valid and aligned for the whole call, and its fields are\n\
-                     \x20       // read below only on a status the overlay called success.\n\
+                    "        // SAFETY: `{raw}` is the LINC-certified declaration of a symbol\n\
+                     \x20       // this provider defines. `__fol_out` is the address of a live\n\
+                     \x20       // FOL local layout-identical to this record; the generated call\n\
+                     \x20       // site is the only caller and takes that address itself.\n\
                      \x20       let __fol_status = unsafe {{ {raw}({call_args}) }};\n\
                      \x20       match __fol_status {{\n\
-                     \x20           {success_arms} => Ok(({})),\n\
+                     \x20           {success_arms} => Ok(()),\n\
                      \x20           other => Err(other),\n\
-                     \x20       }}\n",
-                    read_back.join(", "),
+                     \x20       }}\n"
                 );
                 return Ok(format!(
-                    "    #[inline]\n    pub fn {name}({params}) -> Result<({}), {status_type}> {{\n{body}    }}\n",
-                    field_types
-                        .iter()
-                        .map(|ty| format!("{ty}, "))
-                        .collect::<String>(),
+                    "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
+                     pub fn {name}({params}{sep}__fol_out: *mut {out_type}) -> Result<(), {status_type}> {{\n{body}    }}\n",
                     name = rust_param_name(&routine.fol_name),
+                    sep = if params.is_empty() { "" } else { ", " },
                 ));
             }
 
@@ -396,7 +381,7 @@ fn render_adapter(
             // linked without the runtime, and the call site converts. That
             // keeps the adapter layer dependency-free.
             Ok(format!(
-                "    #[inline]\n\
+                "{attributes}    #[inline]\n\
                  \x20   pub fn {name}({params}) -> Result<{out_type}, {status_type}> {{\n\
                  \x20       let mut __fol_out: {out_type} = Default::default();\n\
                  \x20       // SAFETY: `{raw}` is the LINC-certified declaration of a symbol\n\
@@ -422,10 +407,10 @@ fn render_adapter(
 
 /// The record a parameter carries: by value, or behind a `const` pointer.
 ///
-/// Both arrive as fields and are rebuilt here, for the same reason -- FOL's
-/// struct has FOL's layout, so the address C receives has to be one this
-/// adapter made. The only difference is whether the rebuilt struct is passed
-/// or lent.
+/// Both arrive as an address -- FOL's struct for the record is `repr(C)` and
+/// pinned to the provider's offsets, so the address of FOL's value is the
+/// address C wants. The only difference is whether that address is read
+/// through for a by-value call, or handed on as the pointer C asked for.
 fn record_behind(
     types: &AbiTypeTable,
     type_id: AbiTypeId,
@@ -615,77 +600,6 @@ fn out_target<'a>(
     types.get(*target)
 }
 
-/// The record an out-parameter writes, when it writes one.
-///
-/// `stat(path, &st)` is the shape, and it is the other half of the record
-/// rule the input direction already follows: FOL's struct has FOL's layout, so
-/// the storage C writes into has to be one this adapter made, and the fields
-/// are what cross. Sorted by name for the same reason the input path sorts
-/// them -- the call site rebuilds from this order, and declaration order is not
-/// something both sides can agree on without saying so.
-/// The provider's struct with every scalar at its default, nested included.
-///
-/// Built explicitly rather than derived: this crate does not control GERC's
-/// projected types and cannot require `Default` of them, and a `zeroed()`
-/// would be an assumption about padding nobody stated.
-fn default_record(types: &AbiTypeTable, record: &str, fields: &[fol_abi::AbiField]) -> String {
-    let assigned = fields
-        .iter()
-        .map(|field| {
-            let value = match types.get(field.type_id) {
-                Some(AbiType::Record {
-                    name: nested,
-                    fields: inner,
-                }) => default_record(types, nested, inner),
-                _ => "Default::default()".to_string(),
-            };
-            format!("{}: {value}", rust_param_name(&field.name))
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "{}::{record} {{ {assigned} }}",
-        crate::anchor::H7_RAW_CRATE_NAME
-    )
-}
-
-/// Every scalar the out record hands back, in the flattening's order.
-fn read_back_record(
-    types: &AbiTypeTable,
-    prefix: &str,
-    fields: &[fol_abi::AbiField],
-    out: &mut Vec<(String, AbiTypeId)>,
-) {
-    let mut ordered: Vec<&fol_abi::AbiField> = fields.iter().collect();
-    ordered.sort_by(|left, right| left.name.cmp(&right.name));
-    for field in ordered {
-        let path = format!("{prefix}.{}", rust_param_name(&field.name));
-        match types.get(field.type_id) {
-            Some(AbiType::Record { fields, .. }) => {
-                read_back_record(types, &path, fields, out);
-            }
-            _ => out.push((path, field.type_id)),
-        }
-    }
-}
-
-fn out_record(
-    types: &AbiTypeTable,
-    routine: &ImportedRoutine,
-    index: usize,
-) -> Option<(String, Vec<fol_abi::AbiField>)> {
-    let parameter = &routine.parameters[index];
-    let Some(AbiType::Pointer { target, .. }) = types.get(parameter.type_id) else {
-        return None;
-    };
-    let Some(AbiType::Record { name, fields }) = types.get(*target) else {
-        return None;
-    };
-    let mut ordered = fields.clone();
-    ordered.sort_by(|left, right| left.name.cmp(&right.name));
-    Some((name.clone(), ordered))
-}
-
 fn out_pointee(
     types: &AbiTypeTable,
     routine: &ImportedRoutine,
@@ -699,41 +613,6 @@ fn out_pointee(
         });
     };
     rust_scalar(types, *target, &routine.symbol)
-}
-
-/// Rebuild the provider's struct from the flattened parameters.
-///
-/// Recursive for the same reason the flattening is: a field that is itself a
-/// record has its own fields on the wire, and the struct C receives has to be
-/// whole again before the address is taken. Field *names* here are the
-/// provider's own, so the assignment order in the literal is irrelevant --
-/// only the parameter paths have to match the flattening, and both are built
-/// from the same walk.
-fn rebuild_record(
-    types: &AbiTypeTable,
-    prefix: &str,
-    record: &str,
-    fields: &[fol_abi::AbiField],
-) -> String {
-    let assigned = fields
-        .iter()
-        .map(|field| {
-            let path = format!("{prefix}__{}", field.name);
-            let value = match types.get(field.type_id) {
-                Some(AbiType::Record {
-                    name: nested,
-                    fields: inner,
-                }) => rebuild_record(types, &path, nested, inner),
-                _ => rust_param_name(&path),
-            };
-            format!("{}: {value}", rust_param_name(&field.name))
-        })
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "{}::{record} {{ {assigned} }}",
-        crate::anchor::H7_RAW_CRATE_NAME
-    )
 }
 
 /// One argument as it is passed to the raw provider.
@@ -761,20 +640,19 @@ fn cast_argument(
     let name = rust_param_name(&parameter.name);
     match types.get(parameter.type_id) {
         Some(AbiType::OpaqueHandle { .. }) => format!("{name} as *mut _"),
-        // Rebuilt field by field, never transmuted -- the same rule the export
-        // wrapper follows in the other direction. A `const` pointer to a
-        // record is the same rebuild, lent rather than passed.
+        // The address FOL handed over is an address of the provider's own
+        // struct: FOL's twin is `repr(C)` and pinned to GERC's offsets field by
+        // field at compile time. A `const` pointer parameter is that address;
+        // a by-value one is a bitwise read through it.
         _ if record_behind(types, parameter.type_id).is_some() => {
-            let (record, fields, behind_pointer) =
-                record_behind(types, parameter.type_id).expect("checked");
-            let built = rebuild_record(types, &parameter.name, record, fields);
-            // A temporary lives to the end of the enclosing statement, which
-            // is the raw call itself -- so the provider reads it for exactly
-            // as long as it is entitled to.
+            let (_, _, behind_pointer) = record_behind(types, parameter.type_id).expect("checked");
             if behind_pointer {
-                format!("&{built}")
+                name
             } else {
-                built
+                // SAFETY: `{name}` is the address of a live FOL local whose
+                // type is layout-identical to this record; the generated call
+                // site is its only caller and takes that address itself.
+                format!("unsafe {{ core::ptr::read({name}) }}")
             }
         }
         // A callback and its context both already have the provider's own
@@ -875,15 +753,14 @@ fn rust_scalar(
             },
             rust_scalar(types, *element, symbol)?
         ),
-        // A record parameter never reaches here -- it is flattened into its
-        // fields before this is called -- so a record in this position is a
-        // result, and returning one would mean handing back the provider's own
-        // struct, which nothing on FOL's side can name.
-        AbiType::Record { .. } => {
-            return Err(AdapterError::UnsupportedType {
-                symbol: symbol.to_string(),
-                detail: "a record type".to_string(),
-            })
+        // The provider's own struct, under the name this module re-exports it
+        // as. A record crosses by address, so this is the pointee spelled
+        // behind `*const` and `*mut` -- never a value the adapter builds.
+        AbiType::Record { name, .. } => fol_abi::record_layout_alias(name),
+        // Inline elements, the same `[T; N]` on both sides; only ever reached
+        // as part of a record's spelling, since a record crosses by address.
+        AbiType::Array { element, len } => {
+            format!("[{}; {len}]", rust_scalar(types, *element, symbol)?)
         }
         // Rendered as GERC projects a C function pointer, with the context
         // restored at the front: the canonical shape puts it first, and the
@@ -1217,14 +1094,15 @@ mod tests {
     }
 
     /// A shape with no handle role behind it is still refused by name.
-    /// A record result crosses as its fields, in the flattening's order.
+    /// A record result is written into storage the call site owns.
     ///
     /// This lane used to assert the opposite -- that an aggregate result was
-    /// refused rather than guessed at. The refusal was right while there was
-    /// no way to hand one back; the fields are the way, and they are the same
-    /// ones a record *argument* travels as.
+    /// refused rather than guessed at -- and then, for a while, that it
+    /// crossed as a tuple of its fields. It crosses by address now: the
+    /// adapter writes the provider's struct through a pointer the call site
+    /// hands it, into FOL storage whose layout is pinned to the provider's.
     #[test]
-    fn a_record_result_crosses_as_its_fields() {
+    fn a_record_result_is_written_through_an_out_pointer() {
         let mut interface = scalar_interface();
         let scalar = interface
             .types
@@ -1246,13 +1124,25 @@ mod tests {
 
         let rendered = render_adapter_module(&interface, "fol_raw", &Default::default())
             .expect("a record result renders");
+        // The provider's type is re-exported once, for the layout assertion.
         assert!(
-            rendered.contains("pub fn add_one(value: i32) -> (i32, i32, )"),
+            rendered.contains("pub use fol_raw::Point as __fol_record__Point;"),
             "got:\n{rendered}"
         );
-        // Sorted by name, so `x` precedes `y` however the header declared them.
         assert!(
-            rendered.contains("(__fol_result.x, __fol_result.y)"),
+            rendered.contains("pub fn add_one(value: i32, __fol_out: *mut __fol_record__Point)"),
+            "got:\n{rendered}"
+        );
+        assert!(
+            rendered.contains("core::ptr::write(__fol_out, fol_raw::c_math_add_one(value))"),
+            "got:\n{rendered}"
+        );
+        // Dereferencing a raw pointer argument is exactly what the module's
+        // denial exists to catch, so the lift has to be on this function.
+        assert!(
+            rendered.contains(
+                "#[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    pub fn add_one("
+            ),
             "got:\n{rendered}"
         );
     }

@@ -538,8 +538,60 @@ pub fn render_record_definition(
     } else {
         String::new()
     };
+    // A record mounted from a C header gets C's layout, because the provider
+    // reads it at C's offsets. The fields are already in declaration order by
+    // the time they reach here, which is the other half of that promise --
+    // `repr(C)` on a reordered struct would be a different struct with the
+    // same name.
+    //
+    // Only imported records: FOL's own are Rust's to lay out, and pinning them
+    // would forbid rearrangements the language is entitled to make.
+    let (layout, layout_assertion) = match type_table.get(type_decl.runtime_type) {
+        Some(fol_lower::LoweredType::ForeignRecord { alias, name, .. }) => {
+            // Checked, not argued. `repr(C)` plus declaration order should
+            // reproduce what GERC measured, and "should" is not a thing to
+            // hand C an address on: this compares the two real types and fails
+            // the build if they ever disagree.
+            let provider = format!(
+                "{}::{}::{}",
+                crate::mangle::FOREIGN_ADAPTER_CRATE,
+                crate::mangle::foreign_adapter_module_name(alias),
+                fol_abi::record_layout_alias(name),
+            );
+            // Per field, not just the whole: size and alignment agree between
+            // two structs whose fields are in a different order, so checking
+            // only those would pass a transposition -- the one failure this
+            // boundary has actually produced before. `offset_of!` on each
+            // field is the check that cannot.
+            let offsets = fields
+                .iter()
+                .map(|field| {
+                    let field_name = crate::escape_rust_field_ident(&field.name);
+                    format!(
+                        "const _: () = assert!(\n    \
+                         core::mem::offset_of!({type_name}, {field_name})\n        \
+                         == core::mem::offset_of!({provider}, {field_name}),\n    \
+                         \"imported record '{name}' puts field '{}' at a different offset than \
+                         the C header measured\"\n);\n",
+                        field.name
+                    )
+                })
+                .collect::<String>();
+            let assertion = format!(
+                "const _: () = assert!(\n    \
+                 core::mem::size_of::<{type_name}>() == core::mem::size_of::<{provider}>(),\n    \
+                 \"imported record '{name}' does not have the size the C header measured\"\n);\n\
+                 const _: () = assert!(\n    \
+                 core::mem::align_of::<{type_name}>() == core::mem::align_of::<{provider}>(),\n    \
+                 \"imported record '{name}' does not have the alignment the C header measured\"\n);\n\
+                 {offsets}"
+            );
+            ("#[repr(C)]\n", assertion)
+        }
+        _ => ("", String::new()),
+    };
     Ok(format!(
-        "{derives}\npub struct {type_name} {{\n{rendered_fields}\n}}\n{default_impl}"
+        "{derives}\n{layout}pub struct {type_name} {{\n{rendered_fields}\n}}\n{default_impl}{layout_assertion}"
     ))
 }
 

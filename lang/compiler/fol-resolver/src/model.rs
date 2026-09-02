@@ -139,6 +139,13 @@ pub struct ForeignHandleBinding {
 pub struct ForeignRecordBinding {
     pub alias: String,
     pub name: String,
+    /// The C declaration order of this record's fields.
+    ///
+    /// Carried because the checked type loses it: `CheckedType::Record` keys
+    /// its fields by name, and the offsets a C struct has are decided by the
+    /// order they were written in. A record mounted from a header is emitted
+    /// with C's layout, so that order has to survive to the backend.
+    pub field_order: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

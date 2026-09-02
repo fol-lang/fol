@@ -470,21 +470,41 @@ pub fn render_core_instruction_in_workspace(
                             "{address}, rt::require_buffer_length({slice}.len(), {symbol:?})"
                         ));
                     }
-                    // A record is passed as its fields, matching the adapter,
-                    // which rebuilds the provider's struct from them -- and
-                    // lends it, when C asked for a `const` pointer. FOL's
-                    // struct has FOL's layout, so handing it over directly
-                    // would be handing C a value it cannot read.
-                    if let Some(fol_lower::LoweredType::ForeignRecord { fields, .. }) = routine
+                    // A record is passed by address. FOL's struct for it is
+                    // `repr(C)` in declaration order and pinned to GERC's
+                    // offsets field by field, so the address of FOL's own
+                    // value is an address of the provider's struct: nothing is
+                    // copied, rebuilt, or flattened. A borrowed local already
+                    // is that address; an owned one has it taken here.
+                    let local_type = routine
                         .locals
                         .get(*arg)
                         .and_then(|local| local.type_id)
-                        .and_then(|type_id| type_table.get(type_id))
-                    {
-                        let base = rendered.trim_end_matches(".clone()").to_string();
-                        let mut places = Vec::new();
-                        foreign_record_places(type_table, &base, fields, &mut places);
-                        return Ok(places.join(", "));
+                        .and_then(|type_id| type_table.get(type_id));
+                    let (record, borrowed) = match local_type {
+                        Some(fol_lower::LoweredType::ForeignRecord { alias, name, .. }) => {
+                            (Some((alias, name)), false)
+                        }
+                        Some(fol_lower::LoweredType::Borrowed { inner, .. }) => {
+                            match type_table.get(*inner) {
+                                Some(fol_lower::LoweredType::ForeignRecord {
+                                    alias, name, ..
+                                }) => (Some((alias, name)), true),
+                                _ => (None, false),
+                            }
+                        }
+                        _ => (None, false),
+                    };
+                    if let Some((alias, name)) = record {
+                        let local = render_local_name(package_identity, routine, *arg)?;
+                        let raw = format!(
+                            "{}::{}::{}",
+                            crate::mangle::FOREIGN_ADAPTER_CRATE,
+                            crate::mangle::foreign_adapter_module_name(alias),
+                            fol_abi::record_layout_alias(name),
+                        );
+                        let address = if borrowed { local } else { format!("&{local}") };
+                        return Ok(format!("({address}) as *const _ as *const {raw}"));
                     }
                     Ok(match handle_passing(type_table, routine, *arg) {
                         Some(HandlePassing::Owned) => format!("{rendered}.into_raw()"),
@@ -565,43 +585,64 @@ pub fn render_core_instruction_in_workspace(
                      __fol_handle }}"
                 )
             };
-            // A record out-parameter arrives as a tuple of its fields, sorted
-            // by name, because FOL's struct has FOL's layout and the adapter
-            // is linked without the runtime. Rebuilding here is the mirror of
-            // the argument path, which passes a record as its fields for the
-            // same reason.
-            let ok_record = instruction
+            // A record result -- returned by value, or written through a
+            // status out-parameter -- lands in storage this frame owns. The
+            // adapter takes the address of a FOL local whose layout is pinned
+            // to the provider's, writes through it, and the value is read
+            // back from there. Nothing is rebuilt, and the adapter never
+            // names FOL's type.
+            let record_result = instruction
                 .result
                 .and_then(|result_id| routine.locals.get(result_id))
                 .and_then(|local| local.type_id)
                 .and_then(|type_id| match type_table.get(type_id) {
-                    Some(fol_lower::LoweredType::ForeignRecord { fields, .. }) => {
-                        Some((type_id, fields.clone()))
+                    Some(fol_lower::LoweredType::ForeignRecord { alias, name, .. }) => {
+                        Some((type_id, alias.clone(), name.clone()))
                     }
                     _ => None,
                 });
+            let record_slot = match &record_result {
+                Some((type_id, alias, name)) => {
+                    let fol_type = crate::types::render_rust_type_in_workspace(
+                        workspace, type_table, *type_id,
+                    )?;
+                    let raw = format!(
+                        "{}::{}::{}",
+                        crate::mangle::FOREIGN_ADAPTER_CRATE,
+                        crate::mangle::foreign_adapter_module_name(alias),
+                        fol_abi::record_layout_alias(name),
+                    );
+                    let sep = if rendered_args.is_empty() { "" } else { ", " };
+                    Some((
+                        format!("let mut __fol_rec: {fol_type} = Default::default();"),
+                        format!("{rendered_args}{sep}(&mut __fol_rec) as *mut _ as *mut {raw}"),
+                    ))
+                }
+                None => None,
+            };
             let expression = if error_type.is_some() {
-                let ok_value = if adopts_handle {
-                    adopt("__fol_ok")
-                } else if let Some((type_id, fields)) = &ok_record {
-                    let mut cursor = 0usize;
-                    rebuild_foreign_record(workspace, type_table, *type_id, fields, &mut cursor)?
+                if let Some((declare, args)) = &record_slot {
+                    // The provider wrote on every code; the value is taken
+                    // only on one the overlay called success.
+                    format!(
+                        "{{ {declare} match {callee_name}({args}) {{ \
+                         Ok(()) => rt::FolRecover::Ok(__fol_rec), \
+                         Err(__fol_err) => rt::FolRecover::Err(__fol_err) }} }}"
+                    )
                 } else {
-                    "__fol_ok".to_string()
-                };
-                format!(
-                    "match {callee_name}({rendered_args}) {{ \
-                     Ok(__fol_ok) => rt::FolRecover::Ok({ok_value}), \
-                     Err(__fol_err) => rt::FolRecover::Err(__fol_err) }}"
-                )
-            } else if let Some((type_id, fields)) = &ok_record {
-                // A by-value record result is the same tuple, without the
-                // carrier around it. Bound first so the rebuild reads each
-                // position once.
-                let mut cursor = 0usize;
-                let rebuilt =
-                    rebuild_foreign_record(workspace, type_table, *type_id, fields, &mut cursor)?;
-                format!("{{ let __fol_ok = {callee_name}({rendered_args}); {rebuilt} }}")
+                    let ok_value = if adopts_handle {
+                        adopt("__fol_ok")
+                    } else {
+                        "__fol_ok".to_string()
+                    };
+                    format!(
+                        "match {callee_name}({rendered_args}) {{ \
+                         Ok(__fol_ok) => rt::FolRecover::Ok({ok_value}), \
+                         Err(__fol_err) => rt::FolRecover::Err(__fol_err) }}"
+                    )
+                }
+            } else if let Some((declare, args)) = &record_slot {
+                format!("{{ {declare} {callee_name}({args}); __fol_rec }}")
             } else {
                 format!("{callee_name}({rendered_args})")
             };
@@ -2035,66 +2076,6 @@ enum HandlePassing {
 /// Read off the lowered type rather than the routine's ABI record, so the
 /// answer is the same one the emitted Rust type is built from and the two
 /// cannot disagree.
-/// Every scalar place a foreign record contributes, in the adapter's order.
-/// Rebuild FOL's record from the tuple the adapter returned.
-///
-/// The tuple is the flattening read back, so a nested field consumes as many
-/// positions as it contributes and the cursor walks the same order both sides
-/// built.
-fn rebuild_foreign_record(
-    workspace: Option<&LoweredWorkspace>,
-    type_table: &fol_lower::LoweredTypeTable,
-    type_id: fol_lower::LoweredTypeId,
-    fields: &[(String, fol_lower::LoweredTypeId)],
-    cursor: &mut usize,
-) -> BackendResult<String> {
-    let mut ordered: Vec<&(String, fol_lower::LoweredTypeId)> = fields.iter().collect();
-    ordered.sort_by(|left, right| left.0.cmp(&right.0));
-    let mut assigned = Vec::with_capacity(ordered.len());
-    for (name, field_type) in ordered {
-        let value = match type_table.get(*field_type) {
-            Some(fol_lower::LoweredType::ForeignRecord { fields, .. }) => {
-                rebuild_foreign_record(workspace, type_table, *field_type, fields, cursor)?
-            }
-            _ => {
-                let position = *cursor;
-                *cursor += 1;
-                format!("__fol_ok.{position}")
-            }
-        };
-        assigned.push(format!("{}: {value}", crate::escape_rust_field_ident(name)));
-    }
-    Ok(format!(
-        "{} {{ {} }}",
-        crate::types::render_rust_type_in_workspace(workspace, type_table, type_id)?,
-        assigned.join(", ")
-    ))
-}
-
-///
-/// Depth-first and sorted by name at each level, which is the contract the
-/// adapter's own flattening follows. The two lists line up positionally and
-/// nothing checks that at runtime, so both walks sort in the same place for
-/// the same reason: a mismatch is silent and transposes values.
-fn foreign_record_places(
-    type_table: &fol_lower::LoweredTypeTable,
-    base: &str,
-    fields: &[(String, fol_lower::LoweredTypeId)],
-    out: &mut Vec<String>,
-) {
-    let mut ordered: Vec<&(String, fol_lower::LoweredTypeId)> = fields.iter().collect();
-    ordered.sort_by(|left, right| left.0.cmp(&right.0));
-    for (name, type_id) in ordered {
-        let place = format!("{base}.{}", crate::escape_rust_field_ident(name));
-        match type_table.get(*type_id) {
-            Some(fol_lower::LoweredType::ForeignRecord { fields, .. }) => {
-                foreign_record_places(type_table, &place, fields, out);
-            }
-            _ => out.push(place),
-        }
-    }
-}
-
 fn handle_passing(
     type_table: &fol_lower::LoweredTypeTable,
     routine: &fol_lower::LoweredRoutine,

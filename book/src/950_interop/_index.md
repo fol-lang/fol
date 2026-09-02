@@ -378,28 +378,38 @@ status_error = [1]
 out = "out"
 ```
 
-The record comes back as FOL's own value. The adapter owns the provider's
-struct, hands over its address, and reads the fields only on a code the overlay
-called success — on any other code the storage is never touched, because an
+The record comes back as FOL's own value. The call site hands over the address
+of its own storage — FOL's struct has the provider's layout, checked at compile
+time — and the provider writes through it. The value is taken only on a code
+the overlay called success; on any other code it is discarded, because an
 unenumerated status means the provider did not say it wrote anything.
 
-This is the argument rule read backwards. A record *argument* crosses as its
-fields, and the adapter rebuilds the provider's struct to lend it, because
-FOL's struct has FOL's layout and the address C receives has to be one the
-adapter made. An out-parameter is the same fact in the other direction, and the
-fields are sorted by name on both sides — declaration order is not something
-two layers can agree on without saying so.
+A record crosses **by address**, in every direction. FOL's struct for an
+imported record is emitted `#[repr(C)]` with its fields in the header's
+declaration order, so the address of FOL's own value *is* an address of the
+provider's struct: an argument is passed as that address, an out-parameter is
+written through it, and a value returned by C is written into storage the call
+site owns. Nothing is copied field by field, nothing is rebuilt, and the
+adapter never names FOL's type.
 
-A field that is itself a struct crosses the same way, one level further down:
-the flattening is depth-first. `struct O { struct I inner; int x; }` reaches
-the adapter as `inner`'s fields followed by `x`, and the provider's struct is
-rebuilt whole before its address is taken.
+That is a promise about layout, and it is **checked rather than argued**. The
+adapter re-exports the provider's own struct, and the generated crate asserts
+its twin against it at compile time — size, alignment, and the offset of every
+field. Size and alignment alone would pass two structs whose fields were merely
+reordered, which is exactly the silent transposition this boundary produced
+once before; `offset_of!` per field is the check that cannot. A layout that
+drifted would fail the build naming the field, not hand C a wrong answer.
 
-Both walks sort by name **at every level**, and that is load-bearing rather
-than tidy. The two lists line up positionally and nothing checks it at runtime,
-so a walk that disagreed by one position would transpose values silently — which
-is what happened once, when the adapter took declaration order and the call site
-took FOL's sorted order.
+The declaration order is the part FOL's type system does not keep — a checked
+record keys its fields by name — so it is carried down from the header
+separately, for imported records only. FOL's own records stay Rust's to lay
+out.
+
+A field that is itself a **struct** needs nothing more: it is inline at its
+offset, with the same guarantee one level down. A field that is a fixed
+**array** needs nothing more either — `char name[256]` is 256 elements inline,
+which is what FOL's `arr[chr, 256]` is — and this is the reason the address
+route was worth building: no flattening could have carried it.
 
 An **anonymous** member is still refused, for a different reason. C makes its
 fields part of the outer struct, so `o.x` is valid there, while the projection
@@ -407,12 +417,9 @@ puts them behind a generated name that is a content hash: FOL's view of the
 struct would not be C's, and the name is not one a program could write. Give the
 member a name, or lift it into a named struct.
 
-A record **returned by value** comes back the same way — as its fields, rebuilt
-at the call site. `div()` is the shape, and every small point or pair type C
-hands back directly.
-
-An **array** field is also still refused. It needs a different mechanism rather
-than more of this one — `char name[256]` would flatten to 256 parameters.
+An array **parameter** is refused as before: it decays to a pointer whose
+length C does not carry, and that is a different shape from an array inside a
+record.
 
 ### Slots FOL does not pass
 

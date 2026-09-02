@@ -142,6 +142,10 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
         // No fields of its own: the kind is the whole fact. A copied string
         // has no mutability, because FOL never holds the provider's address.
         AbiType::CopiedString => {}
+        AbiType::Array { element, len } => {
+            fields.push(("element".to_string(), element.0.to_string()));
+            fields.push(("len".to_string(), len.to_string()));
+        }
         AbiType::OpaqueHandle { name } => {
             fields.push(("name".to_string(), quoted(name)));
         }
@@ -604,6 +608,15 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ManifestError> {
             },
         },
         "copied-string" => AbiType::CopiedString,
+        "array" => AbiType::Array {
+            element: read_type_index(entry.integer_field("element")?)?,
+            len: u64::try_from(entry.integer_field("len")?).map_err(|_| {
+                ManifestError::Json(JsonError::WrongType {
+                    field: "len".to_string(),
+                    expected: "an element count",
+                })
+            })?,
+        },
         "borrowed-slice" => AbiType::BorrowedSlice {
             element: read_type_index(entry.integer_field("element")?)?,
             mutability: match entry.string_field("mutability")? {
@@ -906,6 +919,7 @@ fn expand_type(id: AbiTypeId, table: &AbiTypeTable) -> String {
         }
         AbiType::CString { mutability } => format!("cstring({mutability:?})"),
         AbiType::CopiedString => "copied cstring".to_string(),
+        AbiType::Array { element, len } => format!("{}[{len}]", expand_type(*element, table)),
         AbiType::OpaqueHandle { name } => format!("handle {name}"),
         AbiType::Callback {
             parameters, result, ..
