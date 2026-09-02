@@ -190,9 +190,15 @@ address, and hands the fields back as a tuple that the call site rebuilds FOL's
 record from -- with the fields sorted by name on both sides, which is what a
 declaration order neither side can guess at requires.
 
-The status convention carries it, so the writes are only read on a code the
-overlay called success; on any other code the storage is never touched.
-`status_record_out_unsorted` pins the ordering with a struct declared
+An infallible out-parameter is even simpler now that records cross by address
+(B20): a routine taking `struct T *` gets a `[mut, bor]` of a FOL value, and
+the provider writes straight into it -- no status channel is needed to carry
+the writes back, because they were never anywhere else. `examples/v4_c_out_record`
+is that shape; `struct_by_mut_pointer` pins it in the corpus.
+
+The status convention carries the fallible case, so the writes are only read on
+a code the overlay called success; on any other code the storage is never
+touched. `status_record_out_unsorted` pins the ordering with a struct declared
 `{zebra, alpha}`, because an alphabetical fixture is exactly what hid a
 transposition in the argument direction for a whole milestone.
 
