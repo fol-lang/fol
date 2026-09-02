@@ -51,12 +51,21 @@ pub(crate) fn scan_complete_header(
             &directory,
             format!("system{index}"),
         )?);
-        // A root may reach files through a symlinked subdirectory whose real
-        // path is elsewhere -- Nix's glibc reaches the kernel's `<linux/*.h>`
-        // that way -- and PARC identifies a file by its real path. Each such
-        // target gets a mapping rule of its own, and only that: it is not an
-        // include root, or `<limits.h>` would find `linux/limits.h`.
-        for target in symlinked_subdirectories(&directory) {
+        system_roots.push(directory);
+    }
+    // A root may reach files through a symlinked subdirectory whose real
+    // path is elsewhere -- Nix's glibc reaches the kernel's `<linux/*.h>`
+    // that way -- and PARC identifies a file by its real path. Each such
+    // target gets a mapping rule of its own, and only that: it is not an
+    // include root, or `<limits.h>` would find `linux/limits.h`. A target
+    // already under some root is covered, and a second rule for it would
+    // make PARC refuse the mapping as ambiguous.
+    let mut mapped: Vec<PathBuf> = system_roots.clone();
+    for (index, directory) in system_roots.iter().enumerate() {
+        for target in symlinked_subdirectories(directory) {
+            if mapped.iter().any(|known| target.starts_with(known)) {
+                continue;
+            }
             let name = target
                 .file_name()
                 .map(|name| name.to_string_lossy().into_owned())
@@ -65,8 +74,8 @@ pub(crate) fn scan_complete_header(
                 &target,
                 format!("system{index}-{name}"),
             )?);
+            mapped.push(target);
         }
-        system_roots.push(directory);
     }
     let mapping = PathMapping::try_new(rules)?;
     let mut config =
