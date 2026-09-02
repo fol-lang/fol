@@ -408,7 +408,11 @@ adapter never names FOL's type.
 
 A mutable `struct T *` is an out-parameter the provider writes through: the
 routine gets a `[mut, bor]` of a FOL value, and the writes land in it -- the
-shape `stat` and `lua_getinfo` use. See `examples/v4_c_out_record`.
+shape `stat` and `lua_getinfo` use. An imported record whose field FOL cannot
+spell -- an opaque pointer, a wide char array -- is built with a **partial
+initializer**: FOL names the fields it can, and the rest default, because the
+value exists to be filled. This relaxation is imported-record-only; FOL's own
+records still require every field. See `examples/v4_c_out_record`.
 
 That is a promise about layout, and it is **checked rather than argued**. The
 adapter re-exports the provider's own struct, and the generated crate asserts

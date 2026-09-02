@@ -1,13 +1,16 @@
 // A C library that fills a caller-provided struct through a pointer.
 //
-// `scale` takes `struct Point *out` and writes both fields. That is the shape
+// `scale` takes `struct Point *out` and writes into it. That is the shape
 // `stat` and countless C APIs use: the caller owns the storage, the provider
-// writes into it. A record crosses by address, so FOL passes a mutable loan
-// of a value it owns:
+// writes. A record crosses by address, so FOL passes a mutable loan of a value
+// it owns:
 //
-//     bv::scale(4, [mut, bor]p);
+//     gm::scale(4, [mut, bor]p);
 //
-// and the provider's writes land in FOL's own `p`, which it then reads.
+// One field, `tag`, is a private pointer the provider sets and FOL never
+// reads -- an opaque pointer with no FOL literal. So the struct is built with
+// a *partial initializer*: FOL names the fields it can and the rest default,
+// because the value exists to be filled, not to be written by FOL.
 
 use std: pkg = {"std"};
 use gm: pkg = {"geom"};
