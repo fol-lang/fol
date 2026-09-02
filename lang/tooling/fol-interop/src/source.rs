@@ -51,6 +51,21 @@ pub(crate) fn scan_complete_header(
             &directory,
             format!("system{index}"),
         )?);
+        // A root may reach files through a symlinked subdirectory whose real
+        // path is elsewhere -- Nix's glibc reaches the kernel's `<linux/*.h>`
+        // that way -- and PARC identifies a file by its real path. Each such
+        // target gets a mapping rule of its own, and only that: it is not an
+        // include root, or `<limits.h>` would find `linux/limits.h`.
+        for target in symlinked_subdirectories(&directory) {
+            let name = target
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            rules.push(PathMappingRule::try_new(
+                &target,
+                format!("system{index}-{name}"),
+            )?);
+        }
         system_roots.push(directory);
     }
     let mapping = PathMapping::try_new(rules)?;
@@ -587,6 +602,30 @@ pub(crate) fn resolve_against(root: &Path, declared: &str) -> PathBuf {
     }
 }
 
+/// The real paths of a directory's immediate symlinked subdirectories that
+/// lie outside it. Unreadable entries are skipped: a root that cannot be
+/// listed still works for every file reached directly.
+fn symlinked_subdirectories(directory: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(directory) else {
+        return Vec::new();
+    };
+    let mut targets = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if !path.is_symlink() {
+            continue;
+        }
+        let Ok(target) = std::fs::canonicalize(&path) else {
+            continue;
+        };
+        if target.is_dir() && !target.starts_with(directory) {
+            targets.push(target);
+        }
+    }
+    targets.sort();
+    targets
+}
+
 pub(crate) fn canonical_directory(path: &Path) -> Result<PathBuf, InteropSourceError> {
     if !path.is_absolute() {
         return Err(InteropSourceError::InvalidPackageRoot(path.to_owned()));
@@ -940,6 +979,58 @@ mod tests {
                 .iter()
                 .any(|file| file.logical_path == "package/header.h"),
             "the entry header should keep its logical identity"
+        );
+    }
+
+    /// A system root may reach files through a symlinked subdirectory whose
+    /// real path is outside it -- Nix's glibc reaches `<linux/*.h>` that way --
+    /// and PARC names a file by its real path. Without a rule for the target
+    /// the scan died with "outside every configured mapping root".
+    #[test]
+    fn accepts_a_system_root_reached_through_a_symlinked_subdirectory() {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let scratch = std::env::temp_dir().join(format!(
+            "fol-interop-symlink-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let package = scratch.join("package");
+        let sdk = scratch.join("sdk");
+        let kernel = scratch.join("kernel").join("linux");
+        fs::create_dir_all(&package).unwrap();
+        fs::create_dir_all(&sdk).unwrap();
+        fs::create_dir_all(&kernel).unwrap();
+        fs::write(kernel.join("limits.h"), b"#define PATH_MAX 4096\n").unwrap();
+        std::os::unix::fs::symlink(&kernel, sdk.join("linux")).unwrap();
+        fs::write(
+            package.join("header.h"),
+            b"#include <linux/limits.h>\nint inside(void);\n",
+        )
+        .unwrap();
+
+        let search = HeaderSearch {
+            system_include_roots: vec![sdk.display().to_string()],
+            ..HeaderSearch::default()
+        };
+        let scanned = scan_complete_header(
+            &package,
+            &package.join("header.h"),
+            &crate::toolchain::tests::synthetic_target(),
+            None,
+            &search,
+        );
+        fs::remove_dir_all(&scratch).unwrap();
+
+        let scanned = scanned.unwrap_or_else(|error| {
+            panic!("a header reached through a symlinked subdirectory should scan: {error}")
+        });
+        assert!(
+            scanned
+                .source()
+                .files()
+                .iter()
+                .any(|file| file.logical_path.ends_with("limits.h")),
+            "the symlinked header should have a logical identity"
         );
     }
 }
