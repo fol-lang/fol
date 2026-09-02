@@ -761,6 +761,25 @@ pub(crate) fn type_ownership_op(
                     ),
                 ));
             }
+            // §5.3: a closure whose environment holds loans is a local,
+            // nonescaping value. An ownership operation is how it would leave
+            // -- into a record, a call, a task -- so the operation itself is
+            // refused, with the same words every other egress uses.
+            if let Some(symbol) = operand_symbol.filter(|symbol| typed.is_bor_env_closure(*symbol))
+            {
+                let name = resolved
+                    .symbol(symbol)
+                    .map(|symbol| symbol.name.as_str())
+                    .unwrap_or("<unknown>");
+                return Err(with_node_origin(
+                    resolved,
+                    node,
+                    TypecheckErrorKind::Ownership,
+                    format!(
+                        "closure '{name}' holds borrowed captures and cannot escape its scope; call it locally, or capture with '[cpy]' or '[cln]'"
+                    ),
+                ));
+            }
         }
     }
 
