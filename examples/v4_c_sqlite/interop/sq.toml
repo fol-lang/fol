@@ -79,3 +79,14 @@ handle_role = "borrows"
 [routine.sqlite3_libversion]
 error = "infallible"
 string_result = true
+
+# A hook SQLite keeps and invokes from later calls -- here from every step of
+# a statement. Its parameters are unnamed in the header, so the overlay names
+# them by position: the connection keeps the closure, and `arg3` is the
+# `void *` SQLite hands back on every invocation, which is how it is found.
+[routine.sqlite3_progress_handler]
+error = "infallible"
+handle_borrows = ["arg0"]
+callback = "arg2"
+callback_context = "arg3"
+callback_kept_by = "arg0"

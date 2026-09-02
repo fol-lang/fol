@@ -174,9 +174,9 @@ fn fol_queries_a_real_sqlite_database_and_closes_it() {
     let (ok, output) = run_folc(&root, &compiler, &temp, BIND_ARGS);
     assert!(ok, "binding real SQLite should succeed:\n{output}");
     assert!(
-        output.contains("bound 9 routine(s)"),
+        output.contains("bound 10 routine(s)"),
         "both domains -- produce, borrow, consume, and a prepare that spans them \
-         -- should bind, and so should the two that return text:\n{output}"
+         -- should bind, and so should the two that return text and the kept hook:\n{output}"
     );
 
     let (_, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
@@ -192,6 +192,10 @@ fn fol_queries_a_real_sqlite_database_and_closes_it() {
             "a borrowed handle should read zero changes on a fresh connection",
         ),
         ("42", "SELECT 6*7 should reach FOL as 42"),
+        (
+            "9",
+            "the progress handler SQLite kept should fire from inside the step",
+        ),
         (
             "near \"FROM\": syntax error",
             "SQLite's own error text should reach FOL as a string it owns",

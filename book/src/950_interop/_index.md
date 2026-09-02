@@ -679,7 +679,9 @@ provider hands back to find the closure by. A provider that keeps its context
 somewhere other than the call that installs the callback — expat's
 `XML_SetUserData` — is not yet importable.
 
-See `examples/v4_c_callback_kept`.
+See `examples/v4_c_callback_kept`, and `examples/v4_c_sqlite`, whose progress
+handler is one: SQLite keeps it on the connection and fires it from inside
+`sqlite3_step`.
 
 ## Verification commands
 

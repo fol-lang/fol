@@ -48,6 +48,16 @@ fun[] main(): int / str = {
         * { std::io::echo_int(0); }
     };
 
+    // A hook SQLite keeps. `sqlite3_progress_handler` installs it and returns;
+    // SQLite invokes it from inside the `sqlite3_step` below, once per virtual
+    // machine instruction. The overlay names the connection as the keeper, so
+    // the closure lives until `sqlite3_close` and is found through the
+    // context SQLite hands back -- there is no call window to fall out of.
+    sq::sqlite3_progress_handler([bor]db, 1, fun(): int[32] = {
+        std::io::echo_int(9);
+        return 0;
+    });
+
     // Two domains in one call. `db` is lent for the duration; `st` is a new
     // linear resource this routine now owes a release for. `-1` is SQLite's
     // "read to the terminating NUL".
