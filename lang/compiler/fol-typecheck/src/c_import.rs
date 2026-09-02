@@ -392,6 +392,28 @@ fn checked_type_for(
             .type_table_mut()
             .intern(CheckedType::Vector { element_type }));
     }
+    // An address FOL holds without reading: a record's private pointer, a
+    // function pointer a provider hands back. A raw pointer at nothing, which
+    // FOL can carry and hand back and never dereference.
+    if let AbiType::Pointer {
+        target, mutability, ..
+    } = abi_type
+    {
+        if matches!(types.get(*target), Some(AbiType::Void)) {
+            let mutable = matches!(mutability, fol_abi::AbiMutability::Mutable);
+            let never = typed
+                .type_table_mut()
+                .intern(CheckedType::Builtin(BuiltinType::Never));
+            return Ok(typed.type_table_mut().intern(CheckedType::Pointer {
+                target: never,
+                shared: false,
+                weak: false,
+                sync: false,
+                raw: true,
+                mutable,
+            }));
+        }
+    }
     // A fixed array field is FOL's `arr[T, N]`: the same `N` elements inline,
     // at the same offset, so the record it sits in still crosses by address.
     if let AbiType::Array { element, len } = abi_type {

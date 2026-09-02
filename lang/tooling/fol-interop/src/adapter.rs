@@ -763,6 +763,19 @@ fn rust_scalar(
                 fol_abi::AbiMutability::Mutable => "mut",
             }
         ),
+        // An address token: a record's private pointer or a function pointer
+        // handed back. The adapter passes it through as the bare address it is.
+        AbiType::Pointer {
+            target, mutability, ..
+        } if matches!(types.get(*target), Some(AbiType::Void)) => {
+            format!(
+                "*{} core::ffi::c_void",
+                match mutability {
+                    fol_abi::AbiMutability::Const => "const",
+                    fol_abi::AbiMutability::Mutable => "mut",
+                }
+            )
+        }
         // FOL's own string, not an address. This is the one place the adapter
         // hands back an owned value: the bytes are read and copied before the
         // call returns, so nothing FOL holds points into the provider.

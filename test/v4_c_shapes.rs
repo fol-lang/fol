@@ -456,10 +456,11 @@ const SHAPES: &[Shape] = &[
     Shape { name: "struct_enum_field", verdict: Verdict::Binds, overlay: INFALLIBLE,
         header: "enum E { A }; struct S { enum E e; }; int32_t probe(struct S s);",
         defs: "int32_t probe(struct S s){ return (int32_t)s.e; }" },
-    Shape { name: "struct_function_pointer_field",
-        verdict: Verdict::Refused("function pointer"), overlay: INFALLIBLE,
-        header: "struct V { int32_t (*f)(void *); }; int32_t probe(struct V v);",
-        defs: "int32_t probe(struct V v){ (void)v; return 0; }" },
+    // A struct field that is a function pointer -- `sqlite3_vfs`'s methods --
+    // is an address the record carries and FOL never calls.
+    Shape { name: "struct_function_pointer_field", verdict: Verdict::Binds, overlay: INFALLIBLE,
+        header: "struct V { int32_t a; int32_t (*f)(void *); int32_t b; }; int32_t probe(const struct V *v);",
+        defs: "int32_t probe(const struct V *v){ return v->a + v->b; }" },
     Shape { name: "struct_self_referential",
         verdict: Verdict::Refused("refers to itself"), overlay: INFALLIBLE,
         header: "struct N { struct N *next; int32_t v; }; int32_t probe(struct N *n);",
@@ -511,9 +512,9 @@ const SHAPES: &[Shape] = &[
                   callback_context = \"none\"\n",
         header: "int32_t probe(int32_t (*f)(int32_t));",
         defs: "int32_t probe(int32_t (*f)(int32_t)){ return f(1); }" },
-    // Undeclared, it is still a bare function pointer and still refused: the
-    // declaration is what says the provider has no context, rather than the
-    // overlay having forgotten to name one.
+    // Undeclared, a function pointer PARAMETER is still refused: the adapter
+    // could hand the provider an address only by reinterpreting it, and this
+    // tree has no transmute. Only a result or a field is an address token.
     Shape { name: "callback_no_context_undeclared",
         verdict: Verdict::Refused("function pointer"), overlay: INFALLIBLE,
         header: "int32_t probe(int32_t (*f)(int32_t));",
@@ -688,6 +689,13 @@ const SHAPES: &[Shape] = &[
                   callback_context = \"c\"\ncallback_strings = [1]\n",
         header: "int32_t probe(int32_t (*f)(void *, const char *), int32_t (*g)(void *), void *c);",
         defs: "int32_t probe(int32_t (*f)(void*,const char*), int32_t (*g)(void*), void *c){ return f(c,\"x\") + g(c); }" },
+
+    // ---- opaque address tokens -------------------------------------------
+    // A record's private pointer -- `lua_Debug`'s `struct CallInfo *` -- is a
+    // field with an address and a size FOL never reads through.
+    Shape { name: "record_opaque_pointer_field", verdict: Verdict::Binds, overlay: INFALLIBLE,
+        header: "struct Priv; struct R { int32_t a; struct Priv *p; int32_t b; }; int32_t probe(const struct R *r);",
+        defs: "int32_t probe(const struct R *r){ return r->a + r->b; }" },
 
     // ---- refused for stated reasons --------------------------------------
     Shape { name: "variadic",

@@ -209,8 +209,17 @@ callback shape. What is still refused, rather than approximated:
 
 - **Importing** a self-referential struct's pointed-to type. The pointer
   crosses as an opaque handle; the shape behind it does not.
+- A struct field that is a pointer at something FOL cannot read -- an
+  incomplete type, or a function pointer -- crosses as an address token: the
+  record carries it at its offset, and FOL hands it back without reading it.
+  `lua_Debug`'s private `CallInfo *` and `sqlite3_vfs`'s method pointers are
+  the shape.
 - Variadics, bitfields, packed and flexible-array members, unions, C++
   linkage, and unknown calling conventions.
+- A function pointer as a *parameter* or a *result*: the adapter could hand
+  the provider an address only by reinterpreting it, and this tree has no
+  transmute. As a struct field it crosses as an address token FOL carries and
+  never calls.
 - Adopting a provider's allocation rather than copying it: FOL's allocator did
   not make it and must not free it.
 - Raw pointers in an ordinary export: a raw pointer with no declared ownership

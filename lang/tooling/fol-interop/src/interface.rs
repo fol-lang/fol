@@ -1605,6 +1605,20 @@ fn project_record_fields(
         // a pointer, and `project_type` still refuses that -- which is why the
         // field is recognised here, before the general projection sees it.
         let type_id = match resolve_alias(field.ty(), &shapes.aliases).kind() {
+            // A pointer at something FOL cannot read through -- an incomplete
+            // type, or `void` -- is still a field with an address and a size.
+            // It crosses as an opaque token the record carries and FOL never
+            // dereferences, which is what `lua_Debug`'s private pointer is.
+            RustTypeKind::Pointer(target) if pointee_is_opaque(target, shapes) => {
+                let token = opaque_token(types, !target.qualifiers().is_const);
+                types.intern(token)
+            }
+            // A function pointer field -- `sqlite3_vfs`'s methods -- is an address
+            // the provider reads and FOL never calls.
+            RustTypeKind::FunctionPointer { .. } => {
+                let token = opaque_token(types, true);
+                types.intern(token)
+            }
             RustTypeKind::FixedArray { element, elements } => {
                 let element = project_type(
                     symbol,
@@ -1710,6 +1724,10 @@ fn project_type(
                 destructor: None,
             }
         }
+        // As a parameter a function pointer is refused: the adapter could hand
+        // the provider an address only by reinterpreting it, and this tree
+        // contains no transmute. As a result or a field it is an address FOL
+        // holds and hands back -- see `project_result_type` and the fields.
         RustTypeKind::FunctionPointer { .. } => {
             return Err(ImportRejection::UnsupportedDeclaration {
                 symbol: symbol.to_string(),
@@ -1809,4 +1827,34 @@ fn project_scalar(symbol: &str, scalar: RustScalar) -> Result<fol_abi::AbiScalar
         }
     };
     scalar_for_measured_integer(symbol, signed, storage_bits, alignment_bits)
+}
+
+/// An address FOL holds without reading: no pointee, nullable, retained.
+fn opaque_token(types: &mut AbiTypeTable, mutable: bool) -> AbiType {
+    let void = types.intern(AbiType::Void);
+    AbiType::Pointer {
+        target: void,
+        mutability: if mutable {
+            AbiMutability::Mutable
+        } else {
+            AbiMutability::Const
+        },
+        nullability: AbiNullability::Nullable,
+        ownership: AbiOwnership::Borrowed,
+        escape: AbiEscape::Retained,
+        destructor: None,
+    }
+}
+
+/// Whether a pointer's target is something FOL could never project: `void`,
+/// or a record the header names without defining.
+fn pointee_is_opaque(target: &RustType, shapes: &Shapes<'_>) -> bool {
+    match resolve_alias(target, &shapes.aliases).kind() {
+        RustTypeKind::Void => true,
+        RustTypeKind::Named { declaration, .. } => shapes
+            .records
+            .get(declaration)
+            .is_some_and(|record| record.kind() == gerc::RustRecordKind::Opaque),
+        _ => false,
+    }
 }

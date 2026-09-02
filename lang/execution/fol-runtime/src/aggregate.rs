@@ -208,6 +208,21 @@ impl<T: ?Sized> FolEchoFormat for std::sync::Weak<T> {
     }
 }
 
+/// A raw C address a record carries or a provider hands back. Never its
+/// value, for the same reason a handle is never its address: it varies
+/// between runs, so echoing one would make any test that touched it unstable.
+impl<T: ?Sized> FolEchoFormat for *mut T {
+    fn fol_echo_format(&self) -> String {
+        "<foreign pointer>".to_string()
+    }
+}
+
+impl<T: ?Sized> FolEchoFormat for *const T {
+    fn fol_echo_format(&self) -> String {
+        "<foreign pointer>".to_string()
+    }
+}
+
 impl<T: FolEchoFormat, const N: usize> FolEchoFormat for FolArray<T, N> {
     fn fol_echo_format(&self) -> String {
         format!("arr[{}]", join_echo(self.iter().map(render_echo)))
