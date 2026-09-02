@@ -135,6 +135,10 @@ path = "test/v4_c_sqlite.rs"
 name = "v4_c_lua"
 path = "test/v4_c_lua.rs"
 
+[[test]]
+name = "v4_c_expat"
+path = "test/v4_c_expat.rs"
+
 # M9's platform lane: what a shared library says about itself (SONAME), how a
 # consumer resolves it without a hidden rpath, and cache isolation between
 # concurrent builds.

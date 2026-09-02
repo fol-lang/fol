@@ -204,6 +204,12 @@ test-v4-c-sqlite:
 test-v4-c-lua:
 	@cargo test -p fol --test v4_c_lua -- --nocapture
 
+# A real expat: a kept handler found through XML_SetUserData, handed the
+# comment text. Stages the system shared library and its loader-resolved
+# dependencies; skips without one.
+test-v4-c-expat:
+	@cargo test -p fol --test v4_c_expat -- --nocapture
+
 # M9's platform lane: SONAME/runtime-lookup behaviour of an installed shared
 # library, its dynamic export set, and cache isolation between concurrent
 # builds. Skips the inspection tests when readelf/nm are absent.
