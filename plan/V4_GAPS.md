@@ -69,6 +69,7 @@ Three verdicts matter and are not the same:
 | B25 | a NULL-terminated list of text inside a callback signature | ~~REFUSED~~ **closed** | FOL |
 | B26 | several callbacks installed by one routine | ~~REFUSED~~ **closed** | FOL |
 | B27 | a struct field that is an opaque or function pointer | ~~REFUSED~~ **closed** | FOL |
+| B28 | a function pointer returned as a result | ~~REFUSED~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -648,6 +649,17 @@ a function-pointer result in `Option`, which does not cast to an address. So
 `lua_atpanic`, which returns the previous handler, is still out, while
 `lua_getstack` and `lua_getinfo`, which take a `lua_Debug` out-parameter, now
 bind.
+
+
+**B28 is the other half of B27's symmetry.** A function pointer as a struct
+field became an address token; as a *result* it now does too. GERC projects a
+function-pointer return as `Option<fn>`, which the adapter casts to a raw
+pointer with `map_or(null, |f| f as *mut c_void)` -- no `transmute`, the one
+tool this boundary refuses itself. FOL holds the address and hands it on, never
+calls it, because it cannot: a function pointer as a *parameter* stays refused,
+since handing the provider an address back would need the reverse cast, which
+`as` will not make. `lua_tocfunction` binds now; `lua_atpanic`, which takes a
+handler as well as returning one, stays out on the parameter.
 
 
 ## 2.1a Measured again, after the callback slices
