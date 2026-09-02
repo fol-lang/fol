@@ -525,6 +525,16 @@ impl ResolvedProgram {
         self.c_import_scopes.get(alias).copied()
     }
 
+    /// Whether a scope is a mounted C-import namespace. An imported record is
+    /// declared in one, and its fields have no FOL literal for a caller to
+    /// write -- an opaque pointer, a large char array -- so a partial
+    /// initializer defaults the rest rather than requiring them.
+    pub fn is_c_import_scope(&self, scope_id: ScopeId) -> bool {
+        self.c_import_scopes
+            .values()
+            .any(|scope| *scope == scope_id)
+    }
+
     pub(crate) fn register_foreign_routine(
         &mut self,
         symbol_id: SymbolId,

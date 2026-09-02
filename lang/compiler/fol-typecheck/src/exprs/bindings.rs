@@ -1338,6 +1338,18 @@ pub(crate) fn type_record_init(
         ));
     };
     let expected_fields = expected_fields.clone();
+    // An imported C record is declared in a mounted C-import namespace. Its
+    // fields have no FOL literal a caller could write -- an opaque pointer, a
+    // char array wider than any spelling -- so a partial initializer defaults
+    // the ones it omits: the value exists to be passed to a provider that
+    // fills it, so what FOL wrote first does not matter.
+    let is_foreign_record = matches!(
+        typed.type_table().get(expected_type),
+        Some(CheckedType::Declared { symbol, .. })
+            if resolved
+                .symbol(*symbol)
+                .is_some_and(|symbol| resolved.is_c_import_scope(symbol.scope))
+    );
     let mut seen = BTreeSet::new();
     let mut field_effects = Vec::new();
 
@@ -1469,7 +1481,7 @@ pub(crate) fn type_record_init(
         .filter(|name| !seen.contains(*name) && !defaulted.contains(*name))
         .cloned()
         .collect::<Vec<_>>();
-    if !missing.is_empty() {
+    if !missing.is_empty() && !is_foreign_record {
         return Err(initializer_origin.map_or_else(
             || {
                 TypecheckError::new(

@@ -1920,6 +1920,27 @@ pub fn render_core_instruction_in_workspace(
                 })
                 .collect::<BackendResult<Vec<_>>>()?
                 .join(", ");
+            // An imported record may be built from only the fields FOL can
+            // name: the rest have no FOL literal (an opaque pointer, a wide
+            // char array), so a partial initializer defaults them. The struct
+            // impls `Default`, so `..Default::default()` fills the gap -- and
+            // it is emitted only when there is a gap, so a complete literal on
+            // a record whose Default was pruned still compiles.
+            let complete = matches!(
+                type_table.get(*type_id),
+                Some(LoweredType::ForeignRecord { fields: layout, .. })
+                    if layout.len() == fields.len()
+            );
+            if matches!(
+                type_table.get(*type_id),
+                Some(LoweredType::ForeignRecord { .. })
+            ) && !complete
+            {
+                let sep = if fields.is_empty() { "" } else { ", " };
+                return Ok(format!(
+                    "{result} = {type_name} {{ {rendered_fields}{sep}..Default::default() }};"
+                ));
+            }
             Ok(format!("{result} = {type_name} {{ {rendered_fields} }};"))
         }
         LoweredInstrKind::ConstructEntry {
