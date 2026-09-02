@@ -68,6 +68,7 @@ Three verdicts matter and are not the same:
 | B24 | text inside a callback signature | ~~REFUSED~~ **closed** | FOL |
 | B25 | a NULL-terminated list of text inside a callback signature | ~~REFUSED~~ **closed** | FOL |
 | B26 | several callbacks installed by one routine | ~~REFUSED~~ **closed** | FOL |
+| B27 | a struct field that is an opaque or function pointer | ~~REFUSED~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -622,6 +623,25 @@ are declared once and shared, because that is how C declares them: one
 is skipped for that one rather than refused, since `end` has no attribute
 list. The expat lane now installs its start and end handlers with the one call
 and both fire from a real parse.
+
+
+**B27 is the pointer a record carries without reading.** `lua_Debug` ends with
+a private `struct CallInfo *`, and `sqlite3_vfs` is mostly method pointers --
+five Lua routines and SQLite's VFS were refused because one field pointed at
+something FOL could never project. Such a field now crosses as an address
+token: a raw pointer FOL carries at the field's offset, hands back, compares,
+and never dereferences. It is `*mut c_void` in the emitted struct, the layout
+assertion still checks the offset, and its echo is `<foreign pointer>` rather
+than an address that varies between runs. A function pointer as a struct field
+is the same token, since FOL cannot call it either.
+
+Two things stay refused, and for one reason: a function pointer as a
+*parameter* or a *result*. The adapter would have to hand the provider an
+address by reinterpreting it, and this tree has no `transmute`; GERC also wraps
+a function-pointer result in `Option`, which does not cast to an address. So
+`lua_atpanic`, which returns the previous handler, is still out, while
+`lua_getstack` and `lua_getinfo`, which take a `lua_Debug` out-parameter, now
+bind.
 
 
 ## 2.1a Measured again, after the callback slices
