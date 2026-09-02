@@ -61,6 +61,7 @@ Three verdicts matter and are not the same:
 | B17 | a struct field that is itself a struct | ~~REFUSED~~ **closed** | FOL |
 | B18 | a struct returned by value | ~~REFUSED~~ **closed** | FOL |
 | B19 | an opaque type the caller never frees | ~~REFUSED~~ **closed** | FOL |
+| B20 | a struct field that is a fixed array | ~~REFUSED~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -273,13 +274,42 @@ their fields part of the outer struct, and the projection puts them behind a
 GERC-generated name that is a content hash, so FOL's view of the struct would
 not be C's.
 
-**Array fields remain refused**, and they need a different mechanism rather than
-more of this one: `char name[256]` would flatten to 256 parameters. The
-straight answer is to stop flattening -- emit imported records `#[repr(C)]`, as
-the *export* direction already does, and hand C the address of FOL's own value.
-That would carry nesting and arrays alike. It is not, on the evidence, the most
-valuable thing left: see B19, where measuring a whole library put array fields
-well behind borrow-only handles.
+**B20 is closed, and it retired the flattening that B16 through B18 were built
+on.** `char name[256]` could never flatten -- it would have been 256 parameters
+-- so the answer was the one this file named: stop flattening. An imported
+record is now emitted `#[repr(C)]` in the header's declaration order, and it
+crosses **by address** in every direction: an argument is the address of FOL's
+value, an out-parameter is written through it, and a by-value return is written
+into storage the call site owns. Nested records and array fields come for free,
+since both are inline at their offsets.
+
+Three things made that safe rather than hopeful.
+
+Declaration order is not something FOL's type system keeps -- a checked record
+keys its fields by name -- so the resolver now carries it down from the header,
+for imported records only. FOL's own records stay Rust's to lay out.
+
+The layout is **asserted, not reasoned about**. The adapter re-exports each
+provider struct, and the generated crate compares its twin against it at
+compile time: size, alignment, and `offset_of!` for every field. The first
+version checked only size and alignment, and that was shown to be inadequate
+before it shipped -- two structs whose fields are merely reordered agree on
+both, which is exactly the silent transposition this boundary produced once.
+The per-field check was then proven to *fire*: forcing the field order back to
+alphabetical failed the build with `error[E0080]` naming the field.
+
+And crossing by address means someone dereferences a raw pointer, which the
+adapter's `#[deny(clippy::not_unsafe_ptr_arg_deref)]` exists to catch. Using
+GERC's struct as FOL's own would have dissolved that, but those carry no
+derives and FOL's records need them. So the twin stays, the denial is lifted on
+exactly the adapters that take a record, and the contract is stated where it is
+relied on: the pointer is to a live FOL local whose layout was asserted, and the
+generated call site is the only caller and takes that address itself.
+
+`struct_array_field_unsorted` -- `{zulu, name[8], alpha}` -- runs by value, by
+return and through a status out-parameter, and prints the values C computed.
+An array *parameter* is still refused: it decays to a pointer whose length C
+does not carry, which is a different shape from an array inside a record.
 
 **B11 is closed, in PARC.** `luaconf.h` decides whether `int` is 32 bits with
 `((UINT_MAX >> 30) >= 3)`, and PARC refused every `#if` containing an unsigned
