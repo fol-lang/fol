@@ -611,6 +611,30 @@ lane's start-element handler now prints each element's name and its
 attribute count from a real parse.
 
 
+## 2.1a Measured again, after the callback slices
+
+`tools/c-coverage/bind-each.sh` binds one routine at a time with an overlay
+generated from its declaration -- domains, producers, borrows, callbacks with
+their context or keeper or setter, and the text positions inside each
+callback's signature -- so the count is what the boundary accepts, not what
+one hand-written overlay happened to ask for.
+
+| header | binds | of real routines | of which kept callbacks | with text |
+|---|---|---|---|---|
+| `sqlite3.h` | 258 | 272 | 38 | 6 |
+| `lua.h` | 86 | 98 | 6 | 0 |
+| `expat.h` | 57 | 65 | 26 | 22 |
+
+What remains refused, across all three: several callbacks installed by one
+routine (10: expat's paired start/end setters, SQLite's `create_function`
+family); a function pointer returned or held in a struct (Lua's `atpanic`,
+`gethook`, `getallocf`, `tocfunction`; SQLite's `sqlite3_vfs`; expat's
+`XML_Memory_Handling_Suite`); a struct holding a pointer to an incomplete type
+(`lua_Debug`, five routines); a self-referential struct (`XML_Content`);
+variadics and `va_list` (three, refused by design); and one callback whose
+context is not its first parameter (`sqlite3_trace_v2`).
+
+
 ## 2.2 Refusals that are correct and documented
 
 Unions anywhere, bitfields, packed layouts, flexible-array members, variadics,
