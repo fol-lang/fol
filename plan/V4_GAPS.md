@@ -67,6 +67,7 @@ Three verdicts matter and are not the same:
 | B23 | a kept callback found through user data a setter installs | ~~unusable~~ **closed** | FOL |
 | B24 | text inside a callback signature | ~~REFUSED~~ **closed** | FOL |
 | B25 | a NULL-terminated list of text inside a callback signature | ~~REFUSED~~ **closed** | FOL |
+| B26 | several callbacks installed by one routine | ~~REFUSED~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -609,6 +610,18 @@ for an element without attributes. The outer pointer must be mutable, because
 that is what GERC projects and what the trampoline has to spell. The expat
 lane's start-element handler now prints each element's name and its
 attribute count from a real parse.
+
+
+**B26 is the paired setter**, the largest remaining group in the measurement
+above: `XML_SetElementHandler(parser, start, end)` and its three siblings,
+SQLite's `create_function` family. `callback` now takes a list. Every callback
+gets a trampoline, a slot, and a site of its own -- the generated names are
+indexed -- while the context, the keeper, the setter, and the text positions
+are declared once and shared, because that is how C declares them: one
+`void *` for all of them. A text position that one callback of the pair lacks
+is skipped for that one rather than refused, since `end` has no attribute
+list. The expat lane now installs its start and end handlers with the one call
+and both fire from a real parse.
 
 
 ## 2.1a Measured again, after the callback slices
