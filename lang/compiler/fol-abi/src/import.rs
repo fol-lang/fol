@@ -383,6 +383,9 @@ pub enum ImportRejection {
     KeeperContextNotFirst { symbol: String, parameter: String },
     /// A domain's context setter that is not `(handle, void *)`.
     ContextSetterShape { symbol: String, domain: String },
+    /// A `callback_strings` position that is not `const char *`, or is the
+    /// hidden context.
+    CallbackStringNotText { symbol: String, position: usize },
     /// A callback that is variadic, or one whose signature FOL cannot carry.
     UnsupportedCallbackSignature {
         symbol: String,
@@ -456,6 +459,7 @@ impl ImportRejection {
             Self::KeptCallbackWithoutContext { .. } => "kept-callback-without-context",
             Self::KeeperContextNotFirst { .. } => "keeper-context-not-first",
             Self::ContextSetterShape { .. } => "context-setter-shape",
+            Self::CallbackStringNotText { .. } => "callback-string-not-text",
             Self::UnsupportedCallbackSignature { .. } => "unsupported-callback-signature",
         }
     }
@@ -490,6 +494,7 @@ impl ImportRejection {
             | Self::KeptCallbackWithoutContext { symbol, .. }
             | Self::KeeperContextNotFirst { symbol, .. }
             | Self::ContextSetterShape { symbol, .. }
+            | Self::CallbackStringNotText { symbol, .. }
             | Self::UnsupportedCallbackSignature { symbol, .. } => symbol,
         }
     }
@@ -641,6 +646,11 @@ impl std::fmt::Display for ImportRejection {
                 f,
                 "'{symbol}' is the context setter of handle domain '{domain}', so it must take \
                  exactly that handle and a `void *` and nothing else"
+            ),
+            Self::CallbackStringNotText { symbol, position } => write!(
+                f,
+                "'{symbol}' declares position {position} of its callback text, but that position is \
+                 not a `const char *` the closure could be handed a copy of"
             ),
             Self::UnknownBufferParameter {
                 symbol,

@@ -200,6 +200,7 @@ Importing, C to FOL — FOL calls a C provider through a checked manifest:
 | a callback the provider keeps | a FOL closure owned by the handle that keeps it (`callback_kept_by`) |
 | a kept callback found by its keeper | `callback_context = "keeper"`: the closure receives the keeping handle, borrowed |
 | a kept callback found through user data | `context_setter` on the handle domain: FOL owns the slot and installs the keeper there |
+| text inside a callback signature | `callback_strings`: a `const char *` position reaches the closure as its own `str` |
 
 Both directions now carry named aggregates, opaque handles, and the one
 callback shape. What is still refused, rather than approximated:
@@ -739,6 +740,35 @@ overwrite the slot every kept handler on the parser is found through. The
 handler's `void *` is hidden from the closure, as a context always is.
 
 See `examples/v4_c_callback_user_data`.
+
+### Text inside a callback signature
+
+A parser reports element names to its handler as `const char *`, and the
+provider's bytes are valid only during the callback. A function pointer's
+parameters have no names, so the overlay names the text by position in the C
+signature, counting from zero with the context slot included:
+
+```toml
+[routine.XML_SetStartElementHandler]
+error = "infallible"
+handle_borrows = ["parser"]
+callback = "handler"
+callback_context = "keeper"
+callback_kept_by = "parser"
+callback_strings = [1]
+```
+
+The closure receives that position as a `str` of its own, copied for the
+invocation. Copied rather than lent, for the same reason a returned string
+is: there is nothing to lend from once the provider reuses its buffer, and a
+copy has no lifetime to spell. A position that is not `const char *`, or is
+the hidden context, is refused; a provider that passes NULL where it declared
+text ends the process, naming the routine.
+
+See `examples/v4_c_callback_text`, and the expat lane in `test/v4_c_expat.rs`,
+where a kept comment handler on a real `libexpat.so` receives the comment's
+text through all three keys at once.
+
 
 
 

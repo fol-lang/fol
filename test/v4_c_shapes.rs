@@ -634,6 +634,31 @@ const SHAPES: &[Shape] = &[
         header: "typedef struct T T; T *probe_make(void); void probe_set_user(T *t, int32_t u); int32_t probe(T *t); void probe_free(T *t);",
         defs: "struct T { int u; }; T *probe_make(void){ static struct T t; return &t; } void probe_set_user(T *t, int32_t u){ t->u = u; } int32_t probe(T *t){ return t->u; } void probe_free(T *t){ (void)t; }" },
 
+    // ---- text inside callback signatures --------------------------------
+    // A `const char *` position of the callback, named by position because a
+    // function pointer's parameters have no names, reaches the closure as a
+    // copy: the provider's bytes may not outlive the invocation.
+    Shape { name: "callback_string_param", verdict: Verdict::Binds,
+        overlay: "[routine.probe]\nerror = \"infallible\"\ncallback = \"f\"\n\
+                  callback_context = \"c\"\ncallback_strings = [1]\n",
+        header: "int32_t probe(int32_t (*f)(void *, const char *), void *c);",
+        defs: "int32_t probe(int32_t (*f)(void*,const char*), void *c){ return f(c,\"x\"); }" },
+    // A position that is not text has no copy to hand over.
+    Shape { name: "callback_string_not_text",
+        verdict: Verdict::Refused("is not a `const char *`"),
+        overlay: "[routine.probe]\nerror = \"infallible\"\ncallback = \"f\"\n\
+                  callback_context = \"c\"\ncallback_strings = [1]\n",
+        header: "int32_t probe(int32_t (*f)(void *, int32_t), void *c);",
+        defs: "int32_t probe(int32_t (*f)(void*,int32_t), void *c){ return f(c,1); }" },
+    // The hidden context is not the closure's to receive, as text or as
+    // anything else.
+    Shape { name: "callback_string_context",
+        verdict: Verdict::Refused("is not a `const char *`"),
+        overlay: "[routine.probe]\nerror = \"infallible\"\ncallback = \"f\"\n\
+                  callback_context = \"c\"\ncallback_strings = [0]\n",
+        header: "int32_t probe(int32_t (*f)(const char *, int32_t), const char *c);",
+        defs: "int32_t probe(int32_t (*f)(const char*,int32_t), const char *c){ return f(c,1); }" },
+
     // ---- refused for stated reasons --------------------------------------
     Shape { name: "variadic",
         verdict: Verdict::Refused("variadic"), overlay: INFALLIBLE,

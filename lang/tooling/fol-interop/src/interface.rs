@@ -574,8 +574,37 @@ fn callback_positions(
 
     // Everything after the context is what a FOL routine value receives.
     let hidden = context.is_some() || context_setter.is_some();
+    for position in &use_.strings {
+        // A declared text position must exist, be visible, and be `const
+        // char *`: the closure is handed a copy, and only text has one.
+        let is_text = signature.get(*position).is_some_and(|argument| {
+            matches!(
+                resolve_alias(argument, &shapes.aliases).kind(),
+                RustTypeKind::Pointer(target)
+                    if target.qualifiers().is_const
+                        && matches!(
+                            resolve_alias(target, &shapes.aliases).kind(),
+                            RustTypeKind::Scalar(
+                                RustScalar::CChar { .. }
+                                    | RustScalar::CSignedChar { .. }
+                                    | RustScalar::CUnsignedChar { .. }
+                            )
+                        )
+            )
+        });
+        if !is_text || (hidden && *position == 0) {
+            return Err(ImportRejection::CallbackStringNotText {
+                symbol: symbol.to_string(),
+                position: *position,
+            });
+        }
+    }
     let mut projected = Vec::new();
-    for argument in signature.iter().skip(usize::from(hidden)) {
+    for (position, argument) in signature.iter().enumerate().skip(usize::from(hidden)) {
+        if use_.strings.contains(&position) {
+            projected.push(types.intern(AbiType::CopiedString));
+            continue;
+        }
         projected.push(callback_type_at(symbol, argument, types, shapes)?);
     }
     let result = callback_type_at(symbol, return_type, types, shapes)?;

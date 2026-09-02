@@ -445,3 +445,30 @@ pub fn callback_kept_at<F: Clone + 'static>(
 pub fn callback_release_kept(keeper: *mut core::ffi::c_void) {
     kept_callbacks::release(keeper as usize);
 }
+
+/// Text a provider hands a callback, copied for the invocation.
+///
+/// The provider's bytes are its own and may not outlive the call, so the
+/// closure is handed a string FOL owns. Lossy for the same reason a returned
+/// string is: C guarantees no encoding, and one bad byte in an element name is
+/// not a reason to end the process. A null is: the overlay declared this
+/// position text, and there is no text a null stands for.
+///
+/// # Safety
+///
+/// `text` must be null or point at a NUL-terminated string that stays valid
+/// for the duration of this call, which is what the overlay declared of the
+/// position and what a provider mid-callback guarantees.
+pub unsafe fn callback_text(text: *const core::ffi::c_char, symbol: &str) -> String {
+    if text.is_null() {
+        eprintln!(
+            "fol runtime fault: '{symbol}' invoked a FOL callback with a null where the overlay \
+             declared text; a `callback_strings` position must never be NULL"
+        );
+        std::process::abort()
+    }
+    // SAFETY: non-null, and the caller upholds the NUL-terminated, live
+    // string this function requires, so the terminator bounds the read.
+    let bytes = unsafe { core::ffi::CStr::from_ptr(text) };
+    bytes.to_string_lossy().into_owned()
+}

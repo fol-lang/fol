@@ -296,6 +296,42 @@ fn a_kept_callback_is_found_through_user_data_a_setter_installs() {
     );
 }
 
+/// A provider that calls back with text hands the closure a copy.
+///
+/// `label_each` calls back twice with a name and overwrites the first name
+/// before the second call. The two lines `alpha` and `beta` can only appear
+/// intact if each was copied when handed over; the 7 stands for both
+/// callbacks having returned.
+#[test]
+fn a_callback_receives_text_as_its_own_string() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        eprintln!("skipping: no C toolchain for the callback slice");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_cb_text");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let root = stage_provider(fixture.path(), "v4_c_callback_text", &compiler, "label");
+
+    let (ok, output) = bind_provider(&root, &compiler, &temp, "label");
+    assert!(
+        ok,
+        "binding the text-callback header should succeed:\n{output}"
+    );
+
+    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
+    assert!(ok, "the text callback program should run:\n{output}");
+    for (marker, what) in [
+        ("alpha", "the first name should reach the closure intact"),
+        ("beta", "the second name should reach the closure"),
+        ("7", "both callbacks should have returned"),
+    ] {
+        assert!(
+            output.lines().any(|line| line.trim() == marker),
+            "{what}:\n{output}"
+        );
+    }
+}
+
 #[test]
 fn the_manifest_records_the_pairing_and_the_callback_signature() {
     let Some((compiler, temp)) = require_or_skip() else {
@@ -312,7 +348,7 @@ fn the_manifest_records_the_pairing_and_the_callback_signature() {
     let manifest = std::fs::read_to_string(root.join("interop/tally.folabi.json"))
         .expect("the manifest should be written");
     assert!(
-        manifest.contains(r#""callback":{"context":{"kind":"parameter","name":"context"},"context_setter":null,"kept_by":null,"parameter":"step"}"#),
+        manifest.contains(r#""callback":{"context":{"kind":"parameter","name":"context"},"context_setter":null,"kept_by":null,"parameter":"step","strings":[]}"#),
         "the pairing is the fact C cannot state:\n{manifest}"
     );
     assert!(

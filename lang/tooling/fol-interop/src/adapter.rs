@@ -712,6 +712,11 @@ fn callback_component(
     if let Some(AbiType::OpaqueHandle { name }) = types.get(type_id) {
         return Ok(format!("*mut {}", handle_pointee_alias(name)));
     }
+    // Text inside the signature is the provider's own pointer; the copy the
+    // closure receives is made in the trampoline, past this signature.
+    if let Some(AbiType::CopiedString) = types.get(type_id) {
+        return Ok("*const core::ffi::c_char".to_string());
+    }
     rust_scalar(types, type_id, symbol)
 }
 

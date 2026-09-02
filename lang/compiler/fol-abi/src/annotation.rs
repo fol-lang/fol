@@ -174,6 +174,12 @@ pub struct CallbackUse {
     /// found through that rather than through a parameter of this routine.
     /// Filled at bind time from the keeper domain's `context_setter`.
     pub context_setter: Option<String>,
+    /// Positions in the C function-pointer signature that are `const char *`
+    /// text, counted from zero with the context slot included. The closure
+    /// receives each as a `str` of its own, copied for the invocation: the
+    /// provider's bytes may not outlive it. Named by position because a
+    /// function pointer's parameters have no names to name them by.
+    pub strings: BTreeSet<usize>,
 }
 
 /// How a callback's closure is found when the provider invokes it.
@@ -743,6 +749,7 @@ struct PendingRoutine {
     callback: Option<String>,
     callback_context: Option<String>,
     callback_kept_by: Option<String>,
+    callback_strings: Option<Vec<i64>>,
     buffer: Option<String>,
     buffer_length: Option<String>,
     strings: std::collections::BTreeSet<String>,
@@ -973,6 +980,14 @@ impl<'a> Parser<'a> {
             "callback_kept_by" => {
                 routine.callback_kept_by =
                     Some(parse_string(value).ok_or(AnnotationError::MalformedLine { line })?);
+            }
+            "callback_strings" => {
+                let positions =
+                    parse_integer_array(value).ok_or(AnnotationError::MalformedLine { line })?;
+                if positions.iter().any(|position| *position < 0) {
+                    return Err(AnnotationError::MalformedLine { line });
+                }
+                routine.callback_strings = Some(positions);
             }
             "buffer" => {
                 routine.buffer =
@@ -1346,6 +1361,12 @@ impl PendingRoutine {
         // Same rule as the handle pair, for the same reason: a function pointer
         // with no named context has nothing to pass, and a context with no
         // named function pointer names nothing to pass it to.
+        let callback_strings: BTreeSet<usize> = self
+            .callback_strings
+            .iter()
+            .flatten()
+            .filter_map(|position| usize::try_from(*position).ok())
+            .collect();
         // A keeper with no callback names nothing to keep.
         if self.callback.is_none() && self.callback_kept_by.is_some() {
             return Err(AnnotationError::MissingKey {
@@ -1362,18 +1383,21 @@ impl PendingRoutine {
                 context: None,
                 kept_by: self.callback_kept_by,
                 context_setter: None,
+                strings: callback_strings.clone(),
             }),
             (Some(parameter), Some(context)) if context == "keeper" => Some(CallbackUse {
                 parameter,
                 context: Some(CallbackContext::Keeper),
                 kept_by: self.callback_kept_by,
                 context_setter: None,
+                strings: callback_strings.clone(),
             }),
             (Some(parameter), Some(context)) => Some(CallbackUse {
                 parameter,
                 context: Some(CallbackContext::Parameter(context)),
                 kept_by: self.callback_kept_by,
                 context_setter: None,
+                strings: callback_strings.clone(),
             }),
             (Some(_), None) => {
                 return Err(AnnotationError::MissingKey {

@@ -2200,6 +2200,11 @@ fn extern_signature_type(
             crate::mangle::foreign_adapter_module_name(alias),
             fol_abi::handle_pointee_alias(domain),
         )),
+        // Text the provider hands back arrives as its own pointer; the copy
+        // the closure receives is made inside the trampoline.
+        Some(fol_lower::LoweredType::Builtin(fol_lower::LoweredBuiltinType::Str)) => {
+            Ok("*const core::ffi::c_char".to_string())
+        }
         // A lent handle is the same provider pointer; the loan is FOL's
         // view of it, built inside the trampoline.
         Some(fol_lower::LoweredType::Borrowed { inner, .. })
@@ -2267,6 +2272,9 @@ fn render_callback_trampoline(
         forwarded.push(match type_table.get(*param) {
             Some(fol_lower::LoweredType::ForeignHandle { .. }) => {
                 format!("rt::FolHandle::from_raw(__fol_a{index}.cast())")
+            }
+            Some(fol_lower::LoweredType::Builtin(fol_lower::LoweredBuiltinType::Str)) => {
+                format!("unsafe {{ rt::callback_text(__fol_a{index}, {symbol:?}) }}.into()")
             }
             Some(fol_lower::LoweredType::Borrowed { inner, .. })
                 if matches!(

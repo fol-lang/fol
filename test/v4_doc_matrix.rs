@@ -120,6 +120,13 @@ const SHAPES: &[Shape] = &[
         documented_as: &["context_setter"],
         retired: &[],
     },
+    // B24: text inside a callback's signature, copied for the invocation.
+    Shape {
+        example: "v4_c_callback_text",
+        kind: Kind::Crossing,
+        documented_as: &["callback_strings"],
+        retired: &[],
+    },
     // M10: C structs and enums inbound. The exclusion it retired outlived it
     // in `ARCHITECTURE.md` by three milestones.
     Shape {
