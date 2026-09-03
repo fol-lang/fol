@@ -262,6 +262,12 @@ const SHAPES: &[Shape] = &[
     Shape { name: "enum_explicit_values", verdict: Verdict::Binds, overlay: INFALLIBLE,
         header: "enum E { A = 5, B = 9 }; enum E probe(int32_t v);",
         defs: "enum E probe(int32_t v){ (void)v; return A; }" },
+    // An enumerator defined as an alias of a sibling -- Vulkan's `VK_ERROR_FOO_EXT
+    // = VK_ERROR_FOO` idiom, shared by GL, X11 and every extension-versioned API.
+    // The reference resolves to the sibling's value, keeping its exact signedness.
+    Shape { name: "enum_aliased_to_sibling", verdict: Verdict::Binds, overlay: INFALLIBLE,
+        header: "enum E { A = 5, B = A, C = -3, D = C }; enum E probe(int32_t v);",
+        defs: "enum E probe(int32_t v){ (void)v; return B; }" },
     Shape { name: "pointer_to_pointer", verdict: Verdict::BindsButUnusable("argv, and every out-pointer-to-pointer", "uses a pointer type"), overlay: INFALLIBLE,
         header: "int32_t probe(char **argv);", defs: "int32_t probe(char **argv){ (void)argv; return 0; }" },
 

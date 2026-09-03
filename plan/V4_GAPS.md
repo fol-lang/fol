@@ -80,6 +80,7 @@ Three verdicts matter and are not the same:
 | B36 | an opaque handle parameter the caller always nulls (ENGINE) | ~~REFUSED~~ **closed** | FOL |
 | B37 | a `void *` byte buffer (`EVP_DigestUpdate`) | ~~REFUSED~~ **closed** | FOL |
 | B38 | an output buffer whose length returns through an out-pointer | REFUSED | FOL |
+| B39 | an enumerator defined as an alias of a sibling (`FOO_EXT = FOO`) | ~~REFUSED~~ **closed (PARC)** | PARC |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -793,6 +794,23 @@ the final digest cannot be read out, so the OpenSSL probe binds the handle
 lifecycle, the algorithm getter and the streaming input, but not the one-shot
 result. Guards: `singleton_getter_returns_borrow_handle`,
 `pass_null_opaque_handle_parameter`, `void_pointer_byte_buffer` in
+`v4_c_shapes.rs`.
+
+
+Binding the second campaign library (Vulkan) found a single blocker, closed in
+PARC. **B39 -- an enumerator defined as an alias of a sibling.** `VkResult` (and
+most Vulkan enums) spell their extension codes `VK_ERROR_FOO_EXT = VK_ERROR_FOO`,
+an enumerator whose initializer is another enumerator's name. PARC's exact
+integer evaluator read constants and unary signs but not identifier references,
+so every alias came back "could not be evaluated" and the whole enum forced the
+selection incomplete. It now resolves a bare identifier against the values of the
+enumerators already seen in the same enum, keeping each one's exact signedness --
+no `i128` narrowing. This idiom is everywhere extensions are versioned: Vulkan,
+OpenGL, X11. With it, `VkResult` evaluates and Vulkan's instance lifecycle binds:
+`vkEnumerateInstanceVersion`, `vkCreateInstance` (a `VkInstanceCreateInfo` built
+with its pointer fields as B27 tokens, passed by const address, the `VkInstance`
+produced through the `T **` out-parameter) and `vkDestroyInstance` (the handle
+consumed, the allocator nulled). Guard: `enum_aliased_to_sibling` in
 `v4_c_shapes.rs`.
 
 
