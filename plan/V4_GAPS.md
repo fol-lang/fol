@@ -73,6 +73,8 @@ Three verdicts matter and are not the same:
 | B29 | a record named by a `typedef struct X X;` self-alias | ~~unusable~~ **closed (GERC)** | GERC |
 | B30 | a shared library whose symbols are version-tagged | ~~REFUSED~~ **closed (LINC)** | LINC |
 | B31 | a complete struct the library uses as an opaque handle | ~~REFUSED~~ **closed** | FOL |
+| B32 | a handle spelled `typedef void X;` (curl's `CURL`) | ~~REFUSED~~ **closed (GERC)** | GERC |
+| B33 | a `deprecated` attribute on an enumerator or function | ~~REFUSED~~ **closed (PARC)** | PARC |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -707,6 +709,29 @@ declares a handle domain now stays opaque even where the header defines it --
 FOL never grants its definition into the selection, so its fields, `volatile`
 or otherwise, are never projected. `test/v4_c_jansson.rs` makes a `json_t`,
 reads it, and frees it against the system library.
+
+
+Binding a fifth library (curl) surfaced two more, both in the sibling crates.
+**B32 is a GERC fix.** curl spells its `CURL` handle `typedef void CURL;` -- an
+opaque type reachable only behind a pointer -- and GERC refused `void` in a
+type-alias target as if it were void-by-value. It now projects such an alias as
+`type CURL = c_void`, the same way a `typedef struct X X;` names an opaque
+record without granting its definition. Uses still carry their own position, so
+`void f(T)` stays refused while `T *` does not.
+
+**B33 is a PARC fix.** curl annotates deprecated enumerators
+(`CURLOPTDEPRECATED`) and whole functions with `__attribute__((deprecated))`,
+and PARC treated any unmodeled attribute as an ABI blocker -- so the whole
+`CURLoption` enum, and every deprecated function, failed to model. A
+`deprecated` attribute is diagnostic metadata with no ABI effect, so it is now
+*preserved* rather than blocking, like an availability attribute. The enumerator
+still crosses as the integer C gave it. Both are guarded hermetically by
+`handle_typedef_void` and `deprecated_attribute_is_inert` in `v4_c_shapes.rs`.
+
+curl's 26-library dependency closure also has to be passed in a valid
+topological order (each provider before the libraries it needs); `ldd`'s flat
+output is not one, so a reverse-postorder walk of the `DT_NEEDED` graph is
+required. This is a recorded ergonomic boundary, not a fixed gap.
 
 
 ## 2.1a Measured again, after the callback slices

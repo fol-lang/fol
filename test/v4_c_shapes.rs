@@ -341,6 +341,19 @@ const SHAPES: &[Shape] = &[
     Shape { name: "handle_complete_struct_with_volatile_field", verdict: Verdict::Binds, overlay: HANDLE,
         header: "struct T { volatile int32_t refcount; }; struct T *probe(int32_t s); void probe_free(struct T *t);",
         defs: "struct T *probe(int32_t s){ (void)s; return 0; } void probe_free(struct T *t){ (void)t; }" },
+    // `typedef void T;` is curl's spelling for its `CURL` handle: an opaque type
+    // reachable only behind a pointer. It projects as `type T = c_void`, so void
+    // in an alias target is not the void-by-value the rest of the surface refuses.
+    Shape { name: "handle_typedef_void", verdict: Verdict::Binds, overlay: HANDLE,
+        header: "typedef void T; T *probe(int32_t s); void probe_free(T *t);",
+        defs: "T *probe(int32_t s){ (void)s; return 0; } void probe_free(T *t){ (void)t; }" },
+    // A `deprecated` attribute is diagnostic metadata with no ABI effect, so it
+    // is preserved rather than treated as an unmodeled blocker. curl annotates
+    // both enumerators (`CURLOPTDEPRECATED`) and whole functions this way.
+    Shape { name: "deprecated_attribute_is_inert", verdict: Verdict::Binds, overlay: INFALLIBLE,
+        header: "enum E { A = 1, B __attribute__((deprecated(\"since 1.0\"))) = 2 }; \
+                 int32_t probe(enum E e) __attribute__((deprecated(\"gone\")));",
+        defs: "int32_t probe(enum E e){ return (int32_t)e; }" },
     // A callback that hands the handle back -- `lua_CFunction`, and
     // `sqlite3_exec`'s row callback. Two halves had to meet. The domain cannot
     // be named per position inside a callback, so the record it points at is
