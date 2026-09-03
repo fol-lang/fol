@@ -72,6 +72,7 @@ Three verdicts matter and are not the same:
 | B28 | a function pointer returned as a result | ~~REFUSED~~ **closed** | FOL |
 | B29 | a record named by a `typedef struct X X;` self-alias | ~~unusable~~ **closed (GERC)** | GERC |
 | B30 | a shared library whose symbols are version-tagged | ~~REFUSED~~ **closed (LINC)** | LINC |
+| B31 | a complete struct the library uses as an opaque handle | ~~REFUSED~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -699,11 +700,13 @@ validator and two contract cross-checks) and a non-default version still does
 not satisfy an unversioned reference. `test/v4_c_versioned.rs` builds a
 version-scripted `.so` at test time and runs a program through it.
 
-Binding jansson also surfaced a second, separate gap not fixed here: `json_t`
-is a *complete* struct the library uses as an opaque ref-counted handle, and
-its `volatile refcount` field makes GERC refuse to project it -- a complete
-struct declared a handle should be selected opaque so its fields are never
-read. Recorded, not closed.
+Binding jansson surfaced a second gap, closed with it (B31): `json_t` is a
+*complete* struct the library uses as an opaque ref-counted handle, and its
+`volatile refcount` field made GERC refuse to project it. A record the overlay
+declares a handle domain now stays opaque even where the header defines it --
+FOL never grants its definition into the selection, so its fields, `volatile`
+or otherwise, are never projected. `test/v4_c_jansson.rs` makes a `json_t`,
+reads it, and frees it against the system library.
 
 
 ## 2.1a Measured again, after the callback slices
