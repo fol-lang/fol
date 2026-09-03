@@ -75,6 +75,7 @@ Three verdicts matter and are not the same:
 | B31 | a complete struct the library uses as an opaque handle | ~~REFUSED~~ **closed** | FOL |
 | B32 | a handle spelled `typedef void X;` (curl's `CURL`) | ~~REFUSED~~ **closed (GERC)** | GERC |
 | B33 | a `deprecated` attribute on an enumerator or function | ~~REFUSED~~ **closed (PARC)** | PARC |
+| B34 | ABI-inert attrs (`pure`/`const`/`nonnull`/...) and `inline` | ~~REFUSED~~ **closed (PARC)** | PARC |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -732,6 +733,25 @@ curl's 26-library dependency closure also has to be passed in a valid
 topological order (each provider before the libraries it needs); `ldd`'s flat
 output is not one, so a reverse-postorder walk of the `DT_NEEDED` graph is
 required. This is a recorded ergonomic boundary, not a fixed gap.
+
+Binding a sixth library (gmp) surfaced **B34, a PARC fix that is the widest of
+the round.** glibc, gmp and most real C libraries stamp nearly every function
+with GCC optimization/diagnostic attributes -- `__pure__`, `__const__`,
+`__nothrow__`, `__nonnull__`, `__warn_unused_result__`, `__malloc__` and more --
+and gmp additionally exports small functions through the gnu89 `extern
+__inline__ __attribute__((__gnu_inline__))` idiom, whose `inline` specifier PARC
+rejected as unmodeled (`E1217`). None of these change a symbol's calling
+convention, signature, size or alignment, so they are now *preserved* (the
+attribute family joins `is_preserved_attribute`) or inert (the `inline` /
+`_Noreturn` function specifiers no longer force a rejection); the symbol is
+still verified to exist at link. ABI-relevant attributes (`packed`, `aligned`,
+`_Alignas`, `mode`, `vector_size`) deliberately keep blocking. gmp's `mpz_t` --
+`typedef __mpz_struct mpz_t[1]`, initialized in place through a pointer by
+`mpz_init` -- then binds with no handle domain at all: `__mpz_struct` crosses by
+address as an ordinary record and the `mpz_ptr` parameter is a `[mut, bor]` of
+it, which the record-by-address (2.1a) and partial-initializer (2.1b) models
+already cover. Guarded by `abi_neutral_function_attributes_are_inert` and
+`extern_gnu_inline_function` in `v4_c_shapes.rs`.
 
 
 ## 2.1a Measured again, after the callback slices

@@ -354,6 +354,18 @@ const SHAPES: &[Shape] = &[
         header: "enum E { A = 1, B __attribute__((deprecated(\"since 1.0\"))) = 2 }; \
                  int32_t probe(enum E e) __attribute__((deprecated(\"gone\")));",
         defs: "int32_t probe(enum E e){ return (int32_t)e; }" },
+    // The GCC optimization/diagnostic attributes that glibc, gmp and most real
+    // C libraries stamp on nearly every function. None change the calling
+    // convention or signature, so they are inert for a binding.
+    Shape { name: "abi_neutral_function_attributes_are_inert", verdict: Verdict::Binds, overlay: INFALLIBLE,
+        header: "int32_t probe(int32_t v) __attribute__((__const__)) __attribute__((__nothrow__));",
+        defs: "int32_t probe(int32_t v){ return v; }" },
+    // gmp's `extern __inline__ __gnu_inline__` idiom: the header carries an inline
+    // body while the real symbol lives in the library. `inline` is ABI-transparent
+    // and the symbol is verified separately at link.
+    Shape { name: "extern_gnu_inline_function", verdict: Verdict::Binds, overlay: INFALLIBLE,
+        header: "extern __inline__ __attribute__((__gnu_inline__)) int32_t probe(int32_t v) { return v; }",
+        defs: "int32_t probe(int32_t v){ return v; }" },
     // A callback that hands the handle back -- `lua_CFunction`, and
     // `sqlite3_exec`'s row callback. Two halves had to meet. The domain cannot
     // be named per position inside a callback, so the record it points at is
