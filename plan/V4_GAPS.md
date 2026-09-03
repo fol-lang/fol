@@ -71,6 +71,7 @@ Three verdicts matter and are not the same:
 | B27 | a struct field that is an opaque or function pointer | ~~REFUSED~~ **closed** | FOL |
 | B28 | a function pointer returned as a result | ~~REFUSED~~ **closed** | FOL |
 | B29 | a record named by a `typedef struct X X;` self-alias | ~~unusable~~ **closed (GERC)** | GERC |
+| B30 | a shared library whose symbols are version-tagged | ~~REFUSED~~ **closed (LINC)** | LINC |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -681,6 +682,28 @@ the same reason -- its back-pointer is a token, so there is no infinite shape.
 With the partial initializer (2.1b), FOL now builds a `lua_Debug`, lends it to
 `lua_getstack`, and reads it back: `examples/v4_c_lua` does exactly that. That
 was the last real-library construct the three headers asked for.
+
+
+**B30 was found by binding a fourth real library (jansson) and is a LINC fix.**
+Most production shared objects export *versioned* symbols -- `json_delete@@JANSSON_4`
+rather than `json_delete` -- because they were built with a version script;
+glibc and everything that uses one do this. LINC matched a declaration's
+requested decoration against the provider symbol's decoration *exactly*, so an
+undecorated reference (what an ordinary C import asks for) never matched a
+default-versioned symbol, and jansson's every routine was rejected as a missing
+provider symbol. The fix (pushed to LINC, repinned here through GERC): a
+`SymbolDecoration::None` request is satisfied by a `Versioned { is_default:
+true }` symbol -- exactly how the dynamic linker binds an unversioned reference
+to a symbol's default version. It touches three comparison sites (the strict
+validator and two contract cross-checks) and a non-default version still does
+not satisfy an unversioned reference. `test/v4_c_versioned.rs` builds a
+version-scripted `.so` at test time and runs a program through it.
+
+Binding jansson also surfaced a second, separate gap not fixed here: `json_t`
+is a *complete* struct the library uses as an opaque ref-counted handle, and
+its `volatile refcount` field makes GERC refuse to project it -- a complete
+struct declared a handle should be selected opaque so its fields are never
+read. Recorded, not closed.
 
 
 ## 2.1a Measured again, after the callback slices
