@@ -83,7 +83,7 @@ Three verdicts matter and are not the same:
 | B39 | an enumerator defined as an alias of a sibling (`FOO_EXT = FOO`) | ~~REFUSED~~ **closed (PARC)** | PARC |
 | B40 | a union crossing behind a pointer (`yaml_event_t`, `SDL_Event`) | ~~REFUSED~~ **closed** | FOL |
 | B41 | a struct embedding a system struct with a `sizeof` array (`FILE *`) | REFUSED | LINC |
-| B42 | glibc-2.40 fortify `__REDIRECT`/asm-label headers (`SDL_stdinc.h`) | REFUSED | PARC |
+| B42 | glibc `<math.h>`/fortify macro machinery (`__MATHCALLX`, `__REDIRECT`) | REFUSED | PARC |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -871,6 +871,26 @@ glibc macro expansion, not asm labels as such -- its own investigation. Until it
 lands, SDL2's real headers do not bind, though `SDL_Event`'s union shape is
 covered. (`SDL.h` in full is also very large and times out the probe; bind a
 single sub-header.)
+
+
+The fifth campaign library (ffmpeg) hits the same wall as SDL, which sharpened
+**B42** into its real root and marked it the campaign's critical path.
+`avcodec.h` pulls `libavutil`, which includes `<math.h>`, and PARC's C
+front end cannot get through glibc's math-declaration machinery: `__MATHCALLX`
+and `__MATHCALL_NARROW_*` build every `acos`/`sinf`/... prototype through
+chained `##` pastes and `__CONCAT`, and the expansion comes out as an invalid
+declarator (`PARC-E1201`) with the paste macros themselves flagged
+(`PARC-E2111`), leaving the closure incomplete. The paste engine is not the
+gap on its own: isolated reproductions -- indirect paste, a leading-`__` four-token
+paste chain, `#` stringification, and the `_Mdouble_` re-include-with-redefinition
+pattern -- all expand and bind. It is a specific deep interaction in glibc's real
+chain that resists a minimal reproduction, so it is its own focused
+investigation, not a quick fix. It blocks any library that pulls `<math.h>`
+(ffmpeg, SDL, raylib), so those wait on it; the math-free remainder
+(libgit2, libuv, FreeType, libsodium) does not. ffmpeg's own overlay is ready --
+`avcodec_find_decoder` is a B35 singleton getter, `avcodec_alloc_context3`
+produces the context, `avcodec_free_context` consumes it through a `T **` -- so
+it binds the moment B42 lands.
 
 
 ## 2.1a Measured again, after the callback slices
