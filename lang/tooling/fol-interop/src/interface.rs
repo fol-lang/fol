@@ -231,6 +231,7 @@ fn project_routine(
             types,
             shapes,
             &fol_abi::PointerContract::default(),
+            false,
         )?,
     };
     let result_is_function_pointer = matches!(
@@ -351,6 +352,7 @@ fn project_routine(
                 types,
                 shapes,
                 annotation.pointers.get(&name).unwrap_or(&default_contract),
+                false,
             )?,
         };
         let direction = direction_for(
@@ -960,6 +962,7 @@ fn string_parameter(
         types,
         shapes,
         &fol_abi::PointerContract::default(),
+        true,
     )?;
     let byte_sized = matches!(
         types.get(element),
@@ -1012,6 +1015,7 @@ fn copied_string_result(
         types,
         shapes,
         &fol_abi::PointerContract::default(),
+        true,
     )?;
     let byte_sized = matches!(
         types.get(element),
@@ -1094,6 +1098,7 @@ fn owned_buffer_result(
             types,
             shapes,
             &fol_abi::PointerContract::default(),
+            true,
         )?;
         if !matches!(
             types.get(reported),
@@ -1120,6 +1125,7 @@ fn owned_buffer_result(
         types,
         shapes,
         &fol_abi::PointerContract::default(),
+        true,
     )?;
     if !matches!(types.get(element), Some(AbiType::Scalar(_))) {
         return Err(ImportRejection::BufferShapeMismatch {
@@ -1195,6 +1201,7 @@ fn buffer_positions(
         types,
         shapes,
         &fol_abi::PointerContract::default(),
+        false,
     )?;
     let counts = matches!(
         types.get(length_type),
@@ -1232,6 +1239,7 @@ fn buffer_positions(
             types,
             shapes,
             &fol_abi::PointerContract::default(),
+            true,
         )?;
         if !matches!(types.get(projected), Some(AbiType::Scalar(_))) {
             return Err(ImportRejection::BufferShapeMismatch {
@@ -1421,6 +1429,7 @@ fn callback_type_at(
         types,
         shapes,
         &fol_abi::PointerContract::default(),
+        false,
     )
 }
 
@@ -1543,9 +1552,10 @@ fn project_named(
     rust_name: &gerc::RustName,
     types: &mut AbiTypeTable,
     shapes: &Shapes<'_>,
+    by_address: bool,
 ) -> Result<AbiTypeId, ImportRejection> {
     if let Some(record) = shapes.records.get(&declaration) {
-        return project_record(symbol, record, types, shapes);
+        return project_record(symbol, record, types, shapes, by_address);
     }
     if let Some(entry) = shapes.enums.get(&declaration) {
         // A C enum is an integer with named constants, not a tagged union. It
@@ -1574,6 +1584,7 @@ fn project_record(
     record: &gerc::RustRecord,
     types: &mut AbiTypeTable,
     shapes: &Shapes<'_>,
+    by_address: bool,
 ) -> Result<AbiTypeId, ImportRejection> {
     let name = record.rust_name().as_str().to_owned();
     let reject = |detail: String| ImportRejection::UnsupportedDeclaration {
@@ -1583,11 +1594,49 @@ fn project_record(
 
     match record.kind() {
         gerc::RustRecordKind::Struct => {}
-        gerc::RustRecordKind::Union => {
+        // A union crosses only behind a pointer. By value the SysV call
+        // classifies its eightbytes SSE or INTEGER member by member, which an
+        // opaque integer blob cannot reproduce; by address there is no
+        // classification, only bytes at an offset.
+        gerc::RustRecordKind::Union if !by_address => {
             return Err(reject(format!(
-                "'{name}' is a union: C carries no discriminant, so nothing says which member \
-                 is live"
+                "'{name}' is a union passed by value: C classifies its bytes by member, so it \
+                 crosses only behind a pointer, never as a value or a by-value field"
             )))
+        }
+        gerc::RustRecordKind::Union => {
+            // C carries no discriminant, so FOL cannot read a union's members.
+            // It still crosses by address with the union's exact size and
+            // alignment -- an opaque blob of alignment-width cells the provider
+            // fills and FOL passes back. A sibling discriminant, like
+            // `yaml_event_t`'s `type`, is read as an ordinary field beside it.
+            let size_bits = record
+                .size_bits()
+                .ok_or_else(|| reject(format!("'{name}' is a union with no measured size")))?;
+            let align_bits = record
+                .alignment_bits()
+                .ok_or_else(|| reject(format!("'{name}' is a union with no measured alignment")))?;
+            let cell = match align_bits {
+                8 => fol_types::IntWidth::U8,
+                16 => fol_types::IntWidth::U16,
+                32 => fol_types::IntWidth::U32,
+                64 => fol_types::IntWidth::U64,
+                other => {
+                    return Err(reject(format!(
+                        "'{name}' is a union whose {other}-bit alignment has no opaque cell"
+                    )))
+                }
+            };
+            if size_bits % u64::from(align_bits) != 0 {
+                return Err(reject(format!(
+                    "'{name}' is a union whose size is not a multiple of its alignment"
+                )));
+            }
+            let element = types.intern(AbiType::Scalar(fol_abi::AbiScalar::Int(cell)));
+            return Ok(types.intern(AbiType::Array {
+                element,
+                len: size_bits / u64::from(align_bits),
+            }));
         }
         gerc::RustRecordKind::Opaque => {
             return Err(reject(format!(
@@ -1613,7 +1662,7 @@ fn project_record(
         )));
     }
     shapes.in_progress.borrow_mut().push(record.declaration());
-    let projected = project_record_fields(symbol, record, &name, types, shapes);
+    let projected = project_record_fields(symbol, record, &name, types, shapes, by_address);
     shapes.in_progress.borrow_mut().pop();
     let fields = projected?;
 
@@ -1628,6 +1677,7 @@ fn project_record_fields(
     name: &str,
     types: &mut AbiTypeTable,
     shapes: &Shapes<'_>,
+    by_address: bool,
 ) -> Result<Vec<fol_abi::AbiField>, ImportRejection> {
     let reject = |detail: String| ImportRejection::UnsupportedDeclaration {
         symbol: symbol.to_string(),
@@ -1680,18 +1730,22 @@ fn project_record_fields(
                     types,
                     shapes,
                     &fol_abi::PointerContract::default(),
+                    by_address,
                 )?;
                 types.intern(AbiType::Array {
                     element,
                     len: *elements,
                 })
             }
+            // A field of an at-address record is itself at an address, so a
+            // union field crosses only when its record does.
             _ => project_type(
                 symbol,
                 field.ty(),
                 types,
                 shapes,
                 &fol_abi::PointerContract::default(),
+                by_address,
             )?,
         };
         // An anonymous member is still refused, and not for the flattening's
@@ -1725,6 +1779,7 @@ fn project_type(
     types: &mut AbiTypeTable,
     shapes: &Shapes<'_>,
     contract: &fol_abi::PointerContract,
+    by_address: bool,
 ) -> Result<AbiTypeId, ImportRejection> {
     // Resolved first: a typedef's own qualifiers and support status are the
     // spelling's, and what matters is the type underneath.
@@ -1749,7 +1804,7 @@ fn project_type(
         RustTypeKind::Void => AbiType::Void,
         RustTypeKind::Scalar(scalar) => AbiType::Scalar(project_scalar(symbol, *scalar)?),
         RustTypeKind::Pointer(target) => {
-            let target_id = project_type(symbol, target, types, shapes, contract)?;
+            let target_id = project_type(symbol, target, types, shapes, contract, true)?;
             AbiType::Pointer {
                 target: target_id,
                 mutability: if target.qualifiers().is_const {
@@ -1804,7 +1859,7 @@ fn project_type(
         RustTypeKind::Named {
             declaration,
             rust_name,
-        } => return project_named(symbol, *declaration, rust_name, types, shapes),
+        } => return project_named(symbol, *declaration, rust_name, types, shapes, by_address),
     };
     Ok(types.intern(abi_type))
 }

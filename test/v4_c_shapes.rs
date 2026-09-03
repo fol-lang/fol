@@ -404,6 +404,15 @@ const SHAPES: &[Shape] = &[
     Shape { name: "void_pointer_byte_buffer", verdict: Verdict::Binds, overlay: BUFFER,
         header: "int32_t probe(const void *b, size_t n);",
         defs: "int32_t probe(const void *b, size_t n){ (void)b; return (int32_t)n; }" },
+    // libyaml's `yaml_event_t`: a record with a discriminant field beside a
+    // union of per-event payloads. C carries no discriminant inside the union,
+    // so it crosses as an opaque, layout-correct blob (alignment-width cells)
+    // FOL passes by address; the `tag` field beside it is read normally.
+    Shape { name: "record_with_discriminated_union", verdict: Verdict::Binds, overlay: INFALLIBLE,
+        header: "enum K { KA, KB }; \
+                 struct T { enum K tag; union { int32_t i; double d; void *p; } data; }; \
+                 int32_t probe(const struct T *t);",
+        defs: "int32_t probe(const struct T *t){ return (int32_t)t->tag; }" },
     // A callback that hands the handle back -- `lua_CFunction`, and
     // `sqlite3_exec`'s row callback. Two halves had to meet. The domain cannot
     // be named per position inside a callback, so the record it points at is

@@ -81,6 +81,8 @@ Three verdicts matter and are not the same:
 | B37 | a `void *` byte buffer (`EVP_DigestUpdate`) | ~~REFUSED~~ **closed** | FOL |
 | B38 | an output buffer whose length returns through an out-pointer | REFUSED | FOL |
 | B39 | an enumerator defined as an alias of a sibling (`FOO_EXT = FOO`) | ~~REFUSED~~ **closed (PARC)** | PARC |
+| B40 | a union crossing behind a pointer (`yaml_event_t`, `SDL_Event`) | ~~REFUSED~~ **closed** | FOL |
+| B41 | a struct embedding a system struct with a `sizeof` array (`FILE *`) | REFUSED | LINC |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -812,6 +814,35 @@ with its pointer fields as B27 tokens, passed by const address, the `VkInstance`
 produced through the `T **` out-parameter) and `vkDestroyInstance` (the handle
 consumed, the allocator nulled). Guard: `enum_aliased_to_sibling` in
 `v4_c_shapes.rs`.
+
+
+The third campaign library (libyaml) is the union test, and its central
+construct now crosses. **B40 -- a union behind a pointer.** `yaml_event_t` is a
+struct with a `type` discriminant beside an anonymous union of per-event
+payloads (`SDL_Event` is the same shape). C carries no discriminant inside the
+union, so FOL cannot read its members -- but a union crossing *by address* needs
+no member read: it is bytes at an offset. It now projects as an opaque,
+layout-correct blob of alignment-width cells (`[u64; N]` for an 8-aligned
+union), sized and aligned to the union, which the provider fills and FOL passes
+back; the sibling discriminant is read as an ordinary field beside it. The blob
+is admitted **only behind a pointer**: passed by value, the SysV call classifies
+a union's eightbytes SSE or INTEGER member by member, and an integer blob cannot
+reproduce that, so a by-value union (or a union in a by-value struct) is still
+refused. A `by_address` flag threads through the projection to enforce it.
+`yaml_event_t` binds; the discriminant read-through (naming which member a tag
+selects) is the next union slice. Guard: `record_with_discriminated_union` in
+`v4_c_shapes.rs`; the by-value refusal stays pinned by `union_parameter` and
+`union_field`.
+
+**B41 (recorded, not fixed) -- a struct embedding a system struct with a
+`sizeof` array.** `yaml_parser_t` holds a `FILE *`, and LINC's certified probe
+follows the pointer to measure `_IO_FILE`, whose `_unused2[15 * sizeof(int) - 5
+* sizeof(void *)]` bound PARC leaves unevaluated -- so the profile refuses it as
+a non-fixed array. A pointer's pointee is never laid out, so measuring `FILE`
+here is unnecessary; the fix is either to stop pulling a pointer-only-reachable
+record into the measured closure or to evaluate `sizeof` in an array bound. Until
+then libyaml's parser (which owns a `yaml_parser_t`) does not bind, though its
+`yaml_event_t` -- the union -- does.
 
 
 ## 2.1a Measured again, after the callback slices
