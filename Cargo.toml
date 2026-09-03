@@ -132,6 +132,10 @@ name = "v4_c_sqlite"
 path = "test/v4_c_sqlite.rs"
 
 [[test]]
+name = "v4_c_versioned"
+path = "test/v4_c_versioned.rs"
+
+[[test]]
 name = "v4_c_out_record"
 path = "test/v4_c_out_record.rs"
 
@@ -176,3 +180,4 @@ fol-editor = { path = "lang/tooling/fol-editor" }
 fol-runtime = { path = "lang/execution/fol-runtime" }
 fol-testkit = { path = "lang/tooling/fol-testkit" }
 serde_json = "1"
+
