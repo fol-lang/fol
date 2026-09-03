@@ -136,6 +136,10 @@ name = "v4_c_versioned"
 path = "test/v4_c_versioned.rs"
 
 [[test]]
+name = "v4_c_jansson"
+path = "test/v4_c_jansson.rs"
+
+[[test]]
 name = "v4_c_out_record"
 path = "test/v4_c_out_record.rs"
 
