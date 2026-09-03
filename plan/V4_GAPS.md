@@ -83,6 +83,7 @@ Three verdicts matter and are not the same:
 | B39 | an enumerator defined as an alias of a sibling (`FOO_EXT = FOO`) | ~~REFUSED~~ **closed (PARC)** | PARC |
 | B40 | a union crossing behind a pointer (`yaml_event_t`, `SDL_Event`) | ~~REFUSED~~ **closed** | FOL |
 | B41 | a struct embedding a system struct with a `sizeof` array (`FILE *`) | REFUSED | LINC |
+| B42 | glibc-2.40 fortify `__REDIRECT`/asm-label headers (`SDL_stdinc.h`) | REFUSED | PARC |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -843,6 +844,33 @@ here is unnecessary; the fix is either to stop pulling a pointer-only-reachable
 record into the measured closure or to evaluate `sizeof` in an array bound. Until
 then libyaml's parser (which owns a `yaml_parser_t`) does not bind, though its
 `yaml_event_t` -- the union -- does.
+
+
+The fourth campaign library (SDL2) is the hard union case -- `SDL_Event` is a
+*top-level* union whose discriminant `type` is its own first member, shared by
+layout across every arm. Its bytes cross by the B40 blob, confirmed hermetically
+by `top_level_union_by_pointer` in `v4_c_shapes.rs`. Two boundaries remain, and
+both are recorded rather than closed this pass:
+
+**A bare union-pointer parameter is unusable** for the same reason a `const char
+*` parameter is: the union projects to an opaque blob, and a pointer to a blob
+is a raw pointer FOL does not surface (a pointer to a *record* is, which is why
+`yaml_event_t *` works). So `SDL_Event` crosses as a record field but not yet as
+a standalone `SDL_Event *` argument; the fix is either to surface a
+pointer-to-blob as a mutable reference or to project a union as a one-field
+record. Reading the discriminant *inside* the union (`event.type` at offset 0)
+is the next union slice on top of that.
+
+**B42 -- glibc-2.40 fortify headers do not parse.** `SDL_stdinc.h` pulls
+`<stdlib.h>`/`<wchar.h>`, whose glibc-2.40 fortify variants declare their
+checked entry points through `__REDIRECT`/`__REDIRECT_FORTIFY_NTH` asm-label
+macros (`bits/stdlib.h`, `bits/wchar2-decl.h`), and PARC's C parser recovers
+past them (`PARC-P0002`), leaving the source closure incomplete. A bare
+`__asm__("name")` redirect parses on its own, so the blocker is in the specific
+glibc macro expansion, not asm labels as such -- its own investigation. Until it
+lands, SDL2's real headers do not bind, though `SDL_Event`'s union shape is
+covered. (`SDL.h` in full is also very large and times out the probe; bind a
+single sub-header.)
 
 
 ## 2.1a Measured again, after the callback slices

@@ -552,6 +552,17 @@ const SHAPES: &[Shape] = &[
         verdict: Verdict::Refused("is a union"), overlay: INFALLIBLE,
         header: "union U { int32_t i; }; struct S { union U u; }; int32_t probe(struct S s);",
         defs: "int32_t probe(struct S s){ return s.u.i; }" },
+    // SDL's `SDL_Event`: a top-level union whose discriminant is its own first
+    // member. Behind a pointer its bytes cross as the opaque blob (B40), but a
+    // bare union-pointer parameter is a raw pointer FOL does not surface -- the
+    // same boundary as `const char *`. Usable only as a record field, or once
+    // the discriminant-read union slice lands.
+    Shape { name: "top_level_union_by_pointer",
+        verdict: Verdict::BindsButUnusable("SDL_Event and every by-reference union", "uses a pointer type"),
+        overlay: INFALLIBLE,
+        header: "union E { uint32_t type; struct { uint32_t type; int32_t x, y; } motion; \
+                 struct { uint32_t type; void *win; } window; }; int32_t probe(union E *e);",
+        defs: "int32_t probe(union E *e){ return (int32_t)e->type; }" },
     Shape { name: "bitfield",
         verdict: Verdict::Refused("bitfield"), overlay: INFALLIBLE,
         header: "struct B { unsigned a : 3; unsigned c : 5; }; int32_t probe(struct B v);",
