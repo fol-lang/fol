@@ -329,6 +329,16 @@ fn project_routine(
                     context: false,
                 })
             }
+            // A nulled opaque handle -- `EVP_DigestInit_ex(ctx, md, NULL)`
+            // leaves the ENGINE slot null. The pointee is a declared domain's
+            // record, so the slot is that domain's handle; the adapter passes
+            // null for it, so its type only has to be nameable.
+            _ if annotation.pass_null.contains(&name)
+                && pass_null_handle_domain(parameter.ty(), shapes).is_some() =>
+            {
+                let domain = pass_null_handle_domain(parameter.ty(), shapes).expect("checked");
+                types.intern(AbiType::OpaqueHandle { name: domain })
+            }
             // A declared C string. Checked here rather than projected as an
             // ordinary pointer, because a pointer is what the projection would
             // produce and a pointer is what FOL cannot surface.
@@ -1205,23 +1215,33 @@ fn buffer_positions(
             expected: "a pointer",
         });
     };
-    // `void *` is the common C spelling for an untyped buffer and the one
-    // shape a slice cannot be: with no element there is no element size, so
-    // the length counts nothing measurable.
-    let element = project_type(
-        symbol,
-        target,
-        types,
-        shapes,
-        &fol_abi::PointerContract::default(),
-    )?;
-    if !matches!(types.get(element), Some(AbiType::Scalar(_))) {
-        return Err(ImportRejection::BufferShapeMismatch {
-            symbol: symbol.to_string(),
-            parameter: use_.parameter.clone(),
-            expected: "a pointer to a sized scalar",
-        });
-    }
+    // `void *` is C's untyped byte buffer -- `memcpy`, `write(2)`,
+    // `EVP_DigestUpdate`. It has no element type of its own, so it is read as
+    // bytes, the only thing a length measured in bytes can count.
+    let element = if matches!(
+        resolve_alias(target, &shapes.aliases).kind(),
+        RustTypeKind::Void
+    ) {
+        types.intern(AbiType::Scalar(fol_abi::AbiScalar::Int(
+            fol_types::IntWidth::U8,
+        )))
+    } else {
+        let projected = project_type(
+            symbol,
+            target,
+            types,
+            shapes,
+            &fol_abi::PointerContract::default(),
+        )?;
+        if !matches!(types.get(projected), Some(AbiType::Scalar(_))) {
+            return Err(ImportRejection::BufferShapeMismatch {
+                symbol: symbol.to_string(),
+                parameter: use_.parameter.clone(),
+                expected: "a pointer to a sized scalar or void",
+            });
+        }
+        projected
+    };
 
     let mutability = if target.qualifiers().is_const {
         fol_abi::AbiMutability::Const
@@ -1350,6 +1370,20 @@ fn borrowed_handle_domain(
         symbol: symbol.to_string(),
         parameter: parameter.to_string(),
     })
+}
+
+/// The domain of a nulled parameter whose pointee is a declared handle record,
+/// or `None` when it is not one. Unlike a borrowed handle this never fails: a
+/// slot that is not a handle is simply projected the ordinary way.
+fn pass_null_handle_domain(ty: &RustType, shapes: &Shapes<'_>) -> Option<String> {
+    if let RustTypeKind::Pointer(pointee) = resolve_alias(ty, &shapes.aliases).kind() {
+        if let RustTypeKind::Named { declaration, .. } =
+            resolve_alias(pointee, &shapes.aliases).kind()
+        {
+            return shapes.handle_records.get(declaration).cloned();
+        }
+    }
+    None
 }
 
 /// One position inside a callback's signature.

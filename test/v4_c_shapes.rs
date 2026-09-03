@@ -219,8 +219,9 @@ const STATUS_RECORD_OUT: &str = "[routine.probe]\nerror = \"status\"\n\
 // the record off, the domain says which type it is.
 const NO_DESTROY_DOMAIN: &str = "[handle.T]\nrecord = \"T\"\n\n\
      [routine.probe]\nerror = \"infallible\"\nhandle_borrows = [\"t\"]\n";
-// The same domain claiming ownership it cannot have: no release exists, so a
-// producer would hand FOL a resource it can never give back.
+// A domain with no release, whose producer returns a borrow rather than an
+// owned handle -- the static-singleton getter (`EVP_sha256`). FOL owes nothing
+// for what it is handed back.
 const BORROW_ONLY_OWNED: &str = "[handle.T]\nrecord = \"T\"\n\n\
      [routine.probe]\nerror = \"infallible\"\nhandle = \"T\"\n\
      handle_role = \"produces\"\n";
@@ -233,6 +234,17 @@ const HANDLE_TYPEDEF_POINTER: &str = "[handle.T]\ndestroy = \"probe_free\"\n\n\
      handle = \"T\"\nhandle_role = \"consumes\"\n";
 const BUFFER: &str = "[routine.probe]\nerror = \"infallible\"\n\
      buffer = \"b\"\nbuffer_length = \"n\"\n";
+// A handle parameter the caller always leaves null -- `EVP_DigestInit_ex`'s
+// ENGINE slot. The pointee is a declared domain's record, so the slot is that
+// domain's handle even though nothing is passed through it.
+const PASS_NULL_HANDLE: &str = "[handle.T]\ndestroy = \"probe_free\"\n\n\
+     [handle.E]\nrecord = \"E\"\n\n\
+     [routine.make]\nerror = \"infallible\"\nhandle = \"T\"\n\
+     handle_role = \"produces\"\n\n\
+     [routine.probe]\nerror = \"infallible\"\nhandle_borrows = [\"ctx\"]\n\
+     pass_null = [\"impl\"]\n\n\
+     [routine.probe_free]\nerror = \"infallible\"\n\
+     handle = \"T\"\nhandle_role = \"consumes\"\n";
 
 /// The corpus. Every row was run, none was reasoned about.
 const SHAPES: &[Shape] = &[
@@ -299,8 +311,12 @@ const SHAPES: &[Shape] = &[
         overlay: NO_DESTROY_DOMAIN,
         header: "typedef struct T T; int32_t probe(T *t);",
         defs: "struct T { int32_t v; }; int32_t probe(T *t){ (void)t; return 0; }" },
-    Shape { name: "handle_borrow_only_cannot_be_owned",
-        verdict: Verdict::Refused("can only be borrowed"), overlay: BORROW_ONLY_OWNED,
+    // A routine whose result is a borrow-only handle -- the static-singleton
+    // getter. `EVP_sha256` hands back a `const EVP_MD *` the caller never frees,
+    // and OpenSSL has hundreds. A no-destroy domain owes no release, so
+    // producing one returns a borrow, not an owned handle.
+    Shape { name: "singleton_getter_returns_borrow_handle",
+        verdict: Verdict::Binds, overlay: BORROW_ONLY_OWNED,
         header: "typedef struct T T; T *probe(int32_t v);",
         defs: "struct T { int32_t v; }; T *probe(int32_t v){ (void)v; return 0; }" },
     Shape { name: "handle_typedef_to_pointer", verdict: Verdict::Binds,
@@ -366,6 +382,22 @@ const SHAPES: &[Shape] = &[
     Shape { name: "extern_gnu_inline_function", verdict: Verdict::Binds, overlay: INFALLIBLE,
         header: "extern __inline__ __attribute__((__gnu_inline__)) int32_t probe(int32_t v) { return v; }",
         defs: "int32_t probe(int32_t v){ return v; }" },
+    // OpenSSL's `EVP_DigestInit_ex(ctx, md, NULL)`: an opaque handle parameter
+    // the caller always leaves null. The slot is a declared domain's handle,
+    // passed null, not an unmodellable read-through.
+    Shape { name: "pass_null_opaque_handle_parameter", verdict: Verdict::Binds, overlay: PASS_NULL_HANDLE,
+        header: "typedef struct T T; typedef struct E E; \
+                 T *make(void); int32_t probe(T *ctx, E *impl); void probe_free(T *t);",
+        defs: "struct T { int32_t v; }; struct E { int32_t w; }; \
+               T *make(void){ return 0; } \
+               int32_t probe(T *ctx, E *impl){ (void)impl; return ctx->v; } \
+               void probe_free(T *t){ (void)t; }" },
+    // OpenSSL's `EVP_DigestUpdate(ctx, const void *d, size_t n)`: `void *` is C's
+    // untyped byte buffer, read as bytes since a length in bytes counts nothing
+    // else. memcpy, write(2) and every hash update share the shape.
+    Shape { name: "void_pointer_byte_buffer", verdict: Verdict::Binds, overlay: BUFFER,
+        header: "int32_t probe(const void *b, size_t n);",
+        defs: "int32_t probe(const void *b, size_t n){ (void)b; return (int32_t)n; }" },
     // A callback that hands the handle back -- `lua_CFunction`, and
     // `sqlite3_exec`'s row callback. Two halves had to meet. The domain cannot
     // be named per position inside a callback, so the record it points at is

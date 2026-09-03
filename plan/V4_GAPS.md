@@ -76,6 +76,10 @@ Three verdicts matter and are not the same:
 | B32 | a handle spelled `typedef void X;` (curl's `CURL`) | ~~REFUSED~~ **closed (GERC)** | GERC |
 | B33 | a `deprecated` attribute on an enumerator or function | ~~REFUSED~~ **closed (PARC)** | PARC |
 | B34 | ABI-inert attrs (`pure`/`const`/`nonnull`/...) and `inline` | ~~REFUSED~~ **closed (PARC)** | PARC |
+| B35 | a routine that returns a borrow-only handle (`EVP_sha256`) | ~~REFUSED~~ **closed** | FOL |
+| B36 | an opaque handle parameter the caller always nulls (ENGINE) | ~~REFUSED~~ **closed** | FOL |
+| B37 | a `void *` byte buffer (`EVP_DigestUpdate`) | ~~REFUSED~~ **closed** | FOL |
+| B38 | an output buffer whose length returns through an out-pointer | REFUSED | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -752,6 +756,44 @@ address as an ordinary record and the `mpz_ptr` parameter is a `[mut, bor]` of
 it, which the record-by-address (2.1a) and partial-initializer (2.1b) models
 already cover. Guarded by `abi_neutral_function_attributes_are_inert` and
 `extern_gnu_inline_function` in `v4_c_shapes.rs`.
+
+
+Binding a seventh library (OpenSSL libcrypto, the first of the ten-library
+campaign in `PLAN.md`) surfaced four gaps, three closed and one recorded. All
+three fixes are FOL-side. The library's whole EVP surface is default-versioned
+`OPENSSL_3.0.0@@`, so B30 was exercised at scale and held.
+
+**B35 -- a routine whose result is a borrow-only handle.** `EVP_sha256` hands
+back a `const EVP_MD *` naming a static algorithm object the caller never frees,
+and OpenSSL has hundreds of these getters. A no-destroy domain owes no release,
+so *producing* one now means returning a borrow, not owning a handle;
+`annotation.rs` refuses only a *consumer* of such a domain. The result was
+already typed as the domain's handle, so no downstream change was needed.
+
+**B36 -- an opaque handle parameter the caller always nulls.** `EVP_DigestInit_ex`'s
+ENGINE slot is a pointer to an incomplete `engine_st` that every caller leaves
+null. A `pass_null` parameter whose pointee is a declared domain's record now
+projects as that domain's handle (and is passed null), instead of being refused
+as an unmodellable read-through. `pass_null` previously covered only function
+pointers.
+
+**B37 -- a `void *` byte buffer.** `EVP_DigestUpdate(ctx, const void *d, size_t n)`
+is the universal C spelling for a byte buffer, and the buffer model refused it
+because `void` has no element size. It is now read as bytes (`u8`), and the
+adapter casts the byte pointer to the pointee GERC declared (`*const c_void`),
+an identity cast for a genuine byte pointer. `memcpy`, `write(2)` and every hash
+update share the shape.
+
+**B38 (recorded, not fixed) -- an output buffer with an out-pointer length.**
+`EVP_DigestFinal_ex(ctx, unsigned char *md, unsigned int *s)` writes the digest
+into a caller-allocated `md` and reports how many bytes through `*s`. The buffer
+model pairs one address with one *input* length; an output buffer whose written
+length returns through a separate pointer is a distinct shape. Until it lands,
+the final digest cannot be read out, so the OpenSSL probe binds the handle
+lifecycle, the algorithm getter and the streaming input, but not the one-shot
+result. Guards: `singleton_getter_returns_borrow_handle`,
+`pass_null_opaque_handle_parameter`, `void_pointer_byte_buffer` in
+`v4_c_shapes.rs`.
 
 
 ## 2.1a Measured again, after the callback slices

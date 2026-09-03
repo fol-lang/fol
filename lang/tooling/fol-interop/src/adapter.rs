@@ -681,6 +681,13 @@ fn cast_argument(
     let name = rust_param_name(&parameter.name);
     match types.get(parameter.type_id) {
         Some(AbiType::OpaqueHandle { .. }) => format!("{name} as *mut _"),
+        // A buffer's address, cast to the pointee the provider declared: a
+        // `void *` buffer reaches FOL as bytes but GERC spells the parameter
+        // `*mut c_void`, and the cast is an identity for a byte pointer.
+        Some(AbiType::BorrowedSlice { mutability, .. }) => match mutability {
+            fol_abi::AbiMutability::Const => format!("{name} as *const _"),
+            fol_abi::AbiMutability::Mutable => format!("{name} as *mut _"),
+        },
         // The address FOL handed over is an address of the provider's own
         // struct: FOL's twin is `repr(C)` and pinned to GERC's offsets field by
         // field at compile time. A `const` pointer parameter is that address;

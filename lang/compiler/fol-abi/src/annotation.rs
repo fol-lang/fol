@@ -1174,10 +1174,12 @@ impl<'a> Parser<'a> {
                 });
             };
             let Some(destroy) = domain.destroy.as_ref() else {
-                // No release exists, so nothing can own one of these. A
-                // producer would hand FOL a resource with no way to give it
-                // back, and a consumer would call a destroy that is not there.
-                if use_.role != HandleRole::Borrows {
+                // No release exists, so FOL owes nothing for one of these.
+                // Borrowing one is fine, and *returning* one is the static
+                // singleton getter -- `EVP_sha256` hands back a `const EVP_MD *`
+                // the caller never frees, and OpenSSL has hundreds of these.
+                // Only a consumer is impossible: there is no destroy to be.
+                if use_.role == HandleRole::Consumes {
                     return Err(AnnotationError::BorrowOnlyHandleOwned {
                         symbol: routine.symbol.clone(),
                         domain: domain.name.clone(),
