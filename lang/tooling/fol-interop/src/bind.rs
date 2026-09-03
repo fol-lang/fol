@@ -109,11 +109,16 @@ pub fn bind_c(request: BindCRequest<'_>) -> Result<ImportManifest, BindCError> {
         .routines()
         .map(|routine| routine.symbol.clone())
         .collect();
+    let opaque_handles: std::collections::BTreeSet<String> = overlay
+        .handles()
+        .map(|domain| domain.name.clone())
+        .collect();
     let source = scan_complete_header(
         &package_root,
         &header,
         toolchain.target(),
         Some(&wanted),
+        &opaque_handles,
         &request.search,
     )
     .map_err(|error| BindCError::Source(error.to_string()))?;

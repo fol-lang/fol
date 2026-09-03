@@ -395,11 +395,21 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
             first: first.clone(),
         });
     }
+    let opaque_handles: std::collections::BTreeSet<String> = overlay
+        .as_ref()
+        .map(|overlay| {
+            overlay
+                .handles()
+                .map(|domain| domain.name.clone())
+                .collect()
+        })
+        .unwrap_or_default();
     let source = scan_complete_header(
         &package_root,
         &header,
         toolchain.target(),
         wanted.as_ref(),
+        &opaque_handles,
         &search,
     )?;
     // The same list the bind resolved against, in the same order: a build that

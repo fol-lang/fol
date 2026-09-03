@@ -27,6 +27,7 @@ pub(crate) fn scan_complete_header(
     header: &Path,
     target: &TargetSpec,
     wanted: Option<&BTreeSet<String>>,
+    opaque_handles: &BTreeSet<String>,
     search: &HeaderSearch,
 ) -> Result<CompleteSourcePackage, InteropSourceError> {
     let root = canonical_directory(package_root)?;
@@ -174,7 +175,19 @@ pub(crate) fn scan_complete_header(
                 let SourceDeclarationKind::Record(record) = &declaration.kind else {
                     continue;
                 };
+                // A record the overlay declared a handle domain stays opaque
+                // even though the header defines it: the library uses it as an
+                // address the caller never dereferences -- jansson's `json_t`,
+                // a complete struct with a `volatile` refcount used purely as a
+                // ref-counted handle. Granting its definition would ask FOL to
+                // project fields nobody reads, and one of them may be a shape
+                // FOL refuses.
+                let is_handle = declaration
+                    .name
+                    .as_ref()
+                    .is_some_and(|name| opaque_handles.contains(&name.normalized));
                 if record.completeness != RecordCompleteness::Complete
+                    || is_handle
                     || !declaration.support.is_supported()
                     || roots.contains(&declaration.id)
                 {
@@ -835,6 +848,7 @@ mod tests {
             Path::new("package/header.h"),
             &crate::toolchain::tests::synthetic_target(),
             None,
+            &std::collections::BTreeSet::new(),
             &HeaderSearch::default(),
         )
         .unwrap_err();
@@ -859,6 +873,7 @@ mod tests {
             &outside,
             &crate::toolchain::tests::synthetic_target(),
             None,
+            &std::collections::BTreeSet::new(),
             &HeaderSearch::default(),
         )
         .unwrap_err();
@@ -893,6 +908,7 @@ mod tests {
             &linked,
             &crate::toolchain::tests::synthetic_target(),
             None,
+            &std::collections::BTreeSet::new(),
             &HeaderSearch::default(),
         )
         .unwrap_err();
@@ -929,6 +945,7 @@ mod tests {
             &header,
             &crate::toolchain::tests::synthetic_target(),
             None,
+            &std::collections::BTreeSet::new(),
             &search,
         )
         .unwrap_err();
@@ -971,6 +988,7 @@ mod tests {
             &package.join("header.h"),
             &crate::toolchain::tests::synthetic_target(),
             None,
+            &std::collections::BTreeSet::new(),
             &search,
         );
         fs::remove_dir_all(&scratch).unwrap();
@@ -1026,6 +1044,7 @@ mod tests {
             &package.join("header.h"),
             &crate::toolchain::tests::synthetic_target(),
             None,
+            &std::collections::BTreeSet::new(),
             &search,
         );
         fs::remove_dir_all(&scratch).unwrap();

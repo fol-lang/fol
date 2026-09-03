@@ -334,6 +334,13 @@ const SHAPES: &[Shape] = &[
     Shape { name: "handle_typedef_other_name", verdict: Verdict::Binds, overlay: HANDLE,
         header: "typedef struct T_s T; T *probe(int32_t s); void probe_free(T *t);",
         defs: "struct T_s { int32_t v; }; T *probe(int32_t s){ (void)s; return 0; } void probe_free(T *t){ (void)t; }" },
+    // A complete struct the overlay declares a handle stays opaque: the library
+    // uses it as an address the caller never reads, so FOL never projects its
+    // fields -- even a `volatile` one FOL could not model. jansson's ref-counted
+    // `json_t` is the shape.
+    Shape { name: "handle_complete_struct_with_volatile_field", verdict: Verdict::Binds, overlay: HANDLE,
+        header: "struct T { volatile int32_t refcount; }; struct T *probe(int32_t s); void probe_free(struct T *t);",
+        defs: "struct T *probe(int32_t s){ (void)s; return 0; } void probe_free(struct T *t){ (void)t; }" },
     // A callback that hands the handle back -- `lua_CFunction`, and
     // `sqlite3_exec`'s row callback. Two halves had to meet. The domain cannot
     // be named per position inside a callback, so the record it points at is
