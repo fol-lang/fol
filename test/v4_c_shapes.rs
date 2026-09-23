@@ -369,6 +369,20 @@ const SHAPES: &[Shape] = &[
     Shape { name: "handle_typedef_void", verdict: Verdict::Binds, overlay: HANDLE,
         header: "typedef void T; T *probe(int32_t s); void probe_free(T *t);",
         defs: "T *probe(int32_t s){ (void)s; return 0; } void probe_free(T *t){ (void)t; }" },
+    // ffmpeg's `avcodec_free_context(AVCodecContext **)`: a destroy that takes
+    // the handle's address, frees it, and nulls the slot. FOL hands over the
+    // handle; the adapter passes C the address of a copy.
+    Shape { name: "handle_consumed_through_its_address", verdict: Verdict::Binds, overlay: HANDLE,
+        header: "typedef struct T T; T *probe(int32_t s); void probe_free(T **t);",
+        defs: "struct T { int32_t v; }; T *probe(int32_t s){ (void)s; return 0; } \
+               void probe_free(T **t){ *t = 0; }" },
+    // A borrower taking `T **` could replace the handle behind FOL's back.
+    Shape { name: "handle_borrowed_through_its_address",
+        verdict: Verdict::Refused("only a routine that consumes the handle may take its address"),
+        overlay: HANDLE_TYPEDEF_POINTER,
+        header: "typedef struct T T; T *make(void); int32_t probe(T **t); void probe_free(T *t);",
+        defs: "struct T { int32_t v; }; T *make(void){ return 0; } \
+               int32_t probe(T **t){ (void)t; return 0; } void probe_free(T *t){ (void)t; }" },
     // A `deprecated` attribute is diagnostic metadata with no ABI effect, so it
     // is preserved rather than treated as an unmodeled blocker. curl annotates
     // both enumerators (`CURLOPTDEPRECATED`) and whole functions this way.

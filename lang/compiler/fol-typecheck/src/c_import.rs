@@ -134,11 +134,27 @@ pub(crate) fn foreign_handle_type(
     alias: &str,
     domain: &str,
 ) -> CheckedTypeId {
+    let released = typed
+        .resolved()
+        .c_import_scope(alias)
+        .and_then(|scope| {
+            typed
+                .resolved()
+                .symbols_in_scope(scope)
+                .iter()
+                .find(|symbol| symbol.name == domain)
+                .and_then(|symbol| typed.resolved().foreign_handle(symbol.id))
+                .map(|binding| binding.released)
+        })
+        .unwrap_or(true);
     let type_id = typed.type_table_mut().intern(CheckedType::ForeignHandle {
         alias: alias.to_string(),
         domain: domain.to_string(),
+        released,
     });
-    typed.record_lin_type(type_id);
+    if released {
+        typed.record_lin_type(type_id);
+    }
     type_id
 }
 
@@ -288,6 +304,20 @@ fn checked_type_for(
     if let AbiType::OpaqueHandle { name } = abi_type {
         let name = name.clone();
         return Ok(foreign_handle_type(typed, alias, &name));
+    }
+    // A handle consumed through its address: FOL hands over the handle itself,
+    // and the adapter passes C the address of a slot holding it.
+    if let AbiType::Pointer {
+        target,
+        ownership: fol_abi::AbiOwnership::Transferred,
+        destructor: None,
+        ..
+    } = abi_type
+    {
+        if let Some(AbiType::OpaqueHandle { name }) = types.get(*target) {
+            let name = name.clone();
+            return Ok(foreign_handle_type(typed, alias, &name));
+        }
     }
     // A callback becomes an ordinary FOL routine value, so a caller passes a
     // closure and nothing about the C function-pointer shape is visible. The

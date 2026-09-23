@@ -272,9 +272,25 @@ fn project_routine(
             .map(|name| name.original.clone())
             .unwrap_or_else(|| format!("arg{index}"));
         let type_id = match handle_positions.parameter.as_ref() {
-            Some((position, domain)) if *position == index => types.intern(AbiType::OpaqueHandle {
-                name: domain.clone(),
-            }),
+            Some((position, domain)) if *position == index => {
+                let handle = types.intern(AbiType::OpaqueHandle {
+                    name: domain.clone(),
+                });
+                // The address of the consumed handle: FOL hands over the handle,
+                // the adapter hands C the address of a slot holding it.
+                if handle_positions.by_address {
+                    types.intern(AbiType::Pointer {
+                        target: handle,
+                        mutability: fol_abi::AbiMutability::Mutable,
+                        nullability: fol_abi::AbiNullability::NonNull,
+                        ownership: fol_abi::AbiOwnership::Transferred,
+                        escape: fol_abi::AbiEscape::CallScoped,
+                        destructor: None,
+                    })
+                } else {
+                    handle
+                }
+            }
             // A handle this routine is handed but does not own. Which domain it
             // is comes from the header rather than the overlay: the pointee is
             // the same record that domain's own destroy takes.
@@ -736,6 +752,9 @@ struct HandlePositions {
     /// The parameter index and domain, when the handle is *written through* a
     /// `T **` out-parameter and the C result is a status code.
     out_parameter: Option<(usize, String)>,
+    /// The consumed handle is passed by its address -- `avcodec_free_context(
+    /// AVCodecContext **)` frees the handle and nulls the caller's slot.
+    by_address: bool,
 }
 
 /// Decide which position is the handle, or say why it is not decidable.
@@ -801,9 +820,8 @@ fn handle_positions(
                 });
             }
             return Ok(HandlePositions {
-                result: None,
-                parameter: None,
                 out_parameter: Some((index, use_.domain.clone())),
+                ..HandlePositions::default()
             });
         }
         if !matches!(
@@ -818,8 +836,7 @@ fn handle_positions(
         }
         return Ok(HandlePositions {
             result: Some(use_.domain.clone()),
-            parameter: None,
-            out_parameter: None,
+            ..HandlePositions::default()
         });
     }
 
@@ -849,10 +866,29 @@ fn handle_positions(
             found: pointers.len(),
         });
     };
+    // A `T **` is the handle's address, not the handle. A consumer taking it
+    // frees the handle and nulls the slot, which the adapter provides; a
+    // borrower taking it could replace the handle behind FOL's back.
+    let by_address = matches!(
+        resolve_alias(function.parameters()[index].ty(), &shapes.aliases).kind(),
+        RustTypeKind::Pointer(target)
+            if matches!(resolve_alias(target, &shapes.aliases).kind(), RustTypeKind::Pointer(_))
+    );
+    if by_address && use_.role != fol_abi::HandleRole::Consumes {
+        return Err(ImportRejection::UnsupportedDeclaration {
+            symbol: symbol.to_string(),
+            detail: format!(
+                "borrows handle domain '{}' through a pointer to it; only a routine that \
+                 consumes the handle may take its address",
+                use_.domain
+            ),
+        });
+    }
     Ok(HandlePositions {
         result: None,
         parameter: Some((index, use_.domain.clone())),
         out_parameter: None,
+        by_address,
     })
 }
 
@@ -1512,9 +1548,13 @@ fn collect_shapes<'a>(bundle: &'a GenerationBundle, overlay: &AnnotationOverlay)
         let RustTypeKind::Pointer(pointee) = only.kind() else {
             continue;
         };
-        if let RustTypeKind::Named { declaration, .. } =
-            resolve_alias(pointee, &shapes.aliases).kind()
-        {
+        // A destroy taking the handle's address (`T **`) names the same record
+        // one level further down.
+        let mut pointee = resolve_alias(pointee, &shapes.aliases);
+        if let RustTypeKind::Pointer(inner) = pointee.kind() {
+            pointee = resolve_alias(inner, &shapes.aliases);
+        }
+        if let RustTypeKind::Named { declaration, .. } = pointee.kind() {
             shapes
                 .handle_records
                 .insert(*declaration, domain.name.clone());

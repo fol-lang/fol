@@ -140,6 +140,9 @@ pub struct ForeignRoutineBinding {
 pub struct ForeignHandleBinding {
     pub alias: String,
     pub domain: String,
+    /// Whether a handle of this domain owes a release. A domain nothing
+    /// consumes -- a static object a getter hands back -- is not linear.
+    pub released: bool,
 }
 
 /// A C record mounted as a FOL type.

@@ -259,6 +259,19 @@ impl ImportedInterface {
         domains
     }
 
+    /// Whether a handle of `domain` owes a release: some routine consumes it.
+    ///
+    /// A borrow-only domain has no destroy, so a handle of it -- the static
+    /// object `EVP_sha256` or `avcodec_find_decoder` hands back -- is a plain
+    /// token FOL may drop, not a linear resource it must give back.
+    pub fn releases_handle(&self, domain: &str) -> bool {
+        self.routines.iter().any(|routine| {
+            routine.handle.as_ref().is_some_and(|use_| {
+                use_.domain == domain && use_.role == crate::annotation::HandleRole::Consumes
+            })
+        })
+    }
+
     /// Every C record this interface mounts as a FOL type, in name order.
     ///
     /// A record reaches FOL as a nominal type, so the name has to become a

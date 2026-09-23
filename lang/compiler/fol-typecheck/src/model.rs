@@ -829,13 +829,13 @@ impl TypedProgram {
     /// Its checked type is interned in several places -- import hydration,
     /// cross-package translation, and lowering a written `alias::Domain` -- and
     /// a registry any one of them forgot to update would silently drop the
-    /// release obligation. Reading it off the type cannot go out of sync.
+    /// release obligation. Reading it off the type cannot go out of sync. Only
+    /// a domain with a release is linear; the type carries which it is.
     pub fn type_claims_lin(&self, type_id: CheckedTypeId) -> bool {
-        if matches!(
-            self.type_table().get(type_id),
-            Some(crate::CheckedType::ForeignHandle { .. })
-        ) {
-            return true;
+        if let Some(crate::CheckedType::ForeignHandle { released, .. }) =
+            self.type_table().get(type_id)
+        {
+            return *released;
         }
         self.lin_types.contains(&type_id)
     }

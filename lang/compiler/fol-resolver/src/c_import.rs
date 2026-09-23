@@ -127,6 +127,7 @@ fn inject_one(program: &mut ResolvedProgram, interface: &ImportedInterface) {
             ForeignHandleBinding {
                 alias: interface.alias.clone(),
                 domain: domain.to_string(),
+                released: interface.releases_handle(domain),
             },
         );
     }

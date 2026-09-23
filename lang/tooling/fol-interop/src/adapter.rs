@@ -681,6 +681,16 @@ fn cast_argument(
     let name = rust_param_name(&parameter.name);
     match types.get(parameter.type_id) {
         Some(AbiType::OpaqueHandle { .. }) => format!("{name} as *mut _"),
+        // A handle consumed through its address: C frees it and nulls the
+        // slot, so it gets the address of a copy that lives for the call.
+        Some(AbiType::Pointer {
+            target,
+            ownership: fol_abi::AbiOwnership::Transferred,
+            destructor: None,
+            ..
+        }) if matches!(types.get(*target), Some(AbiType::OpaqueHandle { .. })) => {
+            format!("(&mut {{ {name} }} as *mut *mut core::ffi::c_void).cast()")
+        }
         // A buffer's address, cast to the pointee the provider declared: a
         // `void *` buffer reaches FOL as bytes but GERC spells the parameter
         // `*mut c_void`, and the cast is an identity for a byte pointer.
@@ -783,6 +793,15 @@ fn rust_scalar(
         // crate never names GERC's projected types: the raw call site casts
         // with `as *mut _`, which infers the pointee from the callee.
         AbiType::OpaqueHandle { .. } => "*mut core::ffi::c_void".to_string(),
+        // A handle consumed through its address is still the handle to FOL.
+        AbiType::Pointer {
+            target,
+            ownership: fol_abi::AbiOwnership::Transferred,
+            destructor: None,
+            ..
+        } if matches!(types.get(*target), Some(AbiType::OpaqueHandle { .. })) => {
+            "*mut core::ffi::c_void".to_string()
+        }
         // A NUL-terminated string is an address and nothing else. The bytes it
         // points at are built by the call site, which owns them for exactly
         // the length of the call.

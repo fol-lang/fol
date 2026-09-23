@@ -388,11 +388,21 @@ impl TypecheckSession {
             // which travel with the type, so importing one is re-interning it.
             // The `lin` claim travels too: the obligation belongs to the type,
             // not to the package that happened to declare it.
-            CheckedType::ForeignHandle { alias, domain } => {
+            CheckedType::ForeignHandle {
+                alias,
+                domain,
+                released,
+            } => {
                 let interned = target_program
                     .type_table_mut()
-                    .intern(CheckedType::ForeignHandle { alias, domain });
-                target_program.record_lin_type(interned);
+                    .intern(CheckedType::ForeignHandle {
+                        alias,
+                        domain,
+                        released,
+                    });
+                if released {
+                    target_program.record_lin_type(interned);
+                }
                 interned
             }
             CheckedType::Declared {

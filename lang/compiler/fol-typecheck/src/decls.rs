@@ -4534,6 +4534,7 @@ fn lower_declared_symbol(
         return Ok(table.intern(CheckedType::ForeignHandle {
             alias: binding.alias.clone(),
             domain: binding.domain.clone(),
+            released: binding.released,
         }));
     }
     let kind = match symbol.kind {

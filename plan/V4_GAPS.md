@@ -86,6 +86,8 @@ Three verdicts matter and are not the same:
 | B42 | glibc `<math.h>`/fortify macro machinery (`__MATHCALLX`, `__REDIRECT`) | ~~REFUSED~~ **closed (PARC)** | PARC |
 | B43 | a dependency needed through a symlink name (`libvulkan.so`) | ~~REFUSED~~ **closed** | FOL |
 | B44 | a Debian/Ubuntu host gcc whose multiarch root nests in `/usr/include` | REFUSED | FOL |
+| B45 | a borrow-only handle held by a program (it was typed linear) | ~~REFUSED~~ **closed** | FOL |
+| B46 | a destroy that takes the handle's address (`T **`) | ~~miscompiled~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -934,6 +936,43 @@ Debian/Ubuntu host outside the dev shell, `gcc` searches
 refuses as ambiguous ("path mapping rules overlap"). The Nix toolchain never
 nests its roots, so the gate does not see it; a bind run with the distribution
 compiler does.
+
+Running the B42-gated libraries -- not only binding them -- found two more
+defects that bind-and-mount could not.
+
+**B45 -- a borrow-only handle held by a program.** B35 let a getter return a
+handle of a domain with no release (`avcodec_find_decoder`, `EVP_sha256`), and
+the shapes row bound and mounted it. But every foreign handle was *linear*
+structurally, so a program holding one was refused for "abandoning the linear
+resource" it had no way to release. `CheckedType::ForeignHandle` now carries
+`released`, read off the resolver's binding, which records whether any imported
+routine consumes the domain; only a released handle is linear.
+
+**B46 -- a destroy that takes the handle's address.** `avcodec_free_context(
+AVCodecContext **)` frees the context and nulls the caller's slot. The consumer
+was resolved as "the single pointer parameter" with no check on its depth, so
+FOL passed the handle where C wanted its address, and the adapter's `as *mut _`
+cast hid it: the program segfaulted inside libavcodec. A consumer taking `T **`
+now crosses as a pointer to the handle (`Pointer { OpaqueHandle, Transferred }`
+in the manifest, the handle itself in FOL), and the adapter hands C the address
+of a copy; the domain's record is read one pointer level further down its
+destroy. A *borrower* taking `T **` is refused, because it could replace the
+handle behind FOL's back. Guards: `handle_consumed_through_its_address` and
+`handle_borrowed_through_its_address` in `v4_c_shapes.rs`, and
+`a_getter_handle_needs_no_release_and_a_destroy_can_take_the_address` in
+`test/v4_c_handle.rs`, whose destroy checks a magic number and aborts on a wrong
+address.
+
+With both, **ffmpeg runs**: `avcodec_find_decoder(AV_CODEC_ID_H264)`,
+`avcodec_alloc_context3`, and `avcodec_free_context` through its address, with
+49 shared libraries resolved. **raylib runs** with no new fix: `Color` (4 bytes)
+and `Rectangle` (16 bytes) pass and return by value through `ColorToInt`,
+`ColorFromHSV`, `CheckCollisionRecs`, and `Fade`, each value checked. raylib was
+never gated by B42 -- `raylib.h` does not include `<math.h>`; only the
+header-only `raymath.h` does. **SDL2** now scans and stops at B41 alone:
+`SDL_Event`'s `Uint8 padding[sizeof(void *) <= 8 ? 56 : ...]` is the same
+`sizeof`-in-an-array-bound shape as `FILE`'s `_unused2`, which also keeps
+libyaml's parser out.
 
 
 ## 2.1a Measured again, after the callback slices

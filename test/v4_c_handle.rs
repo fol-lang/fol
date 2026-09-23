@@ -115,7 +115,12 @@ fn copy_tree(from: &Path, to: &Path) {
 fn stage(fixture: &Path, example: &str, compiler: &str) -> PathBuf {
     let root = fixture.join(example);
     copy_tree(&repo_root().join("examples").join(example), &root);
+    build_provider(&root, compiler);
+    root
+}
 
+/// Compile `native/widget.c` into the static `native/libwidget.a` a bind reads.
+fn build_provider(root: &Path, compiler: &str) {
     let native = root.join("native");
     let object = native.join("widget.o");
     let status = Command::new(compiler)
@@ -133,7 +138,6 @@ fn stage(fixture: &Path, example: &str, compiler: &str) -> PathBuf {
         .status()
         .expect("archive the C provider");
     assert!(status.success(), "the C provider should archive");
-    root
 }
 
 fn run_folc(root: &Path, compiler: &str, temp: &Path, args: &[&str]) -> (bool, String) {
@@ -382,5 +386,120 @@ fn a_release_missed_on_one_branch_is_refused() {
     assert!(
         output.contains("abandon the linear resource 'w'"),
         "the refusal should name the resource and the path:\n{output}"
+    );
+}
+
+const ADDRESS_HEADER: &str = "#include <stdint.h>\n\
+    typedef struct algorithm algorithm;\n\
+    typedef struct widget widget;\n\
+    const algorithm *default_algorithm(void);\n\
+    widget *widget_make(const algorithm *alg, int32_t seed);\n\
+    int32_t widget_value(const widget *w);\n\
+    void widget_free(widget **w);\n\
+    int32_t widget_live(void);\n";
+const ADDRESS_SOURCE: &str = "#include <stdlib.h>\n#include \"widget.h\"\n\
+    struct algorithm { int32_t factor; };\n\
+    struct widget { uint32_t magic; int32_t value; };\n\
+    static const algorithm the_default = { 2 };\n\
+    static int32_t live_count = 0;\n\
+    const algorithm *default_algorithm(void) { return &the_default; }\n\
+    widget *widget_make(const algorithm *alg, int32_t seed) {\n\
+    \x20   widget *w = malloc(sizeof *w);\n\
+    \x20   w->magic = 0x57494447u; w->value = seed * alg->factor; live_count++;\n\
+    \x20   return w;\n\
+    }\n\
+    int32_t widget_value(const widget *w) { return w->value; }\n\
+    void widget_free(widget **w) {\n\
+    \x20   if (!w || !*w || (*w)->magic != 0x57494447u) abort();\n\
+    \x20   (*w)->magic = 0; free(*w); *w = 0; live_count--;\n\
+    }\n\
+    int32_t widget_live(void) { return live_count; }\n";
+const ADDRESS_OVERLAY: &str = "version = 1\n\n\
+    [handle.algorithm]\nrecord = \"algorithm\"\n\n\
+    [handle.widget]\ndestroy = \"widget_free\"\n\n\
+    [routine.default_algorithm]\nerror = \"infallible\"\nhandle = \"algorithm\"\nhandle_role = \"produces\"\n\n\
+    [routine.widget_make]\nerror = \"infallible\"\nhandle = \"widget\"\nhandle_role = \"produces\"\nhandle_borrows = [\"alg\"]\n\n\
+    [routine.widget_value]\nerror = \"infallible\"\nhandle = \"widget\"\nhandle_role = \"borrows\"\n\n\
+    [routine.widget_free]\nerror = \"infallible\"\nhandle = \"widget\"\nhandle_role = \"consumes\"\n\n\
+    [routine.widget_live]\nerror = \"infallible\"\n";
+const ADDRESS_PROGRAM: &str = "use std: pkg = {\"std\"};\n\
+    use wid: pkg = {\"widget\"};\n\n\
+    fun[] main(): int = {\n\
+    \x20   var alg: wid::algorithm = wid::default_algorithm();\n\
+    \x20   var item: wid::widget = wid::widget_make([bor]alg, 21);\n\
+    \x20   var value: int[32] = wid::widget_value([bor]item);\n\
+    \x20   wid::widget_free([mov]item);\n\
+    \x20   var live: int[32] = wid::widget_live();\n\
+    \x20   var read: int = 0;\n\
+    \x20   when(value) { is(42) { read = 7; } * { read = 1; } };\n\
+    \x20   var freed: int = 0;\n\
+    \x20   when(live) { is(0) { freed = 8; } * { freed = 2; } };\n\
+    \x20   std::io::echo_int(read);\n\
+    \x20   std::io::echo_int(freed);\n\
+    \x20   return 0;\n\
+    };\n";
+
+/// A borrow-only handle a getter returns, and a destroy that takes the address.
+///
+/// `default_algorithm` hands back a static object nothing releases, as
+/// `EVP_sha256` and `avcodec_find_decoder` do, so the program drops `alg`
+/// without a release. `widget_free(widget **)` frees and nulls the slot, as
+/// `avcodec_free_context` does, and aborts on a wrong address: 7 then 8 is the
+/// widget read through the borrowed algorithm and freed exactly once.
+#[test]
+fn a_getter_handle_needs_no_release_and_a_destroy_can_take_the_address() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        eprintln!("skipping: no C toolchain for the handle-address slice");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_handle_address");
+    let root = fixture.path().join("v4_c_handle_address");
+    for directory in ["native", "interop", "src"] {
+        std::fs::create_dir_all(root.join(directory)).expect("fixture dir");
+    }
+    std::fs::write(root.join("native/widget.h"), ADDRESS_HEADER).expect("header");
+    std::fs::write(root.join("native/widget.c"), ADDRESS_SOURCE).expect("source");
+    std::fs::write(root.join("interop/widget.toml"), ADDRESS_OVERLAY).expect("overlay");
+    std::fs::write(root.join("src/main.fol"), ADDRESS_PROGRAM).expect("program");
+    std::fs::write(
+        root.join("build.fol"),
+        "pro[] build(): non = {\n\
+         \x20   var build = .build();\n\
+         \x20   build.meta({ name = \"v4_c_handle_address\", version = \"0.1.0\", description = \"handle address\", license = \"MIT\" });\n\
+         \x20   build.add_dep({ alias = \"std\", source = \"internal\", target = \"standard\" });\n\
+         \x20   var graph = build.graph();\n\
+         \x20   var app = graph.add_exe({ name = \"v4_c_handle_address\", root = \"src/main.fol\", fol_model = \"memo\" });\n\
+         \x20   var header = graph.file_from_root(\"native/widget.h\");\n\
+         \x20   var provider = graph.file_from_root(\"native/libwidget.a\");\n\
+         \x20   var overlay = graph.file_from_root(\"interop/widget.toml\");\n\
+         \x20   app.add_c_import({ alias = \"widget\", header = header, provider = provider, provider_kind = \"static\", annotations = overlay });\n\
+         \x20   graph.install(app);\n\
+         \x20   return;\n\
+         };\n",
+    )
+    .expect("build.fol");
+    build_provider(&root, &compiler);
+
+    let (ok, output) = bind(&root, &compiler, &temp);
+    assert!(
+        ok,
+        "the getter and the address destroy should bind:\n{output}"
+    );
+    assert!(
+        output.contains("bound 5 routine(s)"),
+        "all five routines:\n{output}"
+    );
+
+    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
+    assert!(ok, "the program should run:\n{output}");
+    let printed: Vec<&str> = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| ["1", "2", "7", "8"].contains(line))
+        .collect();
+    assert_eq!(
+        printed,
+        ["7", "8"],
+        "the widget should read 42 and be freed through its address:\n{output}"
     );
 }

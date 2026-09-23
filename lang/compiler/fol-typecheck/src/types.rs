@@ -247,6 +247,9 @@ pub enum CheckedType {
     ForeignHandle {
         alias: String,
         domain: String,
+        /// Whether the domain owes a release. Only a released handle is
+        /// linear; a borrow-only domain's handle is a token FOL may drop.
+        released: bool,
     },
     Error {
         inner: Option<CheckedTypeId>,
@@ -313,7 +316,7 @@ impl TypeTable {
             Some(CheckedType::Builtin(builtin)) => builtin.as_str().to_string(),
             // Qualified, because the alias is half the identity: two providers
             // may both call their resource `Connection`.
-            Some(CheckedType::ForeignHandle { alias, domain }) => format!("{alias}::{domain}"),
+            Some(CheckedType::ForeignHandle { alias, domain, .. }) => format!("{alias}::{domain}"),
             Some(CheckedType::Declared { name, args, .. }) => {
                 if args.is_empty() {
                     name.clone()

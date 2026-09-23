@@ -812,7 +812,7 @@ pub(crate) fn foreign_handle_lowered_type(
     (0..table.len()).find_map(|raw| {
         let checked_id = fol_typecheck::CheckedTypeId(raw);
         match table.get(checked_id) {
-            Some(fol_typecheck::CheckedType::ForeignHandle { alias, domain })
+            Some(fol_typecheck::CheckedType::ForeignHandle { alias, domain, .. })
                 if format!("{alias}::{domain}") == path =>
             {
                 checked_type_map.get(&checked_id).copied()
