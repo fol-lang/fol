@@ -427,6 +427,20 @@ const SHAPES: &[Shape] = &[
                  struct T { enum K tag; union { int32_t i; double d; void *p; } data; }; \
                  int32_t probe(const struct T *t);",
         defs: "int32_t probe(const struct T *t){ return (int32_t)t->tag; }" },
+    // SDL_Event's padding and glibc FILE's `_unused2`: a `sizeof` array bound,
+    // both in the record itself and in one reached only through a pointer.
+    Shape { name: "sizeof_array_bound", verdict: Verdict::Binds, overlay: INFALLIBLE,
+        header: "struct F { char u[15 * sizeof(int) - 5 * sizeof(void *)]; }; \
+                 struct T { uint8_t pad[sizeof(void *) <= 8 ? 56 : 3 * sizeof(void *)]; \
+                 struct F *f; }; int32_t probe(const struct T *t);",
+        defs: "int32_t probe(const struct T *t){ return (int32_t)t->pad[0]; }" },
+    // libyaml's `yaml_read_handler_t *`: a field pointing at a function
+    // typedef, not at a function-pointer typedef.
+    Shape { name: "pointer_to_function_typedef_field", verdict: Verdict::Binds,
+        overlay: INFALLIBLE,
+        header: "typedef int32_t H(void *d, int32_t n); \
+                 struct R { H *handler; void *data; }; int32_t probe(const struct R *r);",
+        defs: "int32_t probe(const struct R *r){ return r->handler ? 1 : 0; }" },
     // A callback that hands the handle back -- `lua_CFunction`, and
     // `sqlite3_exec`'s row callback. Two halves had to meet. The domain cannot
     // be named per position inside a callback, so the record it points at is

@@ -82,12 +82,15 @@ Three verdicts matter and are not the same:
 | B38 | an output buffer whose length returns through an out-pointer | REFUSED | FOL |
 | B39 | an enumerator defined as an alias of a sibling (`FOO_EXT = FOO`) | ~~REFUSED~~ **closed (PARC)** | PARC |
 | B40 | a union crossing behind a pointer (`yaml_event_t`, `SDL_Event`) | ~~REFUSED~~ **closed** | FOL |
-| B41 | a struct embedding a system struct with a `sizeof` array (`FILE *`) | REFUSED | LINC |
+| B41 | a `sizeof` array bound (`SDL_Event` padding, glibc `FILE`) | ~~REFUSED~~ **closed (PARC)** | PARC |
 | B42 | glibc `<math.h>`/fortify macro machinery (`__MATHCALLX`, `__REDIRECT`) | ~~REFUSED~~ **closed (PARC)** | PARC |
 | B43 | a dependency needed through a symlink name (`libvulkan.so`) | ~~REFUSED~~ **closed** | FOL |
 | B44 | a Debian/Ubuntu host gcc whose multiarch root nests in `/usr/include` | REFUSED | FOL |
 | B45 | a borrow-only handle held by a program (it was typed linear) | ~~REFUSED~~ **closed** | FOL |
 | B46 | a destroy that takes the handle's address (`T **`) | ~~miscompiled~~ **closed** | FOL |
+| B47 | a pointer to a function typedef in a measured record (certify probe) | ~~REFUSED~~ **closed (LINC)** | LINC |
+| B48 | a function-type typedef (`yaml_read_handler_t`) | ~~REFUSED~~ **closed (GERC)** | GERC |
+| B49 | a record whose typedef name differs from its tag (`yaml_parser_t`) | REFUSED | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -973,6 +976,37 @@ header-only `raymath.h` does. **SDL2** now scans and stops at B41 alone:
 `SDL_Event`'s `Uint8 padding[sizeof(void *) <= 8 ? 56 : ...]` is the same
 `sizeof`-in-an-array-bound shape as `FILE`'s `_unused2`, which also keeps
 libyaml's parser out.
+
+**B41 is closed, in PARC.** An array bound's constant evaluator now folds
+`sizeof(type-name)` for arithmetic types and any pointer, from the *target's*
+certified data model (`SizeOfTable`, threaded through extraction), never the
+host's. `sizeof` of a record, typedef name, array, or function stays symbolic:
+an unevaluated bound is refused, while a wrong one would be an ABI error.
+`SDL_Event`'s padding folds to 56 on x86-64 and `FILE`'s `_unused2` to 20. Guard:
+PARC's `sizeof_scalars_and_pointers_fold_in_array_bounds`, and
+`sizeof_array_bound` in `v4_c_shapes.rs`.
+
+Closing it let LINC measure `yaml_parser_t`, which found two more defects on the
+same path. **B47 (LINC)** -- the certify probe rendered a field pointing at a
+*function typedef* (`yaml_read_handler_t *read_handler`, where the typedef is a
+function type, not a pointer) as `int *f(...)`, a function declaration, because
+its parenthesization looked only at the pointee's own kind; it now resolves the
+pointee through its aliases first. **B48 (GERC)** -- the same typedef was refused
+as a "bare function type" at the alias declaration, and `F *` lowered to a
+pointer *to* the alias. A function typedef now projects as the function-pointer
+type (bindgen's spelling) and `F *` as that same function pointer. Guards:
+LINC's aggregate-closure fixture (`linc_handler *`, `linc_row *`), GERC's h5
+pipeline, whose C provider calls back through an `h5_handler *` field, and
+`pointer_to_function_typedef_field` in `v4_c_shapes.rs`.
+
+With all three, **libyaml's parser runs**: `yaml_parser_initialize` fills a
+caller-owned `yaml_parser_t` through `[mut, bor]` and returns 1, and
+`yaml_parser_delete` releases it. **SDL2's events header binds**
+(`SDL_PollEvent`); calling it still waits on the bare union-pointer boundary
+above. **B49 (recorded)** -- a record declared `typedef struct yaml_parser_s
+{...} yaml_parser_t` mounts under its tag, `yaml_parser_s`; the typedef name
+does not resolve (`R1003`). Libraries whose typedef and tag agree (`Color`,
+`sqlite3`) never showed it.
 
 
 ## 2.1a Measured again, after the callback slices
