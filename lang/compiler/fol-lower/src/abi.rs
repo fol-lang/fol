@@ -484,6 +484,7 @@ fn intern(
                 parameters,
                 result,
                 context: fol_abi::CallbackContextSlot::First,
+                keeper_record: None,
             }));
         }
         LoweredType::Builtin(LoweredBuiltinType::Str) => {

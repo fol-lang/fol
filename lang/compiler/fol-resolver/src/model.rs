@@ -120,6 +120,10 @@ pub struct ForeignRoutineBinding {
     /// Whether that context is the callback's *last* parameter -- libgit2's
     /// `f(..., void *payload)` -- rather than its first.
     pub callback_context_last: bool,
+    /// The record a kept callback's keeper is, when the keeper is storage the
+    /// caller owns rather than a handle -- the context the trampoline takes is
+    /// a pointer to it, and the key the closure is kept under.
+    pub callback_keeper_record: Option<String>,
     /// Whether the callback's closure is found by its keeper: its first
     /// argument is a handle of the keeper's domain, forwarded to the closure
     /// and used as the key. Only meaningful with `callback_kept_by`.

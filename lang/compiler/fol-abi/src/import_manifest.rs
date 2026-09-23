@@ -734,21 +734,28 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
             parameters,
             result,
             context,
+            keeper_record,
         } => {
             let rendered = parameters
                 .iter()
                 .map(|id| id.0.to_string())
                 .collect::<Vec<_>>()
                 .join(",");
-            // `context_last` only when it is: a first-position context keeps
-            // the document every existing callback manifest already has.
+            // `context_last` and `keeper_record` only when they are: a plain
+            // first-position context keeps the document every existing
+            // callback manifest already has.
             let last = if *context == crate::types::CallbackContextSlot::Last {
                 ",\"context_last\":true"
             } else {
                 ""
             };
+            let keeper = keeper_record
+                .as_ref()
+                .map(|record| format!(",\"keeper_record\":{}", quoted(record)))
+                .unwrap_or_default();
             format!(
-                "\"context\":{}{last},\"kind\":\"callback\",\"parameters\":[{rendered}],\"result\":{}",
+                "\"context\":{}{last}{keeper},\"kind\":\"callback\",\"parameters\":[{rendered}],\
+                 \"result\":{}",
                 context.is_present(),
                 result.0
             )
@@ -1032,6 +1039,13 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ImportManifestError> {
                     }
                     (JsonValue::Bool(true), _) => crate::types::CallbackContextSlot::First,
                     _ => crate::types::CallbackContextSlot::Absent,
+                },
+                keeper_record: match entry
+                    .as_object()
+                    .and_then(|object| object.get("keeper_record"))
+                {
+                    Some(_) => Some(entry.string_field("keeper_record")?.to_string()),
+                    None => None,
                 },
             }
         }
@@ -1854,6 +1868,27 @@ mod tests {
     }
 
     #[test]
+    fn a_record_keeper_round_trips_and_is_absent_otherwise() {
+        use crate::types::CallbackContextSlot;
+        let mut manifest = scalar_manifest();
+        let void = manifest.interface.types.intern(AbiType::Void);
+        manifest.interface.types.intern(AbiType::Callback {
+            parameters: Vec::new(),
+            result: void,
+            context: CallbackContextSlot::First,
+            keeper_record: Some("uv_timer_s".to_string()),
+        });
+        let document = manifest.canonical_json();
+        assert!(
+            document.contains("\"keeper_record\":\"uv_timer_s\""),
+            "{document}"
+        );
+        let parsed = ImportManifest::parse(&document).expect("manifest should read back");
+        assert_eq!(parsed, manifest);
+        assert!(!scalar_manifest().canonical_json().contains("keeper_record"));
+    }
+
+    #[test]
     fn each_callback_context_slot_round_trips_and_first_keeps_its_bytes() {
         use crate::types::CallbackContextSlot;
         for slot in [
@@ -1870,6 +1905,7 @@ mod tests {
                 parameters: vec![int],
                 result: int,
                 context: slot,
+                keeper_record: None,
             });
             let document = manifest.canonical_json();
             assert_eq!(

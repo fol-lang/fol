@@ -48,8 +48,8 @@ from those pins. H7 is certified against this exact snapshot:
 | Stage | Package | Contract | Pinned revision |
 |---|---|---|---|
 | PARC | `follang-parc 0.16.0` | source package schema 2 | `3c469cac50654d4d376ba3f8393ca79aa10c64be` |
-| LINC | `follang-linc 0.1.0` with `native-inspection` | link-analysis schema 2 | `d6edb4f51f7abd0cad5d6c7a17835c4dfa7336c2` |
-| GERC | `follang-gerc 0.1.0` with `pipeline-native` | generation domain 1 | `f1a37e146dddd7a78b3dc20ed39b0f5358cc84c0` |
+| LINC | `follang-linc 0.1.0` with `native-inspection` | link-analysis schema 2 | `75ce8d884dccd50e5201728b1ad6a46cb1030df9` |
+| GERC | `follang-gerc 0.1.0` with `pipeline-native` | generation domain 1 | `6b33b03d35c27f921b22efdea08d7e05bec5de80` |
 
 ### Reading the host's own system headers
 
@@ -201,6 +201,7 @@ Importing, C to FOL — FOL calls a C provider through a checked manifest:
 | opaque handles | a `lin` linear resource with a paired destroy routine |
 | one synchronous callback shape | a FOL closure invoked by the provider |
 | a callback the provider keeps | a FOL closure owned by the handle that keeps it (`callback_kept_by`) |
+| a callback kept by a record the caller owns (`uv_timer_t`) | `callback_kept_by` naming a record parameter: the record's address is the key, handed back as the callback's first argument |
 | a kept callback found by its keeper | `callback_context = "keeper"`: the closure receives the keeping handle, borrowed |
 | a kept callback found through user data | `context_setter` on the handle domain: FOL owns the slot and installs the keeper there |
 | text inside a callback signature | `callback_strings`: a `const char *` position reaches the closure as its own `str` |

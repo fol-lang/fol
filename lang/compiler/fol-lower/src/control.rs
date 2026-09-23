@@ -275,6 +275,9 @@ pub enum LoweredInstrKind {
         callback_context: bool,
         /// Whether that context is the callback's last parameter, not its first.
         callback_context_last: bool,
+        /// The caller-owned record that keeps the callback, when the keeper is
+        /// one rather than a handle.
+        callback_keeper_record: Option<String>,
         /// The position in `args` holding the handle that keeps the callback
         /// past this call, or `None` when the closure is lent only for its
         /// duration. A kept closure is boxed into storage that handle owns.

@@ -410,6 +410,7 @@ pub fn render_core_instruction_in_workspace(
             callback_args,
             callback_context,
             callback_context_last,
+            callback_keeper_record,
             callback_kept_by,
             callback_keeper_context,
             callback_context_setter,
@@ -543,7 +544,21 @@ pub fn render_core_instruction_in_workspace(
                 // A trampoline takes a context when the provider hands one back,
                 // whether FOL passed it here or installed it through the keeper's
                 // own setter.
-                let has_context = *callback_context || callback_context_setter.is_some();
+                // A caller-owned record keeper arrives the same way: as the
+                // callback's first argument, a pointer to the provider's own
+                // record, which is also the key the closure was kept under.
+                let has_context = *callback_context
+                    || callback_context_setter.is_some()
+                    || callback_keeper_record.is_some();
+                let context_type = match callback_keeper_record {
+                    Some(record) => format!(
+                        "*mut {}::{}::{}",
+                        crate::mangle::FOREIGN_ADAPTER_CRATE,
+                        crate::mangle::foreign_adapter_module_name(alias),
+                        fol_abi::record_layout_alias(record),
+                    ),
+                    None => "*mut core::ffi::c_void".to_string(),
+                };
                 let kept = callback_kept_by.is_some();
                 trampoline.push_str(&render_callback_trampoline(
                     type_table,
@@ -552,11 +567,14 @@ pub fn render_core_instruction_in_workspace(
                     symbol,
                     index,
                     has_context,
+                    &context_type,
                     *callback_context_last,
                     kept,
                     // Through the setter the keeper reaches the trampoline as its
                     // context, not as a visible argument.
-                    *callback_keeper_context && callback_context_setter.is_none(),
+                    *callback_keeper_context
+                        && callback_context_setter.is_none()
+                        && callback_keeper_record.is_none(),
                 )?);
                 if let Some(keeper) = *callback_kept_by {
                     // Moved into storage keyed by the keeper and this site,
@@ -567,7 +585,7 @@ pub fn render_core_instruction_in_workspace(
                     let keeper = rendered_args[keeper].clone();
                     kept_install.push_str(&format!(
                         "    static __FOL_SITE_{index}: u8 = 0;\n\
-                         \x20   rt::callback_keep_at({keeper}, (&__FOL_SITE_{index} as *const u8) as usize, \
+                         \x20   rt::callback_keep_at(({keeper}).cast(), (&__FOL_SITE_{index} as *const u8) as usize, \
                          {closure_local}.clone());\n"
                     ));
                 } else {
@@ -2298,6 +2316,7 @@ fn render_callback_trampoline(
     symbol: &str,
     index: usize,
     has_context: bool,
+    context_type: &str,
     context_last: bool,
     kept: bool,
     keeper_context: bool,
@@ -2388,7 +2407,7 @@ fn render_callback_trampoline(
     // how the closure was found; it was a signal that the call was live, and
     // the slot carries that on its own. It sits where the provider hands it
     // back: first, or last after every argument the closure receives.
-    let context = "__fol_context: *mut core::ffi::c_void";
+    let context = format!("__fol_context: {context_type}");
     let (params, context_check) = if has_context {
         let params = match (context_last, params.is_empty()) {
             (_, true) => context.to_string(),
@@ -2417,7 +2436,7 @@ fn render_callback_trampoline(
         let keeper = if keeper_context {
             "__fol_a0.cast::<core::ffi::c_void>()"
         } else {
-            "__fol_context"
+            "__fol_context.cast::<core::ffi::c_void>()"
         };
         return Ok(format!(
             "    unsafe extern \"C\" fn __fol_trampoline_{index}(\

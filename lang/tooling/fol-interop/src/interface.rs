@@ -392,6 +392,7 @@ fn project_routine(
                     parameters: Vec::new(),
                     result: void,
                     context: fol_abi::CallbackContextSlot::Absent,
+                    keeper_record: None,
                 })
             }
             // A nulled opaque handle -- `EVP_DigestInit_ex(ctx, md, NULL)`
@@ -564,9 +565,28 @@ fn callback_position_for(
     // shape a provider actually ships was refused as "not a function pointer".
     let callback_type = resolve_alias(function.parameters()[parameter].ty(), &shapes.aliases);
 
+    // A keeper may also be storage the caller owns: libuv's `uv_timer_t`, a
+    // record FOL allocates and lends by address. While it is lent its address
+    // is as stable as a handle's, and it is the key the closure is kept under.
+    let keeper_record = use_.kept_by.as_deref().and_then(named).and_then(|keeper| {
+        let RustTypeKind::Pointer(target) =
+            resolve_alias(function.parameters()[keeper].ty(), &shapes.aliases).kind()
+        else {
+            return None;
+        };
+        let RustTypeKind::Named { declaration, .. } = resolve_alias(target, &shapes.aliases).kind()
+        else {
+            return None;
+        };
+        let record = shapes.records.get(declaration)?;
+        (record.kind() == gerc::RustRecordKind::Struct)
+            .then(|| record.rust_name().as_str().to_owned())
+    });
+
     // A kept closure is found through the context and released with its
     // keeper, so both must exist: a context the provider hands back, and a
-    // handle this routine is lent whose destroy bounds the closure's life.
+    // handle this routine is lent whose destroy bounds the closure's life, or
+    // a record the caller owns.
     if let Some(keeper) = &use_.kept_by {
         if use_.context.is_none() {
             return Err(ImportRejection::KeptCallbackWithoutContext {
@@ -574,7 +594,9 @@ fn callback_position_for(
                 parameter: parameter_name.to_string(),
             });
         }
-        if named(keeper).is_none() || !annotation.handle_borrows.contains(keeper) {
+        if named(keeper).is_none()
+            || (!annotation.handle_borrows.contains(keeper) && keeper_record.is_none())
+        {
             return Err(ImportRejection::KeptCallbackKeeperNotHandle {
                 symbol: symbol.to_string(),
                 parameter: keeper.clone(),
@@ -669,6 +691,7 @@ fn callback_position_for(
     // owns the slot and installs the keeper's address there, so the first
     // parameter is hidden from the closure exactly as a context is.
     let mut context_setter = None;
+    let mut record_keeper = false;
     if by_keeper {
         let keeper_name = use_.kept_by.as_deref().expect("checked above");
         let keeper = named(keeper_name).expect("checked above");
@@ -682,11 +705,15 @@ fn callback_position_for(
             }
             _ => false,
         };
-        let user_data = matches!(
-            first.as_ref().map(|first| first.kind()),
-            Some(RustTypeKind::Pointer(target))
-                if matches!(resolve_alias(target, &shapes.aliases).kind(), RustTypeKind::Void)
-        );
+        let user_data = keeper_record.is_none()
+            && matches!(
+                first.as_ref().map(|first| first.kind()),
+                Some(RustTypeKind::Pointer(target))
+                    if matches!(resolve_alias(target, &shapes.aliases).kind(), RustTypeKind::Void)
+            );
+        // A record keeper handed back first is the key and nothing the closure
+        // needs -- it already holds whatever it captured -- so it is hidden.
+        record_keeper = keeper_record.is_some() && same_pointee;
         if user_data {
             let domain = borrowed_handle_domain(
                 symbol,
@@ -711,7 +738,7 @@ fn callback_position_for(
     // Everything but the context is what a FOL routine value receives. A
     // keeper's installed user data arrives first, exactly as a context does.
     let slot = match slot {
-        fol_abi::CallbackContextSlot::Absent if context_setter.is_some() => {
+        fol_abi::CallbackContextSlot::Absent if context_setter.is_some() || record_keeper => {
             fol_abi::CallbackContextSlot::First
         }
         slot => slot,
@@ -804,6 +831,7 @@ fn callback_position_for(
         parameters: projected,
         result,
         context: slot,
+        keeper_record: keeper_record.filter(|_| record_keeper),
     });
     Ok(CallbackPositions {
         parameter,

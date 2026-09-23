@@ -446,6 +446,14 @@ const SHAPES: &[Shape] = &[
         header: "enum F { F_A = (1u << 0), F_B = (1 << 3), F_AB = F_A | F_B }; \
                  int32_t probe(enum F f);",
         defs: "int32_t probe(enum F f){ return (int32_t)f; }" },
+    // libuv's `uv_timer_start`: the callback is kept by a record the caller
+    // owns, and handed that record back as its only argument.
+    Shape { name: "callback_kept_by_a_caller_owned_record", verdict: Verdict::Binds,
+        overlay: "[routine.probe]\nerror = \"infallible\"\ncallback = \"cb\"\n\
+                  callback_context = \"keeper\"\ncallback_kept_by = \"h\"\n",
+        header: "typedef struct T T; typedef void (*cb_t)(T *self); \
+                 struct T { cb_t cb; int32_t n; }; int32_t probe(T *h, cb_t cb);",
+        defs: "int32_t probe(T *h, cb_t cb){ h->cb = cb; return h->n; }" },
     // libsodium packs its hash states: a routine that reaches no packed record
     // is not refused over one elsewhere in the header, and one that does is.
     Shape { name: "pragma_pack_elsewhere_in_the_header", verdict: Verdict::Binds,

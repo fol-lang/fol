@@ -105,6 +105,9 @@ Three verdicts matter and are not the same:
 | B61 | several pointer/length pairs in one routine (`crypto_generichash`) | ~~REFUSED~~ **closed** | FOL |
 | B62 | `#pragma pack` anywhere in a header rejected the whole package | ~~REFUSED~~ **closed (PARC)** | PARC |
 | B63 | an aligned struct (`struct __attribute__((aligned(64))) tag {...}`, libsodium's hash states) | REFUSED | PARC |
+| B64 | a callback kept by a record the caller owns (`uv_timer_start(uv_timer_t *, cb)`) | ~~REFUSED~~ **closed** | FOL |
+| B65 | a record whose callback field takes a pointer to its own alias, held by value (`uv_signal_t` in `uv_loop_t`) | ~~false alias cycle~~ **closed (LINC, GERC)** | LINC, GERC |
+| B66 | releasing a closure kept by a caller-owned record (it has no destroy) | recorded | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -1231,6 +1234,47 @@ between `struct` and the tag. PARC's grammar does not accept an attribute there
 it changes the layout LINC measures and the alignment FOL's own storage would
 need. Closing it is a record-alignment slice through PARC, LINC, GERC
 (`repr(align)`), and FOL, so the probe uses the one-shot hash.
+
+
+The tenth and last campaign library (libuv, 1.51.0) **runs**: `uv_default_loop`
+(a borrow-only getter), `uv_timer_init` on a `uv_timer_t` FOL allocates,
+`uv_timer_start` with a FOL closure, and `uv_run` -- which fires the closure once,
+from inside the loop, long after `uv_timer_start` returned.
+
+**B65 (LINC, GERC) -- a false alias cycle.** Binding stopped in GERC with "type-alias
+cycle detected", and a narrower fixture stopped LINC's SysV classifier the same
+way. `uv_loop_t` holds a `uv_signal_t` by value, and `uv_signal_t`'s record has a
+`uv_signal_cb` field taking a `uv_signal_t *`: the alias meets itself again one
+record down. Both walks kept one alias stack across record boundaries, so
+recursion *through a record* -- ordinary C -- looked like a typedef cycle, which
+can never pass through one. Each record now starts a fresh alias context
+(by-value record recursion keeps its own guard). Guards: LINC's aggregate-closure
+fixture (`linc_loop` holding `linc_signal` by value) and GERC's h5 pipeline
+(`h5_loop_count(h5_loop)`), each failing with the original message without the
+fix.
+
+**B64 (FOL) -- a callback kept by a record the caller owns.** libuv's timer is not
+a library-owned handle: the caller allocates `uv_timer_t`, `uv_timer_start` stores
+the callback in it, and libuv fires it later with that timer as the callback's
+only argument (`void (*)(uv_timer_t *)`). Kept callbacks were keyed on a borrowed
+handle domain. `callback_kept_by` may now name a pointer to a struct record the
+caller lends; when the callback's first parameter points at the same record, it
+becomes a hidden first-position context -- the closure already holds whatever it
+captured -- and `AbiType::Callback.keeper_record` names the record
+(`"keeper_record"` is written only when set). The adapter and the trampoline both
+spell that context as the provider's own record pointer, so the function-pointer
+type is GERC's exactly with no transmute, and the trampoline finds the closure
+by the address the call site kept it under -- the same address libuv hands back.
+Guards: `examples/v4_c_callback_record_keeper` (a timer whose callback fires
+twice from a later `tick_run`, counting into FOL's record),
+`callback_kept_by_a_caller_owned_record` in `v4_c_shapes.rs`, and the
+`keeper_record` round trip in `fol-abi`.
+
+**B66 (recorded) -- releasing it.** A handle's kept closures are dropped by its
+destroy; a record has none, so a closure kept by one lives until the process
+exits. libuv's release is `uv_close(uv_handle_t *, close_cb)` -- through the
+*base* record, which FOL cannot pass a `uv_timer_t` as -- so naming a release for a
+record keeper, and casting a derived record to its base, is the next step.
 
 
 ## 2.1a Measured again, after the callback slices

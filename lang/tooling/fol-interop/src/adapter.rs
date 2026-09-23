@@ -856,15 +856,21 @@ fn rust_scalar(
             parameters,
             result,
             context,
+            keeper_record,
         } => {
             // The context is restored where the provider hands it back, first
             // or last; `parameters` is what FOL sees, which is everything else.
-            // A context-free provider takes exactly what FOL sees.
+            // A context-free provider takes exactly what FOL sees. A record
+            // keeper's context is spelled as the provider's own record pointer,
+            // so the function-pointer type is GERC's exactly.
             let mut components = parameters
                 .iter()
                 .map(|parameter| callback_component(types, *parameter, symbol))
                 .collect::<Result<Vec<_>, _>>()?;
-            let context_type = "*mut core::ffi::c_void".to_string();
+            let context_type = match keeper_record {
+                Some(record) => format!("*mut {}", fol_abi::record_layout_alias(record)),
+                None => "*mut core::ffi::c_void".to_string(),
+            };
             match context {
                 fol_abi::CallbackContextSlot::First => components.insert(0, context_type),
                 fol_abi::CallbackContextSlot::Last => components.push(context_type),
@@ -1127,6 +1133,7 @@ mod tests {
             parameters: vec![handle],
             result: handle,
             context: fol_abi::CallbackContextSlot::Absent,
+            keeper_record: None,
         });
         interface.routines[0].parameters[0].type_id = callback;
 

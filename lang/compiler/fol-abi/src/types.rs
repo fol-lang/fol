@@ -201,6 +201,10 @@ pub enum AbiType {
         result: AbiTypeId,
         /// Where the provider hands the context back.
         context: CallbackContextSlot,
+        /// The record a first-position context points at, when the context is
+        /// not an opaque `void *` but the caller-owned record that keeps the
+        /// callback -- libuv's `uv_timer_cb(uv_timer_t *handle)`.
+        keeper_record: Option<String>,
     },
 }
 

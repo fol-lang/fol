@@ -430,6 +430,40 @@ fn a_context_in_any_other_position_is_refused_with_the_imported_shapes() {
     );
 }
 
+/// A callback kept by a record the caller owns, fired from a later call.
+///
+/// libuv's `uv_timer_t`: `tick_start` stores the callback in FOL's timer and
+/// returns, and `tick_run` fires it twice, handing the timer back each time.
+/// The two 5s need the closure found by the timer's address from a call it was
+/// never passed to; the 7 needs the provider's writes into FOL's record.
+#[test]
+fn a_callback_kept_by_a_caller_owned_record_fires_from_a_later_call() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        eprintln!("skipping: no C toolchain for the callback slice");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_cb_record_keeper");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let root = stage_provider(
+        fixture.path(),
+        "v4_c_callback_record_keeper",
+        &compiler,
+        "tick",
+    );
+
+    let (ok, output) = bind_provider(&root, &compiler, &temp, "tick");
+    assert!(ok, "a record keeper should bind:\n{output}");
+
+    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
+    assert!(ok, "the record-keeper program should run:\n{output}");
+    let fives = output.lines().filter(|line| line.trim() == "5").count();
+    assert_eq!(fives, 2, "the kept closure should fire twice:\n{output}");
+    assert!(
+        output.lines().any(|line| line.trim() == "7"),
+        "the provider's count should reach FOL's record:\n{output}"
+    );
+}
+
 /// A callback that hands its context back last, after a pointer that is not it.
 ///
 /// libgit2's `payload` and curl's `userdata` come last. The leading `const

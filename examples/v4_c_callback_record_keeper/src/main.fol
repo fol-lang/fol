@@ -1,0 +1,31 @@
+// A callback kept by storage the caller owns: libuv's `uv_timer_t`.
+//
+//     typedef void (*tick_cb)(tick_t *self);
+//     int32_t tick_start(tick_t *handle, tick_cb cb);
+//     int32_t tick_run(tick_t *handle, int32_t times);
+//
+// `tick_start` stores the callback in the timer FOL owns and returns; the
+// provider fires it later, from `tick_run`, handing the timer back. The timer's
+// address is the key the closure is kept under -- the same address the
+// provider hands back -- so the trampoline finds it from a call it was never
+// passed to.
+
+use std: pkg = {"std"};
+use tk: pkg = {"tick"};
+
+fun[] main(): int = {
+    var timer: tk::tick_t = { fired = 0 };
+    tk::tick_init([mut, bor]timer);
+    var started: int[32] = tk::tick_start([mut, bor]timer, fun() = {
+        std::io::echo_int(5);
+    });
+    var fired: int[32] = tk::tick_run([mut, bor]timer, 2);
+
+    var marker: int = 0;
+    when(fired) {
+        is(2) { marker = 7; }
+        * { marker = 1; }
+    };
+    var shown: int = std::io::echo_int(marker);
+    return 0;
+};

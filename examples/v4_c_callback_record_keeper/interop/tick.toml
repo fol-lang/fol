@@ -1,0 +1,16 @@
+version = 1
+
+[routine.tick_init]
+error = "infallible"
+
+# The timer keeps the callback: `callback_kept_by` names a record the caller
+# owns, not a handle, and the callback's first argument is that record handed
+# back -- the key the closure is found by, hidden from the closure itself.
+[routine.tick_start]
+error = "infallible"
+callback = "cb"
+callback_context = "keeper"
+callback_kept_by = "handle"
+
+[routine.tick_run]
+error = "infallible"

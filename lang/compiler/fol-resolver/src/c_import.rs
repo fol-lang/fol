@@ -241,6 +241,14 @@ fn inject_one(program: &mut ResolvedProgram, interface: &ImportedInterface) {
                         })
                     )
                 }),
+                callback_keeper_record: routine.parameters.iter().find_map(|parameter| {
+                    match interface.types.get(parameter.type_id) {
+                        Some(fol_abi::AbiType::Callback { keeper_record, .. }) => {
+                            keeper_record.clone()
+                        }
+                        _ => None,
+                    }
+                }),
                 callback_keeper_context: routine.callback_context_is_keeper(),
                 callback_context_setter: routine
                     .callback

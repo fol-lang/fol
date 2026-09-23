@@ -134,6 +134,13 @@ const SHAPES: &[Shape] = &[
         documented_as: &["a tagged union behind a pointer"],
         retired: &[],
     },
+    // B64: a callback kept by a record the caller owns, libuv's timer.
+    Shape {
+        example: "v4_c_callback_record_keeper",
+        kind: Kind::Crossing,
+        documented_as: &["a callback kept by a record the caller owns"],
+        retired: &[],
+    },
     // B50: a callback handing its context back last, as libgit2 and curl do.
     Shape {
         example: "v4_c_callback_context_last",
