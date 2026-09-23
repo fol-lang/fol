@@ -74,6 +74,9 @@ pub struct ImportedRoutine {
     /// token. It is `Option<fn>` in the raw crate, which casts to a raw
     /// pointer -- but through `map_or`, not the plain `as` a real pointer uses.
     pub result_is_function_pointer: bool,
+    /// The record parameter whose kept callbacks this routine releases, when
+    /// the overlay declared one (`releases_kept`).
+    pub releases_kept: Option<String>,
     /// The header location, for diagnostics and navigation.
     pub origin: AbiSourceOrigin,
 }
@@ -1225,6 +1228,7 @@ mod tests {
             owned_destroy: None,
             context_setter_for: None,
             result_is_function_pointer: false,
+            releases_kept: None,
             origin: AbiSourceOrigin::default(),
         };
 
@@ -1259,6 +1263,7 @@ mod tests {
             owned_destroy: None,
             context_setter_for: None,
             result_is_function_pointer: false,
+            releases_kept: None,
             origin: AbiSourceOrigin::default(),
         };
 
@@ -1294,6 +1299,7 @@ mod tests {
                     owned_destroy: None,
                     context_setter_for: None,
                     result_is_function_pointer: false,
+                    releases_kept: None,
                     origin: AbiSourceOrigin::default(),
                 })
                 .collect(),

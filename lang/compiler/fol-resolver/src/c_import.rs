@@ -263,6 +263,12 @@ fn inject_one(program: &mut ResolvedProgram, interface: &ImportedInterface) {
                         .iter()
                         .position(|parameter| std::ptr::eq(*parameter, &routine.parameters[index]))
                 }),
+                releases_kept: routine.releases_kept.as_ref().and_then(|released| {
+                    routine
+                        .call_parameters()
+                        .iter()
+                        .position(|parameter| &parameter.name == released)
+                }),
             },
         );
     }
@@ -305,6 +311,7 @@ mod tests {
                     owned_destroy: None,
                     context_setter_for: None,
                     result_is_function_pointer: false,
+                    releases_kept: None,
                     origin: AbiSourceOrigin::default(),
                 })
                 .collect(),

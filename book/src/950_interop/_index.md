@@ -201,7 +201,7 @@ Importing, C to FOL — FOL calls a C provider through a checked manifest:
 | opaque handles | a `lin` linear resource with a paired destroy routine |
 | one synchronous callback shape | a FOL closure invoked by the provider |
 | a callback the provider keeps | a FOL closure owned by the handle that keeps it (`callback_kept_by`) |
-| a callback kept by a record the caller owns (`uv_timer_t`) | `callback_kept_by` naming a record parameter: the record's address is the key, handed back as the callback's first argument |
+| a callback kept by a record the caller owns (`uv_timer_t`) | `callback_kept_by` naming a record parameter: the record's address is the key, handed back as the callback's first argument, and the closure is released after the routine the overlay names with `releases_kept` |
 | a kept callback found by its keeper | `callback_context = "keeper"`: the closure receives the keeping handle, borrowed |
 | a kept callback found through user data | `context_setter` on the handle domain: FOL owns the slot and installs the keeper there |
 | text inside a callback signature | `callback_strings`: a `const char *` position reaches the closure as its own `str` |

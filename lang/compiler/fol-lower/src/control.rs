@@ -165,6 +165,46 @@ pub enum FinalizeEachForm {
     ErrorPayload,
 }
 
+/// A foreign call's callback arguments: which they are, how the trampoline
+/// finds each closure, and what keeps or releases it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ForeignCallbacks {
+    /// The positions in `args` holding routine values the provider will
+    /// invoke, in the order they are declared. Several share one context.
+    ///
+    /// Carried here because the backend cannot tell a callback from any
+    /// other routine-valued argument by its lowered type alone: both are
+    /// `Rc<dyn Fn>`. Only the import manifest knows, and this is where that
+    /// knowledge reaches codegen.
+    pub callback_args: Vec<usize>,
+    /// Whether the provider's callback takes an opaque context.
+    ///
+    /// A context-free provider still gets a trampoline and still recovers
+    /// its closure from the thread-local slot; it simply has no pointer to
+    /// be handed and no null check to make.
+    pub callback_context: bool,
+    /// Whether that context is the callback's last parameter, not its first.
+    pub callback_context_last: bool,
+    /// The caller-owned record that keeps the callback, when the keeper is
+    /// one rather than a handle.
+    pub callback_keeper_record: Option<String>,
+    /// The position in `args` holding the handle that keeps the callback
+    /// past this call, or `None` when the closure is lent only for its
+    /// duration. A kept closure is boxed into storage that handle owns.
+    pub callback_kept_by: Option<usize>,
+    /// The position in `args` of the record whose kept callbacks this call
+    /// releases once it returns.
+    pub releases_kept: Option<usize>,
+    /// Whether the kept closure is found by its keeper rather than through
+    /// a context parameter: the callback's first argument is the keeper
+    /// handle, forwarded to the closure and used as the registry key.
+    pub callback_keeper_context: bool,
+    /// The adapter function that installs the keeper's user data before
+    /// the call, when the kept closure is found through it. The keeper's
+    /// own address is what is installed.
+    pub callback_context_setter: Option<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoweredInstrKind {
     Const(LoweredOperand),
@@ -259,37 +299,9 @@ pub enum LoweredInstrKind {
         symbol: String,
         args: Vec<LoweredLocalId>,
         error_type: Option<LoweredTypeId>,
-        /// The positions in `args` holding routine values the provider will
-        /// invoke, in the order they are declared. Several share one context.
-        ///
-        /// Carried here because the backend cannot tell a callback from any
-        /// other routine-valued argument by its lowered type alone: both are
-        /// `Rc<dyn Fn>`. Only the import manifest knows, and this is where that
-        /// knowledge reaches codegen.
-        callback_args: Vec<usize>,
-        /// Whether the provider's callback takes an opaque context.
-        ///
-        /// A context-free provider still gets a trampoline and still recovers
-        /// its closure from the thread-local slot; it simply has no pointer to
-        /// be handed and no null check to make.
-        callback_context: bool,
-        /// Whether that context is the callback's last parameter, not its first.
-        callback_context_last: bool,
-        /// The caller-owned record that keeps the callback, when the keeper is
-        /// one rather than a handle.
-        callback_keeper_record: Option<String>,
-        /// The position in `args` holding the handle that keeps the callback
-        /// past this call, or `None` when the closure is lent only for its
-        /// duration. A kept closure is boxed into storage that handle owns.
-        callback_kept_by: Option<usize>,
-        /// Whether the kept closure is found by its keeper rather than through
-        /// a context parameter: the callback's first argument is the keeper
-        /// handle, forwarded to the closure and used as the registry key.
-        callback_keeper_context: bool,
-        /// The adapter function that installs the keeper's user data before
-        /// the call, when the kept closure is found through it. The keeper's
-        /// own address is what is installed.
-        callback_context_setter: Option<String>,
+        /// Which arguments are callbacks and how their closures are found,
+        /// kept, and released. Boxed: most foreign calls take none.
+        callbacks: Box<ForeignCallbacks>,
         /// The positions in `args` holding buffers whose lengths the provider
         /// takes as separate parameters.
         ///

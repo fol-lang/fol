@@ -17,3 +17,7 @@ int32_t tick_run(tick_t *handle, int32_t times) {
     }
     return handle->fired;
 }
+
+void tick_stop(tick_t *handle) {
+    (void)handle;
+}

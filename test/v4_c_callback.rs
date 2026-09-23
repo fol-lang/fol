@@ -430,6 +430,43 @@ fn a_context_in_any_other_position_is_refused_with_the_imported_shapes() {
     );
 }
 
+/// A record-kept callback fired after the routine that releases it.
+///
+/// `tick_stop` is declared `releases_kept`, so the closure is dropped when it
+/// returns; the provider fires the stored pointer anyway. The one 5 is the
+/// fire before the release; the refusal, naming the routine that installed
+/// it, is the one after -- a released closure is not run.
+#[test]
+fn a_record_kept_callback_fired_after_its_release_is_refused() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        eprintln!("skipping: no C toolchain for the callback slice");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_cb_record_released");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let root = stage_provider(
+        fixture.path(),
+        "fail_v4_c_callback_record_released",
+        &compiler,
+        "tick",
+    );
+
+    let (ok, output) = bind_provider(&root, &compiler, &temp, "tick");
+    assert!(ok, "the released record keeper should bind:\n{output}");
+
+    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
+    assert!(
+        !ok,
+        "a callback fired after its release must end the run:\n{output}"
+    );
+    let fives = output.lines().filter(|line| line.trim() == "5").count();
+    assert_eq!(fives, 1, "only the fire before the release runs:\n{output}");
+    assert!(
+        output.contains("'tick_start' was invoked outside the call"),
+        "the refusal should name the installing routine:\n{output}"
+    );
+}
+
 /// A callback kept by a record the caller owns, fired from a later call.
 ///
 /// libuv's `uv_timer_t`: `tick_start` stores the callback in FOL's timer and

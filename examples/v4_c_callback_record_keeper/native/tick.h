@@ -16,4 +16,8 @@ void tick_init(tick_t *handle);
 int32_t tick_start(tick_t *handle, tick_cb cb);
 int32_t tick_run(tick_t *handle, int32_t times);
 
+/* The release: after it the provider promises not to fire the callback. It
+ * keeps the pointer, as libuv keeps `timer_cb` for `uv_timer_again`. */
+void tick_stop(tick_t *handle);
+
 #endif

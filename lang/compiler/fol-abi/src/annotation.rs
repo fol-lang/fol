@@ -357,6 +357,13 @@ pub struct RoutineAnnotation {
     /// call, while a result points into memory the provider owns and may reuse
     /// on its next call, so FOL is given a copy instead of an address.
     pub string_result: bool,
+    /// The record parameter whose kept callbacks this routine releases.
+    ///
+    /// A handle domain's kept closures go with its destroy; a record the caller
+    /// owns has none, so the overlay names the routine after which the
+    /// provider no longer fires what the record keeps -- libuv's
+    /// `uv_timer_stop(uv_timer_t *)`.
+    pub releases_kept: Option<String>,
 }
 
 /// The accepted overlay for one import.
@@ -785,6 +792,7 @@ struct PendingRoutine {
     handle_borrows: BTreeSet<String>,
     pass_null: BTreeSet<String>,
     string_result: bool,
+    releases_kept: Option<String>,
 }
 
 /// Which kind of table the parser is currently inside.
@@ -1081,6 +1089,10 @@ impl<'a> Parser<'a> {
             }
             // The result, not a parameter: a returned `const char *` is text
             // FOL is handed a copy of, because the provider keeps the memory.
+            "releases_kept" => {
+                routine.releases_kept =
+                    Some(parse_string(value).ok_or(AnnotationError::MalformedLine { line })?);
+            }
             "string_result" => {
                 routine.string_result =
                     parse_bool(value).ok_or(AnnotationError::MalformedLine { line })?;
@@ -1575,6 +1587,7 @@ impl PendingRoutine {
             handle_borrows: self.handle_borrows,
             pass_null: self.pass_null,
             string_result: self.string_result,
+            releases_kept: self.releases_kept,
         })
     }
 }

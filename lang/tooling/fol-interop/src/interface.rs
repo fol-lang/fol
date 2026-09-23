@@ -436,11 +436,39 @@ fn project_routine(
     verify_status_mapping(annotation, &parameters, result, types)?;
     verify_effects(annotation, model)?;
 
+    // What a record keeps is released through a record: the named parameter
+    // must be one this routine is lent, by address.
+    if let Some(released) = &annotation.releases_kept {
+        let parameter = parameters
+            .iter()
+            .find(|parameter| &parameter.name == released)
+            .ok_or_else(|| ImportRejection::UnknownCallbackParameter {
+                symbol: symbol.clone(),
+                parameter: released.clone(),
+                role: "released keeper",
+            })?;
+        let is_record = matches!(
+            types.get(parameter.type_id),
+            Some(AbiType::Pointer { target, .. })
+                if matches!(types.get(*target), Some(AbiType::Record { .. }))
+        );
+        if !is_record {
+            return Err(ImportRejection::UnsupportedDeclaration {
+                symbol: symbol.clone(),
+                detail: format!(
+                    "'{released}' is named by 'releases_kept', but it is not a record this \
+                     routine is lent by address; a handle's kept callbacks go with its destroy"
+                ),
+            });
+        }
+    }
+
     Ok(ImportedRoutine {
         symbol,
         fol_name: annotation.fol_name.clone(),
         context_setter_for: None,
         result_is_function_pointer,
+        releases_kept: annotation.releases_kept.clone(),
         convention: AbiCallingConvention::C,
         parameters,
         result,

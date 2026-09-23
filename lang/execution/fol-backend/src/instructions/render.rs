@@ -407,16 +407,20 @@ pub fn render_core_instruction_in_workspace(
             symbol,
             args,
             error_type,
-            callback_args,
-            callback_context,
-            callback_context_last,
-            callback_keeper_record,
-            callback_kept_by,
-            callback_keeper_context,
-            callback_context_setter,
+            callbacks,
             buffer_args,
             string_args,
         } => {
+            let fol_lower::ForeignCallbacks {
+                callback_args,
+                callback_context,
+                callback_context_last,
+                callback_keeper_record,
+                callback_kept_by,
+                releases_kept,
+                callback_keeper_context,
+                callback_context_setter,
+            } = callbacks.as_ref();
             // The callee is a FOL-generated safe adapter, not the raw provider
             // symbol. Section 4.13 keeps validation, the error convention, and
             // the capability check inside that adapter, so the emitted call
@@ -633,6 +637,18 @@ pub fn render_core_instruction_in_workspace(
                 rendered_args[position] = format!("__fol_raw_{position}");
                 released.push_str(&format!(
                     "    rt::callback_release_kept(__fol_raw_{position});\n"
+                ));
+            }
+            // A record the caller owns has no destroy to release what it keeps;
+            // the overlay names the routine after which the provider no longer
+            // fires it, and the record's address is released the same way.
+            if let Some(position) = *releases_kept {
+                consumed.push_str(&format!(
+                    "    let __fol_kept_{position} = ({}).cast::<core::ffi::c_void>();\n",
+                    rendered_args[position]
+                ));
+                released.push_str(&format!(
+                    "    rt::callback_release_kept(__fol_kept_{position});\n"
                 ));
             }
             // Built before the call and dropped after it. A `CString`

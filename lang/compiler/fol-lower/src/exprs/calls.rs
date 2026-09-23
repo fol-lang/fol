@@ -2116,6 +2116,16 @@ fn lower_foreign_call(
     let error_type = signature
         .error_type
         .and_then(|error_type| checked_type_map.get(&error_type).copied());
+    let callbacks = Box::new(crate::ForeignCallbacks {
+        callback_args,
+        callback_context: binding.callback_has_context,
+        callback_context_last: binding.callback_context_last,
+        callback_keeper_record: binding.callback_keeper_record.clone(),
+        callback_kept_by: binding.callback_kept_by,
+        releases_kept: binding.releases_kept,
+        callback_keeper_context: binding.callback_keeper_context,
+        callback_context_setter: binding.callback_context_setter.clone(),
+    });
     // A `void` provider -- a destroy, most importantly -- produces no value.
     // The call still has to be emitted; only the result local is absent.
     if signature.return_type.is_none() {
@@ -2127,13 +2137,7 @@ fn lower_foreign_call(
                 symbol: binding.symbol.clone(),
                 args: lowered_args,
                 error_type,
-                callback_args: callback_args.clone(),
-                callback_context: binding.callback_has_context,
-                callback_context_last: binding.callback_context_last,
-                callback_keeper_record: binding.callback_keeper_record.clone(),
-                callback_kept_by: binding.callback_kept_by,
-                callback_keeper_context: binding.callback_keeper_context,
-                callback_context_setter: binding.callback_context_setter.clone(),
+                callbacks,
                 buffer_args: buffer_args.clone(),
                 string_args: string_args.clone(),
             },
@@ -2158,13 +2162,7 @@ fn lower_foreign_call(
             symbol: binding.symbol.clone(),
             args: lowered_args,
             error_type,
-            callback_args,
-            callback_context: binding.callback_has_context,
-            callback_context_last: binding.callback_context_last,
-            callback_keeper_record: binding.callback_keeper_record.clone(),
-            callback_kept_by: binding.callback_kept_by,
-            callback_keeper_context: binding.callback_keeper_context,
-            callback_context_setter: binding.callback_context_setter.clone(),
+            callbacks,
             buffer_args,
             string_args,
         },

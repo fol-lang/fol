@@ -601,6 +601,7 @@ mod tests {
                     owned_destroy: None,
                     context_setter_for: None,
                     result_is_function_pointer: false,
+                    releases_kept: None,
                     origin: AbiSourceOrigin::default(),
                 },
                 ImportedRoutine {
@@ -641,6 +642,7 @@ mod tests {
                     owned_destroy: None,
                     context_setter_for: None,
                     result_is_function_pointer: false,
+                    releases_kept: None,
                     origin: AbiSourceOrigin::default(),
                 },
             ],

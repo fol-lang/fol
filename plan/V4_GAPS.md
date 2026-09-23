@@ -107,7 +107,7 @@ Three verdicts matter and are not the same:
 | B63 | an aligned struct (`struct __attribute__((aligned(64))) tag {...}`, libsodium's hash states) | REFUSED | PARC |
 | B64 | a callback kept by a record the caller owns (`uv_timer_start(uv_timer_t *, cb)`) | ~~REFUSED~~ **closed** | FOL |
 | B65 | a record whose callback field takes a pointer to its own alias, held by value (`uv_signal_t` in `uv_loop_t`) | ~~false alias cycle~~ **closed (LINC, GERC)** | LINC, GERC |
-| B66 | releasing a closure kept by a caller-owned record (it has no destroy) | recorded | FOL |
+| B66 | releasing a closure kept by a caller-owned record (it has no destroy) | ~~leaked~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -1270,11 +1270,25 @@ twice from a later `tick_run`, counting into FOL's record),
 `callback_kept_by_a_caller_owned_record` in `v4_c_shapes.rs`, and the
 `keeper_record` round trip in `fol-abi`.
 
-**B66 (recorded) -- releasing it.** A handle's kept closures are dropped by its
-destroy; a record has none, so a closure kept by one lives until the process
-exits. libuv's release is `uv_close(uv_handle_t *, close_cb)` -- through the
-*base* record, which FOL cannot pass a `uv_timer_t` as -- so naming a release for a
-record keeper, and casting a derived record to its base, is the next step.
+**B66 -- releasing it.** A handle's kept closures are dropped by its destroy; a
+record has none, so a closure kept by one lived until the process exited. The
+overlay now names the release: `releases_kept = "handle"` on a routine after
+which the provider no longer fires what that record keeps -- libuv's
+`uv_timer_stop(uv_timer_t *)`. The call site takes the record's address before
+the call and drops every closure kept there after it, exactly as a consumed
+handle's are; the named parameter must be a record the routine is lent by
+address (a handle's kept closures already go with its destroy). A provider that
+fires the stored pointer anyway -- as `uv_timer_again` would -- finds nothing and
+is refused, naming the routine that installed it. `"releases_kept"` is written
+into the manifest only when declared. `uv_close(uv_handle_t *, close_cb)`, the
+fuller libuv release through the *base* record, still cannot take a `uv_timer_t`;
+the timer's own stop is the release until a derived record can be passed as its
+base. Guards: `examples/v4_c_callback_record_keeper` (now stopping its timer),
+`fail_v4_c_callback_record_released` (a fire after the release ends the run with
+the refusal; with `releases_kept` removed the same program fires twice and
+succeeds), `release_of_what_a_record_keeps` / `release_of_what_a_scalar_keeps` in
+`v4_c_shapes.rs`, and the manifest round trip in `fol-abi`. The libuv probe
+stops its timer with it.
 
 
 ## 2.1a Measured again, after the callback slices

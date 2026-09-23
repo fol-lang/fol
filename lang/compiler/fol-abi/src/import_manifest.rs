@@ -637,13 +637,19 @@ fn render_routine(routine: &ImportedRoutine) -> String {
         .map(|name| quoted(name))
         .collect::<Vec<_>>()
         .join(",");
+    // Written only when declared, so every other routine keeps its bytes.
+    let releases = routine
+        .releases_kept
+        .as_ref()
+        .map(|parameter| format!("\"releases_kept\":{},", quoted(parameter)))
+        .unwrap_or_default();
     format!(
         "{{\"buffer\":{buffer},\"callback\":{callback},\"context_setter_for\":{},\"convention\":{},\
          \"effects\":{{\"allocates\":{},\"hosted\":{}}},\
          \"error\":{},\"fol_name\":{},\"function_pointer_result\":{},\"handle\":{handle},\
          \"handle_borrows\":[{handle_borrows}],\"owned_buffer\":{owned},\
          \"origin\":{{\"column\":{},\"file\":{},\"line\":{}}},\
-         \"parameters\":[{parameters}],\"pass_null\":[{pass_null}],\"result\":{},\"strings\":[{strings}],\"symbol\":{}}}",
+         \"parameters\":[{parameters}],\"pass_null\":[{pass_null}],{releases}\"result\":{},\"strings\":[{strings}],\"symbol\":{}}}",
         match &routine.context_setter_for {
             Some(domain) => quoted(domain),
             None => "null".to_string(),
@@ -1157,6 +1163,13 @@ fn read_routine(
             ),
         },
         result_is_function_pointer: entry.bool_field("function_pointer_result")?,
+        releases_kept: match entry
+            .as_object()
+            .and_then(|object| object.get("releases_kept"))
+        {
+            Some(_) => Some(entry.string_field("releases_kept")?.to_string()),
+            None => None,
+        },
         origin: AbiSourceOrigin {
             file: origin_value.string_field("file")?.to_string(),
             line: u32::try_from(origin_value.integer_field("line")?).unwrap_or(0),
@@ -1574,6 +1587,7 @@ mod tests {
                         owned_destroy: None,
                         context_setter_for: None,
                         result_is_function_pointer: false,
+                        releases_kept: None,
                         origin: AbiSourceOrigin {
                             file: "native/c_math.h".to_string(),
                             line: 7,
@@ -1616,6 +1630,7 @@ mod tests {
                         owned_destroy: None,
                         context_setter_for: None,
                         result_is_function_pointer: false,
+                        releases_kept: None,
                         origin: AbiSourceOrigin {
                             file: "native/c_math.h".to_string(),
                             line: 11,
@@ -1865,6 +1880,21 @@ mod tests {
             let parsed = ImportManifest::parse(&document).expect("manifest should read back");
             assert_eq!(parsed, manifest);
         }
+    }
+
+    #[test]
+    fn a_release_of_kept_callbacks_round_trips_and_is_absent_otherwise() {
+        let plain = scalar_manifest();
+        assert!(!plain.canonical_json().contains("releases_kept"));
+        let mut manifest = plain;
+        manifest.interface.routines[0].releases_kept = Some("handle".to_string());
+        let document = manifest.canonical_json();
+        assert!(
+            document.contains("\"releases_kept\":\"handle\""),
+            "{document}"
+        );
+        let parsed = ImportManifest::parse(&document).expect("manifest should read back");
+        assert_eq!(parsed, manifest);
     }
 
     #[test]

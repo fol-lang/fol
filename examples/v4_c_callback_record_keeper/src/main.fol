@@ -20,6 +20,9 @@ fun[] main(): int = {
         std::io::echo_int(5);
     });
     var fired: int[32] = tk::tick_run([mut, bor]timer, 2);
+    // The release of what the timer keeps: a handle's destroy does this for
+    // its own, and a record has none.
+    tk::tick_stop([mut, bor]timer);
 
     var marker: int = 0;
     when(fired) {

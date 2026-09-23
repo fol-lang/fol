@@ -17,9 +17,9 @@ mod verify;
 
 pub use boundaries::{v1_lowering_boundaries, UnsupportedLoweringSurface};
 pub use control::{
-    ContainerMutateOp, FinalizeEachForm, LoweredBinaryOp, LoweredBlock, LoweredInstr,
-    LoweredInstrKind, LoweredLinearKind, LoweredLocal, LoweredOperand, LoweredRoutine,
-    LoweredTerminator, LoweredUnaryOp,
+    ContainerMutateOp, FinalizeEachForm, ForeignCallbacks, LoweredBinaryOp, LoweredBlock,
+    LoweredInstr, LoweredInstrKind, LoweredLinearKind, LoweredLocal, LoweredOperand,
+    LoweredRoutine, LoweredTerminator, LoweredUnaryOp,
 };
 pub use errors::{LoweringError, LoweringErrorKind};
 pub use ids::{

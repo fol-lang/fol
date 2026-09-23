@@ -454,6 +454,17 @@ const SHAPES: &[Shape] = &[
         header: "typedef struct T T; typedef void (*cb_t)(T *self); \
                  struct T { cb_t cb; int32_t n; }; int32_t probe(T *h, cb_t cb);",
         defs: "int32_t probe(T *h, cb_t cb){ h->cb = cb; return h->n; }" },
+    // Its release: a routine after which the provider no longer fires what the
+    // record keeps (`uv_timer_stop`). Only a record can be released this way.
+    Shape { name: "release_of_what_a_record_keeps", verdict: Verdict::Binds,
+        overlay: "[routine.probe]\nerror = \"infallible\"\nreleases_kept = \"h\"\n",
+        header: "struct T { int32_t n; }; void probe(struct T *h);",
+        defs: "void probe(struct T *h){ h->n = 0; }" },
+    Shape { name: "release_of_what_a_scalar_keeps",
+        verdict: Verdict::Refused("not a record this routine is lent by address"),
+        overlay: "[routine.probe]\nerror = \"infallible\"\nreleases_kept = \"h\"\n",
+        header: "void probe(int32_t h);",
+        defs: "void probe(int32_t h){ (void)h; }" },
     // libsodium packs its hash states: a routine that reaches no packed record
     // is not refused over one elsewhere in the header, and one that does is.
     Shape { name: "pragma_pack_elsewhere_in_the_header", verdict: Verdict::Binds,

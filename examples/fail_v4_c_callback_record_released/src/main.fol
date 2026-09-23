@@ -1,0 +1,22 @@
+// A callback fired after the routine that releases it.
+//
+// `tick_stop` is declared the release of what the timer keeps, so the kept
+// closure is dropped when it returns. This provider still holds the pointer --
+// as libuv holds `timer_cb` for `uv_timer_again` -- and fires it again. The
+// trampoline finds nothing under the timer's address and ends the process,
+// naming the routine, rather than running a closure it was told was released.
+
+use std: pkg = {"std"};
+use tk: pkg = {"tick"};
+
+fun[] main(): int = {
+    var timer: tk::tick_t = { fired = 0 };
+    tk::tick_init([mut, bor]timer);
+    var started: int[32] = tk::tick_start([mut, bor]timer, fun() = {
+        std::io::echo_int(5);
+    });
+    var fired: int[32] = tk::tick_run([mut, bor]timer, 1);
+    tk::tick_stop([mut, bor]timer);
+    var again: int[32] = tk::tick_run([mut, bor]timer, 1);
+    return 0;
+};
