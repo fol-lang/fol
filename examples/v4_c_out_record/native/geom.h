@@ -12,6 +12,8 @@ struct Point {
     int32_t y;
     struct Node *tag;
 };
+/* The typedef names the same type as the tag, so either spelling crosses. */
+typedef struct Point geom_point;
 void scale(int32_t factor, struct Point *out);
 
 #endif

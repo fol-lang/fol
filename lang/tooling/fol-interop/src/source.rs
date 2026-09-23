@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 
 use parc::{
     contract::{
-        CompleteSourcePackage, CompletionBlocker, IncompleteSource, RecordCompleteness, Selection,
-        SourceDeclarationKind, TargetSpec,
+        CTypeKind, CompleteSourcePackage, CompletionBlocker, IncompleteSource, RecordCompleteness,
+        Selection, SourceDeclarationKind, TargetSpec, TypeQualifiers,
     },
     scan::{
         scan_headers, PathMapping, PathMappingError, PathMappingRule, PreprocessorMode, ScanConfig,
@@ -194,6 +194,44 @@ pub(crate) fn scan_complete_header(
                     continue;
                 }
                 roots.push(declaration.id);
+            }
+            // Every typedef naming a selected record joins too, spelled by a
+            // routine or not: a program names the record the way the header's
+            // own users do, and `typedef struct point_s point_t` is that name.
+            let aliases: BTreeMap<_, _> = report
+                .package()
+                .declarations()
+                .iter()
+                .filter_map(|declaration| match &declaration.kind {
+                    SourceDeclarationKind::TypeAlias(alias)
+                        if declaration.support.is_supported() =>
+                    {
+                        Some((declaration.id, &alias.target))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let selected: BTreeSet<_> = roots.iter().copied().collect();
+            for (&alias, &target) in &aliases {
+                let mut current = target;
+                for _ in 0..=aliases.len() {
+                    if current.qualifiers != TypeQualifiers::NONE {
+                        break;
+                    }
+                    match &current.kind {
+                        CTypeKind::RecordRef(record) => {
+                            if selected.contains(record) && !roots.contains(&alias) {
+                                roots.push(alias);
+                            }
+                            break;
+                        }
+                        CTypeKind::AliasRef(next) => match aliases.get(next) {
+                            Some(&next) => current = next,
+                            None => break,
+                        },
+                        _ => break,
+                    }
+                }
             }
             selection_of(&roots)?
         }

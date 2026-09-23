@@ -497,10 +497,24 @@ pub fn canonical_import_interface_json(interface: &ImportedInterface) -> String 
         .map(render_routine)
         .collect::<Vec<_>>()
         .join(",");
+    // Written only when present, so an import naming no typedef keeps the
+    // document, and the fingerprint, it always had.
+    let type_aliases = if interface.type_aliases.is_empty() {
+        String::new()
+    } else {
+        let entries = interface
+            .type_aliases
+            .iter()
+            .map(|(name, id)| format!("{{\"name\":{},\"type\":{}}}", quoted(name), id.0))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("\"type_aliases\":[{entries}],")
+    };
 
     format!(
         "{{\"alias\":{},\"routines\":[{routines}],\"schema\":{},\
-         \"schema_version\":{IMPORT_MANIFEST_SCHEMA_VERSION},\"target\":{},\"types\":[{types}]}}",
+         \"schema_version\":{IMPORT_MANIFEST_SCHEMA_VERSION},\"target\":{},{type_aliases}\
+         \"types\":[{types}]}}",
         quoted(&interface.alias),
         quoted(IMPORT_MANIFEST_SCHEMA),
         quoted(interface.target.rust_target_triple()),
@@ -851,11 +865,24 @@ fn read_interface(value: &JsonValue) -> Result<ImportedInterface, ImportManifest
         routines.push(read_routine(entry, &types)?);
     }
 
+    let mut type_aliases = std::collections::BTreeMap::new();
+    if value
+        .as_object()
+        .is_some_and(|object| object.contains_key("type_aliases"))
+    {
+        for entry in value.array_field("type_aliases")? {
+            let name = entry.string_field("name")?;
+            let id = read_type_id(entry.integer_field("type")?, &types, name)?;
+            type_aliases.insert(name.to_string(), id);
+        }
+    }
+
     Ok(ImportedInterface {
         alias: value.string_field("alias")?.to_string(),
         target,
         types,
         routines,
+        type_aliases,
     })
 }
 
@@ -1475,6 +1502,7 @@ mod tests {
         ImportManifest {
             interface: ImportedInterface {
                 alias: "c_math".to_string(),
+                type_aliases: Default::default(),
                 target: target(),
                 types,
                 routines: vec![
@@ -1763,6 +1791,41 @@ mod tests {
             manifest.interface_fingerprint(),
             borrowing.interface_fingerprint(),
             "changing who owes the release must move the interface fingerprint"
+        );
+    }
+
+    #[test]
+    fn a_record_typedef_round_trips_and_is_absent_when_unused() {
+        let plain = scalar_manifest();
+        assert!(!plain.canonical_json().contains("type_aliases"));
+
+        let mut manifest = plain.clone();
+        let int = manifest
+            .interface
+            .types
+            .intern(AbiType::Scalar(AbiScalar::Int(fol_types::IntWidth::I32)));
+        let record = manifest.interface.types.intern(AbiType::Record {
+            name: "point_s".to_string(),
+            fields: vec![crate::types::AbiField {
+                name: "x".to_string(),
+                type_id: int,
+            }],
+        });
+        manifest
+            .interface
+            .type_aliases
+            .insert("point_t".to_string(), record);
+
+        let parsed =
+            ImportManifest::parse(&manifest.canonical_json()).expect("manifest should read back");
+        assert_eq!(parsed, manifest);
+        assert_eq!(
+            parsed.interface.record_aliases().collect::<Vec<_>>(),
+            [("point_t", "point_s")]
+        );
+        assert_ne!(
+            plain.interface_fingerprint(),
+            manifest.interface_fingerprint()
         );
     }
 }

@@ -123,15 +123,55 @@ pub fn project_imported_interface(
             Some((domain.clone(), record.rust_name().as_str().to_string()))
         })
         .collect();
+    let type_aliases = record_type_aliases(bundle, &shapes, &types);
     Ok((
         ImportedInterface {
             alias: alias.to_string(),
             target,
             types,
             routines,
+            type_aliases,
         },
         pointees,
     ))
+}
+
+/// Every typedef naming a record some routine projected, other than the tag.
+///
+/// `typedef struct yaml_parser_s {...} yaml_parser_t` projects the record under
+/// its tag, and a program writes the typedef as C code does; an anonymous
+/// `typedef struct {...} point_t` has only the typedef to be written by.
+fn record_type_aliases(
+    bundle: &GenerationBundle,
+    shapes: &Shapes<'_>,
+    types: &AbiTypeTable,
+) -> std::collections::BTreeMap<String, fol_abi::AbiTypeId> {
+    let projected: std::collections::HashMap<&str, fol_abi::AbiTypeId> = types
+        .iter()
+        .filter_map(|(id, ty)| match ty {
+            AbiType::Record { name, .. } => Some((name.as_str(), id)),
+            _ => None,
+        })
+        .collect();
+    bundle
+        .projection()
+        .items()
+        .iter()
+        .filter_map(|item| {
+            let RustItem::TypeAlias(alias) = item else {
+                return None;
+            };
+            let RustTypeKind::Named { declaration, .. } =
+                resolve_alias(alias.target(), &shapes.aliases).kind()
+            else {
+                return None;
+            };
+            let record = shapes.records.get(declaration)?.rust_name().as_str();
+            let id = *projected.get(record)?;
+            let name = alias.rust_name().as_str();
+            (name != record).then(|| (name.to_string(), id))
+        })
+        .collect()
 }
 
 /// Each handle domain's provider-side Rust type name, by domain.

@@ -946,6 +946,7 @@ mod tests {
 
         ImportedInterface {
             alias: "c_math".to_string(),
+            type_aliases: Default::default(),
             target: fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-gnu")
                 .expect("certified target"),
             types,

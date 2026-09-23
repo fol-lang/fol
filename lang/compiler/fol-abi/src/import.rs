@@ -229,9 +229,25 @@ pub struct ImportedInterface {
     pub types: AbiTypeTable,
     /// Accepted routines, in symbol order.
     pub routines: Vec<ImportedRoutine>,
+    /// Typedef names for record types, by name. A header spells a record
+    /// through its typedef (`yaml_parser_t`) as often as through its tag
+    /// (`yaml_parser_s`), and both name one type.
+    pub type_aliases: std::collections::BTreeMap<String, AbiTypeId>,
 }
 
 impl ImportedInterface {
+    /// Each typedef naming a record, paired with that record's name.
+    pub fn record_aliases(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.type_aliases
+            .iter()
+            .filter_map(|(alias, id)| match self.types.get(*id) {
+                Some(crate::types::AbiType::Record { name, .. }) => {
+                    Some((alias.as_str(), name.as_str()))
+                }
+                _ => None,
+            })
+    }
+
     /// Look one up by the name FOL calls it.
     pub fn routine(&self, fol_name: &str) -> Option<&ImportedRoutine> {
         self.routines
@@ -1243,6 +1259,7 @@ mod tests {
     fn required_symbols_are_sorted_so_two_identical_interfaces_agree() {
         let interface = ImportedInterface {
             alias: "c_math".to_string(),
+            type_aliases: Default::default(),
             target: fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-gnu")
                 .expect("certified target"),
             types: AbiTypeTable::new(),

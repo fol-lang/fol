@@ -135,6 +135,7 @@ fn inject_one(program: &mut ResolvedProgram, interface: &ImportedInterface) {
     // Records next, for the same reason handle domains come first: a routine's
     // signature names one, and a FOL author writes `alias::point` in type
     // position, so the symbol has to exist before anything refers to it.
+    let mut record_symbols = BTreeMap::new();
     for (name, fields) in interface.record_shapes() {
         let canonical_name = fol_types::canonical_identifier_key(name);
         let symbol_id = program.symbols.push(ResolvedSymbol {
@@ -170,6 +171,23 @@ fn inject_one(program: &mut ResolvedProgram, interface: &ImportedInterface) {
                 field_order: fields.iter().map(|field| field.name.clone()).collect(),
             },
         );
+        record_symbols.insert(name.to_string(), symbol_id);
+    }
+
+    // A typedef is a second key for the record's own symbol, not a second
+    // symbol: a value written as `yaml_parser_t` must be the same nominal type
+    // a routine taking `yaml_parser_s *` expects. A name already taken keeps
+    // its owner.
+    for (alias, record) in interface.record_aliases() {
+        let Some(symbol_id) = record_symbols.get(record).copied() else {
+            continue;
+        };
+        if let Some(scope) = program.scopes.get_mut(root_scope) {
+            scope
+                .symbol_keys
+                .entry(fol_types::canonical_identifier_key(alias))
+                .or_insert_with(|| vec![symbol_id]);
+        }
     }
 
     for routine in &interface.routines {
@@ -246,6 +264,7 @@ mod tests {
         let int_id = types.intern_int(fol_types::IntWidth::I32);
         ImportedInterface {
             alias: alias.to_string(),
+            type_aliases: Default::default(),
             target: fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-gnu")
                 .expect("certified target"),
             types,

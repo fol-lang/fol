@@ -90,7 +90,7 @@ Three verdicts matter and are not the same:
 | B46 | a destroy that takes the handle's address (`T **`) | ~~miscompiled~~ **closed** | FOL |
 | B47 | a pointer to a function typedef in a measured record (certify probe) | ~~REFUSED~~ **closed (LINC)** | LINC |
 | B48 | a function-type typedef (`yaml_read_handler_t`) | ~~REFUSED~~ **closed (GERC)** | GERC |
-| B49 | a record whose typedef name differs from its tag (`yaml_parser_t`) | REFUSED | FOL |
+| B49 | a record whose typedef name differs from its tag (`yaml_parser_t`) | ~~REFUSED~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -1003,10 +1003,23 @@ With all three, **libyaml's parser runs**: `yaml_parser_initialize` fills a
 caller-owned `yaml_parser_t` through `[mut, bor]` and returns 1, and
 `yaml_parser_delete` releases it. **SDL2's events header binds**
 (`SDL_PollEvent`); calling it still waits on the bare union-pointer boundary
-above. **B49 (recorded)** -- a record declared `typedef struct yaml_parser_s
-{...} yaml_parser_t` mounts under its tag, `yaml_parser_s`; the typedef name
-does not resolve (`R1003`). Libraries whose typedef and tag agree (`Color`,
+above. **B49** -- a record declared `typedef struct yaml_parser_s
+{...} yaml_parser_t` mounted under its tag, `yaml_parser_s`, and the typedef name
+did not resolve (`R1003`). Libraries whose typedef and tag agree (`Color`,
 `sqlite3`) never showed it.
+
+**B49 is closed.** Two halves. The selection now takes in every supported,
+unqualified typedef (and typedef chain) naming a selected record, whether or not
+a routine spells it -- a routine taking `struct Point *` left `geom_point` out of
+the closure entirely. The import manifest carries those names in an optional
+`type_aliases` table, written only when non-empty, so an import naming no typedef
+keeps its bytes and fingerprint. The resolver mounts each alias as a second key
+for the record's *own* symbol, not a second symbol: types are nominal by symbol,
+so a value declared `yaml_parser_t` is the type a routine taking `yaml_parser_s *`
+expects. A name already taken keeps its owner. The libyaml program now writes
+`yaml_parser_t`. Guards: `examples/v4_c_out_record` declares one value by the tag
+and one by the typedef and fills both through the same `scale`, and
+`a_record_typedef_round_trips_and_is_absent_when_unused` in `fol-abi`.
 
 
 ## 2.1a Measured again, after the callback slices
