@@ -402,11 +402,12 @@ pub enum ImportRejection {
         parameter: String,
         expected: &'static str,
     },
-    /// A callback whose own first parameter is not the context it is handed.
+    /// A callback that hands its context back neither first nor last.
     ///
-    /// The canonical shape is `f(void *context, ...)`. A provider that puts its
-    /// context last is not importable in V4 rather than being guessed at.
-    CallbackContextNotFirst { symbol: String, parameter: String },
+    /// The imported shapes are `f(void *context, ...)` and `f(..., void
+    /// *context)`, the context being the parameter of the context argument's
+    /// own type. A context anywhere else is refused rather than guessed at.
+    CallbackContextPosition { symbol: String, parameter: String },
     /// A kept callback whose keeper is not a handle this routine borrows.
     KeptCallbackKeeperNotHandle { symbol: String, parameter: String },
     /// A kept callback declared with no context to be found through.
@@ -490,7 +491,7 @@ impl ImportRejection {
             Self::BufferShapeMismatch { .. } => "buffer-shape-mismatch",
             Self::ContradictoryDirection { .. } => "contradictory-direction",
             Self::CallbackShapeMismatch { .. } => "callback-shape-mismatch",
-            Self::CallbackContextNotFirst { .. } => "callback-context-not-first",
+            Self::CallbackContextPosition { .. } => "callback-context-position",
             Self::KeptCallbackKeeperNotHandle { .. } => "kept-callback-keeper-not-handle",
             Self::KeptCallbackWithoutContext { .. } => "kept-callback-without-context",
             Self::KeeperContextNotFirst { .. } => "keeper-context-not-first",
@@ -526,7 +527,7 @@ impl ImportRejection {
             | Self::BufferShapeMismatch { symbol, .. }
             | Self::ContradictoryDirection { symbol, .. }
             | Self::CallbackShapeMismatch { symbol, .. }
-            | Self::CallbackContextNotFirst { symbol, .. }
+            | Self::CallbackContextPosition { symbol, .. }
             | Self::KeptCallbackKeeperNotHandle { symbol, .. }
             | Self::KeptCallbackWithoutContext { symbol, .. }
             | Self::KeeperContextNotFirst { symbol, .. }
@@ -723,12 +724,13 @@ impl std::fmt::Display for ImportRejection {
                 f,
                 "'{symbol}' declares '{parameter}' as '{declared}', but {detail}"
             ),
-            Self::CallbackContextNotFirst { symbol, parameter } => write!(
+            Self::CallbackContextPosition { symbol, parameter } => write!(
                 f,
-                "'{symbol}' passes a callback '{parameter}' whose first parameter is not the \
-                 context it is handed; V4 imports the canonical shape \
-                 `f(void *context, ...)` and refuses a context in any other position rather \
-                 than guessing which argument it is"
+                "'{symbol}' passes a callback '{parameter}' that hands its context back \
+                 neither first nor last; V4 imports `f(void *context, ...)` and \
+                 `f(..., void *context)`, where the context is the parameter of the context \
+                 argument's own type, and refuses any other position rather than guessing \
+                 which argument it is"
             ),
             Self::UnsupportedCallbackSignature {
                 symbol,

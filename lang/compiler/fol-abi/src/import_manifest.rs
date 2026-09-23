@@ -731,8 +731,16 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
                 .map(|id| id.0.to_string())
                 .collect::<Vec<_>>()
                 .join(",");
+            // `context_last` only when it is: a first-position context keeps
+            // the document every existing callback manifest already has.
+            let last = if *context == crate::types::CallbackContextSlot::Last {
+                ",\"context_last\":true"
+            } else {
+                ""
+            };
             format!(
-                "\"context\":{context},\"kind\":\"callback\",\"parameters\":[{rendered}],\"result\":{}",
+                "\"context\":{}{last},\"kind\":\"callback\",\"parameters\":[{rendered}],\"result\":{}",
+                context.is_present(),
                 result.0
             )
         }
@@ -1004,7 +1012,18 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ImportManifestError> {
             AbiType::Callback {
                 parameters,
                 result: callback_type_index(entry.integer_field("result")?)?,
-                context: matches!(entry.field("context")?, JsonValue::Bool(true)),
+                context: match (
+                    entry.field("context")?,
+                    entry
+                        .as_object()
+                        .and_then(|object| object.get("context_last")),
+                ) {
+                    (JsonValue::Bool(true), Some(JsonValue::Bool(true))) => {
+                        crate::types::CallbackContextSlot::Last
+                    }
+                    (JsonValue::Bool(true), _) => crate::types::CallbackContextSlot::First,
+                    _ => crate::types::CallbackContextSlot::Absent,
+                },
             }
         }
         other => {
@@ -1792,6 +1811,34 @@ mod tests {
             borrowing.interface_fingerprint(),
             "changing who owes the release must move the interface fingerprint"
         );
+    }
+
+    #[test]
+    fn each_callback_context_slot_round_trips_and_first_keeps_its_bytes() {
+        use crate::types::CallbackContextSlot;
+        for slot in [
+            CallbackContextSlot::Absent,
+            CallbackContextSlot::First,
+            CallbackContextSlot::Last,
+        ] {
+            let mut manifest = scalar_manifest();
+            let int = manifest
+                .interface
+                .types
+                .intern(AbiType::Scalar(AbiScalar::Int(fol_types::IntWidth::I32)));
+            manifest.interface.types.intern(AbiType::Callback {
+                parameters: vec![int],
+                result: int,
+                context: slot,
+            });
+            let document = manifest.canonical_json();
+            assert_eq!(
+                document.contains("context_last"),
+                slot == CallbackContextSlot::Last
+            );
+            let parsed = ImportManifest::parse(&document).expect("manifest should read back");
+            assert_eq!(parsed, manifest, "{slot:?}");
+        }
     }
 
     #[test]

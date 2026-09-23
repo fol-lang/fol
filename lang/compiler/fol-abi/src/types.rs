@@ -193,20 +193,35 @@ pub enum AbiType {
     /// A synchronous callback the provider invokes during one call.
     ///
     /// The C shape is a function pointer plus a separate `void *` context, and
-    /// the function pointer's own first parameter is that context handed back.
-    /// Neither of those is a FOL-visible parameter: FOL supplies the context
+    /// the function pointer hands that context back as its first or its last
+    /// parameter. Neither is a FOL-visible parameter: FOL supplies the context
     /// itself, so `parameters` here is what a FOL routine value receives.
     Callback {
         parameters: Vec<AbiTypeId>,
         result: AbiTypeId,
-        /// Whether the provider hands the context back as the pointer's own
-        /// first argument.
-        ///
-        /// `false` is `qsort`'s comparator and `lua_CFunction`: no context at
-        /// all. The closure is still recovered from a thread-local slot, so
-        /// what is lost is one liveness signal, not the mechanism.
-        context: bool,
+        /// Where the provider hands the context back.
+        context: CallbackContextSlot,
     },
+}
+
+/// Which of a callback's own parameters is the context handed back.
+///
+/// `Absent` is `qsort`'s comparator and `lua_CFunction`: no context at all.
+/// The closure is still recovered from a thread-local slot, so what is lost is
+/// one liveness signal, not the mechanism. `First` is expat's and SQLite's
+/// `f(void *user_data, ...)`; `Last` is libgit2's `f(..., void *payload)` and
+/// curl's `write_callback(..., void *userdata)`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum CallbackContextSlot {
+    Absent,
+    First,
+    Last,
+}
+
+impl CallbackContextSlot {
+    pub fn is_present(self) -> bool {
+        self != Self::Absent
+    }
 }
 
 impl AbiType {

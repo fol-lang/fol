@@ -383,7 +383,7 @@ fn project_routine(
                 types.intern(AbiType::Callback {
                     parameters: Vec::new(),
                     result: void,
-                    context: false,
+                    context: fol_abi::CallbackContextSlot::Absent,
                 })
             }
             // A nulled opaque handle -- `EVP_DigestInit_ex(ctx, md, NULL)`
@@ -625,24 +625,32 @@ fn callback_position_for(
             detail: format!("its calling convention is {abi:?}, and only C is imported"),
         });
     }
-    // With a context, the function pointer's first parameter is that context
-    // handed back, and the shape is refused if it is anywhere else -- guessing
-    // a provider's context position is how a closure gets handed the wrong
-    // address. Without one, every parameter belongs to the FOL closure.
-    if context.is_some() {
-        let Some(first) = signature.first() else {
-            return Err(ImportRejection::CallbackContextNotFirst {
-                symbol: symbol.to_string(),
-                parameter: parameter_name.to_string(),
-            });
-        };
-        if !matches!(first.kind(), RustTypeKind::Pointer(_)) {
-            return Err(ImportRejection::CallbackContextNotFirst {
-                symbol: symbol.to_string(),
-                parameter: parameter_name.to_string(),
-            });
+    // With a context, the function pointer hands it back as the parameter of
+    // the context argument's own type, first (expat, SQLite) or last (libgit2,
+    // curl); first wins when both match. Any other position is refused --
+    // guessing it is how a closure gets handed the wrong address -- and so is
+    // a first parameter that is merely *a* pointer: `git_reference_foreach_cb(
+    // git_reference *, void *payload)` is not a context-first shape. Without a
+    // context, every parameter belongs to the FOL closure.
+    let slot = match context {
+        None => fol_abi::CallbackContextSlot::Absent,
+        Some(context) => {
+            let wanted = resolve_alias(function.parameters()[context].ty(), &shapes.aliases);
+            let is_context = |argument: Option<&RustType>| {
+                argument.is_some_and(|argument| same_pointee(argument, wanted, &shapes.aliases))
+            };
+            if is_context(signature.first()) {
+                fol_abi::CallbackContextSlot::First
+            } else if signature.len() > 1 && is_context(signature.last()) {
+                fol_abi::CallbackContextSlot::Last
+            } else {
+                return Err(ImportRejection::CallbackContextPosition {
+                    symbol: symbol.to_string(),
+                    parameter: parameter_name.to_string(),
+                });
+            }
         }
-    }
+    };
     // Found by its keeper: the callback's first parameter is the keeper's
     // own handle, which is the same pointee the keeper parameter has. It is
     // not hidden -- the closure receives it, as `lua_CFunction` receives its
@@ -692,8 +700,19 @@ fn callback_position_for(
         }
     }
 
-    // Everything after the context is what a FOL routine value receives.
-    let hidden = context.is_some() || context_setter.is_some();
+    // Everything but the context is what a FOL routine value receives. A
+    // keeper's installed user data arrives first, exactly as a context does.
+    let slot = match slot {
+        fol_abi::CallbackContextSlot::Absent if context_setter.is_some() => {
+            fol_abi::CallbackContextSlot::First
+        }
+        slot => slot,
+    };
+    let hidden = match slot {
+        fol_abi::CallbackContextSlot::Absent => None,
+        fol_abi::CallbackContextSlot::First => Some(0),
+        fol_abi::CallbackContextSlot::Last => signature.len().checked_sub(1),
+    };
     for position in &use_.strings {
         // A position another of this routine's callbacks has and this one
         // lacks is not this callback's to refuse.
@@ -717,7 +736,7 @@ fn callback_position_for(
                         )
             )
         });
-        if !is_text || (hidden && *position == 0) {
+        if !is_text || hidden == Some(*position) {
             return Err(ImportRejection::CallbackStringNotText {
                 symbol: symbol.to_string(),
                 position: *position,
@@ -750,7 +769,7 @@ fn callback_position_for(
                     )
             )
         });
-        if !is_list || (hidden && *position == 0) {
+        if !is_list || hidden == Some(*position) {
             return Err(ImportRejection::CallbackStringListNotText {
                 symbol: symbol.to_string(),
                 position: *position,
@@ -758,7 +777,10 @@ fn callback_position_for(
         }
     }
     let mut projected = Vec::new();
-    for (position, argument) in signature.iter().enumerate().skip(usize::from(hidden)) {
+    for (position, argument) in signature.iter().enumerate() {
+        if hidden == Some(position) {
+            continue;
+        }
         if use_.strings.contains(&position) {
             projected.push(types.intern(AbiType::CopiedString));
             continue;
@@ -773,7 +795,7 @@ fn callback_position_for(
     let type_id = types.intern(AbiType::Callback {
         parameters: projected,
         result,
-        context: hidden,
+        context: slot,
     });
     Ok(CallbackPositions {
         parameter,
@@ -1620,6 +1642,20 @@ fn resolve_alias<'a>(ty: &'a RustType, aliases: &TypeAliases<'a>) -> &'a RustTyp
         }
     }
     current
+}
+
+/// Whether two types are pointers to the same pointee, through typedefs and
+/// regardless of `const`: `void *payload` handed back as `void *`.
+fn same_pointee<'a>(left: &'a RustType, right: &'a RustType, aliases: &TypeAliases<'a>) -> bool {
+    match (
+        resolve_alias(left, aliases).kind(),
+        resolve_alias(right, aliases).kind(),
+    ) {
+        (RustTypeKind::Pointer(left), RustTypeKind::Pointer(right)) => {
+            resolve_alias(left, aliases).kind() == resolve_alias(right, aliases).kind()
+        }
+        _ => false,
+    }
 }
 
 /// Resolve a `Named` type to the declaration behind it.

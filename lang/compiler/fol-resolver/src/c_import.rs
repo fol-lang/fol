@@ -232,6 +232,15 @@ fn inject_one(program: &mut ResolvedProgram, interface: &ImportedInterface) {
                 symbol: routine.symbol.clone(),
                 fol_name: routine.fol_name.clone(),
                 callback_has_context: routine.callback_context_index().is_some(),
+                callback_context_last: routine.parameters.iter().any(|parameter| {
+                    matches!(
+                        interface.types.get(parameter.type_id),
+                        Some(fol_abi::AbiType::Callback {
+                            context: fol_abi::CallbackContextSlot::Last,
+                            ..
+                        })
+                    )
+                }),
                 callback_keeper_context: routine.callback_context_is_keeper(),
                 callback_context_setter: routine
                     .callback

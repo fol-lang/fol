@@ -441,6 +441,18 @@ const SHAPES: &[Shape] = &[
         header: "typedef int32_t H(void *d, int32_t n); \
                  struct R { H *handler; void *data; }; int32_t probe(const struct R *r);",
         defs: "int32_t probe(const struct R *r){ return r->handler ? 1 : 0; }" },
+    // libgit2's flag enums: `(1u << n)` and `LOCAL | REMOTE` enumerators.
+    Shape { name: "shift_and_bitwise_enumerators", verdict: Verdict::Binds, overlay: INFALLIBLE,
+        header: "enum F { F_A = (1u << 0), F_B = (1 << 3), F_AB = F_A | F_B }; \
+                 int32_t probe(enum F f);",
+        defs: "int32_t probe(enum F f){ return (int32_t)f; }" },
+    // `git_rebase_options.commit_create_cb`: a callback field whose own
+    // parameter is an array, which C adjusts to a pointer.
+    Shape { name: "callback_field_with_array_parameter", verdict: Verdict::Binds,
+        overlay: INFALLIBLE,
+        header: "typedef int32_t (*V)(size_t n, const int32_t *items[], void *p); \
+                 struct O { V visit; int32_t n; }; int32_t probe(const struct O *o);",
+        defs: "int32_t probe(const struct O *o){ return o->n; }" },
     // A callback that hands the handle back -- `lua_CFunction`, and
     // `sqlite3_exec`'s row callback. Two halves had to meet. The domain cannot
     // be named per position inside a callback, so the record it points at is
@@ -619,10 +631,20 @@ const SHAPES: &[Shape] = &[
     Shape { name: "callback_typedef_context", verdict: Verdict::Binds, overlay: CALLBACK,
         header: "typedef void *Ctx; int32_t probe(int32_t (*f)(void *, int32_t), Ctx c);",
         defs: "int32_t probe(int32_t (*f)(void*,int32_t), void *c){ return f(c,1); }" },
-    Shape { name: "callback_context_last",
-        verdict: Verdict::Refused("first parameter is not the context"), overlay: CALLBACK,
+    // libgit2's `payload` and curl's `userdata`: the context comes last, and a
+    // leading pointer that is not the context's type is a closure argument.
+    Shape { name: "callback_context_last", verdict: Verdict::Binds, overlay: CALLBACK,
         header: "int32_t probe(int32_t (*f)(int32_t, void *), void *c);",
         defs: "int32_t probe(int32_t (*f)(int32_t,void*), void *c){ return f(1,c); }" },
+    Shape { name: "callback_context_last_after_a_pointer", verdict: Verdict::Binds,
+        overlay: "[routine.probe]\nerror = \"infallible\"\ncallback = \"f\"\n\
+                  callback_context = \"c\"\ncallback_strings = [0]\n",
+        header: "int32_t probe(int32_t (*f)(const char *, void *), void *c);",
+        defs: "int32_t probe(int32_t (*f)(const char*,void*), void *c){ return f(\"a\",c); }" },
+    Shape { name: "callback_context_middle",
+        verdict: Verdict::Refused("neither first nor last"), overlay: CALLBACK,
+        header: "int32_t probe(int32_t (*f)(int32_t, void *, int32_t), void *c);",
+        defs: "int32_t probe(int32_t (*f)(int32_t,void*,int32_t), void *c){ return f(1,c,2); }" },
     // Closed: `callback_context = "none"`. The trampoline never found the
     // closure through the context, so there was no mechanism to add.
     Shape { name: "callback_no_context", verdict: Verdict::Binds,

@@ -47,9 +47,9 @@ from those pins. H7 is certified against this exact snapshot:
 
 | Stage | Package | Contract | Pinned revision |
 |---|---|---|---|
-| PARC | `follang-parc 0.16.0` | source package schema 2 | `a938364b49d6f51040151d3ab591ddac139fab0c` |
-| LINC | `follang-linc 0.1.0` with `native-inspection` | link-analysis schema 2 | `7f519985769c0b4aa5d4219b0d222cdf59db18d2` |
-| GERC | `follang-gerc 0.1.0` with `pipeline-native` | generation domain 1 | `3c2f6b4dc1967efb2b818df1243b33c32f5e50ca` |
+| PARC | `follang-parc 0.16.0` | source package schema 2 | `8d3c65a74acc53b2269293c21596494537d98fc8` |
+| LINC | `follang-linc 0.1.0` with `native-inspection` | link-analysis schema 2 | `16baee6dc8c12d3b4def5ccb85c7ffe513ade8cb` |
+| GERC | `follang-gerc 0.1.0` with `pipeline-native` | generation domain 1 | `357b6dda927db7fc0163eae658198d797a72cf24` |
 
 ### Reading the host's own system headers
 
@@ -633,19 +633,24 @@ nested inside the one call site, which recovers the closure from the context and
 calls it. A Rust closure carries an environment and a C function pointer has
 nowhere to put one; the trampoline is where that gap is closed.
 
-**Exactly one shape is imported.** The function pointer's own first parameter
-must be the `void *` context:
+**Two shapes are imported.** The function pointer hands the context back as its
+first parameter (expat, SQLite) or its last (libgit2, curl):
 
 ```c
 int tally_range(int upto,
                 int (*step)(void *context, int accumulator, int value),
                 void *context);
+int tally_range(int upto,
+                int (*step)(int accumulator, int value, void *context),
+                void *context);
 ```
 
-A provider that puts its context last is refused at bind time. C permits that
-form and real APIs use it, but FOL cannot tell a trailing context from any other
-trailing pointer, and guessing wrong hands the provider an address that is not
-the closure.
+The context is the parameter whose type is the context argument's own type, not
+merely a pointer: `git_reference_foreach_cb(git_reference *ref, void *payload)`
+hands back its payload last, and the reference first is an argument the closure
+receives. A context anywhere else is refused at bind time rather than guessed
+at, because guessing wrong hands the closure the wrong arguments --
+`examples/fail_v4_c_callback_shape`.
 
 The trampoline enforces two rules rather than documenting them. A **null
 context** means the callback was invoked outside the call that lent the closure.
@@ -662,8 +667,8 @@ null-context check catches the one detectable case. A real guarantee would need
 a generation counter in the context and a provider-side destroyer, which V4 does
 not build.
 
-See `examples/v4_c_callback`, `examples/fail_v4_c_callback_panic`, and
-`examples/fail_v4_c_callback_shape`.
+See `examples/v4_c_callback`, `examples/v4_c_callback_context_last`,
+`examples/fail_v4_c_callback_panic`, and `examples/fail_v4_c_callback_shape`.
 
 ### A callback the provider keeps
 

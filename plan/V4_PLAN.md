@@ -2778,12 +2778,12 @@ nested inside the one call site so two calls cannot collide, that recovers the
 closure from the context and calls it. It is emitted by the backend rather than
 the adapter because only the backend knows the closure's Rust type.
 
-**The canonical shape is exactly one shape.** The function pointer's own first
-parameter must be the `void *` context. A provider that puts its context last is
-refused at bind time, with a diagnostic naming the shape that *is* imported --
-`examples/fail_v4_c_callback_shape`. C permits the trailing form and real APIs
-use it, but FOL cannot tell a trailing context from any other trailing pointer,
-and guessing wrong hands the provider an address that is not the closure.
+**Two shapes are imported.** The function pointer hands the context back as its
+first parameter or its last -- the parameter whose type is the context
+argument's own type, not merely any pointer (B50 in `V4_GAPS.md`). A context
+anywhere else is refused at bind time, with a diagnostic naming the shapes that
+*are* imported -- `examples/fail_v4_c_callback_shape` -- because guessing wrong
+hands the closure the wrong arguments.
 
 Two rules are enforced in the trampoline rather than documented:
 

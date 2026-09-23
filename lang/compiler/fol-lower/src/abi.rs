@@ -483,7 +483,7 @@ fn intern(
             return Some(abi.intern(AbiType::Callback {
                 parameters,
                 result,
-                context: true,
+                context: fol_abi::CallbackContextSlot::First,
             }));
         }
         LoweredType::Builtin(LoweredBuiltinType::Str) => {

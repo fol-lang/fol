@@ -91,6 +91,9 @@ Three verdicts matter and are not the same:
 | B47 | a pointer to a function typedef in a measured record (certify probe) | ~~REFUSED~~ **closed (LINC)** | LINC |
 | B48 | a function-type typedef (`yaml_read_handler_t`) | ~~REFUSED~~ **closed (GERC)** | GERC |
 | B49 | a record whose typedef name differs from its tag (`yaml_parser_t`) | ~~REFUSED~~ **closed** | FOL |
+| B50 | a callback handing its context back last (`git_status_cb(..., void *payload)`); a leading pointer was taken for the context | ~~misread~~ **closed** | FOL |
+| B51 | an enumerator written as a shift or bitwise expression (`(1u << 3)`, `LOCAL \| REMOTE`) | ~~REFUSED~~ **closed (PARC)** | PARC |
+| B52 | an array parameter (`const git_commit *parents[]`), in a routine or a callback type | ~~REFUSED~~ **closed (LINC)** | LINC |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -1020,6 +1023,65 @@ expects. A name already taken keeps its owner. The libyaml program now writes
 `yaml_parser_t`. Guards: `examples/v4_c_out_record` declares one value by the tag
 and one by the typedef and fills both through the same `scale`, and
 `a_record_typedef_round_trips_and_is_absent_when_unused` in `fol-abi`.
+
+
+The sixth campaign library (libgit2, 1.9.0) **ran on the first try**:
+`git_libgit2_init`, `git_repository_open` (status plus a `git_repository **` out
+handle), `is_bare`, `is_empty`, `git_repository_path` (a copied string), the free,
+and `git_libgit2_shutdown`, against a real repository. The per-routine sweep of
+its 842 public routines bound **726 (86%)** and found three gaps behind the rest.
+
+**B51 (PARC) -- enumerators written as expressions.** libgit2's flag enums are
+`(1u << n)` and `GIT_BRANCH_ALL = LOCAL | REMOTE`, and PARC's exact enumerator
+evaluator took only constants, sibling names, and unary `+`/`-`, so every such
+enumerator stayed unevaluated and every routine whose closure reached the enum
+was refused (81 routines). It now folds `<<`, `>>`, `|`, `&`, `^`, `+`, `-`, and
+`*`, accepting a result only inside the target's `int` (signed) or `unsigned
+int` (unsigned) -- operands promote to at least `int`, so there the mathematical
+value is C's at every width -- and leaving an overflow (`1 << 31`), an oversized
+shift (`1u << 32`), a wrap (`0u - 1`), or a negative mixed with unsigned
+unevaluated. Guards: PARC's `binary_enumerators_fold_only_when_exact` and
+`shift_and_bitwise_enumerators` in `v4_c_shapes.rs`.
+
+**B50 (FOL) -- a callback that hands its context back last**, and a misread
+underneath it. Every libgit2 callback, and curl's, ends `..., void *payload)`.
+FOL imported only a context handed back first, and decided that by asking
+whether the first parameter was *a pointer*: so `git_reference_foreach_cb(
+git_reference *, void *payload)` bound with the reference taken for the context
+and the payload delivered to the closure in its place, and `git_status_cb(const
+char *path, ...)` was refused because the path looked like the context. The
+context is now the parameter whose type is the context argument's own type,
+first or last (first wins when both match); anywhere else is refused.
+`AbiType::Callback` carries a `CallbackContextSlot` (`"context_last"` is written
+only when it is last, so existing manifests keep their bytes), and the adapter's
+function-pointer type and the backend trampoline put `__fol_context` at that end.
+`git_reference_foreach_name` now hands a FOL closure `refs/heads/main`. Guards:
+`examples/v4_c_callback_context_last` (a leading `const char *` label, the
+context last, a sum of squares that needs every argument in its own position),
+`fail_v4_c_callback_shape` (now a middle context, still refused), the
+`callback_context_*` rows in `v4_c_shapes.rs`, and the slot round trip in
+`fol-abi`.
+
+**B52 (LINC) -- an array parameter.** `const git_oid input_array[]` and
+`git_commit_create_cb`'s `const git_commit *parents[]` (inside
+`git_rebase_options`) were refused by the certified probe profile as non-fixed
+arrays. A parameter declared as an array is a pointer to its element (C17
+6.7.6.3p7), so its bound never reaches the call; LINC now validates and renders
+it that way, directly or through an alias, in routines and in function types.
+Guards: LINC's aggregate-closure fixture (`linc_sum(int, const int values[])`
+and a `linc_visit` callback field) and `callback_field_with_array_parameter` in
+`v4_c_shapes.rs`.
+
+With all three the sweep binds **817 of 842 (97%)**. The 25 left are
+dispositioned: 13 are handle domains the generated overlay did not declare --
+handles handed to a callback, `const git_tree_entry *` borrowed results, a
+hash-named `git_refspec` -- which a hand overlay declares, except
+`git_commit_create`'s `parents[]`, an *array of handles* FOL cannot pass (recorded,
+not fixed); 4 are libssh2 callbacks that hand back `void **abstract` rather than
+the `void *` they were given, correctly refused; 4 are multi-callback `git_diff_*`
+routines (the recorded boundary); 2 variadics and 1 bitfield options struct are
+refused by design; 1 is a harness artifact (`git_commit_graph_free` is not in the
+public headers).
 
 
 ## 2.1a Measured again, after the callback slices

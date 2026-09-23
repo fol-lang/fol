@@ -409,6 +409,7 @@ pub fn render_core_instruction_in_workspace(
             error_type,
             callback_args,
             callback_context,
+            callback_context_last,
             callback_kept_by,
             callback_keeper_context,
             callback_context_setter,
@@ -551,6 +552,7 @@ pub fn render_core_instruction_in_workspace(
                     symbol,
                     index,
                     has_context,
+                    *callback_context_last,
                     kept,
                     // Through the setter the keeper reaches the trampoline as its
                     // context, not as a visible argument.
@@ -2296,6 +2298,7 @@ fn render_callback_trampoline(
     symbol: &str,
     index: usize,
     has_context: bool,
+    context_last: bool,
     kept: bool,
     keeper_context: bool,
 ) -> BackendResult<String> {
@@ -2380,20 +2383,26 @@ fn render_callback_trampoline(
     // The symbol as a Rust string literal, so the runtime message names the
     // provider routine that called back.
     let named = format!("{symbol:?}");
-    let separator = if params.is_empty() { "" } else { ", " };
     // A provider with no context -- `qsort`'s comparator, `lua_CFunction` --
     // still recovers its closure from the slot below. The context was never
     // how the closure was found; it was a signal that the call was live, and
-    // the slot carries that on its own.
-    let (context_param, context_check) = if has_context {
+    // the slot carries that on its own. It sits where the provider hands it
+    // back: first, or last after every argument the closure receives.
+    let context = "__fol_context: *mut core::ffi::c_void";
+    let (params, context_check) = if has_context {
+        let params = match (context_last, params.is_empty()) {
+            (_, true) => context.to_string(),
+            (true, false) => format!("{params}, {context}"),
+            (false, false) => format!("{context}, {params}"),
+        };
         (
-            format!("__fol_context: *mut core::ffi::c_void{separator}"),
+            params,
             format!(
                 "\x20       if __fol_context.is_null() {{ rt::callback_context_invalid({named}); }}\n"
             ),
         )
     } else {
-        (String::new(), String::new())
+        (params, String::new())
     };
     // A kept closure is the one case the context *is* how the closure is
     // found: it points at the box `rt::callback_keep` owns under the keeper,
@@ -2412,7 +2421,7 @@ fn render_callback_trampoline(
         };
         return Ok(format!(
             "    unsafe extern \"C\" fn __fol_trampoline_{index}(\
-             {context_param}{params}){result} {{\n\
+             {params}){result} {{\n\
              {context_check}\
              \x20       let __fol_closure = rt::callback_kept_at::<{closure_type}>(\
              {keeper}, (&__FOL_SITE_{index} as *const u8) as usize);\n\
@@ -2449,7 +2458,7 @@ fn render_callback_trampoline(
          \x20           const {{ std::cell::RefCell::new(None) }};\n\
          \x20   }}\n\
          \x20   unsafe extern \"C\" fn __fol_trampoline_{index}(\
-         {context_param}{params}){result} {{\n\
+         {params}){result} {{\n\
          {context_check}\
          \x20       // Cloned out rather than borrowed across the call: the\n\
          \x20       // closure may re-enter, and a live borrow would panic.\n\

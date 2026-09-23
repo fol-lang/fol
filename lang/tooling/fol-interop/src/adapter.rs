@@ -860,23 +860,21 @@ fn rust_scalar(
             result,
             context,
         } => {
-            // The context is restored at the front when the provider has one,
-            // because the canonical shape puts it first and `parameters` is
-            // what FOL sees, which is everything after it. A context-free
-            // provider takes exactly what FOL sees.
+            // The context is restored where the provider hands it back, first
+            // or last; `parameters` is what FOL sees, which is everything else.
+            // A context-free provider takes exactly what FOL sees.
+            let mut components = parameters
+                .iter()
+                .map(|parameter| callback_component(types, *parameter, symbol))
+                .collect::<Result<Vec<_>, _>>()?;
+            let context_type = "*mut core::ffi::c_void".to_string();
+            match context {
+                fol_abi::CallbackContextSlot::First => components.insert(0, context_type),
+                fol_abi::CallbackContextSlot::Last => components.push(context_type),
+                fol_abi::CallbackContextSlot::Absent => {}
+            }
             let mut rendered = String::from("Option<unsafe extern \"C\" fn(");
-            if *context {
-                rendered.push_str("*mut core::ffi::c_void");
-            }
-            let mut first = !*context;
-            for parameter in parameters {
-                if first {
-                    first = false;
-                } else {
-                    rendered.push_str(", ");
-                }
-                rendered.push_str(&callback_component(types, *parameter, symbol)?);
-            }
+            rendered.push_str(&components.join(", "));
             rendered.push(')');
             if !matches!(types.get(*result), Some(AbiType::Void)) {
                 rendered.push_str(" -> ");
@@ -1131,7 +1129,7 @@ mod tests {
         let callback = interface.types.intern(AbiType::Callback {
             parameters: vec![handle],
             result: handle,
-            context: false,
+            context: fol_abi::CallbackContextSlot::Absent,
         });
         interface.routines[0].parameters[0].type_id = callback;
 

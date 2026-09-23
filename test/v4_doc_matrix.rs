@@ -127,6 +127,13 @@ const SHAPES: &[Shape] = &[
         documented_as: &["callback_strings"],
         retired: &[],
     },
+    // B50: a callback handing its context back last, as libgit2 and curl do.
+    Shape {
+        example: "v4_c_callback_context_last",
+        kind: Kind::Crossing,
+        documented_as: &["Two shapes are imported"],
+        retired: &[],
+    },
     // A record the provider fills through a mutable out-parameter.
     Shape {
         example: "v4_c_out_record",

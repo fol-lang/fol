@@ -403,14 +403,13 @@ fn a_faulting_callback_is_contained_rather_than_unwound() {
     );
 }
 
-/// A provider whose callback takes the context last is refused at bind time.
+/// A provider whose callback takes the context in the middle is refused.
 ///
-/// C permits it and real APIs do it, but FOL cannot tell a trailing context
-/// from any other trailing pointer. Guessing wrong hands the provider an
-/// address that is not the closure, so the shape is refused instead -- and the
-/// diagnostic says which shape is imported, so a reader knows what to change.
+/// First and last are imported; anywhere else, guessing wrong hands the
+/// closure the wrong arguments, so the shape is refused instead -- and the
+/// diagnostic says which shapes are imported, so a reader knows what to change.
 #[test]
-fn a_context_in_any_other_position_is_refused_with_the_canonical_shape() {
+fn a_context_in_any_other_position_is_refused_with_the_imported_shapes() {
     let Some((compiler, temp)) = require_or_skip() else {
         eprintln!("skipping: no C toolchain for the callback slice");
         return;
@@ -420,15 +419,44 @@ fn a_context_in_any_other_position_is_refused_with_the_canonical_shape() {
     let root = stage(fixture.path(), "fail_v4_c_callback_shape", &compiler);
 
     let (ok, output) = bind(&root, &compiler, &temp);
-    assert!(!ok, "a trailing context must be refused:\n{output}");
+    assert!(!ok, "a middle context must be refused:\n{output}");
     assert!(
-        output.contains("whose first parameter is not the context it is handed"),
+        output.contains("hands its context back neither first nor last"),
         "the diagnostic must name the problem:\n{output}"
     );
     assert!(
-        output.contains("f(void *context, ...)"),
-        "the diagnostic must name the shape that is imported:\n{output}"
+        output.contains("f(void *context, ...)") && output.contains("f(..., void *context)"),
+        "the diagnostic must name the shapes that are imported:\n{output}"
     );
+}
+
+/// A callback that hands its context back last, after a pointer that is not it.
+///
+/// libgit2's `payload` and curl's `userdata` come last. The leading `const
+/// char *` is a pointer too, and it used to be taken for the context; the
+/// printed labels and the sum of squares (30) need every argument delivered in
+/// its own position.
+#[test]
+fn a_context_handed_back_last_reaches_the_closure_with_its_arguments() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        eprintln!("skipping: no C toolchain for the callback slice");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_cb_last");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let root = stage(fixture.path(), "v4_c_callback_context_last", &compiler);
+
+    let (ok, output) = bind(&root, &compiler, &temp);
+    assert!(ok, "a trailing context should bind:\n{output}");
+
+    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
+    assert!(ok, "the trailing-context program should run:\n{output}");
+    for marker in ["one", "two", "three", "four", "7"] {
+        assert!(
+            output.lines().any(|line| line.trim() == marker),
+            "'{marker}' should be printed:\n{output}"
+        );
+    }
 }
 
 /// A provider that keeps a callback past the call that lent it is refused.

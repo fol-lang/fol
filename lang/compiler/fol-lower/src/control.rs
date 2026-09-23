@@ -273,6 +273,8 @@ pub enum LoweredInstrKind {
         /// its closure from the thread-local slot; it simply has no pointer to
         /// be handed and no null check to make.
         callback_context: bool,
+        /// Whether that context is the callback's last parameter, not its first.
+        callback_context_last: bool,
         /// The position in `args` holding the handle that keeps the callback
         /// past this call, or `None` when the closure is lent only for its
         /// duration. A kept closure is boxed into storage that handle owns.
