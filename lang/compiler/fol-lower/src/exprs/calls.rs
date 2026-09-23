@@ -2069,20 +2069,26 @@ fn lower_foreign_call(
         .map(|(position, _)| position)
         .collect();
 
-    // Which argument carries a paired buffer, read off the same signature for
+    // Which arguments carry a paired buffer, read off the same signature for
     // the same reason. A borrowed vector reaches an imported signature only
     // through `AbiType::BorrowedSlice`, so the shape is the pairing.
-    let buffer_arg = signature.params.iter().position(|param| {
-        let Some(fol_typecheck::CheckedType::Borrowed { inner, .. }) =
-            typed_package.program.type_table().get(*param)
-        else {
-            return false;
-        };
-        matches!(
-            typed_package.program.type_table().get(*inner),
-            Some(fol_typecheck::CheckedType::Vector { .. })
-        )
-    });
+    let buffer_args: Vec<usize> = signature
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(_, param)| {
+            let Some(fol_typecheck::CheckedType::Borrowed { inner, .. }) =
+                typed_package.program.type_table().get(**param)
+            else {
+                return false;
+            };
+            matches!(
+                typed_package.program.type_table().get(*inner),
+                Some(fol_typecheck::CheckedType::Vector { .. })
+            )
+        })
+        .map(|(position, _)| position)
+        .collect();
 
     // Which arguments are borrowed text. Read off the checked signature, like
     // the callback and buffer positions, so the three cannot disagree about
@@ -2127,7 +2133,7 @@ fn lower_foreign_call(
                 callback_kept_by: binding.callback_kept_by,
                 callback_keeper_context: binding.callback_keeper_context,
                 callback_context_setter: binding.callback_context_setter.clone(),
-                buffer_arg,
+                buffer_args: buffer_args.clone(),
                 string_args: string_args.clone(),
             },
         )?;
@@ -2157,7 +2163,7 @@ fn lower_foreign_call(
             callback_kept_by: binding.callback_kept_by,
             callback_keeper_context: binding.callback_keeper_context,
             callback_context_setter: binding.callback_context_setter.clone(),
-            buffer_arg,
+            buffer_args,
             string_args,
         },
     )?;

@@ -347,7 +347,7 @@ version = "0.2.6"
 [[package]]
 name = "follang-gerc"
 version = "0.1.0"
-source = "git+https://github.com/fol-lang/gerc?rev=900ecde4ff38b01faf6f1cdbdf5ee11135f85476#900ecde4ff38b01faf6f1cdbdf5ee11135f85476"
+source = "git+https://github.com/fol-lang/gerc?rev=f1a37e146dddd7a78b3dc20ed39b0f5358cc84c0#f1a37e146dddd7a78b3dc20ed39b0f5358cc84c0"
 dependencies = [
  "blake3",
  "follang-linc",
@@ -359,7 +359,7 @@ dependencies = [
 [[package]]
 name = "follang-linc"
 version = "0.1.0"
-source = "git+https://github.com/fol-lang/linc?rev=86257b8c858804b20f663a5c865c599876050783#86257b8c858804b20f663a5c865c599876050783"
+source = "git+https://github.com/fol-lang/linc?rev=d6edb4f51f7abd0cad5d6c7a17835c4dfa7336c2#d6edb4f51f7abd0cad5d6c7a17835c4dfa7336c2"
 dependencies = [
  "blake3",
  "follang-parc",
@@ -373,7 +373,7 @@ dependencies = [
 [[package]]
 name = "follang-parc"
 version = "0.16.0"
-source = "git+https://github.com/fol-lang/parc?rev=40392b36611d31b0babbde734ac6898e40fa9ed4#40392b36611d31b0babbde734ac6898e40fa9ed4"
+source = "git+https://github.com/fol-lang/parc?rev=3c469cac50654d4d376ba3f8393ca79aa10c64be#3c469cac50654d4d376ba3f8393ca79aa10c64be"
 dependencies = [
  "blake3",
  "serde",

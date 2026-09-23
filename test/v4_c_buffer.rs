@@ -243,7 +243,9 @@ fn the_length_follows_the_value_rather_than_the_declaration() {
     // One more element, and a sum that only a five-element read produces.
     let text = text
         .replace("vec[u8] = {1, 2, 3, 4};", "vec[u8] = {1, 2, 3, 4, 90};")
-        .replace("is(10) {", "is(100) {");
+        .replace("is(10) {", "is(100) {")
+        // The two-pair copy reads the same value: 2+3+4+5+91+2.
+        .replace("is(19) {", "is(107) {");
     std::fs::write(&source, text).expect("main.fol writable");
 
     let (ok, output) = bind(&root, &compiler, &temp);
@@ -643,7 +645,7 @@ fn a_missing_provider_symbol_names_its_header_line() {
         "the reason should survive:\n{output}"
     );
     assert!(
-        output.contains("digest.h:23"),
+        output.contains("digest.h:27"),
         "the declaration's own line should be named:\n{output}"
     );
     assert!(

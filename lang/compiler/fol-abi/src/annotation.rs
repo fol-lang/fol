@@ -307,8 +307,10 @@ pub struct RoutineAnnotation {
     pub handle: Option<HandleUse>,
     /// The synchronous callback this routine invokes during the call.
     pub callback: Option<CallbackUse>,
-    /// The pointer/length pair this routine takes as one buffer.
-    pub buffer: Option<BufferUse>,
+    /// The pointer/length pairs this routine takes, each as one buffer, in
+    /// the order the overlay lists them. libsodium's `crypto_generichash`
+    /// takes three: the digest out, the message in, and the key.
+    pub buffers: Vec<BufferUse>,
     /// Parameters that are NUL-terminated C strings.
     ///
     /// Declared rather than inferred: `const char *` is how C spells text and
@@ -454,6 +456,12 @@ pub enum AnnotationError {
     BufferIsItsOwnLength {
         symbol: String,
         parameter: String,
+    },
+    /// `buffer` and `buffer_length` listing a different number of names.
+    BufferPairsMismatch {
+        symbol: String,
+        buffers: usize,
+        lengths: usize,
     },
     /// A routine declaring both a borrowed pairing and an owned domain.
     BufferIsBothOwnedAndBorrowed {
@@ -614,6 +622,15 @@ impl std::fmt::Display for AnnotationError {
                 f,
                 "routine '{symbol}' names '{parameter}' as both its buffer and its length"
             ),
+            Self::BufferPairsMismatch {
+                symbol,
+                buffers,
+                lengths,
+            } => write!(
+                f,
+                "routine '{symbol}' lists {buffers} buffer(s) but {lengths} buffer_length(s); \
+                 pair each buffer with its own length, in the same order"
+            ),
             Self::BufferIsBothOwnedAndBorrowed { symbol } => write!(
                 f,
                 "routine '{symbol}' declares both a borrowed buffer and an owned one; a buffer \
@@ -757,8 +774,8 @@ struct PendingRoutine {
     callback_kept_by: Option<String>,
     callback_strings: Option<Vec<i64>>,
     callback_string_lists: Option<Vec<i64>>,
-    buffer: Option<String>,
-    buffer_length: Option<String>,
+    buffer: Option<Vec<String>>,
+    buffer_length: Option<Vec<String>>,
     strings: std::collections::BTreeSet<String>,
     buffer_domain: Option<String>,
     buffer_role: Option<BufferRole>,
@@ -1007,13 +1024,22 @@ impl<'a> Parser<'a> {
                 }
                 routine.callback_string_lists = Some(positions);
             }
+            // One pair or several, in the same order in both keys.
             "buffer" => {
-                routine.buffer =
-                    Some(parse_string(value).ok_or(AnnotationError::MalformedLine { line })?);
+                routine.buffer = Some(
+                    parse_string(value)
+                        .map(|one| vec![one])
+                        .or_else(|| parse_string_array(value))
+                        .ok_or(AnnotationError::MalformedLine { line })?,
+                );
             }
             "buffer_length" => {
-                routine.buffer_length =
-                    Some(parse_string(value).ok_or(AnnotationError::MalformedLine { line })?);
+                routine.buffer_length = Some(
+                    parse_string(value)
+                        .map(|one| vec![one])
+                        .or_else(|| parse_string_array(value))
+                        .ok_or(AnnotationError::MalformedLine { line })?,
+                );
             }
             "buffer_domain" => {
                 routine.buffer_domain =
@@ -1453,13 +1479,20 @@ impl PendingRoutine {
                         symbol: symbol.to_string(),
                     });
                 }
-                let length = self
+                let lengths = self
                     .buffer_length
                     .clone()
                     .ok_or(AnnotationError::MissingKey {
                         symbol: symbol.to_string(),
                         key: "buffer_length",
                     })?;
+                let [length] = <[String; 1]>::try_from(lengths.clone()).map_err(|_| {
+                    AnnotationError::BufferPairsMismatch {
+                        symbol: symbol.to_string(),
+                        buffers: 1,
+                        lengths: lengths.len(),
+                    }
+                })?;
                 Some(OwnedBufferUse {
                     domain,
                     role,
@@ -1484,7 +1517,7 @@ impl PendingRoutine {
         // Same rule again: an address with no named length is a buffer whose
         // extent nobody knows, and a length with no named address counts
         // nothing.
-        let buffer = match (
+        let buffers = match (
             self.buffer,
             if owned_buffer.is_some() {
                 None
@@ -1492,16 +1525,27 @@ impl PendingRoutine {
                 self.buffer_length
             },
         ) {
-            (Some(parameter), Some(length)) => {
-                // Pairing a parameter with itself would make the length its
-                // own extent, which is not a shape C can produce.
-                if parameter == length {
-                    return Err(AnnotationError::BufferIsItsOwnLength {
+            (Some(parameters), Some(lengths)) => {
+                if parameters.len() != lengths.len() {
+                    return Err(AnnotationError::BufferPairsMismatch {
                         symbol: symbol.to_string(),
-                        parameter,
+                        buffers: parameters.len(),
+                        lengths: lengths.len(),
                     });
                 }
-                Some(BufferUse { parameter, length })
+                let mut pairs = Vec::new();
+                for (parameter, length) in parameters.into_iter().zip(lengths) {
+                    // Pairing a parameter with itself would make the length
+                    // its own extent, which is not a shape C can produce.
+                    if parameter == length {
+                        return Err(AnnotationError::BufferIsItsOwnLength {
+                            symbol: symbol.to_string(),
+                            parameter,
+                        });
+                    }
+                    pairs.push(BufferUse { parameter, length });
+                }
+                pairs
             }
             (Some(_), None) => {
                 return Err(AnnotationError::MissingKey {
@@ -1515,7 +1559,7 @@ impl PendingRoutine {
                     key: "buffer",
                 })
             }
-            (None, None) => None,
+            (None, None) => Vec::new(),
         };
         Ok(RoutineAnnotation {
             symbol: symbol.to_string(),
@@ -1524,7 +1568,7 @@ impl PendingRoutine {
             effects: self.effects,
             handle,
             callback,
-            buffer,
+            buffers,
             owned_buffer,
             strings: self.strings,
             pointers: self.pointers,
@@ -1619,6 +1663,45 @@ effects = ["allocates"]
         // A declaration the header has but the overlay does not name is not
         // callable, which is what lets a header carry more than FOL imports.
         assert!(overlay.routine("c_math_unlisted").is_none());
+    }
+
+    #[test]
+    fn several_buffers_pair_in_order_and_a_count_mismatch_is_refused() {
+        let overlay = AnnotationOverlay::parse(
+            "version = 1\n[routine.hash]\nerror = \"infallible\"\n\
+             buffer = [\"out\", \"in\"]\nbuffer_length = [\"outlen\", \"inlen\"]\n",
+        )
+        .expect("two pairs should parse");
+        assert_eq!(
+            overlay.routine("hash").expect("selected").buffers,
+            [
+                BufferUse {
+                    parameter: "out".to_string(),
+                    length: "outlen".to_string(),
+                },
+                BufferUse {
+                    parameter: "in".to_string(),
+                    length: "inlen".to_string(),
+                },
+            ]
+        );
+
+        let error = AnnotationOverlay::parse(
+            "version = 1\n[routine.hash]\nerror = \"infallible\"\n\
+             buffer = [\"out\", \"in\"]\nbuffer_length = \"outlen\"\n",
+        )
+        .expect_err("two buffers with one length");
+        assert!(
+            matches!(
+                error,
+                AnnotationError::BufferPairsMismatch {
+                    buffers: 2,
+                    lengths: 1,
+                    ..
+                }
+            ),
+            "{error:?}"
+        );
     }
 
     #[test]

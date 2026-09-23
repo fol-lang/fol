@@ -237,7 +237,11 @@ fn project_routine(
     // before projection because the pair is one FOL value: projecting the
     // pointer on its own would produce the two unrelated parameters the
     // pairing exists to replace.
-    let buffer = buffer_positions(&symbol, function, annotation, types, shapes)?;
+    let buffers = annotation
+        .buffers
+        .iter()
+        .map(|use_| buffer_positions(&symbol, function, use_, types, shapes))
+        .collect::<Result<Vec<_>, _>>()?;
 
     // An owned buffer's result is a transferred pointer carrying the symbol
     // that frees it. Resolved before the ordinary projection because a bare
@@ -367,8 +371,12 @@ fn project_routine(
                     .expect("checked")
                     .type_id
             }
-            _ if buffer.as_ref().is_some_and(|b| b.parameter == index) => {
-                buffer.as_ref().expect("checked").type_id
+            _ if buffers.iter().any(|b| b.parameter == index) => {
+                buffers
+                    .iter()
+                    .find(|b| b.parameter == index)
+                    .expect("checked")
+                    .type_id
             }
             // A nulled function pointer. Its signature is never called, so
             // it is not projected; what the adapter needs to know is that the
@@ -444,7 +452,7 @@ fn project_routine(
                 .and_then(|positions| positions.context_setter.clone());
             use_
         }),
-        buffer: annotation.buffer.clone(),
+        buffers: annotation.buffers.clone(),
         handle_borrows: annotation.handle_borrows.clone(),
         pass_null: annotation.pass_null.clone(),
         strings: annotation.strings.clone(),
@@ -1013,9 +1021,9 @@ fn overlay_claims_parameter(annotation: &fol_abi::RoutineAnnotation, name: &str)
         || annotation.pass_null.contains(name)
         || annotation.strings.contains(name)
         || annotation
-            .buffer
-            .as_ref()
-            .is_some_and(|use_| use_.parameter == name || use_.length == name)
+            .buffers
+            .iter()
+            .any(|use_| use_.parameter == name || use_.length == name)
         || annotation.callback.as_ref().is_some_and(|use_| {
             use_.parameters.iter().any(|parameter| parameter == name)
                 || matches!(
@@ -1253,7 +1261,7 @@ struct BufferPositions {
     type_id: fol_abi::AbiTypeId,
 }
 
-/// Resolve and check the overlay's pointer/length pair.
+/// Resolve and check one of the overlay's pointer/length pairs.
 ///
 /// Both halves have to be real parameters of this signature, the address has
 /// to point at something with a size, and the length has to be a count. None
@@ -1262,14 +1270,10 @@ struct BufferPositions {
 fn buffer_positions(
     symbol: &str,
     function: &RustFunction,
-    annotation: &fol_abi::RoutineAnnotation,
+    use_: &fol_abi::BufferUse,
     types: &mut AbiTypeTable,
     shapes: &Shapes<'_>,
-) -> Result<Option<BufferPositions>, ImportRejection> {
-    let Some(use_) = &annotation.buffer else {
-        return Ok(None);
-    };
-
+) -> Result<BufferPositions, ImportRejection> {
     let named = |wanted: &str| -> Option<usize> {
         function.parameters().iter().position(|parameter| {
             parameter
@@ -1354,13 +1358,13 @@ fn buffer_positions(
     } else {
         fol_abi::AbiMutability::Mutable
     };
-    Ok(Some(BufferPositions {
+    Ok(BufferPositions {
         parameter,
         type_id: types.intern(AbiType::BorrowedSlice {
             element,
             mutability,
         }),
-    }))
+    })
 }
 
 /// Resolve a declaration's header location into a path and a line.

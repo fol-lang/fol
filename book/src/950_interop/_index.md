@@ -47,9 +47,9 @@ from those pins. H7 is certified against this exact snapshot:
 
 | Stage | Package | Contract | Pinned revision |
 |---|---|---|---|
-| PARC | `follang-parc 0.16.0` | source package schema 2 | `40392b36611d31b0babbde734ac6898e40fa9ed4` |
-| LINC | `follang-linc 0.1.0` with `native-inspection` | link-analysis schema 2 | `86257b8c858804b20f663a5c865c599876050783` |
-| GERC | `follang-gerc 0.1.0` with `pipeline-native` | generation domain 1 | `900ecde4ff38b01faf6f1cdbdf5ee11135f85476` |
+| PARC | `follang-parc 0.16.0` | source package schema 2 | `3c469cac50654d4d376ba3f8393ca79aa10c64be` |
+| LINC | `follang-linc 0.1.0` with `native-inspection` | link-analysis schema 2 | `d6edb4f51f7abd0cad5d6c7a17835c4dfa7336c2` |
+| GERC | `follang-gerc 0.1.0` with `pipeline-native` | generation domain 1 | `f1a37e146dddd7a78b3dc20ed39b0f5358cc84c0` |
 
 ### Reading the host's own system headers
 
@@ -195,6 +195,7 @@ Importing, C to FOL — FOL calls a C provider through a checked manifest:
 | a tagged union behind a pointer (`SDL_Event *`) | a FOL record whose one named field is the tag, the rest opaque cells at the union's size and alignment |
 | pointers and out-parameters | a FOL value on the success channel |
 | a pointer/length pair | one borrowed FOL vector, its length derived |
+| several pointer/length pairs in one routine | `buffer = ["out", "in"]` with `buffer_length` in the same order: each pair its own borrowed FOL vector |
 | a provider-allocated buffer | a FOL vector, copied and released in the call |
 | status codes | FOL's ordinary or recoverable channel, per the overlay |
 | opaque handles | a `lin` linear resource with a paired destroy routine |

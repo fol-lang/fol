@@ -446,6 +446,26 @@ const SHAPES: &[Shape] = &[
         header: "enum F { F_A = (1u << 0), F_B = (1 << 3), F_AB = F_A | F_B }; \
                  int32_t probe(enum F f);",
         defs: "int32_t probe(enum F f){ return (int32_t)f; }" },
+    // libsodium packs its hash states: a routine that reaches no packed record
+    // is not refused over one elsewhere in the header, and one that does is.
+    Shape { name: "pragma_pack_elsewhere_in_the_header", verdict: Verdict::Binds,
+        overlay: INFALLIBLE,
+        header: "#pragma pack(push, 1)\nstruct P { char a; int32_t b; };\n#pragma pack(pop)\n\
+                 int32_t probe(int32_t v);",
+        defs: "int32_t probe(int32_t v){ return v; }" },
+    Shape { name: "pragma_packed_record_parameter",
+        verdict: Verdict::Refused("pragma pack is active"), overlay: INFALLIBLE,
+        header: "#pragma pack(push, 1)\nstruct P { char a; int32_t b; };\n#pragma pack(pop)\n\
+                 int32_t probe(const struct P *p);",
+        defs: "int32_t probe(const struct P *p){ return p->b; }" },
+    // libsodium's `crypto_generichash(out, outlen, in, inlen, ...)`: two
+    // pointer/length pairs in one routine, each its own FOL value.
+    Shape { name: "two_buffer_pairs", verdict: Verdict::Binds,
+        overlay: "[routine.probe]\nerror = \"infallible\"\nbuffer = [\"out\", \"in\"]\n\
+                  buffer_length = [\"out_len\", \"in_len\"]\nwrites = [\"out\"]\nreads = [\"in\"]\n",
+        header: "int32_t probe(uint8_t *out, size_t out_len, const uint8_t *in, size_t in_len);",
+        defs: "int32_t probe(uint8_t *out, size_t out_len, const uint8_t *in, size_t in_len){ \
+               (void)out; (void)in; return (int32_t)(out_len + in_len); }" },
     // FreeType's `#include FT_FREETYPE_H`: the include operand is a macro that
     // expands to the header name.
     Shape { name: "computed_include", verdict: Verdict::Binds, overlay: INFALLIBLE,

@@ -37,3 +37,12 @@ buffer_length = "count"
 
 [routine.digest_live]
 error = "infallible"
+
+# Two pairs at once, listed in the same order in both keys; each is one FOL
+# value with its own derived length.
+[routine.digest_copy]
+error = "infallible"
+buffer = ["out", "in"]
+buffer_length = ["out_count", "in_count"]
+writes = ["out"]
+reads = ["in"]

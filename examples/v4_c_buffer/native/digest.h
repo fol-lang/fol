@@ -11,6 +11,10 @@ uint32_t digest_sum(const uint8_t *bytes, size_t count);
 /* The same pair, written through rather than read. */
 void digest_fill(uint8_t *bytes, size_t count, uint8_t value);
 
+/* Two pairs in one call, each with its own length: libsodium's every hash and
+ * cipher has this shape. `out[i]` is `in[i % in_count] + 1`. */
+void digest_copy(uint8_t *out, size_t out_count, const uint8_t *in, size_t in_count);
+
 /* A buffer the provider allocates and only the provider can free. FOL never
  * adopts this memory: it is validated, copied out of, and released. */
 uint8_t *digest_take(uint8_t start, size_t *out_len, size_t *out_capacity);

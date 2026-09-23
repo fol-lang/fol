@@ -413,7 +413,7 @@ pub fn render_core_instruction_in_workspace(
             callback_kept_by,
             callback_keeper_context,
             callback_context_setter,
-            buffer_arg,
+            buffer_args,
             string_args,
         } => {
             // The callee is a FOL-generated safe adapter, not the raw provider
@@ -449,7 +449,7 @@ pub fn render_core_instruction_in_workspace(
                     // beside it, which is the point of the pairing: there is no
                     // second number a caller could get wrong. `as _` takes the
                     // provider's own width from the adapter's signature.
-                    if *buffer_arg == Some(position) {
+                    if buffer_args.contains(&position) {
                         // The loan's own rendering is peeled off first. A
                         // mutable loan arrives as `&mut *local`, and taking a
                         // slice of that would be dereferencing the length.

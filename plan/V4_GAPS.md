@@ -102,6 +102,9 @@ Three verdicts matter and are not the same:
 | B58 | a borrow-only domain whose `record` is named by its pointer typedef (`FT_CharMap`) | ~~REFUSED~~ **closed** | FOL |
 | B59 | reading a public field of a handle's record (`face->num_glyphs`) | REFUSED | FOL |
 | B60 | a caller-filled struct of callbacks (`FT_Outline_Funcs`) | binds, callbacks not installable | FOL |
+| B61 | several pointer/length pairs in one routine (`crypto_generichash`) | ~~REFUSED~~ **closed** | FOL |
+| B62 | `#pragma pack` anywhere in a header rejected the whole package | ~~REFUSED~~ **closed (PARC)** | PARC |
+| B63 | an aligned struct (`struct __attribute__((aligned(64))) tag {...}`, libsodium's hash states) | REFUSED | PARC |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -1183,6 +1186,51 @@ expose its scalar fields read-only. **B60** -- `FT_Outline_Decompose` binds, but
 function-pointer fields cross only as address tokens, so no FOL closure can be
 installed in them. It is the inverse of a kept callback: a vtable of closures
 sharing the routine's `user` context.
+
+
+The ninth campaign library (libsodium) was planned as the baseline that would
+find nothing. It found two gaps, and **runs**: `sodium_init`, then
+`crypto_generichash(out, outlen, in, inlen, NULL, 0)` fills a FOL-owned 32-byte
+digest from a FOL-owned message, and the digest matches BLAKE2b-256("abc")
+(`bddd813c...d52319`).
+
+**B62 (PARC) -- `#pragma pack` rejected the whole package.** libsodium wraps its
+hash-state structs in `#pragma pack(push, 1)` ... `#pragma pack(pop)`, and PARC
+refused any `pack` pragma package-wide, so a header that packs one struct refused
+every routine in it -- including the one-shot hash, whose signature names no
+struct. Packing changes nothing but the layout of the records defined while it
+is active. The traced preprocessor now keeps the pack state (`push[, N]`, `pop`,
+`N`, `()`), leaves an empty marker in its output where packing turns on or off,
+and reports the generated ranges written while it was on; each record whose
+definition falls in one is refused (`PARC-E2104`, attributed to it), the record
+after the `pop` is not, and the pragma itself is recorded without refusing
+anything. A `pack` form it does not recognise still refuses the package, because
+its reach is unknown. Guards: PARC's `a_pack_pragma_refuses_only_the_records_it_spans`,
+`pragma_pack_elsewhere_in_the_header` and `pragma_packed_record_parameter` in
+`v4_c_shapes.rs`.
+
+**B61 (FOL) -- several pointer/length pairs in one routine.** Every libsodium hash
+and cipher takes an output and an input buffer, each with its own length, and the
+overlay paired exactly one. `buffer` and `buffer_length` now each take a list,
+paired in order (`buffer = ["out", "in"]`, `buffer_length = ["outlen", "inlen"]`);
+a count mismatch is refused by name. The manifest keeps `"buffer"` as `null`,
+one object, or a list only when there are several, so every existing manifest is
+byte-identical; `ImportedRoutine.buffers`, the projection, the adapter's
+parameter list, and the call site's `buffer_args` each carry all of them. Guards:
+`examples/v4_c_buffer`'s new `digest_copy(out, out_count, in, in_count)` -- six
+written from four read, summing to 19, and to 107 when the control test grows the
+input -- plus `two_buffer_pairs` in `v4_c_shapes.rs` and the pairing and manifest
+tests in `fol-abi`.
+
+**B63 (recorded) -- an aligned struct.** libsodium's streaming API
+(`crypto_generichash_init`/`update`/`final`) takes a
+`crypto_generichash_state`, declared `typedef struct CRYPTO_ALIGN(64) ... { unsigned
+char opaque[384]; }`, where `CRYPTO_ALIGN(64)` is `__attribute__((aligned(64)))`
+between `struct` and the tag. PARC's grammar does not accept an attribute there
+(the declaration is lost to recovery), and `aligned` is deliberately unmodeled --
+it changes the layout LINC measures and the alignment FOL's own storage would
+need. Closing it is a record-alignment slice through PARC, LINC, GERC
+(`repr(align)`), and FOL, so the probe uses the one-shot hash.
 
 
 ## 2.1a Measured again, after the callback slices

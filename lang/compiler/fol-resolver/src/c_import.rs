@@ -289,7 +289,7 @@ mod tests {
                     effects: ImportEffects::default(),
                     handle: None,
                     callback: None,
-                    buffer: None,
+                    buffers: Vec::new(),
                     strings: Default::default(),
                     handle_borrows: Default::default(),
                     pass_null: Default::default(),

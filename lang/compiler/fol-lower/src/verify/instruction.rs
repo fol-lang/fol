@@ -142,7 +142,7 @@ pub(super) fn verify_instruction(
             callback_kept_by: _,
             callback_keeper_context: _,
             callback_context_setter: _,
-            buffer_arg: _,
+            buffer_args: _,
             string_args: _,
         } => {
             // There is no routine id to validate: the callee is a generated

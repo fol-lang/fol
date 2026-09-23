@@ -34,12 +34,12 @@ pub struct ImportedRoutine {
     pub handle: Option<crate::annotation::HandleUse>,
     /// The synchronous callback this routine invokes, when it takes one.
     pub callback: Option<crate::annotation::CallbackUse>,
-    /// The pointer/length pair this routine takes as one buffer.
+    /// The pointer/length pairs this routine takes, each as one buffer.
     ///
     /// Carried on the routine for the same reason the handle is: C's two
     /// parameters say nothing about belonging together, and no measurement of
     /// the types can recover the pairing.
-    pub buffer: Option<crate::annotation::BufferUse>,
+    pub buffers: Vec<crate::annotation::BufferUse>,
     /// Parameters the overlay declared NUL-terminated C strings.
     pub strings: std::collections::BTreeSet<String>,
     /// Parameters carrying handles this routine is only handed.
@@ -140,12 +140,21 @@ impl ImportedRoutine {
             .position(|parameter| &parameter.name == keeper)
     }
 
-    /// The parameter carrying a paired buffer's length, by index.
-    pub fn buffer_length_index(&self) -> Option<usize> {
-        let use_ = self.buffer.as_ref()?;
-        self.parameters
+    /// The parameters carrying the paired buffers' lengths, by index.
+    pub fn buffer_length_indices(&self) -> Vec<usize> {
+        self.buffers
             .iter()
-            .position(|parameter| parameter.name == use_.length)
+            .filter_map(|use_| {
+                self.parameters
+                    .iter()
+                    .position(|parameter| parameter.name == use_.length)
+            })
+            .collect()
+    }
+
+    /// The buffer pairing whose address is the parameter named `name`.
+    pub fn buffer_named(&self, name: &str) -> Option<&crate::annotation::BufferUse> {
+        self.buffers.iter().find(|use_| use_.parameter == name)
     }
 
     /// The out-parameter an owned buffer reports its length through.
@@ -198,7 +207,7 @@ impl ImportedRoutine {
     pub fn call_parameters(&self) -> Vec<&AbiParameter> {
         let out = self.out_parameter_index();
         let context = self.callback_context_index();
-        let length = self.buffer_length_index();
+        let lengths = self.buffer_length_indices();
         // An owned buffer's length and capacity are reported *by* the
         // provider, so a FOL caller has nothing to pass: the adapter supplies
         // the storage and reads them back.
@@ -210,7 +219,7 @@ impl ImportedRoutine {
             .filter(|(index, parameter)| {
                 Some(*index) != out
                     && Some(*index) != context
-                    && Some(*index) != length
+                    && !lengths.contains(index)
                     && Some(*index) != reported
                     && Some(*index) != capacity
                     && !self.pass_null.contains(&parameter.name)
@@ -1208,7 +1217,7 @@ mod tests {
             effects: annotation.effects,
             handle: None,
             callback: None,
-            buffer: None,
+            buffers: Vec::new(),
             strings: Default::default(),
             handle_borrows: Default::default(),
             pass_null: Default::default(),
@@ -1242,7 +1251,7 @@ mod tests {
             effects: ImportEffects::default(),
             handle: None,
             callback: None,
-            buffer: None,
+            buffers: Vec::new(),
             strings: Default::default(),
             handle_borrows: Default::default(),
             pass_null: Default::default(),
@@ -1277,7 +1286,7 @@ mod tests {
                     effects: ImportEffects::default(),
                     handle: None,
                     callback: None,
-                    buffer: None,
+                    buffers: Vec::new(),
                     strings: Default::default(),
                     handle_borrows: Default::default(),
                     pass_null: Default::default(),

@@ -586,13 +586,22 @@ fn render_routine(routine: &ImportedRoutine) -> String {
     };
     // Part of the interface for the same reason the handle is: unpairing a
     // buffer changes the routine's arity as FOL sees it.
-    let buffer = match &routine.buffer {
-        Some(use_) => format!(
+    // `null`, one pairing, or a list of several: a routine with none or one
+    // keeps the document it always had.
+    let pairing = |use_: &crate::annotation::BufferUse| {
+        format!(
             "{{\"length\":{},\"parameter\":{}}}",
             quoted(&use_.length),
             quoted(&use_.parameter)
+        )
+    };
+    let buffer = match routine.buffers.as_slice() {
+        [] => "null".to_string(),
+        [one] => pairing(one),
+        several => format!(
+            "[{}]",
+            several.iter().map(pairing).collect::<Vec<_>>().join(",")
         ),
-        None => "null".to_string(),
     };
     // The release pairing is interface, not provenance: unpairing it changes
     // who frees the memory.
@@ -1073,7 +1082,7 @@ fn read_routine(
         },
         handle: read_handle(entry.field("handle")?)?,
         callback: read_callback(entry.field("callback")?)?,
-        buffer: read_buffer(entry.field("buffer")?)?,
+        buffers: read_buffers(entry.field("buffer")?)?,
         handle_borrows: {
             let mut names = std::collections::BTreeSet::new();
             for value in entry.array_field("handle_borrows")? {
@@ -1189,16 +1198,20 @@ fn read_owned_buffer(
     ))
 }
 
-fn read_buffer(
+fn read_buffers(
     value: &JsonValue,
-) -> Result<Option<crate::annotation::BufferUse>, ImportManifestError> {
-    if matches!(value, JsonValue::Null) {
-        return Ok(None);
+) -> Result<Vec<crate::annotation::BufferUse>, ImportManifestError> {
+    let pairing = |value: &JsonValue| -> Result<_, ImportManifestError> {
+        Ok(crate::annotation::BufferUse {
+            parameter: value.string_field("parameter")?.to_string(),
+            length: value.string_field("length")?.to_string(),
+        })
+    };
+    match value {
+        JsonValue::Null => Ok(Vec::new()),
+        JsonValue::Array(several) => several.iter().map(pairing).collect(),
+        one => Ok(vec![pairing(one)?]),
     }
-    Ok(Some(crate::annotation::BufferUse {
-        parameter: value.string_field("parameter")?.to_string(),
-        length: value.string_field("length")?.to_string(),
-    }))
 }
 
 fn read_callback(
@@ -1539,7 +1552,7 @@ mod tests {
                         effects: ImportEffects::default(),
                         handle: None,
                         callback: None,
-                        buffer: None,
+                        buffers: Vec::new(),
                         strings: Default::default(),
                         handle_borrows: Default::default(),
                         pass_null: Default::default(),
@@ -1581,7 +1594,7 @@ mod tests {
                         },
                         handle: None,
                         callback: None,
-                        buffer: None,
+                        buffers: Vec::new(),
                         strings: Default::default(),
                         handle_borrows: Default::default(),
                         pass_null: Default::default(),
@@ -1811,6 +1824,33 @@ mod tests {
             borrowing.interface_fingerprint(),
             "changing who owes the release must move the interface fingerprint"
         );
+    }
+
+    #[test]
+    fn buffers_round_trip_as_null_one_object_or_a_list() {
+        let pairing = |parameter: &str, length: &str| crate::annotation::BufferUse {
+            parameter: parameter.to_string(),
+            length: length.to_string(),
+        };
+        for (buffers, spelled) in [
+            (vec![], "\"buffer\":null"),
+            (
+                vec![pairing("in", "inlen")],
+                "\"buffer\":{\"length\":\"inlen\",\"parameter\":\"in\"}",
+            ),
+            (
+                vec![pairing("out", "outlen"), pairing("in", "inlen")],
+                "\"buffer\":[{\"length\":\"outlen\",\"parameter\":\"out\"},\
+                 {\"length\":\"inlen\",\"parameter\":\"in\"}]",
+            ),
+        ] {
+            let mut manifest = scalar_manifest();
+            manifest.interface.routines[0].buffers = buffers;
+            let document = manifest.canonical_json();
+            assert!(document.contains(spelled), "{document}");
+            let parsed = ImportManifest::parse(&document).expect("manifest should read back");
+            assert_eq!(parsed, manifest);
+        }
     }
 
     #[test]

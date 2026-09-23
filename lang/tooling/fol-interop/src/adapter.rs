@@ -157,17 +157,14 @@ fn render_adapter(
         // is declared here rather than beside the other visible parameters:
         // the provider takes it right after the address, and the call site
         // derives it from the value it just passed.
-        if routine
-            .buffer
-            .as_ref()
-            .is_some_and(|use_| use_.parameter == parameter.name)
-        {
-            let index = routine
-                .buffer_length_index()
+        if let Some(use_) = routine.buffer_named(&parameter.name) {
+            let length = routine
+                .parameters
+                .iter()
+                .find(|candidate| candidate.name == use_.length)
                 .ok_or_else(|| AdapterError::UnknownType {
                     symbol: routine.symbol.clone(),
                 })?;
-            let length = &routine.parameters[index];
             params.push(format!(
                 "{}: {}",
                 rust_param_name(&length.name),
@@ -963,7 +960,7 @@ mod tests {
                     effects: ImportEffects::default(),
                     handle: None,
                     callback: None,
-                    buffer: None,
+                    buffers: Vec::new(),
                     strings: Default::default(),
                     handle_borrows: Default::default(),
                     pass_null: Default::default(),
@@ -998,7 +995,7 @@ mod tests {
                     effects: ImportEffects::default(),
                     handle: None,
                     callback: None,
-                    buffer: None,
+                    buffers: Vec::new(),
                     strings: Default::default(),
                     handle_borrows: Default::default(),
                     pass_null: Default::default(),

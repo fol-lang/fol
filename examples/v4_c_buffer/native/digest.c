@@ -43,3 +43,9 @@ void digest_release(uint8_t *bytes, size_t count) {
 uint32_t digest_live(void) {
     return live;
 }
+
+void digest_copy(uint8_t *out, size_t out_count, const uint8_t *in, size_t in_count) {
+    for (size_t index = 0; index < out_count; index += 1) {
+        out[index] = (uint8_t)(in[index % in_count] + 1);
+    }
+}

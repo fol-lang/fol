@@ -287,13 +287,13 @@ pub enum LoweredInstrKind {
         /// the call, when the kept closure is found through it. The keeper's
         /// own address is what is installed.
         callback_context_setter: Option<String>,
-        /// The position in `args` holding a buffer whose length the provider
-        /// takes as a separate parameter.
+        /// The positions in `args` holding buffers whose lengths the provider
+        /// takes as separate parameters.
         ///
         /// Carried for the same reason the callback position is: the pairing
-        /// exists only in the import manifest. The backend expands this one
+        /// exists only in the import manifest. The backend expands each such
         /// argument into the provider's two.
-        buffer_arg: Option<usize>,
+        buffer_args: Vec<usize>,
         /// Positions in `args` holding text a C routine reads as a
         /// NUL-terminated string.
         ///
