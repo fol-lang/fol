@@ -4,7 +4,8 @@
 //! rather than `add` -- because they were built with a version script (glibc
 //! and anything using one do this). An unversioned reference binds to the
 //! default version, exactly as the dynamic linker resolves it. This lane
-//! builds such a library at test time and proves FOL binds and runs it.
+//! builds such a library at test time and proves FOL binds and runs it, and
+//! binds a provider whose dependency is needed through an unversioned symlink.
 //!
 //! Run by `make test-v4-c-versioned`.
 
@@ -223,5 +224,176 @@ fn fol_binds_a_version_scripted_shared_library() {
     assert!(
         output.lines().any(|line| line.trim() == "7"),
         "20 + 22 should reach FOL through the default-versioned symbol:\n{output}"
+    );
+}
+
+const DEP_SOURCE: &[u8] = b"#include <stdint.h>\nint32_t dep_twice(int32_t v){ return v * 2; }\n";
+const PROV_HEADER: &[u8] = b"#include <stdint.h>\nint32_t prov_quad(int32_t v);\n";
+const PROV_SOURCE: &[u8] = b"#include \"prov.h\"\nint32_t dep_twice(int32_t v);\n\
+    int32_t prov_quad(int32_t v){ return dep_twice(dep_twice(v)); }\n";
+const PROV_OVERLAY: &[u8] = b"version = 1\n\n[routine.prov_quad]\nerror = \"infallible\"\n";
+const PROV_PROGRAM: &[u8] = b"use std: pkg = {\"std\"};\n\
+    use quad: pkg = {\"quad\"};\n\n\
+    fun[] main(): int = {\n\
+    \x20   var got: int[32] = quad::prov_quad(5);\n\
+    \x20   var want: int[32] = 20;\n\
+    \x20   when(.eq(got, want)) {\n\
+    \x20       case(true) { std::io::echo_int(7); }\n\
+    \x20       * { std::io::echo_int(0); }\n\
+    \x20   };\n\
+    \x20   return 0;\n\
+    };\n";
+
+/// A provider whose `DT_NEEDED` names an unversioned symlink.
+///
+/// `libprov.so` needs `libdep.so`, but the real library is `libdep.so.1.0.0`
+/// with SONAME `libdep.so.1` -- only the symlink carries the needed name, as
+/// with ffmpeg's `libvulkan.so`. The dependency is passed as that symlink, and
+/// its spelled name must survive to the resolver rather than be canonicalized
+/// away.
+#[test]
+fn fol_binds_a_provider_whose_dependency_is_needed_through_a_symlink() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        eprintln!("skipping: no C toolchain for the symlinked-dependency lane");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_symlinked_dep");
+    let root = fixture.path().join("v4_c_symlinked");
+    let native = root.join("native");
+    let stub = root.join("stub");
+    for directory in [&native, &stub, &root.join("interop"), &root.join("src")] {
+        std::fs::create_dir_all(directory).expect("fixture dir");
+    }
+    std::fs::write(native.join("dep.c"), DEP_SOURCE).expect("dep source");
+    std::fs::write(native.join("prov.h"), PROV_HEADER).expect("provider header");
+    std::fs::write(native.join("prov.c"), PROV_SOURCE).expect("provider source");
+    std::fs::write(root.join("interop/prov.toml"), PROV_OVERLAY).expect("overlay");
+    std::fs::write(root.join("src/main.fol"), PROV_PROGRAM).expect("program");
+
+    let compile = |args: &[&str]| {
+        assert!(
+            Command::new(&compiler)
+                .args(args)
+                .current_dir(&root)
+                .status()
+                .expect("run the C compiler")
+                .success(),
+            "compiling {args:?} should succeed"
+        );
+    };
+    compile(&[
+        "-shared",
+        "-fPIC",
+        "-Wl,-soname,libdep.so.1",
+        "-o",
+        "native/libdep.so.1.0.0",
+        "native/dep.c",
+    ]);
+    compile(&[
+        "-shared",
+        "-fPIC",
+        "-Wl,-soname,libdep.so",
+        "-o",
+        "stub/libdep.so",
+        "native/dep.c",
+    ]);
+    compile(&[
+        "-shared",
+        "-fPIC",
+        "-o",
+        "native/libprov.so",
+        "native/prov.c",
+        "-Lstub",
+        "-ldep",
+    ]);
+    for link in ["libdep.so", "libdep.so.1"] {
+        std::os::unix::fs::symlink("libdep.so.1.0.0", native.join(link)).expect("symlink");
+    }
+
+    let output = Command::new("ldd")
+        .arg(native.join("libprov.so"))
+        .env("LD_LIBRARY_PATH", &native)
+        .output()
+        .expect("ldd the provider");
+    let dependencies: Vec<String> = String::from_utf8_lossy(&output.stdout)
+        .lines()
+        .filter_map(|line| {
+            let line = line.trim();
+            let path = match line.split_once("=> ") {
+                Some((_, rest)) => rest.split_whitespace().next()?,
+                None if line.starts_with('/') => line.split_whitespace().next()?,
+                None => return None,
+            };
+            Path::new(path).is_file().then(|| path.to_owned())
+        })
+        .collect();
+    assert!(
+        dependencies
+            .iter()
+            .any(|path| path.ends_with("native/libdep.so")),
+        "the loader should reach libdep.so through the symlink: {dependencies:?}"
+    );
+
+    let listed = dependencies
+        .iter()
+        .map(|path| format!("\"{path}\""))
+        .collect::<Vec<_>>()
+        .join(", ");
+    std::fs::write(
+        root.join("build.fol"),
+        format!(
+            "pro[] build(): non = {{\n\
+             \x20   var build = .build();\n\
+             \x20   build.meta({{ name = \"v4_c_symlinked\", version = \"0.1.0\", description = \"symlinked dependency\", license = \"MIT\" }});\n\
+             \x20   build.add_dep({{ alias = \"std\", source = \"internal\", target = \"standard\" }});\n\
+             \x20   var graph = build.graph();\n\
+             \x20   var app = graph.add_exe({{ name = \"v4_c_symlinked\", root = \"src/main.fol\", fol_model = \"memo\" }});\n\
+             \x20   var header = graph.file_from_root(\"native/prov.h\");\n\
+             \x20   var provider = graph.file_from_root(\"native/libprov.so\");\n\
+             \x20   var overlay = graph.file_from_root(\"interop/prov.toml\");\n\
+             \x20   app.add_c_import({{ alias = \"quad\", header = header, provider = provider, provider_kind = \"shared\", annotations = overlay, system_headers = \"host\", provider_dependencies = {{{listed}}} }});\n\
+             \x20   graph.install(app);\n\
+             \x20   return;\n\
+             }};\n"
+        ),
+    )
+    .expect("build.fol");
+
+    let mut bind = vec![
+        "tool",
+        "bind",
+        "c",
+        "--alias",
+        "quad",
+        "--target",
+        "x86_64-unknown-linux-gnu",
+        "--header",
+        "native/prov.h",
+        "--provider",
+        "native/libprov.so",
+        "--provider-kind",
+        "shared",
+        "--annotations",
+        "interop/prov.toml",
+        "--out",
+        "interop/quad.folabi.json",
+        "--host-system-headers",
+    ];
+    for path in &dependencies {
+        bind.push("--provider-dependency");
+        bind.push(path);
+    }
+    let (ok, output) = run_folc(&root, &compiler, &temp, &bind);
+    assert!(ok, "a symlink-named dependency should resolve:\n{output}");
+    assert!(
+        output.contains("bound 1 routine"),
+        "prov_quad should bind:\n{output}"
+    );
+
+    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
+    assert!(ok, "the symlinked-dependency program should run:\n{output}");
+    assert!(
+        output.lines().any(|line| line.trim() == "7"),
+        "5 * 2 * 2 should reach FOL through libdep.so:\n{output}"
     );
 }

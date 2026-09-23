@@ -82,6 +82,13 @@
           # skip into a failure. Declared rather than relied on: it was only in
           # the store here because something else happened to pull it in.
           sqlite
+          # The expat, Lua and jansson lanes bind the system library the same
+          # way; jansson had already been collected out of the store.
+          expat
+          expat.dev
+          lua5_4
+          jansson
+          jansson.dev
           gnumake
           pkg-config
           git

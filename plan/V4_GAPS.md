@@ -83,7 +83,9 @@ Three verdicts matter and are not the same:
 | B39 | an enumerator defined as an alias of a sibling (`FOO_EXT = FOO`) | ~~REFUSED~~ **closed (PARC)** | PARC |
 | B40 | a union crossing behind a pointer (`yaml_event_t`, `SDL_Event`) | ~~REFUSED~~ **closed** | FOL |
 | B41 | a struct embedding a system struct with a `sizeof` array (`FILE *`) | REFUSED | LINC |
-| B42 | glibc `<math.h>`/fortify macro machinery (`__MATHCALLX`, `__REDIRECT`) | REFUSED | PARC |
+| B42 | glibc `<math.h>`/fortify macro machinery (`__MATHCALLX`, `__REDIRECT`) | ~~REFUSED~~ **closed (PARC)** | PARC |
+| B43 | a dependency needed through a symlink name (`libvulkan.so`) | ~~REFUSED~~ **closed** | FOL |
+| B44 | a Debian/Ubuntu host gcc whose multiarch root nests in `/usr/include` | REFUSED | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -891,6 +893,47 @@ investigation, not a quick fix. It blocks any library that pulls `<math.h>`
 `avcodec_find_decoder` is a B35 singleton getter, `avcodec_alloc_context3`
 produces the context, `avcodec_free_context` consumes it through a `T **` -- so
 it binds the moment B42 lands.
+
+**B42 is closed, in PARC, and the "resists a minimal reproduction" above was
+wrong.** The reproductions missed glibc's actual chain, which lives in
+`bits/mathcalls-macros.h`: `__MATHCALL_VEC(f,s,a)` expands to
+`__SIMD_DECL(__MATH_PRECNAME(f,s))`, and `__SIMD_DECL(fn)` to `__CONCAT
+(__DECL_SIMD_, fn)` -- an argument that is itself a macro call, reaching `##`
+one level down. C prescans every argument not used as a `#`/`##` operand
+(C11 6.10.3.1), so `__CONCAT` receives `acos`; PARC substituted it raw, so the
+paste glued `__DECL_SIMD_` onto the unexpanded `__MATH_PRECNAME ( acos , )`,
+and `__MATHDECL`'s `__CONCAT(__,f)` argument was blue-painted during rescan and
+surfaced as a declaration named `__CONCAT`. With prescan in place a second gap
+surfaced: glibc's `#define __extension__ /* Ignore */` carried its comment into
+the generated source, and the C parser stopped at it; a comment in a
+replacement list is whitespace (phase 3). The paste itself was also tightened:
+it joins the last token on its left with the first on its right, an empty
+argument is a placemarker, and GNU `, ## __VA_ARGS__` drops the comma. PARC
+tests pin each rule (`macro_arguments_are_prescanned_before_substitution`,
+`a_comment_in_a_macro_body_is_whitespace`,
+`token_pasting_follows_placemarker_and_comma_elision_rules`); the
+`test/v4_c_math.rs` lane binds a header that includes `<math.h>`, links libm,
+and runs `cos`. ffmpeg's `avcodec.h` now binds its three decoder-context
+routines. SDL's headers also scan; `SDL_Event` then stops at B41, whose
+padding array is `sizeof`-computed.
+
+**B43 -- a dependency needed through a symlink name.** Reaching ffmpeg's link
+step showed `libavcodec` needing `libvulkan.so` -- the unversioned development
+name -- while the library's SONAME is `libvulkan.so.1`. Only the symlink
+carries the needed name, and FOL canonicalized every `--provider-dependency`
+before handing it to LINC, which records the name it is given precisely so a
+symlink can satisfy a `DT_NEEDED`. Dependencies are now validated as files but
+passed as spelled; LINC canonicalizes for identity itself. Guard:
+`fol_binds_a_provider_whose_dependency_is_needed_through_a_symlink` in
+`test/v4_c_versioned.rs`.
+
+**B44 (recorded, not fixed) -- a host gcc with a nested multiarch root.** On a
+Debian/Ubuntu host outside the dev shell, `gcc` searches
+`/usr/include/x86_64-linux-gnu` and `/usr/include`, one inside the other, and
+`--host-system-headers` turns each into its own PARC mapping rule, which PARC
+refuses as ambiguous ("path mapping rules overlap"). The Nix toolchain never
+nests its roots, so the gate does not see it; a bind run with the distribution
+compiler does.
 
 
 ## 2.1a Measured again, after the callback slices

@@ -140,6 +140,10 @@ name = "v4_c_jansson"
 path = "test/v4_c_jansson.rs"
 
 [[test]]
+name = "v4_c_math"
+path = "test/v4_c_math.rs"
+
+[[test]]
 name = "v4_c_out_record"
 path = "test/v4_c_out_record.rs"
 

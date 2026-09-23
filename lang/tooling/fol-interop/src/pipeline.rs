@@ -418,7 +418,7 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
     let mut native_inputs = vec![native_input_for(provider_kind, provider.clone())];
     for path in &c_import.provider_dependencies {
         native_inputs.push(NativeInput::DynamicLibraryPath(
-            crate::source::canonical_file(&crate::source::resolve_against(&package_root, path))
+            crate::source::named_file(&crate::source::resolve_against(&package_root, path))
                 .map_err(H7InteropError::Source)?,
         ));
     }

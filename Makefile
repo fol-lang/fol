@@ -208,6 +208,11 @@ test-v4-c-versioned:
 test-v4-c-jansson:
 	@cargo test -p fol --test v4_c_jansson -- --nocapture
 
+# A header that includes glibc's <math.h>, whose declarations are built from
+# prescanned ## chains; the library links libm and runs it.
+test-v4-c-math:
+	@cargo test -p fol --test v4_c_math -- --nocapture
+
 # A record the provider fills through an out-parameter: FOL passes a mutable
 # loan of a value it owns and reads the writes back.
 test-v4-c-out-record:
@@ -260,7 +265,7 @@ print-version:
 
 t: test
 
-verify: fmt-check lint test test-build-actions test-native abi-check test-v4-c test-v4-c-import test-v4-c-handle test-v4-c-callback test-v4-c-out-record test-v4-c-versioned test-v4-c-jansson test-v4-c-buffer test-v4-doc-matrix test-v4-c-shapes test-v4-c-zlib test-v4-linear test-v4-sanitize test-v4-c-platform test-v4-c-roundtrip test-v4-c-release interop-check test-interop
+verify: fmt-check lint test test-build-actions test-native abi-check test-v4-c test-v4-c-import test-v4-c-handle test-v4-c-callback test-v4-c-out-record test-v4-c-versioned test-v4-c-jansson test-v4-c-math test-v4-c-buffer test-v4-doc-matrix test-v4-c-shapes test-v4-c-zlib test-v4-linear test-v4-sanitize test-v4-c-platform test-v4-c-roundtrip test-v4-c-release interop-check test-interop
 
 verify-all: verify test-network
 

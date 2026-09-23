@@ -149,7 +149,7 @@ pub fn bind_c(request: BindCRequest<'_>) -> Result<ImportManifest, BindCError> {
     let mut dependencies = Vec::with_capacity(request.provider_dependencies.len());
     for path in request.provider_dependencies {
         dependencies.push(
-            crate::source::canonical_file(&crate::source::resolve_against(&package_root, path))
+            crate::source::named_file(&crate::source::resolve_against(&package_root, path))
                 .map_err(|error| BindCError::Source(error.to_string()))?,
         );
     }

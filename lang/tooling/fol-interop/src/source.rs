@@ -678,6 +678,14 @@ pub(crate) fn canonical_file(path: &Path) -> Result<PathBuf, InteropSourceError>
     Ok(canonical)
 }
 
+/// A native dependency as the caller spelled it: checked to be a file, but not
+/// canonicalized. The spelled name is what satisfies a `DT_NEEDED` naming a
+/// symlink (`libvulkan.so`); the resolver canonicalizes for identity itself.
+pub(crate) fn named_file(path: &Path) -> Result<PathBuf, InteropSourceError> {
+    canonical_file(path)?;
+    Ok(path.to_owned())
+}
+
 /// Everything the scan recorded that kept the package from being complete,
 /// each with the header line it came from.
 fn scan_reasons(package: &parc::contract::SourcePackage) -> Vec<String> {
