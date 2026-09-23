@@ -446,6 +446,24 @@ const SHAPES: &[Shape] = &[
         header: "enum F { F_A = (1u << 0), F_B = (1 << 3), F_AB = F_A | F_B }; \
                  int32_t probe(enum F f);",
         defs: "int32_t probe(enum F f){ return (int32_t)f; }" },
+    // FreeType's `#include FT_FREETYPE_H`: the include operand is a macro that
+    // expands to the header name.
+    Shape { name: "computed_include", verdict: Verdict::Binds, overlay: INFALLIBLE,
+        header: "#define SIZES_H <stddef.h>\n#include SIZES_H\nint32_t probe(size_t n);",
+        defs: "int32_t probe(size_t n){ return (int32_t)n; }" },
+    // FreeType's `FT_ENC_TAG`: character constants cast through a typedef and
+    // shifted into one tag.
+    Shape { name: "character_tag_enumerators", verdict: Verdict::Binds, overlay: INFALLIBLE,
+        header: "typedef uint32_t T32;\n\
+                 enum E { E_A = ((T32)'a' << 24) | ((T32)'b' << 16), E_B = (T32)'z' };\n\
+                 int32_t probe(enum E e);",
+        defs: "int32_t probe(enum E e){ return (int32_t)e; }" },
+    // FreeType's `FT_CharMap`: a borrow-only domain whose public name is the
+    // pointer typedef, not the struct tag.
+    Shape { name: "borrow_only_domain_named_by_its_pointer_typedef", verdict: Verdict::Binds,
+        overlay: NO_DESTROY_DOMAIN,
+        header: "typedef struct S *T; int32_t probe(T t);",
+        defs: "struct S { int32_t v; }; int32_t probe(T t){ return t ? t->v : 0; }" },
     // `git_rebase_options.commit_create_cb`: a callback field whose own
     // parameter is an array, which C adjusts to a pointer.
     Shape { name: "callback_field_with_array_parameter", verdict: Verdict::Binds,

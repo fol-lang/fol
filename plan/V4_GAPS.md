@@ -96,6 +96,12 @@ Three verdicts matter and are not the same:
 | B52 | an array parameter (`const git_commit *parents[]`), in a routine or a callback type | ~~REFUSED~~ **closed (LINC)** | LINC |
 | B53 | a tagged union behind a pointer (`SDL_PollEvent(SDL_Event *)`) | ~~unusable~~ **closed** | FOL |
 | B54 | `#pragma GCC push_options`/`pop_options` in the x86 intrinsics headers `SDL.h` reaches | REFUSED (avoided with `SDL_DISABLE_*INTRIN_H`) | PARC |
+| B55 | a computed include (`#include FT_FREETYPE_H`) | ~~REFUSED~~ **closed (PARC)** | PARC |
+| B56 | an enum whose body `#include`s its enumerators (FreeType's error list) | ~~contract violation~~ **closed (PARC)** | PARC |
+| B57 | enumerators from character constants cast through a typedef (`FT_ENC_TAG`) | ~~REFUSED~~ **closed (PARC)** | PARC |
+| B58 | a borrow-only domain whose `record` is named by its pointer typedef (`FT_CharMap`) | ~~REFUSED~~ **closed** | FOL |
+| B59 | reading a public field of a handle's record (`face->num_glyphs`) | REFUSED | FOL |
+| B60 | a caller-filled struct of callbacks (`FT_Outline_Funcs`) | binds, callbacks not installable | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -1117,6 +1123,66 @@ pulls in the x86 intrinsics headers, whose `#pragma GCC push_options` /
 documented opt-out, not a workaround of FOL's). The probe calls
 `SDL_Init(SDL_INIT_EVENTS)`, pushes an `SDL_USEREVENT` it built, polls it back
 into a second event, reads `type == 0x8000`, and calls `SDL_Quit`.
+
+
+The eighth campaign library (FreeType) **runs**: `FT_Init_FreeType` and
+`FT_New_Face` (status plus pointer-typedef handle out-parameters), the face loaded
+from a real TrueType file, `FT_Get_Char_Index(face, 'A')` nonzero, then
+`FT_Done_Face` and `FT_Done_FreeType`. Getting there took four PARC fixes, each
+found only after the one before it let the scan go further.
+
+**B55 (PARC) -- a computed include.** FreeType's documented way in is
+`#include <ft2build.h>` then `#include FT_FREETYPE_H`, a macro that expands to
+`<freetype/freetype.h>`. PARC took the operand as a literal header name and found
+no file called `FT_FREETYPE_H`. An operand that is not a `<...>` or `"..."` name
+is now a `Directive::IncludeComputed`, macro-expanded (C17 6.10.2p4) through the
+same machinery `#if` uses and re-read as a header name; one that spells none is
+`PARC-P2106`. Guards: PARC's `computed_includes_expand_to_the_header_they_name`
+and `computed_include` in `v4_c_shapes.rs`.
+
+**B56 (PARC) -- an enum whose body `#include`s its enumerators.** FreeType's error
+list is `FT_ERROR_START_LIST` (a macro for `enum {`), then `#include
+FT_ERROR_DEFINITIONS_H`, then `FT_ERROR_END_LIST`. The enum spans two files, so
+its occurrence has no single source range and stays in the generated text, while
+each enumerator mapped cleanly into `fterrdef.h` -- outside its owner, which broke
+the package contract (96 violations, the whole scan refused). A child is now
+remapped only into an occurrence of its owner; otherwise it keeps its generated
+range. And the provenance gap is scoped to the declaration it came from -- marked
+partial, the diagnostic naming it -- where it had named none and so blocked every
+selection. A caller who never reaches the error enum is not refused over it.
+Guard: PARC's `an_enum_whose_body_includes_its_enumerators_stays_within_contract`
+(a neighbour completes, the enum itself cannot).
+
+**B57 (PARC) -- character tags.** `FT_ENC_TAG` and `FT_IMAGE_TAG` build
+enumerators as `((FT_UInt32)('u') << 24) | ...`. The exact evaluator (B51) now
+takes a plain one-character constant as its code (an `int`) and a cast to an
+integer type the value already fits, resolving the target through typedefs
+lowered above the enum to the data model's width; a narrowing cast or an escaped
+character stays unevaluated. Guards: PARC's
+`character_tags_cast_through_typedefs_fold_exactly` and
+`character_tag_enumerators` in `v4_c_shapes.rs`.
+
+The FreeType build first tried was linked against glibc 2.42 and failed at load
+(`GLIBC_ABI_DT_X86_64_PLT`) under FOL's glibc 2.40 toolchain -- an environment
+mismatch, not a FOL gap; the 2.13.3 build on glibc 2.40 runs.
+
+The per-routine sweep over FreeType's main API headers (134 declared routines)
+bound 123. **B58 (FOL)** was the rest but one: a borrow-only domain says which
+record it is with `record = "..."`, and that was matched only against the struct
+tag, while FreeType's public name for `struct FT_CharMapRec_` is `FT_CharMap`, a
+pointer typedef. `record` now also accepts a typedef naming the record or a
+pointer to it. Guard: `borrow_only_domain_named_by_its_pointer_typedef`. The
+sweep then binds **133 of 134**; the last (`FT_Get_Module`) returns a borrowed
+`FT_Module` the generated overlay did not declare, a harness artifact.
+
+Two boundaries are recorded, not fixed. **B59** -- the plan's probe reads
+`face->num_glyphs`, a public field of the record behind a handle, and FOL has no
+field access through a handle; a borrowed handle whose record is complete could
+expose its scalar fields read-only. **B60** -- `FT_Outline_Decompose` binds, but
+`FT_Outline_Funcs` is a struct the *caller* fills with callbacks, and its
+function-pointer fields cross only as address tokens, so no FOL closure can be
+installed in them. It is the inverse of a kept callback: a vtable of closures
+sharing the routine's `user` context.
 
 
 ## 2.1a Measured again, after the callback slices

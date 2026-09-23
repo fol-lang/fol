@@ -47,9 +47,9 @@ from those pins. H7 is certified against this exact snapshot:
 
 | Stage | Package | Contract | Pinned revision |
 |---|---|---|---|
-| PARC | `follang-parc 0.16.0` | source package schema 2 | `8d3c65a74acc53b2269293c21596494537d98fc8` |
-| LINC | `follang-linc 0.1.0` with `native-inspection` | link-analysis schema 2 | `16baee6dc8c12d3b4def5ccb85c7ffe513ade8cb` |
-| GERC | `follang-gerc 0.1.0` with `pipeline-native` | generation domain 1 | `357b6dda927db7fc0163eae658198d797a72cf24` |
+| PARC | `follang-parc 0.16.0` | source package schema 2 | `40392b36611d31b0babbde734ac6898e40fa9ed4` |
+| LINC | `follang-linc 0.1.0` with `native-inspection` | link-analysis schema 2 | `86257b8c858804b20f663a5c865c599876050783` |
+| GERC | `follang-gerc 0.1.0` with `pipeline-native` | generation domain 1 | `900ecde4ff38b01faf6f1cdbdf5ee11135f85476` |
 
 ### Reading the host's own system headers
 

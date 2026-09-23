@@ -1406,6 +1406,8 @@ type TypeAliases<'a> = std::collections::HashMap<parc::contract::DeclarationId, 
 /// any size has every type referenced many times over.
 struct Shapes<'a> {
     aliases: TypeAliases<'a>,
+    /// Each typedef by the name the header gives it.
+    alias_names: std::collections::HashMap<String, &'a RustType>,
     records: std::collections::HashMap<parc::contract::DeclarationId, &'a gerc::RustRecord>,
     enums: std::collections::HashMap<parc::contract::DeclarationId, &'a gerc::RustEnum>,
     /// Records currently being projected, innermost last.
@@ -1437,7 +1439,8 @@ impl Shapes<'_> {
         // name carries a content hash, because two headers may each declare a
         // `struct Ctx` that is not the same type -- so the overlay names what
         // the C source says and the match is made here.
-        self.records
+        let by_tag = self
+            .records
             .iter()
             .find(|(_, record)| {
                 record
@@ -1446,7 +1449,22 @@ impl Shapes<'_> {
                     .is_some_and(|name| name.original == wanted)
                     || record.rust_name().as_str() == wanted
             })
-            .map(|(declaration, _)| *declaration)
+            .map(|(declaration, _)| *declaration);
+        // Or by a typedef naming it, or naming a pointer to it: FreeType's
+        // public name for `struct FT_CharMapRec_` is `FT_CharMap`, its pointer.
+        by_tag.or_else(|| {
+            let target = resolve_alias(self.alias_names.get(wanted)?, &self.aliases);
+            let record = match target.kind() {
+                RustTypeKind::Pointer(pointee) => resolve_alias(pointee, &self.aliases),
+                _ => target,
+            };
+            let RustTypeKind::Named { declaration, .. } = record.kind() else {
+                return None;
+            };
+            self.records
+                .contains_key(declaration)
+                .then_some(*declaration)
+        })
     }
 }
 
@@ -1534,6 +1552,7 @@ fn callback_type_at(
 fn collect_shapes<'a>(bundle: &'a GenerationBundle, overlay: &AnnotationOverlay) -> Shapes<'a> {
     let mut shapes = Shapes {
         aliases: TypeAliases::new(),
+        alias_names: std::collections::HashMap::new(),
         records: std::collections::HashMap::new(),
         enums: std::collections::HashMap::new(),
         in_progress: std::cell::RefCell::new(Vec::new()),
@@ -1543,6 +1562,11 @@ fn collect_shapes<'a>(bundle: &'a GenerationBundle, overlay: &AnnotationOverlay)
         match item {
             RustItem::TypeAlias(alias) => {
                 shapes.aliases.insert(alias.declaration(), alias.target());
+                if let Some(name) = alias.source().name() {
+                    shapes
+                        .alias_names
+                        .insert(name.original.clone(), alias.target());
+                }
             }
             RustItem::Record(record) => {
                 shapes.records.insert(record.declaration(), record);
