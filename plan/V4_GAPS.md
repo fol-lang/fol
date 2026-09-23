@@ -94,6 +94,8 @@ Three verdicts matter and are not the same:
 | B50 | a callback handing its context back last (`git_status_cb(..., void *payload)`); a leading pointer was taken for the context | ~~misread~~ **closed** | FOL |
 | B51 | an enumerator written as a shift or bitwise expression (`(1u << 3)`, `LOCAL \| REMOTE`) | ~~REFUSED~~ **closed (PARC)** | PARC |
 | B52 | an array parameter (`const git_commit *parents[]`), in a routine or a callback type | ~~REFUSED~~ **closed (LINC)** | LINC |
+| B53 | a tagged union behind a pointer (`SDL_PollEvent(SDL_Event *)`) | ~~unusable~~ **closed** | FOL |
+| B54 | `#pragma GCC push_options`/`pop_options` in the x86 intrinsics headers `SDL.h` reaches | REFUSED (avoided with `SDL_DISABLE_*INTRIN_H`) | PARC |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -1082,6 +1084,39 @@ the `void *` they were given, correctly refused; 4 are multi-callback `git_diff_
 routines (the recorded boundary); 2 variadics and 1 bitfield options struct are
 refused by design; 1 is a harness artifact (`git_commit_graph_free` is not in the
 public headers).
+
+
+**SDL2 runs.** It was the last library left short of that, on the boundary
+recorded above: `SDL_PollEvent(SDL_Event *)` bound, but a union behind a pointer
+projected as an opaque blob, and a pointer to a blob is a raw pointer FOL does
+not surface, so no program could call it.
+
+**B53 -- a tagged union behind a pointer.** C carries no discriminant, but the
+idiom that makes such a union usable does: a lone scalar member at offset 0
+(`Uint32 type`) that every arm's own first field shares. A union a routine takes
+directly by pointer now projects as a record whose one named field is that tag,
+followed by opaque cells -- the widest each offset allows, up to the union's
+alignment -- so the record has the union's exact size and alignment and the
+provider reads and writes it in place. `SDL_Event` is `type: u32`, `[u32; 1]`,
+`[u64; 6]`: 56 bytes, 8-aligned. The cells are named with the reserved
+`__fol_opaque_` prefix; the backend skips the per-field `offset_of!` check for
+them (they have no provider field) and keeps the whole-record size and alignment
+checks. A union with no single scalar member (`union { int i; float f; }`), or
+several, is refused, because there is no field FOL could read without choosing an
+arm; a union *inside* a record still crosses as the B40 blob, by value still not
+at all. Guards: `examples/v4_c_union_event` (FOL pushes a union it built, the
+provider queues a motion event, FOL polls both, reads each tag, and hands the
+motion event back unread for the provider to read its `x` from the opaque cells)
+in the out-record lane, and `top_level_union_by_pointer` /
+`top_level_union_by_pointer_without_a_tag` in `v4_c_shapes.rs`.
+
+`SDL.h` itself now binds in 12 seconds, where it used to time out, with SDL's own
+`SDL_DISABLE_{IMM,MM,XMM,EMM,PMM}INTRIN_H` defined: without them `SDL_cpuinfo.h`
+pulls in the x86 intrinsics headers, whose `#pragma GCC push_options` /
+`pop_options` PARC does not model (**B54**, recorded; the defines are SDL's
+documented opt-out, not a workaround of FOL's). The probe calls
+`SDL_Init(SDL_INIT_EVENTS)`, pushes an `SDL_USEREVENT` it built, polls it back
+into a second event, reads `type == 0x8000`, and calls `SDL_Quit`.
 
 
 ## 2.1a Measured again, after the callback slices

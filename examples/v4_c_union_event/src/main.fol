@@ -1,0 +1,51 @@
+// A C library whose events are a tagged union, SDL_Event's shape.
+//
+//     typedef union ev_event {
+//         uint32_t type;
+//         struct { uint32_t type; int32_t x, y; } motion;
+//         ...
+//     } ev_event_t;
+//
+// Behind a pointer the union is a record FOL owns: `type` is its one named
+// field, and the rest of the bytes are opaque cells at the union's size and
+// alignment, which the provider reads and writes in place. FOL reads the tag
+// to learn which arm it holds; it never reads an arm.
+
+use std: pkg = {"std"};
+use ev: pkg = {"ev"};
+
+fun[] main(): int = {
+    var user: u32 = 9;
+    var sent: ev::ev_event_t = { type = user };
+    var pushed: i32 = ev::ev_push([bor]sent);
+    var moved: i32 = ev::ev_motion(5);
+
+    var first: ev::ev_event_t = { type = 0 };
+    var one: i32 = ev::ev_poll([mut, bor]first);
+    var second: ev::ev_event_t = { type = 0 };
+    var two: i32 = ev::ev_poll([mut, bor]second);
+
+    // Handed back unread: the motion payload travels in FOL's opaque cells.
+    var again: i32 = ev::ev_push([bor]second);
+    var x: i32 = ev::ev_front_x();
+
+    var motion: u32 = 2;
+    var five: i32 = 5;
+    var marker: int = 1;
+    when(.eq(first.type, user)) {
+        case(true) {
+            when(.eq(second.type, motion)) {
+                case(true) {
+                    when(.eq(x, five)) {
+                        case(true) { marker = 7; }
+                        * { marker = 3; }
+                    };
+                }
+                * { marker = 2; }
+            };
+        }
+        * { marker = 1; }
+    };
+    var shown: int = std::io::echo_int(marker);
+    return 0;
+};

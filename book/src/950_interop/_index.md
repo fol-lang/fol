@@ -192,6 +192,7 @@ Importing, C to FOL — FOL calls a C provider through a checked manifest:
 | scalars, including through `typedef` chains | the measured FOL scalar |
 | named structs and enums, as parameters | a FOL record and a FOL scalar |
 | a struct the provider fills through a pointer | a FOL record passed as a mutable loan, its writes landing in FOL's value |
+| a tagged union behind a pointer (`SDL_Event *`) | a FOL record whose one named field is the tag, the rest opaque cells at the union's size and alignment |
 | pointers and out-parameters | a FOL value on the success channel |
 | a pointer/length pair | one borrowed FOL vector, its length derived |
 | a provider-allocated buffer | a FOL vector, copied and released in the call |
@@ -215,7 +216,8 @@ callback shape. What is still refused, rather than approximated:
   record carries it at its offset, and FOL hands it back without reading it.
   `lua_Debug`'s private `CallInfo *` and `sqlite3_vfs`'s method pointers are
   the shape.
-- Variadics, bitfields, packed and flexible-array members, unions, C++
+- Variadics, bitfields, packed and flexible-array members, unions by value or
+  without a lone scalar tag, C++
   linkage, and unknown calling conventions.
 - A function pointer as a *parameter*: the adapter could hand the provider an
   address only by reinterpreting it, and this tree has no `transmute`. As a

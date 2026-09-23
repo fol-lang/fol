@@ -55,5 +55,6 @@ pub use sha256::{sha256, sha256_hex};
 pub use types::{
     handle_pointee_alias, record_layout_alias, AbiEscape, AbiField, AbiMutability, AbiNullability,
     AbiOwnership, AbiScalar, AbiType, AbiTypeId, AbiTypeTable, AbiVariant, CallbackContextSlot,
+    OPAQUE_FIELD_PREFIX,
 };
 pub use verify::{verify_export_set, verify_type, verify_type_at, AbiPosition, CandidateType};

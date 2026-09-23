@@ -557,8 +557,11 @@ pub fn render_record_definition(
             // only those would pass a transposition -- the one failure this
             // boundary has actually produced before. `offset_of!` on each
             // field is the check that cannot.
+            // Opaque filler has no provider field to compare with; the size
+            // and alignment checks below still cover it.
             let offsets = fields
                 .iter()
+                .filter(|field| !field.name.starts_with(fol_abi::OPAQUE_FIELD_PREFIX))
                 .map(|field| {
                     let field_name = crate::escape_rust_field_ident(&field.name);
                     format!(

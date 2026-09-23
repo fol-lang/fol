@@ -1785,6 +1785,116 @@ fn project_record(
     Ok(types.intern(AbiType::Record { name, fields }))
 }
 
+/// The union a pointer points straight at, if it does.
+fn union_behind<'a>(target: &'a RustType, shapes: &Shapes<'a>) -> Option<&'a gerc::RustRecord> {
+    let RustTypeKind::Named { declaration, .. } = resolve_alias(target, &shapes.aliases).kind()
+    else {
+        return None;
+    };
+    shapes
+        .records
+        .get(declaration)
+        .copied()
+        .filter(|record| record.kind() == gerc::RustRecordKind::Union)
+}
+
+/// A union a routine takes by pointer -- `SDL_PollEvent(SDL_Event *)` --
+/// projected as a record FOL can own, lend, and read the tag of.
+///
+/// C carries no discriminant, but the idiom that makes such a union usable
+/// puts one in every arm: a lone scalar member at offset 0 (`Uint32 type`)
+/// that each arm's own first field shares. That member becomes the record's
+/// one named field; the rest of the union's bytes are opaque cells, so the
+/// record has the union's exact size and alignment and the provider fills it
+/// in place. A union with no such member, or several, stays the bare blob a
+/// field crosses as, and is refused here.
+fn project_union_record(
+    symbol: &str,
+    union: &gerc::RustRecord,
+    types: &mut AbiTypeTable,
+    shapes: &Shapes<'_>,
+) -> Result<AbiTypeId, ImportRejection> {
+    let name = union.rust_name().as_str().to_owned();
+    let reject = |detail: String| ImportRejection::UnsupportedDeclaration {
+        symbol: symbol.to_string(),
+        detail: format!("'{name}' is a union behind a pointer {detail}"),
+    };
+    let (Some(size_bits), Some(align_bits)) = (union.size_bits(), union.alignment_bits()) else {
+        return Err(reject("with no measured layout".to_string()));
+    };
+    let scalars = union
+        .fields()
+        .iter()
+        .filter(|field| {
+            matches!(
+                resolve_alias(field.ty(), &shapes.aliases).kind(),
+                RustTypeKind::Scalar(_)
+            )
+        })
+        .collect::<Vec<_>>();
+    let [tag] = scalars.as_slice() else {
+        return Err(reject(
+            "without a single scalar member for its tag, so FOL cannot read which arm it holds"
+                .to_string(),
+        ));
+    };
+    let tag_name = tag
+        .source_name()
+        .map(|source| source.original.clone())
+        .unwrap_or_else(|| tag.rust_name().as_str().to_owned());
+    let tag_type = project_type(
+        symbol,
+        tag.ty(),
+        types,
+        shapes,
+        &fol_abi::PointerContract::default(),
+        true,
+    )?;
+    let mut fields = vec![fol_abi::AbiField {
+        name: tag_name,
+        type_id: tag_type,
+    }];
+
+    // The rest as the widest cells each offset allows, up to the union's own
+    // alignment, grouped into runs.
+    let (size, align) = (size_bits / 8, u64::from(align_bits) / 8);
+    let cell_width = |offset: u64| {
+        [8, 4, 2, 1]
+            .into_iter()
+            .find(|width| *width <= align && offset % width == 0 && offset + width <= size)
+            .unwrap_or(1)
+    };
+    let mut offset = tag.size_bits() / 8;
+    let mut widest = offset;
+    while offset < size {
+        let width = cell_width(offset);
+        let mut len = 0;
+        while offset < size && cell_width(offset) == width {
+            offset += width;
+            len += 1;
+        }
+        let cell = match width {
+            8 => fol_types::IntWidth::U64,
+            4 => fol_types::IntWidth::U32,
+            2 => fol_types::IntWidth::U16,
+            _ => fol_types::IntWidth::U8,
+        };
+        let element = types.intern(AbiType::Scalar(fol_abi::AbiScalar::Int(cell)));
+        fields.push(fol_abi::AbiField {
+            name: format!("{}{}", fol_abi::OPAQUE_FIELD_PREFIX, fields.len() - 1),
+            type_id: types.intern(AbiType::Array { element, len }),
+        });
+        widest = widest.max(width);
+    }
+    if widest < align {
+        return Err(reject(format!(
+            "whose {}-byte alignment no run of cells reproduces",
+            align
+        )));
+    }
+    Ok(types.intern(AbiType::Record { name, fields }))
+}
+
 /// The field walk, split out so the cycle guard above is released on every
 /// path including a rejection.
 fn project_record_fields(
@@ -1920,7 +2030,10 @@ fn project_type(
         RustTypeKind::Void => AbiType::Void,
         RustTypeKind::Scalar(scalar) => AbiType::Scalar(project_scalar(symbol, *scalar)?),
         RustTypeKind::Pointer(target) => {
-            let target_id = project_type(symbol, target, types, shapes, contract, true)?;
+            let target_id = match union_behind(target, shapes) {
+                Some(union) => project_union_record(symbol, union, types, shapes)?,
+                None => project_type(symbol, target, types, shapes, contract, true)?,
+            };
             AbiType::Pointer {
                 target: target_id,
                 mutability: if target.qualifiers().is_const {

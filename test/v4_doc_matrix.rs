@@ -127,6 +127,13 @@ const SHAPES: &[Shape] = &[
         documented_as: &["callback_strings"],
         retired: &[],
     },
+    // B53: a tagged union behind a pointer, SDL_Event's shape.
+    Shape {
+        example: "v4_c_union_event",
+        kind: Kind::Crossing,
+        documented_as: &["a tagged union behind a pointer"],
+        retired: &[],
+    },
     // B50: a callback handing its context back last, as libgit2 and curl do.
     Shape {
         example: "v4_c_callback_context_last",

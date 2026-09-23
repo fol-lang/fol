@@ -99,27 +99,25 @@ fn run_folc(root: &Path, compiler: &str, temp: &Path, args: &[&str]) -> (bool, S
     (output.status.success(), text)
 }
 
-/// The provider writes both fields of the caller's `Point`, and FOL reads them
-/// back. The printed 7 stands for `x + y == 16`, which is `4 + 4*3`: it can
-/// only appear if the provider's writes reached the struct FOL passed.
-#[test]
-fn a_provider_fills_a_struct_fol_owns() {
+/// Copy an example, build its static provider `native/<stem>.c`, bind it under
+/// the alias `<stem>`, and run it. Returns the run's success and output.
+fn build_bind_and_run(example: &str, stem: &str) -> Option<(bool, String)> {
     let Some((compiler, temp)) = require_or_skip() else {
         eprintln!("skipping: no C toolchain for the out-record slice");
-        return;
+        return None;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_out_record");
     std::fs::create_dir_all(fixture.path()).expect("fixture root");
-    let root = fixture.path().join("v4_c_out_record");
-    copy_tree(&repo_root().join("examples/v4_c_out_record"), &root);
+    let root = fixture.path().join(example);
+    copy_tree(&repo_root().join("examples").join(example), &root);
 
     let native = root.join("native");
-    let object = native.join("geom.o");
+    let object = native.join(format!("{stem}.o"));
     assert!(
         Command::new(&compiler)
             .args(["-c", "-o"])
             .arg(&object)
-            .arg(native.join("geom.c"))
+            .arg(native.join(format!("{stem}.c")))
             .status()
             .expect("compile the C provider")
             .success(),
@@ -128,7 +126,7 @@ fn a_provider_fills_a_struct_fol_owns() {
     assert!(
         Command::new("ar")
             .arg("rcs")
-            .arg(native.join("libgeom.a"))
+            .arg(native.join(format!("lib{stem}.a")))
             .arg(&object)
             .status()
             .expect("archive the C provider")
@@ -136,6 +134,12 @@ fn a_provider_fills_a_struct_fol_owns() {
         "the C provider should archive"
     );
 
+    let (header, provider, overlay, manifest) = (
+        format!("native/{stem}.h"),
+        format!("native/lib{stem}.a"),
+        format!("interop/{stem}.toml"),
+        format!("interop/{stem}.folabi.json"),
+    );
     let (ok, output) = run_folc(
         &root,
         &compiler,
@@ -145,30 +149,52 @@ fn a_provider_fills_a_struct_fol_owns() {
             "bind",
             "c",
             "--alias",
-            "geom",
+            stem,
             "--target",
             "x86_64-unknown-linux-gnu",
             "--header",
-            "native/geom.h",
+            &header,
             "--provider",
-            "native/libgeom.a",
+            &provider,
             "--provider-kind",
             "static",
             "--annotations",
-            "interop/geom.toml",
+            &overlay,
             "--out",
-            "interop/geom.folabi.json",
+            &manifest,
         ],
     );
-    assert!(
-        ok,
-        "binding the out-parameter header should succeed:\n{output}"
-    );
+    assert!(ok, "binding '{example}' should succeed:\n{output}");
+    Some(run_folc(&root, &compiler, &temp, &["code", "run"]))
+}
 
-    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
+/// The provider writes both fields of the caller's `Point`, and FOL reads them
+/// back. The printed 7 stands for `x + y == 16`, which is `4 + 4*3`: it can
+/// only appear if the provider's writes reached the struct FOL passed.
+#[test]
+fn a_provider_fills_a_struct_fol_owns() {
+    let Some((ok, output)) = build_bind_and_run("v4_c_out_record", "geom") else {
+        return;
+    };
     assert!(ok, "the out-record program should run:\n{output}");
     assert!(
         output.lines().any(|line| line.trim() == "7"),
         "the provider's writes should reach the struct FOL passed:\n{output}"
+    );
+}
+
+/// A top-level union behind a pointer, SDL_Event's shape: FOL owns the event,
+/// the provider queues and fills it, and FOL reads its tag. The printed 7
+/// needs both events' tags read back in the order the provider queued them,
+/// through a record whose only named field is the tag.
+#[test]
+fn a_provider_fills_a_tagged_union_fol_owns() {
+    let Some((ok, output)) = build_bind_and_run("v4_c_union_event", "ev") else {
+        return;
+    };
+    assert!(ok, "the union-event program should run:\n{output}");
+    assert!(
+        output.lines().any(|line| line.trim() == "7"),
+        "the provider's writes should reach the union FOL passed:\n{output}"
     );
 }

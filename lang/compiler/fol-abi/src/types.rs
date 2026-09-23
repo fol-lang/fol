@@ -218,6 +218,10 @@ pub enum CallbackContextSlot {
     Last,
 }
 
+/// The name prefix of a record field that is opaque filler, not a C member:
+/// the bytes of a union behind a pointer past its tag.
+pub const OPAQUE_FIELD_PREFIX: &str = "__fol_opaque_";
+
 impl CallbackContextSlot {
     pub fn is_present(self) -> bool {
         self != Self::Absent
@@ -340,6 +344,10 @@ pub fn handle_pointee_alias(domain: &str) -> String {
 /// reasoning about. Re-exporting the provider's type gives the generated crate
 /// something to compare its own against, at compile time, without this crate
 /// or that one naming the other's spelling.
+///
+/// A field named with [`OPAQUE_FIELD_PREFIX`] has no counterpart in that type:
+/// it is filler FOL lays out to reproduce a union's size and alignment, so only
+/// the whole record's layout is compared for it.
 pub fn record_layout_alias(name: &str) -> String {
     let sanitized: String = name
         .chars()
