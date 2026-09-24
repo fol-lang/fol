@@ -182,15 +182,20 @@ pub fn materialize_analysis_overlay(
         .duration_since(std::time::UNIX_EPOCH)
         .expect("system time should be after epoch")
         .as_nanos();
+    // Two analyses of a same-named document in one clock tick would share a
+    // root, and the first to finish would delete it under the other; the
+    // counter keeps every overlay in this process distinct.
+    static NEXT_OVERLAY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
     let temp_root = std::env::temp_dir().join(format!(
-        "fol_editor_overlay_{}_{}_{}",
+        "fol_editor_overlay_{}_{}_{}_{}",
         std::process::id(),
         mapping
             .document_path
             .file_stem()
             .and_then(|stem| stem.to_str())
             .unwrap_or("doc"),
-        stamp
+        stamp,
+        NEXT_OVERLAY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
     fs::create_dir_all(&temp_root).map_err(|error| {
         EditorError::new(
