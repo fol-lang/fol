@@ -808,14 +808,18 @@ pub(crate) fn declared_node_lowered_type(
 pub(crate) fn foreign_handle_lowered_type(
     program: &fol_typecheck::TypedProgram,
     checked_type_map: &std::collections::BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
-    path: &str,
+    symbol: fol_resolver::SymbolId,
 ) -> Option<LoweredTypeId> {
+    // By the symbol's own binding, not by how the program spelled it: a
+    // program reaches an import under whatever name its `use` gave it, which
+    // need not be the import's alias.
+    let binding = program.resolved().foreign_handle(symbol)?;
     let table = program.type_table();
     (0..table.len()).find_map(|raw| {
         let checked_id = fol_typecheck::CheckedTypeId(raw);
         match table.get(checked_id) {
             Some(fol_typecheck::CheckedType::ForeignHandle { alias, domain, .. })
-                if format!("{alias}::{domain}") == path =>
+                if *alias == binding.alias && *domain == binding.domain =>
             {
                 checked_type_map.get(&checked_id).copied()
             }

@@ -2358,7 +2358,7 @@ fn resolve_fol_type_to_lowered(
                 crate::types::foreign_handle_lowered_type(
                     &typed_package.program,
                     checked_type_map,
-                    name,
+                    symbol_id,
                 )
             })
             .ok_or_else(|| {
@@ -2429,7 +2429,7 @@ fn resolve_fol_type_to_lowered(
                 crate::types::foreign_handle_lowered_type(
                     &typed_package.program,
                     checked_type_map,
-                    &path.joined(),
+                    symbol_id,
                 )
             })
             .ok_or_else(|| {
