@@ -139,6 +139,9 @@ pub struct ForeignRoutineBinding {
     /// The FOL-visible argument position of the record whose kept callbacks
     /// this routine releases, when the overlay declared one.
     pub releases_kept: Option<usize>,
+    /// The FOL-visible argument position of the output buffer whose written
+    /// count comes back through a pointer (`written_buffer`).
+    pub written_arg: Option<usize>,
 }
 
 /// What a foreign type symbol names on the C side.

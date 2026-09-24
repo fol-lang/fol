@@ -270,6 +270,12 @@ fn inject_one(program: &mut ResolvedProgram, interface: &ImportedInterface) {
                         .iter()
                         .position(|parameter| &parameter.name == released)
                 }),
+                written_arg: routine.written.as_ref().and_then(|written| {
+                    routine
+                        .call_parameters()
+                        .iter()
+                        .position(|parameter| parameter.name == written.parameter)
+                }),
             },
         );
     }
@@ -314,6 +320,9 @@ mod tests {
                     result_is_function_pointer: false,
                     releases_kept: None,
                     field_read: None,
+                    written: None,
+                    upcasts: Default::default(),
+                    callback_table: None,
                     origin: AbiSourceOrigin::default(),
                 })
                 .collect(),

@@ -1,0 +1,14 @@
+version = 1
+
+# A point handed to a callback, read through the borrowed handle.
+[handle.path_point]
+record = "path_point"
+fields = ["x", "y"]
+
+# The walker's callbacks are fields of a struct the caller fills; its other
+# field is left zero.
+[routine.path_walk]
+error = "infallible"
+callback_table = "walker"
+callback = ["move_to", "line_to"]
+callback_context = "user"

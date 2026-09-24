@@ -303,6 +303,9 @@ fn field_getter(
         context_setter_for: None,
         result_is_function_pointer: false,
         releases_kept: None,
+        written: None,
+        upcasts: Default::default(),
+        callback_table: None,
         field_read: Some(fol_abi::FieldRead {
             field: member.rust_name().as_str().to_string(),
             by_address,
@@ -408,6 +411,13 @@ fn project_routine(
     // is: `project_type` refuses a function pointer by design, so replacing it
     // afterwards would mean refusing the shape the overlay just declared legal.
     let callbacks = callback_positions(&symbol, function, annotation, overlay, types, shapes)?;
+    // A table of callbacks is one C parameter and several FOL ones: each named
+    // field stands in the table's position as a callback of its own.
+    let table = annotation
+        .callback_table
+        .as_deref()
+        .map(|table| callback_table_record(&symbol, function, table, shapes))
+        .transpose()?;
     // The buffer's two positions and the slice its address becomes. Resolved
     // before projection because the pair is one FOL value: projecting the
     // pointer on its own would produce the two unrelated parameters the
@@ -417,6 +427,13 @@ fn project_routine(
         .iter()
         .map(|use_| buffer_positions(&symbol, function, use_, types, shapes))
         .collect::<Result<Vec<_>, _>>()?;
+    // An output buffer with no input length: the address is a mutable slice,
+    // and its written count comes back through a pointer the adapter owns.
+    let written = annotation
+        .written
+        .as_ref()
+        .map(|written| written_positions(&symbol, function, written, types, shapes))
+        .transpose()?;
 
     // An owned buffer's result is a transferred pointer carrying the symbol
     // that frees it. Resolved before the ordinary projection because a bare
@@ -490,6 +507,24 @@ fn project_routine(
             .source_name()
             .map(|name| name.original.clone())
             .unwrap_or_else(|| format!("arg{index}"));
+        if table
+            .as_ref()
+            .is_some_and(|(table_index, _)| *table_index == index)
+        {
+            let names = &annotation
+                .callback
+                .as_ref()
+                .expect("a table is refused without callbacks")
+                .parameters;
+            for (callback, position) in names.iter().zip(&callbacks) {
+                parameters.push(AbiParameter {
+                    name: callback.clone(),
+                    type_id: position.type_id,
+                    direction: AbiDirection::In,
+                });
+            }
+            continue;
+        }
         let type_id = match handle_positions.parameter.as_ref() {
             Some((position, domain)) if *position == index => {
                 let handle = types.intern(AbiType::OpaqueHandle {
@@ -545,6 +580,31 @@ fn project_routine(
                     .find(|c| c.parameter == index)
                     .expect("checked")
                     .type_id
+            }
+            _ if annotation
+                .upcasts
+                .iter()
+                .any(|upcast| upcast.parameter == name) =>
+            {
+                let upcast = annotation
+                    .upcasts
+                    .iter()
+                    .find(|upcast| upcast.parameter == name)
+                    .expect("checked");
+                upcast_parameter(
+                    &symbol,
+                    &name,
+                    parameter.ty(),
+                    &upcast.derived,
+                    types,
+                    shapes,
+                )?
+            }
+            _ if written
+                .as_ref()
+                .is_some_and(|written| written.parameter == index) =>
+            {
+                written.as_ref().expect("checked").type_id
             }
             _ if buffers.iter().any(|b| b.parameter == index) => {
                 buffers
@@ -608,6 +668,56 @@ fn project_routine(
         });
     }
 
+    // Every field of a callback table, in declaration order: a named callback,
+    // or a scalar the adapter zeroes. Anything else has no value FOL could
+    // choose for it, so the table is refused.
+    let callback_table = match &table {
+        Some((table_index, record)) => {
+            let names = &annotation
+                .callback
+                .as_ref()
+                .expect("a table is refused without callbacks")
+                .parameters;
+            let mut fields = Vec::new();
+            for field in record.fields() {
+                let source = field.source_name().map(|name| name.original.clone());
+                let callback = source
+                    .as_ref()
+                    .and_then(|source| names.iter().position(|name| name == source));
+                let type_id = match callback {
+                    Some(position) => callbacks[position].type_id,
+                    None => {
+                        project_type(&symbol, field.ty(), types, shapes, &default_contract, false)
+                            .ok()
+                            .filter(|id| matches!(types.get(*id), Some(AbiType::Scalar(_))))
+                            .ok_or_else(|| ImportRejection::UnsupportedDeclaration {
+                                symbol: symbol.clone(),
+                                detail: format!(
+                            "callback table field '{}' is neither a named callback nor a scalar \
+                             FOL can zero",
+                            source.clone().unwrap_or_default()
+                        ),
+                            })?
+                    }
+                };
+                fields.push(fol_abi::CallbackTableField {
+                    field: field.rust_name().as_str().to_string(),
+                    callback: callback.map(|position| names[position].clone()),
+                    type_id,
+                });
+            }
+            Some(fol_abi::CallbackTable {
+                parameter: function.parameters()[*table_index]
+                    .source_name()
+                    .map(|name| name.original.clone())
+                    .unwrap_or_default(),
+                record: record.rust_name().as_str().to_string(),
+                fields,
+            })
+        }
+        None => None,
+    };
+
     verify_status_mapping(annotation, &parameters, result, types)?;
     verify_effects(annotation, model)?;
 
@@ -645,6 +755,13 @@ fn project_routine(
         result_is_function_pointer,
         releases_kept: annotation.releases_kept.clone(),
         field_read: None,
+        written: annotation.written.clone(),
+        callback_table,
+        upcasts: annotation
+            .upcasts
+            .iter()
+            .map(|upcast| upcast.parameter.clone())
+            .collect(),
         convention: AbiCallingConvention::C,
         parameters,
         result,
@@ -702,9 +819,34 @@ fn callback_positions(
     let Some(use_) = &annotation.callback else {
         return Ok(Vec::new());
     };
+    let table = annotation
+        .callback_table
+        .as_deref()
+        .map(|table| callback_table_record(symbol, function, table, shapes))
+        .transpose()?;
     use_.parameters
         .iter()
         .map(|parameter_name| {
+            let table_field = match &table {
+                Some((index, record)) => Some((
+                    *index,
+                    record
+                        .fields()
+                        .iter()
+                        .find(|field| {
+                            field
+                                .source_name()
+                                .is_some_and(|name| name.original == *parameter_name)
+                        })
+                        .map(|field| field.ty())
+                        .ok_or_else(|| ImportRejection::UnknownCallbackParameter {
+                            symbol: symbol.to_string(),
+                            parameter: parameter_name.clone(),
+                            role: "callback table field",
+                        })?,
+                )),
+                None => None,
+            };
             callback_position_for(
                 symbol,
                 function,
@@ -714,9 +856,47 @@ fn callback_positions(
                 types,
                 shapes,
                 parameter_name,
+                table_field,
             )
         })
         .collect()
+}
+
+/// The parameter holding a callback table, and the struct it points at.
+fn callback_table_record<'a>(
+    symbol: &str,
+    function: &RustFunction,
+    table: &str,
+    shapes: &Shapes<'a>,
+) -> Result<(usize, &'a gerc::RustRecord), ImportRejection> {
+    let index = function
+        .parameters()
+        .iter()
+        .position(|parameter| {
+            parameter
+                .source_name()
+                .is_some_and(|name| name.original == table)
+        })
+        .ok_or_else(|| ImportRejection::UnknownCallbackParameter {
+            symbol: symbol.to_string(),
+            parameter: table.to_string(),
+            role: "callback table",
+        })?;
+    let record = match resolve_alias(function.parameters()[index].ty(), &shapes.aliases).kind() {
+        RustTypeKind::Pointer(target) => match resolve_alias(target, &shapes.aliases).kind() {
+            RustTypeKind::Named { declaration, .. } => shapes.records.get(declaration).copied(),
+            _ => None,
+        },
+        _ => None,
+    }
+    .filter(|record| record.kind() == gerc::RustRecordKind::Struct)
+    .ok_or_else(|| ImportRejection::UnsupportedDeclaration {
+        symbol: symbol.to_string(),
+        detail: format!(
+            "'{table}' is named by 'callback_table', but it is not a pointer to a struct"
+        ),
+    })?;
+    Ok((index, record))
 }
 
 /// One callback's position and type.
@@ -730,6 +910,7 @@ fn callback_position_for(
     types: &mut AbiTypeTable,
     shapes: &Shapes<'_>,
     parameter_name: &str,
+    table_field: Option<(usize, &RustType)>,
 ) -> Result<CallbackPositions, ImportRejection> {
     let named = |wanted: &str| -> Option<usize> {
         function
@@ -743,12 +924,16 @@ fn callback_position_for(
                     .unwrap_or_else(|| format!("arg{index}") == wanted)
             })
     };
-    let parameter =
-        named(parameter_name).ok_or_else(|| ImportRejection::UnknownCallbackParameter {
+    // A callback held in a table's field stands in the table's position, and
+    // its type is the field's.
+    let parameter = match table_field {
+        Some((table, _)) => table,
+        None => named(parameter_name).ok_or_else(|| ImportRejection::UnknownCallbackParameter {
             symbol: symbol.to_string(),
             parameter: parameter_name.to_string(),
             role: "function pointer",
-        })?;
+        })?,
+    };
     let context =
         match &use_.context {
             Some(fol_abi::CallbackContext::Parameter(name)) => Some(named(name).ok_or_else(
@@ -767,7 +952,10 @@ fn callback_position_for(
     // asking whether a `Named` type is a function pointer answers no for every
     // one of them. The scalar path already resolves; this one did not, so the
     // shape a provider actually ships was refused as "not a function pointer".
-    let callback_type = resolve_alias(function.parameters()[parameter].ty(), &shapes.aliases);
+    let callback_type = resolve_alias(
+        table_field.map_or(function.parameters()[parameter].ty(), |(_, field)| field),
+        &shapes.aliases,
+    );
 
     // A keeper may also be storage the caller owns: libuv's `uv_timer_t`, a
     // record FOL allocates and lends by address. While it is lent its address
@@ -1556,6 +1744,28 @@ fn buffer_positions(
             expected: "a pointer",
         });
     };
+    // An array of handles -- `git_commit_create(..., size_t parent_count,
+    // const git_commit *parents[])`: each element is a pointer to a declared
+    // domain's record, so the buffer is a list of that domain's handles, lent
+    // for the call. The provider only reads the addresses.
+    if let RustTypeKind::Pointer(element) = resolve_alias(target, &shapes.aliases).kind() {
+        if let RustTypeKind::Named { declaration, .. } =
+            resolve_alias(element, &shapes.aliases).kind()
+        {
+            if let Some(domain) = shapes.handle_records.get(declaration) {
+                let element = types.intern(AbiType::OpaqueHandle {
+                    name: domain.clone(),
+                });
+                return Ok(BufferPositions {
+                    parameter,
+                    type_id: types.intern(AbiType::BorrowedSlice {
+                        element,
+                        mutability: fol_abi::AbiMutability::Const,
+                    }),
+                });
+            }
+        }
+    }
     // `void *` is C's untyped byte buffer -- `memcpy`, `write(2)`,
     // `EVP_DigestUpdate`. It has no element type of its own, so it is read as
     // bytes, the only thing a length measured in bytes can count.
@@ -1595,6 +1805,165 @@ fn buffer_positions(
         type_id: types.intern(AbiType::BorrowedSlice {
             element,
             mutability,
+        }),
+    })
+}
+
+/// A pointer to a base record handed a derived one: `uv_close(uv_handle_t *)`
+/// given a `uv_timer_t`. Accepted only when the derived record's fields begin
+/// with every field of the base, at the same offsets and sizes -- libuv's
+/// `UV_HANDLE_FIELDS` idiom -- so the provider reading a base through the
+/// address reads the derived record's own leading fields.
+fn upcast_parameter(
+    symbol: &str,
+    parameter: &str,
+    ty: &RustType,
+    derived: &str,
+    types: &mut AbiTypeTable,
+    shapes: &Shapes<'_>,
+) -> Result<AbiTypeId, ImportRejection> {
+    let reject = |detail: String| ImportRejection::UnsupportedDeclaration {
+        symbol: symbol.to_string(),
+        detail,
+    };
+    let RustTypeKind::Pointer(target) = resolve_alias(ty, &shapes.aliases).kind() else {
+        return Err(reject(format!(
+            "'{parameter}' is named by 'upcast', but it is not a pointer to a record"
+        )));
+    };
+    let base = match resolve_alias(target, &shapes.aliases).kind() {
+        RustTypeKind::Named { declaration, .. } => shapes.records.get(declaration).copied(),
+        _ => None,
+    }
+    .filter(|record| record.kind() == gerc::RustRecordKind::Struct)
+    .ok_or_else(|| {
+        reject(format!(
+            "'{parameter}' is named by 'upcast', but it does not point at a complete struct"
+        ))
+    })?;
+    let derived_id = shapes
+        .record_named(derived)
+        .ok_or_else(|| reject(format!("'{derived}' is not a record this header defines")))?;
+    let derived_record = shapes
+        .records
+        .get(&derived_id)
+        .copied()
+        .filter(|record| record.kind() == gerc::RustRecordKind::Struct)
+        .ok_or_else(|| reject(format!("'{derived}' is not a complete struct")))?;
+    let prefix =
+        base.fields().len() <= derived_record.fields().len()
+            && base.fields().iter().zip(derived_record.fields()).all(
+                |(base_field, derived_field)| {
+                    base_field.rust_name().as_str() == derived_field.rust_name().as_str()
+                        && base_field.offset_bits() == derived_field.offset_bits()
+                        && base_field.size_bits() == derived_field.size_bits()
+                },
+            );
+    if !prefix {
+        return Err(reject(format!(
+            "'{derived}' does not begin with every field of '{}' at the same offsets, so it \
+             cannot be handed to '{parameter}' in its place",
+            base.rust_name().as_str()
+        )));
+    }
+    let record = project_named(
+        symbol,
+        derived_id,
+        derived_record.rust_name(),
+        types,
+        shapes,
+        true,
+    )?;
+    Ok(types.intern(AbiType::Pointer {
+        target: record,
+        mutability: if target.qualifiers().is_const {
+            AbiMutability::Const
+        } else {
+            AbiMutability::Mutable
+        },
+        nullability: AbiNullability::NonNull,
+        ownership: AbiOwnership::Borrowed,
+        escape: AbiEscape::CallScoped,
+        destructor: None,
+    }))
+}
+
+/// An output buffer whose written count the provider reports through a
+/// pointer: `EVP_DigestFinal_ex(ctx, unsigned char *md, unsigned int *s)`.
+fn written_positions(
+    symbol: &str,
+    function: &RustFunction,
+    written: &fol_abi::WrittenBuffer,
+    types: &mut AbiTypeTable,
+    shapes: &Shapes<'_>,
+) -> Result<BufferPositions, ImportRejection> {
+    let named = |wanted: &str| -> Option<usize> {
+        function.parameters().iter().position(|parameter| {
+            parameter
+                .source_name()
+                .is_some_and(|name| name.original == wanted)
+        })
+    };
+    let parameter =
+        named(&written.parameter).ok_or_else(|| ImportRejection::UnknownBufferParameter {
+            symbol: symbol.to_string(),
+            parameter: written.parameter.clone(),
+            role: "address",
+        })?;
+    let length = named(&written.length).ok_or_else(|| ImportRejection::UnknownBufferParameter {
+        symbol: symbol.to_string(),
+        parameter: written.length.clone(),
+        role: "written length",
+    })?;
+    // The count comes back through a writable pointer to an integer.
+    let counts_back =
+        match resolve_alias(function.parameters()[length].ty(), &shapes.aliases).kind() {
+            RustTypeKind::Pointer(target) if !target.qualifiers().is_const => matches!(
+                project_type(
+                    symbol,
+                    target,
+                    types,
+                    shapes,
+                    &fol_abi::PointerContract::default(),
+                    true,
+                ),
+                Ok(id) if matches!(types.get(id), Some(AbiType::Scalar(fol_abi::AbiScalar::Int(_))))
+            ),
+            _ => false,
+        };
+    if !counts_back {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: written.length.clone(),
+            expected: "a writable pointer to an integer",
+        });
+    }
+    // The buffer is written, so its elements must be a sized scalar behind a
+    // writable pointer.
+    let element =
+        match resolve_alias(function.parameters()[parameter].ty(), &shapes.aliases).kind() {
+            RustTypeKind::Pointer(target) if !target.qualifiers().is_const => project_type(
+                symbol,
+                target,
+                types,
+                shapes,
+                &fol_abi::PointerContract::default(),
+                true,
+            )
+            .ok()
+            .filter(|id| matches!(types.get(*id), Some(AbiType::Scalar(_)))),
+            _ => None,
+        }
+        .ok_or_else(|| ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: written.parameter.clone(),
+            expected: "a writable pointer to a sized scalar",
+        })?;
+    Ok(BufferPositions {
+        parameter,
+        type_id: types.intern(AbiType::BorrowedSlice {
+            element,
+            mutability: fol_abi::AbiMutability::Mutable,
         }),
     })
 }

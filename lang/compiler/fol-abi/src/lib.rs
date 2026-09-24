@@ -21,7 +21,8 @@ pub mod verify;
 pub use annotation::{
     AnnotationError, AnnotationOverlay, BufferDomain, BufferRole, BufferUse, CallbackContext,
     CallbackUse, HandleDomain, HandleRole, HandleUse, ImportEffects, ImportErrorConvention,
-    OwnedBufferUse, PointerContract, RoutineAnnotation, ANNOTATION_SCHEMA_VERSION,
+    OwnedBufferUse, PointerContract, RoutineAnnotation, Upcast, WrittenBuffer,
+    ANNOTATION_SCHEMA_VERSION,
 };
 pub use compat::{
     classify_duplicate_symbols, classify_external_symbol, is_reserved_c_identifier,
@@ -29,7 +30,8 @@ pub use compat::{
 };
 pub use import::{
     scalar_for_measured_float, scalar_for_measured_integer, verify_effects, verify_status_mapping,
-    CapabilityModel, FieldRead, ImportRejection, ImportedInterface, ImportedRoutine,
+    CallbackTable, CallbackTableField, CapabilityModel, FieldRead, ImportRejection,
+    ImportedInterface, ImportedRoutine,
 };
 pub use import_manifest::{
     canonical_import_interface_json, ImportInclude, ImportManifest, ImportManifestError,

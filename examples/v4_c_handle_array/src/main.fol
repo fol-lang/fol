@@ -1,0 +1,31 @@
+// A list of handles, lent for one call.
+//
+// `widget_total(count, widgets[])` reads each widget in the list, the shape
+// libgit2's `git_commit_create` uses for a commit's parents. FOL passes a
+// vector of loans -- `vec[wg::widget_t[bor]]` -- so every widget stays with
+// the binding that owns it and is released there, and the call site hands C
+// an array of their addresses with the count the vector already has.
+//
+// The printed 7 needs all three widgets read: 3 + 4 + 5 sides is 12.
+
+use std: pkg = {"std"};
+use wg: pkg = {"widget"};
+
+fun[] main(): int = {
+    var first: wg::widget_t = wg::widget_new(3);
+    var second: wg::widget_t = wg::widget_new(4);
+    var third: wg::widget_t = wg::widget_new(5);
+    var lent: vec[wg::widget_t[bor]] = {[bor]first, [bor]second, [bor]third};
+    var total: i32 = wg::widget_total([bor]lent);
+    wg::widget_free([mov]first);
+    wg::widget_free([mov]second);
+    wg::widget_free([mov]third);
+
+    var marker: int = 1;
+    when(total) {
+        is(12) { marker = 7; }
+        * { marker = 2; }
+    };
+    var shown: int = std::io::echo_int(marker);
+    return 0;
+};

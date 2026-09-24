@@ -369,6 +369,37 @@ pub struct RoutineAnnotation {
     /// provider no longer fires what the record keeps -- libuv's
     /// `uv_timer_stop(uv_timer_t *)`.
     pub releases_kept: Option<String>,
+    /// An output buffer whose written length the provider reports through a
+    /// pointer of its own, with the capacity the overlay promises it needs.
+    pub written: Option<WrittenBuffer>,
+    /// Record parameters that accept a record whose fields begin with the
+    /// declared record's: a derived struct passed as its base.
+    pub upcasts: Vec<Upcast>,
+    /// The parameter holding a struct of callbacks the caller fills, when the
+    /// callbacks are its fields rather than parameters (`FT_Outline_Funcs`).
+    pub callback_table: Option<String>,
+}
+
+/// A derived record accepted where C declares its base: `uv_close(uv_handle_t *)`
+/// handed a `uv_timer_t`, whose fields begin with the handle's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Upcast {
+    /// The parameter, declared a pointer to the base record.
+    pub parameter: String,
+    /// The record it accepts instead, by tag or typedef.
+    pub derived: String,
+}
+
+/// An output buffer with no input length: `EVP_DigestFinal_ex(ctx, md, &s)`
+/// writes up to `capacity` elements into `md` and reports how many through `s`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WrittenBuffer {
+    /// The parameter holding the address.
+    pub parameter: String,
+    /// The pointer the written count comes back through.
+    pub length: String,
+    /// The elements the provider may write, which the caller must supply.
+    pub capacity: u64,
 }
 
 /// The accepted overlay for one import.
@@ -474,6 +505,12 @@ pub enum AnnotationError {
         symbol: String,
         buffers: usize,
         lengths: usize,
+    },
+    /// `upcast` and `upcast_from` listing a different number of names.
+    UpcastPairsMismatch {
+        symbol: String,
+        parameters: usize,
+        records: usize,
     },
     /// A routine declaring both a borrowed pairing and an owned domain.
     BufferIsBothOwnedAndBorrowed {
@@ -633,6 +670,15 @@ impl std::fmt::Display for AnnotationError {
             Self::BufferIsItsOwnLength { symbol, parameter } => write!(
                 f,
                 "routine '{symbol}' names '{parameter}' as both its buffer and its length"
+            ),
+            Self::UpcastPairsMismatch {
+                symbol,
+                parameters,
+                records,
+            } => write!(
+                f,
+                "routine '{symbol}' lists {parameters} upcast parameter(s) but {records} \
+                 upcast_from record(s); pair each parameter with the record it accepts"
             ),
             Self::BufferPairsMismatch {
                 symbol,
@@ -798,6 +844,12 @@ struct PendingRoutine {
     pass_null: BTreeSet<String>,
     string_result: bool,
     releases_kept: Option<String>,
+    written_buffer: Option<String>,
+    written_length: Option<String>,
+    written_capacity: Option<u64>,
+    upcast: Option<Vec<String>>,
+    upcast_from: Option<Vec<String>>,
+    callback_table: Option<String>,
 }
 
 /// Which kind of table the parser is currently inside.
@@ -1111,6 +1163,38 @@ impl<'a> Parser<'a> {
             "releases_kept" => {
                 routine.releases_kept =
                     Some(parse_string(value).ok_or(AnnotationError::MalformedLine { line })?);
+            }
+            // An output buffer with no input length, whose written count comes
+            // back through a pointer: the three keys go together.
+            "written_buffer" => {
+                routine.written_buffer =
+                    Some(parse_string(value).ok_or(AnnotationError::MalformedLine { line })?);
+            }
+            "written_length" => {
+                routine.written_length =
+                    Some(parse_string(value).ok_or(AnnotationError::MalformedLine { line })?);
+            }
+            // Record parameters accepting a derived record, paired in order
+            // with the record each accepts.
+            "upcast" => {
+                routine.upcast =
+                    Some(parse_string_array(value).ok_or(AnnotationError::MalformedLine { line })?);
+            }
+            // The struct parameter whose fields are the named callbacks.
+            "callback_table" => {
+                routine.callback_table =
+                    Some(parse_string(value).ok_or(AnnotationError::MalformedLine { line })?);
+            }
+            "upcast_from" => {
+                routine.upcast_from =
+                    Some(parse_string_array(value).ok_or(AnnotationError::MalformedLine { line })?);
+            }
+            "written_capacity" => {
+                let capacity = parse_integer(value)
+                    .and_then(|value| u64::try_from(value).ok())
+                    .filter(|value| *value > 0)
+                    .ok_or(AnnotationError::MalformedLine { line })?;
+                routine.written_capacity = Some(capacity);
             }
             "string_result" => {
                 routine.string_result =
@@ -1603,7 +1687,55 @@ impl PendingRoutine {
             }
             (None, None) => Vec::new(),
         };
+        let written = match (
+            self.written_buffer,
+            self.written_length,
+            self.written_capacity,
+        ) {
+            (None, None, None) => None,
+            (Some(parameter), Some(length), Some(capacity)) => Some(WrittenBuffer {
+                parameter,
+                length,
+                capacity,
+            }),
+            (parameter, length, _) => {
+                return Err(AnnotationError::MissingKey {
+                    symbol: symbol.to_string(),
+                    key: if parameter.is_none() {
+                        "written_buffer"
+                    } else if length.is_none() {
+                        "written_length"
+                    } else {
+                        "written_capacity"
+                    },
+                })
+            }
+        };
+        let parameters = self.upcast.unwrap_or_default();
+        let records = self.upcast_from.unwrap_or_default();
+        if parameters.len() != records.len() {
+            return Err(AnnotationError::UpcastPairsMismatch {
+                symbol: symbol.to_string(),
+                parameters: parameters.len(),
+                records: records.len(),
+            });
+        }
+        let upcasts = parameters
+            .into_iter()
+            .zip(records)
+            .map(|(parameter, derived)| Upcast { parameter, derived })
+            .collect();
+        // A table holds the callbacks, so it needs some named.
+        if self.callback_table.is_some() && callback.is_none() {
+            return Err(AnnotationError::MissingKey {
+                symbol: symbol.to_string(),
+                key: "callback",
+            });
+        }
         Ok(RoutineAnnotation {
+            callback_table: self.callback_table,
+            upcasts,
+            written,
             symbol: symbol.to_string(),
             fol_name: self.fol_name.unwrap_or_else(|| symbol.to_string()),
             error,

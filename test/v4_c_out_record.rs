@@ -214,3 +214,19 @@ fn a_state_aligned_past_its_fields_reaches_the_provider_aligned() {
         "the provider should accept FOL's state as 64-byte aligned:\n{output}"
     );
 }
+
+/// A derived record passed where C declares its base (B68), libuv's
+/// `uv_close(uv_handle_t *)` handed a timer. The bind checks the square begins
+/// with every field of the shape; the printed 7 needs C to have read the
+/// square's area through the base.
+#[test]
+fn a_derived_record_is_accepted_where_its_base_is_declared() {
+    let Some((ok, output)) = build_bind_and_run("v4_c_record_upcast", "shape") else {
+        return;
+    };
+    assert!(ok, "the upcast program should run:\n{output}");
+    assert!(
+        output.lines().any(|line| line.trim() == "7"),
+        "C should read the derived record through its base:\n{output}"
+    );
+}

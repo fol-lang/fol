@@ -418,6 +418,7 @@ pub fn render_core_instruction_in_workspace(
                 callback_keeper_record,
                 callback_kept_by,
                 releases_kept,
+                written_arg,
                 callback_keeper_context,
                 callback_context_setter,
             } = callbacks.as_ref();
@@ -454,6 +455,14 @@ pub fn render_core_instruction_in_workspace(
                     // beside it, which is the point of the pairing: there is no
                     // second number a caller could get wrong. `as _` takes the
                     // provider's own width from the adapter's signature.
+                    if buffer_args.contains(&position)
+                        && buffer_holds_handles(type_table, routine, *arg)
+                    {
+                        return Ok(format!(
+                            "__fol_handles_{position}.as_ptr(), \
+                             rt::require_buffer_length(__fol_handles_{position}.len(), {symbol:?})"
+                        ));
+                    }
                     if buffer_args.contains(&position) {
                         // The loan's own rendering is peeled off first. A
                         // mutable loan arrives as `&mut *local`, and taking a
@@ -651,6 +660,21 @@ pub fn render_core_instruction_in_workspace(
                     "    rt::callback_release_kept(__fol_kept_{position});\n"
                 ));
             }
+            // A written buffer: the adapter reports how many elements the
+            // provider wrote -- checked against the vector it was handed -- and
+            // the vector is shortened to exactly those.
+            if let Some(position) = *written_arg {
+                let value =
+                    render_local_list(type_table, package_identity, routine, &[args[position]])?;
+                let base = value
+                    .trim_end_matches(".clone()")
+                    .trim_start_matches("&mut *")
+                    .trim_start_matches("&*")
+                    .to_string();
+                consumed.push_str("    let mut __fol_written: usize = 0;\n");
+                rendered_args.push("&mut __fol_written".to_string());
+                released.push_str(&format!("    {base}.truncate(__fol_written);\n"));
+            }
             // Built before the call and dropped after it. A `CString`
             // allocates, so this is the one place FOL's text is copied to
             // cross -- interior NUL bytes are a value C has no way to receive,
@@ -666,6 +690,25 @@ pub fn render_core_instruction_in_workspace(
                     .to_string();
                 cstrings.push_str(&format!(
                     "    let __fol_cstr_{position} = match std::ffi::CString::new({base}.as_str()) {{\n                     \x20       Ok(__fol_text) => __fol_text,\n                     \x20       Err(_) => rt::foreign_string_has_interior_nul({symbol:?}),\n                     \x20   }};\n"
+                ));
+            }
+            // A list of lent handles crosses as an array of their addresses,
+            // built here and dropped after the call; the loans themselves stay
+            // with the FOL vector for as long as the array is read.
+            for position in buffer_args {
+                if !buffer_holds_handles(type_table, routine, args[*position]) {
+                    continue;
+                }
+                let value =
+                    render_local_list(type_table, package_identity, routine, &[args[*position]])?;
+                let base = value
+                    .trim_end_matches(".clone()")
+                    .trim_start_matches("&mut *")
+                    .trim_start_matches("&*")
+                    .to_string();
+                cstrings.push_str(&format!(
+                    "    let __fol_handles_{position}: std::vec::Vec<*mut core::ffi::c_void> = \
+                     {base}.as_slice().iter().map(|__fol_handle| __fol_handle.as_raw()).collect();\n"
                 ));
             }
             let rendered_args = rendered_args.join(", ");
@@ -2253,6 +2296,32 @@ fn buffer_is_mutable(
     matches!(
         type_table.get(type_id),
         Some(fol_lower::LoweredType::Borrowed { mutable: true, .. })
+    )
+}
+
+/// Whether a buffer argument is a list of lent handles rather than scalars.
+fn buffer_holds_handles(
+    type_table: &fol_lower::LoweredTypeTable,
+    routine: &fol_lower::LoweredRoutine,
+    local_id: fol_lower::LoweredLocalId,
+) -> bool {
+    let Some(Some(type_id)) = routine.locals.get(local_id).map(|local| local.type_id) else {
+        return false;
+    };
+    let vector = match type_table.get(type_id) {
+        Some(fol_lower::LoweredType::Borrowed { inner, .. }) => *inner,
+        _ => type_id,
+    };
+    let Some(fol_lower::LoweredType::Vector { element_type }) = type_table.get(vector) else {
+        return false;
+    };
+    let element = match type_table.get(*element_type) {
+        Some(fol_lower::LoweredType::Borrowed { inner, .. }) => *inner,
+        _ => *element_type,
+    };
+    matches!(
+        type_table.get(element),
+        Some(fol_lower::LoweredType::ForeignHandle { .. })
     )
 }
 

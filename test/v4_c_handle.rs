@@ -535,3 +535,30 @@ fn a_handles_public_fields_are_read_through_a_borrowed_handle() {
         "every field should read back what the provider wrote:\n{output}"
     );
 }
+
+/// A list of handles lent for one call, libgit2's `git_commit_create` parents.
+///
+/// The list is a buffer whose elements are handles: FOL passes a vector of
+/// loans, each widget stays with its owner and is released there, and C is
+/// handed an array of their addresses with the vector's own count. The printed
+/// 7 needs all three widgets read.
+#[test]
+fn a_list_of_lent_handles_crosses_as_an_array_of_addresses() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        eprintln!("skipping: no C toolchain for the handle slice");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_handle_array");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let root = stage(fixture.path(), "v4_c_handle_array", &compiler);
+
+    let (ok, output) = bind(&root, &compiler, &temp);
+    assert!(ok, "binding the handle list should succeed:\n{output}");
+
+    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
+    assert!(ok, "the handle-list program should run:\n{output}");
+    assert!(
+        output.lines().any(|line| line.trim() == "7"),
+        "C should have read every lent widget:\n{output}"
+    );
+}

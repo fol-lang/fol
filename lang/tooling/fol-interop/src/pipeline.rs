@@ -413,6 +413,9 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
                 .handles()
                 .filter(|domain| !domain.fields.is_empty())
                 .filter_map(|domain| domain.record.clone())
+                .chain(overlay.routines().flat_map(|routine| {
+                    routine.upcasts.iter().map(|upcast| upcast.derived.clone())
+                }))
                 .collect()
         })
         .unwrap_or_default();

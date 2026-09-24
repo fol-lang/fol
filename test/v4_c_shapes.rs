@@ -553,6 +553,79 @@ const SHAPES: &[Shape] = &[
                   [routine.probe]\nerror = \"infallible\"\nhandle_borrows = [\"t\"]\n",
         header: "struct S { int32_t *items; }; int32_t probe(struct S *t);",
         defs: "int32_t probe(struct S *t){ return !t->items; }" },
+    // libuv's `uv_close(uv_handle_t *)` handed a timer: a derived record whose
+    // fields begin with the base's is accepted in its place, and one that
+    // does not is refused rather than reinterpreted.
+    Shape { name: "derived_record_for_its_base", verdict: Verdict::Binds,
+        overlay: "[routine.probe]\nerror = \"infallible\"\nupcast = [\"b\"]\n\
+                  upcast_from = [\"D\"]\n",
+        header: "struct B { int32_t k; }; typedef struct D { int32_t k; int32_t extra; } D; \
+                 int32_t probe(struct B *b);",
+        defs: "int32_t probe(struct B *b){ return b->k; }" },
+    Shape { name: "derived_record_not_prefixed_by_its_base",
+        verdict: Verdict::Refused("does not begin with every field"),
+        overlay: "[routine.probe]\nerror = \"infallible\"\nupcast = [\"b\"]\n\
+                  upcast_from = [\"D\"]\n",
+        header: "struct B { int32_t k; }; typedef struct D { double k; } D; \
+                 int32_t probe(struct B *b);",
+        defs: "int32_t probe(struct B *b){ return b->k; }" },
+    Shape { name: "upcast_without_its_record", verdict: Verdict::Refused("upcast_from record(s)"),
+        overlay: "[routine.probe]\nerror = \"infallible\"\nupcast = [\"b\"]\n",
+        header: "struct B { int32_t k; }; int32_t probe(struct B *b);",
+        defs: "int32_t probe(struct B *b){ return b->k; }" },
+    // OpenSSL's `EVP_DigestFinal_ex(ctx, md, &s)`: a written buffer, and one
+    // whose count pointer is not a writable integer.
+    Shape { name: "written_buffer_with_count_pointer", verdict: Verdict::Binds,
+        overlay: "[routine.probe]\nerror = \"infallible\"\nwritten_buffer = \"out\"\n\
+                  written_length = \"n\"\nwritten_capacity = 8\n",
+        header: "int32_t probe(uint8_t *out, unsigned int *n);",
+        defs: "int32_t probe(uint8_t *out, unsigned int *n){ out[0] = 1; *n = 1; return 0; }" },
+    Shape { name: "written_buffer_count_not_a_pointer",
+        verdict: Verdict::Refused("a writable pointer to an integer"),
+        overlay: "[routine.probe]\nerror = \"infallible\"\nwritten_buffer = \"out\"\n\
+                  written_length = \"n\"\nwritten_capacity = 8\n",
+        header: "int32_t probe(uint8_t *out, unsigned int n);",
+        defs: "int32_t probe(uint8_t *out, unsigned int n){ out[0] = (uint8_t)n; return 0; }" },
+    Shape { name: "written_buffer_without_capacity",
+        verdict: Verdict::Refused("missing required key 'written_capacity'"),
+        overlay: "[routine.probe]\nerror = \"infallible\"\nwritten_buffer = \"out\"\n\
+                  written_length = \"n\"\n",
+        header: "int32_t probe(uint8_t *out, unsigned int *n);",
+        defs: "int32_t probe(uint8_t *out, unsigned int *n){ *n = 0; return out[0]; }" },
+    // libgit2's `git_commit_create` parents: a list of handles with its count.
+    Shape { name: "handle_list_with_count", verdict: Verdict::Binds,
+        overlay: "[handle.T]\ndestroy = \"probe_free\"\n\n\
+                  [routine.probe_free]\nerror = \"infallible\"\nhandle = \"T\"\n\
+                  handle_role = \"consumes\"\n\n\
+                  [routine.probe]\nerror = \"infallible\"\nbuffer = [\"items\"]\n\
+                  buffer_length = [\"count\"]\n",
+        header: "struct S; void probe_free(struct S *t); \
+                 int32_t probe(size_t count, const struct S *items[]);",
+        defs: "void probe_free(struct S *t){ (void)t; } \
+               int32_t probe(size_t count, const struct S *items[]){ (void)items; return (int32_t)count; }" },
+    // FreeType's `FT_Outline_Funcs`: a struct of callbacks the caller fills.
+    // Its other fields must be scalars the adapter can zero.
+    Shape { name: "callback_table_parameter", verdict: Verdict::Binds,
+        overlay: "[routine.probe]\nerror = \"infallible\"\ncallback_table = \"t\"\n\
+                  callback = [\"f\", \"g\"]\ncallback_context = \"c\"\n",
+        header: "typedef int32_t (*F)(int32_t v, void *c); \
+                 struct T { F f; int32_t shift; F g; }; \
+                 int32_t probe(const struct T *t, void *c);",
+        defs: "int32_t probe(const struct T *t, void *c){ return t->f(1, c) + t->g(2, c); }" },
+    Shape { name: "callback_table_with_an_unfillable_field",
+        verdict: Verdict::Refused("neither a named callback nor a scalar"),
+        overlay: "[routine.probe]\nerror = \"infallible\"\ncallback_table = \"t\"\n\
+                  callback = [\"f\"]\ncallback_context = \"c\"\n",
+        header: "typedef int32_t (*F)(int32_t v, void *c); \
+                 struct T { F f; const char *name; }; \
+                 int32_t probe(const struct T *t, void *c);",
+        defs: "int32_t probe(const struct T *t, void *c){ return t->f(1, c); }" },
+    Shape { name: "callback_table_without_callbacks",
+        verdict: Verdict::Refused("missing required key 'callback'"),
+        overlay: "[routine.probe]\nerror = \"infallible\"\ncallback_table = \"t\"\n",
+        header: "typedef int32_t (*F)(int32_t v, void *c); struct T { F f; }; \
+                 int32_t probe(const struct T *t, void *c);",
+        defs: "int32_t probe(const struct T *t, void *c){ return t->f(1, c); }" },
     Shape { name: "handle_fields_without_a_record", verdict: Verdict::Refused("missing required key 'record'"),
         overlay: "[handle.T]\ndestroy = \"probe_free\"\nfields = [\"v\"]\n\n\
                   [routine.probe_free]\nerror = \"infallible\"\nhandle = \"T\"\n\

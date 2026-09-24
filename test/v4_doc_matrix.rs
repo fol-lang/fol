@@ -148,6 +148,34 @@ const SHAPES: &[Shape] = &[
         documented_as: &["Two shapes are imported"],
         retired: &[],
     },
+    // B60: a struct of callbacks the caller fills, FreeType's outline walker.
+    Shape {
+        example: "v4_c_callback_table",
+        kind: Kind::Crossing,
+        documented_as: &["a struct of callbacks the caller fills"],
+        retired: &[],
+    },
+    // B68: a derived struct passed where C declares its base, libuv's handles.
+    Shape {
+        example: "v4_c_record_upcast",
+        kind: Kind::Crossing,
+        documented_as: &["a derived struct where C declares its base"],
+        retired: &[],
+    },
+    // B38: an output buffer whose written count comes back through a pointer.
+    Shape {
+        example: "v4_c_written_buffer",
+        kind: Kind::Crossing,
+        documented_as: &["an output buffer whose written count comes back through a pointer"],
+        retired: &[],
+    },
+    // B67: a list of lent handles, libgit2's `git_commit_create` parents.
+    Shape {
+        example: "v4_c_handle_array",
+        kind: Kind::Crossing,
+        documented_as: &["a list of handles with its count"],
+        retired: &[],
+    },
     // B59: a handle's public fields, FreeType's `face->num_glyphs`.
     Shape {
         example: "v4_c_handle_fields",

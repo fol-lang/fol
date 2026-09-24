@@ -156,6 +156,18 @@ fn render_adapter(
             rust_param_name(&parameter.name),
             rust_scalar(&interface.types, parameter.type_id, &routine.symbol)?
         ));
+        // A written buffer's capacity is the FOL vector's own length, checked
+        // against what the provider needs before the call.
+        if routine
+            .written
+            .as_ref()
+            .is_some_and(|written| written.parameter == parameter.name)
+        {
+            params.push(format!(
+                "{}_capacity: usize",
+                rust_param_name(&parameter.name)
+            ));
+        }
         // A paired buffer is one FOL value and two C parameters, so its length
         // is declared here rather than beside the other visible parameters:
         // the provider takes it right after the address, and the call site
@@ -241,6 +253,16 @@ fn render_adapter(
             "    #[inline]\n    pub fn {}({params}) -> std::string::String {{\n{body}    }}\n",
             rust_param_name(&routine.fol_name),
         ));
+    }
+
+    // An output buffer whose written count comes back through a pointer: the
+    // adapter owns that pointer's storage, checks both numbers, and hands the
+    // count to the call site, which shortens FOL's vector to it.
+    if let Some(written) = &routine.written {
+        return render_written_buffer(interface, routine, written, &raw, &params);
+    }
+    if let Some(table) = &routine.callback_table {
+        return render_callback_table(interface, routine, table, raw_crate, &raw, &params);
     }
 
     match &routine.error {
@@ -446,6 +468,169 @@ fn render_adapter(
 /// through for a by-value call, or handed on as the pointer C asked for.
 /// The record a parameter carries, whether it is behind a pointer, and whether
 /// that pointer is mutable -- an out-parameter the provider writes through.
+/// An infallible routine taking a struct of callbacks (`FT_Outline_Decompose`).
+///
+/// The adapter declares its own `repr(C)` mirror of the provider's record: the
+/// callback fields spelled as FOL's trampolines are, the rest scalars left
+/// zero. A `const T *` callback argument is `*mut` in FOL's spelling, and Rust
+/// casts no function pointer to another, so the provider's own struct cannot
+/// be filled directly; the mirror is asserted field by field against it and its
+/// address is handed over instead.
+fn render_callback_table(
+    interface: &ImportedInterface,
+    routine: &ImportedRoutine,
+    table: &fol_abi::CallbackTable,
+    raw_crate: &str,
+    raw: &str,
+    params: &str,
+) -> Result<String, AdapterError> {
+    let symbol = &routine.symbol;
+    if !matches!(routine.error, ImportErrorConvention::Infallible) {
+        return Err(AdapterError::UnsupportedType {
+            symbol: symbol.clone(),
+            detail: "a callback table under a status convention".to_string(),
+        });
+    }
+    let provider = format!("{raw_crate}::{}", table.record);
+    let mut declared = String::new();
+    let mut asserted = String::new();
+    let mut filled = String::new();
+    for field in &table.fields {
+        let name = &field.field;
+        let spelled = rust_scalar(&interface.types, field.type_id, symbol)?;
+        declared.push_str(&format!("            {name}: {spelled},\n"));
+        asserted.push_str(&format!(
+            "        const _: () = assert!(core::mem::offset_of!(__FolTable, {name}) \
+             == core::mem::offset_of!({provider}, {name}));\n"
+        ));
+        let value = match &field.callback {
+            Some(callback) => rust_param_name(callback),
+            None => match interface.types.get(field.type_id) {
+                Some(AbiType::Scalar(AbiScalar::Float(_))) => "0.0".to_string(),
+                Some(AbiType::Scalar(AbiScalar::Bool)) => "false".to_string(),
+                _ => "0".to_string(),
+            },
+        };
+        filled.push_str(&format!("            {name}: {value},\n"));
+    }
+    let callbacks: Vec<&str> = table
+        .fields
+        .iter()
+        .filter_map(|field| field.callback.as_deref())
+        .collect();
+    let mut placed = false;
+    let mut call_args = Vec::new();
+    for parameter in &routine.parameters {
+        if callbacks.contains(&parameter.name.as_str()) {
+            if !placed {
+                call_args.push("core::ptr::addr_of!(__fol_table) as _".to_string());
+                placed = true;
+            }
+            continue;
+        }
+        call_args.push(cast_argument(&interface.types, routine, parameter));
+    }
+    let call_args = call_args.join(", ");
+    let return_type = match interface.types.get(routine.result) {
+        Some(AbiType::Void) => String::new(),
+        _ => format!(
+            " -> {}",
+            rust_scalar(&interface.types, routine.result, symbol)?
+        ),
+    };
+    Ok(format!(
+        "    #[inline]\n    pub fn {name}({params}){return_type} {{\n        \
+         #[repr(C)]\n        struct __FolTable {{\n{declared}        }}\n        \
+         const _: () = assert!(core::mem::size_of::<__FolTable>() \
+         == core::mem::size_of::<{provider}>());\n        \
+         const _: () = assert!(core::mem::align_of::<__FolTable>() \
+         == core::mem::align_of::<{provider}>());\n{asserted}        \
+         let __fol_table = __FolTable {{\n{filled}        }};\n        \
+         // SAFETY: `{raw}` is the LINC-certified declaration of a symbol this\n        \
+         // provider defines. `__fol_table` has the provider's record layout, asserted\n        \
+         // field by field above, and lives for the whole call.\n        \
+         unsafe {{ {raw}({call_args}) }}\n    }}\n",
+        name = rust_param_name(&routine.fol_name),
+    ))
+}
+
+/// An infallible routine writing into a buffer and reporting how much through
+/// a pointer: `EVP_DigestFinal_ex(ctx, md, &s)`.
+fn render_written_buffer(
+    interface: &ImportedInterface,
+    routine: &ImportedRoutine,
+    written: &fol_abi::WrittenBuffer,
+    raw: &str,
+    params: &str,
+) -> Result<String, AdapterError> {
+    if !matches!(routine.error, ImportErrorConvention::Infallible) {
+        return Err(AdapterError::UnsupportedType {
+            symbol: routine.symbol.clone(),
+            detail: "a written buffer under a status convention".to_string(),
+        });
+    }
+    let symbol = &routine.symbol;
+    let buffer = rust_param_name(&written.parameter);
+    let capacity = written.capacity;
+    let count_type = routine
+        .parameters
+        .iter()
+        .find(|parameter| parameter.name == written.length)
+        .and_then(|parameter| match interface.types.get(parameter.type_id) {
+            Some(AbiType::Pointer { target, .. }) => Some(*target),
+            _ => None,
+        })
+        .ok_or_else(|| AdapterError::UnknownType {
+            symbol: symbol.clone(),
+        })
+        .and_then(|target| rust_scalar(&interface.types, target, symbol))?;
+    let call_args = routine
+        .parameters
+        .iter()
+        .map(|parameter| {
+            if parameter.name == written.length {
+                "&mut __fol_count as *mut _".to_string()
+            } else {
+                cast_argument(&interface.types, routine, parameter)
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let return_type = match interface.types.get(routine.result) {
+        Some(AbiType::Void) => String::new(),
+        _ => format!(
+            " -> {}",
+            rust_scalar(&interface.types, routine.result, symbol)?
+        ),
+    };
+    let params = if params.is_empty() {
+        "__fol_written: &mut usize".to_string()
+    } else {
+        format!("{params}, __fol_written: &mut usize")
+    };
+    Ok(format!(
+        "    #[inline]\n    pub fn {name}({params}){return_type} {{\n        \
+         if {buffer}_capacity < {capacity} {{\n            \
+         panic!(\"fol interop fault: '{symbol}' writes up to {capacity} element(s) into \
+         '{written_parameter}', and was handed a buffer of {{}}\", {buffer}_capacity);\n        \
+         }}\n        \
+         let mut __fol_count: {count_type} = 0;\n        \
+         // SAFETY: `{raw}` is the LINC-certified declaration of a symbol this\n        \
+         // provider defines; the buffer holds at least the {capacity} element(s) the\n        \
+         // overlay says it writes, and the count is this frame's own storage.\n        \
+         let __fol_result = unsafe {{ {raw}({call_args}) }};\n        \
+         let __fol_reported = usize::try_from(__fol_count).unwrap_or(usize::MAX);\n        \
+         if __fol_reported > {buffer}_capacity {{\n            \
+         panic!(\"fol interop fault: '{symbol}' reported writing {{}} element(s) into a \
+         buffer of {{}}\", __fol_reported, {buffer}_capacity);\n        \
+         }}\n        \
+         *__fol_written = __fol_reported;\n        \
+         __fol_result\n    }}\n",
+        name = rust_param_name(&routine.fol_name),
+        written_parameter = written.parameter,
+    ))
+}
+
 /// A getter a domain's `fields` declared: one field read through the borrowed
 /// handle, with no provider call. A scalar is copied out; a pointer to another
 /// domain's record is handed back as that handle; an embedded one as its
@@ -742,6 +927,14 @@ fn cast_argument(
         // A buffer's address, cast to the pointee the provider declared: a
         // `void *` buffer reaches FOL as bytes but GERC spells the parameter
         // `*mut c_void`, and the cast is an identity for a byte pointer.
+        // A list of handle addresses: C adjusts `const T *list[]` to a
+        // pointer to pointers, and its own spelling of the outer pointer's
+        // constness decides the cast.
+        Some(AbiType::BorrowedSlice { element, .. })
+            if matches!(types.get(*element), Some(AbiType::OpaqueHandle { .. })) =>
+        {
+            format!("{name} as _")
+        }
         Some(AbiType::BorrowedSlice { mutability, .. }) => match mutability {
             fol_abi::AbiMutability::Const => format!("{name} as *const _"),
             fol_abi::AbiMutability::Mutable => format!("{name} as *mut _"),
@@ -753,7 +946,11 @@ fn cast_argument(
         _ if record_behind(types, parameter.type_id).is_some() => {
             let (_, _, behind_pointer, _) =
                 record_behind(types, parameter.type_id).expect("checked");
-            if behind_pointer {
+            if behind_pointer && routine.upcasts.contains(&parameter.name) {
+                // A derived record whose fields begin with the base's: the
+                // provider is handed the same address, typed as its base.
+                format!("{name}.cast()")
+            } else if behind_pointer {
                 name
             } else {
                 // SAFETY: `{name}` is the address of a live FOL local whose
@@ -1027,6 +1224,9 @@ mod tests {
                     result_is_function_pointer: false,
                     releases_kept: None,
                     field_read: None,
+                    written: None,
+                    upcasts: Default::default(),
+                    callback_table: None,
                     origin: AbiSourceOrigin::default(),
                 },
                 ImportedRoutine {
@@ -1064,6 +1264,9 @@ mod tests {
                     result_is_function_pointer: false,
                     releases_kept: None,
                     field_read: None,
+                    written: None,
+                    upcasts: Default::default(),
+                    callback_table: None,
                     origin: AbiSourceOrigin::default(),
                 },
             ],

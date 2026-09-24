@@ -192,11 +192,14 @@ Importing, C to FOL — FOL calls a C provider through a checked manifest:
 | scalars, including through `typedef` chains | the measured FOL scalar |
 | named structs and enums, as parameters | a FOL record and a FOL scalar |
 | a struct the provider fills through a pointer | a FOL record passed as a mutable loan, its writes landing in FOL's value |
+| a derived struct where C declares its base (`uv_close(uv_handle_t *)` handed a timer) | `upcast` / `upcast_from`: the derived record, accepted once its fields are checked to begin with every field of the base |
 | a tagged union behind a pointer (`SDL_Event *`) | a FOL record whose one named field is the tag, the rest opaque cells at the union's size and alignment |
 | a record aligned past its fields (`aligned(64)`, even under `#pragma pack`) | a FOL record whose struct carries the same alignment, built with `{}` when no field is worth naming |
 | pointers and out-parameters | a FOL value on the success channel |
 | a pointer/length pair | one borrowed FOL vector, its length derived |
 | several pointer/length pairs in one routine | `buffer = ["out", "in"]` with `buffer_length` in the same order: each pair its own borrowed FOL vector |
+| a list of handles with its count (`const git_commit *parents[]`) | a `buffer` whose elements are a domain's handles: a borrowed `vec[D[bor]]` of loans, crossing as an array of their addresses |
+| an output buffer whose written count comes back through a pointer (`EVP_DigestFinal_ex`) | `written_buffer` / `written_length` / `written_capacity`: a mutable loan of a FOL vector with at least the declared room, shortened to what the provider wrote |
 | a provider-allocated buffer | a FOL vector, copied and released in the call |
 | status codes | FOL's ordinary or recoverable channel, per the overlay |
 | opaque handles | a `lin` linear resource with a paired destroy routine |
@@ -209,6 +212,7 @@ Importing, C to FOL — FOL calls a C provider through a checked manifest:
 | text inside a callback signature | `callback_strings`: a `const char *` position reaches the closure as its own `str` |
 | a list of text inside a callback signature | `callback_string_lists`: a NULL-terminated `const char **` position reaches the closure as its own `vec[str]` |
 | several callbacks installed by one call | `callback = ["start", "end"]`: each gets its own trampoline; the context, keeper, and text positions are shared |
+| a struct of callbacks the caller fills (`FT_Outline_Funcs`) | `callback_table` naming the struct parameter: one FOL closure per named field, the struct built by the adapter with its other scalar fields zero |
 
 Both directions now carry named aggregates, opaque handles, and the one
 callback shape. What is still refused, rather than approximated:
@@ -456,6 +460,24 @@ empty -- `{}` -- and every field defaults. This relaxation is
 imported-record-only; FOL's own records still require every field. See
 `examples/v4_c_out_record`.
 
+### A derived struct where C declares its base
+
+libuv declares `uv_close(uv_handle_t *)`, and every handle type begins with the
+same `UV_HANDLE_FIELDS`, so C code casts: `uv_close((uv_handle_t *)&timer, cb)`.
+The overlay says which record a parameter accepts instead:
+
+```toml
+[routine.uv_close]
+error = "infallible"
+upcast = ["handle"]
+upcast_from = ["uv_timer_t"]
+```
+
+The bind checks that the derived record begins with every field of the base, by
+name, offset, and size, and refuses it otherwise; the parameter then takes the
+derived record, and the adapter hands C the same address typed as its base. See
+`examples/v4_c_record_upcast`.
+
 ### A state aligned past its fields
 
 libsodium's streaming hash takes a `crypto_generichash_state` the caller owns:
@@ -588,6 +610,41 @@ value FOL passes, so there is no second number a caller can get wrong and no
 way to describe a buffer longer than the one that exists. On FOL's side it is a
 borrowed vector -- `bor[vec[u8]]` when the provider only reads, a mutable loan
 when it writes.
+
+**A list of handles** is a buffer whose elements point at a declared domain's
+record -- `git_commit_create(..., size_t parent_count, const git_commit
+*parents[])`. The same two keys pair it, and on FOL's side it is a vector of
+loans, so each handle stays with the binding that owns it and is released
+there:
+
+```fol
+var parents: vec[g::git_commit[bor]] = {[bor]parent};
+var created: i32 = g::git_commit_create([mut, bor]made, [bor]repo, [bor]who,
+    [bor]who, [bor]message, [bor]tree, [bor]parents);
+```
+
+The call site builds an array of the handles' addresses for the call and drops
+it after; the provider only reads it. See `examples/v4_c_handle_array`.
+
+**A written buffer** has no length going in, only a count coming out --
+`EVP_DigestFinal_ex(ctx, unsigned char *md, unsigned int *s)` writes up to
+`EVP_MAX_MD_SIZE` bytes and says through `s` how many. The overlay names the
+buffer, the pointer the count returns through, and the room the provider needs:
+
+```toml
+[routine.EVP_DigestFinal_ex]
+error = "infallible"
+handle_borrows = ["ctx"]
+written_buffer = "md"
+written_length = "s"
+written_capacity = 64
+```
+
+The caller passes a mutable loan of a vector with at least that much room; a
+shorter one is refused before the call, since C would write past its end. The
+adapter owns the count, refuses a report larger than the vector, and the vector
+comes back shortened to exactly what was written. See
+`examples/v4_c_written_buffer`.
 
 **Direction is declared, not read off constness.** `reads`, `writes`, and
 `reads_writes` name the parameters they apply to. Constness stays the default,
@@ -842,6 +899,40 @@ overwrite the slot every kept handler on the parser is found through. The
 handler's `void *` is hidden from the closure, as a context always is.
 
 See `examples/v4_c_callback_user_data`.
+
+### A struct of callbacks the caller fills
+
+FreeType walks an outline through `FT_Outline_Decompose(outline, const
+FT_Outline_Funcs *funcs, void *user)`: the callbacks are *fields* of a struct
+the caller fills, all handed `user` back. `callback_table` names that
+parameter, and `callback` then names its fields:
+
+```toml
+[routine.FT_Outline_Decompose]
+error = "infallible"
+handle_borrows = ["outline"]
+callback_table = "func_interface"
+callback = ["move_to", "line_to", "conic_to", "cubic_to"]
+callback_context = "user"
+```
+
+FOL passes one closure per named field, in that order. The adapter builds the
+struct around their trampolines, leaves every other field -- which must be a
+scalar -- zero, and hands C its address. A callback's `const FT_Vector *`
+arrives as a borrowed handle of a declared domain, read through its `fields`:
+
+```fol
+var walked: i32 = ft::FT_Outline_Decompose([bor]outline,
+    fun(to: ft::FT_Vector[bor]): i32 = {
+        std::io::echo_int(ft::FT_Vector_x(to));
+        return 0;
+    }, ...);
+```
+
+The struct the adapter fills is its own `repr(C)` mirror of the provider's,
+asserted field by field against it: FOL spells a callback's pointer arguments
+its own way, and Rust casts no function pointer to another. See
+`examples/v4_c_callback_table`.
 
 ### Text inside a callback signature
 

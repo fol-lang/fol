@@ -2123,6 +2123,7 @@ fn lower_foreign_call(
         callback_keeper_record: binding.callback_keeper_record.clone(),
         callback_kept_by: binding.callback_kept_by,
         releases_kept: binding.releases_kept,
+        written_arg: binding.written_arg,
         callback_keeper_context: binding.callback_keeper_context,
         callback_context_setter: binding.callback_context_setter.clone(),
     });

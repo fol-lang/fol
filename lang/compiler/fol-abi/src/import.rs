@@ -81,8 +81,40 @@ pub struct ImportedRoutine {
     /// it is a getter a domain's `fields` declared rather than a provider
     /// symbol. No C function stands behind it: the adapter reads the field.
     pub field_read: Option<FieldRead>,
+    /// The output buffer whose written count the provider reports through a
+    /// pointer (`written_buffer`), with the capacity it needs.
+    pub written: Option<crate::annotation::WrittenBuffer>,
+    /// Record parameters handed a derived record, which the adapter casts to
+    /// the base the provider declares (`upcast`).
+    pub upcasts: std::collections::BTreeSet<String>,
+    /// The struct of callbacks this routine takes, built by the adapter from
+    /// the callback parameters that stand in for its fields.
+    pub callback_table: Option<CallbackTable>,
     /// The header location, for diagnostics and navigation.
     pub origin: AbiSourceOrigin,
+}
+
+/// A struct of callbacks the caller fills (`FT_Outline_Funcs`), which the
+/// adapter builds from the closures FOL passes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallbackTable {
+    /// The C parameter the table's address is passed as.
+    pub parameter: String,
+    /// The provider's record, by its generated name.
+    pub record: String,
+    /// Every field of the record, in declaration order.
+    pub fields: Vec<CallbackTableField>,
+}
+
+/// One field of a callback table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CallbackTableField {
+    /// The field's name in the provider's generated record.
+    pub field: String,
+    /// The callback parameter filling it, or `None` for a scalar left zero.
+    pub callback: Option<String>,
+    /// The field's type: the callback's, or the zeroed scalar's.
+    pub type_id: AbiTypeId,
 }
 
 /// One field a getter reads through a borrowed handle (`face->num_glyphs`).
@@ -240,6 +272,10 @@ impl ImportedRoutine {
                     && Some(*index) != reported
                     && Some(*index) != capacity
                     && !self.pass_null.contains(&parameter.name)
+                    && self
+                        .written
+                        .as_ref()
+                        .is_none_or(|written| written.length != parameter.name)
             })
             .map(|(_, parameter)| parameter)
             .collect()
@@ -1253,6 +1289,9 @@ mod tests {
             result_is_function_pointer: false,
             releases_kept: None,
             field_read: None,
+            written: None,
+            upcasts: Default::default(),
+            callback_table: None,
             origin: AbiSourceOrigin::default(),
         };
 
@@ -1289,6 +1328,9 @@ mod tests {
             result_is_function_pointer: false,
             releases_kept: None,
             field_read: None,
+            written: None,
+            upcasts: Default::default(),
+            callback_table: None,
             origin: AbiSourceOrigin::default(),
         };
 
@@ -1326,6 +1368,9 @@ mod tests {
                     result_is_function_pointer: false,
                     releases_kept: None,
                     field_read: None,
+                    written: None,
+                    upcasts: Default::default(),
+                    callback_table: None,
                     origin: AbiSourceOrigin::default(),
                 })
                 .collect(),

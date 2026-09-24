@@ -1,0 +1,31 @@
+// A struct of callbacks the caller fills, FreeType's `FT_Outline_Funcs`.
+//
+// `path_walk` takes a `struct path_walker` whose `move_to` and `line_to` are
+// function pointers sharing one `user` context, with a scalar `flags` between
+// them. `callback_table` names the struct: FOL passes one closure per named
+// field, the adapter builds the struct around their trampolines -- `flags`
+// left zero -- and hands C its address. Each point reaches a closure as a
+// borrowed `path_point`, read through its field getters.
+//
+// The printed 7 needs 2 from `move_to` and 3 + 4 from `line_to`: C walked the
+// struct FOL built, and each closure read the points it was handed.
+
+use std: pkg = {"std"};
+use pt: pkg = {"path"};
+
+fun[] main(): int = {
+    var total: i32 = pt::path_walk(3,
+        fun(to: pt::path_point[bor]): i32 = {
+            return pt::path_point_x(to);
+        },
+        fun(from: pt::path_point[bor], to: pt::path_point[bor]): i32 = {
+            return pt::path_point_x(to) - pt::path_point_x(from);
+        });
+    var marker: int = 1;
+    when(total) {
+        is(9) { marker = 7; }
+        * { marker = 2; }
+    };
+    var shown: int = std::io::echo_int(marker);
+    return 0;
+};

@@ -195,6 +195,9 @@ pub struct ForeignCallbacks {
     /// The position in `args` of the record whose kept callbacks this call
     /// releases once it returns.
     pub releases_kept: Option<usize>,
+    /// The position in `args` of an output buffer whose written count comes
+    /// back through the adapter; the call site shortens the vector to it.
+    pub written_arg: Option<usize>,
     /// Whether the kept closure is found by its keeper rather than through
     /// a context parameter: the callback's first argument is the keeper
     /// handle, forwarded to the closure and used as the registry key.

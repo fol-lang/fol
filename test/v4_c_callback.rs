@@ -619,3 +619,32 @@ fn a_callback_invoked_from_another_thread_is_refused() {
         "the program must not reach its result:\n{output}"
     );
 }
+
+/// A struct of callbacks the caller fills (B60), FreeType's `FT_Outline_Funcs`.
+///
+/// `path_walk` takes a `struct path_walker` of two function pointers and a
+/// scalar between them. FOL passes one closure per named field; the adapter
+/// builds the struct -- the scalar left zero, which the provider checks -- and
+/// each point reaches a closure as a borrowed handle it reads through getters.
+/// The import is aliased `path`, the name of a std module, which used to leak
+/// into std's own namespaces. The printed 7 needs 2 + 3 + 4 from both closures.
+#[test]
+fn a_struct_of_callbacks_is_built_from_fol_closures() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        eprintln!("skipping: no C toolchain for the callback slice");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_callback_table");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let root = stage_provider(fixture.path(), "v4_c_callback_table", &compiler, "path");
+
+    let (ok, output) = bind_provider(&root, &compiler, &temp, "path");
+    assert!(ok, "binding the callback table should succeed:\n{output}");
+
+    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
+    assert!(ok, "the callback-table program should run:\n{output}");
+    assert!(
+        output.lines().any(|line| line.trim() == "7"),
+        "C should have walked the table FOL built:\n{output}"
+    );
+}

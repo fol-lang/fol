@@ -643,6 +643,61 @@ fn render_routine(routine: &ImportedRoutine) -> String {
         .as_ref()
         .map(|parameter| format!("\"releases_kept\":{},", quoted(parameter)))
         .unwrap_or_default();
+    // Written only when declared, and every field in declaration order: the
+    // adapter's mirror of the record is built from it.
+    let table = routine
+        .callback_table
+        .as_ref()
+        .map(|table| {
+            let fields = table
+                .fields
+                .iter()
+                .map(|field| {
+                    format!(
+                        "{{\"callback\":{},\"field\":{},\"type\":{}}}",
+                        field
+                            .callback
+                            .as_ref()
+                            .map(|name| quoted(name))
+                            .unwrap_or_else(|| "null".to_string()),
+                        quoted(&field.field),
+                        field.type_id.0
+                    )
+                })
+                .collect::<Vec<_>>()
+                .join(",");
+            format!(
+                "\"callback_table\":{{\"fields\":[{fields}],\"parameter\":{},\"record\":{}}},",
+                quoted(&table.parameter),
+                quoted(&table.record)
+            )
+        })
+        .unwrap_or_default();
+    let upcasts = if routine.upcasts.is_empty() {
+        String::new()
+    } else {
+        format!(
+            ",\"upcasts\":[{}]",
+            routine
+                .upcasts
+                .iter()
+                .map(|name| quoted(name))
+                .collect::<Vec<_>>()
+                .join(",")
+        )
+    };
+    let written = routine
+        .written
+        .as_ref()
+        .map(|written| {
+            format!(
+                ",\"written\":{{\"capacity\":{},\"length\":{},\"parameter\":{}}}",
+                written.capacity,
+                quoted(&written.length),
+                quoted(&written.parameter)
+            )
+        })
+        .unwrap_or_default();
     let field_read = routine
         .field_read
         .as_ref()
@@ -655,12 +710,12 @@ fn render_routine(routine: &ImportedRoutine) -> String {
         })
         .unwrap_or_default();
     format!(
-        "{{\"buffer\":{buffer},\"callback\":{callback},\"context_setter_for\":{},\"convention\":{},\
+        "{{\"buffer\":{buffer},\"callback\":{callback},{table}\"context_setter_for\":{},\"convention\":{},\
          \"effects\":{{\"allocates\":{},\"hosted\":{}}},\
          \"error\":{},{field_read}\"fol_name\":{},\"function_pointer_result\":{},\"handle\":{handle},\
          \"handle_borrows\":[{handle_borrows}],\"owned_buffer\":{owned},\
          \"origin\":{{\"column\":{},\"file\":{},\"line\":{}}},\
-         \"parameters\":[{parameters}],\"pass_null\":[{pass_null}],{releases}\"result\":{},\"strings\":[{strings}],\"symbol\":{}}}",
+         \"parameters\":[{parameters}],\"pass_null\":[{pass_null}],{releases}\"result\":{},\"strings\":[{strings}],\"symbol\":{}{upcasts}{written}}}",
         match &routine.context_setter_for {
             Some(domain) => quoted(domain),
             None => "null".to_string(),
@@ -1209,6 +1264,67 @@ fn read_routine(
             }),
             None => None,
         },
+        callback_table: match entry
+            .as_object()
+            .and_then(|object| object.get("callback_table"))
+        {
+            Some(table) => {
+                let mut fields = Vec::new();
+                for field in table.array_field("fields")? {
+                    let callback = match field.as_object().and_then(|object| object.get("callback"))
+                    {
+                        Some(JsonValue::Null) | None => None,
+                        Some(_) => Some(field.string_field("callback")?.to_string()),
+                    };
+                    fields.push(crate::import::CallbackTableField {
+                        field: field.string_field("field")?.to_string(),
+                        callback,
+                        type_id: AbiTypeId(usize::try_from(field.integer_field("type")?).map_err(
+                            |_| {
+                                ImportManifestError::Json(JsonError::WrongType {
+                                    field: "type".to_string(),
+                                    expected: "a type index",
+                                })
+                            },
+                        )?),
+                    });
+                }
+                Some(crate::import::CallbackTable {
+                    parameter: table.string_field("parameter")?.to_string(),
+                    record: table.string_field("record")?.to_string(),
+                    fields,
+                })
+            }
+            None => None,
+        },
+        upcasts: match entry.as_object().and_then(|object| object.get("upcasts")) {
+            Some(_) => entry
+                .array_field("upcasts")?
+                .iter()
+                .map(|name| {
+                    name.as_str().map(str::to_string).ok_or_else(|| {
+                        ImportManifestError::Json(JsonError::WrongType {
+                            field: "upcasts".to_string(),
+                            expected: "parameter names",
+                        })
+                    })
+                })
+                .collect::<Result<_, _>>()?,
+            None => Default::default(),
+        },
+        written: match entry.as_object().and_then(|object| object.get("written")) {
+            Some(written) => Some(crate::annotation::WrittenBuffer {
+                parameter: written.string_field("parameter")?.to_string(),
+                length: written.string_field("length")?.to_string(),
+                capacity: u64::try_from(written.integer_field("capacity")?).map_err(|_| {
+                    ImportManifestError::Json(JsonError::WrongType {
+                        field: "capacity".to_string(),
+                        expected: "a positive element count",
+                    })
+                })?,
+            }),
+            None => None,
+        },
         origin: AbiSourceOrigin {
             file: origin_value.string_field("file")?.to_string(),
             line: u32::try_from(origin_value.integer_field("line")?).unwrap_or(0),
@@ -1628,6 +1744,9 @@ mod tests {
                         result_is_function_pointer: false,
                         releases_kept: None,
                         field_read: None,
+                        written: None,
+                        upcasts: Default::default(),
+                        callback_table: None,
                         origin: AbiSourceOrigin {
                             file: "native/c_math.h".to_string(),
                             line: 7,
@@ -1672,6 +1791,9 @@ mod tests {
                         result_is_function_pointer: false,
                         releases_kept: None,
                         field_read: None,
+                        written: None,
+                        upcasts: Default::default(),
+                        callback_table: None,
                         origin: AbiSourceOrigin {
                             file: "native/c_math.h".to_string(),
                             line: 11,

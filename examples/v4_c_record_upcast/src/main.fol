@@ -1,0 +1,26 @@
+// A derived record passed where C declares its base.
+//
+// libuv declares `uv_close(uv_handle_t *)` and every handle type begins with
+// the same `UV_HANDLE_FIELDS`, so C code casts: `uv_close((uv_handle_t *)&t)`.
+// `upcast` says `shape_area`'s `shape` accepts a `square_t`, and the bind
+// checks the square begins with every field of `shape_t` at the same offsets
+// before letting it through. FOL passes its square; the adapter hands C the
+// same address typed as the base.
+//
+// The printed 7 needs C to have read the square's area through the base.
+
+use std: pkg = {"std"};
+use sh: pkg = {"shape"};
+
+fun[] main(): int = {
+    var square: sh::square_t = { side = 0 };
+    sh::square_init([mut, bor]square, 5);
+    var area: i32 = sh::shape_area([bor]square);
+    var marker: int = 1;
+    when(area) {
+        is(25) { marker = 7; }
+        * { marker = 2; }
+    };
+    var shown: int = std::io::echo_int(marker);
+    return 0;
+};

@@ -114,11 +114,17 @@ pub fn bind_c(request: BindCRequest<'_>) -> Result<ImportManifest, BindCError> {
         .filter(|domain| domain.fields.is_empty())
         .map(|domain| domain.name.clone())
         .collect();
-    // A domain whose fields FOL reads needs its record's layout.
+    // A domain whose fields FOL reads needs its record's layout, and so does a
+    // derived record a routine accepts in its base's place.
     let readable_records: std::collections::BTreeSet<String> = overlay
         .handles()
         .filter(|domain| !domain.fields.is_empty())
         .filter_map(|domain| domain.record.clone())
+        .chain(
+            overlay
+                .routines()
+                .flat_map(|routine| routine.upcasts.iter().map(|upcast| upcast.derived.clone())),
+        )
         .collect();
     let source = scan_complete_header(
         &package_root,

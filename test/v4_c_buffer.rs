@@ -881,3 +881,59 @@ fn an_undeclared_char_pointer_is_not_text() {
         "the refusal should name the pointer:\n{output}"
     );
 }
+
+/// A written buffer (B38): `EVP_DigestFinal_ex(ctx, md, &s)` writes into room
+/// the caller supplies and reports how much through a pointer. The vector
+/// comes back shortened to exactly that: the printed 7 needs it 5 long.
+#[test]
+fn a_written_buffer_comes_back_shortened_to_what_the_provider_wrote() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        eprintln!("skipping: no C toolchain for the buffer slice");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_written_buffer");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let root = stage(fixture.path(), "v4_c_written_buffer", &compiler);
+
+    let (ok, output) = bind(&root, &compiler, &temp);
+    assert!(ok, "binding the written buffer should succeed:\n{output}");
+
+    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
+    assert!(ok, "the written-buffer program should run:\n{output}");
+    assert!(
+        output.lines().any(|line| line.trim() == "7"),
+        "the vector should hold exactly the five bytes written:\n{output}"
+    );
+}
+
+/// A written buffer with less room than the overlay says the provider needs
+/// is refused before C is called, naming the routine and both numbers.
+#[test]
+fn a_written_buffer_smaller_than_its_capacity_is_refused() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        eprintln!("skipping: no C toolchain for the buffer slice");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_written_short");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let root = stage(
+        fixture.path(),
+        "fail_v4_c_written_buffer_capacity",
+        &compiler,
+    );
+
+    let (ok, output) = bind(&root, &compiler, &temp);
+    assert!(ok, "binding should succeed:\n{output}");
+
+    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
+    assert!(
+        !ok,
+        "a buffer too small for the provider must not reach it:\n{output}"
+    );
+    assert!(
+        output.contains(
+            "'digest_final' writes up to 16 element(s) into 'out', and was handed a buffer of 4"
+        ),
+        "the fault should name the routine and both numbers:\n{output}"
+    );
+}

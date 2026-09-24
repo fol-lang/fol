@@ -79,7 +79,7 @@ Three verdicts matter and are not the same:
 | B35 | a routine that returns a borrow-only handle (`EVP_sha256`) | ~~REFUSED~~ **closed** | FOL |
 | B36 | an opaque handle parameter the caller always nulls (ENGINE) | ~~REFUSED~~ **closed** | FOL |
 | B37 | a `void *` byte buffer (`EVP_DigestUpdate`) | ~~REFUSED~~ **closed** | FOL |
-| B38 | an output buffer whose length returns through an out-pointer | REFUSED | FOL |
+| B38 | an output buffer whose length returns through an out-pointer | ~~REFUSED~~ **closed** | FOL |
 | B39 | an enumerator defined as an alias of a sibling (`FOO_EXT = FOO`) | ~~REFUSED~~ **closed (PARC)** | PARC |
 | B40 | a union crossing behind a pointer (`yaml_event_t`, `SDL_Event`) | ~~REFUSED~~ **closed** | FOL |
 | B41 | a `sizeof` array bound (`SDL_Event` padding, glibc `FILE`) | ~~REFUSED~~ **closed (PARC)** | PARC |
@@ -101,13 +101,19 @@ Three verdicts matter and are not the same:
 | B57 | enumerators from character constants cast through a typedef (`FT_ENC_TAG`) | ~~REFUSED~~ **closed (PARC)** | PARC |
 | B58 | a borrow-only domain whose `record` is named by its pointer typedef (`FT_CharMap`) | ~~REFUSED~~ **closed** | FOL |
 | B59 | reading a public field of a handle's record (`face->num_glyphs`) | ~~REFUSED~~ **closed** | FOL |
-| B60 | a caller-filled struct of callbacks (`FT_Outline_Funcs`) | binds, callbacks not installable | FOL |
+| B60 | a caller-filled struct of callbacks (`FT_Outline_Funcs`) | ~~binds, callbacks not installable~~ **closed** | FOL |
 | B61 | several pointer/length pairs in one routine (`crypto_generichash`) | ~~REFUSED~~ **closed** | FOL |
 | B62 | `#pragma pack` anywhere in a header rejected the whole package | ~~REFUSED~~ **closed (PARC)** | PARC |
 | B63 | an aligned struct (`struct __attribute__((aligned(64))) tag {...}`, libsodium's hash states) | ~~REFUSED~~ **closed (PARC, LINC, GERC, FOL)** | PARC, LINC, GERC, FOL |
 | B64 | a callback kept by a record the caller owns (`uv_timer_start(uv_timer_t *, cb)`) | ~~REFUSED~~ **closed** | FOL |
 | B65 | a record whose callback field takes a pointer to its own alias, held by value (`uv_signal_t` in `uv_loop_t`) | ~~false alias cycle~~ **closed (LINC, GERC)** | LINC, GERC |
 | B66 | releasing a closure kept by a caller-owned record (it has no destroy) | ~~leaked~~ **closed** | FOL |
+| B67 | a list of handles with its count (`git_commit_create`'s `const git_commit *parents[]`) | ~~REFUSED~~ **closed** | FOL |
+| B68 | a derived struct where C declares its base (`uv_close(uv_handle_t *)` handed a timer) | ~~REFUSED~~ **closed** | FOL |
+| B69 | a linear handle moved into a container, then dropped | ~~leaked silently~~ **closed** | FOL |
+| B70 | a closure taking two loans (`fun(a: T[bor], b: T[bor])`) | ~~rustc refused~~ **closed** | FOL |
+| B71 | a C handle type named in a closure's parameter under a `use` alias unlike the import's | ~~lowering refused~~ **closed** | FOL |
+| B72 | a C import aliased like a std module (`path`) | ~~std's namespace collided~~ **closed** | FOL |
 
 **B7 is closed**, and it is what turned SQLite from a header FOL can read into
 a library FOL can use. `sqlite3_open` returns a status and writes its handle
@@ -1228,6 +1234,73 @@ program reading the same fields. Guards: `examples/v4_c_handle_fields` in the
 handle lane (`a_handles_public_fields_are_read_through_a_borrowed_handle`) and
 six `handle_*field*` rows in `v4_c_shapes.rs` (a domain with a destroy, a
 missing field, a pointer to a scalar, and `fields` without `record` refused).
+
+**B60 (FOL) -- a struct of callbacks the caller fills.** `callback_table`
+names the struct parameter and `callback` its fields: each named field becomes
+a callback parameter of its own, in the table's position, sharing the routine's
+context (`ImportedRoutine.callback_table`, manifest `"callback_table"` only when
+set). Every other field must be a scalar, which the adapter zeroes; anything
+else is refused. The adapter fills its own `repr(C)` mirror of the record --
+FOL spells a callback's `const T *` argument as `*mut`, and Rust casts no
+function pointer to another -- asserted field by field (size, alignment, every
+`offset_of!`) against GERC's struct, and hands C its address. A point handed to
+a callback is a borrowed handle of a declared domain, read through B59 getters.
+FreeType's `FT_Outline_Decompose` on `A` now prints the same sequence of move,
+line, and coordinate events as a C program walking the same outline. Guards:
+`examples/v4_c_callback_table` (`a_struct_of_callbacks_is_built_from_fol_closures`,
+whose provider refuses a nonzero scalar field) and three `callback_table*` rows
+in `v4_c_shapes.rs`.
+
+**B38 (FOL) -- a written buffer.** `written_buffer` / `written_length` /
+`written_capacity` name an output buffer with no input length, the pointer its
+written count comes back through, and the room the provider needs
+(`EVP_MAX_MD_SIZE` for `EVP_DigestFinal_ex`). The caller lends a mutable
+vector; the adapter refuses one shorter than the capacity before the call,
+owns the count, refuses a report larger than the vector, and the call site
+shortens the vector to exactly what was written. OpenSSL's probe now runs the
+whole digest and gets SHA-256("abc") in 32 bytes. Guards:
+`examples/v4_c_written_buffer` and `examples/fail_v4_c_written_buffer_capacity`
+in the buffer lane, and three `written_buffer*` rows in `v4_c_shapes.rs`.
+
+**B67 (FOL) -- a list of handles.** A `buffer` whose elements point at a
+declared domain's record (`const git_commit *parents[]`) is a list of that
+domain's handles: on FOL's side a borrowed `vec[D[bor]]` of loans, so every
+handle stays with its owner. The call site collects their addresses into an
+array for the call. libgit2's probe now creates a commit on top of HEAD with one
+parent, which `git cat-file` confirms. Guards: `examples/v4_c_handle_array`
+(`a_list_of_lent_handles_crosses_as_an_array_of_addresses`) and
+`handle_list_with_count` in `v4_c_shapes.rs`.
+
+**B68 (FOL) -- a derived struct where C declares its base.** `upcast` /
+`upcast_from` pair a parameter with the record it accepts instead; the bind
+checks the derived record begins with every field of the base by name, offset,
+and size (libuv's `UV_HANDLE_FIELDS`), the parameter takes the derived record,
+and the adapter casts the address. The derived record joins the selection by
+name. libuv's probe now closes its timer through `uv_close(uv_handle_t *)`,
+sees `uv_is_closing`, and drains the loop until `uv_loop_alive` is 0. Guards:
+`examples/v4_c_record_upcast` (`a_derived_record_is_accepted_where_its_base_is_declared`)
+and three `*derived*`/`upcast*` rows in `v4_c_shapes.rs`.
+
+Four defects surfaced while these were built, each fixed:
+
+- **B69 -- a linear handle hidden in a container.** Moving a `lin` handle into a
+  `vec` counted as its release, so dropping the vector leaked it with nothing
+  refusing it. An owning container (`arr`, `vec`, `seq`, `set`, `map`, `opt`,
+  an owning `ptr`) of a linear value is now linear itself; a loan is not.
+  Guard: `examples/fail_v4_linear_container` in the linear lane.
+- **B70 -- a closure taking two loans.** Every borrowed parameter shared one
+  signature lifetime, so `fun(a: T[bor], b: T[bor])` was no `dyn Fn(&T, &T)`
+  and rustc refused it. The unified lifetime is now kept only where a borrow
+  comes back or a parameter nests one; B60's two- and three-point callbacks are
+  the guard.
+- **B71 -- a handle type under another `use` name.** A closure parameter typed
+  `pt::path_point` failed to lower when the program's `use` name differed from
+  the import's alias: the lookup compared the spelled path. It now goes through
+  the symbol's own handle binding.
+- **B72 -- a C import named like a std module.** C import namespaces were
+  injected into every package the resolver loaded, so std gained a `path`
+  namespace colliding with its own `std::path`. They now reach only the package
+  that declares them; `examples/v4_c_callback_table` is aliased `path`.
 
 
 The ninth campaign library (libsodium) was planned as the baseline that would

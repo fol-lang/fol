@@ -1,0 +1,16 @@
+// A written buffer smaller than the provider needs.
+//
+// The overlay says `digest_final` writes up to 16 bytes into `out`. A 4-byte
+// vector would let C write past its end, so the adapter compares the vector's
+// length with the declared capacity before the call and refuses, naming the
+// routine and both numbers. C is never called.
+
+use std: pkg = {"std"};
+use dg: pkg = {"digest"};
+
+fun[] main(): int = {
+    var out: vec[u8] = {0, 0, 0, 0};
+    var status: i32 = dg::digest_final(10, [mut, bor]out);
+    var shown: int = std::io::echo_int(0);
+    return 0;
+};

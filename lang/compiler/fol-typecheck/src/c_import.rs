@@ -394,7 +394,18 @@ fn checked_type_for(
     } = abi_type
     {
         let (element, mutability) = (*element, *mutability);
+        let lends_handles = matches!(types.get(element), Some(AbiType::OpaqueHandle { .. }));
         let element = checked_type_for(typed, alias, types, element, context)?;
+        // A list of handles is a list of loans: the provider reads each
+        // address for the call, and every handle stays with its owner.
+        let element = if lends_handles {
+            typed.type_table_mut().intern(CheckedType::Borrowed {
+                inner: element,
+                mutable: false,
+            })
+        } else {
+            element
+        };
         let inner = typed.type_table_mut().intern(CheckedType::Vector {
             element_type: element,
         });
@@ -603,6 +614,9 @@ mod tests {
                     result_is_function_pointer: false,
                     releases_kept: None,
                     field_read: None,
+                    written: None,
+                    upcasts: Default::default(),
+                    callback_table: None,
                     origin: AbiSourceOrigin::default(),
                 },
                 ImportedRoutine {
@@ -645,6 +659,9 @@ mod tests {
                     result_is_function_pointer: false,
                     releases_kept: None,
                     field_read: None,
+                    written: None,
+                    upcasts: Default::default(),
+                    callback_table: None,
                     origin: AbiSourceOrigin::default(),
                 },
             ],
