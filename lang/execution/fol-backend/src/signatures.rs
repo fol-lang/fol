@@ -302,7 +302,12 @@ pub fn render_routine_signature(
     )?);
 
     let mut return_type = render_routine_return_type(workspace, signature, type_table)?;
-    let has_borrow = signature_contains_borrow(routine, signature, type_table);
+    // One region only where it matters: a borrow coming back, or a parameter
+    // whose own type holds a loan. Otherwise each loan keeps its own elided
+    // lifetime -- a routine taking two loans ties them to one region, and a
+    // closure made of it is then no `dyn Fn(&T, &T)` at all.
+    let has_borrow = signature_contains_borrow(routine, signature, type_table)
+        && (return_type.contains('&') || params.iter().any(|param| param.matches('&').count() > 1));
     if has_borrow {
         for param in &mut params {
             *param = annotate_signature_lifetime(param);
