@@ -518,6 +518,48 @@ const SHAPES: &[Shape] = &[
         overlay: NO_DESTROY_DOMAIN,
         header: "typedef struct S *T; int32_t probe(T t);",
         defs: "struct S { int32_t v; }; int32_t probe(T t){ return t ? t->v : 0; }" },
+    // FreeType's `face->num_glyphs`, `face->glyph`, and `slot->outline`: a
+    // domain's `fields` become getters through a borrowed handle -- a scalar
+    // copied out, a pointer to a borrow-only domain's record, and an embedded
+    // record handed back by address.
+    Shape { name: "handle_scalar_field", verdict: Verdict::Binds,
+        overlay: "[handle.T]\nrecord = \"T\"\nfields = [\"v\", \"w\"]\n\n\
+                  [routine.probe]\nerror = \"infallible\"\nhandle_borrows = [\"t\"]\n",
+        header: "struct S { int32_t v; double w; }; typedef struct S *T; int32_t probe(T t);",
+        defs: "int32_t probe(T t){ return t->v; }" },
+    Shape { name: "handle_field_to_a_borrow_only_domain", verdict: Verdict::Binds,
+        overlay: "[handle.T]\nrecord = \"S\"\nfields = [\"part\", \"inner\"]\n\n\
+                  [handle.P]\nrecord = \"P\"\n\n[handle.I]\nrecord = \"I\"\n\n\
+                  [routine.probe]\nerror = \"infallible\"\nhandle_borrows = [\"t\"]\n",
+        header: "struct P { int32_t n; }; struct I { int32_t m; }; \
+                 struct S { struct P *part; struct I inner; }; int32_t probe(struct S *t);",
+        defs: "int32_t probe(struct S *t){ return t->inner.m; }" },
+    Shape { name: "handle_field_to_an_owned_domain", verdict: Verdict::Refused("has a destroy"),
+        overlay: "[handle.T]\nrecord = \"S\"\nfields = [\"part\"]\n\n\
+                  [handle.P]\ndestroy = \"part_free\"\n\n\
+                  [routine.part_free]\nerror = \"infallible\"\nhandle = \"P\"\n\
+                  handle_role = \"consumes\"\n\n\
+                  [routine.probe]\nerror = \"infallible\"\nhandle_borrows = [\"t\"]\n",
+        header: "struct P { int32_t n; }; struct S { struct P *part; }; \
+                 void part_free(struct P *p); int32_t probe(struct S *t);",
+        defs: "void part_free(struct P *p){ (void)p; } int32_t probe(struct S *t){ return !t; }" },
+    Shape { name: "handle_field_that_does_not_exist", verdict: Verdict::Refused("has no field"),
+        overlay: "[handle.T]\nrecord = \"S\"\nfields = [\"missing\"]\n\n\
+                  [routine.probe]\nerror = \"infallible\"\nhandle_borrows = [\"t\"]\n",
+        header: "struct S { int32_t v; }; int32_t probe(struct S *t);",
+        defs: "int32_t probe(struct S *t){ return t->v; }" },
+    Shape { name: "handle_field_with_no_value_to_copy", verdict: Verdict::Refused("not a scalar"),
+        overlay: "[handle.T]\nrecord = \"S\"\nfields = [\"items\"]\n\n\
+                  [routine.probe]\nerror = \"infallible\"\nhandle_borrows = [\"t\"]\n",
+        header: "struct S { int32_t *items; }; int32_t probe(struct S *t);",
+        defs: "int32_t probe(struct S *t){ return !t->items; }" },
+    Shape { name: "handle_fields_without_a_record", verdict: Verdict::Refused("missing required key 'record'"),
+        overlay: "[handle.T]\ndestroy = \"probe_free\"\nfields = [\"v\"]\n\n\
+                  [routine.probe_free]\nerror = \"infallible\"\nhandle = \"T\"\n\
+                  handle_role = \"consumes\"\n\n\
+                  [routine.probe]\nerror = \"infallible\"\nhandle_borrows = [\"t\"]\n",
+        header: "struct S { int32_t v; }; void probe_free(struct S *t); int32_t probe(struct S *t);",
+        defs: "void probe_free(struct S *t){ (void)t; } int32_t probe(struct S *t){ return t->v; }" },
     // `git_rebase_options.commit_create_cb`: a callback field whose own
     // parameter is an array, which C adjusts to a pointer.
     Shape { name: "callback_field_with_array_parameter", verdict: Verdict::Binds,

@@ -109,6 +109,20 @@ pub fn project_imported_interface(
         }
         routine.context_setter_for = Some(domain.name.clone());
     }
+    // Each field a domain declares becomes a getter reading it through a
+    // borrowed handle. No provider symbol stands behind one; the adapter
+    // reads the field itself.
+    for domain in overlay.handles() {
+        for field in &domain.fields {
+            match field_getter(
+                domain, field, &routines, &mut types, &shapes, overlay, source,
+            ) {
+                Ok(getter) => routines.push(getter),
+                Err(rejection) => rejections.push(rejection),
+            }
+        }
+    }
+    routines.sort_by(|left, right| left.symbol.cmp(&right.symbol));
     if !rejections.is_empty() {
         rejections.sort_by(|left, right| left.symbol().cmp(right.symbol()));
         return Err(rejections);
@@ -134,6 +148,167 @@ pub fn project_imported_interface(
         },
         pointees,
     ))
+}
+
+/// A getter for one field of a handle domain's record: `face->num_glyphs` as
+/// `FT_Face_num_glyphs([bor]face)`.
+///
+/// A scalar field is copied out. A pointer to another domain's record, or an
+/// embedded one, is that domain's handle -- borrowed, so only a borrow-only
+/// domain qualifies: the provider owns what its own record points at, and FOL
+/// must never owe a release for it.
+fn field_getter(
+    domain: &fol_abi::HandleDomain,
+    field: &str,
+    routines: &[ImportedRoutine],
+    types: &mut AbiTypeTable,
+    shapes: &Shapes<'_>,
+    overlay: &AnnotationOverlay,
+    source: &CompleteSourcePackage,
+) -> Result<ImportedRoutine, ImportRejection> {
+    let symbol = format!("{}_{field}", domain.name);
+    let reject = |detail: String| ImportRejection::UnsupportedDeclaration {
+        symbol: symbol.clone(),
+        detail,
+    };
+    if routines
+        .iter()
+        .any(|routine| routine.symbol == symbol || routine.fol_name == symbol)
+    {
+        return Err(reject(format!(
+            "the getter for '{}' field '{field}' is named like a routine the overlay already binds",
+            domain.name
+        )));
+    }
+    let record = shapes
+        .handle_records
+        .iter()
+        .find(|(_, name)| *name == &domain.name)
+        .and_then(|(declaration, _)| shapes.records.get(declaration))
+        .ok_or_else(|| {
+            reject(format!(
+                "handle domain '{}' has no record to read '{field}' from",
+                domain.name
+            ))
+        })?;
+    if record.kind() != gerc::RustRecordKind::Struct {
+        return Err(reject(format!(
+            "'{}' is not a complete struct, so '{field}' cannot be read through a '{}' handle",
+            record.rust_name().as_str(),
+            domain.name
+        )));
+    }
+    let member = record
+        .fields()
+        .iter()
+        .find(|member| {
+            member
+                .source_name()
+                .is_some_and(|name| name.original == field)
+        })
+        .ok_or_else(|| {
+            reject(format!(
+                "'{}' has no field '{field}'",
+                record.rust_name().as_str()
+            ))
+        })?;
+
+    // The domain a pointer or an embedded record belongs to, when the overlay
+    // declares one for its record.
+    let domain_of = |ty: &RustType| -> Option<&String> {
+        match resolve_alias(ty, &shapes.aliases).kind() {
+            RustTypeKind::Named { declaration, .. } => shapes.handle_records.get(declaration),
+            _ => None,
+        }
+    };
+    let ty = resolve_alias(member.ty(), &shapes.aliases);
+    let reached = match ty.kind() {
+        RustTypeKind::Pointer(target) => domain_of(target).map(|name| (name, false)),
+        RustTypeKind::Named { .. } => domain_of(ty).map(|name| (name, true)),
+        _ => None,
+    };
+    let handle_type = types.intern(AbiType::OpaqueHandle {
+        name: domain.name.clone(),
+    });
+    let (result, handle, handle_borrows, by_address) = match reached {
+        Some((reached, by_address)) => {
+            if overlay
+                .handle(reached)
+                .is_some_and(|reached| reached.destroy.is_some())
+            {
+                return Err(reject(format!(
+                    "'{field}' is a '{reached}' handle, and '{reached}' has a destroy: the \
+                     provider owns what its record holds, so only a borrow-only domain can be \
+                     read out of one"
+                )));
+            }
+            (
+                types.intern(AbiType::OpaqueHandle {
+                    name: reached.clone(),
+                }),
+                fol_abi::HandleUse {
+                    domain: reached.clone(),
+                    role: fol_abi::HandleRole::Produces,
+                },
+                std::collections::BTreeSet::from(["handle".to_string()]),
+                by_address,
+            )
+        }
+        None => {
+            let projected = project_type(
+                &symbol,
+                member.ty(),
+                types,
+                shapes,
+                &fol_abi::PointerContract::default(),
+                false,
+            )?;
+            if !matches!(types.get(projected), Some(AbiType::Scalar(_))) {
+                return Err(reject(format!(
+                    "'{field}' is not a scalar or a declared borrow-only domain's record, so \
+                     there is no value FOL could copy out of it"
+                )));
+            }
+            (
+                projected,
+                fol_abi::HandleUse {
+                    domain: domain.name.clone(),
+                    role: fol_abi::HandleRole::Borrows,
+                },
+                std::collections::BTreeSet::new(),
+                false,
+            )
+        }
+    };
+    Ok(ImportedRoutine {
+        symbol: symbol.clone(),
+        fol_name: symbol,
+        convention: AbiCallingConvention::C,
+        parameters: vec![AbiParameter {
+            name: "handle".to_string(),
+            type_id: handle_type,
+            direction: AbiDirection::In,
+        }],
+        result,
+        error: fol_abi::ImportErrorConvention::Infallible,
+        effects: fol_abi::ImportEffects::default(),
+        handle: Some(handle),
+        callback: None,
+        buffers: Vec::new(),
+        strings: std::collections::BTreeSet::new(),
+        handle_borrows,
+        pass_null: std::collections::BTreeSet::new(),
+        owned_buffer: None,
+        owned_destroy: None,
+        context_setter_for: None,
+        result_is_function_pointer: false,
+        releases_kept: None,
+        field_read: Some(fol_abi::FieldRead {
+            field: member.rust_name().as_str().to_string(),
+            by_address,
+        }),
+        origin: origin_of(record.occurrences(), source),
+    })
 }
 
 /// Every typedef naming a record some routine projected, other than the tag.
@@ -469,6 +644,7 @@ fn project_routine(
         context_setter_for: None,
         result_is_function_pointer,
         releases_kept: annotation.releases_kept.clone(),
+        field_read: None,
         convention: AbiCallingConvention::C,
         parameters,
         result,
@@ -1429,7 +1605,15 @@ fn buffer_positions(
 /// a line, and `line_starts` is what converts between them. Doing it here
 /// means every later consumer gets a location it can print or navigate to.
 fn origin_for(function: &RustFunction, source: &CompleteSourcePackage) -> AbiSourceOrigin {
-    let Some(occurrence) = function.source().occurrences().first() else {
+    origin_of(function.source().occurrences(), source)
+}
+
+/// The location of a declaration's first occurrence.
+fn origin_of(
+    occurrences: &[parc::contract::DeclarationOccurrence],
+    source: &CompleteSourcePackage,
+) -> AbiSourceOrigin {
+    let Some(occurrence) = occurrences.first() else {
         return AbiSourceOrigin::default();
     };
     let range = occurrence.range;

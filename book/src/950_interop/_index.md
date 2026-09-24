@@ -47,9 +47,9 @@ from those pins. H7 is certified against this exact snapshot:
 
 | Stage | Package | Contract | Pinned revision |
 |---|---|---|---|
-| PARC | `follang-parc 0.16.0` | source package schema 2 | `1fb36234d348e5cd11536ac55f6573b7871d5db3` |
-| LINC | `follang-linc 0.1.0` with `native-inspection` | link-analysis schema 2 | `c54d5af6b7701a96e4c02931006703feaa4ad6ca` |
-| GERC | `follang-gerc 0.1.0` with `pipeline-native` | generation domain 1 | `493162e3b6a1961852f4fe7633eef3fa32c408c7` |
+| PARC | `follang-parc 0.16.0` | source package schema 2 | `662b5d5c1c8e062211d5ba3cb3089002c55589b2` |
+| LINC | `follang-linc 0.1.0` with `native-inspection` | link-analysis schema 2 | `5eee2d0b95b40a504cfd2068637345d15756548e` |
+| GERC | `follang-gerc 0.1.0` with `pipeline-native` | generation domain 1 | `91072b135996d2eba269d9a1aae10a023a96a0f3` |
 
 ### Reading the host's own system headers
 
@@ -200,6 +200,7 @@ Importing, C to FOL — FOL calls a C provider through a checked manifest:
 | a provider-allocated buffer | a FOL vector, copied and released in the call |
 | status codes | FOL's ordinary or recoverable channel, per the overlay |
 | opaque handles | a `lin` linear resource with a paired destroy routine |
+| a handle's public fields (`face->num_glyphs`, `face->glyph->outline`) | `fields` on the domain: one getter per field through a borrowed handle -- a scalar copied out, a pointer or embedded record handed back as a borrow-only domain's handle |
 | one synchronous callback shape | a FOL closure invoked by the provider |
 | a callback the provider keeps | a FOL closure owned by the handle that keeps it (`callback_kept_by`) |
 | a callback kept by a record the caller owns (`uv_timer_t`) | `callback_kept_by` naming a record parameter: the record's address is the key, handed back as the callback's first argument, and the closure is released after the routine the overlay names with `releases_kept` |
@@ -378,6 +379,39 @@ consumed exactly once, explicitly, on every path. The domain becomes a FOL type
 in the import's namespace, so a program writes `wid::Widget` and the compiler
 proves the release. `examples/v4_c_opaque_handle` is the whole path, and the
 four `examples/fail_v4_c_handle_*` packages are the misuses C would compile.
+
+### A handle's public fields
+
+Some handles are not opaque at all: FreeType's `FT_Face` points at a record
+whose `num_glyphs` and `glyph` a program is meant to read. A domain lists them,
+and names its record so the scan asks for the definition:
+
+```toml
+[handle.FT_Face]
+destroy = "FT_Done_Face"
+record = "FT_FaceRec_"
+fields = ["num_glyphs", "glyph"]
+
+[handle.FT_GlyphSlot]
+record = "FT_GlyphSlotRec_"
+fields = ["outline"]
+```
+
+Each field becomes a routine named `<domain>_<field>` that borrows the handle
+and reads the field, with no provider call behind it:
+
+```fol
+var glyphs: i64 = ft::FT_Face_num_glyphs([bor]face);
+var slot: ft::FT_GlyphSlot = ft::FT_Face_glyph([bor]face);
+var outline: ft::FT_Outline = ft::FT_GlyphSlot_outline([bor]slot);
+```
+
+A scalar field is copied out. A pointer to another domain's record is handed
+back as that domain's handle, and an embedded record as a handle to its
+address -- but only for a **borrow-only** domain: what a record points at is the
+provider's to free, so a domain with a destroy is refused as a field's type. A
+field that is neither a scalar nor such a record has no value FOL could copy,
+and is refused too. See `examples/v4_c_handle_fields`.
 
 
 ### A struct the provider fills in

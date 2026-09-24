@@ -111,7 +111,14 @@ pub fn bind_c(request: BindCRequest<'_>) -> Result<ImportManifest, BindCError> {
         .collect();
     let opaque_handles: std::collections::BTreeSet<String> = overlay
         .handles()
+        .filter(|domain| domain.fields.is_empty())
         .map(|domain| domain.name.clone())
+        .collect();
+    // A domain whose fields FOL reads needs its record's layout.
+    let readable_records: std::collections::BTreeSet<String> = overlay
+        .handles()
+        .filter(|domain| !domain.fields.is_empty())
+        .filter_map(|domain| domain.record.clone())
         .collect();
     let source = scan_complete_header(
         &package_root,
@@ -119,6 +126,7 @@ pub fn bind_c(request: BindCRequest<'_>) -> Result<ImportManifest, BindCError> {
         toolchain.target(),
         Some(&wanted),
         &opaque_handles,
+        &readable_records,
         &request.search,
     )
     .map_err(|error| BindCError::Source(error.to_string()))?;

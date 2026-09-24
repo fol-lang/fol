@@ -77,8 +77,22 @@ pub struct ImportedRoutine {
     /// The record parameter whose kept callbacks this routine releases, when
     /// the overlay declared one (`releases_kept`).
     pub releases_kept: Option<String>,
+    /// The record field this routine reads through its borrowed handle, when
+    /// it is a getter a domain's `fields` declared rather than a provider
+    /// symbol. No C function stands behind it: the adapter reads the field.
+    pub field_read: Option<FieldRead>,
     /// The header location, for diagnostics and navigation.
     pub origin: AbiSourceOrigin,
+}
+
+/// One field a getter reads through a borrowed handle (`face->num_glyphs`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FieldRead {
+    /// The field's name in the provider's generated record.
+    pub field: String,
+    /// Whether FOL is handed the field's address -- an embedded record, read
+    /// as a borrowed handle of its own domain -- rather than a copy of it.
+    pub by_address: bool,
 }
 
 impl ImportedRoutine {
@@ -1238,6 +1252,7 @@ mod tests {
             context_setter_for: None,
             result_is_function_pointer: false,
             releases_kept: None,
+            field_read: None,
             origin: AbiSourceOrigin::default(),
         };
 
@@ -1273,6 +1288,7 @@ mod tests {
             context_setter_for: None,
             result_is_function_pointer: false,
             releases_kept: None,
+            field_read: None,
             origin: AbiSourceOrigin::default(),
         };
 
@@ -1309,6 +1325,7 @@ mod tests {
                     context_setter_for: None,
                     result_is_function_pointer: false,
                     releases_kept: None,
+                    field_read: None,
                     origin: AbiSourceOrigin::default(),
                 })
                 .collect(),

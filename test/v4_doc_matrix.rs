@@ -148,6 +148,13 @@ const SHAPES: &[Shape] = &[
         documented_as: &["Two shapes are imported"],
         retired: &[],
     },
+    // B59: a handle's public fields, FreeType's `face->num_glyphs`.
+    Shape {
+        example: "v4_c_handle_fields",
+        kind: Kind::Crossing,
+        documented_as: &["a handle's public fields"],
+        retired: &[],
+    },
     // B63: libsodium's hash state, packed and aligned past its fields.
     Shape {
         example: "v4_c_aligned_state",

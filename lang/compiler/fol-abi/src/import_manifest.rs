@@ -643,10 +643,21 @@ fn render_routine(routine: &ImportedRoutine) -> String {
         .as_ref()
         .map(|parameter| format!("\"releases_kept\":{},", quoted(parameter)))
         .unwrap_or_default();
+    let field_read = routine
+        .field_read
+        .as_ref()
+        .map(|read| {
+            format!(
+                "\"field_read\":{{\"by_address\":{},\"field\":{}}},",
+                read.by_address,
+                quoted(&read.field)
+            )
+        })
+        .unwrap_or_default();
     format!(
         "{{\"buffer\":{buffer},\"callback\":{callback},\"context_setter_for\":{},\"convention\":{},\
          \"effects\":{{\"allocates\":{},\"hosted\":{}}},\
-         \"error\":{},\"fol_name\":{},\"function_pointer_result\":{},\"handle\":{handle},\
+         \"error\":{},{field_read}\"fol_name\":{},\"function_pointer_result\":{},\"handle\":{handle},\
          \"handle_borrows\":[{handle_borrows}],\"owned_buffer\":{owned},\
          \"origin\":{{\"column\":{},\"file\":{},\"line\":{}}},\
          \"parameters\":[{parameters}],\"pass_null\":[{pass_null}],{releases}\"result\":{},\"strings\":[{strings}],\"symbol\":{}}}",
@@ -1188,6 +1199,16 @@ fn read_routine(
             Some(_) => Some(entry.string_field("releases_kept")?.to_string()),
             None => None,
         },
+        field_read: match entry
+            .as_object()
+            .and_then(|object| object.get("field_read"))
+        {
+            Some(read) => Some(crate::import::FieldRead {
+                field: read.string_field("field")?.to_string(),
+                by_address: read.bool_field("by_address")?,
+            }),
+            None => None,
+        },
         origin: AbiSourceOrigin {
             file: origin_value.string_field("file")?.to_string(),
             line: u32::try_from(origin_value.integer_field("line")?).unwrap_or(0),
@@ -1606,6 +1627,7 @@ mod tests {
                         context_setter_for: None,
                         result_is_function_pointer: false,
                         releases_kept: None,
+                        field_read: None,
                         origin: AbiSourceOrigin {
                             file: "native/c_math.h".to_string(),
                             line: 7,
@@ -1649,6 +1671,7 @@ mod tests {
                         context_setter_for: None,
                         result_is_function_pointer: false,
                         releases_kept: None,
+                        field_read: None,
                         origin: AbiSourceOrigin {
                             file: "native/c_math.h".to_string(),
                             line: 11,

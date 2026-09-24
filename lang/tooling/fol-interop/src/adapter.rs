@@ -106,6 +106,9 @@ fn render_adapter(
     routine: &ImportedRoutine,
     raw_crate: &str,
 ) -> Result<String, AdapterError> {
+    if let Some(read) = &routine.field_read {
+        return render_field_read(interface, routine, read);
+    }
     let raw = format!("{raw_crate}::{}", routine.symbol);
     let mut params = Vec::new();
     // Whether any record crosses this adapter by address. Such a function
@@ -443,6 +446,54 @@ fn render_adapter(
 /// through for a by-value call, or handed on as the pointer C asked for.
 /// The record a parameter carries, whether it is behind a pointer, and whether
 /// that pointer is mutable -- an out-parameter the provider writes through.
+/// A getter a domain's `fields` declared: one field read through the borrowed
+/// handle, with no provider call. A scalar is copied out; a pointer to another
+/// domain's record is handed back as that handle; an embedded one as its
+/// address.
+fn render_field_read(
+    interface: &ImportedInterface,
+    routine: &ImportedRoutine,
+    read: &fol_abi::FieldRead,
+) -> Result<String, AdapterError> {
+    let Some(fol_abi::HandleUse { domain, role }) = &routine.handle else {
+        return Err(AdapterError::UnsupportedType {
+            symbol: routine.symbol.clone(),
+            detail: "a field getter without a handle".to_string(),
+        });
+    };
+    // The record read through is the parameter's domain, which is the routine's
+    // own domain only when the field is a scalar.
+    let owner = match (role, interface.types.get(routine.parameters[0].type_id)) {
+        (_, Some(AbiType::OpaqueHandle { name })) => name.clone(),
+        _ => domain.clone(),
+    };
+    let record = handle_pointee_alias(&owner);
+    let field = &read.field;
+    let (return_type, value) = match interface.types.get(routine.result) {
+        Some(AbiType::OpaqueHandle { .. }) if read.by_address => (
+            "*mut core::ffi::c_void".to_string(),
+            format!("core::ptr::addr_of_mut!((*handle.cast::<{record}>()).{field}).cast()"),
+        ),
+        Some(AbiType::OpaqueHandle { .. }) => (
+            "*mut core::ffi::c_void".to_string(),
+            format!("(*handle.cast::<{record}>()).{field}.cast()"),
+        ),
+        _ => {
+            let scalar = rust_scalar(&interface.types, routine.result, &routine.symbol)?;
+            let value = format!("(*handle.cast::<{record}>()).{field} as {scalar}");
+            (scalar, value)
+        }
+    };
+    Ok(format!(
+        "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
+         pub fn {name}(handle: *mut core::ffi::c_void) -> {return_type} {{\n        \
+         // SAFETY: `handle` is a live `{owner}` handle FOL is lending for this call,\n        \
+         // whose pointee is the provider's `{record}`; the read is one field of it.\n        \
+         unsafe {{ {value} }}\n    }}\n",
+        name = rust_param_name(&routine.fol_name),
+    ))
+}
+
 fn record_behind(
     types: &AbiTypeTable,
     type_id: AbiTypeId,
@@ -975,6 +1026,7 @@ mod tests {
                     context_setter_for: None,
                     result_is_function_pointer: false,
                     releases_kept: None,
+                    field_read: None,
                     origin: AbiSourceOrigin::default(),
                 },
                 ImportedRoutine {
@@ -1011,6 +1063,7 @@ mod tests {
                     context_setter_for: None,
                     result_is_function_pointer: false,
                     releases_kept: None,
+                    field_read: None,
                     origin: AbiSourceOrigin::default(),
                 },
             ],

@@ -313,6 +313,7 @@ mod tests {
                     context_setter_for: None,
                     result_is_function_pointer: false,
                     releases_kept: None,
+                    field_read: None,
                     origin: AbiSourceOrigin::default(),
                 })
                 .collect(),

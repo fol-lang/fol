@@ -85,7 +85,7 @@ Three verdicts matter and are not the same:
 | B41 | a `sizeof` array bound (`SDL_Event` padding, glibc `FILE`) | ~~REFUSED~~ **closed (PARC)** | PARC |
 | B42 | glibc `<math.h>`/fortify macro machinery (`__MATHCALLX`, `__REDIRECT`) | ~~REFUSED~~ **closed (PARC)** | PARC |
 | B43 | a dependency needed through a symlink name (`libvulkan.so`) | ~~REFUSED~~ **closed** | FOL |
-| B44 | a Debian/Ubuntu host gcc whose multiarch root nests in `/usr/include` | REFUSED | FOL |
+| B44 | a Debian/Ubuntu host gcc whose multiarch root nests in `/usr/include` | ~~REFUSED~~ **closed** | FOL |
 | B45 | a borrow-only handle held by a program (it was typed linear) | ~~REFUSED~~ **closed** | FOL |
 | B46 | a destroy that takes the handle's address (`T **`) | ~~miscompiled~~ **closed** | FOL |
 | B47 | a pointer to a function typedef in a measured record (certify probe) | ~~REFUSED~~ **closed (LINC)** | LINC |
@@ -95,12 +95,12 @@ Three verdicts matter and are not the same:
 | B51 | an enumerator written as a shift or bitwise expression (`(1u << 3)`, `LOCAL \| REMOTE`) | ~~REFUSED~~ **closed (PARC)** | PARC |
 | B52 | an array parameter (`const git_commit *parents[]`), in a routine or a callback type | ~~REFUSED~~ **closed (LINC)** | LINC |
 | B53 | a tagged union behind a pointer (`SDL_PollEvent(SDL_Event *)`) | ~~unusable~~ **closed** | FOL |
-| B54 | `#pragma GCC push_options`/`pop_options` in the x86 intrinsics headers `SDL.h` reaches | REFUSED (avoided with `SDL_DISABLE_*INTRIN_H`) | PARC |
+| B54 | `#pragma GCC push_options`/`pop_options` in the x86 intrinsics headers `SDL.h` reaches | ~~REFUSED~~ **closed (PARC)** | PARC |
 | B55 | a computed include (`#include FT_FREETYPE_H`) | ~~REFUSED~~ **closed (PARC)** | PARC |
 | B56 | an enum whose body `#include`s its enumerators (FreeType's error list) | ~~contract violation~~ **closed (PARC)** | PARC |
 | B57 | enumerators from character constants cast through a typedef (`FT_ENC_TAG`) | ~~REFUSED~~ **closed (PARC)** | PARC |
 | B58 | a borrow-only domain whose `record` is named by its pointer typedef (`FT_CharMap`) | ~~REFUSED~~ **closed** | FOL |
-| B59 | reading a public field of a handle's record (`face->num_glyphs`) | REFUSED | FOL |
+| B59 | reading a public field of a handle's record (`face->num_glyphs`) | ~~REFUSED~~ **closed** | FOL |
 | B60 | a caller-filled struct of callbacks (`FT_Outline_Funcs`) | binds, callbacks not installable | FOL |
 | B61 | several pointer/length pairs in one routine (`crypto_generichash`) | ~~REFUSED~~ **closed** | FOL |
 | B62 | `#pragma pack` anywhere in a header rejected the whole package | ~~REFUSED~~ **closed (PARC)** | PARC |
@@ -949,13 +949,35 @@ passed as spelled; LINC canonicalizes for identity itself. Guard:
 `fol_binds_a_provider_whose_dependency_is_needed_through_a_symlink` in
 `test/v4_c_versioned.rs`.
 
-**B44 (recorded, not fixed) -- a host gcc with a nested multiarch root.** On a
+**B44 (FOL) -- a host gcc with a nested multiarch root.** On a
 Debian/Ubuntu host outside the dev shell, `gcc` searches
 `/usr/include/x86_64-linux-gnu` and `/usr/include`, one inside the other, and
-`--host-system-headers` turns each into its own PARC mapping rule, which PARC
+`--host-system-headers` turned each into its own PARC mapping rule, which PARC
 refuses as ambiguous ("path mapping rules overlap"). The Nix toolchain never
-nests its roots, so the gate does not see it; a bind run with the distribution
-compiler does.
+nests its roots, so the gate did not see it; a bind run with the distribution
+compiler did. A root inside another (or repeated) now keeps its place in the
+search order but takes no mapping rule of its own: its files are named through
+the outer root (`system3/x86_64-linux-gnu/bits/...`). libsodium binds and runs
+with Ubuntu's gcc 15 outside the dev shell, recording all four of its roots.
+Guard: `accepts_a_system_root_nested_inside_another` in `fol-interop`'s
+`source.rs`, which fails with PARC's duplicate/overlap refusal without it.
+
+**B54 (PARC) -- GCC code-generation pragmas.** The x86 intrinsics headers
+`SDL.h` reaches wrap their inline definitions in `#pragma GCC push_options` /
+`target("avx2")` / `pop_options`, which PARC treated as an unknown pragma and
+used to force the package partial. They choose the instruction set and
+optimisation level of the code compiled after them; no record layout depends on
+them, and the one calling convention `target` can move -- a vector-typed
+parameter -- is refused by its own type. They are now recorded as informational
+(`PARC-P2105`), like the diagnostic family. Binding `SDL.h` without SDL's
+`SDL_DISABLE_*INTRIN_H` opt-out then worked but took 2m49s (release) against 5s,
+and a stack sample put every moment in `map_generated_range`: remapping each
+declaration scanned every trace segment, quadratic in the preprocessed size. The
+segments are written in output order, so the first candidate is now found by
+bisection; the same SDL bind takes 9s and produces the byte-identical manifest.
+The SDL probe runs without the defines. Guards: PARC's
+`diagnostic_only_pragmas_are_recorded_without_forcing_partial` (the intrinsics
+shape, and a vector-typed routine under `target` still refused at completion).
 
 Running the B42-gated libraries -- not only binding them -- found two more
 defects that bind-and-mount could not.
@@ -1189,6 +1211,23 @@ expose its scalar fields read-only. **B60** -- `FT_Outline_Decompose` binds, but
 function-pointer fields cross only as address tokens, so no FOL closure can be
 installed in them. It is the inverse of a kept callback: a vtable of closures
 sharing the routine's `user` context.
+
+**B59 (FOL) -- a handle's public fields.** A `[handle.X]` table may list
+`fields` (and must then name its `record`, which the scan asks for by name --
+the tag or a typedef of it, through one pointer). Each becomes a routine
+`X_<field>` that borrows the handle and has no provider symbol behind it: the
+adapter reads the field (`ImportedRoutine.field_read`, manifest `"field_read"`
+only when set). A scalar is copied out; a pointer to another domain's record is
+handed back as that domain's handle, and an embedded record as a handle to its
+address -- for a **borrow-only** domain only, because what a record points at
+is the provider's to free. A domain whose fields are read is no longer kept
+opaque by the selection, so its record projects in full. The FreeType probe now
+reads `num_glyphs` (3506), `units_per_EM` (2048), `face->glyph`, and
+`slot->outline`'s `n_contours`/`n_points` (2, 19) for `A` -- each matching a C
+program reading the same fields. Guards: `examples/v4_c_handle_fields` in the
+handle lane (`a_handles_public_fields_are_read_through_a_borrowed_handle`) and
+six `handle_*field*` rows in `v4_c_shapes.rs` (a domain with a destroy, a
+missing field, a pointer to a scalar, and `fields` without `record` refused).
 
 
 The ninth campaign library (libsodium) was planned as the baseline that would

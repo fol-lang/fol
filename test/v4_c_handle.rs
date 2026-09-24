@@ -503,3 +503,35 @@ fn a_getter_handle_needs_no_release_and_a_destroy_can_take_the_address() {
         "the widget should read 42 and be freed through its address:\n{output}"
     );
 }
+
+/// A handle's public fields, read through a borrowed handle (B59).
+///
+/// FreeType's `face->num_glyphs` and `face->glyph->outline` are the shape. The
+/// overlay's `fields` mounts one getter per field: a scalar copied out, a
+/// pointer to a record the widget owns handed back as a borrow-only handle,
+/// and a record embedded in the widget handed back by address. The printed 7
+/// needs all six reads right; without the getters the program does not build.
+#[test]
+fn a_handles_public_fields_are_read_through_a_borrowed_handle() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        eprintln!("skipping: no C toolchain for the handle slice");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_handle_fields");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let root = stage(fixture.path(), "v4_c_handle_fields", &compiler);
+
+    let (ok, output) = bind(&root, &compiler, &temp);
+    assert!(ok, "binding the widget's fields should succeed:\n{output}");
+    assert!(
+        output.contains("bound 9 routine(s)"),
+        "the producer, the destroy, and seven field getters:\n{output}"
+    );
+
+    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
+    assert!(ok, "the field-reading program should run:\n{output}");
+    assert!(
+        output.lines().any(|line| line.trim() == "7"),
+        "every field should read back what the provider wrote:\n{output}"
+    );
+}

@@ -400,7 +400,19 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
         .map(|overlay| {
             overlay
                 .handles()
+                .filter(|domain| domain.fields.is_empty())
                 .map(|domain| domain.name.clone())
+                .collect()
+        })
+        .unwrap_or_default();
+    // A domain whose fields FOL reads needs its record's layout.
+    let readable_records: std::collections::BTreeSet<String> = overlay
+        .as_ref()
+        .map(|overlay| {
+            overlay
+                .handles()
+                .filter(|domain| !domain.fields.is_empty())
+                .filter_map(|domain| domain.record.clone())
                 .collect()
         })
         .unwrap_or_default();
@@ -410,6 +422,7 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
         toolchain.target(),
         wanted.as_ref(),
         &opaque_handles,
+        &readable_records,
         &search,
     )?;
     // The same list the bind resolved against, in the same order: a build that

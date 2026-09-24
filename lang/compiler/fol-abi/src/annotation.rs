@@ -139,6 +139,10 @@ pub struct HandleDomain {
     /// own -- expat's `XML_SetUserData`. FOL owns the slot: it installs the
     /// keeper's address there, and the routine is not callable from FOL.
     pub context_setter: Option<String>,
+    /// Record fields a program may read through a borrowed handle, each
+    /// mounted as a routine `<domain>_<field>`. Only a field whose value FOL
+    /// can copy, or one naming another borrow-only domain, is accepted.
+    pub fields: Vec<String>,
 }
 
 /// A routine's synchronous callback, named by the overlay.
@@ -292,6 +296,7 @@ struct RawHandleDomain {
     destroy: Option<String>,
     record: Option<String>,
     context_setter: Option<String>,
+    fields: Vec<String>,
 }
 
 /// One selected declaration.
@@ -945,6 +950,20 @@ impl<'a> Parser<'a> {
 
         let symbol = match table {
             Table::Handle(domain) => {
+                // The record fields FOL may read through a borrowed handle of
+                // this domain, each as a routine of its own.
+                if key == "fields" {
+                    let names =
+                        parse_string_array(value).ok_or(AnnotationError::MalformedLine { line })?;
+                    if let Some(bad) = names.iter().find(|name| !is_c_identifier(name)) {
+                        return Err(AnnotationError::InvalidSymbol {
+                            line,
+                            symbol: bad.clone(),
+                        });
+                    }
+                    self.handles.entry(domain).or_default().fields.extend(names);
+                    return Ok(());
+                }
                 if key != "destroy" && key != "record" && key != "context_setter" {
                     return Err(AnnotationError::UnknownKey {
                         line,
@@ -1177,6 +1196,7 @@ impl<'a> Parser<'a> {
                 destroy,
                 record,
                 context_setter,
+                fields,
             } = raw;
             // One of the two, because either alone identifies the type: a
             // destroy's pointee is the domain's record, and a borrow-only
@@ -1187,6 +1207,15 @@ impl<'a> Parser<'a> {
                     key: "destroy",
                 });
             }
+            // A domain whose fields are read needs its record's definition,
+            // which the scan asks for by name -- a destroy's pointee is only
+            // learned after it.
+            if !fields.is_empty() && record.is_none() {
+                return Err(AnnotationError::MissingKey {
+                    symbol: name.clone(),
+                    key: "record",
+                });
+            }
             handles.insert(
                 name.clone(),
                 HandleDomain {
@@ -1194,6 +1223,7 @@ impl<'a> Parser<'a> {
                     destroy,
                     record,
                     context_setter,
+                    fields,
                 },
             );
         }

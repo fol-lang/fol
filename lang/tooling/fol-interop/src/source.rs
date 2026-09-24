@@ -28,6 +28,7 @@ pub(crate) fn scan_complete_header(
     target: &TargetSpec,
     wanted: Option<&BTreeSet<String>>,
     opaque_handles: &BTreeSet<String>,
+    readable_records: &BTreeSet<String>,
     search: &HeaderSearch,
 ) -> Result<CompleteSourcePackage, InteropSourceError> {
     let root = canonical_directory(package_root)?;
@@ -42,17 +43,31 @@ pub(crate) fn scan_complete_header(
     // not do the one thing it exists for. `sqlite3.h` includes `<stdarg.h>`,
     // which is how this surfaced.
     let mut rules = vec![PathMappingRule::try_new(&root, "package")?];
-    let mut system_roots = Vec::new();
-    for (index, include) in search.system_include_roots.iter().enumerate() {
-        let directory = canonical_directory(Path::new(include))?;
+    let system_roots = search
+        .system_include_roots
+        .iter()
+        .map(|include| canonical_directory(Path::new(include)))
+        .collect::<Result<Vec<_>, _>>()?;
+    for (index, directory) in system_roots.iter().enumerate() {
+        // A root inside another -- a Debian gcc searches
+        // `/usr/include/x86_64-linux-gnu` and `/usr/include` -- is already
+        // covered by the outer root's rule, and a second rule over the same
+        // files is one PARC refuses as ambiguous. It stays an include root;
+        // only its identity comes from the outer one. A repeated root is the
+        // same case.
+        let covered = system_roots.iter().enumerate().any(|(other, outer)| {
+            other != index && directory.starts_with(outer) && (directory != outer || other < index)
+        });
+        if covered {
+            continue;
+        }
         // Numbered rather than named after the directory: a logical path is
         // recorded in the manifest, and a store path would make the identity
         // machine-specific.
         rules.push(PathMappingRule::try_new(
-            &directory,
+            directory,
             format!("system{index}"),
         )?);
-        system_roots.push(directory);
     }
     // A root may reach files through a symlinked subdirectory whose real
     // path is elsewhere -- Nix's glibc reaches the kernel's `<linux/*.h>`
@@ -194,6 +209,29 @@ pub(crate) fn scan_complete_header(
                     continue;
                 }
                 roots.push(declaration.id);
+            }
+            // A record whose fields are read through a handle is asked for by
+            // name: it is reached only through a pointer, if at all -- a face's
+            // glyph slot hangs off the face -- so no routine's closure grants
+            // its definition. The name may be the tag or a typedef of it --
+            // `FT_Outline`, or a handle's own pointer typedef.
+            let package = report.package();
+            for name in readable_records {
+                let Some(record_id) = readable_record(package, name) else {
+                    continue;
+                };
+                let Some(declaration) = package.declaration(record_id) else {
+                    continue;
+                };
+                let SourceDeclarationKind::Record(record) = &declaration.kind else {
+                    continue;
+                };
+                if record.completeness == RecordCompleteness::Complete
+                    && declaration.support.is_supported()
+                    && !roots.contains(&declaration.id)
+                {
+                    roots.push(declaration.id);
+                }
             }
             // Every typedef naming a selected record joins too, spelled by a
             // routine or not: a program names the record the way the header's
@@ -726,6 +764,45 @@ pub(crate) fn named_file(path: &Path) -> Result<PathBuf, InteropSourceError> {
 
 /// Everything the scan recorded that kept the package from being complete,
 /// each with the header line it came from.
+/// The record a readable domain names: its tag, or a typedef of it through at
+/// most one pointer (`typedef struct FT_FaceRec_ *FT_Face`).
+fn readable_record(
+    package: &parc::contract::SourcePackage,
+    name: &str,
+) -> Option<parc::contract::DeclarationId> {
+    let named = package.declarations().iter().find(|declaration| {
+        declaration
+            .name
+            .as_ref()
+            .is_some_and(|candidate| candidate.normalized == name)
+            && matches!(
+                declaration.kind,
+                SourceDeclarationKind::Record(_) | SourceDeclarationKind::TypeAlias(_)
+            )
+    })?;
+    let mut current = match &named.kind {
+        SourceDeclarationKind::Record(_) => return Some(named.id),
+        SourceDeclarationKind::TypeAlias(alias) => &alias.target,
+        _ => return None,
+    };
+    let mut pointer_seen = false;
+    for _ in 0..=package.declarations().len() {
+        match &current.kind {
+            CTypeKind::RecordRef(record) => return Some(*record),
+            CTypeKind::Pointer(target) if !pointer_seen => {
+                pointer_seen = true;
+                current = target;
+            }
+            CTypeKind::AliasRef(next) => match &package.declaration(*next)?.kind {
+                SourceDeclarationKind::TypeAlias(alias) => current = &alias.target,
+                _ => return None,
+            },
+            _ => return None,
+        }
+    }
+    None
+}
+
 fn scan_reasons(package: &parc::contract::SourcePackage) -> Vec<String> {
     let mut reasons: Vec<_> = package
         .diagnostics()
@@ -895,6 +972,7 @@ mod tests {
             &crate::toolchain::tests::synthetic_target(),
             None,
             &std::collections::BTreeSet::new(),
+            &std::collections::BTreeSet::new(),
             &HeaderSearch::default(),
         )
         .unwrap_err();
@@ -919,6 +997,7 @@ mod tests {
             &outside,
             &crate::toolchain::tests::synthetic_target(),
             None,
+            &std::collections::BTreeSet::new(),
             &std::collections::BTreeSet::new(),
             &HeaderSearch::default(),
         )
@@ -954,6 +1033,7 @@ mod tests {
             &linked,
             &crate::toolchain::tests::synthetic_target(),
             None,
+            &std::collections::BTreeSet::new(),
             &std::collections::BTreeSet::new(),
             &HeaderSearch::default(),
         )
@@ -991,6 +1071,7 @@ mod tests {
             &header,
             &crate::toolchain::tests::synthetic_target(),
             None,
+            &std::collections::BTreeSet::new(),
             &std::collections::BTreeSet::new(),
             &search,
         )
@@ -1034,6 +1115,7 @@ mod tests {
             &package.join("header.h"),
             &crate::toolchain::tests::synthetic_target(),
             None,
+            &std::collections::BTreeSet::new(),
             &std::collections::BTreeSet::new(),
             &search,
         );
@@ -1091,6 +1173,7 @@ mod tests {
             &crate::toolchain::tests::synthetic_target(),
             None,
             &std::collections::BTreeSet::new(),
+            &std::collections::BTreeSet::new(),
             &search,
         );
         fs::remove_dir_all(&scratch).unwrap();
@@ -1105,6 +1188,74 @@ mod tests {
                 .iter()
                 .any(|file| file.logical_path.ends_with("limits.h")),
             "the symlinked header should have a logical identity"
+        );
+    }
+
+    /// A Debian/Ubuntu gcc searches `/usr/include/x86_64-linux-gnu` before
+    /// `/usr/include`, one inside the other. Each got its own mapping rule and
+    /// PARC refused the overlap ("path mapping rules overlap"), so a bind with
+    /// the distribution compiler never started. The nested root keeps its
+    /// place in the search and takes its identity from the outer one.
+    #[test]
+    fn accepts_a_system_root_nested_inside_another() {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let scratch = std::env::temp_dir().join(format!(
+            "fol-interop-nested-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        let package = scratch.join("package");
+        let usr_include = scratch.join("usr").join("include");
+        let multiarch = usr_include.join("x86_64-linux-gnu");
+        fs::create_dir_all(&package).unwrap();
+        fs::create_dir_all(multiarch.join("bits")).unwrap();
+        fs::write(
+            multiarch.join("bits").join("width.h"),
+            b"#define WIDTH 64\n",
+        )
+        .unwrap();
+        fs::write(usr_include.join("outer.h"), b"#include <bits/width.h>\n").unwrap();
+        fs::write(
+            package.join("header.h"),
+            b"#include <outer.h>\nint inside(int value[WIDTH]);\n",
+        )
+        .unwrap();
+
+        let search = HeaderSearch {
+            system_include_roots: vec![
+                multiarch.display().to_string(),
+                usr_include.display().to_string(),
+                multiarch.display().to_string(),
+            ],
+            ..HeaderSearch::default()
+        };
+        let scanned = scan_complete_header(
+            &package,
+            &package.join("header.h"),
+            &crate::toolchain::tests::synthetic_target(),
+            None,
+            &std::collections::BTreeSet::new(),
+            &std::collections::BTreeSet::new(),
+            &search,
+        );
+        fs::remove_dir_all(&scratch).unwrap();
+
+        let scanned = scanned.unwrap_or_else(|error| {
+            panic!("a system root nested inside another should scan: {error}")
+        });
+        assert!(
+            scanned
+                .source()
+                .files()
+                .iter()
+                .any(|file| file.logical_path == "system1/x86_64-linux-gnu/bits/width.h"),
+            "the nested root's header should take the outer root's identity: {:?}",
+            scanned
+                .source()
+                .files()
+                .iter()
+                .map(|file| &file.logical_path)
+                .collect::<Vec<_>>()
         );
     }
 }

@@ -29,7 +29,7 @@ pub use compat::{
 };
 pub use import::{
     scalar_for_measured_float, scalar_for_measured_integer, verify_effects, verify_status_mapping,
-    CapabilityModel, ImportRejection, ImportedInterface, ImportedRoutine,
+    CapabilityModel, FieldRead, ImportRejection, ImportedInterface, ImportedRoutine,
 };
 pub use import_manifest::{
     canonical_import_interface_json, ImportInclude, ImportManifest, ImportManifestError,
