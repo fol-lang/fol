@@ -169,6 +169,7 @@ fn inject_one(program: &mut ResolvedProgram, interface: &ImportedInterface) {
                 alias: interface.alias.clone(),
                 name: name.to_string(),
                 field_order: fields.iter().map(|field| field.name.clone()).collect(),
+                align: interface.record_alignment(name),
             },
         );
         record_symbols.insert(name.to_string(), symbol_id);

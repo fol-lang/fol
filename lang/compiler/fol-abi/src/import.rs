@@ -310,7 +310,7 @@ impl ImportedInterface {
             .types
             .iter()
             .filter_map(|(_, ty)| match ty {
-                crate::types::AbiType::Record { name, fields } => {
+                crate::types::AbiType::Record { name, fields, .. } => {
                     Some((name.as_str(), fields.as_slice()))
                 }
                 _ => None,
@@ -319,6 +319,15 @@ impl ImportedInterface {
         shapes.sort_by_key(|(name, _)| *name);
         shapes.dedup_by_key(|(name, _)| *name);
         shapes
+    }
+
+    /// The alignment in bytes a record declares beyond its fields' own, which
+    /// FOL's storage for it has to reproduce.
+    pub fn record_alignment(&self, record: &str) -> Option<u64> {
+        self.types.iter().find_map(|(_, ty)| match ty {
+            crate::types::AbiType::Record { name, align, .. } if name == record => *align,
+            _ => None,
+        })
     }
 
     /// Every symbol this interface requires the provider to define.

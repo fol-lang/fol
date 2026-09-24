@@ -148,6 +148,13 @@ const SHAPES: &[Shape] = &[
         documented_as: &["Two shapes are imported"],
         retired: &[],
     },
+    // B63: libsodium's hash state, packed and aligned past its fields.
+    Shape {
+        example: "v4_c_aligned_state",
+        kind: Kind::Crossing,
+        documented_as: &["a record aligned past its fields"],
+        retired: &[],
+    },
     // A record the provider fills through a mutable out-parameter.
     Shape {
         example: "v4_c_out_record",

@@ -171,6 +171,9 @@ pub struct ForeignRecordBinding {
     /// order they were written in. A record mounted from a header is emitted
     /// with C's layout, so that order has to survive to the backend.
     pub field_order: Vec<String>,
+    /// The alignment in bytes the C declaration raises the record to, which
+    /// FOL's struct for it must match.
+    pub align: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

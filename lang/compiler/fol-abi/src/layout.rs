@@ -94,7 +94,12 @@ fn scalar_bytes(scalar: AbiScalar) -> u64 {
 
 /// Lay out one record in source field order.
 pub fn record_layout(table: &AbiTypeTable, id: AbiTypeId) -> Result<RecordLayout, LayoutError> {
-    let AbiType::Record { name, fields } = table.get(id).ok_or(LayoutError::UnknownType)? else {
+    let AbiType::Record {
+        name,
+        fields,
+        align: raised,
+    } = table.get(id).ok_or(LayoutError::UnknownType)?
+    else {
         return Err(LayoutError::Unsized { kind: "non-record" });
     };
 
@@ -117,6 +122,10 @@ pub fn record_layout(table: &AbiTypeTable, id: AbiTypeId) -> Result<RecordLayout
         offset += size;
         used += size;
         align = align.max(field_align);
+    }
+    // A declared alignment only ever raises the fields' own.
+    if let Some(raised) = raised {
+        align = align.max(*raised);
     }
 
     // Round the total up so an array of these stays aligned.
@@ -154,6 +163,7 @@ mod tests {
         let id = table.intern(AbiType::Record {
             name: "Demo".to_string(),
             fields: entries,
+            align: None,
         });
         (table, id)
     }
@@ -244,6 +254,7 @@ mod tests {
                 name: "value".to_string(),
                 type_id: i64_id,
             }],
+            align: None,
         });
         let outer = table.intern(AbiType::Record {
             name: "Outer".to_string(),
@@ -257,12 +268,31 @@ mod tests {
                     type_id: inner,
                 },
             ],
+            align: None,
         });
 
         let layout = record_layout(&table, outer).expect("layout");
         assert_eq!(layout.align, 8, "the nested record raises the alignment");
         assert_eq!(layout.fields[1].offset, 8);
         assert_eq!(layout.size, 16);
+    }
+
+    #[test]
+    fn a_declared_alignment_raises_the_alignment_and_pads_the_size() {
+        let mut table = AbiTypeTable::new();
+        let wide = table.intern_int(fol_types::IntWidth::U64);
+        let state = table.intern(AbiType::Record {
+            name: "HashState".to_string(),
+            fields: vec![AbiField {
+                name: "opaque".to_string(),
+                type_id: wide,
+            }],
+            align: Some(64),
+        });
+
+        let layout = record_layout(&table, state).expect("layout");
+        assert_eq!(layout.align, 64);
+        assert_eq!(layout.size, 64, "8 bytes round up to the next 64");
     }
 
     #[test]

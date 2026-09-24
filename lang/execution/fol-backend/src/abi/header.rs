@@ -166,7 +166,7 @@ fn render_record_definitions(table: &AbiTypeTable) -> String {
             out.push_str(&render_entry_definition(table, name, variants));
             continue;
         }
-        let AbiType::Record { name, fields } = ty else {
+        let AbiType::Record { name, fields, .. } = ty else {
             continue;
         };
         let struct_name = c_struct_name(name);

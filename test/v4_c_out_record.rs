@@ -198,3 +198,19 @@ fn a_provider_fills_a_tagged_union_fol_owns() {
         "the provider's writes should reach the union FOL passed:\n{output}"
     );
 }
+
+/// libsodium's hash-state shape: a state declared under `#pragma pack(1)` and
+/// raised to `aligned(64)`, built with an empty initializer and handed to a
+/// provider that refuses any address not 64-byte aligned. The printed 7 needs
+/// the init accepted and both updates folded into the state.
+#[test]
+fn a_state_aligned_past_its_fields_reaches_the_provider_aligned() {
+    let Some((ok, output)) = build_bind_and_run("v4_c_aligned_state", "digest") else {
+        return;
+    };
+    assert!(ok, "the aligned-state program should run:\n{output}");
+    assert!(
+        output.lines().any(|line| line.trim() == "7"),
+        "the provider should accept FOL's state as 64-byte aligned:\n{output}"
+    );
+}

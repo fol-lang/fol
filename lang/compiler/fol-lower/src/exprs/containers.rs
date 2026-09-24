@@ -424,8 +424,28 @@ pub(crate) fn lower_container_literal(
     elements: &[AstNode],
 ) -> Result<LoweredValue, LoweringError> {
     // A brace literal with an expected record type is positional record
-    // initialization; values bind to fields in declaration order.
+    // initialization; values bind to fields in declaration order. An empty
+    // one for an imported record names no field, so every field defaults.
     if let Some(type_id) = expected_type {
+        if elements.is_empty()
+            && matches!(
+                type_table.get(type_id),
+                Some(crate::LoweredType::ForeignRecord { .. })
+            )
+        {
+            return lower_record_initializer(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                expected_type,
+                &[],
+            );
+        }
         if matches!(
             type_table.get(type_id),
             Some(crate::LoweredType::Record { .. })

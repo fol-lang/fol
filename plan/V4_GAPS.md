@@ -104,7 +104,7 @@ Three verdicts matter and are not the same:
 | B60 | a caller-filled struct of callbacks (`FT_Outline_Funcs`) | binds, callbacks not installable | FOL |
 | B61 | several pointer/length pairs in one routine (`crypto_generichash`) | ~~REFUSED~~ **closed** | FOL |
 | B62 | `#pragma pack` anywhere in a header rejected the whole package | ~~REFUSED~~ **closed (PARC)** | PARC |
-| B63 | an aligned struct (`struct __attribute__((aligned(64))) tag {...}`, libsodium's hash states) | REFUSED | PARC |
+| B63 | an aligned struct (`struct __attribute__((aligned(64))) tag {...}`, libsodium's hash states) | ~~REFUSED~~ **closed (PARC, LINC, GERC, FOL)** | PARC, LINC, GERC, FOL |
 | B64 | a callback kept by a record the caller owns (`uv_timer_start(uv_timer_t *, cb)`) | ~~REFUSED~~ **closed** | FOL |
 | B65 | a record whose callback field takes a pointer to its own alias, held by value (`uv_signal_t` in `uv_loop_t`) | ~~false alias cycle~~ **closed (LINC, GERC)** | LINC, GERC |
 | B66 | releasing a closure kept by a caller-owned record (it has no destroy) | ~~leaked~~ **closed** | FOL |
@@ -1225,15 +1225,46 @@ written from four read, summing to 19, and to 107 when the control test grows th
 input -- plus `two_buffer_pairs` in `v4_c_shapes.rs` and the pairing and manifest
 tests in `fol-abi`.
 
-**B63 (recorded) -- an aligned struct.** libsodium's streaming API
+**B63 (PARC, LINC, GERC, FOL) -- an aligned struct.** libsodium's streaming API
 (`crypto_generichash_init`/`update`/`final`) takes a
 `crypto_generichash_state`, declared `typedef struct CRYPTO_ALIGN(64) ... { unsigned
-char opaque[384]; }`, where `CRYPTO_ALIGN(64)` is `__attribute__((aligned(64)))`
-between `struct` and the tag. PARC's grammar does not accept an attribute there
-(the declaration is lost to recovery), and `aligned` is deliberately unmodeled --
-it changes the layout LINC measures and the alignment FOL's own storage would
-need. Closing it is a record-alignment slice through PARC, LINC, GERC
-(`repr(align)`), and FOL, so the probe uses the one-shot hash.
+char opaque[384]; }` under `#pragma pack(push, 1)`, where `CRYPTO_ALIGN(64)` is
+`__attribute__((aligned(64)))` between `struct` and the tag. It now runs: the
+probe feeds `"a"` then `"bc"` through a FOL-owned state and gets BLAKE2b-256
+of `"abc"`. Five layers:
+
+- **PARC** accepts attributes between the keyword and the tag, and models
+  `aligned(N)` (a power-of-two constant, `sizeof` folded) as
+  `SourceRecord.alignment_bytes`; any other attribute there is recorded as
+  written, so an unmodeled one still refuses at completion. `#pragma pack(N)`
+  is no longer a refusal (B62's E2104): the traced preprocessor keeps the
+  width, and a record whose definition lies inside one packed range carries it
+  as `packing_bytes`. A record the packing changes *inside of* is still refused.
+- **LINC** renders both into its probe -- `struct __attribute__((aligned(N)))`
+  and a `#pragma pack(push, N)`/`pop` around the definition -- so what it
+  measures is the record the header declares. By value, an over-aligned
+  record stays refused by the SysV classifier (alignment past an eightbyte);
+  libsodium passes its state by pointer.
+- **GERC** infers `repr(C, align(N))` from the measured layout when the
+  measured alignment exceeds every field's (`forced_alignment_bits`, never
+  with packing), the same way it already inferred `packed(N)`.
+- **FOL** carries the alignment as `AbiType::Record.align` (manifest `"align"`,
+  written only when set), through the resolver's binding and the lowered
+  `ForeignRecord`, to `#[repr(C, align(N))]` on FOL's own struct; the existing
+  size/alignment/offset assertions against GERC's struct check it. A record
+  packing actually narrows is refused by FOL (`has a packed layout`). An empty
+  `{}` initializer for an imported record defaults every field -- the state's
+  one field is 384 bytes FOL has no reason to spell.
+
+Guards: PARC's `an_aligned_struct_attribute_is_the_records_alignment` and
+`a_pack_pragma_sets_the_width_of_the_records_it_spans`; LINC's aggregate-closure
+fixture (`linc_hash_state`, `linc_packed`); GERC's `infer_representation` unit
+cases and h5 `certify_over_aligned_record`; FOL's
+`a_declared_alignment_raises_the_alignment_and_pads_the_size`, the manifest
+round-trip, `aligned_record_under_pack` / `pragma_packed_record_parameter` /
+`pragma_pack_inside_a_record` in `v4_c_shapes.rs`, and `examples/v4_c_aligned_state`,
+whose provider refuses any state not 64-byte aligned -- it fails to build
+without the backend's `repr(align)` (the size and alignment assertions fire).
 
 
 The tenth and last campaign library (libuv, 1.51.0) **runs**: `uv_default_loop`

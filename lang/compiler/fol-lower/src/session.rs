@@ -245,6 +245,7 @@ fn translate_checked_type(
             if let Some(binding) = program.resolved().foreign_record(symbol) {
                 let alias = binding.alias.clone();
                 let record_name = binding.name.clone();
+                let align = binding.align;
                 let mut fields = Vec::new();
                 if let Some(CheckedType::Record { fields: declared }) = program
                     .typed_symbol(symbol)
@@ -267,6 +268,7 @@ fn translate_checked_type(
                     alias,
                     name: record_name,
                     fields,
+                    align,
                 });
                 cache.insert(cache_key.clone(), Some(lowered));
                 return Ok(lowered);

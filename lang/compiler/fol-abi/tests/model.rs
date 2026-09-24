@@ -98,6 +98,7 @@ fn record_field_order_is_preserved_in_the_canonical_encoding() {
                 type_id: int,
             },
         ],
+        align: None,
     });
     let _ = record;
 
@@ -374,6 +375,7 @@ fn a_manifest_round_trips_through_its_canonical_text() {
                 type_id: boolean,
             },
         ],
+        align: None,
     });
     let entry = types.intern(AbiType::Entry {
         name: "Shade".to_string(),

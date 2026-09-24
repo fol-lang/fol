@@ -1,0 +1,45 @@
+// A caller-owned state the C header aligns past its fields.
+//
+// `digest_state` is libsodium's hash-state shape: declared under
+// `#pragma pack(1)`, raised to `aligned(64)`, and holding nothing but bytes
+// FOL never reads. FOL's struct for it carries the same 64-byte alignment,
+// so the address `digest_init` receives is one the provider accepts -- it
+// refuses any other. With no field worth naming, the state is built with an
+// empty initializer: every field defaults, and the provider fills it.
+//
+// The printed 7 needs the init accepted and both updates folded in: a sum
+// of 10 over 4 bytes.
+
+use std: pkg = {"std"};
+use dg: pkg = {"digest"};
+
+fun[] main(): int = {
+    var state: dg::digest_state = {};
+    var started: i32 = dg::digest_init([mut, bor]state);
+    var first: vec[u8] = {1, 2, 3};
+    var second: vec[u8] = {4};
+    var fed: i32 = dg::digest_update([mut, bor]state, [bor]first);
+    var fed_more: i32 = dg::digest_update([mut, bor]state, [bor]second);
+    var out: vec[u8] = {0, 0};
+    var finished: i32 = dg::digest_final([mut, bor]state, [mut, bor]out);
+
+    var sum: u8 = 10;
+    var count: u8 = 4;
+    var marker: int = 1;
+    when(started) {
+        is(0) {
+            when(.eq(out[0], sum)) {
+                case(true) {
+                    when(.eq(out[1], count)) {
+                        case(true) { marker = 7; }
+                        * { marker = 3; }
+                    };
+                }
+                * { marker = 2; }
+            };
+        }
+        * { marker = 1; }
+    };
+    var shown: int = std::io::echo_int(marker);
+    return 0;
+};

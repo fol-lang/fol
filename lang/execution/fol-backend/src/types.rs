@@ -541,7 +541,9 @@ pub fn render_record_definition(
     // Only imported records: FOL's own are Rust's to lay out, and pinning them
     // would forbid rearrangements the language is entitled to make.
     let (layout, layout_assertion) = match type_table.get(type_decl.runtime_type) {
-        Some(fol_lower::LoweredType::ForeignRecord { alias, name, .. }) => {
+        Some(fol_lower::LoweredType::ForeignRecord {
+            alias, name, align, ..
+        }) => {
             // Checked, not argued. `repr(C)` plus declaration order should
             // reproduce what GERC measured, and "should" is not a thing to
             // hand C an address on: this compares the two real types and fails
@@ -583,9 +585,15 @@ pub fn render_record_definition(
                  \"imported record '{name}' does not have the alignment the C header measured\"\n);\n\
                  {offsets}"
             );
-            ("#[repr(C)]\n", assertion)
+            // A raised C alignment is reproduced, or the provider could read
+            // a FOL value the C compiler assumed was more aligned than it is.
+            let repr = match align {
+                Some(bytes) => format!("#[repr(C, align({bytes}))]\n"),
+                None => "#[repr(C)]\n".to_string(),
+            };
+            (repr, assertion)
         }
-        _ => ("", String::new()),
+        _ => (String::new(), String::new()),
     };
     Ok(format!(
         "{derives}\n{layout}pub struct {type_name} {{\n{rendered_fields}\n}}\n{default_impl}{layout_assertion}"

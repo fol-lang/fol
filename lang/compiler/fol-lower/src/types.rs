@@ -70,6 +70,8 @@ pub enum LoweredType {
         name: String,
         /// Declaration order, which is what decides the C offsets.
         fields: Vec<(String, LoweredTypeId)>,
+        /// A raised C alignment in bytes, rendered as `repr(align)`.
+        align: Option<u64>,
     },
     Array {
         element_type: LoweredTypeId,

@@ -1866,7 +1866,16 @@ fn project_record(
     shapes.in_progress.borrow_mut().pop();
     let fields = projected?;
 
-    Ok(types.intern(AbiType::Record { name, fields }))
+    // A measured alignment past the fields' own -- `aligned(64)` -- is kept, so
+    // FOL's storage for the record is aligned like the provider's.
+    let align = record
+        .forced_alignment_bits()
+        .map(|bits| u64::from(bits) / 8);
+    Ok(types.intern(AbiType::Record {
+        name,
+        fields,
+        align,
+    }))
 }
 
 /// The union a pointer points straight at, if it does.
@@ -1976,7 +1985,11 @@ fn project_union_record(
             align
         )));
     }
-    Ok(types.intern(AbiType::Record { name, fields }))
+    Ok(types.intern(AbiType::Record {
+        name,
+        fields,
+        align: None,
+    }))
 }
 
 /// The field walk, split out so the cycle guard above is released on every

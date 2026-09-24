@@ -466,17 +466,32 @@ const SHAPES: &[Shape] = &[
         header: "void probe(int32_t h);",
         defs: "void probe(int32_t h){ (void)h; }" },
     // libsodium packs its hash states: a routine that reaches no packed record
-    // is not refused over one elsewhere in the header, and one that does is.
+    // is not refused over one elsewhere in the header. One that reaches a
+    // record packing actually narrows is refused by FOL, whose fields must be
+    // addressable; a pack changing inside a definition is refused by PARC.
     Shape { name: "pragma_pack_elsewhere_in_the_header", verdict: Verdict::Binds,
         overlay: INFALLIBLE,
         header: "#pragma pack(push, 1)\nstruct P { char a; int32_t b; };\n#pragma pack(pop)\n\
                  int32_t probe(int32_t v);",
         defs: "int32_t probe(int32_t v){ return v; }" },
     Shape { name: "pragma_packed_record_parameter",
-        verdict: Verdict::Refused("pragma pack is active"), overlay: INFALLIBLE,
+        verdict: Verdict::Refused("has a packed layout"), overlay: INFALLIBLE,
         header: "#pragma pack(push, 1)\nstruct P { char a; int32_t b; };\n#pragma pack(pop)\n\
                  int32_t probe(const struct P *p);",
         defs: "int32_t probe(const struct P *p){ return p->b; }" },
+    Shape { name: "pragma_pack_inside_a_record",
+        verdict: Verdict::Refused("pragma pack changes inside"), overlay: INFALLIBLE,
+        header: "struct P { char a;\n#pragma pack(push, 2)\nint32_t b; };\n#pragma pack(pop)\n\
+                 int32_t probe(const struct P *p);",
+        defs: "int32_t probe(const struct P *p){ return p->b; }" },
+    // libsodium's `crypto_generichash_state`: packed, and aligned past its
+    // bytes. Packing narrows nothing in a byte array, so it binds, aligned.
+    Shape { name: "aligned_record_under_pack", verdict: Verdict::Binds,
+        overlay: INFALLIBLE,
+        header: "#pragma pack(push, 1)\n\
+                 typedef struct __attribute__((aligned(64))) S { uint8_t o[96]; } S;\n\
+                 #pragma pack(pop)\nint32_t probe(S *s);",
+        defs: "int32_t probe(S *s){ return s->o[0]; }" },
     // libsodium's `crypto_generichash(out, outlen, in, inlen, ...)`: two
     // pointer/length pairs in one routine, each its own FOL value.
     Shape { name: "two_buffer_pairs", verdict: Verdict::Binds,

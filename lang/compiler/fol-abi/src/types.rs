@@ -132,6 +132,9 @@ pub enum AbiType {
     Record {
         name: String,
         fields: Vec<AbiField>,
+        /// A minimum alignment in bytes beyond the fields' own -- C's
+        /// `aligned(64)` on libsodium's hash state. `None` is the natural one.
+        align: Option<u64>,
     },
     /// A named entry: an explicit tag plus a payload union.
     Entry {

@@ -433,6 +433,7 @@ fn intern(
                 Some(abi.intern(AbiType::Record {
                     name: name.clone(),
                     fields: interned,
+                    align: None,
                 }))
             }
             AbiAggregateDecl::Entry { name, variants } => {

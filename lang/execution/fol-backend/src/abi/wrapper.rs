@@ -73,7 +73,7 @@ pub fn render_record_structs(table: &AbiTypeTable) -> String {
             out.push_str(&render_entry_struct(table, name, variants));
             continue;
         }
-        let AbiType::Record { name, fields } = ty else {
+        let AbiType::Record { name, fields, .. } = ty else {
             continue;
         };
         out.push_str(&format!(
@@ -321,6 +321,7 @@ fn inbound_conversion(
     if let Some(AbiType::Record {
         name: record,
         fields,
+        ..
     }) = table.get(id)
     {
         let Some(path) = record_paths.get(record) else {
@@ -401,7 +402,7 @@ fn outbound_conversion(
         return format!("match {expr} {{\n{arms}    }}");
     }
 
-    if let Some(AbiType::Record { name, fields }) = table.get(id) {
+    if let Some(AbiType::Record { name, fields, .. }) = table.get(id) {
         let assignments = fields
             .iter()
             .map(|field| {

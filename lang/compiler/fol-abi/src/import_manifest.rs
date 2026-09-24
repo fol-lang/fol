@@ -766,10 +766,15 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
                 result.0
             )
         }
-        AbiType::Record { name, fields } => {
+        AbiType::Record {
+            name,
+            fields,
+            align,
+        } => {
             // Field order is semantic -- it decides every offset -- so it is
             // written as declared and never sorted. Same spelling as the
-            // export manifest, so one reader could serve both.
+            // export manifest, so one reader could serve both. A raised
+            // alignment is written only when present.
             let rendered = fields
                 .iter()
                 .map(|field| {
@@ -781,8 +786,11 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
                 })
                 .collect::<Vec<_>>()
                 .join(",");
+            let align = align
+                .map(|bytes| format!(",\"align\":{bytes}"))
+                .unwrap_or_default();
             format!(
-                "\"kind\":\"record\",\"fields\":[{rendered}],\"name\":{}",
+                "\"kind\":\"record\",\"fields\":[{rendered}],\"name\":{}{align}",
                 quoted(name)
             )
         }
@@ -943,9 +951,19 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ImportManifestError> {
                     )?),
                 });
             }
+            let align = match entry.as_object().and_then(|object| object.get("align")) {
+                Some(_) => Some(u64::try_from(entry.integer_field("align")?).map_err(|_| {
+                    ImportManifestError::Json(JsonError::WrongType {
+                        field: "align".to_string(),
+                        expected: "a byte alignment",
+                    })
+                })?),
+                None => None,
+            };
             AbiType::Record {
                 name: entry.string_field("name")?.to_string(),
                 fields,
+                align,
             }
         }
         "pointer" => AbiType::Pointer {
@@ -1919,6 +1937,29 @@ mod tests {
     }
 
     #[test]
+    fn a_raised_record_alignment_round_trips_and_is_absent_otherwise() {
+        let mut manifest = scalar_manifest();
+        let byte = manifest
+            .interface
+            .types
+            .intern(AbiType::Scalar(AbiScalar::Int(fol_types::IntWidth::U8)));
+        manifest.interface.types.intern(AbiType::Record {
+            name: "hash_state".to_string(),
+            fields: vec![crate::types::AbiField {
+                name: "opaque".to_string(),
+                type_id: byte,
+            }],
+            align: Some(64),
+        });
+        let document = manifest.canonical_json();
+        assert!(document.contains("\"align\":64"), "{document}");
+        let parsed = ImportManifest::parse(&document).expect("manifest should read back");
+        assert_eq!(parsed, manifest);
+        assert_eq!(parsed.interface.record_alignment("hash_state"), Some(64));
+        assert!(!scalar_manifest().canonical_json().contains("\"align\""));
+    }
+
+    #[test]
     fn each_callback_context_slot_round_trips_and_first_keeps_its_bytes() {
         use crate::types::CallbackContextSlot;
         for slot in [
@@ -1963,6 +2004,7 @@ mod tests {
                 name: "x".to_string(),
                 type_id: int,
             }],
+            align: None,
         });
         manifest
             .interface

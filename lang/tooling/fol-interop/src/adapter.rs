@@ -448,11 +448,11 @@ fn record_behind(
     type_id: AbiTypeId,
 ) -> Option<(&str, &[fol_abi::AbiField], bool, bool)> {
     match types.get(type_id) {
-        Some(AbiType::Record { name, fields }) => Some((name, fields, false, false)),
+        Some(AbiType::Record { name, fields, .. }) => Some((name, fields, false, false)),
         Some(AbiType::Pointer {
             target, mutability, ..
         }) => match types.get(*target) {
-            Some(AbiType::Record { name, fields }) => Some((
+            Some(AbiType::Record { name, fields, .. }) => Some((
                 name,
                 fields,
                 true,
@@ -1218,6 +1218,7 @@ mod tests {
                     type_id: scalar,
                 },
             ],
+            align: None,
         });
         interface.routines[0].result = record;
 

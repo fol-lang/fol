@@ -47,9 +47,9 @@ from those pins. H7 is certified against this exact snapshot:
 
 | Stage | Package | Contract | Pinned revision |
 |---|---|---|---|
-| PARC | `follang-parc 0.16.0` | source package schema 2 | `3c469cac50654d4d376ba3f8393ca79aa10c64be` |
-| LINC | `follang-linc 0.1.0` with `native-inspection` | link-analysis schema 2 | `75ce8d884dccd50e5201728b1ad6a46cb1030df9` |
-| GERC | `follang-gerc 0.1.0` with `pipeline-native` | generation domain 1 | `6b33b03d35c27f921b22efdea08d7e05bec5de80` |
+| PARC | `follang-parc 0.16.0` | source package schema 2 | `1fb36234d348e5cd11536ac55f6573b7871d5db3` |
+| LINC | `follang-linc 0.1.0` with `native-inspection` | link-analysis schema 2 | `c54d5af6b7701a96e4c02931006703feaa4ad6ca` |
+| GERC | `follang-gerc 0.1.0` with `pipeline-native` | generation domain 1 | `493162e3b6a1961852f4fe7633eef3fa32c408c7` |
 
 ### Reading the host's own system headers
 
@@ -193,6 +193,7 @@ Importing, C to FOL — FOL calls a C provider through a checked manifest:
 | named structs and enums, as parameters | a FOL record and a FOL scalar |
 | a struct the provider fills through a pointer | a FOL record passed as a mutable loan, its writes landing in FOL's value |
 | a tagged union behind a pointer (`SDL_Event *`) | a FOL record whose one named field is the tag, the rest opaque cells at the union's size and alignment |
+| a record aligned past its fields (`aligned(64)`, even under `#pragma pack`) | a FOL record whose struct carries the same alignment, built with `{}` when no field is worth naming |
 | pointers and out-parameters | a FOL value on the success channel |
 | a pointer/length pair | one borrowed FOL vector, its length derived |
 | several pointer/length pairs in one routine | `buffer = ["out", "in"]` with `buffer_length` in the same order: each pair its own borrowed FOL vector |
@@ -218,7 +219,8 @@ callback shape. What is still refused, rather than approximated:
   record carries it at its offset, and FOL hands it back without reading it.
   `lua_Debug`'s private `CallInfo *` and `sqlite3_vfs`'s method pointers are
   the shape.
-- Variadics, bitfields, packed and flexible-array members, unions by value or
+- Variadics, bitfields, records `#pragma pack` or `packed` actually narrows,
+  flexible-array members, unions by value or
   without a lone scalar tag, C++
   linkage, and unknown calling conventions.
 - A function pointer as a *parameter*: the adapter could hand the provider an
@@ -415,8 +417,38 @@ routine gets a `[mut, bor]` of a FOL value, and the writes land in it -- the
 shape `stat` and `lua_getinfo` use. An imported record whose field FOL cannot
 spell -- an opaque pointer, a wide char array -- is built with a **partial
 initializer**: FOL names the fields it can, and the rest default, because the
-value exists to be filled. This relaxation is imported-record-only; FOL's own
-records still require every field. See `examples/v4_c_out_record`.
+value exists to be filled. When no field is worth naming, the initializer is
+empty -- `{}` -- and every field defaults. This relaxation is
+imported-record-only; FOL's own records still require every field. See
+`examples/v4_c_out_record`.
+
+### A state aligned past its fields
+
+libsodium's streaming hash takes a `crypto_generichash_state` the caller owns:
+
+```c
+#pragma pack(push, 1)
+typedef struct __attribute__((aligned(64))) state { unsigned char opaque[384]; } state;
+#pragma pack(pop)
+```
+
+The `aligned(64)` raises the record's alignment past anything its bytes need
+and pads its size to a multiple of it, and the provider may rely on that
+alignment for every address it is handed. FOL's struct for the record carries
+the same alignment -- `#[repr(C, align(64))]` -- so any value FOL owns is one
+the provider accepts, and the size and alignment assertions above still compare
+it with the provider's own struct. `#pragma pack` is kept too: a record defined
+under it is measured under it, and packing that narrows nothing -- a byte array
+-- binds as ordinary layout. One that does narrow a field is refused, because
+FOL reads fields by address and a packed field has none that is aligned.
+
+```fol
+var state: dg::digest_state = {};
+var started: i32 = dg::digest_init([mut, bor]state);
+```
+
+See `examples/v4_c_aligned_state`, whose provider refuses any state not 64-byte
+aligned.
 
 That is a promise about layout, and it is **checked rather than argued**. The
 adapter re-exports the provider's own struct, and the generated crate asserts

@@ -162,6 +162,25 @@ pub(crate) fn type_container_literal(
     // record initializers, which the parser routes to `RecordInit`.
     if let Some(expected) = expected_type {
         let apparent = apparent_type_id(typed, expected)?;
+        // An empty literal for an imported C record names no field, so every
+        // field defaults -- the partial initializer with nothing named, for a
+        // record like libsodium's hash state whose one field is 384 bytes.
+        let imported = matches!(
+            typed.type_table().get(expected),
+            Some(CheckedType::Declared { symbol, .. })
+                if resolved
+                    .symbol(*symbol)
+                    .is_some_and(|symbol| resolved.is_c_import_scope(symbol.scope))
+        );
+        if imported && elements.is_empty() {
+            return super::bindings::type_record_init(
+                typed,
+                resolved,
+                context,
+                &[],
+                Some(expected),
+            );
+        }
         if matches!(
             typed.type_table().get(apparent),
             Some(CheckedType::Record { .. })

@@ -87,6 +87,7 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
         AbiType::Record {
             name,
             fields: record_fields,
+            ..
         } => {
             // Field order is semantic: it decides every offset, so it is
             // emitted as declared and never sorted.
@@ -636,6 +637,7 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ManifestError> {
             AbiType::Record {
                 name: entry.string_field("name")?.to_string(),
                 fields,
+                align: None,
             }
         }
         "entry" => {
@@ -882,7 +884,7 @@ fn expand_type(id: AbiTypeId, table: &AbiTypeTable) -> String {
             expand_type(*target, table),
             destructor.as_deref().unwrap_or("-")
         ),
-        AbiType::Record { name, fields } => format!(
+        AbiType::Record { name, fields, .. } => format!(
             "record {name}({})",
             fields
                 .iter()
