@@ -155,3 +155,24 @@ fn a_release_on_only_one_branch_is_refused() {
         "the diagnostic must be about the disagreement:\n{output}"
     );
 }
+
+/// A container that owns a linear value is linear itself.
+///
+/// Moving a handle into a vector used to count as its release, so dropping the
+/// vector leaked the handle with nothing refusing it. The vector now carries
+/// the obligation, and a scope ending while holding it is the plain leak.
+#[test]
+fn a_container_holding_a_linear_resource_is_linear() {
+    let fixture = fol_testkit::TempFixture::new("fol_v4_linear_container");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+
+    let (ok, output) = run_example(fixture.path(), "fail_v4_linear_container", "check");
+    assert!(
+        !ok,
+        "a vector holding a linear resource must not be dropped:\n{output}"
+    );
+    assert!(
+        output.contains("abandon the linear resource 'held'"),
+        "the diagnostic must name the container that owes the release:\n{output}"
+    );
+}

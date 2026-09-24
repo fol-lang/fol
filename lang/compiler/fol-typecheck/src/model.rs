@@ -856,6 +856,29 @@ impl TypedProgram {
             }
             match program.type_table().get(type_id) {
                 Some(crate::CheckedType::Owned { inner }) => resolve(program, *inner, depth + 1),
+                // A value that owns a linear value owes its release, as a
+                // record holding a linear field does: a vector a handle was
+                // moved into, dropped at scope end, would otherwise take the
+                // handle's release with it unseen. A loan owes nothing.
+                Some(
+                    crate::CheckedType::Array { element_type, .. }
+                    | crate::CheckedType::Vector { element_type }
+                    | crate::CheckedType::Sequence { element_type },
+                ) => resolve(program, *element_type, depth + 1),
+                Some(crate::CheckedType::Optional { inner }) => resolve(program, *inner, depth + 1),
+                Some(crate::CheckedType::Set { member_types }) => member_types
+                    .iter()
+                    .any(|member| resolve(program, *member, depth + 1)),
+                Some(crate::CheckedType::Map {
+                    key_type,
+                    value_type,
+                }) => {
+                    resolve(program, *key_type, depth + 1)
+                        || resolve(program, *value_type, depth + 1)
+                }
+                Some(crate::CheckedType::Pointer {
+                    target, weak, raw, ..
+                }) if !*weak && !*raw => resolve(program, *target, depth + 1),
                 Some(crate::CheckedType::Declared { symbol, .. }) => program
                     .typed_symbol(*symbol)
                     .and_then(|declared| declared.declared_type)
