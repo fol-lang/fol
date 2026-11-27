@@ -1,12 +1,23 @@
 # V4 C ABI and Toolchain Boundary Plan
 
-> **Status: the hardening prerequisite is complete; the first broader V4
-> milestone is unblocked.** The certified `x86_64-unknown-linux-gnu` pipeline
-> passes from clean, exact PARC, LINC, GERC, and FOL commits through the
-> Make-owned local and CI gates in `../HARDENING.md`. This completes the
-> prerequisite only; it does not complete any broader M0-M9 milestone. A
-> checked box in this file means a verified shipped result, not parser
-> acceptance or an implementation sketch.
+> **Status: M0–M9 shipped, with the exceptions `plan/V4_CLOSE.md` records.**
+> The continuation milestones M10–M16 are in `plan/V4_CONTINUE.md`, and the
+> real-header gap scan is in `plan/V4_GAPS.md`. V4 is complete under §23 only
+> when `plan/V4_CLOSE.md`'s definition of done holds. A checked box in this
+> file means a verified shipped result, not parser acceptance or an
+> implementation sketch; `[~]` means shipped with a recorded limit.
+>
+> Exceptions, as of the close-out (2026-11-26):
+> - relocatable object output and linking system libraries by name are §22
+>   non-goals (`V4_CLOSE.md` CL-D1, CL-D3);
+> - link-plan diagnostics carry one code per error but no source sites,
+>   because the build executor records no operation origins;
+> - generated Rust is not sanitizer-instrumented, because the pinned stable
+>   rustc refuses `-Zsanitizer`; the C side is, and every heap operation goes
+>   through ASan's allocator.
+>
+> Every other `V4_CLOSE.md` C3 row closed with a test in `make verify`; §7 of
+> that file is the record.
 
 V4 is the release in which FOL becomes an intentional participant in C
 toolchains. It is not "put `extern \"C\"` around the Rust backend." It is the
@@ -134,9 +145,10 @@ milestones M0 through M9 are complete and all of these statements are true:
 2. Unknown or unsupported explicit targets fail before `rustc`, a C compiler,
    or a linker is launched. They can never silently produce a host artifact
    under a foreign target directory.
-3. Executables, test executables, static libraries, shared libraries, and the
-   retained object form produce honest target-specific outputs. Library-only
-   workspaces never require or synthesize `main`.
+3. Executables, test executables, static libraries, and shared libraries
+   produce honest target-specific outputs, and the object form is refused by
+   name (a §22 non-goal per `plan/V4_CLOSE.md` CL-D1). Library-only workspaces
+   never require or synthesize `main`.
 4. Native link plans are typed, ordered, target-checked, provenance-carrying,
    and operational. Local, dependency-provided, exact-file, system-library,
    framework, and import-library inputs either really reach the linker or are
@@ -1496,12 +1508,9 @@ Tasks:
   deferred narrowing, both of which the width work overtook.
 - [x] Add an ABI diagnostic family to `fol-diagnostics` (planned family label
   `ABI`, with stable producer-owned codes) and reserve exact codes only when a
-  real construction site exists. `A` maps to `ABI` in `family_for_code`; no
-  code is registered, and `abi_family_is_reserved_without_registered_codes`
-  asserts the registry stays empty of them. The family is deliberately absent
-  from the book's family list in `book/src/650_errors/300_diagnostics.md`,
-  because listing a chip no diagnostic can print would be the same false claim
-  the reserved-codes rule exists to prevent.
+  real construction site exists. `A` maps to `ABI` in `family_for_code`, and
+  A1001–A1009 are registered, each with a construction site and a
+  `fol code explain` entry.
 
   **Superseded at M4, and false as written since then.** Nine codes
   (`A1001`-`A1009`) now have producers in `fol-abi`, and the guard became its
@@ -2380,11 +2389,19 @@ Tasks:
   undocumented sentinels, unwind, and `longjmp` before the call becomes
   eligible.
 - [x] Keep unknown/unsafe raw declarations uncallable.
-- [ ] Prove local exact-file, dependency-provided archive, dynamic library,
-  system library, and target-specific missing-provider diagnostics.
-- [ ] Report missing symbol/library, wrong architecture/object format, duplicate
+- [x] Prove local exact-file, dependency-provided archive, dynamic library,
+  system library, and target-specific missing-provider diagnostics. Local
+  exact-file and dynamic library are proven (`test/v4_c_versioned.rs`, the
+  jansson and math lanes); a dependency-provided archive links and runs, a
+  provider declared for another target reports F2010, and a wrong-architecture
+  archive is refused under F2004 (`test/v4_c_providers.rs`); a system library by
+  name is a §22 non-goal (`V4_CLOSE.md` CL-D3).
+- [~] Report missing symbol/library, wrong architecture/object format, duplicate
   provider, and link cycle before or with structured related-site diagnostics;
-  do not expose a raw linker dump as the primary error.
+  do not expose a raw linker dump as the primary error. Every link-plan error is
+  reported, each under its own code (F2001–F2010, `V4_CLOSE.md` C3); related
+  source sites are not available because the build executor records no
+  operation origins.
 
 Landed for the nine checked items: `fol tool bind c` runs the pipeline once and
 writes `interop/<alias>.folabi.json`; the compiler mounts that manifest as a
@@ -2505,7 +2522,10 @@ nothing.
 
 ## 12.2 Entries and recoverable errors
 
-- [ ] Use a fixed explicit tag type and stable numeric discriminants.
+- [x] Use a fixed explicit tag type and stable numeric discriminants. The
+  header declares the tag member at the model's `IntWidth` with a
+  `_Static_assert` on its size, and the Rust wrapper uses the same width
+  (`V4_CLOSE.md` C3); discriminants are explicit per M12.
 - [x] Use a generated payload union only for projectable payloads.
 - [x] Keep the universal status value separate from user error payload/tag.
 - [x] Reject unknown tags before constructing an internal entry.
@@ -2611,7 +2631,7 @@ Handles are linear, per `plan/V4_LINEAR_RESOURCES.md`. The first four items
 below are the linear-resource design that decision requires; the rest is the
 existing provider and buffer work, which it does not change.
 
-- [x] Add the linear capability (`lin`, spelling unconfirmed): a type whose
+- [x] Add the linear capability (`lin`): a type whose
   values must be consumed exactly once on every path.
 - [x] Prove consumption across every exit — fall-through, early `return`, loop
   `break`, and each `when` arm — and reject a scope that reaches its end still
@@ -2663,7 +2683,10 @@ three `examples/fail_v4_linear_*` packages, run by `make test-v4-linear`.
 - [x] Generate FOL-owned C destroy wrappers and honor imported C destroy pairs,
   with the release typed fallible (`pro (T)close(): non / E`) rather than as a
   `fin` finalizer.
-- [ ] Validate capacity/length/domain before reconstructing owned buffers.
+- [x] Validate capacity/length/domain before reconstructing owned buffers.
+  Shipped in `V4_CONTINUE.md` M13: `test/v4_c_buffer.rs` refuses a bad
+  capacity and a null buffer, and checks domains; FOL copies the buffer and
+  releases it rather than adopting it.
 
 The first two are landed in the model layer. The annotation overlay gained a
 `[handle.<Name>]` table with a required `destroy` symbol, and a per-routine
@@ -2730,9 +2753,9 @@ Four `examples/fail_v4_c_handle_*` packages cover the misuses C would compile
 and then fail on at run time — a leak, a double free, a use after free, and a
 duplication — each refused with its own reason.
 
-The remaining item is owned **buffers** (pointer plus length, reconstructed
+The remaining item was owned **buffers** (pointer plus length, reconstructed
 with a validated capacity), which is a different shape from a handle: a handle
-is opaque and a buffer is read through. It is not built.
+is opaque and a buffer is read through. It shipped in `V4_CONTINUE.md` M13.
 
 Gate: create/use/destroy, early-error cleanup, wrong destroyer, double destroy,
 use-after-destroy, missing destroy, and borrowed destroy tests pass. ASan/UBSan
@@ -3497,7 +3520,7 @@ Primary files:
 
 Primary files:
 
-- `lang/tooling/fol-editor/tree-sitter/grammar.js`
+- `lang/tooling/fol-editor/tree-sitter/src/grammar.json`
 - `lang/tooling/fol-editor/queries/fol/{highlights,locals,symbols}.scm`
 - `lang/tooling/fol-editor/src/tree_sitter.rs`
 - `lang/tooling/fol-editor/tree-sitter/test/corpus/v4_*.txt`
@@ -3588,29 +3611,17 @@ The header-import suite was planned as `make test-v4-bind-c`; what exists is
 through `fol tool bind c`. There is one lane, not two, because M6 and M8 bind
 through the same command and splitting the target would suggest otherwise.
 
-Still to add:
+The release lane is `make test-v4-c-release` (installed round trip and clean
+archive consumers), and `make tree-check` regenerates the tree-sitter bundle,
+runs the non-empty corpus, and fails if the regenerated files differ from the
+checked-in ones. `make test-v4-cross` (optional candidate-target evidence) was
+not built; no candidate target is being promoted.
 
-- `make test-v4-release` — installed round-trip and clean archive consumers
-- `make test-v4-cross` — optional candidate-target promotion evidence; it does
-  not certify or weaken the required native GNU/Linux lane
-- `make tree-check` — generate tree-sitter assets in a temporary location,
-  compare them with the checked-in bundle, and run the non-empty corpus without
-  repairing drift
-
-Before M9 closes, extend the existing `make verify` target from its current
-format/lint/workspace/H7 gates to the complete non-mutating repository gate:
-build, all required tests including ignored tests, the current
-`interop-check` compile/shape gate, the locked link-and-run `test-interop` gate,
-build-action/native/C/ABI/sanitizer/release lanes, `tree-check`, generated
-cleanliness, and `make docs TYPE=mdbook`. Keep the optional cross lane separate
-from the release-blocking aggregate.
-
-As of 2026-08-24 `verify` is `fmt-check lint test test-build-actions
-test-native abi-check test-v4-c test-v4-c-import test-v4-c-handle
-test-v4-linear test-v4-sanitize interop-check test-interop`. What is still
-missing from the list above is the release lane, `tree-check`, the
-generated-cleanliness check, `make docs TYPE=mdbook`, and running the ignored
-network tests.
+`make verify` is the complete non-mutating repository gate (`V4_CLOSE.md` C4):
+formatting, lint, the workspace tests, every C-boundary lane including the
+SQLite, Lua, and expat system-library lanes, the sanitizer and release lanes,
+`interop-check` and `test-interop`, `tree-check`, and `book-check` (the mdbook
+build). The ignored network tests stay in `verify-all`.
 
 `make test` must continue to run the full Rust workspace plus ignored tests and
 must include non-optional host V4 integration tests. The certified CI image
@@ -3773,10 +3784,9 @@ the real compiler, so refusing or rewriting one would reject ordinary
 toolchains. What matters is not the spelling but that the identity recorded is
 the *resolved binary's bytes*, which `fingerprint_tool` computes.
 
-The real residual there: `fingerprint_tool` is written and tested and called
-from nowhere in production. Wiring it is not a one-line change, because a tool
-fingerprint has to be folded into the cache identity, which is computed before
-execution, rather than taken at the exec site where the tool check happens.
+`fingerprint_tool` is wired into production: the materializer folds the tool's
+content digest into the action identity (`fol-build/src/materialize.rs`), so a
+replaced tool at the same path changes the identity (`V4_CONTINUE.md` M15).
 - [~] Validate native filenames/library names and never interpolate them into a
   shell command.
 
@@ -3878,11 +3888,8 @@ values via `char::from_u32`, entry tags matched before any union read, and
 over-aligned or packed scalars refused at bind time. Records are rebuilt field
 by field, never transmuted.
 
-Open: **the ownership token is not validated.** A producing routine's return is
-adopted with `FolHandle::from_raw` and no null check, so a `NULL` from a
-producer becomes a live FOL handle that is later handed to destroy.
-`FolHandle::is_null` exists and has no caller. Capacity is not validated
-because owned buffers are not built.
+Capacity is validated for owned buffers, which shipped in `V4_CONTINUE.md` M13
+(`test/v4_c_buffer.rs`).
 - [~] Keep generated unsafe code minimal, linted, locally documented, and
   inaccessible from ordinary FOL and public C ABI surfaces.
 
@@ -4111,7 +4118,8 @@ Not part of V4 unless this plan is deliberately revised first:
 - C++ ABI, templates, overloads, exceptions, or name mangling
 - C varargs
 - unrestricted C macro import
-- bitfields, packed structs, flexible arrays, arbitrary unions, SIMD/vector ABI
+- bitfields, packed structs that narrow alignment, flexible arrays, unions by
+  value or without a lone scalar tag, SIMD/vector ABI
 - arbitrary pointer arithmetic/dereference or a general unsafe language mode
 - universal manual free or allocator-agnostic deallocation
 - general transmute/bitcast/pointer cast/container cast
@@ -4119,8 +4127,16 @@ Not part of V4 unless this plan is deliberately revised first:
 - implicit generic ABI exports
 - exported/imported globals or TLS
 - standards/vtable/trait-object ABI
-- closure ABI beyond the bounded synchronous callback descriptor
-- retained, concurrent, cross-thread, or asynchronous callbacks
+- closure ABI beyond the callback shapes the interop chapter lists (invoked
+  during the call, kept by a handle or a caller-owned record, callback tables)
+- concurrent, cross-thread, or asynchronous callbacks
+- relocatable object output (`add_object`) and its link-interface sidecar.
+  Decided in `plan/V4_CLOSE.md` CL-D1: the sidecar is undesigned, nothing in
+  the tree consumes objects, and the backend refuses the product kind by name
+- linking a system library by name (`library_paths`, a dynamic or system
+  provider found on a search path). Decided in `plan/V4_CLOSE.md` CL-D3: LINC's
+  certification policy admits only exact provider paths, and changing it is a
+  sibling-crate change outside V4
 - channels, eventuals, mutexes, tasks, async, or generators across the ABI
 - cross-language exceptions/unwind/`longjmp`
 - automatic `pkg-config`, vcpkg, CMake, or arbitrary provider discovery
@@ -4143,8 +4159,8 @@ The final claim must be precise:
 > FOL V4 provides a versioned target-specific C ABI with real C import/export,
 > bounded header import, explicit ownership/status/panic rules, target-aware
 > native artifacts and linking, and consumable C headers, static libraries,
-> shared libraries, relocatable objects with link-interface sidecars, and ABI
-> manifests. Rust remains a private backend/GERC implementation detail. V4
+> shared libraries, and ABI manifests. Rust remains a private backend/GERC
+> implementation detail. V4
 > does not provide public Rust or other language interop, general unsafe
 > pointers, C++, arbitrary provider discovery, or async/runtime-object interop.
 

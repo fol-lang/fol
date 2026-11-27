@@ -55,6 +55,7 @@ expressions.
 
 These are rejected:
 
+<!-- fol: fragment -->
 ```fol
 read_code(path)
 var value = read_code(path)

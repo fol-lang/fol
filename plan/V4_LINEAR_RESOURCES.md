@@ -12,8 +12,8 @@
 > that led here is retained below; sections 1 to 5 are the reasoning, section 6
 > is the decision, and section 7 is what it changes.
 >
-> Open detail: the capability is spelled `lin` throughout this record as a
-> placeholder. The name is not part of the decision.
+> The capability is spelled `lin`, as shipped: `typ Handle()(lin, fin)` and
+> imported C handles projected as `lin` (`book/src/800_memory/170_linear.md`).
 >
 > `plan/V4_PLAN.md` remains the implementation authority. Section 4.8 and
 > milestone M7 are specified from this record.
@@ -142,9 +142,8 @@ hook that already fires on both exits, and it still cannot carry a status out.
 
 **Option C**, with sub-question resolution **4**.
 
-A foreign resource type declares the linear capability (spelled `lin` here as a
-placeholder). The compiler proves every path through a scope consumes the value
-exactly once, by one of:
+A foreign resource type declares the linear capability, `lin`. The compiler
+proves every path through a scope consumes the value exactly once, by one of:
 
 - an explicit fallible release, whose error propagates like any other:
 

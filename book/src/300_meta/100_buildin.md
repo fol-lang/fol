@@ -36,12 +36,13 @@ directly.
 
 ## Surfaces
 
-The current compiler recognizes three intrinsic surfaces.
+The current compiler recognizes two intrinsic surfaces.
 
 ## Dot-root calls
 
 These are written with a leading dot:
 
+<!-- fol: fragment -->
 ```fol
 .eq(a, b)
 .not(flag)
@@ -67,18 +68,6 @@ even though they are not written with `.`.
 `panic` and `assert` take their arguments without parentheses, like the
 keywords they are. `assert(flag)` happens to parse only because `(flag)` is a
 parenthesized expression; `assert(flag, "message")` is a parse error.
-
-## Operator aliases
-
-Some future intrinsic surfaces are written like operators:
-
-```fol
-value as target_type
-value cast target_type
-```
-
-These are registry-owned now, but they are not implemented in the current `V1`
-compiler.
 
 ## Current `V1` implemented intrinsics
 
@@ -122,6 +111,7 @@ In the current implementation that means:
 
 ### Comparison
 
+<!-- fol: fragment -->
 ```fol
 .eq(left, right)
 .nq(left, right)
@@ -193,6 +183,7 @@ Current `V1` rule:
 
 ### Introspection
 
+<!-- fol: fragment -->
 ```fol
 .type_name(value)
 .size_of(value)
@@ -823,67 +814,10 @@ FOL source spellings, and an optimized build may inline frames away entirely.
 It is a debugging aid, not something to parse. Like the other hosted hooks it
 needs a `memo` artifact with bundled `std`.
 
-## Deferred intrinsics
-
-The registry reserves more names than the compiler implements. A reserved name
-is recognized as a registry-owned language surface and rejected with an
-explicit milestone-boundary diagnostic — it does **not** work today.
-
-Twenty-one names are currently in that state.
-
-### Conversions
-
-- `as`
-- `cast`
-
-The explicit conversion contract is not frozen. Use the named conversions —
-`.int_to_flt(...)`, `.flt_to_int(...)`, `.int_to_str(...)`, `.parse_int(...)`
-— which say in their name exactly which direction and which failure mode you
-are asking for.
-
-### Container queries
-
-- `.cap(...)`
-- `.is_empty(...)`
-- `.low(...)`
-- `.high(...)`
-
-`.len(...) == 0` covers the common case of `.is_empty(...)` today.
-
-### Arithmetic kept as candidates for the library
-
-- `.add(...)`, `.sub(...)`, `.mul(...)`, `.div(...)`
-- `.clamp(...)`
-- `.floor(...)`, `.ceil(...)`, `.round(...)`, `.trunc(...)`
-- `.pow(...)`
-
-These stay reserved so the names cannot be claimed by user code, but the
-direction is that most of them belong in a library rather than in the compiler.
-The float-specific spellings `.flt_floor(...)`, `.flt_ceil(...)`, and
-`.flt_round(...)` are implemented and are what to use now.
-
-### Bitwise and overflow remainders
-
-- `.byte_swap(...)`, `.bit_reverse(...)`
-- `.overflowing_add(...)`, `.overflowing_sub(...)`
-
-The rest of both families shipped. The `overflowing_*` pair returns a value
-**and** a flag, which a record already expresses; that is why it was not
-urgent.
-
-### Reserved for `V4` interop
-
-- `.de_alloc(...)`
-
-Explicit deallocation is not part of the V3 memory model. Unique heap values
-drop implicitly, borrowing uses `[bor]owner` and `[end]borrow`, and typed pointers use
-`[ref]value` and `[drf]pointer`. The old dot-root memory spellings are not reserved or
-supported aliases.
-
 ## Intrinsics are not shell operations
 
-Do not confuse intrinsics with shell syntax such as `nil` and unwrap
-`!`.
+Do not confuse intrinsics with shell operations such as `nil` and `[uwp]`
+unwrapping.
 
 For example:
 
@@ -900,7 +834,7 @@ fun[] unwrap_failure(value: Failure): str = {
 };
 ```
 
-That `!` surface is part of shell typing, not the intrinsic registry.
+That `[uwp]` operation is part of shell typing, not the intrinsic registry.
 
 Likewise, recoverable routine calls such as:
 

@@ -2,6 +2,7 @@
 
 ## `std::nums` — arithmetic helpers
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] clamp_int(value: int, low: int, high: int): int
 fun[exp] clamp_flt(value: flt, low: flt, high: flt): flt
@@ -36,6 +37,7 @@ want the other behaviour, the `.checked_*`, `.wrapping_*`, and `.saturating_*`
 intrinsics give it directly. What they cannot give is the value *and* a flag,
 because an intrinsic returns one value — so that pair lives here:
 
+<!-- fol: fragment -->
 ```fol
 typ[exp] Overflowed: rec = {
     value: int,
@@ -56,6 +58,7 @@ take entropy from the operating system: unpredictable, and **unrepeatable**.
 That second property is usually the problem — a test or a simulation needs the
 same answer twice. This module is the other tool.
 
+<!-- fol: fragment -->
 ```fol
 typ[exp] Rng: rec = { state: int };
 typ[exp] Draw: rec = { rng: Rng, value: int };

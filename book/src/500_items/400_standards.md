@@ -124,6 +124,7 @@ The broader design remains future work. Later milestones may allow a type to
 declare that it satisfies richer standards and check required data and
 receiver-qualified routines together.
 
+<!-- fol: design -->
 ```fol
 std geo: pro = {
     fun area(): flt[64];
@@ -139,6 +140,7 @@ std rect(geo): rec[] = {
 Under that design, `rect` would need matching receiver-qualified routines such
 as:
 
+<!-- fol: design -->
 ```fol
 fun (rect)area(): flt[64] = { result = self.width + self.heigh }
 fun (rect)perim(): flt[64] = { result = 2 * self.width + 2 * self.heigh }

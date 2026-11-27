@@ -177,7 +177,7 @@ guarded fields are accessible only while that guard is active. The guard is
 released automatically at the end of the lexical scope that acquired it, or
 early with `.unlock()` in that same scope. Locking the same parameter twice is
 rejected, as is unlocking without a guard acquired in the current lexical
-scope. The historical `((name))` parameter spelling is not retained.
+scope.
 
 Mutex field access and `.lock()`/`.unlock()` are not allowed inside `dfr` or
 `edf` bodies in `V3`. Guard transitions are tracked for immediate lexical

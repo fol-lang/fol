@@ -23,6 +23,7 @@ That pattern appears across:
 
 The main declaration families are:
 
+<!-- fol: fragment -->
 ```fol
 use    // import declarations
 def    // named definitions such as modules, blocks, and tests

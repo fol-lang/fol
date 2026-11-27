@@ -34,7 +34,7 @@ var[exp] aVar: int = 64
 
 however, the short version can be used too, and the compiler figures out at compute time the type:
 ```
-var shortVar = 24;                      // compiler gives this value of `int[arch]`
+var shortVar = 24;                      // compiler gives this value the type `int`
 ```
 
 When new variable is created, and uses an old variable to assign, the resulting

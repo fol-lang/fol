@@ -2,53 +2,26 @@
 
 Casting is the explicit side of value conversion.
 
-The long-term language direction is:
+The language direction is:
 
 - coercion stays implicit and narrow
 - casting stays explicit and source-visible
 
-For the current `V1` compiler milestone, casting syntax is parsed, but casting
-semantics are not implemented yet.
+FOL has no general cast operator. The explicit conversions that exist are named
+intrinsics with checked semantics: `.widen(...)` and `.narrow(...)` for integer
+widths below, and the text and number conversions in the library chapters.
 
-That means `value as target` is a valid syntax surface, but it is not part of
-the supported `V1` type system. The duplicate `cast` spelling was deleted rather
-than left reserved: integer width conversion is `.widen(...)` and `.narrow(...)`
-below, so `cast` named nothing that `as` did not.
-
-The current compiler behavior is explicit:
-
-- it does not silently reinterpret these expressions
-- it does not treat them as ordinary coercions
-- it reports them as unsupported `V1` typecheck surfaces
-
-Example:
-
-```fol
-fun[] bad_as(value: int): int = {
-    return value as text;
-};
-```
-
-This fails during typechecking.
-
-This boundary is intentional.
-Before FOL can support casting for real, the compiler needs a stable legality
-contract answering questions such as:
+A general cast would need a legality contract answering questions such as:
 
 - which scalar casts are allowed beyond the width conversions below
 - whether lossy casts are permitted
 - whether container casts exist
 - how aliases interact with explicit conversion
-- how future foreign/ABI types participate in conversion
+- how foreign/ABI types participate in conversion
 
-That last point is deliberately later work:
-
-- C ABI and Rust interop are planned `V4` features
-- casting rules for foreign or ABI-facing types should be specified together
-  with that `V4` interop contract, not guessed earlier
-
-Until that contract exists, `V1` treats cast syntax as parsed-but-unsupported
-instead of guessing semantics.
+Until that contract exists, conversions are added one named intrinsic at a
+time, each with its own checks, rather than through an operator whose meaning
+would have to be guessed.
 
 ## Integer widths
 

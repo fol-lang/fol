@@ -3,7 +3,7 @@
 The C boundary passes every lane in `make verify` and cannot bind Lua, SQLite,
 or zlib. This plan is about that distance.
 
-`V4_CONTINUE.md` closed 35 of 35 tasks and every claim in it is true. What it
+`V4_CONTINUE.md` closed 35 of its 36 tasks, with the limits it records. What it
 never asked was whether the shapes it supports are the shapes real headers
 contain. They are not. A scan of 40 constructs drawn from ordinary C found
 **four blockers that stop most real libraries at the door**, one of which
@@ -792,6 +792,16 @@ already cover. Guarded by `abi_neutral_function_attributes_are_inert` and
 `extern_gnu_inline_function` in `v4_c_shapes.rs`.
 
 
+> **Regression status of the campaign (`V4_CLOSE.md` CL-D2).** The ten
+> campaign libraries below (OpenSSL, Vulkan, libyaml, SDL2, ffmpeg, libgit2,
+> curl/gmp, FreeType, libsodium, libuv) each ran once, through harnesses kept
+> outside the repository (`/var/tmp/fol-probe`, a gitignored `PLAN.md`) that
+> no longer exist. They are **not regression-tested**: nothing in `make verify`
+> re-runs them, and a "runs" below is a dated observation, not a guarantee.
+> What *is* regression-tested is each fix the campaign produced, through its
+> hermetic shape row in `test/v4_c_shapes.rs` and the sibling pins, plus the
+> system-library lanes for zlib, SQLite, Lua, expat, jansson, and glibc's libm.
+
 Binding a seventh library (OpenSSL libcrypto, the first of the ten-library
 campaign in `PLAN.md`) surfaced four gaps, three closed and one recorded. All
 three fixes are FOL-side. The library's whole EVP surface is default-versioned
@@ -1480,12 +1490,16 @@ clean-named struct whose private `tag` pointer FOL cannot spell.
 
 ## 2.2 Refusals that are correct and documented
 
-Unions anywhere, bitfields, packed layouts, flexible-array members, variadics,
-`long double`, self-referential structs by value, a struct returned by value,
-nested and anonymous struct members, arrays as parameters or fields, a function
-pointer inside a struct, and a callback whose context is last. Each is refused
-by name with a reason. These are the boundary V4 chose, and this plan does not
-reopen them.
+As first measured: unions anywhere, bitfields, packed layouts, flexible-array
+members, variadics, `long double`, self-referential structs by value, a struct
+returned by value, nested and anonymous struct members, arrays as parameters or
+fields, a function pointer inside a struct, and a callback whose context is
+last. Several of these were later closed and now cross: a struct returned by
+value (B18), arrays as fields (B20), a function pointer as an address token
+inside a struct (B17), a callback whose context is last (B27), a tagged union
+behind a pointer (B40), nested struct members, and aligned or non-narrowing
+packed records (B62, B63). What is still refused is in the interop chapter's
+"still refused" list.
 
 ## 2.3 What already works
 
@@ -1520,11 +1534,17 @@ run rather than assumed.
 - [x] For every `ok` row, prove it **mounts**, not just binds. This is what
   found B5, and it corrected B1: the by-value neighbour that made
   struct-by-pointer bind does *not* make it mount.
-- [ ] Prove the mounting rows are **callable**, not only mountable. Mounting is
-  checked by building a package that imports the alias; calling each shape
-  needs a bespoke program per row, and the shapes with examples
-  (`v4_c_import_scalar`, `v4_c_record`, `v4_c_buffer`, `v4_c_callback`,
-  `v4_c_opaque_handle`) are the only ones proven that far today.
+- [x] Prove the mounting rows are **callable**, not only mountable. Every
+  `Binds` row belongs to exactly one of 14 families (`FAMILIES` in
+  `test/v4_c_shapes.rs`); `every_binding_family_is_called` fails when a row has
+  no family or a family has no call. `every_shape_family_that_binds_is_called`
+  runs 33 rows (`CALLS`): each binds a row's header and overlay, builds a FOL
+  program that calls it, and asserts the exact lines C computed. That includes
+  `struct_returned_nested_unsorted`, a record returned by value whose fields
+  are declared out of alphabetical order at both levels, and a status
+  out-record whose failing call must not leak its writes. The control
+  `a_call_that_prints_a_transposed_record_is_reported` shows the check fails on
+  a transposed result. No call returned a wrong answer.
 
 **STOP:** an `ok` row that no FOL program calls is not evidence.
 
@@ -1711,8 +1731,8 @@ chosen for what it exercises, in increasing order of demand:
 
 **STOP:** this milestone does not close on a header that binds. It closes on a
 program that calls the library and produces a result C agrees with. *zlib
-meets that. SQLite and Lua do not, and are recorded as blocked rather than
-counted.*
+met that first; SQLite and Lua were blocked at the time and met it later, in
+their own lanes (`make test-v4-c-sqlite`, `make test-v4-c-lua`).*
 
 ## What M20 established
 
@@ -1747,13 +1767,9 @@ using `#`/`##` marks the *macro* unsupported instead of rejecting the package.
 `va_list` never had to be modelled — FOL never selects those routines, so the
 recovery that destroys them is scoped to exactly them, and `sqlite3.h` binds.
 
-**E2113 is not covered by any of this** and remains open. It is a `Preprocess`
-diagnostic naming no declaration and no macro, so it is package-scoped and
-still refuses the header — measured against glibc's `bits/wchar.h`, which
-raises it twice. Scoping it needs a subject to attribute it to, which a
-conditional does not have; the honest options are to widen the evaluable subset
-or to attribute the diagnostic to the declarations the dead branch swallowed.
-Neither was attempted here.
+**E2113 was closed later, in PARC, as B11** (unsigned `#if` arithmetic; see the
+B11 row and its section). At the time this paragraph was first written it was
+still a package-scoped `Preprocess` diagnostic.
 
 ---
 

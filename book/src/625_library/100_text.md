@@ -10,6 +10,7 @@ are kept apart.
 
 ### Searching and testing
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] find(text: str, needle: str): int
 fun[exp] last_index_of(text: str, needle: str): int
@@ -26,6 +27,7 @@ offset.
 
 ### Slicing and trimming
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] sub(text: str, start: int, count: int): str
 fun[exp] byte_at(text: str, index: int): int
@@ -47,6 +49,7 @@ Use `.chr_is_space(...)` when the input is a `chr` and Unicode whitespace counts
 
 ### Building
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] replace(text: str, from: str, to: str): str
 fun[exp] repeat(text: str, times: int): str
@@ -75,6 +78,7 @@ terminal columns.
 
 The same word can be typed two ways, and they do not compare equal:
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] nfc(text: str): str
 fun[exp] nfd(text: str): str
@@ -101,6 +105,7 @@ never store its output as the user's text.
 
 ## `std::chars` — characters
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] code(value: chr): int
 fun[exp] from_code(value: int): chr
@@ -126,6 +131,7 @@ for a character you have already isolated.
 
 ## `std::fmt` — numbers to text
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] int_to_str(value: int): str
 fun[exp] float_to_str(value: flt, decimals: int): str

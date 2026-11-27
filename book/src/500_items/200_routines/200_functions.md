@@ -38,11 +38,11 @@ Current `V1` note:
 - handle that path immediately with `check(...)` or `expr || fallback`
 - plain assignment, return, and ordinary expression use are rejected
 - postfix `!` stays reserved for `opt[...]` and `err[...]` shell values
-{{% notice warn %}}
-
-Functions in FOL are lazy-initialized. 
-
-{{% /notice %}}
+> **Warning**
+>
+>
+> Functions in FOL are lazy-initialized. 
+>
 
 So it is an evaluation strategy which delays the evaluation of the function until its value is needed. You call a function passing it some arguments that were expensive to calculate and then the function don’t need all of them due to some other arguments.
 
@@ -53,11 +53,11 @@ log.debug("Called foo() passing it " + .to_string(argument_a) + " and " + .to_st
 The log library has various log levels like “debug”, “warning”, “error” etc. This allows you to control how much is actually logged; the above message will only be visible if the log level is set to the “debug” level. However, even when it is not shown the string will still be constructed and then discarded, which is wasteful.
 
 
-{{% notice tip %}}
-
-Since Fol supports first class functions, it allows functions to be assigned to variables, passed as arguments to other functions and returned from other functions.
-
-{{% /notice %}}
+> **Tip**
+>
+>
+> Since Fol supports first class functions, it allows functions to be assigned to variables, passed as arguments to other functions and returned from other functions.
+>
 
 ### Anonymous functoins
 

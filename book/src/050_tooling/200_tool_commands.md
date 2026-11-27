@@ -260,9 +260,8 @@ report the contents of query files as if those were matches.
 - the real Tree-sitter S-expression as `syntax_tree=...`
 
 The command is error-tolerant: a source file with invalid syntax still produces
-its recovered tree and exits through the normal command-result path. For
-example, the removed `select(channel as value) { ... }` form reports an
-`ERROR` node rather than being accepted as a second select grammar.
+its recovered tree and exits through the normal command-result path, with the
+unparseable region reported as an `ERROR` node.
 
 `fol tool highlight <PATH>` runs `queries/fol/highlights.scm` against that tree
 and reports the actual capture count, capture kinds, and every capture as:

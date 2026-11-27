@@ -12,8 +12,10 @@
 > owners for task/closure loans, signature-level lifetime validation) rather
 > than a separate region-variable IR; the observable contract of section 9.3
 > is met and every conservative rule is sound — a dedicated solver would only
-> relax them. Variance (section 5.5) is enforced through the owner-lock model
-> and delegated soundly to the backend. The historical first-shipped subset
+> relax them. Variance has no dedicated check: the owner-lock model (one loan
+> per owner while it is live) prevents the aliasing variance exists to rule out,
+> and there is no section 5.5; a program the checker accepts must not rely on
+> rustc to reject it (section 9.5). The historical first-shipped subset
 > remains recorded in Appendix A.
 >
 > **V4 gate:** the completion gates in this document pass (`make test`,
@@ -697,7 +699,9 @@ FOL wrapper.
 The wrapper:
 
 - is owned and moved like any other FOL record;
-- may claim `fin` to call the imported C destroy function;
+- releases through the imported C destroy routine as a `lin` resource, not a
+  `fin` finalizer: the release can fail, and a finalizer has no caller to
+  report to (`plan/V4_LINEAR_RESOURCES.md`);
 - may expose lifetime-bound borrowed views;
 - may be cloneable only when a custom clone creates an independent foreign
   owner; and

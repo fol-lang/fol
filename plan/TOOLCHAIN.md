@@ -87,7 +87,7 @@ Then:
   THE RUNNING BINARY (`current_exe` sibling — the installed-toolchain layout),
   then falls back to the compiled-in source-tree path (dev builds, linked
   checkouts). The store root derives from it, so both import paths follow.
-- Set `FOL_DISPATCHED=1` recursion guard, then `exec` folc with all remaining
+- Bump the `FOL_DISPATCH_DEPTH` recursion guard, then `exec` folc with all remaining
   args verbatim.
 
 Version-correct LSP for free: editors invoke `fol tool lsp` through the shim →
@@ -114,10 +114,10 @@ fol self which                      # resolved folc path for cwd (debugging)
 ```
 
 Download: shell out to `curl -fL` (fallback `wget`) — keeps the manager
-zero-dep. URL template (release infra TBD):
-`https://github.com/bresilla/fol/releases/download/v{ver}/fol-v{ver}-{target}.tar.gz`
-with target from `uname -m` + OS. Until releases exist, network install fails
-with a clear message; `--from` is the working path.
+zero-dep. URL template, as the code builds it:
+`https://github.com/fol-lang/fol/releases/download/v{ver}/fol-compiler-and-lib-v{ver}-{target}.tar.gz`
+with target from `uname -m` + OS, verified against the release's `SHA256SUMS`.
+`--from` installs from a local build without the network.
 
 ## Implementation map (repo-specific)
 
@@ -145,6 +145,6 @@ with a clear message; `--from` is the working path.
 
 - Wire package FETCH destination to `$FOL_HOME/pkg` (today fetched packages
   land per-project; store-chain rework is separate from the manager).
-- `fol self update` (self-update of the manager) — needs release infra first.
-- Release CI producing toolchain tarballs; then flip the download URL live.
+- `fol self update` (self-update of the manager) — not built; release infra now exists (`release.yml`), so it is unblocked.
+- Release CI producing toolchain tarballs — done (`.github/workflows/release.yml`).
 - System toolchain dir scan (`/usr/lib/fol/toolchains/`).

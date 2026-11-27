@@ -43,7 +43,6 @@ BK_TRUE            `true`
 BK_FALSE           `false`
 
 BK_AS              `as`
-BK_CAST            `cast`
 
 BK_DO              `do`
 
@@ -133,8 +132,7 @@ OK_EXP              `exp`
 OK_HID              `hid`
 ```
 
-Older draft material sometimes used `pub`. The current compiler/book contract
-uses `exp` for exported visibility and `hid` for file-local visibility.
+`exp` marks exported visibility and `hid` file-local visibility.
 
 
 ```

@@ -58,10 +58,15 @@ Current integer semantics:
 
 - division truncates toward zero (`-7 / 2` is `-3`)
 - remainder takes the sign of the dividend (`-7 % 2` is `-1`)
-- integers are 64-bit two's-complement; overflow panics at runtime (debug)
-  rather than wrapping, and division/modulo by zero panics
-- declared widths such as `int[8]` currently share the 64-bit runtime
-  representation and are not range-enforced yet
+- integers are two's-complement; overflow is a runtime fault rather than a
+  wrap, in debug and release builds alike, and division/modulo by zero faults
+- a declared width such as `int[8]` or `u32` is the value's real width: a
+  constant that does not fit is refused at compile time, operands of different
+  widths are refused rather than silently converted, and `.widen(...)` /
+  `.narrow(...)` convert between widths (see the casting chapter)
+- an integer literal takes the width it is stored at, and without one it is
+  `int`; every width's whole range is writable, from `-128` for `int[8]` to
+  `340282366920938463463374607431768211455` for `u128`
 - floats follow IEEE-754: `1.0 / 0.0` is infinity, `0.0 / 0.0` is NaN (no panic)
 
 ```

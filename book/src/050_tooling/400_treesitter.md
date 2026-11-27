@@ -65,8 +65,10 @@ grammars use is only an authoring convenience that a JavaScript runtime converts
 into exactly this file.
 
 Nothing in FOL needs Node. Not building, not testing, not the editor, not
-consuming a generated bundle — `src/parser.c` is checked in and `fol-editor`'s
-`build.rs` compiles it with `cc`. Even regenerating the parser is JS-free:
+consuming a generated bundle. `src/parser.c` is not checked in: `fol-editor`'s
+`build.rs` runs the pinned `tree-sitter generate` into the build's output
+directory and compiles the result with `cc`, so the tree-sitter CLI (0.26, from
+the dev shell) is a build dependency. Regenerating by hand is JS-free too:
 
 ```text
 tree-sitter generate src/grammar.json
@@ -264,12 +266,6 @@ backtick, exact `` `[doc]...` `` documentation comments, `//`, and non-nested
 `/* ... */`. Backtick, documentation, and slash-block comments may span lines.
 Single quotes remain raw: backslashes do not introduce escapes, one Unicode
 scalar is a character, and empty or multi-scalar payloads are raw strings.
-
-The removed single-header `select(channel as value) { ... }` and
-double-parenthesis mutex-parameter forms are not alternate current syntax.
-Their `fail_proc_*` examples guard rejection; if either spelling appears in a
-tree-sitter corpus, it must be an explicit parse-error expectation rather than
-a second accepted grammar path.
 
 ## What Tree-sitter Is For
 

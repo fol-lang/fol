@@ -30,6 +30,7 @@ objects with hidden behavior, inheritance, or class-owned method bodies. If a
 record has operations associated with it, those operations are still declared
 as ordinary receiver-qualified routines outside the record body.
 
+<!-- fol: design -->
 ```fol
 typ computer: rec = {
     brand: str;

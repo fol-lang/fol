@@ -72,7 +72,7 @@ code | description
 \u {H+}	|   unicode codepoint; all hex digits enclosed in {} are used for the codepoint
 
 ### Raw strings
-Just like [raw characters](/docs/100_lex/strings/#raw-characters), raw string literals do not process any escapes either. They are enclosed within single-quotes `U+0027` (`'`) with the exception of `U+0027` itself:
+Just like [raw characters](#raw-characters), raw string literals do not process any escapes either. They are enclosed within single-quotes `U+0027` (`'`) with the exception of `U+0027` itself:
 
 ```
 var hiInEnglish: str = 'Hello, world!'

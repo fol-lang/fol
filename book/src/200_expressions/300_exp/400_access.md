@@ -15,7 +15,7 @@ Current boundary:
 - single-element assignment (`c[i] = v`) is implemented for `arr[...]` and
   `vec[...]`; see the container chapter for which containers and bindings
   qualify
-- reverse slicing (`c[::]`), availability checks (`v:[1]`), the bulk in-place
+- reverse slicing (`c[::]`), the bulk in-place
   form (`c[x => Y]`), slice assignment, and the whole axiom (`axi`) access
   family are later design work, not part of the current compiler surface
 - the sections below are marked where they cross that line
@@ -78,6 +78,7 @@ with `::`, not by embedding `std/...` in the import target.
 Containers can be indexed by writing a square-bracket-enclosed expression of
 type `int[arch]` after them.
 
+<!-- fol: design -->
 ```fol
 var collection: int = { 5, 4, 8, 3, 9, 0, 1, 2, 7, 6 }
 
@@ -131,6 +132,7 @@ collection[::-3]                            // everything except the last three 
 
 Matrices are 2D+ arrays, so they use nested index access:
 
+<!-- fol: design -->
 ```fol
 var aMat = mat[int, int] = { {1,2,3}, {4,5,6}, {7,8,9} };
 
@@ -142,6 +144,7 @@ All other access forms behave like arrays.
 
 Accessing maps is done by using the key inside square brackets:
 
+<!-- fol: design -->
 ```fol
 var someMap: map[str, int] = { {"prolog", 1}, {"lisp", 2}, {"c", 3} }
 someMap["lisp"]
@@ -172,6 +175,7 @@ parent[*,aVec]
 
 A more complex matching example:
 
+<!-- fol: design -->
 ```fol
 var class: axi;
 class.add({"cs340","spring",{"tue","thur"},{12,13},"john","coor_5"})
@@ -184,41 +188,16 @@ var aClass = "cs340"
 class[aClass,_,[_,"fri"],_,*,_]
 ```
 
-### Availability
-
-To check whether an element exists, add `:` before `[]`. The result is `true`
-when the element exists.
-
-```fol
-var val: vec = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
-
-val:[5]
-val:[15]
-
-
-var likes: axi[str, str] = { {"bob","alice"} , {"alice","bob"}, {"dan","sally"} };
-
-likes["bob","alice"]:
-likes["sally","dan"]:
-```
-
 ### In-Place Assignment
 
 Some access forms can bind a value while matching:
 
+<!-- fol: design -->
 ```fol
 var val: vec = {1, 2, 3, 4, 5, 6, 7, 8, 9, 10}
 var even: vec = {2, 4, 6, 8, 10, 12, 14, 16, 18, 20}
 val[even => Y]
 .echo(Y)
-```
-
-This is more useful with axioms:
-
-```fol
-var parent: axi[str, str] = { {"albert","bob"}, {"alice","bob"}, {"bob","carl"}, {"bob","tom"}, {"maggie","bill"} };
-
-parent:[* => Y,"bob"]
 ```
 
 ## Field Access

@@ -89,7 +89,6 @@ Today that means:
 
 - `fol code build/run/test/check` starts from `build.fol`
 - the canonical entry is `pro[] build(): non`
-- old `def root: loc = ...` and `def build(...)` forms are not the build model
 
 So:
 
@@ -180,12 +179,6 @@ Nested installed package paths use the same quoted target rule:
 
 ```
 use nested: pkg = {"other/package/nested"};
-```
-
-Old unquoted targets are invalid and should fail in the parser:
-
-```fol
-use std: pkg = {std};
 ```
 
 `pkg` imports are different from `loc`:

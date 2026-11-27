@@ -9,6 +9,7 @@ published reference vectors.
 Escaping, scanning, and single-level objects. For nested documents use
 `std::jsondoc` below.
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] escape(text: str): str
 fun[exp] unescape(text: str): str
@@ -57,6 +58,7 @@ fixed-size, so adding a child never has to reallocate a parent's field. This is
 the documented workaround for recursive shapes, and it costs nothing here: a
 document is parsed once and read many times.
 
+<!-- fol: fragment -->
 ```fol
 con[exp] NULL: int = 0;
 con[exp] BOOL: int = 1;
@@ -125,6 +127,7 @@ reading.
 
 ## `std::csv` — RFC 4180
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] parse_row(line: str): vec[str]
 fun[exp] parse(text: str): vec[str]
@@ -143,6 +146,7 @@ which is what makes a malformed file survivable.
 
 ## `std::codec` — encodings and checksums
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] hex_encode(text: str): str
 fun[exp] hex_decode(text: str): str
@@ -160,6 +164,7 @@ producing a colliding input is trivial.
 
 ## `std::hash` — digests
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] sha256_hex(text: str): str
 fun[exp] fnv1a(text: str): int

@@ -1,9 +1,11 @@
 # V4 Continued — Foreign Boundary Completion and Hardening
 
-> **Status: not started.** This is the continuation of `V4_PLAN.md`, not a new
-> release. Same milestone family, same branch, same guardrails; the numbering
-> picks up at M10 because M0-M9 are done. A checked box here means a verified
-> shipped result, not parser acceptance or an implementation sketch.
+> **Status: M10–M16 landed** (35 `[x]`, the remainder `[~]` with a recorded
+> limit). This is the continuation of `V4_PLAN.md`, not a new release. Same
+> milestone family, same branch, same guardrails; the numbering picks up at M10.
+> M0–M9 shipped with the exceptions `V4_PLAN.md`'s status records, and the
+> close-out is `plan/V4_CLOSE.md`. A checked box here means a verified shipped
+> result, not parser acceptance or an implementation sketch.
 
 M0-M9 made FOL a participant in C toolchains: it exports a real C ABI, imports
 real C libraries, and ships release archives a stranger can use. The certified
@@ -592,10 +594,14 @@ Tasks:
 
 - [x] Prove local exact-file, dependency-provided archive, dynamic library,
   system library, and target-specific missing-provider diagnostics, each with a
-  fixture that produces it.
-- [x] Report missing symbol, missing library, wrong architecture, wrong object
+  fixture that produces it. Exact-file and dynamic library have fixtures, and
+  the wrong-architecture, dependency-archive, and target-specific fixtures are
+  in `test/v4_c_providers.rs`; a system library by name is a `V4_PLAN.md` §22
+  non-goal.
+- [~] Report missing symbol, missing library, wrong architecture, wrong object
   format, duplicate provider, and link cycle as structured diagnostics with
-  related sites.
+  related sites. Each link-plan error is its own diagnostic with its own code
+  (F2001–F2010); related source sites are not tracked by the build executor.
 - [x] Attach header source ranges to the rejections that currently lack them.
   §3.5 is the constraint: LINC's profile rejections name the construct
   precisely but carry no range, because they are statements about a type rather
@@ -788,6 +794,13 @@ Tasks:
   every path.
 - [x] Sanitizer sweep over every checked-in consumer, including the negatives,
   with a deliberate-violation control so the lane cannot pass by not running.
+  `make test-v4-sanitize` runs an export half (instrumented C consumers) and an
+  import half (21 importing examples with instrumented providers, built with
+  `--sanitize`, and the 8 `fail_v4_*` negatives that fail at run time, each for
+  its own reason), with overflow and leak controls and a test-count guard;
+  `detect_leaks=0` is gone. The pinned stable rustc refuses `-Zsanitizer`, so
+  generated Rust is not instrumented, though every heap operation in the process
+  goes through ASan's allocator (`V4_CLOSE.md` C3).
 - [x] Reproducibility sweep: N clean builds of every example compared byte for
   byte on header, manifest, symbol list, and library.
 - [x] Audit every `[x]` in `V4_PLAN.md` against the code, the way §18 was

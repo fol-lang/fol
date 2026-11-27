@@ -1,5 +1,49 @@
 # Changelog
 
+## [Unreleased]
+
+### <!-- 0 -->⛰️  Features
+
+- Export a real C ABI: generated headers, status and out-parameter wrappers, contained panics, opaque handles with paired destroy routines, entries with stated discriminants, versioned symbols
+- Import C libraries through the pinned PARC/LINC/GERC pipeline: records, structs returned by value, aligned records, tagged unions behind a pointer, buffers, callbacks invoked during or kept past the call, callback tables
+- Declare a callback's context slot with `callback_context_slot`, and refuse an ambiguous one instead of guessing
+- Build real static and shared libraries with ordered native link plans
+- Release archives with checksums and provenance
+- Linear resources (`lin`) checked by flow analysis
+- Sized integer widths are real widths, range-checked and converted with `.widen`/`.narrow`
+- Integer literals reach every width's whole range, up to `u128::MAX` and down to `i128::MIN`
+- Mount the enumerators of imported C enums as `alias::NAME` constants
+- Let a dependency package provide a C import's archive, and honour a C import's declared target
+- Reuse one compiled runtime per toolchain, runtime source, and flags across every generated crate
+- Build with `--sanitize address,undefined` (or `FOL_SANITIZE`), and sweep importing examples and run-time negatives under ASan with leak detection on
+- Bind zlib's `compress`/`uncompress`: a written buffer's count can carry the room in, under a status convention
+- Hover a foreign handle, C record, or handle routine in the editor, which now sees checked C imports
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Write the lowest value of a signed width (`var x: int[8] = -128;`) as one constant
+- Refuse `.widen` from `u128` to `i128`, which loses every value above `i128::MAX`
+- Read back a callback type from an ABI manifest, so callback exports can be baselined
+- Close the SQLite example's connection on the prepare-failure path instead of reporting past it
+- Refuse a second destroy, a use after destroy, or a forged pointer of an exported handle instead of freeing twice
+- Release a provider's buffer before faulting on a length larger than its capacity
+- Parse `|| report`, `|| return`, and `|| panic` in tree-sitter as the statements they are, not as identifiers
+- Refuse a `break` in a `select` arm inside `dfr`/`edf`, as everywhere else in a deferred block
+- Locate every checker refusal, including those for nodes without their own source span
+- Read a provider archive's architecture past its symbol index, so a wrong-architecture archive is refused before linking
+- Refuse a dependency's exported file path that is absolute, climbs out, or escapes through a symlink
+- Index resolver references by syntax node instead of scanning them for every identifier, and stop cloning the resolved program per pass
+- Check a `lin` resource across the arms of a `select`, and at a `report` or `return` inside an expression
+- Refuse inquiry `where(...)` clauses instead of silently never running them
+- Validate every argument before an export takes back a consumed handle
+- Refuse package locators and store targets that climb out of the cache or store
+- Escape every Rust reserved word in generated identifiers, and refuse exported record fields named for C or C++ keywords
+- Bind and monomorphize generic routines over `ptr[T]` and `evt[T]`
+- See an assignment's `=` past a long target
+- A killed build no longer leaves a lock that blocks the next one
+- Fail instead of panicking on an environment variable name `setenv` cannot hold
+- Refuse Windows targets before compiling the Unix-only runtime
+
 ## [0.2.6] - 2026-08-10
 
 ### <!-- 0 -->⛰️  Features

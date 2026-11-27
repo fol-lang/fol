@@ -173,10 +173,9 @@ the package does not make `corelib` a hosted artifact.
 
 Adds a static library artifact to the graph.
 
-> **Not yet implemented.** The artifact is recorded, and no `.a` is produced.
-> A graph containing only libraries also has no runnable step: `fol code build`
-> reports that `build` is not a defined step. V4 milestone M3 builds real
-> library artifacts.
+`fol code build` produces `lib<name>.a` and installs it under the package's
+install prefix (`.fol/install/lib/`). A graph containing only libraries builds
+the same way; it has nothing to run, so `fol code run` has no step to take.
 
 ```fol
 var core = graph.add_static_lib({ name = "core", root = "src/core/lib.fol" });

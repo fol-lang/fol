@@ -104,7 +104,6 @@ Negative:
 - `examples/fail_proc_mutex_deferred_forward_m3`
 - `examples/fail_proc_mutex_deferred_lock_m3`
 - `examples/fail_proc_mutex_deferred_unlock_m3`
-- `examples/fail_proc_mutex_double_paren_m3`
 - `examples/fail_proc_mutex_guard_await_m3`
 - `examples/fail_proc_mutex_guard_move_m3`
 - `examples/fail_proc_mutex_in_core_m3`
@@ -112,7 +111,6 @@ Negative:
 - `examples/fail_proc_select_empty_m3`
 - `examples/fail_proc_select_in_core_m3`
 - `examples/fail_proc_select_in_memo_m3`
-- `examples/fail_proc_select_old_form_m3`
 
 ### P4: eventuals
 

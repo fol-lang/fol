@@ -59,15 +59,10 @@ The build system validates artifact names at evaluation time. Invalid names
 
 ### Linking
 
-> **Not yet implemented.** `artifact.link(dep)` is accepted and recorded in the
-> build graph, and it currently produces nothing: no static or shared library
-> is built, and no link step runs. A package that declares a library, links it
-> into an executable, and builds will find only the executable in its output
-> tree. The surface below is the declared spelling; V4 milestone M3 is what
-> makes it real. See `plan/V4_PLAN.md`.
-
-Static and shared libraries are declared for linking into executables using
-`artifact.link(dep)`:
+Static and shared libraries are built as real `.a` and `.so` files and
+installed under `.fol/install/lib/`. `artifact.link(dep)` adds `dep` to the
+artifact's native link plan, which orders every provider after the artifacts
+that need it:
 
 ```fol
 var core = graph.add_static_lib({ name = "core", root = "src/core/lib.fol" });

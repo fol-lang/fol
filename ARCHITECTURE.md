@@ -512,15 +512,16 @@ See `plan/VERSIONS.md` for the full rationale.
   families and ordered link plans, C export through generated headers with
   status/out-parameter wrappers and contained panics, bounded C header import
   through the pinned PARC/LINC/GERC pipeline, C structs and enums crossing
-  inbound, opaque handles as linear resources in both directions, one
-  synchronous callback shape in both directions, entries carrying stated ABI
-  discriminants, pointer/length buffers pairing into one FOL value, ABI
-  manifests with separate interface and build fingerprints, and release
-  archives with checksums and provenance.
+  inbound and as results, opaque handles as linear resources in both
+  directions, callbacks invoked during the call or kept by a handle or a
+  caller-owned record, tagged unions behind a pointer, aligned records, entries
+  carrying stated ABI discriminants, pointer/length buffers pairing into one FOL
+  value, ABI manifests with separate interface and build fingerprints, and
+  release archives with checksums and provenance.
 
   Still outside it: Rust interop, general foreign declaration syntax, adopting
-  a provider's allocation rather than copying it, and importing a C struct as a
-  *result* or one with anonymous or nested struct members. The exclusions are
+  a provider's allocation rather than copying it, and importing a C struct with
+  anonymous members. The exclusions are
   enumerated in the
   [Interop chapter](book/src/950_interop/_index.md) and tracked in
   `plan/V4_PLAN.md`.

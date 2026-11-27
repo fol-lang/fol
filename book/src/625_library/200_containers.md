@@ -18,6 +18,7 @@ why a bare literal has to be bound before it is passed.
 
 ## `std::vecs` — ordering and search
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] sort(T: ord + clone)(values: vec[T]): vec[T]
 fun[exp] sort_flt(values: vec[flt]): vec[flt]
@@ -66,6 +67,7 @@ A set here is a **sorted vector with no duplicates**, not the builtin `set[...]`
 type, which is a fixed tuple of member types. Membership is a binary search; the
 algebra is a single merge each.
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] from_vec(T: ord + clone)(values: vec[T]): vec[T]
 fun[exp] contains(T: ord + clone)(members: vec[T], value: T): bol
@@ -97,6 +99,7 @@ var shared: vec[int] = std::sets::intersect(
 Generic over both parameters. `K` needs `ord` because it is a map key; `V` needs
 `ord` only where the routine compares values.
 
+<!-- fol: fragment -->
 ```fol
 typ[exp] Pair(K, V): rec = { key: K, value: V };
 
@@ -137,6 +140,7 @@ collapse to one entry. `merge` lets the right side win on a duplicate key.
 These take **routine values**, so the step is an ordinary FOL closure. Two of
 them carry a second type parameter, because they may change the type:
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] map_to(T: clone, U: clone)(values: vec[T], step: {fun (value: T): U}): vec[U]
 fun[exp] filter(T: clone)(values: vec[T], keep: {fun (value: T): bol}): vec[T]
@@ -180,6 +184,7 @@ have. For any other element type, use `fold` and supply the combining step.
 Three structures over one vector, distinguished by which end they work on. The
 heap compares, so it needs `ord`; the stack and queue only need `clone`.
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] stack_push(T: clone)(values: vec[T], value: T): vec[T]
 fun[exp] queue_push(T: clone)(values: vec[T], value: T): vec[T]
@@ -203,6 +208,7 @@ value.
 A grid is a vector plus a width, addressed row-major. Keeping it flat means one
 allocation and no nested-vector indexing.
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] offset(width: int, row: int, col: int): int
 fun[exp] in_bounds(width: int, height: int, row: int, col: int): bol

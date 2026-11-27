@@ -34,6 +34,7 @@ The examples in this book follow a few conventions.
 
 For example:
 
+<!-- fol: fragment -->
 ```fol
 fun[options] name(params): return_type = { body }
 ```

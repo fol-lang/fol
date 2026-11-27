@@ -1,12 +1,21 @@
 # Logicals
 
+Current boundary:
+
+- a `log` declaration parses and compiles exactly like a `fun`: there are no
+  facts, no rules, and no inference engine yet
+- the fact-query form `name:[...]` in the examples below is design text and
+  does not parse; `plan/V5_LOGIC.md` designs the query form
+- everything below describes intended design, not current behavior;
+  `plan/V5_LOGIC.md` is the plan that replaces this chapter
+
 Logicals, which are logic routines, and represent logic programming, state the routine as a set of logical relations (e.g., a grandparent is the parent of a parent of someone). Such rutines are similar to the database languages. A program is executed by an “inference engine” that answers a query by searching these relations systematically to make inferences that will answer a query. 
 
-{{% notice info %}}
-
-One of the main goals of the development of symbolic logic hasbeen to capture the notion of logical consequence with formal, mechanical, means. If the conditions for a certain class of problems can be formalized within a suitable logic as a set of premises, and if a problem to be solved can bestated as a sentence in the logic, then a solution might be found by constructing a formal proof of the problem statement from the premises
-
-{{% /notice %}}
+> **Info**
+>
+>
+> One of the main goals of the development of symbolic logic hasbeen to capture the notion of logical consequence with formal, mechanical, means. If the conditions for a certain class of problems can be formalized within a suitable logic as a set of premises, and if a problem to be solved can bestated as a sentence in the logic, then a solution might be found by constructing a formal proof of the problem statement from the premises
+>
 
 ## Declaration
 
@@ -34,11 +43,11 @@ log frends(a, b): bol = {
 }
 
 ```
-{{% notice warn %}}
-
-Rules can have **only** facts and varibles within 
-
-{{% /notice %}}
+> **Warning**
+>
+>
+> Rules can have **only** facts and varibles within 
+>
 
 
 ## Return
@@ -89,7 +98,7 @@ parent:[*->X,_] and
 dances:[X->Y]
 Y
 ```
-Here are a combination of facts and variable assignment through [**silents**](/docs/700_sugar/silents/). Silents are a single letter identifiers. If a silent constant is not declared, it gets declared and assigned **in-place**.
+Here are a combination of facts and variable assignment through [**silents**](../../700_sugar/100_silents.md). Silents are a single letter identifiers. If a silent constant is not declared, it gets declared and assigned **in-place**.
 
 Taking a look each line:
 `parent:[X,_] and`

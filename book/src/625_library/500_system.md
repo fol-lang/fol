@@ -8,6 +8,7 @@ an example of a wrapper doing real work.
 
 ## `std::io` — console
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] write(value: str): str
 fun[exp] write_err(value: str): str
@@ -31,6 +32,7 @@ not mistaken for a closed stream.
 
 Whole-file access:
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] read_file(path: str): str
 fun[exp] write_file(path: str, contents: str): int
@@ -47,6 +49,7 @@ it as bytes with the `.read_bytes(...)` intrinsic and convert with
 A file larger than memory, or one still being written, cannot be handled by the
 whole-file routines at all.
 
+<!-- fol: fragment -->
 ```fol
 con[exp] MODE_READ: int = 0;
 con[exp] MODE_WRITE: int = 1;
@@ -90,6 +93,7 @@ loses those characters**. Reading `héllo` two bytes at a time yields `lo`.
 
 `Decoder` holds the partial character until the rest of it arrives:
 
+<!-- fol: fragment -->
 ```fol
 typ[exp] Decoder: rec = { carry: vec[int], text: str };
 
@@ -110,6 +114,7 @@ Use it in preference to hand-rolling the loop.
 
 ### Paths, atomic writes, and locking
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] resolve(path: str): str
 fun[exp] temp_path(prefix: str): str
@@ -161,6 +166,7 @@ Every fallible routine in `std` reports failure as a sentinel — `-1`, or an
 empty string — which says that something went wrong and nothing about what.
 These read the reason afterwards:
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] error(): str
 fun[exp] error_kind(): int
@@ -189,6 +195,7 @@ text — the message is the operating system's wording, not a contract.
 
 ### Arguments and environment
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] arg_count(): int
 fun[exp] arg(index: int): str
@@ -207,6 +214,7 @@ variable, and a child can tell the difference.
 
 ### Supervised children
 
+<!-- fol: fragment -->
 ```fol
 con[exp] SIGNAL_KILL: int = 0;
 con[exp] SIGNAL_TERM: int = 15;
@@ -256,6 +264,7 @@ instead, which execute a program directly with no shell in between.
 Pure string manipulation. It never touches the filesystem, so it works on paths
 that do not exist yet.
 
+<!-- fol: fragment -->
 ```fol
 con SEP: str = "/";
 
@@ -279,6 +288,7 @@ without it.
 
 ## `std::term` — terminal
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] raw_mode(enable: bol): bol
 fun[exp] cols(): int
@@ -293,6 +303,7 @@ Column counts are **not** string lengths: pad with `.str_width(...)`, since
 
 ## `std::time` — clock
 
+<!-- fol: fragment -->
 ```fol
 fun[exp] now_ms(): int
 fun[exp] sleep_ms(ms: int): int
@@ -316,6 +327,7 @@ force at that moment decides which.
 
 ## `std::sync` — shared counters
 
+<!-- fol: fragment -->
 ```fol
 typ[exp] Counter: rec = { handle: int };
 

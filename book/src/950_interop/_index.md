@@ -179,7 +179,7 @@ Exporting, FOL to C — a C program links a FOL library and calls it:
 | `chr` | `fol_char_t` (`uint32_t`); validated as a Unicode scalar value |
 | records | a C struct whose layout C agrees with, field order preserved |
 | entries | a C enum with the discriminants the variants state |
-| resources | an opaque `fol_<domain>_t *`, released by a paired destroy |
+| resources | an opaque `fol_<domain>_t *` token, released by a paired destroy; a second destroy, a use after destroy, or a pointer the library never produced is refused with `FOL_STATUS_INVALID_ARGUMENT`, and a handle C never releases shows up as a leak under LeakSanitizer |
 | a routine parameter | a C function pointer plus its own `void *` context |
 | recoverable errors | `fol_status_t` plus a typed error out-parameter |
 | a FOL panic | contained and reported as `FOL_STATUS_PANIC` |
@@ -190,7 +190,8 @@ Importing, C to FOL — FOL calls a C provider through a checked manifest:
 | Shape | Crosses as |
 |---|---|
 | scalars, including through `typedef` chains | the measured FOL scalar |
-| named structs and enums, as parameters | a FOL record and a FOL scalar |
+| named structs and enums, as parameters | a FOL record, and the enum's measured storage scalar |
+| a C enum's enumerators (`enum color { RED, GREEN = 4 }`) | constants of the import (`prb::GREEN`), typed at that scalar; a value naming no enumerator crosses unchanged |
 | a struct the provider fills through a pointer | a FOL record passed as a mutable loan, its writes landing in FOL's value |
 | a derived struct where C declares its base (`uv_close(uv_handle_t *)` handed a timer) | `upcast` / `upcast_from`: the derived record, accepted once its fields are checked to begin with every field of the base |
 | a tagged union behind a pointer (`SDL_Event *`) | a FOL record whose one named field is the tag, the rest opaque cells at the union's size and alignment |
@@ -199,12 +200,13 @@ Importing, C to FOL — FOL calls a C provider through a checked manifest:
 | a pointer/length pair | one borrowed FOL vector, its length derived |
 | several pointer/length pairs in one routine | `buffer = ["out", "in"]` with `buffer_length` in the same order: each pair its own borrowed FOL vector |
 | a list of handles with its count (`const git_commit *parents[]`) | a `buffer` whose elements are a domain's handles: a borrowed `vec[D[bor]]` of loans, crossing as an array of their addresses |
-| an output buffer whose written count comes back through a pointer (`EVP_DigestFinal_ex`) | `written_buffer` / `written_length` / `written_capacity`: a mutable loan of a FOL vector with at least the declared room, shortened to what the provider wrote |
+| an output buffer whose written count comes back through a pointer (`EVP_DigestFinal_ex`), or whose count carries the room in and back under a status (zlib's `compress`) | `written_buffer` / `written_length` / `written_capacity` (and `written_length_in = "capacity"`): a mutable loan of a FOL vector with at least the declared room, shortened to what the provider wrote |
 | a provider-allocated buffer | a FOL vector, copied and released in the call |
 | status codes | FOL's ordinary or recoverable channel, per the overlay |
 | opaque handles | a `lin` linear resource with a paired destroy routine |
 | a handle's public fields (`face->num_glyphs`, `face->glyph->outline`) | `fields` on the domain: one getter per field through a borrowed handle -- a scalar copied out, a pointer or embedded record handed back as a borrow-only domain's handle |
 | one synchronous callback shape | a FOL closure invoked by the provider |
+| a callback whose first and last parameters both have the context's type (GLib's `GFunc`) | `callback_context_slot = "first"` or `"last"`: refused without it, because the type cannot say which end is the context; a context typed as something other than `void *` is handed to the provider at its own pointee type |
 | a callback the provider keeps | a FOL closure owned by the handle that keeps it (`callback_kept_by`) |
 | a callback kept by a record the caller owns (`uv_timer_t`) | `callback_kept_by` naming a record parameter: the record's address is the key, handed back as the callback's first argument, and the closure is released after the routine the overlay names with `releases_kept` |
 | a kept callback found by its keeper | `callback_context = "keeper"`: the closure receives the keeping handle, borrowed |
@@ -229,7 +231,10 @@ callback shape. What is still refused, rather than approximated:
   without a lone scalar tag, C++
   linkage, and unknown calling conventions.
 - A function pointer as a *parameter*: the adapter could hand the provider an
-  address only by reinterpreting it, and this tree has no `transmute`. As a
+  address only by reinterpreting it as a signature it was not built with. The
+  one reinterpretation this tree performs is narrower: a callback trampoline
+  whose context slot is `*mut c_void` handed to a provider that declares that
+  slot at another pointee type, which Rust's ABI rules make the same call. As a
   *result* or a struct field it crosses as an address token FOL carries and
   never calls -- `Option<fn>` casts to a raw pointer with `as`, which the
   parameter direction cannot do.
@@ -646,6 +651,34 @@ adapter owns the count, refuses a report larger than the vector, and the vector
 comes back shortened to exactly what was written. See
 `examples/v4_c_written_buffer`.
 
+When the count also carries the room **in**, as zlib's
+`compress(Bytef *dest, uLongf *destLen, const Bytef *source, uLong sourceLen)`
+does, `written_length_in = "capacity"` starts the count at the vector's length.
+A written buffer may sit under a status convention; its `out` is then the
+count, and the count is the success value:
+
+```toml
+[routine.compress]
+error = "status"
+status_ok = [0]
+status_error = [-2, -4, -5]
+out = "destLen"
+written_buffer = "dest"
+written_length = "destLen"
+written_length_in = "capacity"
+written_capacity = 1
+buffer = "source"
+buffer_length = "sourceLen"
+```
+
+```text
+var packed_length: u64 = zz::compress([mut, bor]packed, [bor]data) || 0;
+```
+
+The vector is shortened to the count only on a success status; on a failure it
+comes back empty, because nothing the provider wrote may be read. See
+`examples/v4_c_zlib`.
+
 **Direction is declared, not read off constness.** `reads`, `writes`, and
 `reads_writes` name the parameters they apply to. Constness stays the default,
 but it is a poor witness: `void *base` in `qsort` is read and written, `char
@@ -697,6 +730,54 @@ a domain with no producer or more than one, and a routine naming a domain no
 allocations are outstanding afterwards -- the answer is 0, and FOL cannot see
 C's heap any other way. `examples/fail_v4_c_buffer_capacity` and
 `fail_v4_c_buffer_null` are the two contradictions.
+
+### C enums
+
+A C enum crosses as the integer the provider's compiler stores it in. That
+storage is measured, not read off the spelling: GCC stores
+`enum color { RED, GREEN = 4, BLUE = 9 }` as `u32` because no enumerator is
+negative, and an enum with a negative enumerator as `i32`. The enumerators are
+constants of the import, so FOL code names them instead of writing their
+numbers:
+
+```c
+enum color { RED, GREEN = 4, BLUE = 9 };
+int32_t paint(enum color c);
+```
+
+```fol
+var painted: i32 = prb::paint(prb::GREEN);
+```
+
+`prb::GREEN` is a `u32` holding 4, the type `paint` declares for its
+parameter. Each value is the one the provider's compiler measured -- GERC
+refuses an enumerator whose written value disagrees with the measurement -- and
+the manifest records it under `constants`, so a changed value moves the
+interface fingerprint and a build against the old manifest is refused as stale.
+A constant is a value, not a binding: assigning to one is refused.
+
+The constants carried are those of every enum the bound surface reaches: one a
+bound routine takes or returns, or one a field of a record it passes is
+declared with. An enum no bound routine reaches is not carried, by the same
+rule that keeps a header's other declarations out of the surface. A routine
+that declares `int` and documents an enum beside it, as libgit2's error codes
+are spelled, reaches no enum.
+
+**A value naming no enumerator crosses unchanged.** C gives an enum no closed
+set of values: any value of its storage type is a valid `enum color`, and
+providers rely on that for flag combinations and for codes newer than the
+caller's header. So an imported enum is a FOL scalar, not an entry, and a value
+outside its enumerators is neither refused nor clamped, in either direction:
+`prb::paint(42)` hands C 42, and a provider returning `(enum color)77` hands
+FOL 77. A FOL entry is the opposite case: its variants are closed, so an
+exported entry whose tag arrives from C naming no variant is refused with
+`FOL_STATUS_INVALID_ARGUMENT` (below).
+
+FOL names ignore case and underscores, so `JSON_OBJECT` and `json_object` are
+one name. A bound routine keeps such a name and the enumerator is not mounted.
+Two enumerators that fold to one name are both mounted, and a use of either is
+reported as ambiguous, naming both. `test/v4_c_shapes.rs` runs all of this
+against a provider.
 
 ### Entry discriminants
 
@@ -921,6 +1002,7 @@ struct around their trampolines, leaves every other field -- which must be a
 scalar -- zero, and hands C its address. A callback's `const FT_Vector *`
 arrives as a borrowed handle of a declared domain, read through its `fields`:
 
+<!-- fol: fragment -->
 ```fol
 var walked: i32 = ft::FT_Outline_Decompose([bor]outline,
     fun(to: ft::FT_Vector[bor]): i32 = {

@@ -55,6 +55,7 @@ builtin forms such as `any`, `none`, and `non`.
 
 Invalid example:
 
+<!-- fol: design -->
 ```fol
 fun (any)parse_msg(code: int): str = {
     return "ok";
@@ -65,6 +66,7 @@ This form reports: `Method receiver type cannot be any, non, or none`.
 
 Method calls use standard dot syntax:
 
+<!-- fol: design -->
 ```fol
 var tool: parser = parser.new()
 var msg: str = tool.parse_msg(10)
@@ -130,6 +132,7 @@ For record-focused V1 code, the intended reading is:
 
 Custom error routines also support reporting method call results when receiver-qualified signatures are available:
 
+<!-- fol: design -->
 ```fol
 fun (parser)parse_err(code: int): str = {
     return "bad-input";

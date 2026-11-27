@@ -34,11 +34,11 @@ var varable: type = container[2]                                // accessing the
 ```
 
 
-{{% notice note %}}
-
-Containers are always zero indexed
-
-{{% /notice %}}
+> **Note**
+>
+>
+> Containers are always zero indexed
+>
 
 
 ### Static Arrays
@@ -86,13 +86,13 @@ Current `V1` runtime note:
 - runtime-backed `set[...]` and `map[...]` preserve deterministic ordering for
   rendering and backend-visible behavior in the current compiler
 
-{{% notice tip %}}
-
-Dynamic containers remain heap-backed. FOL does not silently convert a
-`vec[...]` or `seq[...]` into `arr[...]` to make it legal in `core`; choose an
-explicit fixed-size array when the program needs the `core` model.
-
-{{% /notice %}}
+> **Tip**
+>
+>
+> Dynamic containers remain heap-backed. FOL does not silently convert a
+> `vec[...]` or `seq[...]` into `arr[...]` to make it legal in `core`; choose an
+> explicit fixed-size array when the program needs the `core` model.
+>
 
 
 There are two implementations of dynamic arrays:
@@ -264,27 +264,27 @@ order, because structural interning normalizes the field list. That is fine for
 key identity and wrong to rely on for presentation. See the
 [capabilities chapter](../800_memory/150_capabilities.md).
 
-{{% notice tip %}}
-
-Maps are heap-backed `memo` containers. They are not silently converted into a
-static `core` container based on their initializer.
-
-{{% /notice %}}
+> **Tip**
+>
+>
+> Maps are heap-backed `memo` containers. They are not silently converted into a
+> static `core` container based on their initializer.
+>
 
 ### Axiom
 ```
 axi[typ, typ]
 ```
-A axiom is a list of facts. A fact is a predicate expression that makes a declarative statement about the problem domain. And whenever a variable occurs in a expression, it is assumed to be universally quantified as [**silent**](/docs/700_sugar/silents/).
+A axiom is a list of facts. A fact is a predicate expression that makes a declarative statement about the problem domain. And whenever a variable occurs in a expression, it is assumed to be universally quantified as [**silent**](../700_sugar/100_silents.md).
 ```
 var likes: axi[str, str] = { {"bob","alice"} , {"alice","bob"}, {"dan","sally"} };
 ```
 
-{{% notice info %}}
-
-Accesing any container always returns the value, but if we put an `:` before the access symbol so `:[]`, then it will return  `true` or `false` if there is data or not on the specified access.
-
-{{% /notice %}}
+> **Info**
+>
+>
+> Accesing any container always returns the value, but if we put an `:` before the access symbol so `:[]`, then it will return  `true` or `false` if there is data or not on the specified access.
+>
 
 ```
 likes["bob","alice"]                // will return {"bob","alice"}

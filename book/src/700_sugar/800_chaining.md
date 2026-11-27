@@ -4,9 +4,8 @@ Optional chaining is a process for querying and calling properties, methods, and
 
 Before I can really explain optional chaining, we have to get a grasp of what an optional value is. In FOL, variables cannot be empty. In other words, variables cannot store a value of NIL, at least not directly. This is a great feature because we can assume that all variables contain some value. Of course, sometimes variables need to be NIL. Fortunately, FOL provides that through a boxing feature called optionals. Optionals allow a user to wrap a value in a container which can be unwrapped to reveal either a value or NIL:
 
-    var printString: ?str;
-    printString = "Hello, World!"
-    .echo(printString!)
+    var printString: opt[str] = "Hello, World!";
+    .echo([uwp]printString);
 
 In this example, we declare an optional string and give it a value of “Hello, World!” Since we know that the variable stores a `str`, we can unconditionally unwrap the value and echo it. Of course, unconditional unwrapping is typically bad practice, so I’m only showing it for the purposes of showing off optionals.
 

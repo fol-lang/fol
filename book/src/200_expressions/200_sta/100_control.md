@@ -25,9 +25,11 @@ Current boundary:
 - a `when` with no `case`/`is` arms is a statement-only boolean gate: its
   default body runs only when the selector is `true`; arbitrary values are not
   coerced to truth values
-- `in` (range/set matching), `has` (membership), `of` (type matching), and
-  `on` are declared matching syntax whose semantics are later-milestone work;
-  the compiler rejects them with explicit boundary diagnostics
+- an `on(value)` arm binds the value inside an `opt[...]` or `err[...]` shell
+  and runs when the shell holds one; `*` covers the empty or error case
+- `in` (range/set matching), `has` (membership), and `of` (type matching) are
+  declared matching syntax whose semantics are later-milestone work; the
+  compiler rejects them with explicit boundary diagnostics
 - channel multiplexing is not an `on`-arm variant of ordinary `when`; the
   shipped V3 processor form is the separate `select { when channel as value
   { ... } }` statement shown below

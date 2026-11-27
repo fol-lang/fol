@@ -147,6 +147,7 @@ This chapter still does not define an object-dispatch system. If later work
 uses receiver-qualified routine syntax together with constraints, that remains a
 procedural call-binding rule unless the contract changes explicitly.
 
+<!-- fol: design -->
 ```fol
 std foo: pro = { fun bar(); }
 

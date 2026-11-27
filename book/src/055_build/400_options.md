@@ -98,6 +98,20 @@ var app = graph.add_exe({
 });
 ```
 
+### Sanitize
+
+CLI: `--sanitize address,undefined` on `fol code build`, `run`, and `test`, or
+`FOL_SANITIZE=address,undefined` in the environment.
+
+The executable or shared library is linked with the C driver's
+`-fsanitize=` runtime, so a C provider compiled with the same flags links
+and reports its violations. The generated Rust itself is not instrumented:
+the pinned stable rustc has no sanitizer instrumentation. Every heap
+allocation in the process still goes through the sanitizer's allocator, so
+leaks, double frees and foreign frees are reported on the Rust side too. A
+static library is unchanged, because its C consumer links the runtime. Only
+Linux GNU targets are accepted, and an unknown name is refused.
+
 ## User Options
 
 `graph.option(...)` declares a named option specific to the package.

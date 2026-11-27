@@ -205,16 +205,20 @@ app.add_c_import({
 });
 ```
 
-Scalars, records, entries, recoverable errors, borrowed string views, opaque
-handles with paired destroy routines, and one synchronous callback shape all
-cross in both directions. A pointer and a length pair into one FOL value, and a
-provider-allocated buffer is validated, copied, and released inside the call
-that produced it. An entry states its own ABI discriminants, so reordering its
-variants is not an ABI change.
+Scalars, records, entries, recoverable errors, borrowed string views, and
+opaque handles with paired destroy routines cross in both directions. Imports
+also carry structs returned by value or filled through a pointer, nested struct
+fields, records aligned past their fields, tagged unions behind a pointer, and
+callbacks: invoked during the call, kept by a handle or by a record the caller
+owns, or filled into a struct of callbacks. A pointer and a length pair into
+one FOL value, and a provider-allocated buffer is validated, copied, and
+released inside the call that produced it. An entry states its own ABI
+discriminants, so reordering its variants is not an ABI change.
 
-Variadics, bitfields, unions, packed and flexible-array members, anonymous and
-nested struct members, and C++ linkage are refused rather than approximated, on
-the principle that a construct FOL cannot model exactly should not compile.
+Variadics, bitfields, records that `#pragma pack` or `packed` actually narrows,
+flexible-array members, unions by value, anonymous struct members, and C++
+linkage are refused rather than approximated, on the principle that a construct
+FOL cannot model exactly should not compile.
 
 Certified for `x86_64-unknown-linux-gnu` and `x86_64-unknown-linux-musl`, each
 with its own release-blocking link-and-run lane; GCC and clang are both

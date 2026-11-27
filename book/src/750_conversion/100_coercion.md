@@ -33,6 +33,7 @@ compiler guarantee, and `V1` chooses explicit rejection over silent guessing.
 
 Examples that are accepted in `V1`:
 
+<!-- fol: fragment -->
 ```fol
 var count: int = 1
 var ratio: flt = 1.5
@@ -48,6 +49,7 @@ fun[] take_float(value: flt): flt = {
 
 Examples that are rejected in `V1`:
 
+<!-- fol: fragment -->
 ```fol
 var count: int = 1.5
 var ratio: flt = 1

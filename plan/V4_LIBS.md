@@ -13,16 +13,29 @@ listed once something in it is reachable.
 
 ## Where the boundary is now
 
-Proven end to end, running against the real thing:
+Proven end to end against the system's own library, and regression-tested by a
+lane in `make verify` (status as of the V4 close-out, 2026-11-26):
 
-| Library | What runs | What it proved |
+| Library | Lane | What runs |
 |---|---|---|
-| zlib | CRC-32 and Adler-32 of `"hello"` against published constants | a 96,000-line header FOL did not choose; the buffer pairing |
-| SQLite | `sqlite3_open(":memory:")` → borrow → `sqlite3_close` | the opaque-handle idiom, and a handle arriving through `T **` |
-| Lua | `lua.h` binds `lua_State` with borrow and consume | the same idiom in a second library, unprompted |
+| zlib | `make test-v4-c-zlib` | CRC-32 and Adler-32 of `"hello"` against published constants |
+| SQLite | `make test-v4-c-sqlite` | open, prepare, `SELECT 6*7` read back as 42, close; the failure path |
+| Lua | `make test-v4-c-lua` | a FOL routine registered and called from Lua (`twice(21)`) |
+| expat | `make test-v4-c-expat` | a parser handle with start and end handlers over a document |
+| jansson | `make test-v4-c-jansson` | a dynamically linked provider |
+| glibc libm | `make test-v4-c-math` | `<math.h>` through the dynamic provider |
 
-SQLite's failure path is checked too: an unwritable path gives the same
-`rc=14` refusal FOL reports, matching a C control program.
+The ten further libraries in `V4_GAPS.md`'s campaign each ran once, through
+harnesses outside the repository, and are **not** regression-tested
+(`V4_CLOSE.md` CL-D2).
+
+The gaps below are the plan as first written. G1 through G4 have since closed
+(`V4_GAPS.md` B10 and the two-domain prepare, the callback rounds, and the
+`T **` out-parameters); `system_headers = "host"` now gives the build graph the
+switch the "no equivalent" note below asked for (`fol-interop/src/pipeline.rs`).
+G5 (the pointer + out-length result convention, libarchive or libxml2) and G6
+(variadics, including curl's `curl_easy_setopt`) were never done, and remain
+open beyond V4.
 
 ## Two traps that are not gaps
 
