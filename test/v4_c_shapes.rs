@@ -1048,6 +1048,405 @@ const SHAPES: &[Shape] = &[
         header: "int32_t probe(int32_t values[10]);", defs: "int32_t probe(int32_t values[10]){ return values[0]; }" },
 ];
 
+/// Every `Binds` row, grouped by what a caller does with it.
+///
+/// Each family has at least one row in [`CALLS`] that a FOL program calls and
+/// whose C-computed answer it prints.
+const FAMILIES: &[(&str, &[&str])] = &[
+    (
+        "scalars",
+        &[
+            "scalar_widths",
+            "size_t_param",
+            "many_params",
+            "void_result",
+            "typedef_scalar",
+            "abi_neutral_function_attributes_are_inert",
+            "extern_gnu_inline_function",
+            "pragma_pack_elsewhere_in_the_header",
+            "computed_include",
+        ],
+    ),
+    (
+        "enums",
+        &[
+            "enum_explicit_values",
+            "enum_aliased_to_sibling",
+            "typedef_enum",
+            "deprecated_attribute_is_inert",
+            "shift_and_bitwise_enumerators",
+            "character_tag_enumerators",
+        ],
+    ),
+    (
+        "records by value",
+        &[
+            "typedef_named_struct",
+            "typedef_anon_struct",
+            "struct_by_value",
+            "struct_by_pointer_beside_by_value",
+            "struct_nested_field",
+            "struct_nested_unsorted",
+            "struct_array_field",
+            "struct_array_field_unsorted",
+            "struct_enum_field",
+        ],
+    ),
+    (
+        "records returned by value",
+        &[
+            "struct_returned_by_value",
+            "struct_returned_nested_unsorted",
+        ],
+    ),
+    (
+        "records by address",
+        &[
+            "struct_by_const_pointer",
+            "struct_by_mut_pointer",
+            "struct_function_pointer_field",
+            "struct_self_referential",
+            "record_opaque_pointer_field",
+            "record_with_discriminated_union",
+            "sizeof_array_bound",
+            "pointer_to_function_typedef_field",
+            "aligned_record_under_pack",
+            "derived_record_for_its_base",
+            "top_level_union_by_pointer",
+            "callback_field_with_array_parameter",
+        ],
+    ),
+    (
+        "records written under a status",
+        &["status_record_out_parameter", "status_record_out_unsorted"],
+    ),
+    (
+        "text",
+        &["declared_string_result", "handle_beside_declared_string"],
+    ),
+    (
+        "buffers",
+        &[
+            "buffer_pair_signed_length",
+            "buffer_pair_const",
+            "buffer_pair_mutable",
+            "void_pointer_byte_buffer",
+            "two_buffer_pairs",
+            "written_buffer_with_count_pointer",
+            "handle_list_with_count",
+        ],
+    ),
+    (
+        "owned handles",
+        &[
+            "handle_bare_struct",
+            "handle_typedef_same_name",
+            "handle_typedef_other_name",
+            "handle_complete_struct_with_volatile_field",
+            "handle_typedef_void",
+            "handle_consumed_through_its_address",
+            "handle_typedef_to_pointer",
+            "handle_beside_nulled_slot",
+            "handle_borrowed_second_domain",
+            "handle_two_borrows",
+            "handle_callback_returns_handle",
+        ],
+    ),
+    (
+        "borrow-only handles",
+        &[
+            "handle_borrow_only_domain",
+            "singleton_getter_returns_borrow_handle",
+            "borrow_only_domain_named_by_its_pointer_typedef",
+            "handle_scalar_field",
+            "handle_field_to_a_borrow_only_domain",
+        ],
+    ),
+    (
+        "null slots",
+        &[
+            "pass_null_pointer_to_pointer",
+            "pass_null_function_pointer",
+            "pass_null_opaque_handle_parameter",
+        ],
+    ),
+    (
+        "call-scoped callbacks",
+        &[
+            "callback_inline_context_first",
+            "callback_typedef",
+            "callback_typedef_context",
+            "callback_context_last",
+            "callback_context_last_after_a_pointer",
+            "callback_no_context",
+            "callback_unnamed_parameters",
+            "callback_pair",
+            "callback_pair_uneven_text",
+            "callback_string_param",
+            "callback_string_list_param",
+            "callback_table_parameter",
+        ],
+    ),
+    (
+        "kept callbacks",
+        &[
+            "callback_kept_by_handle",
+            "callback_context_keeper",
+            "callback_context_via_setter",
+            "callback_kept_by_a_caller_owned_record",
+            "release_of_what_a_record_keeps",
+        ],
+    ),
+    ("address tokens", &["function_pointer_result"]),
+];
+
+/// A row that calls what it binds and checks the answer C computed.
+struct Call {
+    /// The `Binds` row whose header and overlay the call uses.
+    shape: &'static str,
+    /// Declarations replacing the row's, when the row alone has no routine
+    /// that hands back something to check.
+    header: Option<&'static str>,
+    overlay: Option<&'static str>,
+    /// A provider that computes, replacing the row's placeholder bodies.
+    defs: Option<&'static str>,
+    /// The body of `main`.
+    main: &'static str,
+    /// Every line `main` prints, in order.
+    prints: &'static [&'static str],
+}
+
+/// The calls. Each answer is one only C's arithmetic produces, so a value that
+/// crossed in the wrong field, width, or order prints something else.
+const CALLS: &[Call] = &[
+    // ---- scalars ----------------------------------------------------------
+    Call { shape: "many_params", header: None, overlay: None,
+        defs: Some("int32_t probe(int32_t a,int32_t b,int32_t c,int32_t d,int32_t e,int32_t f,int32_t g,int32_t h){ \
+                    return a*10000000+b*1000000+c*100000+d*10000+e*1000+f*100+g*10+h; }"),
+        main: "    .echo(prb::probe(1, 2, 3, 4, 5, 6, 7, 8));\n",
+        prints: &["12345678"] },
+    Call { shape: "scalar_widths", header: None, overlay: None, defs: None,
+        main: "    .echo(prb::probe(200, 60000, 4000000000));\n",
+        prints: &["4000060200"] },
+    // ---- enums ------------------------------------------------------------
+    Call { shape: "enum_aliased_to_sibling", header: None, overlay: None,
+        defs: Some("enum E probe(int32_t v){ return v > 0 ? B : D; }"),
+        main: "    .echo(prb::probe(1));\n    .echo(prb::probe(0));\n",
+        prints: &["5", "-3"] },
+    // ---- records by value -------------------------------------------------
+    Call { shape: "struct_nested_unsorted", header: None, overlay: None, defs: None,
+        main: "    var inner: prb::I = { zulu = 1, bravo = 2 };\n\
+               \x20   var outer: prb::O = { nested = inner, yankee = 3, alpha = 4 };\n\
+               \x20   .echo(prb::probe(outer));\n",
+        prints: &["1234"] },
+    Call { shape: "typedef_anon_struct", header: None, overlay: None,
+        defs: Some("int32_t probe(S_t s){ return s.a + 1; }"),
+        main: "    var s: prb::S_t = { a = 41 };\n    .echo(prb::probe(s));\n",
+        prints: &["42"] },
+    // An inline array between two fields declared out of order.
+    Call { shape: "struct_array_field_unsorted", header: None, overlay: None, defs: None,
+        main: "    var s: prb::S = { zulu = 5, name = {1, 0, 0, 0, 0, 0, 0, 2}, alpha = 4 };\n\
+               \x20   .echo(prb::probe(s));\n",
+        prints: &["507"] },
+    // ---- records returned by value -----------------------------------------
+    // Declared out of alphabetical order at both levels, where FOL lowers
+    // record fields alphabetically.
+    Call { shape: "struct_returned_nested_unsorted", header: None, overlay: None, defs: None,
+        main: "    var o: prb::O = prb::probe(10);\n\
+               \x20   .echo(o.nested.zulu);\n    .echo(o.nested.bravo);\n\
+               \x20   .echo(o.yankee);\n    .echo(o.alpha);\n",
+        prints: &["10", "11", "12", "13"] },
+    Call { shape: "struct_returned_by_value", header: None, overlay: None,
+        defs: Some("struct P probe(int32_t v){ struct P p = { v, v * 2 }; return p; }"),
+        main: "    var p: prb::P = prb::probe(21);\n    .echo(p.x);\n    .echo(p.y);\n",
+        prints: &["21", "42"] },
+    // ---- records by address -----------------------------------------------
+    Call { shape: "struct_by_const_pointer", header: None, overlay: None,
+        defs: Some("int32_t probe(const struct S *s){ return s->a * 10 + s->b; }"),
+        main: "    var s: prb::S = { a = 4, b = 2 };\n    .echo(prb::probe([bor]s));\n",
+        prints: &["42"] },
+    Call { shape: "struct_by_mut_pointer", header: None, overlay: None,
+        defs: Some("void probe(struct S *s){ s->a = s->b * 2; }"),
+        main: "    var s: prb::S = { a = 0, b = 21 };\n    prb::probe([mut, bor]s);\n\
+               \x20   .echo(s.a);\n    .echo(s.b);\n",
+        prints: &["42", "21"] },
+    Call { shape: "top_level_union_by_pointer", header: None, overlay: None,
+        defs: Some("int32_t probe(union E *e){ return (int32_t)e->type * 6; }"),
+        main: "    var e: prb::E = { type = 7 };\n    .echo(prb::probe([mut, bor]e));\n",
+        prints: &["42"] },
+    Call { shape: "derived_record_for_its_base", header: None, overlay: None,
+        defs: Some("int32_t probe(struct B *b){ return b->k * 2; }"),
+        main: "    var d: prb::D = { k = 21, extra = 5 };\n    .echo(prb::probe([mut, bor]d));\n",
+        prints: &["42"] },
+    // ---- records written under a status -----------------------------------
+    // The failing status writes the out-record too, and FOL must not read it.
+    Call { shape: "status_record_out_unsorted", header: None, overlay: None,
+        defs: Some("int32_t probe(int32_t v, struct S *out){ out->zebra = v; out->alpha = v + 1; \
+                    return v < 0 ? 1 : 0; }"),
+        main: "    var fallback: prb::S = { zebra = 0, alpha = 0 };\n\
+               \x20   var s: prb::S = prb::probe(5) || fallback;\n\
+               \x20   .echo(s.zebra);\n    .echo(s.alpha);\n\
+               \x20   var refused: prb::S = prb::probe(-9) || fallback;\n\
+               \x20   .echo(refused.zebra);\n",
+        prints: &["5", "6", "0"] },
+    // ---- text ---------------------------------------------------------------
+    Call { shape: "declared_string_result", header: None, overlay: None,
+        defs: Some("const char *probe(int32_t v){ return v ? \"yes\" : \"no\"; }"),
+        main: "    .echo(prb::probe(1));\n    .echo(prb::probe(0));\n",
+        prints: &["yes", "no"] },
+    Call { shape: "handle_beside_declared_string", header: None, overlay: None,
+        defs: Some("#include <stdlib.h>\nstruct T { int32_t v; }; \
+                    T *make(void){ T *t = malloc(sizeof *t); t->v = 2; return t; } \
+                    const char *probe(T *t, const char *s){ return s + t->v; } \
+                    void probe_free(T *t){ free(t); }"),
+        main: "    var t: prb::T = prb::make();\n    var word: str = \"hello\";\n\
+               \x20   .echo(prb::probe([bor]t, [bor]word));\n    prb::probe_free([mov]t);\n",
+        prints: &["llo"] },
+    // ---- buffers ------------------------------------------------------------
+    Call { shape: "buffer_pair_signed_length", header: None, overlay: None,
+        defs: Some("uint32_t probe(const uint8_t *b, int n){ uint32_t s = 0; \
+                    for (int i = 0; i < n; i++) s = s * 10 + b[i]; return s; }"),
+        main: "    var bytes: vec[u8] = {1, 2, 3};\n    .echo(prb::probe([bor]bytes));\n",
+        prints: &["123"] },
+    Call { shape: "buffer_pair_mutable", header: None, overlay: None,
+        defs: Some("void probe(uint8_t *b, size_t n){ for (size_t i = 0; i < n; i++) b[i] = (uint8_t)(i * 3); }"),
+        main: "    var b: vec[u8] = {9, 9, 9};\n    prb::probe([mut, bor]b);\n\
+               \x20   .echo(b[1]);\n    .echo(b[2]);\n",
+        prints: &["3", "6"] },
+    Call { shape: "two_buffer_pairs", header: None, overlay: None,
+        defs: Some("int32_t probe(uint8_t *out, size_t out_len, const uint8_t *in, size_t in_len){ \
+                    for (size_t i = 0; i < out_len && i < in_len; i++) out[i] = in[in_len - 1 - i]; \
+                    return (int32_t)(out_len * 10 + in_len); }"),
+        main: "    var out: vec[u8] = {0, 0};\n    var src: vec[u8] = {7, 8, 9};\n\
+               \x20   .echo(prb::probe([mut, bor]out, [bor]src));\n\
+               \x20   .echo(out[0]);\n    .echo(out[1]);\n",
+        prints: &["23", "9", "8"] },
+    Call { shape: "written_buffer_with_count_pointer", header: None, overlay: None,
+        defs: Some("int32_t probe(uint8_t *out, unsigned int *n){ \
+                    out[0] = 9; out[1] = 8; out[2] = 7; *n = 3; return 0; }"),
+        main: "    var out: vec[u8] = {0, 0, 0, 0, 0, 0, 0, 0};\n\
+               \x20   var status: i32 = prb::probe([mut, bor]out);\n\
+               \x20   .echo(.len(out));\n    .echo(out[2]);\n",
+        prints: &["3", "7"] },
+    // ---- owned handles ------------------------------------------------------
+    Call { shape: "handle_typedef_to_pointer", header: None, overlay: None,
+        defs: Some("#include <stdlib.h>\nstruct S { int32_t v; }; \
+                    T make(void){ T t = malloc(sizeof *t); t->v = 42; return t; } \
+                    int32_t probe(T t){ return t->v; } void probe_free(T t){ free(t); }"),
+        main: "    var t: prb::T = prb::make();\n\
+               \x20   var got: int[32] = prb::probe([bor]t);\n\
+               \x20   prb::probe_free([mov]t);\n    .echo(got);\n",
+        prints: &["42"] },
+    // ffmpeg's destroy through the handle's address; a count the row adds
+    // shows the release really ran.
+    Call { shape: "handle_consumed_through_its_address",
+        header: Some("typedef struct T T; T *probe(int32_t s); void probe_free(T **t); \
+                      int32_t live(void);"),
+        overlay: Some("[handle.T]\ndestroy = \"probe_free\"\n\n\
+                       [routine.probe]\nerror = \"infallible\"\nhandle = \"T\"\n\
+                       handle_role = \"produces\"\n\n[routine.probe_free]\nerror = \"infallible\"\n\
+                       handle = \"T\"\nhandle_role = \"consumes\"\n\n\
+                       [routine.live]\nerror = \"infallible\"\n"),
+        defs: Some("#include <stdlib.h>\nstruct T { int32_t v; }; static int32_t count; \
+                    T *probe(int32_t s){ T *t = malloc(sizeof *t); t->v = s; count++; return t; } \
+                    void probe_free(T **t){ free(*t); *t = 0; count--; } \
+                    int32_t live(void){ return count; }"),
+        main: "    var t: prb::T = prb::probe(3);\n    .echo(prb::live());\n\
+               \x20   prb::probe_free([mov]t);\n    .echo(prb::live());\n",
+        prints: &["1", "0"] },
+    // ---- borrow-only handles ----------------------------------------------
+    // The row declares the getter and the domain's field; a producer is added
+    // so there is something to borrow.
+    Call { shape: "handle_scalar_field",
+        header: Some("struct S { int32_t v; double w; }; typedef struct S *T; \
+                      T get(int32_t v); int32_t probe(T t);"),
+        overlay: Some("[handle.T]\nrecord = \"T\"\nfields = [\"v\", \"w\"]\n\n\
+                       [routine.get]\nerror = \"infallible\"\nhandle = \"T\"\n\
+                       handle_role = \"produces\"\n\n\
+                       [routine.probe]\nerror = \"infallible\"\nhandle_borrows = [\"t\"]\n"),
+        defs: Some("static struct S one; T get(int32_t v){ one.v = v; one.w = 0.5; return &one; } \
+                    int32_t probe(T t){ return t->v * 2; }"),
+        main: "    var t: prb::T = prb::get(21);\n\
+               \x20   .echo(prb::probe([bor]t));\n    .echo(prb::T_v([bor]t));\n",
+        prints: &["42", "21"] },
+    // ---- null slots ---------------------------------------------------------
+    Call { shape: "pass_null_pointer_to_pointer", header: None, overlay: None,
+        defs: Some("int32_t probe(int32_t v, const char **tail){ return tail ? -1 : v * 2; }"),
+        main: "    .echo(prb::probe(21));\n",
+        prints: &["42"] },
+    Call { shape: "pass_null_function_pointer", header: None, overlay: None,
+        defs: Some("int32_t probe(int32_t v, int32_t (*f)(int32_t)){ return f ? -1 : v + 1; }"),
+        main: "    .echo(prb::probe(41));\n",
+        prints: &["42"] },
+    Call { shape: "pass_null_opaque_handle_parameter", header: None, overlay: None,
+        defs: Some("#include <stdlib.h>\nstruct T { int32_t v; }; struct E { int32_t w; }; \
+                    T *make(void){ T *t = malloc(sizeof *t); t->v = 42; return t; } \
+                    int32_t probe(T *ctx, E *impl){ return impl ? -1 : ctx->v; } \
+                    void probe_free(T *t){ free(t); }"),
+        main: "    var t: prb::T = prb::make();\n    .echo(prb::probe([bor]t));\n\
+               \x20   prb::probe_free([mov]t);\n",
+        prints: &["42"] },
+    // ---- call-scoped callbacks --------------------------------------------
+    Call { shape: "callback_context_last", header: None, overlay: None,
+        defs: Some("int32_t probe(int32_t (*f)(int32_t, void *), void *c){ \
+                    return f(1, c) + f(2, c) * 10; }"),
+        main: "    .echo(prb::probe(fun(v: int[32]): int[32] = { return v * 2; }));\n",
+        prints: &["42"] },
+    Call { shape: "callback_pair", header: None, overlay: None, defs: None,
+        main: "    .echo(prb::probe(fun(v: int[32]): int[32] = { return v + 10; }, \
+               fun(v: int[32]): int[32] = { return v * 100; }));\n",
+        prints: &["211"] },
+    Call { shape: "callback_string_param", header: None, overlay: None,
+        defs: Some("int32_t probe(int32_t (*f)(void*,const char*), void *c){ \
+                    return f(c, \"abc\") * 10 + f(c, \"de\"); }"),
+        main: "    .echo(prb::probe(fun(s: str): int[32] = {\n\
+               \x20       .echo(s);\n        return 4;\n    }));\n",
+        prints: &["abc", "de", "44"] },
+    Call { shape: "callback_string_list_param", header: None, overlay: None,
+        defs: Some("int32_t probe(int32_t (*f)(void*,const char**), void *c){ \
+                    const char *l[] = {\"x\", \"yz\", 0}; return f(c, l) * 10; }"),
+        main: "    .echo(prb::probe(fun(items: vec[str]): int[32] = {\n\
+               \x20       .echo(.len(items));\n        .echo(items[1]);\n        return 5;\n    }));\n",
+        prints: &["2", "yz", "50"] },
+    Call { shape: "callback_no_context", header: None, overlay: None,
+        defs: Some("int32_t probe(int32_t (*f)(int32_t)){ return f(20) + f(1); }"),
+        main: "    .echo(prb::probe(fun(v: int[32]): int[32] = { return v * 2; }));\n",
+        prints: &["42"] },
+    // ---- kept callbacks -----------------------------------------------------
+    Call { shape: "callback_context_keeper", header: None, overlay: None,
+        defs: Some("struct T { int x; }; T *probe_make(void){ static struct T t; t.x = 40; return &t; } \
+                    int32_t probe(T *t, int32_t (*f)(T*,int32_t)){ return f(t, 2); } \
+                    void probe_free(T *t){ (void)t; }"),
+        main: "    var t: prb::T = prb::probe_make();\n\
+               \x20   var got: int[32] = prb::probe([bor]t, fun(h: prb::T[bor], v: int[32]): int[32] = {\n\
+               \x20       return v + 40;\n    });\n\
+               \x20   prb::probe_free([mov]t);\n    .echo(got);\n",
+        prints: &["42"] },
+    Call { shape: "callback_context_via_setter", header: None, overlay: None,
+        defs: Some("struct T { void *u; }; T *probe_make(void){ static struct T t; return &t; } \
+                    void probe_set_user(T *t, void *u){ t->u = u; } \
+                    int32_t probe(T *t, int32_t (*f)(void*,int32_t)){ return f(t->u, 1) + f(t->u, 20); } \
+                    void probe_free(T *t){ t->u = 0; }"),
+        main: "    var t: prb::T = prb::probe_make();\n\
+               \x20   .echo(prb::probe([bor]t, fun(v: int[32]): int[32] = { return v * 2; }));\n\
+               \x20   prb::probe_free([mov]t);\n",
+        prints: &["42"] },
+    // ---- address tokens -----------------------------------------------------
+    // A function pointer handed back is a token FOL holds and hands on. The
+    // record carries it back to C, which calls it.
+    Call { shape: "function_pointer_result",
+        header: Some("typedef int32_t (*fp)(int32_t); struct H { fp f; int32_t v; }; \
+                      fp probe(int32_t v); int32_t run(const struct H *h);"),
+        overlay: Some("[routine.probe]\nerror = \"infallible\"\n\n\
+                       [routine.run]\nerror = \"infallible\"\n"),
+        defs: Some("static int32_t twice(int32_t v){ return v * 2; } \
+                    fp probe(int32_t v){ (void)v; return twice; } \
+                    int32_t run(const struct H *h){ return h->f ? h->f(h->v) : -1; }"),
+        main: "    var h: prb::H = { f = prb::probe(0), v = 21 };\n\
+               \x20   .echo(prb::run([bor]h));\n",
+        prints: &["42"] },
+];
+
 /// Bind one shape and report what happened.
 fn bind_shape(root: &Path, shape: &Shape, compiler: &str, temp: &Path) -> (bool, String) {
     let native = root.join("native");
@@ -1137,6 +1536,29 @@ fn bind_shape(root: &Path, shape: &Shape, compiler: &str, temp: &Path) -> (bool,
 /// FOL. They are different gates, and four shapes pass the first and fail the
 /// second -- which is invisible unless something builds a package.
 fn mounts(root: &Path, compiler: &str, temp: &Path) -> (bool, String) {
+    build_package(
+        root,
+        compiler,
+        temp,
+        "    var shown: int = std::io::echo_int(0);\n",
+    )
+}
+
+/// Build a package that mounts the bound alias, with `body` as `main`'s body.
+fn build_package(root: &Path, compiler: &str, temp: &Path, body: &str) -> (bool, String) {
+    write_package(
+        root,
+        &format!(
+            "use std: pkg = {{\"std\"}};\nuse prb: pkg = {{\"probe\"}};\n\n\
+             fun[] main(): int = {{\n{body}    return 0;\n}};\n"
+        ),
+    );
+    folc_in(root, compiler, temp, "build")
+}
+
+/// Write the package that imports the bound probe as `prb`, with `main` as its
+/// entry source.
+fn write_package(root: &Path, main: &str) {
     let src = root.join("src");
     std::fs::create_dir_all(&src).expect("src directory");
     std::fs::write(
@@ -1168,15 +1590,13 @@ fn mounts(root: &Path, compiler: &str, temp: &Path) -> (bool, String) {
 "#,
     )
     .expect("build.fol writable");
-    std::fs::write(
-        src.join("main.fol"),
-        "use std: pkg = {\"std\"};\nuse prb: pkg = {\"probe\"};\n\n\
-         fun[] main(): int = {\n    var shown: int = std::io::echo_int(0);\n    return 0;\n};\n",
-    )
-    .expect("main.fol writable");
+    std::fs::write(src.join("main.fol"), main).expect("main.fol writable");
+}
 
+/// Run `fol code <verb>` in the package and report its success and output.
+fn folc_in(root: &Path, compiler: &str, temp: &Path, verb: &str) -> (bool, String) {
     let output = Command::new(folc())
-        .args(["code", "build", "--package-store-root"])
+        .args(["code", verb, "--package-store-root"])
         .arg(store_root())
         .current_dir(root)
         .env("FOL_INTEROP_GCC", compiler)
@@ -1195,7 +1615,7 @@ fn mounts(root: &Path, compiler: &str, temp: &Path) -> (bool, String) {
 #[test]
 fn every_c_construct_lands_where_the_gap_plan_says() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the shape corpus");
+        fol_testkit::skip("no C toolchain for the shape corpus");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_shapes");
@@ -1266,6 +1686,148 @@ fn every_c_construct_lands_where_the_gap_plan_says() {
     );
 }
 
+/// Every family that binds is called, and C's answer comes back.
+///
+/// Mounting proves a package can name the routine. This proves the call: the
+/// arguments reach C where the header put them, and the result reaches FOL
+/// where FOL reads it.
+#[test]
+fn every_shape_family_that_binds_is_called() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        fol_testkit::skip("no C toolchain for the shape calls");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_shape_calls");
+    let wrong: Vec<String> = CALLS
+        .iter()
+        .enumerate()
+        .filter_map(|(index, call)| {
+            let root = fixture.path().join(format!("call_{index}_{}", call.shape));
+            run_call(&root, call, &compiler, &temp)
+                .err()
+                .map(|why| format!("call {index} ({}): {why}", call.shape))
+        })
+        .collect();
+
+    assert!(
+        wrong.is_empty(),
+        "a bound shape did not call through:\n\n{}",
+        wrong.join("\n\n")
+    );
+}
+
+/// The call check can fail: a provider that transposes two fields of the
+/// returned record is reported, not passed.
+#[test]
+fn a_call_that_prints_a_transposed_record_is_reported() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        fol_testkit::skip("no C toolchain for the shape calls");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_shape_call_control");
+    let honest = CALLS
+        .iter()
+        .find(|call| call.shape == "struct_returned_nested_unsorted")
+        .expect("the unsorted returned record is called");
+    let transposed = Call {
+        defs: Some(
+            "struct O probe(int32_t v){ struct O o; o.nested.zulu=v+1; o.nested.bravo=v; \
+             o.yankee=v+2; o.alpha=v+3; return o; }",
+        ),
+        ..*honest
+    };
+
+    let why = run_call(fixture.path(), &transposed, &compiler, &temp)
+        .expect_err("a transposed record must not pass the call check");
+    assert!(
+        why.contains("printed [\"11\", \"10\", \"12\", \"13\"]"),
+        "the check should report what was printed: {why}"
+    );
+}
+
+/// Bind one call's shape, build a program that calls it, run it, and compare
+/// what it printed with what C must have computed.
+fn run_call(root: &Path, call: &Call, compiler: &str, temp: &Path) -> Result<(), String> {
+    let shape = SHAPES
+        .iter()
+        .find(|shape| shape.name == call.shape)
+        .ok_or_else(|| format!("names no row '{}'", call.shape))?;
+    let probe = Shape {
+        name: shape.name,
+        header: call.header.unwrap_or(shape.header),
+        defs: call.defs.unwrap_or(shape.defs),
+        overlay: call.overlay.unwrap_or(shape.overlay),
+        verdict: Verdict::Binds,
+    };
+
+    let (ok, output) = bind_shape(root, &probe, compiler, temp);
+    if !ok {
+        return Err(format!("did not bind:\n{output}"));
+    }
+    let (built, report) = build_package(root, compiler, temp, call.main);
+    if !built {
+        return Err(format!(
+            "did not build:\n{report}\n--- probe.h\n{}\n--- main.fol\n{}",
+            std::fs::read_to_string(root.join("native/probe.h")).unwrap_or_default(),
+            std::fs::read_to_string(root.join("src/main.fol")).unwrap_or_default()
+        ));
+    }
+    let run = Command::new(root.join(".fol/install/bin/shape_app"))
+        .output()
+        .expect("the built program should run");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    let printed: Vec<&str> = stdout
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty())
+        .collect();
+    if !run.status.success() || printed != call.prints {
+        return Err(format!(
+            "expected {:?}, printed {printed:?} ({}):\n{}",
+            call.prints,
+            run.status,
+            String::from_utf8_lossy(&run.stderr)
+        ));
+    }
+    Ok(())
+}
+
+/// Each `Binds` row is in exactly one family, and each family is called.
+///
+/// A row added without a family, or a family left without a call, is a
+/// surface nothing has run.
+#[test]
+fn every_binding_family_is_called() {
+    let mut wrong = Vec::new();
+    for shape in SHAPES
+        .iter()
+        .filter(|shape| shape.verdict == Verdict::Binds)
+    {
+        let families: Vec<&str> = FAMILIES
+            .iter()
+            .filter(|(_, members)| members.contains(&shape.name))
+            .map(|(family, _)| *family)
+            .collect();
+        if families.len() != 1 {
+            wrong.push(format!("{} is in families {families:?}", shape.name));
+        }
+    }
+    for (family, members) in FAMILIES {
+        for member in *members {
+            if !SHAPES
+                .iter()
+                .any(|shape| shape.name == *member && shape.verdict == Verdict::Binds)
+            {
+                wrong.push(format!("{family}: '{member}' is not a binding row"));
+            }
+        }
+        if !CALLS.iter().any(|call| members.contains(&call.shape)) {
+            wrong.push(format!("{family}: no row in CALLS calls it"));
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// The blockers, listed on their own so the count is visible.
 ///
 /// These are not "unsupported constructs" -- those are `Refused`, decided and
@@ -1283,4 +1845,101 @@ fn the_blocker_count_is_what_the_gap_plan_records() {
         Vec::<&str>::new(),
         "plan/V4_GAPS.md names these blockers; this list and that one move together"
     );
+}
+
+/// The enumerators of an enum the bound surface reaches, mounted as constants.
+const ENUM_HEADER: &str = "enum color { RED, GREEN = 4, BLUE = 9 };\n\
+     typedef enum { DOWN = -2, FLAT = 0, UP = 2 } delta;\n\
+     enum color favourite(void);\n\
+     int32_t paint(enum color c);\n\
+     enum color echo(enum color c);\n\
+     enum color stray(void);\n\
+     int32_t step(delta d);";
+
+const ENUM_DEFS: &str = "enum color favourite(void){ return BLUE; }\n\
+     int32_t paint(enum color c){ return 100 + (int32_t)c; }\n\
+     enum color echo(enum color c){ return c; }\n\
+     enum color stray(void){ return (enum color)77; }\n\
+     int32_t step(delta d){ return (int32_t)d * 10; }";
+
+const ENUM_OVERLAY: &str = "[routine.favourite]\nerror = \"infallible\"\n\n\
+     [routine.paint]\nerror = \"infallible\"\n\n\
+     [routine.echo]\nerror = \"infallible\"\n\n\
+     [routine.stray]\nerror = \"infallible\"\n\n\
+     [routine.step]\nerror = \"infallible\"\n";
+
+const ENUM_MAIN: &str = r#"use std: pkg = {"std"};
+use prb: pkg = {"probe"};
+
+var chosen: u32 = prb::GREEN;
+
+fun[] say(ok: bol, label: str): non = {
+    when(ok) {
+        case(true) { std::io::echo_str(label); }
+        * { std::io::echo_str("WRONG"); }
+    };
+    return;
+};
+
+fun[] main(): non = {
+    var nine: u32 = 9;
+    var minus_two: i32 = -2;
+    say(.eq(prb::BLUE, nine), "BLUE is 9");
+    say(.eq(prb::DOWN, minus_two), "DOWN is -2");
+    say(.eq(prb::favourite(), prb::BLUE), "favourite is BLUE");
+
+    var painted: i32 = 104;
+    var stepped: i32 = -20;
+    say(.eq(prb::paint(prb::GREEN), painted), "paint(GREEN) is 104");
+    say(.eq(prb::paint(chosen), painted), "paint(chosen) is 104");
+    say(.eq(prb::step(prb::DOWN), stepped), "step(DOWN) is -20");
+
+    var seventy_seven: u32 = 77;
+    var unnamed: u32 = 42;
+    var painted_unnamed: i32 = 142;
+    say(.eq(prb::stray(), seventy_seven), "stray is 77");
+    say(.eq(prb::echo(unnamed), unnamed), "echo(42) is 42");
+    say(.eq(prb::paint(unnamed), painted_unnamed), "paint(42) is 142");
+    return;
+};
+"#;
+
+/// A C enum's enumerators are constants of the alias, at the values C gave
+/// them, and a value naming no enumerator crosses unchanged in both directions.
+#[test]
+fn c_enumerators_mount_as_constants_and_other_values_cross_unchanged() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        fol_testkit::skip("no C toolchain for the enum constants");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_enum_constants");
+    let root = fixture.path().join("enum_constants");
+    let shape = Shape {
+        name: "enum_constants",
+        header: ENUM_HEADER,
+        defs: ENUM_DEFS,
+        overlay: ENUM_OVERLAY,
+        verdict: Verdict::Binds,
+    };
+    let (bound, output) = bind_shape(&root, &shape, &compiler, &temp);
+    assert!(bound, "the enum header should bind:\n{output}");
+
+    write_package(&root, ENUM_MAIN);
+    let (ran, output) = folc_in(&root, &compiler, &temp, "run");
+    assert!(ran, "the enum program should run:\n{output}");
+    let lines: Vec<&str> = output.lines().map(str::trim).collect();
+    for expected in [
+        "BLUE is 9",
+        "DOWN is -2",
+        "favourite is BLUE",
+        "paint(GREEN) is 104",
+        "paint(chosen) is 104",
+        "step(DOWN) is -20",
+        "stray is 77",
+        "echo(42) is 42",
+        "paint(42) is 142",
+    ] {
+        assert!(lines.contains(&expected), "missing {expected:?}:\n{output}");
+    }
+    assert!(!lines.contains(&"WRONG"), "a check failed:\n{output}");
 }

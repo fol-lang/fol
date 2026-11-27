@@ -14,9 +14,22 @@ use std::collections::{BTreeMap, HashMap};
 
 type LoweredRoutineGenerics = (Vec<SymbolId>, BTreeMap<SymbolId, Vec<GenericConstraint>>);
 
+/// Locates an error that carries no origin of its own at the top-level item it
+/// came from.
+pub(crate) fn locate_at_item(
+    resolved: &ResolvedProgram,
+    item: &fol_parser::ast::ParsedTopLevel,
+    error: TypecheckError,
+) -> TypecheckError {
+    match resolved.syntax_index().origin(item.node_id) {
+        Some(origin) => error.with_fallback_origin(origin.clone()),
+        None => error,
+    }
+}
+
 pub fn lower_declaration_signatures(typed: &mut TypedProgram) -> TypecheckResult<()> {
-    let resolved = typed.resolved().clone();
-    let syntax = resolved.syntax().clone();
+    let resolved = typed.shared_resolved();
+    let syntax = resolved.syntax();
     let mut errors = Vec::new();
 
     // Type declarations are lowered for every source unit before any other
@@ -36,13 +49,13 @@ pub fn lower_declaration_signatures(typed: &mut TypedProgram) -> TypecheckResult
                 if let Err(error) =
                     lower_top_level_declaration(typed, &resolved, source_unit_id, item)
                 {
-                    errors.push(error);
+                    errors.push(locate_at_item(&resolved, item, error));
                 }
             }
         }
     }
 
-    if let Err(mut conformance_errors) = check_standard_conformance(typed, &resolved, &syntax) {
+    if let Err(mut conformance_errors) = check_standard_conformance(typed, &resolved, syntax) {
         errors.append(&mut conformance_errors);
     }
 
@@ -1118,19 +1131,19 @@ fn lower_nested_declarations_in_node(
                 name,
                 receiver_type.as_ref(),
             )?;
+            if !inquiries.is_empty() {
+                return Err(crate::exprs::helpers::unsupported_node_surface(
+                    resolved,
+                    node,
+                    crate::exprs::helpers::INQUIRY_BOUNDARY,
+                ));
+            }
             lower_nested_declarations_in_nodes(
                 typed,
                 resolved,
                 source_unit_id,
                 routine_scope,
                 body,
-            )?;
-            lower_nested_declarations_in_nodes(
-                typed,
-                resolved,
-                source_unit_id,
-                routine_scope,
-                inquiries,
             )?;
         }
         AstNode::AnonymousFun {
@@ -2123,7 +2136,7 @@ fn check_standard_conformance(
                         Some(origin) => TypecheckError::with_origin(
                             TypecheckErrorKind::Unsupported,
                             format!(
-                                "type '{}' claims standard '{}' whose kind is not part of the shipped V2 contract",
+                                "type '{}' claims standard '{}' whose kind has no conformance check",
                                 name, standard_name
                             ),
                             origin,
@@ -2131,7 +2144,7 @@ fn check_standard_conformance(
                         None => TypecheckError::new(
                             TypecheckErrorKind::Unsupported,
                             format!(
-                                "type '{}' claims standard '{}' whose kind is not part of the shipped V2 contract",
+                                "type '{}' claims standard '{}' whose kind has no conformance check",
                                 name, standard_name
                             ),
                         ),
@@ -4589,20 +4602,12 @@ fn resolved_symbol_for_syntax(
         )
     })?;
 
+    let kind = match shape {
+        SymbolReferenceShape::Named => fol_resolver::ReferenceKind::TypeName,
+        SymbolReferenceShape::Qualified => fol_resolver::ReferenceKind::QualifiedTypeName,
+    };
     resolved
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(syntax_id)
-                && match shape {
-                    SymbolReferenceShape::Named => {
-                        reference.kind == fol_resolver::ReferenceKind::TypeName
-                    }
-                    SymbolReferenceShape::Qualified => {
-                        reference.kind == fol_resolver::ReferenceKind::QualifiedTypeName
-                    }
-                }
-        })
+        .reference_at(syntax_id, kind)
         .and_then(|reference| reference.resolved)
         .ok_or_else(|| {
             invalid_input_error(

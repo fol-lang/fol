@@ -39,7 +39,7 @@ pub fn record_identifier_reference(
     origin: Option<fol_parser::ast::SyntaxOrigin>,
 ) -> Result<ReferenceId, ResolverError> {
     let symbol_id = resolve_visible_symbol(program, scope_id, name, origin)?;
-    let reference_id = program.references.push(ResolvedReference {
+    let reference_id = program.push_reference(ResolvedReference {
         id: ReferenceId(0),
         kind: ReferenceKind::Identifier,
         syntax_id,
@@ -49,9 +49,6 @@ pub fn record_identifier_reference(
         source_unit: source_unit_id,
         resolved: Some(symbol_id),
     });
-    if let Some(reference) = program.references.get_mut(reference_id) {
-        reference.id = reference_id;
-    }
     Ok(reference_id)
 }
 
@@ -80,7 +77,7 @@ pub fn record_function_call_reference(
         Some("callable routine"),
         origin,
     )?;
-    let reference_id = program.references.push(ResolvedReference {
+    let reference_id = program.push_reference(ResolvedReference {
         id: ReferenceId(0),
         kind: ReferenceKind::FunctionCall,
         syntax_id,
@@ -90,9 +87,6 @@ pub fn record_function_call_reference(
         source_unit: source_unit_id,
         resolved: Some(symbol_id),
     });
-    if let Some(reference) = program.references.get_mut(reference_id) {
-        reference.id = reference_id;
-    }
     Ok(reference_id)
 }
 
@@ -110,7 +104,7 @@ pub fn record_qualified_identifier_reference(
         "qualified identifier",
         qualified_path_origin(program, path),
     )?;
-    let reference_id = program.references.push(ResolvedReference {
+    let reference_id = program.push_reference(ResolvedReference {
         id: ReferenceId(0),
         kind: ReferenceKind::QualifiedIdentifier,
         syntax_id: path.syntax_id(),
@@ -120,9 +114,6 @@ pub fn record_qualified_identifier_reference(
         source_unit: source_unit_id,
         resolved: Some(symbol_id),
     });
-    if let Some(reference) = program.references.get_mut(reference_id) {
-        reference.id = reference_id;
-    }
     Ok(reference_id)
 }
 
@@ -140,7 +131,7 @@ pub fn record_qualified_function_call_reference(
         "qualified callable routine",
         qualified_path_origin(program, path),
     )?;
-    let reference_id = program.references.push(ResolvedReference {
+    let reference_id = program.push_reference(ResolvedReference {
         id: ReferenceId(0),
         kind: ReferenceKind::QualifiedFunctionCall,
         syntax_id: path.syntax_id(),
@@ -150,9 +141,6 @@ pub fn record_qualified_function_call_reference(
         source_unit: source_unit_id,
         resolved: Some(symbol_id),
     });
-    if let Some(reference) = program.references.get_mut(reference_id) {
-        reference.id = reference_id;
-    }
     Ok(reference_id)
 }
 
@@ -197,7 +185,7 @@ pub fn record_named_type_reference(
         )?;
         (ReferenceKind::TypeName, symbol_id)
     };
-    let reference_id = program.references.push(ResolvedReference {
+    let reference_id = program.push_reference(ResolvedReference {
         id: ReferenceId(0),
         kind,
         syntax_id,
@@ -207,9 +195,6 @@ pub fn record_named_type_reference(
         source_unit: source_unit_id,
         resolved: Some(symbol_id),
     });
-    if let Some(reference) = program.references.get_mut(reference_id) {
-        reference.id = reference_id;
-    }
     Ok(reference_id)
 }
 
@@ -229,7 +214,7 @@ pub fn record_contract_reference(
         Some("standard"),
         origin,
     )?;
-    let reference_id = program.references.push(ResolvedReference {
+    let reference_id = program.push_reference(ResolvedReference {
         id: ReferenceId(0),
         kind: ReferenceKind::TypeName,
         syntax_id,
@@ -239,9 +224,6 @@ pub fn record_contract_reference(
         source_unit: source_unit_id,
         resolved: Some(symbol_id),
     });
-    if let Some(reference) = program.references.get_mut(reference_id) {
-        reference.id = reference_id;
-    }
     Ok(reference_id)
 }
 
@@ -252,7 +234,7 @@ pub fn record_inquiry_target_reference(
     name: &str,
     resolved: SymbolId,
 ) -> ReferenceId {
-    let reference_id = program.references.push(ResolvedReference {
+    program.push_reference(ResolvedReference {
         id: ReferenceId(0),
         kind: ReferenceKind::InquiryTarget,
         syntax_id: None,
@@ -261,11 +243,7 @@ pub fn record_inquiry_target_reference(
         scope: scope_id,
         source_unit: source_unit_id,
         resolved: Some(resolved),
-    });
-    if let Some(reference) = program.references.get_mut(reference_id) {
-        reference.id = reference_id;
-    }
-    reference_id
+    })
 }
 
 pub fn record_qualified_type_reference(
@@ -282,7 +260,7 @@ pub fn record_qualified_type_reference(
         "qualified type",
         qualified_path_origin(program, path),
     )?;
-    let reference_id = program.references.push(ResolvedReference {
+    let reference_id = program.push_reference(ResolvedReference {
         id: ReferenceId(0),
         kind: ReferenceKind::QualifiedTypeName,
         syntax_id: path.syntax_id(),
@@ -292,9 +270,6 @@ pub fn record_qualified_type_reference(
         source_unit: source_unit_id,
         resolved: Some(symbol_id),
     });
-    if let Some(reference) = program.references.get_mut(reference_id) {
-        reference.id = reference_id;
-    }
     Ok(reference_id)
 }
 
@@ -327,7 +302,7 @@ pub(crate) fn record_deferred_capture_reference(
     ) else {
         return;
     };
-    let reference_id = program.references.push(ResolvedReference {
+    program.push_reference(ResolvedReference {
         id: ReferenceId(0),
         kind: ReferenceKind::Identifier,
         syntax_id: Some(syntax_id),
@@ -337,7 +312,4 @@ pub(crate) fn record_deferred_capture_reference(
         source_unit: source_unit_id,
         resolved: Some(symbol_id),
     });
-    if let Some(reference) = program.references.get_mut(reference_id) {
-        reference.id = reference_id;
-    }
 }

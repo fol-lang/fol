@@ -1,3 +1,0 @@
-fun convert(value: any, text: str): any = {
-    return value as text;
-};

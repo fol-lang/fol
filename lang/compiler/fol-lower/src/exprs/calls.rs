@@ -110,7 +110,7 @@ pub(crate) fn bind_lowered_call_arguments<'a>(
                 let Some(index) = variadic_index else {
                     return Err(LoweringError::with_kind(
                         LoweringErrorKind::InvalidInput,
-                        "call-site unpack is only supported for variadic calls in V1",
+                        "call-site unpack is only supported for variadic calls",
                     ));
                 };
                 if index + 1 != param_names.len()
@@ -119,7 +119,7 @@ pub(crate) fn bind_lowered_call_arguments<'a>(
                 {
                     return Err(LoweringError::with_kind(
                         LoweringErrorKind::InvalidInput,
-                        "call-site unpack cannot be combined with other variadic arguments in V1",
+                        "call-site unpack cannot be combined with other variadic arguments",
                     ));
                 }
                 ordered_args[index] = Some(arg);
@@ -558,7 +558,7 @@ pub(crate) fn lower_pipe_or_expression(
     if observed_left.recoverable_error_type.is_none() {
         return Err(LoweringError::with_kind(
             LoweringErrorKind::InvalidInput,
-            "'||' lowering requires a recoverable expression on the left in V1",
+            "'||' lowering requires a recoverable expression on the left",
         ));
     }
     let bool_type = checked_type_map
@@ -706,10 +706,7 @@ fn lower_pipe_or_fallback(
                 _ => {
                     return Err(LoweringError::with_kind(
                         LoweringErrorKind::InvalidInput,
-                        format!(
-                            "report expects exactly 1 value in lowered V1 bodies, got {}",
-                            args.len()
-                        ),
+                        format!("report expects exactly 1 value, got {}", args.len()),
                     ))
                 }
             };
@@ -728,7 +725,7 @@ fn lower_pipe_or_fallback(
             let entry = select_intrinsic(IntrinsicSurface::KeywordCall, "panic").map_err(|_| {
                 LoweringError::with_kind(
                     LoweringErrorKind::InvalidInput,
-                    "panic should remain a keyword intrinsic in lowered V1",
+                    "panic should remain a keyword intrinsic",
                 )
             })?;
             lower_keyword_intrinsic_statement(
@@ -794,10 +791,7 @@ pub(crate) fn lower_check_call(
     let [operand] = args else {
         return Err(LoweringError::with_kind(
             LoweringErrorKind::InvalidInput,
-            format!(
-                "check expects exactly 1 value in lowered V1, got {}",
-                args.len()
-            ),
+            format!("check expects exactly 1 value, got {}", args.len()),
         ));
     };
     let observed = lower_expression_observed(
@@ -815,7 +809,7 @@ pub(crate) fn lower_check_call(
     if observed.recoverable_error_type.is_none() {
         return Err(LoweringError::with_kind(
             LoweringErrorKind::InvalidInput,
-            "check lowering requires a recoverable routine result operand in V1",
+            "check lowering requires a recoverable routine result operand",
         ));
     }
     let bool_type = checked_type_map
@@ -870,7 +864,7 @@ pub(crate) fn lower_keyword_intrinsic_expression(
         ),
         "panic" => Err(LoweringError::with_kind(
             LoweringErrorKind::InvalidInput,
-            "panic lowering requires a statement or control-flow context in V1",
+            "panic lowering requires a statement or control-flow context",
         )),
         other => Err(LoweringError::with_kind(
             LoweringErrorKind::InvalidInput,
@@ -992,10 +986,7 @@ fn lower_keyword_panic_terminator(
         _ => {
             return Err(LoweringError::with_kind(
                 LoweringErrorKind::InvalidInput,
-                format!(
-                    "panic expects at most 1 value in lowered V1, got {}",
-                    args.len()
-                ),
+                format!("panic expects at most 1 value, got {}", args.len()),
             ))
         }
     };
@@ -1977,9 +1968,7 @@ pub(crate) fn resolve_reference_type_id(
     let reference = typed_package
         .program
         .resolved()
-        .references
-        .iter()
-        .find(|reference| reference.syntax_id == Some(syntax_id) && reference.kind == kind)?;
+        .reference_at(syntax_id, kind)?;
     let checked_type = reference_type_id(typed_package, reference.id)?;
     checked_type_map.get(&checked_type).copied()
 }
@@ -2363,9 +2352,7 @@ pub(crate) fn resolve_reference_symbol<'a>(
     let Some(reference) = typed_package
         .program
         .resolved()
-        .references
-        .iter()
-        .find(|reference| reference.syntax_id == Some(syntax_id) && reference.kind == kind)
+        .reference_at(syntax_id, kind)
     else {
         return Err(LoweringError::with_kind(
             LoweringErrorKind::InvalidInput,

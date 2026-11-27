@@ -1,0 +1,13 @@
+// Twelve recoverable fallbacks before the plain default; the last recoverable
+// one succeeds, so the program exits 7.
+fun[] fail(code: int): int / int = {
+    when(.eq(code, 0)) {
+        case(true) { return 7; }
+        * { report code; }
+    };
+};
+
+fun[] main(): int = {
+    var value: int = fail(1) || fail(2) || fail(3) || fail(4) || fail(5) || fail(6) || fail(7) || fail(8) || fail(9) || fail(10) || fail(11) || fail(0) || 99;
+    return value;
+};

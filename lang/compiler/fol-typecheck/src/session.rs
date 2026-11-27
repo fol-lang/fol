@@ -875,7 +875,7 @@ fn validate_implicit_closure_captures(
     }
 
     let mut errors = Vec::new();
-    for reference in resolved.references.iter() {
+    for reference in resolved.all_references() {
         let Some(symbol_id) = reference.resolved else {
             continue;
         };

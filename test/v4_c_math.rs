@@ -124,7 +124,7 @@ const PROGRAM: &[u8] = b"use std: pkg = {\"std\"};\n\
 #[test]
 fn fol_binds_a_header_that_includes_glibc_math() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the math-header lane");
+        fol_testkit::skip("no C toolchain for the math-header lane");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_math");

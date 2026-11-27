@@ -82,7 +82,7 @@ pub use native::{
 };
 pub use option::{
     BuildOptimizeMode, BuildOptionDeclaration, BuildOptionDeclarationSet, BuildOptionOverride,
-    BuildOptionOverrideParseError, BuildTargetTriple, ResolvedBuildOptionSet,
+    BuildOptionOverrideParseError, ResolvedBuildOptionSet, ResolvedTarget,
     StandardOptimizeDeclaration, StandardTargetDeclaration, UserOptionDeclaration,
 };
 pub use runtime::{

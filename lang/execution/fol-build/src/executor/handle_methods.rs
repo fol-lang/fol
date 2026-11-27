@@ -105,6 +105,31 @@ impl BuildBodyExecutor {
         fields: &[fol_parser::ast::RecordInitField],
         field_name: &str,
     ) -> Result<SourceFileHandle, BuildEvaluationError> {
+        self.resolve_c_import_file(method, fields, field_name, false)
+    }
+
+    /// The provider may also be a file a dependency exports; the frontend
+    /// resolves its role path inside that dependency.
+    fn resolve_c_import_provider_file(
+        &self,
+        method: &str,
+        fields: &[fol_parser::ast::RecordInitField],
+    ) -> Result<SourceFileHandle, BuildEvaluationError> {
+        self.resolve_c_import_file(method, fields, "provider", true)
+    }
+
+    fn resolve_c_import_file(
+        &self,
+        method: &str,
+        fields: &[fol_parser::ast::RecordInitField],
+        field_name: &str,
+        dependency_file: bool,
+    ) -> Result<SourceFileHandle, BuildEvaluationError> {
+        let expected = if dependency_file {
+            "a local source-file or dependency-file handle"
+        } else {
+            "a local source-file handle"
+        };
         let field = fields
             .iter()
             .find(|field| field.name == field_name)
@@ -115,10 +140,7 @@ impl BuildBodyExecutor {
                 )
             })?;
         let AstNode::Identifier { name, .. } = &field.value else {
-            return Err(self.invalid_config(
-                method,
-                format!("'{field_name}' must be a local source-file handle"),
-            ));
+            return Err(self.invalid_config(method, format!("'{field_name}' must be {expected}")));
         };
         match self.scope.get(name.as_str()) {
             Some(ExecValue::SourceFile {
@@ -128,19 +150,21 @@ impl BuildBodyExecutor {
                 relative_path: path.clone(),
             }),
             Some(ExecValue::SourceFile {
+                path,
+                provenance: PathHandleProvenance::DependencyFile,
+            }) if dependency_file => Ok(SourceFileHandle {
+                relative_path: path.clone(),
+            }),
+            Some(ExecValue::SourceFile {
                 provenance: PathHandleProvenance::DependencyFile,
                 ..
             }) => Err(self.invalid_config(
                 method,
-                format!(
-                    "'{field_name}' must be a local source-file handle, not a dependency-file handle"
-                ),
+                format!("'{field_name}' must be {expected}, not a dependency-file handle"),
             )),
             Some(ExecValue::SourceFile { .. }) => Err(self.invalid_config(
                 method,
-                format!(
-                    "'{field_name}' must be a local source-file handle, not a dependency-path handle"
-                ),
+                format!("'{field_name}' must be {expected}, not a dependency-path handle"),
             )),
             Some(ExecValue::SourceDir { provenance, .. }) => {
                 let actual = if *provenance == PathHandleProvenance::DependencyDir {
@@ -150,9 +174,7 @@ impl BuildBodyExecutor {
                 };
                 Err(self.invalid_config(
                     method,
-                    format!(
-                        "'{field_name}' must be a local source-file handle, not a {actual}"
-                    ),
+                    format!("'{field_name}' must be {expected}, not a {actual}"),
                 ))
             }
             Some(ExecValue::GeneratedFile { provenance, .. }) => {
@@ -168,15 +190,10 @@ impl BuildBodyExecutor {
                 };
                 Err(self.invalid_config(
                     method,
-                    format!(
-                        "'{field_name}' must be a local source-file handle, not a {actual}"
-                    ),
+                    format!("'{field_name}' must be {expected}, not a {actual}"),
                 ))
             }
-            _ => Err(self.invalid_config(
-                method,
-                format!("'{field_name}' must be a local source-file handle"),
-            )),
+            _ => Err(self.invalid_config(method, format!("'{field_name}' must be {expected}"))),
         }
     }
 
@@ -816,7 +833,7 @@ impl BuildBodyExecutor {
                 self.reject_unknown_config_fields(method, fields)?;
                 let alias = self.resolve_c_import_alias(method, fields)?;
                 let header = self.resolve_local_c_import_file(method, fields, "header")?;
-                let provider = self.resolve_local_c_import_file(method, fields, "provider")?;
+                let provider = self.resolve_c_import_provider_file(method, fields)?;
                 let annotations =
                     self.resolve_optional_local_c_import_file(method, fields, "annotations")?;
                 let provider_kind_field = fields

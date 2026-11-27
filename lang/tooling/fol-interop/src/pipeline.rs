@@ -104,7 +104,8 @@ pub(crate) fn library_preference(kind: BuildCImportProviderKind) -> LibraryPrefe
 }
 
 /// Caller-owned paths and the authoritative evaluated graph for one H7 smoke
-/// import. No source, ABI, provider, or generation evidence can be supplied.
+/// import. No source, ABI, provider, or generation evidence can be supplied;
+/// a dependency's provider is supplied only as a location LINC then inspects.
 #[derive(Debug, Clone)]
 pub struct H7InteropRequest<'a> {
     graph: &'a BuildGraph,
@@ -113,6 +114,7 @@ pub struct H7InteropRequest<'a> {
     compiler: &'a Path,
     temporary_parent: &'a Path,
     generated_output_root: &'a Path,
+    resolved_provider: Option<&'a Path>,
 }
 
 impl<'a> H7InteropRequest<'a> {
@@ -132,7 +134,15 @@ impl<'a> H7InteropRequest<'a> {
             compiler,
             temporary_parent,
             generated_output_root,
+            resolved_provider: None,
         }
+    }
+
+    /// The provider a dependency package exports, already resolved inside that
+    /// dependency. It stands in for the import's `$dep/<alias>/<export>` path.
+    pub fn with_resolved_provider(mut self, provider: &'a Path) -> Self {
+        self.resolved_provider = Some(provider);
+        self
     }
 }
 
@@ -335,11 +345,23 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
         &package_root.join(&c_import.header),
         "header",
     )?;
-    let provider = canonical_package_file(
-        &package_root,
-        &package_root.join(&c_import.provider),
-        "provider",
-    )?;
+    let provider = match (
+        c_import.provider_dependency_file(),
+        request.resolved_provider,
+    ) {
+        (Some(_), Some(resolved)) => canonical_regular_file(resolved, "provider")?,
+        (None, None) => canonical_package_file(
+            &package_root,
+            &package_root.join(&c_import.provider),
+            "provider",
+        )?,
+        _ => {
+            return Err(H7InteropError::InvalidPath {
+                role: "provider",
+                path: PathBuf::from(&c_import.provider),
+            })
+        }
+    };
     let generated_output_root = preflight_generated_output_root(request.generated_output_root)?;
     let temporary_parent = preflight_temporary_parent(request.temporary_parent)?;
     let compiler = canonical_regular_file(request.compiler, "compiler")?;

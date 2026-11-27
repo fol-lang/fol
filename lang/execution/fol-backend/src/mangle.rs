@@ -27,21 +27,12 @@ pub fn sanitize_backend_ident(raw: &str) -> String {
         "_".to_string()
     } else if output.chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
         format!("_{output}")
-    } else if RUST_KEYWORDS.contains(&output.as_str()) {
+    } else {
         // Namespace/module segments become Rust identifiers verbatim, so a
         // FOL name that collides with a Rust keyword must be escaped.
-        format!("{output}_kw")
-    } else {
-        output
+        fol_types::rust_ident::escape_rust_module_segment(&output)
     }
 }
-
-const RUST_KEYWORDS: &[&str] = &[
-    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
-    "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
-    "ref", "return", "self", "static", "struct", "super", "trait", "true", "type", "union",
-    "unsafe", "use", "where", "while", "yield",
-];
 
 /// Escape a FOL field or entry-variant name for a Rust IDENTIFIER position
 /// (struct field, enum variant, field access). FOL's keyword set does not
@@ -51,11 +42,7 @@ const RUST_KEYWORDS: &[&str] = &[
 /// `_kw` suffix (the same escape module names use). String-literal positions
 /// (runtime field labels) must keep the raw FOL name and NOT use this.
 pub fn escape_rust_field_ident(name: &str) -> String {
-    match name {
-        "crate" | "self" | "super" | "Self" => format!("{name}_kw"),
-        _ if RUST_KEYWORDS.contains(&name) => format!("r#{name}"),
-        _ => name.to_string(),
-    }
+    fol_types::rust_ident::escape_rust_identifier(name)
 }
 
 /// The auxiliary crate that carries every import's generated safe adapters.

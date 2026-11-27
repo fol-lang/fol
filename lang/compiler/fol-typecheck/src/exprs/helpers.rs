@@ -23,15 +23,11 @@ pub(crate) fn require_direct_channel_binding(
             resolved,
             channel,
             TypecheckErrorKind::Unsupported,
-            "channel endpoint access requires a direct local, parameter, or capture binding in V3; projected fields and container elements are not supported",
+            "channel endpoint access requires a direct local, parameter, or capture binding; projected fields and container elements are not supported",
         ));
     };
     let Some(symbol) = resolved
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(*syntax_id) && reference.kind == ReferenceKind::Identifier
-        })
+        .reference_at(*syntax_id, ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved)
         .and_then(|symbol| resolved.symbol(symbol))
     else {
@@ -39,7 +35,7 @@ pub(crate) fn require_direct_channel_binding(
             resolved,
             channel,
             TypecheckErrorKind::Unsupported,
-            "channel endpoint access requires a resolved routine-local binding in V3",
+            "channel endpoint access requires a resolved routine-local binding",
         ));
     };
     let local_kind = matches!(
@@ -71,7 +67,7 @@ pub(crate) fn require_direct_channel_binding(
         resolved,
         channel,
         TypecheckErrorKind::Unsupported,
-        "channel endpoint access requires a direct binding owned by the current routine in V3; outer-routine and global channel values are not supported",
+        "channel endpoint access requires a direct binding owned by the current routine; outer-routine and global channel values are not supported",
     ))
 }
 
@@ -180,7 +176,7 @@ pub(crate) fn reject_embedded_full_channel(
     if !type_embeds_full_channel(typed, type_id) {
         return Ok(());
     }
-    let message = "full chn[T] and evt[T] values cannot be embedded in aggregate or wrapper types in V3; keep them as direct routine-local bindings or named-routine parameters";
+    let message = "full chn[T] and evt[T] values cannot be embedded in aggregate or wrapper types; keep them as direct routine-local bindings or named-routine parameters";
     Err(origin.map_or_else(
         || TypecheckError::new(TypecheckErrorKind::Unsupported, message),
         |origin| TypecheckError::with_origin(TypecheckErrorKind::Unsupported, message, origin),
@@ -530,7 +526,7 @@ pub(crate) fn reject_recoverable_plain_use(
 ) -> Result<(), TypecheckError> {
     let usage = usage.into();
     let message = format!(
-        "{usage} cannot use '/ ErrorType' routine results as plain values in V1; handle them immediately with '||' or check(...), or use err[...] when you need a storable value"
+        "{usage} cannot use '/ ErrorType' routine results as plain values; handle them immediately with '||' or check(...), or use err[...] when you need a storable value"
     );
     Err(match origin {
         Some(origin) => {
@@ -884,7 +880,7 @@ pub(crate) fn reject_recoverable_error_shell_conversion(
     }
 
     let message = format!(
-        "{} cannot turn a '/ ErrorType' routine result into err[...] in V1; err[...] is the storable error form, so handle the call with '||' or check(...)",
+        "{} cannot turn a '/ ErrorType' routine result into err[...]; err[...] is the storable error form, so handle the call with '||' or check(...)",
         surface.into()
     );
     Err(match origin {
@@ -942,13 +938,10 @@ pub(crate) fn inline_body_block_scope(
     };
 
     let mut candidate_scopes = BTreeSet::new();
-    for reference in resolved.references.iter() {
-        let Some(syntax_id) = reference.syntax_id else {
-            continue;
-        };
-        if !syntax_ids.contains(&syntax_id) {
-            continue;
-        }
+    for reference in syntax_ids
+        .iter()
+        .flat_map(|syntax_id| resolved.references_at(*syntax_id))
+    {
         let Some(symbol_id) = reference.resolved else {
             continue;
         };
@@ -1353,7 +1346,7 @@ pub(crate) fn ensure_assignable_target(
             };
             if !binding_is_mutable_by_name(typed, resolved, source_unit_id, scope_id, &binding_name)
             {
-                // Receivers are immutable views in V1; mutating through
+                // Receivers are immutable views; mutating through
                 // `self` is later ownership work, so point at the boundary
                 // instead of suggesting an impossible declaration change.
                 if binding_name == "self" {
@@ -1989,19 +1982,10 @@ pub(crate) fn unsupported_binary_surface(
     }
 }
 
-pub(crate) fn unsupported_conversion_intrinsic(
-    resolved: &ResolvedProgram,
-    left: &AstNode,
-    right: &AstNode,
-    name: &str,
-) -> TypecheckError {
-    use fol_intrinsics::{select_intrinsic, IntrinsicSurface};
-    let message = match select_intrinsic(IntrinsicSurface::OperatorAlias, name) {
-        Ok(entry) => fol_intrinsics::unsupported_intrinsic_message(entry),
-        Err(_) => format!("unsupported conversion operator '{name}'"),
-    };
-    unsupported_binary_surface(resolved, left, right, message)
-}
+/// Inquiry clauses parse but nothing lowers them, so accepting one would let a
+/// check that never runs pass silently.
+pub(crate) const INQUIRY_BOUNDARY: &str =
+    "inquiry clauses ('where(...)') are not part of the current compiler: nothing would run them";
 
 pub(crate) fn unsupported_node_surface(
     resolved: &ResolvedProgram,

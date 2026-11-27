@@ -64,8 +64,8 @@ struct Context {
 
 /// Check every routine in the program for linear-resource discipline.
 pub(crate) fn validate_linear_resources(typed: &TypedProgram) -> Result<(), TypecheckError> {
-    let resolved = typed.resolved().clone();
-    let syntax = resolved.syntax().clone();
+    let resolved = typed.resolved();
+    let syntax = resolved.syntax();
 
     for (source_index, unit) in syntax.source_units.iter().enumerate() {
         if unit.kind == ParsedSourceUnitKind::Build {
@@ -74,10 +74,10 @@ pub(crate) fn validate_linear_resources(typed: &TypedProgram) -> Result<(), Type
         let source_unit = SourceUnitId(source_index);
         let mut routines = Vec::new();
         for item in &unit.items {
-            collect_routines(&resolved, source_unit, &item.node, &mut routines);
+            collect_routines(resolved, source_unit, &item.node, &mut routines);
         }
         for routine in &routines {
-            analyze_routine(typed, &resolved, routine)?;
+            analyze_routine(typed, resolved, routine)?;
         }
     }
     Ok(())
@@ -345,6 +345,19 @@ fn walk_statement(
             walk_when(typed, resolved, routine, context, cases, default, state)
         }
 
+        AstNode::Select { arms, default, .. } => {
+            for arm in arms {
+                walk_expr(resolved, context, &arm.channel, &mut state)?;
+            }
+            // Exactly one arm runs. Without a `*` arm the select blocks until
+            // one fires, so unlike `when` there is no fall-through path.
+            let mut bodies: Vec<&[AstNode]> = arms.iter().map(|arm| arm.body.as_slice()).collect();
+            if let Some(body) = default {
+                bodies.push(body);
+            }
+            join_branches(typed, resolved, routine, context, bodies, "select", state)
+        }
+
         AstNode::Loop {
             condition, body, ..
         } => {
@@ -464,6 +477,20 @@ fn walk_statement(
     }
 }
 
+/// Whether the routine behind `symbol` returns a linear resource.
+fn routine_returns_linear(typed: &TypedProgram, symbol: SymbolId) -> bool {
+    let Some(CheckedType::Routine(routine)) = typed
+        .typed_symbol(symbol)
+        .and_then(|symbol| symbol.declared_type)
+        .and_then(|type_id| typed.type_table().get(type_id))
+    else {
+        return false;
+    };
+    routine
+        .return_type
+        .is_some_and(|type_id| typed.type_resolves_to_lin(type_id))
+}
+
 /// The name of a called routine whose linear result this statement throws away.
 fn discarded_linear_call(
     typed: &TypedProgram,
@@ -502,9 +529,7 @@ fn call_target(
     kind: ReferenceKind,
 ) -> Option<SymbolId> {
     resolved
-        .references
-        .iter()
-        .find(|reference| reference.syntax_id == Some(syntax_id) && reference.kind == kind)
+        .reference_at(syntax_id, kind)
         .and_then(|reference| reference.resolved)
 }
 
@@ -533,14 +558,35 @@ fn walk_when(
         // itself a path and must agree with the others.
         None => arms.push(&[]),
     }
+    join_branches(typed, resolved, routine, context, arms, "when", state)
+}
 
+/// Walk each branch from the same entry state and require that the branches
+/// which fall through agree on every resource's release state.
+#[allow(clippy::too_many_arguments)]
+fn join_branches(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    routine: &RoutineScope,
+    context: &Context,
+    bodies: Vec<&[AstNode]>,
+    construct: &str,
+    state: State,
+) -> Result<Option<State>, TypecheckError> {
     let mut survivors: Vec<State> = Vec::new();
-    for body in arms {
+    for body in bodies {
         if let Some(after) = walk_block(typed, resolved, routine, context, body, state.clone())? {
             survivors.push(after);
         }
     }
+    agree_on_release(survivors, construct)
+}
 
+/// The common state of the surviving branches, or the first disagreement.
+fn agree_on_release(
+    survivors: Vec<State>,
+    construct: &str,
+) -> Result<Option<State>, TypecheckError> {
     let Some(first) = survivors.first().cloned() else {
         return Ok(None);
     };
@@ -550,7 +596,7 @@ fn walk_when(
             if !matching {
                 return Err(error_at(
                     format!(
-                        "'{}' is released on some branches of this 'when' but not others; every path must agree on whether a linear resource has been released",
+                        "'{}' is released on some branches of this '{construct}' but not others; every path must agree on whether a linear resource has been released",
                         slot.name
                     ),
                     slot.acquired.clone(),
@@ -633,8 +679,83 @@ fn walk_expr(
         }
     }
 
+    // Control flow nested inside an expression obeys the statement rules.
+    match node {
+        AstNode::FunctionCall { name, args, .. } if name == "report" => {
+            for arg in args {
+                walk_expr(resolved, context, arg, state)?;
+            }
+            return reject_any_held(state, |slot| {
+                (
+                    format!(
+                        "cannot report while holding the linear resource '{}': the release can fail too, and only one error can be returned; release '{}' before reporting",
+                        slot.name, slot.name
+                    ),
+                    node_origin(resolved, node).or_else(|| slot.acquired.clone()),
+                )
+            });
+        }
+        AstNode::Return { value, .. } => {
+            if let Some(value) = value {
+                walk_expr(resolved, context, value, state)?;
+            }
+            return reject_any_held(state, |slot| {
+                (
+                    format!(
+                        "returning here would abandon the linear resource '{}'; release it before the return",
+                        slot.name
+                    ),
+                    node_origin(resolved, node).or_else(|| slot.acquired.clone()),
+                )
+            });
+        }
+        AstNode::When {
+            expr,
+            cases,
+            default,
+        } => {
+            walk_expr(resolved, context, expr, state)?;
+            let mut bodies: Vec<&[AstNode]> = cases.iter().map(case_body).collect();
+            bodies.push(default.as_deref().unwrap_or(&[]));
+            return walk_expr_branches(resolved, context, bodies, "when", state);
+        }
+        AstNode::Select { arms, default, .. } => {
+            for arm in arms {
+                walk_expr(resolved, context, &arm.channel, state)?;
+            }
+            let mut bodies: Vec<&[AstNode]> = arms.iter().map(|arm| arm.body.as_slice()).collect();
+            if let Some(body) = default {
+                bodies.push(body);
+            }
+            return walk_expr_branches(resolved, context, bodies, "select", state);
+        }
+        _ => {}
+    }
+
     for child in node.children() {
         walk_expr(resolved, context, child, state)?;
+    }
+    Ok(())
+}
+
+/// The expression-position counterpart of `join_branches`.
+fn walk_expr_branches(
+    resolved: &ResolvedProgram,
+    context: &Context,
+    bodies: Vec<&[AstNode]>,
+    construct: &str,
+    state: &mut State,
+) -> Result<(), TypecheckError> {
+    let mut survivors = Vec::new();
+    for body in bodies {
+        let mut branch = state.clone();
+        for node in body {
+            walk_expr(resolved, context, node, &mut branch)?;
+        }
+        survivors.push(branch);
+    }
+    if let Some(joined) = agree_on_release(survivors, construct)? {
+        *state = joined;
     }
     Ok(())
 }
@@ -856,11 +977,7 @@ fn identifier_symbol(resolved: &ResolvedProgram, node: &AstNode) -> Option<Symbo
 
 fn reference_symbol(resolved: &ResolvedProgram, syntax_id: SyntaxNodeId) -> Option<SymbolId> {
     resolved
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(syntax_id) && reference.kind == ReferenceKind::Identifier
-        })
+        .reference_at(syntax_id, ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved)
 }
 
@@ -869,23 +986,4 @@ fn strip_comments(mut node: &AstNode) -> &AstNode {
         node = inner;
     }
     node
-}
-
-/// Whether a routine hands a linear resource back to its caller.
-///
-/// Unused by the walk today -- a `return [mov]handle` consumes through the
-/// ordinary move path -- but kept as the one place that knows how to read a
-/// callee's linear result, which the discarded-result check will need.
-#[allow(dead_code)]
-fn routine_returns_linear(typed: &TypedProgram, symbol: SymbolId) -> bool {
-    let Some(CheckedType::Routine(routine)) = typed
-        .typed_symbol(symbol)
-        .and_then(|symbol| symbol.declared_type)
-        .and_then(|type_id| typed.type_table().get(type_id))
-    else {
-        return false;
-    };
-    routine
-        .return_type
-        .is_some_and(|type_id| typed.type_resolves_to_lin(type_id))
 }

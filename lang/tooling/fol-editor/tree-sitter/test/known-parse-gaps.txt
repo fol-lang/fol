@@ -4,8 +4,6 @@
 # Audited entry by entry — no entry here parses in the compiler.
 # This list is a ratchet: it may shrink, never grow. See treesitter_parse_ratchet.
 # Refresh it with FOL_RATCHET_UPDATE=1; the diff must be deletions only.
-examples/fail_proc_mutex_double_paren_m3/src/main.fol
-examples/fail_proc_select_old_form_m3/src/main.fol
 test/apps/fixtures/fail_membership_operator/main.fol
 test/apps/fixtures/fail_pipe_operator/main.fol
 test/lexer/comment_delimiters_in_literals.fol
@@ -119,7 +117,6 @@ test/parser/simple_fun_record_init_illegal_value.fol
 test/parser/simple_fun_return_illegal_raw_value.fol
 test/parser/simple_fun_return_illegal_value.fol
 test/parser/simple_fun_rolling_missing_in.fol
-test/parser/simple_fun_select_stmt_no_binding.fol
 test/parser/simple_fun_unary_minus_eof_operand.fol
 test/parser/simple_fun_unary_minus_missing_operand.fol
 test/parser/simple_fun_unary_not_eof_operand.fol

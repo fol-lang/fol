@@ -1,4 +1,4 @@
-use crate::config::{BackendBuildProfile, BackendMachineTarget};
+use crate::config::{BackendBuildProfile, ResolvedTarget};
 use crate::error::{BackendError, BackendErrorKind};
 use crate::BackendResult;
 use std::collections::BTreeSet;
@@ -160,7 +160,7 @@ impl BackendMainEntryCall {
 /// command; the backend never parses, joins, normalizes, or deduplicates them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendAuxiliaryRustPlan {
-    machine_target: BackendMachineTarget,
+    machine_target: ResolvedTarget,
     build_profile: BackendBuildProfile,
     crates: Vec<BackendAuxiliaryRustCrate>,
     /// A function generated `main` calls before the FOL entry point.
@@ -175,7 +175,7 @@ pub struct BackendAuxiliaryRustPlan {
 
 impl BackendAuxiliaryRustPlan {
     pub fn try_new(
-        machine_target: BackendMachineTarget,
+        machine_target: ResolvedTarget,
         build_profile: BackendBuildProfile,
         crates: Vec<BackendAuxiliaryRustCrate>,
         entry_call: Option<BackendMainEntryCall>,
@@ -192,7 +192,7 @@ impl BackendAuxiliaryRustPlan {
         Ok(plan)
     }
 
-    pub fn machine_target(&self) -> &BackendMachineTarget {
+    pub fn machine_target(&self) -> &ResolvedTarget {
         &self.machine_target
     }
 
@@ -217,7 +217,7 @@ impl BackendAuxiliaryRustPlan {
     /// execution when a generated source has been moved or removed.
     pub fn validate_for_build(
         &self,
-        machine_target: &BackendMachineTarget,
+        machine_target: &ResolvedTarget,
         build_profile: BackendBuildProfile,
     ) -> BackendResult<()> {
         if &self.machine_target != machine_target {
@@ -344,67 +344,7 @@ fn validate_rust_identifier(value: &str, role: &str) -> BackendResult<()> {
 }
 
 fn is_reserved_rust_identifier(value: &str) -> bool {
-    matches!(
-        value,
-        "Self"
-            | "abstract"
-            | "alignof"
-            | "as"
-            | "async"
-            | "await"
-            | "become"
-            | "box"
-            | "break"
-            | "const"
-            | "continue"
-            | "crate"
-            | "do"
-            | "dyn"
-            | "else"
-            | "enum"
-            | "extern"
-            | "false"
-            | "final"
-            | "fn"
-            | "for"
-            | "gen"
-            | "if"
-            | "impl"
-            | "in"
-            | "let"
-            | "loop"
-            | "macro"
-            | "match"
-            | "mod"
-            | "move"
-            | "mut"
-            | "override"
-            | "offsetof"
-            | "priv"
-            | "proc"
-            | "pub"
-            | "pure"
-            | "ref"
-            | "return"
-            | "self"
-            | "sizeof"
-            | "static"
-            | "struct"
-            | "super"
-            | "trait"
-            | "true"
-            | "try"
-            | "type"
-            | "typeof"
-            | "union"
-            | "unsafe"
-            | "unsized"
-            | "use"
-            | "virtual"
-            | "where"
-            | "while"
-            | "yield"
-    )
+    fol_types::rust_ident::is_rust_keyword(value)
 }
 
 fn invalid_plan(message: impl Into<String>) -> BackendError {
@@ -417,7 +357,7 @@ mod tests {
         BackendAuxiliaryRustCrate, BackendAuxiliaryRustPlan, BackendMainEntryCall,
         BackendMainEntryResultObservation,
     };
-    use crate::{BackendBuildProfile, BackendMachineTarget};
+    use crate::{BackendBuildProfile, ResolvedTarget};
     use std::ffi::OsString;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -478,7 +418,7 @@ mod tests {
             OsString::from("link-arg=/tmp/provider with spaces.o"),
         ];
         let plan = BackendAuxiliaryRustPlan::try_new(
-            BackendMachineTarget::host().unwrap(),
+            ResolvedTarget::host().unwrap(),
             BackendBuildProfile::Debug,
             vec![raw, anchor],
             Some(BackendMainEntryCall::try_new("fol_anchor", vec!["invoke".to_string()]).unwrap()),
@@ -525,7 +465,7 @@ mod tests {
         let root = temp_root("structure");
         let raw_path = write_source(&root, "raw.rs");
         let anchor_path = write_source(&root, "anchor.rs");
-        let target = BackendMachineTarget::host().unwrap();
+        let target = ResolvedTarget::host().unwrap();
         let duplicate = BackendAuxiliaryRustPlan::try_new(
             target.clone(),
             BackendBuildProfile::Debug,
@@ -578,7 +518,7 @@ mod tests {
     fn plan_revalidates_target_profile_and_removed_sources() {
         let root = temp_root("revalidate");
         let source = write_source(&root, "anchor.rs");
-        let target = BackendMachineTarget::host().unwrap();
+        let target = ResolvedTarget::host().unwrap();
         let plan = BackendAuxiliaryRustPlan::try_new(
             target.clone(),
             BackendBuildProfile::Debug,
@@ -592,9 +532,9 @@ mod tests {
             .validate_for_build(&target, BackendBuildProfile::Release)
             .is_err());
         let other_target = if target.as_str() == "aarch64-unknown-linux-gnu" {
-            BackendMachineTarget::resolve("x86_64-unknown-linux-gnu").unwrap()
+            ResolvedTarget::resolve("x86_64-unknown-linux-gnu").unwrap()
         } else {
-            BackendMachineTarget::resolve("aarch64-unknown-linux-gnu").unwrap()
+            ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap()
         };
         assert!(plan
             .validate_for_build(&other_target, BackendBuildProfile::Debug)

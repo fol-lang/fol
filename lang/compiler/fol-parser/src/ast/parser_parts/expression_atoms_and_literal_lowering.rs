@@ -478,11 +478,11 @@ impl AstParser {
             .strip_prefix("0x")
             .or_else(|| normalized.strip_prefix("0X"))
         {
-            if let Ok(int_val) = i64::from_str_radix(hex, 16) {
+            if let Ok(int_val) = u128::from_str_radix(hex, 16) {
                 return Ok(AstNode::Literal(Literal::Integer(int_val)));
             }
             return Err(numeric_error(format!(
-                "Hexadecimal literal '{}' is out of range for current parser literal lowering",
+                "Hexadecimal literal '{}' is larger than the widest integer type, u128, holds",
                 value
             )));
         }
@@ -491,11 +491,11 @@ impl AstParser {
             .strip_prefix("0o")
             .or_else(|| normalized.strip_prefix("0O"))
         {
-            if let Ok(int_val) = i64::from_str_radix(octal, 8) {
+            if let Ok(int_val) = u128::from_str_radix(octal, 8) {
                 return Ok(AstNode::Literal(Literal::Integer(int_val)));
             }
             return Err(numeric_error(format!(
-                "Octal literal '{}' is out of range for current parser literal lowering",
+                "Octal literal '{}' is larger than the widest integer type, u128, holds",
                 value
             )));
         }
@@ -504,16 +504,16 @@ impl AstParser {
             .strip_prefix("0b")
             .or_else(|| normalized.strip_prefix("0B"))
         {
-            if let Ok(int_val) = i64::from_str_radix(binary, 2) {
+            if let Ok(int_val) = u128::from_str_radix(binary, 2) {
                 return Ok(AstNode::Literal(Literal::Integer(int_val)));
             }
             return Err(numeric_error(format!(
-                "Binary literal '{}' is out of range for current parser literal lowering",
+                "Binary literal '{}' is larger than the widest integer type, u128, holds",
                 value
             )));
         }
 
-        if let Ok(int_val) = normalized.parse::<i64>() {
+        if let Ok(int_val) = normalized.parse::<u128>() {
             return Ok(AstNode::Literal(Literal::Integer(int_val)));
         }
 
@@ -526,7 +526,7 @@ impl AstParser {
             && !normalized.contains('E');
         if decimal_looks_integral {
             return Err(numeric_error(format!(
-                "Decimal literal '{}' is out of range for current parser literal lowering",
+                "Decimal literal '{}' is larger than the widest integer type, u128, holds",
                 value
             )));
         }
@@ -541,7 +541,7 @@ impl AstParser {
             .is_some_and(|ch| ch.is_ascii_digit())
         {
             return Err(numeric_error(format!(
-                "Decimal literal '{}' is out of range for current parser literal lowering",
+                "Decimal literal '{}' is not a valid number",
                 value
             )));
         }

@@ -154,6 +154,13 @@ impl std::fmt::Display for StaleImportInput {
     }
 }
 
+/// Where a package keeps the checked manifest of its C import `alias`.
+pub fn import_manifest_path(package_root: &std::path::Path, alias: &str) -> std::path::PathBuf {
+    package_root
+        .join("interop")
+        .join(format!("{alias}.folabi.json"))
+}
+
 /// One accepted import, as written to `<alias>.folabi.json`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportManifest {
@@ -510,9 +517,29 @@ pub fn canonical_import_interface_json(interface: &ImportedInterface) -> String 
             .join(",");
         format!("\"type_aliases\":[{entries}],")
     };
+    // Written only when present. Each value is a decimal string, spanning
+    // `INT64_MIN ..= UINT64_MAX`.
+    let constants = if interface.constants.is_empty() {
+        String::new()
+    } else {
+        let entries = interface
+            .constants
+            .iter()
+            .map(|(name, constant)| {
+                format!(
+                    "{{\"name\":{},\"type\":{},\"value\":{}}}",
+                    quoted(name),
+                    constant.type_id.0,
+                    quoted(&constant.value.to_string())
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!("\"constants\":[{entries}],")
+    };
 
     format!(
-        "{{\"alias\":{},\"routines\":[{routines}],\"schema\":{},\
+        "{{\"alias\":{},{constants}\"routines\":[{routines}],\"schema\":{},\
          \"schema_version\":{IMPORT_MANIFEST_SCHEMA_VERSION},\"target\":{},{type_aliases}\
          \"types\":[{types}]}}",
         quoted(&interface.alias),
@@ -548,7 +575,7 @@ fn render_routine(routine: &ImportedRoutine) -> String {
     };
     let callback = match &routine.callback {
         Some(use_) => format!(
-            "{{\"context\":{},\"context_setter\":{},\"kept_by\":{},\"parameters\":[{}],\"string_lists\":[{}],\"strings\":[{}]}}",
+            "{{\"context\":{},\"context_setter\":{},{}\"kept_by\":{},\"parameters\":[{}],\"string_lists\":[{}],\"strings\":[{}]}}",
             match &use_.context {
                 Some(crate::annotation::CallbackContext::Parameter(context)) => {
                     format!("{{\"kind\":\"parameter\",\"name\":{}}}", quoted(context))
@@ -561,6 +588,13 @@ fn render_routine(routine: &ImportedRoutine) -> String {
             match &use_.context_setter {
                 Some(setter) => quoted(setter),
                 None => "null".to_string(),
+            },
+            // Written only when declared: a slot found by type adds nothing a
+            // reader of the manifest could act on.
+            match use_.context_slot {
+                Some(crate::CallbackContextSlot::First) => "\"context_slot\":\"first\",".to_string(),
+                Some(crate::CallbackContextSlot::Last) => "\"context_slot\":\"last\",".to_string(),
+                Some(crate::CallbackContextSlot::Absent) | None => String::new(),
             },
             match &use_.kept_by {
                 Some(keeper) => quoted(keeper),
@@ -690,8 +724,13 @@ fn render_routine(routine: &ImportedRoutine) -> String {
         .written
         .as_ref()
         .map(|written| {
+            // The default is left out, so a manifest without it is unchanged.
+            let length_in = match written.length_in {
+                crate::annotation::WrittenLengthIn::Zero => String::new(),
+                other => format!(",\"length_in\":{}", quoted(other.as_str())),
+            };
             format!(
-                ",\"written\":{{\"capacity\":{},\"length\":{},\"parameter\":{}}}",
+                ",\"written\":{{\"capacity\":{},\"length\":{}{length_in},\"parameter\":{}}}",
                 written.capacity,
                 quoted(&written.length),
                 quoted(&written.parameter)
@@ -981,13 +1020,60 @@ fn read_interface(value: &JsonValue) -> Result<ImportedInterface, ImportManifest
         }
     }
 
+    let mut constants = std::collections::BTreeMap::new();
+    if value
+        .as_object()
+        .is_some_and(|object| object.contains_key("constants"))
+    {
+        for entry in value.array_field("constants")? {
+            let name = entry.string_field("name")?;
+            let type_id = read_type_id(entry.integer_field("type")?, &types, name)?;
+            let value = read_constant_value(entry, &types, type_id, name)?;
+            constants.insert(
+                name.to_string(),
+                crate::import::ImportedConstant { type_id, value },
+            );
+        }
+    }
+
     Ok(ImportedInterface {
         alias: value.string_field("alias")?.to_string(),
         target,
         types,
         routines,
         type_aliases,
+        constants,
     })
+}
+
+/// One enumerator's value, checked to be an integer its storage scalar holds.
+fn read_constant_value(
+    entry: &JsonValue,
+    types: &AbiTypeTable,
+    type_id: AbiTypeId,
+    name: &str,
+) -> Result<i128, ImportManifestError> {
+    let invalid = |reason: &'static str| ImportManifestError::InvalidConstant {
+        name: name.to_string(),
+        reason,
+    };
+    let Some(AbiType::Scalar(AbiScalar::Int(width))) = types.get(type_id) else {
+        return Err(invalid("is not typed at an integer scalar"));
+    };
+    let value: i128 = entry
+        .string_field("value")?
+        .parse()
+        .map_err(|_| invalid("has a value that is not a decimal integer"))?;
+    let (lowest, highest) = width.constant_bounds();
+    let fits = if value < 0 {
+        value.unsigned_abs() <= lowest
+    } else {
+        value.unsigned_abs() <= highest
+    };
+    if !fits {
+        return Err(invalid("has a value its storage scalar cannot hold"));
+    }
+    Ok(value)
 }
 
 fn read_type(entry: &JsonValue) -> Result<AbiType, ImportManifestError> {
@@ -1322,6 +1408,21 @@ fn read_routine(
                         expected: "a positive element count",
                     })
                 })?,
+                length_in: match written
+                    .as_object()
+                    .and_then(|object| object.get("length_in"))
+                {
+                    None => crate::annotation::WrittenLengthIn::Zero,
+                    Some(value) if value.as_str() == Some("capacity") => {
+                        crate::annotation::WrittenLengthIn::Capacity
+                    }
+                    Some(_) => {
+                        return Err(ImportManifestError::Json(JsonError::WrongType {
+                            field: "length_in".to_string(),
+                            expected: "\"capacity\"",
+                        }))
+                    }
+                },
             }),
             None => None,
         },
@@ -1431,7 +1532,24 @@ fn read_callback(
             }
         }),
     };
+    let context_slot = match value
+        .as_object()
+        .and_then(|object| object.get("context_slot"))
+    {
+        None | Some(JsonValue::Null) => None,
+        Some(slot) => Some(match slot.as_str() {
+            Some("first") => crate::CallbackContextSlot::First,
+            Some("last") => crate::CallbackContextSlot::Last,
+            _ => {
+                return Err(ImportManifestError::Json(JsonError::WrongType {
+                    field: "context_slot".to_string(),
+                    expected: "\"first\" or \"last\"",
+                }))
+            }
+        }),
+    };
     Ok(Some(crate::annotation::CallbackUse {
+        context_slot,
         parameters: {
             let mut names = Vec::new();
             for name in value.array_field("parameters")? {
@@ -1589,6 +1707,10 @@ pub enum ImportManifestError {
         symbol: String,
         id: i64,
     },
+    InvalidConstant {
+        name: String,
+        reason: &'static str,
+    },
     FingerprintMismatch {
         field: &'static str,
         recorded: String,
@@ -1661,6 +1783,9 @@ impl std::fmt::Display for ImportManifestError {
                 "routine '{symbol}' references type id {id}, which the manifest's table does not \
                  define"
             ),
+            Self::InvalidConstant { name, reason } => {
+                write!(f, "the import manifest's constant '{name}' {reason}")
+            }
             Self::FingerprintMismatch {
                 field,
                 recorded,
@@ -1717,6 +1842,7 @@ mod tests {
             interface: ImportedInterface {
                 alias: "c_math".to_string(),
                 type_aliases: Default::default(),
+                constants: Default::default(),
                 target: target(),
                 types,
                 routines: vec![
@@ -2167,5 +2293,110 @@ mod tests {
             plain.interface_fingerprint(),
             manifest.interface_fingerprint()
         );
+    }
+
+    /// A manifest carrying the enumerators of a `u64` enum and an `i64` one,
+    /// at both ends of the range a C enum can span.
+    fn enum_manifest() -> ImportManifest {
+        let mut manifest = scalar_manifest();
+        let unsigned = manifest
+            .interface
+            .types
+            .intern(AbiType::Scalar(AbiScalar::Int(fol_types::IntWidth::U64)));
+        let signed = manifest
+            .interface
+            .types
+            .intern(AbiType::Scalar(AbiScalar::Int(fol_types::IntWidth::I64)));
+        for (name, type_id, value) in [
+            ("GREEN", unsigned, 4),
+            ("WIDEST", unsigned, i128::from(u64::MAX)),
+            ("DOWN", signed, -2),
+            ("LOWEST", signed, i128::from(i64::MIN)),
+        ] {
+            manifest.interface.constants.insert(
+                name.to_string(),
+                crate::import::ImportedConstant { type_id, value },
+            );
+        }
+        manifest
+    }
+
+    #[test]
+    fn enumerator_constants_round_trip_and_are_absent_when_unused() {
+        let plain = scalar_manifest();
+        assert!(!plain.canonical_json().contains("constants"));
+
+        let manifest = enum_manifest();
+        let document = manifest.canonical_json();
+        assert!(
+            document.contains("\"value\":\"18446744073709551615\""),
+            "{document}"
+        );
+        assert!(
+            document.contains("\"value\":\"-9223372036854775808\""),
+            "{document}"
+        );
+        let parsed = ImportManifest::parse(&document).expect("manifest should read back");
+        assert_eq!(parsed, manifest);
+        assert_eq!(parsed.canonical_json(), document);
+        assert_eq!(
+            parsed.interface.constants.get("DOWN").map(|c| c.value),
+            Some(-2)
+        );
+        assert_ne!(
+            plain.interface_fingerprint(),
+            manifest.interface_fingerprint(),
+            "a changed enumerator is a changed interface"
+        );
+    }
+
+    #[test]
+    fn a_changed_enumerator_value_moves_the_interface_fingerprint() {
+        let manifest = enum_manifest();
+        let mut changed = manifest.clone();
+        if let Some(constant) = changed.interface.constants.get_mut("GREEN") {
+            constant.value = 5;
+        }
+        assert!(matches!(
+            manifest.verify_against(&changed),
+            Err(ImportManifestError::StaleInterface { .. })
+        ));
+    }
+
+    #[test]
+    fn a_constant_its_storage_cannot_hold_is_refused_on_read() {
+        let mut manifest = enum_manifest();
+        let narrow = manifest
+            .interface
+            .types
+            .intern(AbiType::Scalar(AbiScalar::Int(fol_types::IntWidth::U8)));
+        let float = manifest
+            .interface
+            .types
+            .intern(AbiType::Scalar(AbiScalar::Float(
+                fol_types::FloatWidth::F64,
+            )));
+        for (type_id, value) in [(narrow, 256), (narrow, -1), (float, 1)] {
+            let mut bad = manifest.clone();
+            bad.interface.constants.insert(
+                "BAD".to_string(),
+                crate::import::ImportedConstant { type_id, value },
+            );
+            assert!(
+                matches!(
+                    ImportManifest::parse(&bad.canonical_json()),
+                    Err(ImportManifestError::InvalidConstant { .. })
+                ),
+                "{value} at type {type_id:?}"
+            );
+        }
+        manifest.interface.constants.insert(
+            "EDGE".to_string(),
+            crate::import::ImportedConstant {
+                type_id: narrow,
+                value: 255,
+            },
+        );
+        assert!(ImportManifest::parse(&manifest.canonical_json()).is_ok());
     }
 }

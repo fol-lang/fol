@@ -54,7 +54,6 @@ pub enum IntrinsicSurface {
     DotRootCall,
     KeywordCall,
     Postfix,
-    OperatorAlias,
 }
 
 impl IntrinsicSurface {
@@ -63,49 +62,6 @@ impl IntrinsicSurface {
             Self::DotRootCall => "dot-root-call",
             Self::KeywordCall => "keyword-call",
             Self::Postfix => "postfix",
-            Self::OperatorAlias => "operator-alias",
-        }
-    }
-}
-
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
-pub enum IntrinsicAvailability {
-    V1,
-    V2,
-    V3,
-    V4,
-}
-
-impl IntrinsicAvailability {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::V1 => "V1",
-            Self::V2 => "V2",
-            Self::V3 => "V3",
-            Self::V4 => "V4",
-        }
-    }
-}
-
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
-pub enum IntrinsicRoadmap {
-    CurrentV1,
-    LikelyV1x,
-    V2,
-    V3,
-    V4,
-    CoreStdInstead,
-}
-
-impl IntrinsicRoadmap {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::CurrentV1 => "current-v1",
-            Self::LikelyV1x => "likely-v1.x",
-            Self::V2 => "v2",
-            Self::V3 => "v3",
-            Self::V4 => "v4",
-            Self::CoreStdInstead => "core/std",
         }
     }
 }
@@ -125,23 +81,6 @@ impl IntrinsicBackendRole {
             Self::ControlEffect => "control-effect",
             Self::RuntimeHook => "runtime-hook",
             Self::TargetHelper => "target-helper",
-        }
-    }
-}
-
-#[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
-pub enum IntrinsicStatus {
-    Implemented,
-    Unsupported,
-    Reserved,
-}
-
-impl IntrinsicStatus {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Implemented => "implemented",
-            Self::Unsupported => "unsupported",
-            Self::Reserved => "reserved",
         }
     }
 }

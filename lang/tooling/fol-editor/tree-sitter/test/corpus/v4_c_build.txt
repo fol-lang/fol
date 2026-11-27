@@ -1,0 +1,735 @@
+==================
+V4 C Import Build Declaration
+==================
+
+pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "widgets", version = "0.1.0" });
+    build.add_dep({ alias = "std", source = "internal", target = "standard" });
+    var graph = build.graph();
+    var target = graph.standard_target();
+    var app = graph.add_exe({
+        name = "widgets", root = "src/main.fol", fol_model = "memo", target = target,
+    });
+    var header = graph.file_from_root("native/widget.h");
+    var provider = graph.file_from_root("native/libwidget.a");
+    var overlay = graph.file_from_root("interop/widget.toml");
+    app.add_c_import({
+        alias = "widget",
+        header = header,
+        provider = provider,
+        provider_kind = "static",
+        dialect = "c17",
+        include_roots = { "native/include" },
+        system_include_roots = { "/usr/include" },
+        defines = { "NDEBUG=1" },
+        annotations = overlay,
+    });
+    graph.install(app);
+    graph.add_run(app);
+    return;
+};
+
+---
+
+(source_file
+  (pro_decl
+    (decl_modifiers)
+    (plain_pro_decl
+      (identifier)
+      (params)
+      (return_type
+        (type_expr
+          (identifier)))
+      (block
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier))
+            (expr
+              (expr_atom
+                (dot_intrinsic
+                  (identifier))))))
+        (stmt
+          (expr
+            (expr_atom
+              (call_expr
+                (field_access
+                  (identifier)
+                  (identifier))
+                (call_arg
+                  (expr
+                    (expr_atom
+                      (record_literal
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (string_literal))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (string_literal))))))))))))
+        (stmt
+          (expr
+            (expr_atom
+              (call_expr
+                (field_access
+                  (identifier)
+                  (identifier))
+                (call_arg
+                  (expr
+                    (expr_atom
+                      (record_literal
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (string_literal))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (string_literal))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (string_literal))))))))))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier))
+            (expr
+              (expr_atom
+                (call_expr
+                  (field_access
+                    (identifier)
+                    (identifier)))))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier))
+            (expr
+              (expr_atom
+                (call_expr
+                  (field_access
+                    (identifier)
+                    (identifier)))))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier))
+            (expr
+              (expr_atom
+                (call_expr
+                  (field_access
+                    (identifier)
+                    (identifier))
+                  (call_arg
+                    (expr
+                      (expr_atom
+                        (record_literal
+                          (field_init
+                            (identifier)
+                            (expr
+                              (expr_atom
+                                (string_literal))))
+                          (field_init
+                            (identifier)
+                            (expr
+                              (expr_atom
+                                (string_literal))))
+                          (field_init
+                            (identifier)
+                            (expr
+                              (expr_atom
+                                (string_literal))))
+                          (field_init
+                            (identifier)
+                            (expr
+                              (expr_atom
+                                (identifier)))))))))))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier))
+            (expr
+              (expr_atom
+                (call_expr
+                  (field_access
+                    (identifier)
+                    (identifier))
+                  (call_arg
+                    (expr
+                      (expr_atom
+                        (string_literal)))))))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier))
+            (expr
+              (expr_atom
+                (call_expr
+                  (field_access
+                    (identifier)
+                    (identifier))
+                  (call_arg
+                    (expr
+                      (expr_atom
+                        (string_literal)))))))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier))
+            (expr
+              (expr_atom
+                (call_expr
+                  (field_access
+                    (identifier)
+                    (identifier))
+                  (call_arg
+                    (expr
+                      (expr_atom
+                        (string_literal)))))))))
+        (stmt
+          (expr
+            (expr_atom
+              (call_expr
+                (field_access
+                  (identifier)
+                  (identifier))
+                (call_arg
+                  (expr
+                    (expr_atom
+                      (record_literal
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (string_literal))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (identifier))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (identifier))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (string_literal))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (string_literal))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (container_literal
+                                (expr
+                                  (expr_atom
+                                    (string_literal)))))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (container_literal
+                                (expr
+                                  (expr_atom
+                                    (string_literal)))))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (container_literal
+                                (expr
+                                  (expr_atom
+                                    (string_literal)))))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (identifier))))))))))))
+        (stmt
+          (expr
+            (expr_atom
+              (call_expr
+                (field_access
+                  (identifier)
+                  (identifier))
+                (call_arg
+                  (expr
+                    (expr_atom
+                      (identifier))))))))
+        (stmt
+          (expr
+            (expr_atom
+              (call_expr
+                (field_access
+                  (identifier)
+                  (identifier))
+                (call_arg
+                  (expr
+                    (expr_atom
+                      (identifier))))))))
+        (stmt
+          (return_stmt))))))
+
+==================
+V4 C Export Library Build
+==================
+
+pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "sessions", version = "0.1.0", kind = "lib" });
+    var graph = build.graph();
+    var target = graph.standard_target();
+    var optimize = graph.standard_optimize();
+    var lib = graph.add_static_lib({
+        name = "sessions", root = "src/lib.fol", fol_model = "memo",
+        target = target, optimize = optimize,
+    });
+    lib.set_abi_version({ major = 1, minor = 0 });
+    lib.add_abi_export({
+        routine = "open", symbol = "fol_session_open",
+        handle = "Session", handle_role = "produces", destroy = "fol_session_close",
+    });
+    lib.add_abi_export({
+        routine = "close", symbol = "fol_session_close",
+        handle = "Session", handle_role = "consumes",
+    });
+    graph.install(lib);
+    return;
+};
+
+---
+
+(source_file
+  (pro_decl
+    (decl_modifiers)
+    (plain_pro_decl
+      (identifier)
+      (params)
+      (return_type
+        (type_expr
+          (identifier)))
+      (block
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier))
+            (expr
+              (expr_atom
+                (dot_intrinsic
+                  (identifier))))))
+        (stmt
+          (expr
+            (expr_atom
+              (call_expr
+                (field_access
+                  (identifier)
+                  (identifier))
+                (call_arg
+                  (expr
+                    (expr_atom
+                      (record_literal
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (string_literal))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (string_literal))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (string_literal))))))))))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier))
+            (expr
+              (expr_atom
+                (call_expr
+                  (field_access
+                    (identifier)
+                    (identifier)))))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier))
+            (expr
+              (expr_atom
+                (call_expr
+                  (field_access
+                    (identifier)
+                    (identifier)))))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier))
+            (expr
+              (expr_atom
+                (call_expr
+                  (field_access
+                    (identifier)
+                    (identifier)))))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier))
+            (expr
+              (expr_atom
+                (call_expr
+                  (field_access
+                    (identifier)
+                    (identifier))
+                  (call_arg
+                    (expr
+                      (expr_atom
+                        (record_literal
+                          (field_init
+                            (identifier)
+                            (expr
+                              (expr_atom
+                                (string_literal))))
+                          (field_init
+                            (identifier)
+                            (expr
+                              (expr_atom
+                                (string_literal))))
+                          (field_init
+                            (identifier)
+                            (expr
+                              (expr_atom
+                                (string_literal))))
+                          (field_init
+                            (identifier)
+                            (expr
+                              (expr_atom
+                                (identifier))))
+                          (field_init
+                            (identifier)
+                            (expr
+                              (expr_atom
+                                (identifier)))))))))))))
+        (stmt
+          (expr
+            (expr_atom
+              (call_expr
+                (field_access
+                  (identifier)
+                  (identifier))
+                (call_arg
+                  (expr
+                    (expr_atom
+                      (record_literal
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (integer_literal))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (integer_literal))))))))))))
+        (stmt
+          (expr
+            (expr_atom
+              (call_expr
+                (field_access
+                  (identifier)
+                  (identifier))
+                (call_arg
+                  (expr
+                    (expr_atom
+                      (record_literal
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (string_literal))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (string_literal))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (string_literal))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (string_literal))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (string_literal))))))))))))
+        (stmt
+          (expr
+            (expr_atom
+              (call_expr
+                (field_access
+                  (identifier)
+                  (identifier))
+                (call_arg
+                  (expr
+                    (expr_atom
+                      (record_literal
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (string_literal))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (string_literal))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (string_literal))))
+                        (field_init
+                          (identifier)
+                          (expr
+                            (expr_atom
+                              (string_literal))))))))))))
+        (stmt
+          (expr
+            (expr_atom
+              (call_expr
+                (field_access
+                  (identifier)
+                  (identifier))
+                (call_arg
+                  (expr
+                    (expr_atom
+                      (identifier))))))))
+        (stmt
+          (return_stmt))))))
+
+==================
+V4 C Export Surface
+==================
+
+typ[exp] Session: rec = {
+    var seed: int[32];
+};
+
+fun[exp] open(seed: int[32]): Session = {
+    return { seed = seed };
+};
+
+fun[exp] size(session: Session[bor]): int[32] = {
+    return session.seed * 2;
+};
+
+fun[exp] close(session: Session): int[32] = {
+    return session.seed;
+};
+
+fun[exp] fold(first: int[32], second: int[32],
+              step: {fun(a: int[32], v: int[32]): int[32]}): int[32] = {
+    var once: int[32] = step(0, first);
+    return step(once, second);
+};
+
+---
+
+(source_file
+  (typ_decl
+    (decl_modifiers
+      (modifier_list
+        (identifier)))
+    (identifier)
+    (record_type)
+    (type_block
+      (field_decl
+        (typed_binding
+          (identifier)
+          (type_expr
+            (generic_type_expr
+              (identifier)
+              (integer_literal)))))))
+  (fun_decl
+    (decl_modifiers
+      (modifier_list
+        (identifier)))
+    (plain_fun_decl
+      (identifier)
+      (params
+        (param
+          (identifier)
+          (type_expr
+            (generic_type_expr
+              (identifier)
+              (integer_literal)))))
+      (return_type
+        (type_expr
+          (identifier)))
+      (block
+        (stmt
+          (return_stmt
+            (expr
+              (expr_atom
+                (record_literal
+                  (field_init
+                    (identifier)
+                    (expr
+                      (expr_atom
+                        (identifier))))))))))))
+  (fun_decl
+    (decl_modifiers
+      (modifier_list
+        (identifier)))
+    (plain_fun_decl
+      (identifier)
+      (params
+        (param
+          (identifier)
+          (type_expr
+            (generic_type_expr
+              (identifier)
+              (type_expr
+                (identifier))))))
+      (return_type
+        (type_expr
+          (generic_type_expr
+            (identifier)
+            (integer_literal))))
+      (block
+        (stmt
+          (return_stmt
+            (expr
+              (binary_expr
+                (expr_atom
+                  (field_access
+                    (identifier)
+                    (identifier)))
+                (expr
+                  (expr_atom
+                    (integer_literal))))))))))
+  (fun_decl
+    (decl_modifiers
+      (modifier_list
+        (identifier)))
+    (plain_fun_decl
+      (identifier)
+      (params
+        (param
+          (identifier)
+          (type_expr
+            (identifier))))
+      (return_type
+        (type_expr
+          (generic_type_expr
+            (identifier)
+            (integer_literal))))
+      (block
+        (stmt
+          (return_stmt
+            (expr
+              (expr_atom
+                (field_access
+                  (identifier)
+                  (identifier)))))))))
+  (fun_decl
+    (decl_modifiers
+      (modifier_list
+        (identifier)))
+    (plain_fun_decl
+      (identifier)
+      (params
+        (param
+          (identifier)
+          (type_expr
+            (generic_type_expr
+              (identifier)
+              (integer_literal))))
+        (param
+          (identifier)
+          (type_expr
+            (generic_type_expr
+              (identifier)
+              (integer_literal))))
+        (param
+          (identifier)
+          (type_expr
+            (function_type
+              (params
+                (param
+                  (identifier)
+                  (type_expr
+                    (generic_type_expr
+                      (identifier)
+                      (integer_literal))))
+                (param
+                  (identifier)
+                  (type_expr
+                    (generic_type_expr
+                      (identifier)
+                      (integer_literal)))))
+              (return_type
+                (type_expr
+                  (generic_type_expr
+                    (identifier)
+                    (integer_literal))))))))
+      (return_type
+        (type_expr
+          (generic_type_expr
+            (identifier)
+            (integer_literal))))
+      (block
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier)
+              (type_expr
+                (generic_type_expr
+                  (identifier)
+                  (integer_literal))))
+            (expr
+              (expr_atom
+                (call_expr
+                  (identifier)
+                  (call_arg
+                    (expr
+                      (expr_atom
+                        (integer_literal))))
+                  (call_arg
+                    (expr
+                      (expr_atom
+                        (identifier)))))))))
+        (stmt
+          (return_stmt
+            (expr
+              (expr_atom
+                (call_expr
+                  (identifier)
+                  (call_arg
+                    (expr
+                      (expr_atom
+                        (identifier))))
+                  (call_arg
+                    (expr
+                      (expr_atom
+                        (identifier)))))))))))))

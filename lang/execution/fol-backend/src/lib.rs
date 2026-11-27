@@ -47,8 +47,8 @@ pub use auxiliary::{
     BackendMainEntryResultObservation,
 };
 pub use config::{
-    AbiExportRequestSet, BackendBuildProfile, BackendConfig, BackendFolModel, BackendMachineTarget,
-    BackendMode, BackendRuntimeTier, BackendTarget,
+    AbiExportRequestSet, BackendBuildProfile, BackendConfig, BackendFolModel, BackendMode,
+    BackendRuntimeTier, BackendSanitizer, BackendTarget, ResolvedTarget,
 };
 pub use control::render_terminator;
 pub use emit::{
@@ -101,8 +101,8 @@ pub type BackendResult<T> = Result<T, BackendError>;
 mod tests {
     use super::{
         Backend, BackendArtifact, BackendBuildProfile, BackendConfig, BackendError,
-        BackendErrorKind, BackendFolModel, BackendMachineTarget, BackendMode, BackendResult,
-        BackendRuntimeTier, BackendSession, BackendTarget, EmittedRustFile,
+        BackendErrorKind, BackendFolModel, BackendMode, BackendResult, BackendRuntimeTier,
+        BackendSession, BackendTarget, EmittedRustFile, ResolvedTarget,
     };
     use crate::testing::sample_lowered_workspace;
 
@@ -126,7 +126,7 @@ mod tests {
         assert_eq!(config.target, BackendTarget::Rust);
         assert_eq!(config.fol_model, BackendFolModel::Std);
         assert_eq!(config.runtime_tier(), BackendRuntimeTier::Std);
-        assert_eq!(config.machine_target, BackendMachineTarget::host().unwrap());
+        assert_eq!(config.machine_target, ResolvedTarget::host().unwrap());
         assert_eq!(config.build_profile, BackendBuildProfile::Release);
         assert_eq!(config.mode, BackendMode::BuildArtifact);
         assert_eq!(session.workspace().package_count(), 2);

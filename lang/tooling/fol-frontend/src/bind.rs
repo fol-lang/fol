@@ -47,6 +47,7 @@ pub fn bind_c_command(
         config.interop_temporary_parent_override.as_deref(),
         "FOL_INTEROP_TEMP",
     )?;
+    check_provider_files(command, package_root, &target)?;
 
     let manifest = fol_interop::bind_c(fol_interop::BindCRequest {
         alias: &command.alias,
@@ -136,6 +137,48 @@ fn host_search(
     Ok(search)
 }
 
+/// Refuse a provider or provider dependency whose own header names another
+/// target or object format, before the C pipeline inspects it.
+fn check_provider_files(
+    command: &BindCCommand,
+    package_root: &Path,
+    target: &fol_types::ResolvedTarget,
+) -> FrontendResult<()> {
+    use fol_package::build_link_plan::check_native_file;
+
+    let consumer = &command.alias;
+    let provider = format!("provider '{}' of C import '{consumer}'", command.provider);
+    let mut errors: Vec<_> = check_native_file(
+        &provider,
+        &package_root.join(&command.provider),
+        consumer,
+        target,
+    )
+    .into_iter()
+    .collect();
+    for dependency in &command.provider_dependencies {
+        errors.extend(check_native_file(
+            &format!("provider dependency '{dependency}' of C import '{consumer}'"),
+            &package_root.join(dependency),
+            consumer,
+            target,
+        ));
+    }
+    if errors.is_empty() {
+        return Ok(());
+    }
+    Err(FrontendError::new(
+        FrontendErrorKind::InvalidInput,
+        format!(
+            "{} provider file(s) of C import '{}' cannot be linked for {}",
+            errors.len(),
+            command.alias,
+            target.as_str()
+        ),
+    )
+    .with_diagnostics(&errors))
+}
+
 fn resolve_target(
     explicit: Option<&str>,
     config: &FrontendConfig,
@@ -169,9 +212,7 @@ fn invalid(message: impl Into<String>) -> FrontendError {
 /// not be. The two files for one import sit together -- `<alias>.toml` states
 /// the contract, `<alias>.folabi.json` records what the pipeline accepted.
 pub fn default_manifest_path(package_root: &Path, alias: &str) -> PathBuf {
-    package_root
-        .join("interop")
-        .join(format!("{alias}.folabi.json"))
+    fol_abi::import_manifest_path(package_root, alias)
 }
 
 /// The current digest of an input the manifest recorded.

@@ -80,6 +80,27 @@ impl BuildCImportProviderKind {
 
     /// The spellings this build accepts, for a diagnostic that lists them.
     pub const ACCEPTED: &'static [&'static str] = &["object", "static", "shared"];
+
+    /// The native link-input kind a provider of this kind must be on disk.
+    pub fn native_kind(self) -> crate::native::NativeArtifactKind {
+        match self {
+            Self::Object => crate::native::NativeArtifactKind::Object,
+            Self::Static => crate::native::NativeArtifactKind::StaticLibrary,
+            Self::Shared => crate::native::NativeArtifactKind::SharedLibrary,
+        }
+    }
+}
+
+/// The dependency alias and exported file name of a `$dep/<alias>/<name>`
+/// path, the form a `dep.file("name")` handle is recorded in.
+pub fn dependency_file_reference(path: &str) -> Option<(&str, &str)> {
+    let (alias, name) = path.strip_prefix("$dep/")?.split_once('/')?;
+    let identifier = |value: &str| {
+        let mut chars = value.chars();
+        matches!(chars.next(), Some(first) if first.is_ascii_lowercase())
+            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+    };
+    (identifier(alias) && identifier(name)).then_some((alias, name))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -153,6 +174,8 @@ pub struct BuildCImportAttachment {
     /// The FOL namespace the synthesized foreign package is mounted under.
     pub alias: String,
     pub header: String,
+    /// A package-relative path, or `$dep/<alias>/<name>` for a file a
+    /// dependency exports; see `provider_dependency_file`.
     pub provider: String,
     pub provider_kind: BuildCImportProviderKind,
     /// The versioned annotation overlay, when the import declares one.
@@ -172,6 +195,14 @@ pub struct BuildCImportAttachment {
     pub library_paths: Vec<String>,
     /// Exact paths to libraries the provider itself needs.
     pub provider_dependencies: Vec<String>,
+}
+
+impl BuildCImportAttachment {
+    /// The dependency alias and exported file name, when a dependency
+    /// package provides the provider.
+    pub fn provider_dependency_file(&self) -> Option<(&str, &str)> {
+        dependency_file_reference(&self.provider)
+    }
 }
 
 /// One `add_c_import` record before the graph binds it to an artifact.
@@ -685,10 +716,6 @@ impl BuildGraph {
 
     pub fn run_config_for(&self, step: BuildStepId) -> Option<&BuildRunConfig> {
         self.run_configs.get(&step)
-    }
-
-    pub fn set_run_config(&mut self, step: BuildStepId, config: BuildRunConfig) {
-        self.run_configs.insert(step, config);
     }
 
     pub fn run_config_mut(&mut self, step: BuildStepId) -> &mut BuildRunConfig {

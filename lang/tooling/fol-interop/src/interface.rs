@@ -138,6 +138,7 @@ pub fn project_imported_interface(
         })
         .collect();
     let type_aliases = record_type_aliases(bundle, &shapes, &types);
+    let constants = enum_constants(bundle, &mut types)?;
     Ok((
         ImportedInterface {
             alias: alias.to_string(),
@@ -145,9 +146,50 @@ pub fn project_imported_interface(
             types,
             routines,
             type_aliases,
+            constants,
         },
         pointees,
     ))
+}
+
+/// The enumerators of every enum the bundle projects, each typed at its enum's
+/// storage scalar.
+///
+/// The bundle holds only what the selected routines reach, so these are the
+/// enums a bound signature, or a record one passes, uses. GERC has already
+/// checked each value against the provider compiler's measurement and the
+/// storage it fits.
+fn enum_constants(
+    bundle: &GenerationBundle,
+    types: &mut AbiTypeTable,
+) -> Result<std::collections::BTreeMap<String, fol_abi::ImportedConstant>, Vec<ImportRejection>> {
+    let mut constants = std::collections::BTreeMap::new();
+    for item in bundle.projection().items() {
+        let RustItem::Enum(entry) = item else {
+            continue;
+        };
+        let scalar = project_scalar(entry.rust_name().as_str(), entry.storage())
+            .map_err(|rejection| vec![rejection])?;
+        let type_id = types.intern(AbiType::Scalar(scalar));
+        for variant in entry.variants() {
+            let value = match variant.value() {
+                parc::contract::ExactInteger::Signed { value } => value,
+                parc::contract::ExactInteger::Unsigned { value } => {
+                    i128::try_from(value).map_err(|_| {
+                        vec![ImportRejection::UnsupportedDeclaration {
+                            symbol: variant.source_name().original.clone(),
+                            detail: "the enumerator's value is wider than any C enum storage"
+                                .to_string(),
+                        }]
+                    })?
+                }
+            };
+            constants
+                .entry(variant.source_name().original.clone())
+                .or_insert(fol_abi::ImportedConstant { type_id, value });
+        }
+    }
+    Ok(constants)
 }
 
 /// A getter for one field of a handle domain's record: `face->num_glyphs` as
@@ -1049,9 +1091,11 @@ fn callback_position_for(
     }
     // With a context, the function pointer hands it back as the parameter of
     // the context argument's own type, first (expat, SQLite) or last (libgit2,
-    // curl); first wins when both match. Any other position is refused --
-    // guessing it is how a closure gets handed the wrong address -- and so is
-    // a first parameter that is merely *a* pointer: `git_reference_foreach_cb(
+    // curl). When both ends have that type -- GLib's `GFunc(gpointer data,
+    // gpointer user_data)` -- the type cannot say which, so the overlay must:
+    // `callback_context_slot`. Any other position is refused -- guessing it is
+    // how a closure gets handed the wrong address -- and so is a first
+    // parameter that is merely *a* pointer: `git_reference_foreach_cb(
     // git_reference *, void *payload)` is not a context-first shape. Without a
     // context, every parameter belongs to the FOL closure.
     let slot = match context {
@@ -1061,15 +1105,39 @@ fn callback_position_for(
             let is_context = |argument: Option<&RustType>| {
                 argument.is_some_and(|argument| same_pointee(argument, wanted, &shapes.aliases))
             };
-            if is_context(signature.first()) {
-                fol_abi::CallbackContextSlot::First
-            } else if signature.len() > 1 && is_context(signature.last()) {
-                fol_abi::CallbackContextSlot::Last
-            } else {
-                return Err(ImportRejection::CallbackContextPosition {
-                    symbol: symbol.to_string(),
-                    parameter: parameter_name.to_string(),
-                });
+            let first = is_context(signature.first());
+            let last = signature.len() > 1 && is_context(signature.last());
+            match (use_.context_slot, first, last) {
+                (Some(fol_abi::CallbackContextSlot::First), true, _) => {
+                    fol_abi::CallbackContextSlot::First
+                }
+                (Some(fol_abi::CallbackContextSlot::Last), _, true) => {
+                    fol_abi::CallbackContextSlot::Last
+                }
+                (Some(declared), _, _) => {
+                    return Err(ImportRejection::CallbackContextSlotMismatch {
+                        symbol: symbol.to_string(),
+                        parameter: parameter_name.to_string(),
+                        slot: match declared {
+                            fol_abi::CallbackContextSlot::Last => "last",
+                            _ => "first",
+                        },
+                    });
+                }
+                (None, true, true) => {
+                    return Err(ImportRejection::CallbackContextAmbiguous {
+                        symbol: symbol.to_string(),
+                        parameter: parameter_name.to_string(),
+                    });
+                }
+                (None, true, false) => fol_abi::CallbackContextSlot::First,
+                (None, false, true) => fol_abi::CallbackContextSlot::Last,
+                (None, false, false) => {
+                    return Err(ImportRejection::CallbackContextPosition {
+                        symbol: symbol.to_string(),
+                        parameter: parameter_name.to_string(),
+                    });
+                }
             }
         }
     };

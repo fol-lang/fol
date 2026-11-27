@@ -101,10 +101,10 @@ pub(crate) fn completion_context(
             let options = &prefix[open + 1..];
             let has_borrow = options
                 .split(|ch: char| !ch.is_ascii_alphanumeric())
-                .any(|option| matches!(option, "bor" | "borrow" | "borrowing"));
+                .any(|option| option == "bor");
             let has_mutex = options
                 .split(|ch: char| !ch.is_ascii_alphanumeric())
-                .any(|option| matches!(option, "mux" | "mutex"));
+                .any(|option| option == "mux");
             return CompletionContext::ParameterOption {
                 allow_borrow: !has_borrow && !has_mutex,
                 allow_mutex: !has_borrow && !has_mutex,

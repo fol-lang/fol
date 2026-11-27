@@ -800,12 +800,18 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
         selection.target.ensure_buildable().map_err(|error| {
             FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
         })?;
+        // Provider declarations and files are checked before the toolchain probe.
+        let dependency_provider = check_c_import_providers(workspace, config, selection)?;
         fol_backend::preflight::ensure_target_toolchain_available(&selection.target).map_err(
             |error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()),
         )?;
 
-        let prepared_interop =
-            crate::interop::prepare_h7_interop_for_selection(selection, config, &output_root)?;
+        let prepared_interop = crate::interop::prepare_h7_interop_for_selection(
+            selection,
+            config,
+            &output_root,
+            dependency_provider.as_deref(),
+        )?;
         let interop_report = prepared_interop.as_ref().map(|prepared| prepared.report);
         let mut selected_backend_config = backend_config(
             config,
@@ -815,6 +821,7 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
         );
         selected_backend_config.auxiliary_rust_plan =
             prepared_interop.map(|prepared| prepared.backend_plan);
+        selected_backend_config.sanitizers = requested_sanitizers(config)?;
         // The plan reaches the backend whole, rather than as the three fields
         // `backend_config` copies out of it.
         let resolved_plan = selection.resolved_plan();
@@ -827,21 +834,33 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
                 fol_package::resolve_link_plan(&binding.graph, binding.artifact_id, &[]).map_err(
                     |error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()),
                 )?;
+            // Every error is reported, each under its own code: the first one is
+            // rarely the only one, and fixing them one run at a time is slow.
             let errors = link_plan.validate();
-            if let Some(first) = errors.first() {
+            if !errors.is_empty() {
                 return Err(FrontendError::new(
                     FrontendErrorKind::InvalidInput,
-                    format!("native link plan is invalid: {first}"),
-                ));
+                    format!(
+                        "native link plan for '{}' is invalid ({} error(s))",
+                        link_plan.artifact,
+                        errors.len()
+                    ),
+                )
+                .with_diagnostics(&errors));
             }
             // Declared metadata agrees by now; whether each file *is* what the
             // graph says needs the file itself.
             let errors = link_plan.validate_native_inputs();
-            if let Some(first) = errors.first() {
+            if !errors.is_empty() {
                 return Err(FrontendError::new(
                     FrontendErrorKind::InvalidInput,
-                    format!("a native link input is not what it claims: {first}"),
-                ));
+                    format!(
+                        "{} native link input(s) of '{}' are not what they claim",
+                        errors.len(),
+                        link_plan.artifact
+                    ),
+                )
+                .with_diagnostics(&errors));
             }
             selected_backend_config.native_link_plan = Some(link_plan);
 
@@ -1536,6 +1555,160 @@ fn compile_member_source_scope_for_model(
         .map_err(FrontendError::from_errors)
 }
 
+/// Check every C import provider of the selected artifact before the C
+/// pipeline or a linker runs.
+///
+/// An import declared for one target applies to that target only, a
+/// dependency's role path stays inside the dependency and is the declared
+/// kind, and every provider file's own header matches the selected target.
+/// Returns the resolved path of a dependency-provided provider.
+fn check_c_import_providers(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    selection: &FrontendArtifactExecutionSelection,
+) -> FrontendResult<Option<std::path::PathBuf>> {
+    use fol_package::build_link_plan::{check_native_file, validate_role_path};
+    use fol_package::{LinkPlanError, LinkPlanErrorKind};
+
+    let Some(binding) = &selection.graph_binding else {
+        return Ok(None);
+    };
+    let mut errors = Vec::new();
+    let mut resolved = None;
+    for import in binding.graph.c_imports_for(binding.artifact_id) {
+        if let Some(declared) = &import.target {
+            let applies = fol_package::ResolvedTarget::resolve(declared)
+                .is_ok_and(|target| target == selection.target);
+            if !applies {
+                errors.push(LinkPlanError::new(
+                    LinkPlanErrorKind::MissingProvider,
+                    format!(
+                        "C import '{}' declares its provider only for {declared}, and '{}' is \
+                         being built for {}, which has no provider",
+                        import.alias,
+                        selection.label,
+                        selection.target.as_str()
+                    ),
+                ));
+                continue;
+            }
+        }
+        let (subject, path) = match import.provider_dependency_file() {
+            Some((alias, export)) => {
+                let (root, role_path) = resolve_dependency_file(
+                    workspace,
+                    config,
+                    &selection.package_root,
+                    alias,
+                    export,
+                )?;
+                match validate_role_path(
+                    alias,
+                    &root,
+                    &role_path,
+                    import.provider_kind.native_kind(),
+                ) {
+                    Ok(path) => {
+                        resolved = Some(path.clone());
+                        let subject = format!(
+                            "provider '{role_path}' that '{alias}' exports for C import '{}'",
+                            import.alias
+                        );
+                        (subject, path)
+                    }
+                    Err(error) => {
+                        errors.push(error);
+                        continue;
+                    }
+                }
+            }
+            None => (
+                format!(
+                    "provider '{}' of C import '{}'",
+                    import.provider, import.alias
+                ),
+                selection.package_root.join(&import.provider),
+            ),
+        };
+        errors.extend(check_native_file(
+            &subject,
+            &path,
+            &selection.label,
+            &selection.target,
+        ));
+        for dependency in &import.provider_dependencies {
+            let subject = format!(
+                "provider dependency '{dependency}' of C import '{}'",
+                import.alias
+            );
+            let path = selection.package_root.join(dependency);
+            errors.extend(check_native_file(
+                &subject,
+                &path,
+                &selection.label,
+                &selection.target,
+            ));
+        }
+    }
+    if errors.is_empty() {
+        return Ok(resolved);
+    }
+    Err(FrontendError::new(
+        FrontendErrorKind::InvalidInput,
+        format!(
+            "{} C import provider(s) of '{}' cannot be linked for {}",
+            errors.len(),
+            selection.label,
+            selection.target.as_str()
+        ),
+    )
+    .with_diagnostics(&errors))
+}
+
+/// A dependency's root and the role path of one file it exports.
+fn resolve_dependency_file(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    package_root: &Path,
+    alias: &str,
+    export: &str,
+) -> FrontendResult<(std::path::PathBuf, String)> {
+    let evaluated = evaluate_package_build(package_root, config)?;
+    let metadata = fol_package::parse_package_metadata_from_build(&package_root.join("build.fol"))
+        .map_err(FrontendError::from)?;
+    let root = resolve_dependency_query_root(
+        package_root,
+        &crate::roots::store_read_root(config, workspace),
+        crate::roots::std_root(config, workspace).as_deref(),
+        metadata
+            .dependencies
+            .iter()
+            .find(|dependency| dependency.alias == alias),
+        evaluated.as_ref().and_then(|evaluated| {
+            evaluated
+                .result
+                .dependency_requests
+                .iter()
+                .find(|dependency| dependency.alias == alias)
+        }),
+    )?;
+    let syntax = fol_package::parse_directory_package_syntax(
+        &root,
+        alias,
+        fol_package::PackageSourceKind::Package,
+    )
+    .map_err(FrontendError::from)?;
+    let surface = fol_package::build_dependency::project_dependency_surface(alias, &root, &syntax)
+        .map_err(FrontendError::from)?;
+    let file = surface.find_file(export).ok_or_else(|| {
+        FrontendError::new(
+            FrontendErrorKind::InvalidInput,
+            format!("dependency '{alias}' does not export file '{export}'"),
+        )
+    })?;
+    Ok((root, file.relative_path.clone()))
+}
+
 fn validate_build_dependency_queries(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
@@ -1826,6 +1999,17 @@ fn backend_config(
         build_profile: backend_build_profile_for_optimize(optimize),
         keep_build_dir: config.keep_build_dir,
         ..fol_backend::BackendConfig::default()
+    }
+}
+
+/// The `--sanitize` / `FOL_SANITIZE` list, refused by name when it is not one.
+fn requested_sanitizers(
+    config: &FrontendConfig,
+) -> FrontendResult<Vec<fol_backend::BackendSanitizer>> {
+    match config.sanitize_override.as_deref() {
+        None => Ok(Vec::new()),
+        Some(raw) => fol_backend::BackendSanitizer::parse_list(raw)
+            .map_err(|error| FrontendError::new(FrontendErrorKind::InvalidInput, error)),
     }
 }
 

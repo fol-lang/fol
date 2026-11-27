@@ -323,8 +323,7 @@ fn workspace_identity_ignores_the_build_profile() {
 #[test]
 fn the_frozen_abi_export_spelling_is_implemented() {
     let fixture = unique_temp_root("v4_frozen_abi_export");
-    let source =
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/fail_v4_contract_abi_export");
+    let source = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples/v4_contract_abi_export");
     let root = fixture.path().join("abi_export");
     std::fs::create_dir_all(root.join("src")).expect("package tree");
     std::fs::copy(source.join("build.fol"), root.join("build.fol")).expect("copy");
@@ -349,7 +348,7 @@ fn the_frozen_abi_export_spelling_is_implemented() {
         "the frozen ABI export spelling should now build:\n{text}"
     );
     assert!(
-        root.join(".fol/install/include/fail_v4_contract_abi_export.h")
+        root.join(".fol/install/include/v4_contract_abi_export.h")
             .is_file(),
         "the export produced no header:\n{text}"
     );

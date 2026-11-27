@@ -8,7 +8,7 @@
 use crate::model::EmittedRustFile;
 use crate::session::BackendSession;
 use crate::{BackendError, BackendErrorKind, BackendResult};
-use fol_abi::{ForeignInterfaceTemplate, ResolvedAbiSurface};
+use fol_abi::ResolvedAbiSurface;
 use fol_lower::abi::AbiExportRequest;
 
 /// A routine's parameters, result, and error type, as lowering knows them.
@@ -261,6 +261,10 @@ pub fn emit_wrapper_module(
     ));
 
     let record_paths = internal_record_paths(session, surface);
+    contents.push_str(&super::wrapper::render_handle_registries(
+        &surface.interface.types,
+        &record_paths,
+    ));
 
     for routine in surface.interface.facing(fol_abi::AbiFacing::Export) {
         let path = internal_path(session, &routine.fol_path).ok_or_else(|| {
@@ -286,14 +290,4 @@ pub fn emit_wrapper_module(
         module_name: "abi_exports".to_string(),
         contents,
     })
-}
-
-/// An empty template, for an artifact that declares no exports.
-pub fn empty_surface(artifact: &str, target: fol_types::ResolvedTarget) -> ResolvedAbiSurface {
-    ResolvedAbiSurface {
-        artifact: artifact.to_string(),
-        major: 0,
-        minor: 0,
-        interface: ForeignInterfaceTemplate::new().resolve(target),
-    }
 }

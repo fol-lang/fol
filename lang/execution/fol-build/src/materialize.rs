@@ -99,47 +99,48 @@ fn io<T>(context: &str, result: std::io::Result<T>) -> Result<T, MaterializeErro
     })
 }
 
-/// A directory lock held for the duration of one materialization.
+/// A lock held for the duration of one materialization.
 ///
-/// `create_new` is the whole mechanism: it fails if the path exists, and the
-/// check and the create are one filesystem operation, so two processes cannot
-/// both believe they acquired it.
+/// The lock is the kernel's exclusive file lock on `<plan>.lock`, not the
+/// file's existence. The kernel drops it when the holder exits by any route --
+/// a panic, Ctrl-C, SIGKILL, the OOM killer -- so a dead build can never wedge
+/// the next one. The file itself stays: deleting it while another process
+/// holds it open would let two builds lock two different files of one name.
 #[derive(Debug)]
 pub struct MaterializeLock {
-    path: PathBuf,
+    /// Held open for as long as the lock is held; closing it releases.
+    _file: fs::File,
 }
 
 impl MaterializeLock {
     pub fn acquire(root: &Path, plan_identity: &str) -> Result<Self, MaterializeError> {
         io("creating the lock directory", fs::create_dir_all(root))?;
         let path = root.join(format!("{plan_identity}.lock"));
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut file) => {
-                use std::io::Write;
-                // Recorded so a stale lock can be attributed to a process.
-                let _ = writeln!(file, "{}", std::process::id());
-                Ok(Self { path })
+        let mut file = io(
+            "opening the materialization lock",
+            fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&path),
+        )?;
+        match file.try_lock() {
+            Ok(()) => {}
+            Err(fs::TryLockError::WouldBlock) => return Err(MaterializeError::Locked { path }),
+            Err(fs::TryLockError::Error(error)) => {
+                return Err(MaterializeError::Io {
+                    context: "acquiring the materialization lock".to_string(),
+                    error: error.to_string(),
+                })
             }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-                Err(MaterializeError::Locked { path })
-            }
-            Err(error) => Err(MaterializeError::Io {
-                context: "acquiring the materialization lock".to_string(),
-                error: error.to_string(),
-            }),
         }
-    }
-}
-
-impl Drop for MaterializeLock {
-    fn drop(&mut self) {
-        // Released even when the build panics, so a crash does not wedge the
-        // next run.
-        let _ = fs::remove_file(&self.path);
+        // Recorded so a held lock can be attributed to a process.
+        use std::io::{Seek, Write};
+        let _ = file.set_len(0);
+        let _ = file.seek(std::io::SeekFrom::Start(0));
+        let _ = writeln!(file, "{}", std::process::id());
+        Ok(Self { _file: file })
     }
 }
 
@@ -589,7 +590,15 @@ pub(crate) mod tests_support {
                 return candidate.to_string();
             }
         }
-        panic!("no absolute `true` found; the test environment moved");
+        // NixOS has neither path; its `true` lives on PATH. Resolving it here,
+        // once, still hands the tool an absolute path.
+        std::env::var_os("PATH")
+            .into_iter()
+            .flat_map(|path| std::env::split_paths(&path).collect::<Vec<_>>())
+            .map(|dir| dir.join("true"))
+            .find(|candidate| candidate.is_file())
+            .and_then(|candidate| candidate.to_str().map(str::to_string))
+            .expect("no `true` on PATH or at /bin or /usr/bin")
     }
 
     pub(crate) fn fixture(label: &str) -> fol_testkit::TempFixture {
@@ -826,6 +835,29 @@ mod tests {
         // the release is in `Drop`.
         drop(first);
         assert!(MaterializeLock::acquire(&lock_root, "plan-identity").is_ok());
+    }
+
+    /// A lock file left behind by a build that was killed does not block the
+    /// next one: what blocks is a held kernel lock, and a dead process holds
+    /// none.
+    #[test]
+    fn a_lock_file_left_by_a_killed_build_does_not_block_the_next() {
+        let root = fixture("stale_lock");
+        let lock_root = root.path().join(".fol/locks");
+        fs::create_dir_all(&lock_root).unwrap();
+        // What a SIGKILLed build leaves: the file with its pid, no holder.
+        fs::write(lock_root.join("plan-identity.lock"), "999999999\n").unwrap();
+
+        let lock = MaterializeLock::acquire(&lock_root, "plan-identity")
+            .expect("a stale lock file must not block a new materialization");
+        assert!(
+            matches!(
+                MaterializeLock::acquire(&lock_root, "plan-identity"),
+                Err(MaterializeError::Locked { .. })
+            ),
+            "the new holder's lock must still refuse a second build"
+        );
+        drop(lock);
     }
 
     /// Two different plans may materialize at once.

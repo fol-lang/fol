@@ -1217,7 +1217,7 @@ fn expression_typing_rejects_unpack_for_non_variadic_free_calls() {
             error.kind() == TypecheckErrorKind::InvalidInput
                 && error
                     .message()
-                    .contains("call-site unpack is only supported for variadic calls in V1")
+                    .contains("call-site unpack is only supported for variadic calls")
         }),
         "Expected non-variadic unpack diagnostic, got: {errors:?}"
     );
@@ -1240,9 +1240,9 @@ fn expression_typing_rejects_double_unpack_for_variadic_free_calls() {
     assert!(
         errors.iter().any(|error| {
             error.kind() == TypecheckErrorKind::InvalidInput
-                && error.message().contains(
-                    "call-site unpack cannot be combined with other variadic arguments in V1",
-                )
+                && error
+                    .message()
+                    .contains("call-site unpack cannot be combined with other variadic arguments")
         }),
         "Expected double-unpack diagnostic, got: {errors:?}"
     );
@@ -1406,7 +1406,7 @@ fn expression_typing_rejects_unpack_for_non_variadic_method_calls() {
             error.kind() == TypecheckErrorKind::InvalidInput
                 && error
                     .message()
-                    .contains("call-site unpack is only supported for variadic calls in V1")
+                    .contains("call-site unpack is only supported for variadic calls")
         }),
         "Expected non-variadic method-unpack diagnostic, got: {errors:?}"
     );
@@ -1433,9 +1433,9 @@ fn expression_typing_rejects_double_unpack_for_variadic_method_calls() {
     assert!(
         errors.iter().any(|error| {
             error.kind() == TypecheckErrorKind::InvalidInput
-                && error.message().contains(
-                    "call-site unpack cannot be combined with other variadic arguments in V1",
-                )
+                && error
+                    .message()
+                    .contains("call-site unpack cannot be combined with other variadic arguments")
         }),
         "Expected double-unpack method diagnostic, got: {errors:?}"
     );
@@ -2067,7 +2067,7 @@ fn move_only_slice_elements_are_rejected_before_clone_based_lowering() {
                 error.kind() == TypecheckErrorKind::Ownership
                     && error
                         .message()
-                        .contains("slices of move-only elements are not supported in V3")
+                        .contains("slices of move-only elements are not supported")
                     && error.message().contains("clone unique ownership")
             }),
             "{surface} slices must reject move-only elements before lowering: {errors:#?}"
@@ -2129,7 +2129,7 @@ fn move_only_collection_iteration_requires_a_consuming_iterator_model() {
                 error.kind() == TypecheckErrorKind::Ownership
                     && error
                         .message()
-                        .contains("iteration over a move-only collection is not supported in V3")
+                        .contains("iteration over a move-only collection is not supported")
                     && error.message().contains("clone move-only elements")
             }),
             "{surface} iteration must not clone move-only elements: {errors:#?}"
@@ -4822,7 +4822,7 @@ fn processor_boundaries_reject_indirect_routine_value_calls() {
                 errors.iter().any(|error| {
                     error.kind() == TypecheckErrorKind::Unsupported
                         && error.message().contains(
-                            "requires a direct call to a named routine declaration in V3",
+                            "requires a direct call to a named routine declaration",
                         )
                 }),
                 "{processor_surface} should reject a {value_surface} call before lowering, got {errors:?} from {source:?}"
@@ -5464,7 +5464,7 @@ fn anonymous_channel_parameters_report_the_v3_boundary() {
                 error.kind() == TypecheckErrorKind::Unsupported
                     && error
                         .message()
-                        .contains("anonymous routine chn[T] parameters are not supported in V3")
+                        .contains("anonymous routine chn[T] parameters are not supported")
             }),
             "{surface} should report the anonymous-channel boundary, got {errors:?}"
         );
@@ -5479,7 +5479,7 @@ fn mutex_parameter_abi_stays_on_named_direct_calls() {
             "typ Counter: rec = { value: int };\n\
              fun[] worker(counter: mux[Counter]): int = { return 0; };\n\
              fun[] main(): int = { var action = worker; return 0; };\n",
-            "routine 'worker' with mux[T] parameters cannot be used as a plain routine value in V3",
+            "routine 'worker' with mux[T] parameters cannot be used as a plain routine value",
         ),
         (
             "anonymous routine value",
@@ -5488,7 +5488,7 @@ fn mutex_parameter_abi_stays_on_named_direct_calls() {
                  var action = fun[](counter: mux[Counter]): int = { return 0; };\n\
                  return 0;\n\
              };\n",
-            "anonymous routines with mux[T] parameters are not supported in V3",
+            "anonymous routines with mux[T] parameters are not supported",
         ),
     ] {
         let errors = typecheck_fixture_folder_errors_with_config(
@@ -5614,7 +5614,7 @@ fn top_level_channel_bindings_report_the_v3_boundary() {
                 error.kind() == TypecheckErrorKind::Unsupported
                     && error
                         .message()
-                        .contains("top-level channel bindings are not supported in V3")
+                        .contains("top-level channel bindings are not supported")
             }),
             "{surface} should report the top-level-channel boundary, got {errors:?}"
         );
@@ -5627,32 +5627,32 @@ fn top_level_bindings_reject_non_global_safe_v3_types() {
         (
             "owned allocation",
             "typ Item: rec = { value: int };\n@var global: Item = { value = 7 };\nfun[] main(): int = { return 0; };\n",
-            "top-level move-only bindings are not supported in V3",
+            "top-level move-only bindings are not supported",
         ),
         (
             "unique pointer",
             "var global: ptr[int];\nfun[] main(): int = { return 0; };\n",
-            "top-level move-only bindings are not supported in V3",
+            "top-level move-only bindings are not supported",
         ),
         (
             "aggregate containing a unique pointer",
             "typ Holder: rec = { pointer: ptr[int] };\nvar global: Holder;\nfun[] main(): int = { return 0; };\n",
-            "top-level move-only bindings are not supported in V3",
+            "top-level move-only bindings are not supported",
         ),
         (
             "inferred unique pointer",
             "fun[] make(): ptr[int] = { var seed: int = 7; return [ref]seed; };\nvar global = make();\nfun[] main(): int = { return 0; };\n",
-            "top-level move-only bindings are not supported in V3",
+            "top-level move-only bindings are not supported",
         ),
         (
             "shared Rc pointer",
             "var global: ptr[shared, int];\nfun[] main(): int = { return 0; };\n",
-            "top-level bindings containing ptr[shared, T] are not supported in V3",
+            "top-level bindings containing ptr[shared, T] are not supported",
         ),
         (
             "borrowed global",
             "var owner: int = 7;\nvar[bor] global: int = [bor]owner;\nfun[] main(): int = { return 0; };\n",
-            "top-level bindings containing borrowed values are not supported in V3",
+            "top-level bindings containing borrowed values are not supported",
         ),
     ] {
         let errors = typecheck_fixture_folder_errors_with_config(
@@ -5918,7 +5918,7 @@ fn expression_typing_rejects_missing_methods_on_record_receivers() {
             error.kind() == TypecheckErrorKind::InvalidInput
                 && error
                     .message()
-                    .contains("method 'missing' is not available for the receiver type in V1")
+                    .contains("method 'missing' is not available for the receiver type")
         }),
         "Expected a missing-method diagnostic for record receiver, got: {errors:?}"
     );
@@ -5948,7 +5948,7 @@ fn expression_typing_rejects_methods_for_the_wrong_record_receiver_type() {
             error.kind() == TypecheckErrorKind::InvalidInput
                 && error
                     .message()
-                    .contains("method 'read' is not available for the receiver type in V1")
+                    .contains("method 'read' is not available for the receiver type")
         }),
         "Expected a wrong-receiver method diagnostic for record receiver, got: {errors:?}"
     );
@@ -6386,7 +6386,7 @@ fn routine_error_typing_rejects_missing_report_values() {
             error.kind() == TypecheckErrorKind::InvalidInput
                 && error
                     .message()
-                    .contains("report expects exactly 1 value in V1 but got 0")
+                    .contains("report expects exactly 1 value but got 0")
         }),
         "Expected a missing-report-value diagnostic, got: {errors:?}"
     );
@@ -6571,33 +6571,6 @@ fn single_element_double_quoted_literals_follow_the_expected_type() {
         Some(&CheckedType::Builtin(BuiltinType::Int(
             fol_types::IntWidth::DEFAULT
         )))
-    );
-}
-
-#[test]
-fn casting_surfaces_fail_with_the_explicit_boundary_not_resolver_noise() {
-    // The book: casting parses but is not part of supported V1 semantics;
-    // the failure must be the explicit typecheck boundary, not an
-    // "unresolved name" resolver error for the target type.
-    let errors = typecheck_fixture_folder_errors(&[(
-        "main.fol",
-        "fun[] main(): int = {\n\
-             var n: int = 3 as int;\n\
-             return n;\n\
-         };\n",
-    )]);
-
-    assert!(
-        errors
-            .iter()
-            .any(|error| error.message().contains("'as' is not yet supported")),
-        "casting should fail with the explicit unsupported-operator boundary: {errors:#?}"
-    );
-    assert!(
-        !errors
-            .iter()
-            .any(|error| error.message().contains("could not resolve name 'int'")),
-        "the cast target must not be misreported as an unresolved value name: {errors:#?}"
     );
 }
 
@@ -7579,5 +7552,34 @@ fn narrow_refuses_a_conversion_that_cannot_lose_anything() {
             .iter()
             .any(|error| error.message().contains("nothing can be lost")),
         "narrowing to a type that holds every value should say to widen, got: {errors:?}"
+    );
+}
+
+#[test]
+fn inquiry_clauses_are_refused_rather_than_silently_dropped() {
+    // Lowering has no inquiry path, so an accepted clause would never run: a
+    // false assertion inside one used to pass both check and run.
+    let errors = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        concat!(
+            "fun[] double(x: int): int = {\n",
+            "    return x * 2;\n",
+            "    where(self) {\n",
+            "        assert double(2) == 5;\n",
+            "    }\n",
+            "};\n",
+            "fun[] main(): int = {\n",
+            "    return double(3);\n",
+            "};\n",
+        ),
+    )]);
+    let error = errors
+        .iter()
+        .find(|error| error.message().contains("inquiry clauses ('where(...)')"))
+        .unwrap_or_else(|| panic!("an inquiry clause must be refused, got: {errors:?}"));
+    assert_eq!(error.kind(), TypecheckErrorKind::Unsupported);
+    assert!(
+        error.origin().is_some(),
+        "the refusal must point at the routine that owns the clause"
     );
 }

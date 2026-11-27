@@ -63,6 +63,8 @@
 (use_decl "{" @punctuation.bracket "}" @punctuation.bracket)
 (decl_modifiers "[" @punctuation.bracket "]" @punctuation.bracket)
 (decl_modifiers (modifier_list (identifier) @attribute))
+(variant_tag "tag" @attribute)
+(variant_tag (integer_literal) @number)
 
 (use_decl name: (identifier) @namespace)
 (typ_decl name: (identifier) @type.definition)
@@ -152,7 +154,6 @@
 (binary_expr operator: "nor" @operator)
 (binary_expr operator: "and" @operator)
 (binary_expr operator: "nand" @operator)
-(binary_expr operator: "as" @operator)
 (binary_expr operator: "is" @operator)
 (binary_expr operator: "has" @operator)
 (binary_expr operator: "in" @operator)
@@ -166,7 +167,7 @@
 (ownership_option) @keyword.operator
 (routine_capture_list "[" @punctuation.bracket "]" @punctuation.bracket)
 (routine_capture_list "," @punctuation.delimiter)
-(routine_capture endpoint: ["tx" "rx" "mov" "move" "cpy" "copy" "cln" "clone" "bor" "borrow"] @attribute)
+(routine_capture endpoint: ["tx" "rx" "mov" "cpy" "cln" "bor"] @attribute)
 (pipe_expr "|" @operator)
 (this_expr) @variable.builtin
 (self_expr) @variable.builtin

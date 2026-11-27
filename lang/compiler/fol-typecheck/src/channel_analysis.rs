@@ -23,8 +23,8 @@ struct RoutineInfo {
 /// propagated through aliases and the named call graph before bodies are type
 /// checked, so spawn and imported-call checks cannot be bypassed by wrappers.
 pub(crate) fn refine_channel_parameters(typed: &mut TypedProgram) -> Result<(), TypecheckError> {
-    let resolved = typed.resolved().clone();
-    let syntax = resolved.syntax().clone();
+    let resolved = typed.shared_resolved();
+    let syntax = resolved.syntax();
     let mut routines = Vec::new();
     for (source_index, unit) in syntax.source_units.iter().enumerate() {
         if unit.kind == ParsedSourceUnitKind::Build {
@@ -117,8 +117,8 @@ pub(crate) fn refine_channel_parameters(typed: &mut TypedProgram) -> Result<(), 
 }
 
 pub(crate) fn validate_endpoint_lifecycles(typed: &TypedProgram) -> Result<(), TypecheckError> {
-    let resolved = typed.resolved().clone();
-    let syntax = resolved.syntax().clone();
+    let resolved = typed.resolved();
+    let syntax = resolved.syntax();
     let mut routines = Vec::new();
     for (source_index, unit) in syntax.source_units.iter().enumerate() {
         if unit.kind == ParsedSourceUnitKind::Build {
@@ -126,11 +126,11 @@ pub(crate) fn validate_endpoint_lifecycles(typed: &TypedProgram) -> Result<(), T
         }
         let source_unit = SourceUnitId(source_index);
         for item in &unit.items {
-            collect_routines(typed, &resolved, source_unit, &item.node, &mut routines)?;
+            collect_routines(typed, resolved, source_unit, &item.node, &mut routines)?;
         }
     }
     for info in &routines {
-        validate_endpoint_lifecycle(typed, &resolved, info)?;
+        validate_endpoint_lifecycle(typed, resolved, info)?;
     }
     Ok(())
 }
@@ -467,11 +467,7 @@ fn analyze_call(
 ) {
     let Some(target) = syntax_id.and_then(|syntax_id| {
         resolved
-            .references
-            .iter()
-            .find(|reference| {
-                reference.syntax_id == Some(syntax_id) && reference.kind == reference_kind
-            })
+            .reference_at(syntax_id, reference_kind)
             .and_then(|reference| reference.resolved)
     }) else {
         mark_call_aliases_receiver(resolved, info.symbol, args, aliases, receivers, safe);
@@ -675,11 +671,7 @@ fn identifier_symbol(resolved: &ResolvedProgram, node: &AstNode) -> Option<Symbo
         return None;
     };
     resolved
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(*syntax_id) && reference.kind == ReferenceKind::Identifier
-        })
+        .reference_at(*syntax_id, ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved)
 }
 
@@ -1082,11 +1074,7 @@ fn validate_sender_call(
 ) -> Result<(), TypecheckError> {
     let Some(target) = syntax_id.and_then(|syntax_id| {
         resolved
-            .references
-            .iter()
-            .find(|reference| {
-                reference.syntax_id == Some(syntax_id) && reference.kind == reference_kind
-            })
+            .reference_at(syntax_id, reference_kind)
             .and_then(|reference| reference.resolved)
     }) else {
         return Ok(());

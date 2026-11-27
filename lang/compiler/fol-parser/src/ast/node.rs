@@ -315,11 +315,6 @@ pub enum AstNode {
         binding: String,
     },
 
-    /// Availability access: container:[pattern] / access_expr:
-    AvailabilityAccess {
-        target: Box<AstNode>,
-    },
-
     /// Field access: object.field
     FieldAccess {
         object: Box<AstNode>,
@@ -604,7 +599,6 @@ impl AstNode {
                         None
                     }
                 }
-                UnaryOperator::BorrowFrom => operand.syntactic_type_hint(),
                 UnaryOperator::GiveBack => None,
                 UnaryOperator::Unwrap => {
                     if let Some(FolType::Optional { inner }) = operand.syntactic_type_hint() {
@@ -673,7 +667,6 @@ impl AstNode {
                 return_type: Box::new(return_type.clone().unwrap_or(FolType::Bool)),
                 env_lifetime: None,
             }),
-            AstNode::AvailabilityAccess { .. } => Some(FolType::Bool),
             AstNode::Inquiry { .. } => None,
             AstNode::PatternWildcard => None,
             AstNode::PatternCapture { pattern, .. } => pattern.syntactic_type_hint(),
@@ -683,14 +676,6 @@ impl AstNode {
 
             _ => None,
         }
-    }
-
-    /// Compatibility shim for older parser-era tests and callers.
-    ///
-    /// Prefer `syntactic_type_hint()` for any new code so this helper is not mistaken
-    /// for whole-program semantic typing.
-    pub fn get_type(&self) -> Option<FolType> {
-        self.syntactic_type_hint()
     }
 
     /// Get all child nodes for tree traversal
@@ -887,9 +872,6 @@ impl AstNode {
                 children
             }
             AstNode::PatternCapture { pattern, .. } => vec![pattern.as_ref()],
-            AstNode::AvailabilityAccess { target } => {
-                vec![target.as_ref()]
-            }
             AstNode::FieldAccess { object, .. } => {
                 vec![object.as_ref()]
             }
@@ -910,7 +892,18 @@ impl AstNode {
                 }
                 children
             }
-            _ => vec![],
+            // Listed, not wildcarded: a new variant must decide here whether
+            // it has children, or every `children()` walk silently skips it.
+            // A type declaration's members are declarations with frames of
+            // their own; walkers that need them read the definition directly.
+            AstNode::TypeDecl { .. }
+            | AstNode::UseDecl { .. }
+            | AstNode::AliasDecl { .. }
+            | AstNode::Identifier { .. }
+            | AstNode::QualifiedIdentifier { .. }
+            | AstNode::Literal(_)
+            | AstNode::PatternWildcard
+            | AstNode::Break => vec![],
         }
     }
 

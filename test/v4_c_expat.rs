@@ -280,7 +280,7 @@ fn stage(fixture: &Path, library: &Path, include: &Path) -> (PathBuf, Vec<PathBu
 #[test]
 fn expat_hands_a_kept_handler_the_comment_text() {
     let Some((compiler, temp, library, include)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain or no system expat");
+        fol_testkit::skip("no C toolchain or no system expat");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_expat");

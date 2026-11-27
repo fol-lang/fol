@@ -25,6 +25,10 @@ pro[] build(): non = {
         routine = "close", symbol = "fol_session_close",
         handle = "Session", handle_role = "consumes",
     });
+    lib.add_abi_export({
+        routine = "close_labeled", symbol = "fol_session_close_labeled",
+        handle = "Session", handle_role = "consumes",
+    });
     graph.install(lib);
     return;
 };

@@ -151,7 +151,10 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
             fields.push(("name".to_string(), quoted(name)));
         }
         AbiType::Callback {
-            parameters, result, ..
+            parameters,
+            result,
+            context,
+            keeper_record,
         } => {
             // Positional, because a callback's parameter order is part of the
             // contract exactly as a routine's is.
@@ -162,6 +165,20 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
                 .join(",");
             fields.push(("parameters".to_string(), format!("[{rendered}]")));
             fields.push(("result".to_string(), result.0.to_string()));
+            // Where the context comes back is part of the call shape: moving
+            // it changes which argument the provider reads as the closure.
+            let slot = match context {
+                crate::CallbackContextSlot::Absent => "absent",
+                crate::CallbackContextSlot::First => "first",
+                crate::CallbackContextSlot::Last => "last",
+            };
+            fields.push(("context".to_string(), quoted(slot)));
+            fields.push((
+                "keeper_record".to_string(),
+                keeper_record
+                    .as_deref()
+                    .map_or_else(|| "null".to_string(), quoted),
+            ));
         }
     }
     fields.sort_by(|left, right| left.0.cmp(&right.0));
@@ -659,6 +676,30 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ManifestError> {
                     width: width.to_string(),
                 })?,
                 variants,
+            }
+        }
+        "callback" => {
+            let mut parameters = Vec::new();
+            for parameter in entry.array_field("parameters")? {
+                parameters.push(read_type_index(parameter.as_i64().unwrap_or(-1))?);
+            }
+            AbiType::Callback {
+                parameters,
+                result: read_type_index(entry.integer_field("result")?)?,
+                context: match entry.string_field("context")? {
+                    "first" => crate::CallbackContextSlot::First,
+                    "last" => crate::CallbackContextSlot::Last,
+                    "absent" => crate::CallbackContextSlot::Absent,
+                    other => {
+                        return Err(ManifestError::UnsupportedTypeKind {
+                            kind: format!("callback with context '{other}'"),
+                        })
+                    }
+                },
+                keeper_record: match entry.field("keeper_record")? {
+                    JsonValue::Null => None,
+                    other => other.as_str().map(str::to_string),
+                },
             }
         }
         other => {

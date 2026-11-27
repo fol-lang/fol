@@ -5,8 +5,8 @@ use fol_resolver::{ReferenceKind, ResolvedProgram};
 use super::helpers::{
     apparent_type_id, invalid_binary_operator_error, invalid_unary_operator_error,
     is_equality_type, is_error_shell_type, is_ordered_type, merge_recoverable_effects, node_origin,
-    observe_context, plain_value_expr, unsupported_binary_surface,
-    unsupported_conversion_intrinsic, unwrap_shell_result_type, with_node_origin,
+    observe_context, plain_value_expr, unsupported_binary_surface, unwrap_shell_result_type,
+    with_node_origin,
 };
 use super::type_node;
 use super::type_node_with_expectation;
@@ -88,11 +88,6 @@ pub(crate) fn type_binary_op(
     expected_type: Option<crate::CheckedTypeId>,
 ) -> Result<TypedExpr, TypecheckError> {
     match op {
-        BinaryOperator::As => {
-            return Err(unsupported_conversion_intrinsic(
-                resolved, left, right, "as",
-            ));
-        }
         BinaryOperator::Pipe
             if matches!(
                 super::helpers::strip_comments(right),
@@ -171,7 +166,7 @@ pub(crate) fn type_binary_op(
                 resolved,
                 left,
                 right,
-                "async is only a '|' pipe stage; '|| async' is not part of V3",
+                "async is only a '|' pipe stage; '|| async' is not a pipe stage",
             ));
         }
         BinaryOperator::Pipe
@@ -243,7 +238,7 @@ pub(crate) fn type_binary_op(
                 resolved,
                 left,
                 right,
-                "await is only a '|' pipe stage; '|| await' is not part of V3",
+                "await is only a '|' pipe stage; '|| await' is not a pipe stage",
             ));
         }
         BinaryOperator::Pipe
@@ -254,7 +249,7 @@ pub(crate) fn type_binary_op(
                     resolved,
                     left,
                     right,
-                    "await is not allowed inside edf in V3; error-only deferred cleanup cannot discharge eventual ownership on normal exits",
+                    "await is not allowed inside edf; error-only deferred cleanup cannot discharge eventual ownership on normal exits",
                 ));
             }
             if !typed.capability_model().supports_processor() {
@@ -529,7 +524,7 @@ pub(crate) fn type_binary_op(
             });
             Ok(TypedExpr::value(send_result))
         }
-        BinaryOperator::As | BinaryOperator::PipeOr => {
+        BinaryOperator::PipeOr => {
             unreachable!("handled before plain binary typing")
         }
     }
@@ -558,13 +553,13 @@ pub(crate) fn type_pipe_or(
             || {
                 TypecheckError::new(
                     TypecheckErrorKind::InvalidInput,
-                    "left side of '||' must produce a value result in V1",
+                    "left side of '||' must produce a value result",
                 )
             },
             |origin| {
                 TypecheckError::with_origin(
                     TypecheckErrorKind::InvalidInput,
-                    "left side of '||' must produce a value result in V1",
+                    "left side of '||' must produce a value result",
                     origin,
                 )
             },
@@ -619,13 +614,13 @@ pub(crate) fn type_pipe_or(
             || {
                 TypecheckError::new(
                     TypecheckErrorKind::InvalidInput,
-                    "right side of '||' must produce a value or early-exit in V1",
+                    "right side of '||' must produce a value or early-exit",
                 )
             },
             |origin| {
                 TypecheckError::with_origin(
                     TypecheckErrorKind::InvalidInput,
-                    "right side of '||' must produce a value or early-exit in V1",
+                    "right side of '||' must produce a value or early-exit",
                     origin,
                 )
             },
@@ -654,11 +649,7 @@ fn mark_awaited_eventual_binding(
         return Ok(());
     };
     let Some(symbol) = resolved
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(*syntax_id) && reference.kind == ReferenceKind::Identifier
-        })
+        .reference_at(*syntax_id, ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved)
     else {
         return Ok(());
@@ -734,12 +725,7 @@ pub(crate) fn type_ownership_op(
         } = super::helpers::strip_comments(operand)
         {
             let operand_symbol = resolved
-                .references
-                .iter()
-                .find(|reference| {
-                    reference.syntax_id == Some(*syntax_id)
-                        && reference.kind == ReferenceKind::Identifier
-                })
+                .reference_at(*syntax_id, ReferenceKind::Identifier)
                 .and_then(|reference| reference.resolved);
             if operand_symbol
                 .and_then(|symbol| typed.typed_symbol(symbol))
@@ -993,12 +979,7 @@ pub(crate) fn type_ownership_op(
     if mov {
         let resolve_symbol = |syntax_id: fol_parser::ast::SyntaxNodeId| {
             resolved
-                .references
-                .iter()
-                .find(|reference| {
-                    reference.syntax_id == Some(syntax_id)
-                        && reference.kind == fol_resolver::ReferenceKind::Identifier
-                })
+                .reference_at(syntax_id, fol_resolver::ReferenceKind::Identifier)
                 .and_then(|reference| reference.resolved)
         };
         match super::helpers::strip_comments(operand) {
@@ -1163,12 +1144,7 @@ pub(crate) fn type_unary_op(
             ));
         };
         let symbol = resolved
-            .references
-            .iter()
-            .find(|reference| {
-                reference.syntax_id == Some(*syntax_id)
-                    && reference.kind == ReferenceKind::Identifier
-            })
+            .reference_at(*syntax_id, ReferenceKind::Identifier)
             .and_then(|reference| reference.resolved)
             .ok_or_else(|| {
                 with_node_origin(
@@ -1237,7 +1213,7 @@ pub(crate) fn type_unary_op(
                 resolved,
                 node,
                 TypecheckErrorKind::Unsupported,
-                "postfix '!' unwrap applies to opt[...] and err[...] shell values, not to routine call results with '/ ErrorType' in V1",
+                "'[uwp]' applies to opt[...] and err[...] shell values, not to routine call results with '/ ErrorType'",
             ));
         }
         let operand_type =
@@ -1258,74 +1234,26 @@ pub(crate) fn type_unary_op(
                 resolved,
                 node,
                 TypecheckErrorKind::InvalidInput,
-                "unwrap requires an opt[...] or err[...] shell with a value type in V1",
+                "unwrap requires an opt[...] or err[...] shell with a value type",
             ))
         };
     }
 
-    if matches!(op, UnaryOperator::BorrowFrom) {
-        let symbol = super::bindings::borrow_source_symbol(resolved, operand).ok_or_else(|| {
-            with_node_origin(
-                resolved,
-                node,
-                TypecheckErrorKind::InvalidInput,
-                "borrow-from requires an identifier owner",
-            )
-        })?;
-        if let Some(move_origin) = typed.moved_binding_origin(symbol).cloned() {
-            return Err(with_node_origin(
-                resolved,
-                node,
-                TypecheckErrorKind::Ownership,
-                "cannot borrow from an owner whose value was already moved",
-            )
-            .with_related_origin(move_origin, "ownership moved here"));
-        }
-        if let Some(conflict) = typed.active_borrow_for_owner(symbol).cloned() {
-            if conflict.mutable {
-                return Err(with_node_origin(
-                    resolved,
-                    node,
-                    TypecheckErrorKind::BorrowConflict,
-                    "shared borrow conflicts with an active mutable borrow of the same owner",
-                )
-                .with_related_origin(conflict.origin, "mutable borrow created here"));
-            }
-        }
-        let owner_type = typed
-            .typed_symbol(symbol)
-            .and_then(|symbol| symbol.declared_type)
-            .ok_or_else(|| {
-                with_node_origin(
-                    resolved,
-                    node,
-                    TypecheckErrorKind::Internal,
-                    "borrow-from owner lost its checked type",
-                )
-            })?;
-        super::bindings::reject_reborrow_source(
-            typed,
-            symbol,
-            node_origin(resolved, node)
-                .or_else(|| node_origin(resolved, operand))
-                .ok_or_else(|| {
-                    TypecheckError::new(
-                        TypecheckErrorKind::Internal,
-                        "borrow-from expression lost its syntax origin",
-                    )
-                })?,
-        )?;
-        let inner = super::bindings::owned_or_borrowed_inner(typed, owner_type);
-        let borrowed = typed.type_table_mut().intern(CheckedType::Borrowed {
-            inner,
-            mutable: false,
-        });
-        return Ok(TypedExpr::value(borrowed));
-    }
-
     // A negative literal has no other spelling: `-1` is unary minus over `1`,
-    // so the width the context asked for has to reach the operand or every
-    // sized-int literal below zero is unwritable.
+    // so it is checked as the one constant `-1`. Checking the bare `128` of
+    // `-128` against `i8` would make each width's lowest value unwritable.
+    if let (&UnaryOperator::Neg, Some(magnitude)) =
+        (op, super::literals::bare_integer_literal(operand))
+    {
+        return Ok(TypedExpr::value(super::literals::integer_constant_type(
+            typed,
+            resolved,
+            node,
+            true,
+            magnitude,
+            expected_type,
+        )?));
+    }
     let operand_raw = match op {
         UnaryOperator::Neg => {
             super::type_node_with_expectation(typed, resolved, context, operand, expected_type)?
@@ -1427,7 +1355,7 @@ pub(crate) fn type_unary_op(
                         resolved,
                         operand,
                         TypecheckErrorKind::Ownership,
-                        "dereferencing through a move-only field projection is not supported in V3; pointer observation must not partially move its source",
+                        "dereferencing through a move-only field projection is not supported; pointer observation must not partially move its source",
                     ));
                 }
                 if super::bindings::ownership_moves_on_transfer(typed, target) {
@@ -1467,7 +1395,6 @@ pub(crate) fn type_unary_op(
             }
             _ => Err(invalid_unary_operator_error(typed, op, operand_type)),
         },
-        UnaryOperator::BorrowFrom => unreachable!("borrow-from is handled before operand typing"),
         UnaryOperator::GiveBack => unreachable!("give-back is handled before unary typing"),
         UnaryOperator::Unwrap => unreachable!("unwrap is handled before plain unary typing"),
     }

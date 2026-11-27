@@ -33,6 +33,13 @@ fn fol_sources(root: &Path) -> Vec<String> {
         .current_dir(root)
         .output()
         .expect("git should list the tracked sources");
+    // A failed listing is an empty one, and an empty corpus passes every
+    // ratchet: the guard would be green while checking nothing.
+    assert!(
+        listing.status.success(),
+        "git ls-files failed, so the ratchet cannot see the corpus: {}",
+        String::from_utf8_lossy(&listing.stderr)
+    );
 
     let mut found: Vec<String> = String::from_utf8_lossy(&listing.stdout)
         .split('\0')
@@ -45,6 +52,11 @@ fn fol_sources(root: &Path) -> Vec<String> {
         .map(str::to_string)
         .collect();
     found.sort();
+    assert!(
+        found.len() >= 100,
+        "the ratchet found only {} tracked .fol sources; the corpus is hundreds of files, so the listing is wrong",
+        found.len()
+    );
     found
 }
 
@@ -78,7 +90,14 @@ fn treesitter_parse_ratchet() {
 
     let mut newly_broken = Vec::new();
     let mut newly_fixed = Vec::new();
-    for relative in fol_sources(&root) {
+    let sources = fol_sources(&root);
+    // An entry for a file that is no longer tracked guards nothing.
+    let stale: Vec<String> = listed
+        .iter()
+        .filter(|entry| !sources.contains(entry))
+        .cloned()
+        .collect();
+    for relative in sources {
         let Ok(summary) = fol_editor::editor_parse_file(&root.join(&relative)) else {
             newly_broken.push(relative);
             continue;
@@ -97,9 +116,16 @@ fn treesitter_parse_ratchet() {
 
     // Rebuilding the baseline by hand drifts from what the test actually scans.
     if std::env::var_os("FOL_RATCHET_UPDATE").is_some() {
-        rewrite_listing(&root, &newly_broken, &newly_fixed);
+        let removed: Vec<String> = newly_fixed.iter().chain(&stale).cloned().collect();
+        rewrite_listing(&root, &newly_broken, &removed);
         return;
     }
+
+    assert!(
+        stale.is_empty(),
+        "these entries name files that are no longer tracked — remove them from tree-sitter/test/known-parse-gaps.txt:\n  {}",
+        stale.join("\n  ")
+    );
 
     assert!(
         newly_broken.is_empty(),

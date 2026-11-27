@@ -575,6 +575,7 @@ pub fn render_operand(operand: &LoweredOperand) -> BackendResult<String> {
         // width, so rustc infers it. A fixed `_i64` here would contradict every
         // width other than the default.
         LoweredOperand::Int(value) => Ok(format!("{value}")),
+        LoweredOperand::UInt(value) => Ok(format!("{value}")),
         // `as _` for the same reason the integer above carries no suffix: the
         // destination local is declared at the operand's own width, and a bare
         // `f64::from_bits` contradicted every `flt[32]`, which made a 32-bit

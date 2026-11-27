@@ -107,16 +107,8 @@ impl BackendSession {
         &self.source_map
     }
 
-    pub fn source_map_mut(&mut self) -> &mut BackendEmittedSourceMap {
-        &mut self.source_map
-    }
-
     pub fn trace(&self) -> &BackendTrace {
         &self.trace
-    }
-
-    pub fn trace_mut(&mut self) -> &mut BackendTrace {
-        &mut self.trace
     }
 
     pub fn into_workspace(self) -> LoweredWorkspace {

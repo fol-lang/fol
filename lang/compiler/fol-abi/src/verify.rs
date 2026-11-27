@@ -328,6 +328,19 @@ fn walk(
             for (field_name, field) in fields {
                 let mut nested = path.clone();
                 nested.push(field_name.clone());
+                // The header spells each field by its FOL name, which may be
+                // any identifier FOL allows, including C and C++ keywords.
+                if crate::compat::is_c_or_cpp_keyword(field_name) {
+                    found.push(AbiClassification::new(
+                        nested.clone(),
+                        AbiRejection::InvalidExternalSymbol {
+                            symbol: field_name.clone(),
+                            reason: "it is a C or C++ keyword, so the generated header could \
+                                     not declare the field"
+                                .to_string(),
+                        },
+                    ));
+                }
                 walk(found, active, nested, field);
             }
             active.pop();

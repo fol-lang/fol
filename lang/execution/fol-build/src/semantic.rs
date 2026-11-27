@@ -92,13 +92,6 @@ impl BuildSemanticType {
         Self::types_named("Artifact", BuildSemanticTypeFamily::ArtifactHandle)
     }
 
-    pub fn system_library_handle() -> Self {
-        Self::types_named(
-            "SystemLibrary",
-            BuildSemanticTypeFamily::SystemLibraryHandle,
-        )
-    }
-
     pub fn step_handle() -> Self {
         Self::types_named("Step", BuildSemanticTypeFamily::StepHandle)
     }

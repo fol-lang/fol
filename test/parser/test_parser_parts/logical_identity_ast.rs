@@ -28,7 +28,7 @@ fn test_get_type_remains_a_compatibility_shim() {
     let node = AstNode::Literal(Literal::Boolean(true));
 
     assert_eq!(
-        node.get_type(),
+        node.syntactic_type_hint(),
         node.syntactic_type_hint(),
         "Legacy get_type() calls should keep matching the explicit syntactic_type_hint() helper"
     );

@@ -92,13 +92,13 @@ fn test_bare_never_type_references_lower_structurally() {
 fn test_bracketed_any_and_none_type_references_lower_structurally() {
     let mut file_stream =
         FileStream::from_file("test/parser/simple_bracketed_any_none_type_refs.fol")
-            .expect("Should read bracketed any/none type-reference fixture");
+            .expect("Should read bracketed any/non type-reference fixture");
 
     let mut lexer = Elements::init(&mut file_stream);
     let mut parser = AstParser::new();
     let ast = parser
         .parse(&mut lexer)
-        .expect("Parser should lower bracketed any[] and none[] references");
+        .expect("Parser should lower bracketed any[] and non[] references");
 
     match ast {
         AstNode::Program { declarations } => {

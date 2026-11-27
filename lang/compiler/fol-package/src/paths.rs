@@ -1,5 +1,16 @@
-use crate::PackageLocator;
+use crate::{is_unsafe_path_segment, PackageLocator};
 use std::path::{Path, PathBuf};
+
+/// Push one identity segment, which `parse_package_locator` has already
+/// vetted. A segment that could climb out of `root` here is a parser bug, not
+/// user input, so it stops the program rather than writing outside the root.
+fn push_vetted(path: &mut PathBuf, segment: &str) {
+    assert!(
+        !is_unsafe_path_segment(segment),
+        "locator segment '{segment}' would leave the package root; parse_package_locator must refuse it"
+    );
+    path.push(segment);
+}
 
 pub fn git_cache_path(root: &Path, locator: &PackageLocator) -> PathBuf {
     let identity = locator
@@ -11,9 +22,9 @@ pub fn git_cache_path(root: &Path, locator: &PackageLocator) -> PathBuf {
         .pop()
         .expect("normalized git identities should have a repository segment");
     for segment in segments {
-        path.push(segment);
+        push_vetted(&mut path, segment);
     }
-    path.push(format!("{repo}.git"));
+    push_vetted(&mut path, &format!("{repo}.git"));
     path
 }
 
@@ -27,9 +38,9 @@ pub fn git_store_path(root: &Path, locator: &PackageLocator, revision: &str) -> 
         .pop()
         .expect("normalized git identities should have a repository segment");
     for segment in segments {
-        path.push(segment);
+        push_vetted(&mut path, segment);
     }
-    path.push(repo.trim_end_matches(".git"));
+    push_vetted(&mut path, repo.trim_end_matches(".git"));
     path.push(format!("rev_{}", sanitize_revision_segment(revision)));
     path
 }
@@ -106,5 +117,24 @@ mod tests {
             sanitize_revision_segment("../../etc/passwd"),
             "______etc_passwd"
         );
+    }
+}
+
+#[cfg(test)]
+mod escape_tests {
+    use super::git_store_path;
+    use crate::{PackageGitSelector, PackageGitTransport, PackageLocator};
+    use std::path::Path;
+
+    #[test]
+    #[should_panic(expected = "would leave the package root")]
+    fn an_unvetted_identity_cannot_build_a_path_outside_the_root() {
+        let locator = PackageLocator::git(
+            "https://host/../../outside/repo",
+            PackageGitTransport::Https,
+            "https://host/../../outside/repo",
+            PackageGitSelector::default(),
+        );
+        let _ = git_store_path(Path::new("/tmp/store"), &locator, "abc");
     }
 }

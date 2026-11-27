@@ -985,7 +985,7 @@ fn imported_generic_routine_calls_keep_the_current_workspace_boundary_explicit()
         error.kind() == TypecheckErrorKind::Unsupported
             && error
                 .message()
-                .contains("requires workspace-aware typechecking in V1")
+                .contains("requires workspace-aware typechecking")
     }));
 }
 
@@ -1022,7 +1022,7 @@ fn imported_generic_routine_calls_keep_underconstrained_cases_behind_the_same_wo
         error.kind() == TypecheckErrorKind::Unsupported
             && error
                 .message()
-                .contains("requires workspace-aware typechecking in V1")
+                .contains("requires workspace-aware typechecking")
     }));
 }
 

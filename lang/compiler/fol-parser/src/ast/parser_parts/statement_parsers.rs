@@ -22,8 +22,7 @@ impl AstParser {
         if !matches!(open.key(), KEYWORD::Symbol(SYMBOL::CurlyO)) {
             return Err(ParseError::from_token(
                 &open,
-                "Expected '{' after 'select'; the old select(channel as binding) form is not supported"
-                    .to_string(),
+                "Expected '{' after 'select'".to_string(),
             ));
         }
         let _ = tokens.bump();

@@ -31,30 +31,3 @@ fn test_select_statement_parsing() {
         _ => panic!("Expected program node"),
     }
 }
-
-#[test]
-fn test_select_statement_without_binding_parsing() {
-    let mut file_stream =
-        FileStream::from_file("test/parser/simple_fun_select_stmt_no_binding.fol")
-            .expect("Should read select statement without binding fixture");
-
-    let mut lexer = Elements::init(&mut file_stream);
-    let mut parser = AstParser::new();
-    let error = parser
-        .parse(&mut lexer)
-        .expect_err("old binding-free select header must no longer parse");
-    assert!(format!("{error:?}").contains("old select(channel as binding) form"));
-}
-
-#[test]
-fn test_select_pipe_stage_parsing() {
-    let mut file_stream = FileStream::from_file("test/parser/simple_fun_pipe_select_stage.fol")
-        .expect("Should read pipe select-stage fixture");
-
-    let mut lexer = Elements::init(&mut file_stream);
-    let mut parser = AstParser::new();
-    let error = parser
-        .parse(&mut lexer)
-        .expect_err("old select pipe stages must no longer parse");
-    assert!(format!("{error:?}").contains("old select(channel as binding) form"));
-}

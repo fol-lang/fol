@@ -2075,6 +2075,18 @@ fn run_fol_with_store_in_dir(
         .expect("should run fol CLI with explicit package-store root")
 }
 
+#[test]
+fn the_large_examples_workspace_checks_cleanly() {
+    let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("test/large_examples");
+    let check = run_fol_with_store_in_dir(&corpus.join("app"), &corpus, &["code", "check"]);
+    let stdout = String::from_utf8_lossy(&check.stdout);
+    assert!(
+        check.status.success() && stdout.contains("checked 1 workspace package"),
+        "test/large_examples should check: stdout=\n{stdout}\nstderr=\n{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+}
+
 fn write_formal_model_package(
     root: &std::path::Path,
     name: &str,

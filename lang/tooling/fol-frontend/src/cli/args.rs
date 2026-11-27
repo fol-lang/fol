@@ -73,6 +73,7 @@ pub struct BuildOptionArgs {
     pub build_optimize: Option<String>,
     pub build_options: Vec<String>,
     pub define: Vec<String>,
+    pub sanitize: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

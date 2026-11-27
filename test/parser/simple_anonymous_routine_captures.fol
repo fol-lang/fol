@@ -10,8 +10,8 @@ pro build(): int = {
     };
 };
 
-log check_it(): bool = {
-    return log[](x: int)[ready]: bool = {
+log check_it(): bol = {
+    return log[](x: int)[ready]: bol = {
         return ready;
     };
 };

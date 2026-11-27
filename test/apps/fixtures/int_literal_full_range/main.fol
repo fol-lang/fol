@@ -1,0 +1,55 @@
+// Each integer width's extreme literals, checked at run time. Exits with the
+// number of checks that held: 6.
+fun[] main(): int = {
+    var passed: int = 0;
+
+    var low: int[8] = -128;
+    var low_wide: int = .widen(low);
+    when(.eq(low_wide, -128)) {
+        case(true) { passed = passed + 1; }
+        * { }
+    };
+
+    var int_min: int = -9223372036854775808;
+    var int_max: int = 9223372036854775807;
+    var int_sum: int = int_min + int_max;
+    when(.eq(int_sum, -1)) {
+        case(true) { passed = passed + 1; }
+        * { }
+    };
+
+    var u64_max: u64 = 18446744073709551615;
+    var u64_hex: u64 = 0xFFFFFFFFFFFFFFFF;
+    when(.eq(u64_max, u64_hex)) {
+        case(true) { passed = passed + 1; }
+        * { }
+    };
+
+    var u64_near: u64 = 18446744073709551614;
+    var u64_one: u64 = 1;
+    var u64_next: u64 = u64_near + u64_one;
+    when(.eq(u64_next, u64_max)) {
+        case(true) { passed = passed + 1; }
+        * { }
+    };
+
+    var i128_max: i128 = 170141183460469231731687303715884105727;
+    var i128_min: i128 = -170141183460469231731687303715884105728;
+    var i128_sum: i128 = i128_max + i128_min;
+    var i128_minus_one: i128 = -1;
+    when(.eq(i128_sum, i128_minus_one)) {
+        case(true) { passed = passed + 1; }
+        * { }
+    };
+
+    var u128_max: u128 = 340282366920938463463374607431768211455;
+    var u128_near: u128 = 340282366920938463463374607431768211454;
+    var u128_one: u128 = 1;
+    var u128_next: u128 = u128_near + u128_one;
+    when(.eq(u128_next, u128_max)) {
+        case(true) { passed = passed + 1; }
+        * { }
+    };
+
+    return passed;
+};

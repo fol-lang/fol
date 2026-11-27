@@ -1,5 +1,6 @@
 pub(crate) mod analysis;
 pub(crate) mod completion_helpers;
+mod foreign;
 mod semantic;
 mod transport;
 mod types;

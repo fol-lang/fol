@@ -6,7 +6,8 @@ use fol_parser::ast::{AstNode, Literal, RecordInitField};
 use std::collections::BTreeMap;
 
 use super::core::BuildBodyExecutor;
-use super::types::{ExecArtifact, ExecConfigValue, ExecValue, ResolvedPathHandle};
+use super::types::{ExecArtifact, ExecValue, ResolvedPathHandle};
+use crate::api::BuildArtifactConfigValue;
 
 impl BuildBodyExecutor {
     fn generated_handle_class(kind: BuildRuntimeGeneratedFileKind) -> PathHandleClass {
@@ -82,21 +83,23 @@ impl BuildBodyExecutor {
         &self,
         node: &AstNode,
         allowed_kinds: &[&str],
-    ) -> Option<ExecConfigValue> {
+    ) -> Option<BuildArtifactConfigValue> {
         match node {
-            AstNode::Literal(Literal::String(s)) => Some(ExecConfigValue::Literal(s.clone())),
+            AstNode::Literal(Literal::String(s)) => {
+                Some(BuildArtifactConfigValue::Literal(s.clone()))
+            }
             AstNode::Literal(Literal::Character(c)) => {
-                Some(ExecConfigValue::Literal(c.to_string()))
+                Some(BuildArtifactConfigValue::Literal(c.to_string()))
             }
             AstNode::Identifier { name, .. } => match self.scope.get(name.as_str()) {
                 Some(ExecValue::Target(option_name)) if allowed_kinds.contains(&"target") => {
-                    Some(ExecConfigValue::OptionRef {
+                    Some(BuildArtifactConfigValue::OptionRef {
                         name: option_name.clone(),
                         kind: crate::graph::BuildOptionKind::Target,
                     })
                 }
                 Some(ExecValue::Optimize(option_name)) if allowed_kinds.contains(&"optimize") => {
-                    Some(ExecConfigValue::OptionRef {
+                    Some(BuildArtifactConfigValue::OptionRef {
                         name: option_name.clone(),
                         kind: crate::graph::BuildOptionKind::Optimize,
                     })
@@ -104,12 +107,12 @@ impl BuildBodyExecutor {
                 Some(ExecValue::OptionRef { name, kind })
                     if option_kind_is_allowed(*kind, allowed_kinds) =>
                 {
-                    Some(ExecConfigValue::OptionRef {
+                    Some(BuildArtifactConfigValue::OptionRef {
                         name: name.clone(),
                         kind: *kind,
                     })
                 }
-                Some(ExecValue::Str(s)) => Some(ExecConfigValue::Literal(s.clone())),
+                Some(ExecValue::Str(s)) => Some(BuildArtifactConfigValue::Literal(s.clone())),
                 _ => None,
             },
             _ => None,
@@ -120,14 +123,14 @@ impl BuildBodyExecutor {
         match node {
             AstNode::Literal(Literal::Character(c)) => Some(ExecArtifact {
                 name: c.to_string(),
-                root_module: ExecConfigValue::Literal(String::new()),
+                root_module: BuildArtifactConfigValue::Literal(String::new()),
                 fol_model: BuildArtifactFolModel::Memo,
                 target: None,
                 optimize: None,
             }),
             AstNode::Literal(Literal::String(s)) => Some(ExecArtifact {
                 name: s.clone(),
-                root_module: ExecConfigValue::Literal(String::new()),
+                root_module: BuildArtifactConfigValue::Literal(String::new()),
                 fol_model: BuildArtifactFolModel::Memo,
                 target: None,
                 optimize: None,
@@ -180,9 +183,18 @@ impl BuildBodyExecutor {
             // Integer args are matched syntactically: the expression
             // evaluator has no integer value class of its own.
             if let AstNode::Literal(Literal::Integer(value)) = &field.value {
+                let value = i64::try_from(*value).map_err(|_| {
+                    crate::eval::BuildEvaluationError::new(
+                        crate::eval::BuildEvaluationErrorKind::InvalidInput,
+                        format!(
+                            "build.add_dep config is invalid: dependency arg '{}' does not fit 'int'",
+                            field.name
+                        ),
+                    )
+                })?;
                 args.insert(
                     field.name.clone(),
-                    crate::api::DependencyArgValue::Int(*value),
+                    crate::api::DependencyArgValue::Int(value),
                 );
                 continue;
             }
@@ -227,7 +239,7 @@ impl BuildBodyExecutor {
             .ok_or_else(|| self.invalid_config(method, format!("missing field '{name}'")))?;
         match &field.value {
             fol_parser::ast::AstNode::Literal(fol_parser::ast::Literal::Integer(value))
-                if *value >= 0 && *value <= i64::from(u32::MAX) =>
+                if *value <= u128::from(u32::MAX) =>
             {
                 Ok(*value as u32)
             }

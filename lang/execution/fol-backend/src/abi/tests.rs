@@ -508,7 +508,7 @@ mod compiles {
     #[test]
     fn the_generated_header_compiles_as_c11() {
         let Some(cc) = compiler() else {
-            eprintln!("skipping: no C compiler on PATH");
+            fol_testkit::skip("no C compiler on PATH");
             return;
         };
         let fixture = fol_testkit::TempFixture::new("fol_generated_header_c11");
@@ -533,18 +533,20 @@ mod compiles {
     #[test]
     fn the_generated_header_is_includable_from_cxx() {
         let Some(cc) = compiler() else {
-            eprintln!("skipping: no C compiler on PATH");
+            fol_testkit::skip("no C compiler on PATH");
             return;
         };
-        let cxx = if cc.ends_with("clang") {
-            cc.replace("clang", "clang++")
-        } else if cc.ends_with("gcc") {
-            cc.replace("gcc", "g++")
+        // Only the final name changes: a Nix store path contains `clang` and
+        // `gcc` in its directory too, and rewriting those finds nothing.
+        let cxx = if let Some(stem) = cc.strip_suffix("clang") {
+            format!("{stem}clang++")
+        } else if let Some(stem) = cc.strip_suffix("gcc") {
+            format!("{stem}g++")
         } else {
             "c++".to_string()
         };
         if Command::new(&cxx).arg("--version").output().is_err() {
-            eprintln!("skipping: no C++ compiler on PATH");
+            fol_testkit::skip("no C++ compiler on PATH");
             return;
         }
         let fixture = fol_testkit::TempFixture::new("fol_generated_header_cxx");

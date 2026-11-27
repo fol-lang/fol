@@ -595,7 +595,7 @@ fn lower_set_literal(
         let Some(type_id) = expected_type else {
             return Err(LoweringError::with_kind(
                 LoweringErrorKind::Unsupported,
-                "empty set literals require an expected set type in lowered V1",
+                "empty set literals require an expected set type",
             ));
         };
         let result_local = cursor.allocate_local(type_id, None);
@@ -673,7 +673,7 @@ fn lower_map_literal(
         let Some(type_id) = expected_type else {
             return Err(LoweringError::with_kind(
                 LoweringErrorKind::Unsupported,
-                "empty map literals require an expected map type in lowered V1",
+                "empty map literals require an expected map type",
             ));
         };
         let result_local = cursor.allocate_local(type_id, None);

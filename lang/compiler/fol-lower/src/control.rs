@@ -10,12 +10,35 @@ use std::collections::{BTreeMap, BTreeSet};
 pub enum LoweredOperand {
     Local(LoweredLocalId),
     Global(LoweredGlobalId),
-    Int(i64),
+    Int(i128),
+    /// An unsigned constant above `i128::MAX`, which only `uint[128]` holds.
+    UInt(u128),
     Float(u64),
     Bool(bool),
     Char(char),
     Str(String),
     Nil,
+}
+
+impl LoweredOperand {
+    /// The operand for an integer literal's magnitude.
+    pub fn integer(magnitude: u128) -> Self {
+        match i128::try_from(magnitude) {
+            Ok(value) => Self::Int(value),
+            Err(_) => Self::UInt(magnitude),
+        }
+    }
+
+    /// The operand negated as a constant. `-(2^127)` is the one negative value
+    /// whose magnitude does not fit `i128`.
+    pub fn negated(self) -> Self {
+        match self {
+            Self::Int(value) => Self::Int(-value),
+            Self::UInt(value) if value == 1 << 127 => Self::Int(i128::MIN),
+            Self::Float(bits) => Self::Float((-f64::from_bits(bits)).to_bits()),
+            other => other,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -602,7 +625,28 @@ pub struct LoweredRoutine {
     /// equivalent become emitted trait bounds; the rest stay FOL-side
     /// obligations checked at the call site.
     pub generic_bounds: BTreeMap<String, BTreeSet<String>>,
+    recoverable_locals: RecoverableLocals,
 }
+
+/// The error type of each local holding a still-wrapped recoverable result,
+/// derived from a routine's instructions on first use. A clone starts empty and
+/// equality ignores it.
+#[derive(Debug, Default)]
+struct RecoverableLocals(std::sync::OnceLock<BTreeMap<LoweredLocalId, LoweredTypeId>>);
+
+impl Clone for RecoverableLocals {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for RecoverableLocals {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for RecoverableLocals {}
 
 impl LoweredRoutine {
     pub fn new(id: LoweredRoutineId, name: impl Into<String>, entry_block: LoweredBlockId) -> Self {
@@ -622,7 +666,55 @@ impl LoweredRoutine {
             entry_block,
             body_result: None,
             generic_bounds: BTreeMap::new(),
+            recoverable_locals: RecoverableLocals::default(),
         }
+    }
+
+    /// The error type `local_id` carries when it holds a still-wrapped
+    /// recoverable result: set by the call that produced it, or reached through
+    /// the `StoreLocal` joins a chained fallback writes. Derived once per
+    /// routine, after which the routine's instructions must not change.
+    pub fn recoverable_error_type(&self, local_id: LoweredLocalId) -> Option<LoweredTypeId> {
+        self.recoverable_locals
+            .0
+            .get_or_init(|| self.derive_recoverable_locals())
+            .get(&local_id)
+            .copied()
+    }
+
+    fn derive_recoverable_locals(&self) -> BTreeMap<LoweredLocalId, LoweredTypeId> {
+        let mut found = BTreeMap::new();
+        let mut joins = Vec::new();
+        for instr in self.instructions.iter() {
+            match &instr.kind {
+                LoweredInstrKind::Call { error_type, .. }
+                | LoweredInstrKind::CallIndirect { error_type, .. }
+                | LoweredInstrKind::ForeignCall { error_type, .. }
+                | LoweredInstrKind::AwaitEventual { error_type, .. }
+                | LoweredInstrKind::RuntimeHook { error_type, .. } => {
+                    if let (Some(result), Some(error_type)) = (instr.result, *error_type) {
+                        found.entry(result).or_insert(error_type);
+                    }
+                }
+                LoweredInstrKind::StoreLocal { local, value } => joins.push((*local, *value)),
+                _ => {}
+            }
+        }
+        // A join's source may itself be a join, in any instruction order.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (local, value) in &joins {
+                if found.contains_key(local) {
+                    continue;
+                }
+                if let Some(error_type) = found.get(value).copied() {
+                    found.insert(*local, error_type);
+                    changed = true;
+                }
+            }
+        }
+        found
     }
 }
 

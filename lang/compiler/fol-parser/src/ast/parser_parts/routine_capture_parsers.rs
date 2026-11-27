@@ -91,7 +91,7 @@ impl AstParser {
                     inner_token = tokens.curr(false)?;
                     if !matches!(
                         Self::token_to_named_label(&inner_token).as_deref(),
-                        Some("bor" | "borrow")
+                        Some("bor")
                     ) {
                         return Err(ParseError::from_token(
                             &inner_token,
@@ -106,10 +106,10 @@ impl AstParser {
                     match Self::token_to_named_label(&inner_token).as_deref() {
                         Some("tx") => (Some(ChannelEndpoint::Tx), None),
                         Some("rx") => (Some(ChannelEndpoint::Rx), None),
-                        Some("mov" | "move") => (None, Some(OwnershipOption::Move)),
-                        Some("cpy" | "copy") => (None, Some(OwnershipOption::Copy)),
-                        Some("cln" | "clone") => (None, Some(OwnershipOption::Clone)),
-                        Some("bor" | "borrow") => (None, Some(OwnershipOption::Borrow)),
+                        Some("mov") => (None, Some(OwnershipOption::Move)),
+                        Some("cpy") => (None, Some(OwnershipOption::Copy)),
+                        Some("cln") => (None, Some(OwnershipOption::Clone)),
+                        Some("bor") => (None, Some(OwnershipOption::Borrow)),
                         _ => {
                             return Err(ParseError::from_token(
                             &inner_token,

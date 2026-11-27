@@ -16,6 +16,7 @@
 //!
 //! Run by `make test-v4-c-release`.
 
+use fol_testkit::skip;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -62,15 +63,6 @@ fn c_compiler() -> Option<String> {
         .ok()
         .filter(|value| !value.is_empty())
         .or_else(|| tool(&["cc", "gcc", "clang"]))
-}
-
-/// A missing tool is a skip, or a failure on the certified lane.
-fn skip(reason: &str) {
-    assert!(
-        std::env::var_os("FOL_H7_REQUIRED").is_none(),
-        "FOL_H7_REQUIRED is set but this lane cannot run: {reason}"
-    );
-    eprintln!("SKIP: {reason}");
 }
 
 fn copy_dir(from: &Path, to: &Path) {

@@ -36,6 +36,10 @@ pub struct EditorWorkspaceMapping {
     /// not reparse static declarations and accidentally expose an inactive
     /// conditional dependency.
     pub active_internal_standard_aliases: Vec<String>,
+    /// Aliases of the C imports the evaluated build attaches with an
+    /// annotation overlay, sorted and deduplicated. These are the imports
+    /// that mount a namespace.
+    pub c_import_aliases: Vec<String>,
     /// The build graph declares artifacts, but this document cannot be assigned
     /// one honest capability model (for example because mixed-model scopes
     /// overlap, an artifact escapes the package, or the document is outside all
@@ -123,6 +127,7 @@ pub fn map_document_workspace(
         artifact_source_scope: inference.artifact_source_scope,
         active_fol_model: inference.active_fol_model,
         active_internal_standard_aliases: inference.active_internal_standard_aliases,
+        c_import_aliases: inference.c_import_aliases,
         fol_model_scope_unresolved: inference.unresolved,
         package_root: roots.package_root,
         workspace_root: roots.workspace_root,
@@ -420,6 +425,7 @@ struct ActiveFolModelInference {
     active_fol_model: Option<TypecheckCapabilityModel>,
     artifact_source_scope: Option<PathBuf>,
     active_internal_standard_aliases: Vec<String>,
+    c_import_aliases: Vec<String>,
     unresolved: bool,
 }
 
@@ -471,9 +477,20 @@ fn recover_active_fol_model(package_root: &Path, document_path: &Path) -> Active
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
+    let c_import_aliases = evaluated
+        .result
+        .graph
+        .c_imports()
+        .iter()
+        .filter(|attachment| attachment.annotations.is_some())
+        .map(|attachment| attachment.alias.clone())
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
     if document_path.file_name().and_then(|name| name.to_str()) == Some("build.fol") {
         return ActiveFolModelInference {
             active_internal_standard_aliases,
+            c_import_aliases,
             ..ActiveFolModelInference::default()
         };
     }
@@ -484,6 +501,7 @@ fn recover_active_fol_model(package_root: &Path, document_path: &Path) -> Active
         &evaluated.evaluated.dependencies,
     );
     inference.active_internal_standard_aliases = active_internal_standard_aliases;
+    inference.c_import_aliases = c_import_aliases;
     inference
 }
 

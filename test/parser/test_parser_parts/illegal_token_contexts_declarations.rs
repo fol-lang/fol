@@ -277,26 +277,6 @@ fn test_rolling_binding_illegal_name_reports_offending_token_location() {
 }
 
 #[test]
-fn test_access_capture_illegal_binding_reports_offending_token_location() {
-    let (message, line, column) =
-        parse_error_snapshot_decl("test/parser/simple_fun_access_capture_illegal_binding.fol");
-
-    assert!(
-        message.contains("Parser encountered illegal token"),
-        "Illegal access-capture bindings should report an explicit illegal-token diagnostic, got: {}",
-        message
-    );
-    assert_eq!(
-        line, 2,
-        "Illegal access-capture bindings should anchor to the access expression line"
-    );
-    assert!(
-        column > 0,
-        "Illegal access-capture bindings should retain a concrete source column"
-    );
-}
-
-#[test]
 fn test_pipe_lambda_illegal_parameter_reports_offending_token_location() {
     let (message, line, column) =
         parse_error_snapshot_decl("test/parser/simple_pipe_lambda_illegal_param.fol");

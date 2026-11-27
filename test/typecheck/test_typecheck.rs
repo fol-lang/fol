@@ -191,8 +191,7 @@ fn find_typed_reference<'a>(
 ) -> &'a fol_typecheck::TypedReference {
     let reference_id = typed
         .resolved()
-        .references
-        .iter_with_ids()
+        .references_with_ids()
         .find(|(_, reference)| reference.name == name && reference.kind == kind)
         .map(|(reference_id, _)| reference_id)
         .expect("typed fixture reference should exist");
@@ -208,8 +207,7 @@ fn find_typed_references<'a>(
 ) -> Vec<&'a fol_typecheck::TypedReference> {
     typed
         .resolved()
-        .references
-        .iter_with_ids()
+        .references_with_ids()
         .filter(|(_, reference)| reference.name == name && reference.kind == kind)
         .map(|(reference_id, _)| {
             typed

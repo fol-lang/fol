@@ -447,6 +447,21 @@ impl AstParser {
                 {
                     return true;
                 }
+                // `target = a | f` assigns a pipe; it is not a pipe statement.
+                // A top-level `=` before any `|` settles it.
+                KEYWORD::Symbol(SYMBOL::Equal)
+                    if round_depth == 0 && square_depth == 0 && curly_depth == 0 =>
+                {
+                    break;
+                }
+                ref key
+                    if round_depth == 0
+                        && square_depth == 0
+                        && curly_depth == 0
+                        && self.compound_assignment_op(key).is_some() =>
+                {
+                    break;
+                }
                 _ if round_depth == 0
                     && square_depth == 0
                     && curly_depth == 0

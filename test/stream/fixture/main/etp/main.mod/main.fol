@@ -8,7 +8,7 @@ pro dirent: non = {
     def 'obj': alt = 'rec[obj]'
     def '*'(a: ptr): mac = '.pointer_value'
 
-    typ[pub] file: obj = {
+    typ[exp] file: obj = {
         +var name: str;
         +var path: str;
         +var file: osth::stat.fileinfo;
@@ -38,7 +38,7 @@ pro dirent: non = {
 
     +fun '%'(a, b: num): num = { result = a + b }
 
-    typ[pub] files: seq[file]
+    typ[exp] files: seq[file]
 
     +fun (files)String(i: int): int = { result = this[i]% }
     +fun (files)Len(): int = { result = self.len() }

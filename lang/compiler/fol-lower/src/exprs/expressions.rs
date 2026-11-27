@@ -47,11 +47,7 @@ pub(crate) fn channel_binding_local(
     let symbol = typed_package
         .program
         .resolved()
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(*syntax_id) && reference.kind == ReferenceKind::Identifier
-        })
+        .reference_at(*syntax_id, ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved)
         .ok_or_else(|| {
             LoweringError::with_kind(
@@ -447,11 +443,7 @@ fn lower_direct_channel_sender(
     let source = typed_package
         .program
         .resolved()
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(*syntax_id) && reference.kind == ReferenceKind::Identifier
-        })
+        .reference_at(*syntax_id, ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved)
         .and_then(|symbol| cursor.routine.local_symbols.get(&symbol).copied());
     let Some(source) = source else {
@@ -500,12 +492,8 @@ fn lower_direct_borrow_reference(
         return Ok(None);
     };
     let source = match node {
-        AstNode::UnaryOp {
-            op: fol_parser::ast::UnaryOperator::BorrowFrom,
-            operand,
-        } => operand.as_ref(),
-        // The canonical `[bor]owner` / `[mut, bor]owner` operation constructs a
-        // borrow from its owner operand, exactly like the legacy `#owner`.
+        // The `[bor]owner` / `[mut, bor]owner` operation constructs a borrow
+        // from its owner operand.
         AstNode::OwnershipOp {
             options, operand, ..
         } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => operand.as_ref(),
@@ -521,11 +509,7 @@ fn lower_direct_borrow_reference(
     let symbol = typed_package
         .program
         .resolved()
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(*syntax_id) && reference.kind == ReferenceKind::Identifier
-        })
+        .reference_at(*syntax_id, ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved);
     let Some(owner) = symbol.and_then(|symbol| cursor.routine.local_symbols.get(&symbol).copied())
     else {
@@ -1627,12 +1611,7 @@ fn lower_expression_observed_inner(
                 typed_package
                     .program
                     .resolved()
-                    .references
-                    .iter()
-                    .find(|reference| {
-                        reference.syntax_id == Some(syntax_id)
-                            && reference.kind == ReferenceKind::Identifier
-                    })
+                    .reference_at(syntax_id, ReferenceKind::Identifier)
             else {
                 return Err(LoweringError::with_kind(
                     LoweringErrorKind::InvalidInput,
@@ -1667,6 +1646,12 @@ fn lower_expression_observed_inner(
                     format!("identifier '{name}' does not retain a lowered reference type"),
                 )
             })?;
+            if let Some(constant) = typed_package.program.resolved().foreign_constant(symbol_id) {
+                return cursor.lower_constant(
+                    crate::control::LoweredOperand::Int(constant.value),
+                    result_type,
+                );
+            }
             cursor.lower_identifier_reference(
                 current_identity,
                 decl_index,
@@ -1689,12 +1674,7 @@ fn lower_expression_observed_inner(
                 typed_package
                     .program
                     .resolved()
-                    .references
-                    .iter()
-                    .find(|reference| {
-                        reference.syntax_id == Some(syntax_id)
-                            && reference.kind == ReferenceKind::QualifiedIdentifier
-                    })
+                    .reference_at(syntax_id, ReferenceKind::QualifiedIdentifier)
             else {
                 return Err(LoweringError::with_kind(
                     LoweringErrorKind::InvalidInput,
@@ -1744,6 +1724,13 @@ fn lower_expression_observed_inner(
                     ),
                 )
             })?;
+            // A C enumerator is its value, written where it is read.
+            if let Some(constant) = typed_package.program.resolved().foreign_constant(symbol_id) {
+                return cursor.lower_constant(
+                    crate::control::LoweredOperand::Int(constant.value),
+                    result_type,
+                );
+            }
             cursor.lower_identifier_reference(
                 current_identity,
                 decl_index,
@@ -1823,10 +1810,6 @@ fn lower_expression_observed_inner(
         AstNode::TemplateCall { .. } => Err(LoweringError::with_kind(
             LoweringErrorKind::Unsupported,
             "template call lowering is not yet implemented",
-        )),
-        AstNode::AvailabilityAccess { .. } => Err(LoweringError::with_kind(
-            LoweringErrorKind::Unsupported,
-            "availability access lowering is not yet implemented",
         )),
         AstNode::SliceAccess {
             container,
@@ -1962,7 +1945,7 @@ fn lower_expression_observed_inner(
         }
         AstNode::AsyncStage | AstNode::AwaitStage | AstNode::Spawn { .. } | AstNode::Select { .. } => Err(LoweringError::with_kind(
             LoweringErrorKind::Unsupported,
-            "V3 concurrency form reached expression lowering outside its supported pipe or statement position",
+            "a concurrency form reached expression lowering outside its supported pipe or statement position",
         )),
         AstNode::Rolling { .. } => Err(LoweringError::with_kind(
             LoweringErrorKind::Unsupported,
@@ -2097,11 +2080,7 @@ pub(crate) fn direct_local_identifier_value(
     let symbol = typed_package
         .program
         .resolved()
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(*syntax_id) && reference.kind == ReferenceKind::Identifier
-        })?
+        .reference_at(*syntax_id, ReferenceKind::Identifier)?
         .resolved?;
     let local_id = cursor.routine.local_symbols.get(&symbol).copied()?;
     let type_id = cursor.routine.locals.get(local_id)?.type_id?;
@@ -2309,17 +2288,15 @@ fn resolve_fol_type_to_lowered(
             let reference = typed_package
                 .program
                 .resolved()
-                .references
-                .iter()
+                .references_at(syntax_id)
                 // A qualified spelling inside a `Named` type -- what a
                 // borrowed annotation carries -- is recorded under the
                 // qualified kind by the resolver.
                 .find(|r| {
-                    r.syntax_id == Some(syntax_id)
-                        && matches!(
-                            r.kind,
-                            ReferenceKind::TypeName | ReferenceKind::QualifiedTypeName
-                        )
+                    matches!(
+                        r.kind,
+                        ReferenceKind::TypeName | ReferenceKind::QualifiedTypeName
+                    )
                 })
                 .ok_or_else(|| {
                     LoweringError::with_kind(
@@ -2381,11 +2358,7 @@ fn resolve_fol_type_to_lowered(
             let reference = typed_package
                 .program
                 .resolved()
-                .references
-                .iter()
-                .find(|r| {
-                    r.syntax_id == Some(syntax_id) && r.kind == ReferenceKind::QualifiedTypeName
-                })
+                .reference_at(syntax_id, ReferenceKind::QualifiedTypeName)
                 .ok_or_else(|| {
                     LoweringError::with_kind(
                         LoweringErrorKind::InvalidInput,
@@ -3214,6 +3187,21 @@ fn lower_unary_op(
         },
         operand,
     )?;
+    // A negated number literal is one constant, as typecheck read it: storing
+    // the bare `128` of `-128` in an `i8` local first would not compile.
+    let mut literal = operand;
+    while let AstNode::Commented { node, .. } = literal {
+        literal = node;
+    }
+    if matches!(op, LoweredUnaryOp::Neg)
+        && matches!(
+            literal,
+            AstNode::Literal(Literal::Integer(_) | Literal::Float(_))
+        )
+        && cursor.negate_last_constant(operand_val.local_id)
+    {
+        return Ok(operand_val);
+    }
     let result_type = match op {
         // Negation reads a borrowed operand by value, so the result is the
         // pointee's type rather than the borrow's.

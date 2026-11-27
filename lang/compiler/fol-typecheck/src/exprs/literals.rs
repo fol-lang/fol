@@ -20,24 +20,9 @@ pub(crate) fn type_literal(
         // A literal adopts the width it is being stored at, and a constant that
         // does not fit is rejected here rather than silently truncated
         // (`plan/V4_SCALAR_WIDTHS.md`). Without the target it is plain `int`.
-        Literal::Integer(value) => match expected_int_width(typed, expected_type) {
-            Some(width) if width.accepts_constant(i128::from(*value)) => typed
-                .type_table_mut()
-                .intern_builtin(crate::BuiltinType::Int(width)),
-            Some(width) => {
-                let (low, high) = width.constant_range();
-                return Err(with_node_origin(
-                    resolved,
-                    node,
-                    TypecheckErrorKind::IncompatibleType,
-                    format!(
-                        "the literal {value} does not fit '{}', whose values run {low} to {high}",
-                        width.fol_spelling()
-                    ),
-                ));
-            }
-            None => typed.builtin_types().int,
-        },
+        Literal::Integer(value) => {
+            integer_constant_type(typed, resolved, node, false, *value, expected_type)?
+        }
         Literal::Float(_) => match expected_float_width(typed, expected_type) {
             Some(width) => typed
                 .type_table_mut()
@@ -68,7 +53,7 @@ pub(crate) fn type_literal(
                     resolved,
                     node,
                     TypecheckErrorKind::InvalidInput,
-                    "nil literals require an expected opt[...] or err[...] shell type in V1",
+                    "nil literals require an expected opt[...] or err[...] shell type",
                 ));
             }
         }
@@ -460,7 +445,7 @@ pub(crate) fn type_linear_container_literal(
         let Some(expected_container) = expected_container else {
             return Err(TypecheckError::new(
                 TypecheckErrorKind::Unsupported,
-                "empty container literals require an expected container type in V1",
+                "empty container literals require an expected container type",
             ));
         };
         return Ok(Some(intern_linear_container_shape(
@@ -548,7 +533,7 @@ pub(crate) fn type_set_literal(
         let Some(ExpectedContainerShape::Set { member_types }) = expected_container else {
             return Err(TypecheckError::new(
                 TypecheckErrorKind::Unsupported,
-                "empty container literals require an expected container type in V1",
+                "empty container literals require an expected container type",
             ));
         };
         return Ok(Some(typed.type_table_mut().intern(CheckedType::Set {
@@ -651,7 +636,7 @@ pub(crate) fn type_map_literal(
         else {
             return Err(TypecheckError::new(
                 TypecheckErrorKind::Unsupported,
-                "empty container literals require an expected container type in V1",
+                "empty container literals require an expected container type",
             ));
         };
         return Ok(Some(typed.type_table_mut().intern(CheckedType::Map {
@@ -803,7 +788,7 @@ pub(crate) fn type_set_index_access(
         let Some(first) = member_types.first().copied() else {
             return Err(TypecheckError::new(
                 TypecheckErrorKind::InvalidInput,
-                "cannot index an empty set value in V1",
+                "cannot index an empty set value",
             ));
         };
         if member_types.iter().all(|member| *member == first) {
@@ -839,11 +824,51 @@ pub(crate) fn type_set_index_access(
 }
 
 pub(crate) fn literal_integer_value(node: &AstNode) -> Option<i64> {
+    bare_integer_literal(node).and_then(|value| i64::try_from(value).ok())
+}
+
+/// The magnitude of a bare integer literal, looking through comments.
+pub(crate) fn bare_integer_literal(node: &AstNode) -> Option<u128> {
     use fol_parser::ast::Literal;
     match strip_comments(node) {
         AstNode::Literal(Literal::Integer(value)) => Some(*value),
         _ => None,
     }
+}
+
+/// The type of the integer constant `-magnitude` (when `negative`) or
+/// `magnitude`: the width it is stored at, or `int` without one. A constant
+/// that does not fit is refused rather than truncated
+/// (`plan/V4_SCALAR_WIDTHS.md`).
+pub(crate) fn integer_constant_type(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    node: &AstNode,
+    negative: bool,
+    magnitude: u128,
+    expected_type: Option<CheckedTypeId>,
+) -> Result<CheckedTypeId, TypecheckError> {
+    let width = expected_int_width(typed, expected_type);
+    let target = width.unwrap_or(fol_types::IntWidth::DEFAULT);
+    if !target.accepts_constant(negative, magnitude) {
+        let (low, high) = target.constant_bounds_text();
+        let sign = if negative && magnitude != 0 { "-" } else { "" };
+        return Err(with_node_origin(
+            resolved,
+            node,
+            TypecheckErrorKind::IncompatibleType,
+            format!(
+                "the literal {sign}{magnitude} does not fit '{}', whose values run {low} to {high}",
+                target.fol_spelling()
+            ),
+        ));
+    }
+    Ok(match width {
+        Some(width) => typed
+            .type_table_mut()
+            .intern_builtin(crate::BuiltinType::Int(width)),
+        None => typed.builtin_types().int,
+    })
 }
 
 // Expose type_literal with just typed/literal/expected for test compatibility
@@ -865,7 +890,7 @@ pub(crate) fn type_literal_simple(
             } else {
                 return Err(TypecheckError::new(
                     TypecheckErrorKind::InvalidInput,
-                    "nil literals require an expected opt[...] or err[...] shell type in V1",
+                    "nil literals require an expected opt[...] or err[...] shell type",
                 ));
             }
         }

@@ -950,7 +950,13 @@ struct CTm {
 
 pub fn tz_offset_sec(epoch_secs: crate::value::FolInt) -> crate::value::FolInt {
     let when: i64 = epoch_secs;
-    // SAFETY: loads the zone from TZ or /etc/localtime; safe to call repeatedly.
+    // Both calls below read `TZ` from `environ`; holding the lock shared keeps
+    // a concurrent `set_env_var` from rewriting it mid-read.
+    let _shared = ENV_LOCK
+        .read()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    // SAFETY: loads the zone from TZ or /etc/localtime; safe to call repeatedly,
+    // and no FOL thread can change the environment while the lock is held.
     unsafe { tzset() };
     let mut parts = CTm {
         zone: std::ptr::null(),
@@ -1105,6 +1111,13 @@ pub fn make_symlink(target: FolStr, link: FolStr) -> crate::value::FolInt {
 /// empty value is still a present variable, and a child process can tell the
 /// difference.
 pub fn unset_env_var(name: FolStr) -> crate::value::FolInt {
+    if let Some(error) = invalid_env_entry(name.as_str(), None) {
+        note_os_error(&error);
+        return -1;
+    }
+    let _exclusive = ENV_LOCK
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     std::env::remove_var(name.as_str());
     clear_os_error();
     0
@@ -1895,8 +1908,40 @@ pub fn env_vars() -> FolVec<FolStr> {
     FolVec::from_items(pairs)
 }
 
+/// Serializes environment writes against the libc readers Rust's own lock
+/// does not cover.
+///
+/// `std::env` guards its own reads and writes, but `tzset` and `localtime_r`
+/// read `TZ` straight from `environ`. A `setenv` on one FOL thread while another
+/// converts a time is a data race in libc, so writes take this lock exclusively
+/// and the time conversion takes it shared.
+static ENV_LOCK: std::sync::RwLock<()> = std::sync::RwLock::new(());
+
+/// The refusal for a name or value `setenv` cannot represent.
+///
+/// `std::env::set_var` panics on these instead of failing, which would surface
+/// as a raw Rust panic rather than the hosted sentinel every other call uses.
+fn invalid_env_entry(name: &str, value: Option<&str>) -> Option<std::io::Error> {
+    let bad_name = name.is_empty() || name.contains('=') || name.contains('\0');
+    let bad_value = value.is_some_and(|value| value.contains('\0'));
+    (bad_name || bad_value).then(|| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "an environment variable name must be non-empty without '=' or NUL, and a value may not contain NUL",
+        )
+    })
+}
+
 pub fn set_env_var(name: FolStr, value: FolStr) -> crate::value::FolInt {
+    if let Some(error) = invalid_env_entry(name.as_str(), Some(value.as_str())) {
+        note_os_error(&error);
+        return -1;
+    }
+    let _exclusive = ENV_LOCK
+        .write()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
     std::env::set_var(name.as_str(), value.as_str());
+    clear_os_error();
     0
 }
 
@@ -2840,6 +2885,29 @@ pub fn float_to_str(value: crate::value::FolFloat, decimals: crate::value::FolIn
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_environment_name_setenv_cannot_hold_fails_instead_of_panicking() {
+        for name in ["", "A=B", "A\0B"] {
+            assert_eq!(
+                set_env_var(FolStr::new(name), FolStr::new("x")),
+                -1,
+                "{name:?}"
+            );
+            assert_eq!(os_error_kind(), 13, "{name:?} must report invalid input");
+            assert_eq!(unset_env_var(FolStr::new(name)), -1, "{name:?}");
+        }
+        assert_eq!(
+            set_env_var(FolStr::new("FOL_RUNTIME_ENV_PROBE"), FolStr::new("a\0b")),
+            -1
+        );
+        assert_eq!(
+            set_env_var(FolStr::new("FOL_RUNTIME_ENV_PROBE"), FolStr::new("ok")),
+            0
+        );
+        assert_eq!(os_error_kind(), 0);
+        assert_eq!(unset_env_var(FolStr::new("FOL_RUNTIME_ENV_PROBE")), 0);
+    }
 
     #[test]
     fn str_sub_never_panics_on_a_start_inside_a_character() {

@@ -47,13 +47,6 @@ impl AstParser {
         ))
     }
 
-    pub fn parse_decl_package(
-        &mut self,
-        tokens: &mut fol_lexer::lexer::stage3::Elements,
-    ) -> Result<ParsedPackage, Vec<fol_diagnostics::Diagnostic>> {
-        self.parse_package(tokens)
-    }
-
     fn glitch_vec_to_diagnostics(errors: Vec<ParseError>) -> Vec<fol_diagnostics::Diagnostic> {
         errors
             .into_iter()

@@ -22,8 +22,8 @@ use crate::{
         sample_local_module_name, sample_lowered_workspace,
     },
     BackendArtifact, BackendAuxiliaryRustCrate, BackendAuxiliaryRustPlan, BackendBuildProfile,
-    BackendConfig, BackendFolModel, BackendMachineTarget, BackendMainEntryCall,
-    BackendMainEntryResultObservation, BackendMode, BackendSession,
+    BackendConfig, BackendFolModel, BackendMainEntryCall, BackendMainEntryResultObservation,
+    BackendMode, BackendSession, ResolvedTarget,
 };
 use fol_package::PackageConfig;
 use fol_resolver::ResolverConfig;
@@ -58,7 +58,7 @@ fn write_auxiliary_source(root: &Path, file_name: &str, source: &str) -> PathBuf
 
 fn test_auxiliary_plan(
     root: &Path,
-    target: BackendMachineTarget,
+    target: ResolvedTarget,
     profile: BackendBuildProfile,
     final_rustc_argv: Vec<OsString>,
 ) -> BackendAuxiliaryRustPlan {
@@ -73,7 +73,7 @@ fn test_auxiliary_plan(
 
 fn test_auxiliary_plan_with_observation(
     root: &Path,
-    target: BackendMachineTarget,
+    target: ResolvedTarget,
     profile: BackendBuildProfile,
     final_rustc_argv: Vec<OsString>,
     result_observation: BackendMainEntryResultObservation,
@@ -214,7 +214,7 @@ fn build_and_run_fixture_with_rustc(source: &str) -> std::process::Output {
     let binary = build_generated_crate_with_rustc(
         &crate_root,
         &paths,
-        &BackendMachineTarget::host().unwrap(),
+        &ResolvedTarget::host().unwrap(),
         BackendBuildProfile::Release,
         crate::model::BackendProductKind::Executable,
         &[],
@@ -963,24 +963,24 @@ fn runtime_build_dir_helpers_keep_profile_scoped_runtime_outputs() {
 
     let debug_dir = backend_runtime_build_dir(
         &paths,
-        &BackendMachineTarget::host().unwrap(),
+        &ResolvedTarget::host().unwrap(),
         BackendBuildProfile::Debug,
     )
     .expect("debug runtime dir");
     let release_dir = backend_runtime_build_dir(
         &paths,
-        &BackendMachineTarget::host().unwrap(),
+        &ResolvedTarget::host().unwrap(),
         BackendBuildProfile::Release,
     )
     .expect("release runtime dir");
     let prepared_release = prepare_backend_runtime_build_dir(
         &paths,
-        &BackendMachineTarget::host().unwrap(),
+        &ResolvedTarget::host().unwrap(),
         BackendBuildProfile::Release,
     )
     .expect("prepare runtime dir");
 
-    let host = BackendMachineTarget::host().unwrap();
+    let host = ResolvedTarget::host().unwrap();
     assert!(debug_dir.ends_with(format!("fol-backend/runtime/{}/debug", host.as_str())));
     assert!(release_dir.ends_with(format!("fol-backend/runtime/{}/release", host.as_str())));
     assert_eq!(prepared_release, release_dir);
@@ -996,7 +996,7 @@ fn runtime_rustc_command_uses_target_for_cross_builds() {
     let command = configure_runtime_rustc_command(
         &runtime_source,
         &runtime_build_dir,
-        &BackendMachineTarget::resolve("aarch64-macos-gnu").unwrap(),
+        &ResolvedTarget::resolve("aarch64-macos-gnu").unwrap(),
         BackendBuildProfile::Release,
     )
     .expect("cross-target runtime command");
@@ -1011,13 +1011,32 @@ fn runtime_rustc_command_uses_target_for_cross_builds() {
 }
 
 #[test]
+fn a_windows_target_is_refused_before_the_runtime_is_compiled() {
+    // The runtime calls POSIX directly; on Windows it used to fail inside
+    // rustc with an unresolved `std::os::unix` path instead of naming why.
+    for triple in ["x86_64-pc-windows-gnu", "x86_64-pc-windows-msvc"] {
+        let error = configure_runtime_rustc_command(
+            &PathBuf::from("/tmp/runtime/src/lib.rs"),
+            &PathBuf::from("/tmp/runtime/out"),
+            &ResolvedTarget::resolve(triple).unwrap(),
+            BackendBuildProfile::Debug,
+        )
+        .expect_err("a Windows runtime build must be refused");
+        assert!(
+            error.to_string().contains("supports only Unix targets"),
+            "{triple}: {error}"
+        );
+    }
+}
+
+#[test]
 fn runtime_rustc_command_uses_concrete_target_for_host_builds() {
     let runtime_source = PathBuf::from("/tmp/runtime/src/lib.rs");
     let runtime_build_dir = PathBuf::from("/tmp/runtime/out");
     let command = configure_runtime_rustc_command(
         &runtime_source,
         &runtime_build_dir,
-        &BackendMachineTarget::host().unwrap(),
+        &ResolvedTarget::host().unwrap(),
         BackendBuildProfile::Debug,
     )
     .expect("host runtime command");
@@ -1026,7 +1045,7 @@ fn runtime_rustc_command_uses_concrete_target_for_host_builds() {
         .map(|arg: &std::ffi::OsStr| arg.to_string_lossy().to_string())
         .collect::<Vec<_>>();
 
-    let host = BackendMachineTarget::host().unwrap();
+    let host = ResolvedTarget::host().unwrap();
     assert!(args
         .windows(2)
         .any(|pair| pair == ["--target", host.as_str()]));
@@ -1043,7 +1062,7 @@ fn generated_crate_rustc_command_uses_target_for_cross_builds() {
         &main_rs,
         &runtime_rlib,
         &binary_path,
-        &BackendMachineTarget::resolve("x86_64-linux-gnu").unwrap(),
+        &ResolvedTarget::resolve("x86_64-linux-gnu").unwrap(),
         BackendBuildProfile::Release,
         crate::model::BackendProductKind::Executable,
         &[],
@@ -1070,7 +1089,7 @@ fn generated_crate_rustc_command_uses_concrete_target_for_host_builds() {
         &main_rs,
         &runtime_rlib,
         &binary_path,
-        &BackendMachineTarget::host().unwrap(),
+        &ResolvedTarget::host().unwrap(),
         BackendBuildProfile::Debug,
         crate::model::BackendProductKind::Executable,
         &[],
@@ -1081,7 +1100,7 @@ fn generated_crate_rustc_command_uses_concrete_target_for_host_builds() {
         .map(|arg: &std::ffi::OsStr| arg.to_string_lossy().to_string())
         .collect::<Vec<_>>();
 
-    let host = BackendMachineTarget::host().unwrap();
+    let host = ResolvedTarget::host().unwrap();
     assert!(args
         .windows(2)
         .any(|pair| pair == ["--target", host.as_str()]));
@@ -1106,7 +1125,7 @@ fn generated_crate_rustc_command_appends_typed_link_argv_without_reparsing() {
         &main_rs,
         &runtime_rlib,
         &binary_path,
-        &BackendMachineTarget::host().unwrap(),
+        &ResolvedTarget::host().unwrap(),
         BackendBuildProfile::Debug,
         &link_args,
         crate::model::BackendProductKind::Executable,
@@ -1137,7 +1156,7 @@ fn generated_crate_rustc_command_preserves_non_utf8_native_argv_units() {
         &main_rs,
         &runtime_rlib,
         &binary_path,
-        &BackendMachineTarget::host().unwrap(),
+        &ResolvedTarget::host().unwrap(),
         BackendBuildProfile::Debug,
         &link_args,
         crate::model::BackendProductKind::Executable,
@@ -1169,7 +1188,7 @@ fn auxiliary_rustc_command_uses_exact_target_profile_and_dependency_order() {
     let mut dependency_rlibs = BTreeMap::new();
     dependency_rlibs.insert("fol_test_raw".to_string(), raw_rlib.clone());
     let build_dir = root.join("out");
-    let target = BackendMachineTarget::host().unwrap();
+    let target = ResolvedTarget::host().unwrap();
     let command = configure_auxiliary_crate_rustc_command(
         &anchor,
         &build_dir,
@@ -1223,7 +1242,7 @@ fn final_rustc_command_adds_exact_anchor_extern_before_opaque_argv() {
         &main_rs,
         &runtime_rlib,
         &binary_path,
-        &BackendMachineTarget::host().unwrap(),
+        &ResolvedTarget::host().unwrap(),
         BackendBuildProfile::Debug,
         "fol_test_anchor",
         &anchor_rlib,
@@ -1251,7 +1270,7 @@ fn final_rustc_command_adds_exact_anchor_extern_before_opaque_argv() {
 #[test]
 fn emitted_main_calls_and_black_boxes_validated_auxiliary_entry() {
     let root = temp_root("auxiliary_main");
-    let target = BackendMachineTarget::host().unwrap();
+    let target = ResolvedTarget::host().unwrap();
     let plan = test_auxiliary_plan(&root, target.clone(), BackendBuildProfile::Debug, vec![]);
     let session = BackendSession::new(sample_lowered_workspace());
     let emitted = emit_main_rs_for_config(
@@ -1280,7 +1299,7 @@ fn auxiliary_plan_builds_ordered_rlibs_and_runnable_final_binary() {
     let root = temp_root("auxiliary_link");
     let source_root = root.join("auxiliary-sources");
     let output_root = root.join("output");
-    let target = BackendMachineTarget::host().unwrap();
+    let target = ResolvedTarget::host().unwrap();
     let profile = BackendBuildProfile::Debug;
     let plan = test_auxiliary_plan_with_observation(
         &source_root,
@@ -1368,7 +1387,7 @@ fn stale_or_mismatched_auxiliary_plan_fails_before_backend_output_creation() {
     let root = temp_root("auxiliary_fail_closed");
     let source_root = root.join("sources");
     let output_root = root.join("must-not-exist");
-    let target = BackendMachineTarget::host().unwrap();
+    let target = ResolvedTarget::host().unwrap();
     let plan = test_auxiliary_plan(
         &source_root,
         target.clone(),
@@ -1413,7 +1432,7 @@ fn stale_or_mismatched_auxiliary_plan_fails_before_backend_output_creation() {
 fn rustc_runtime_builder_produces_release_runtime_rlib() {
     let temp_root = temp_root("runtime_rlib_release");
     let paths = prepare_backend_build_paths(&temp_root).expect("prepare paths");
-    let host = BackendMachineTarget::host().unwrap();
+    let host = ResolvedTarget::host().unwrap();
 
     let rlib = build_runtime_rlib_with_rustc(&paths, &host, BackendBuildProfile::Release)
         .expect("build runtime rlib");
@@ -1435,7 +1454,7 @@ fn rustc_generated_crate_builder_produces_runnable_release_binary() {
     let paths = prepare_backend_build_paths(&temp_root).expect("prepare paths");
     let crate_root =
         write_generated_crate(Path::new(&paths.build_root), &artifact).expect("write crate");
-    let host = BackendMachineTarget::host().unwrap();
+    let host = ResolvedTarget::host().unwrap();
 
     let binary = build_generated_crate_with_rustc(
         &crate_root,
@@ -1477,7 +1496,7 @@ fn rustc_generated_crate_builder_sanitizes_hyphenated_crate_dir_names() {
     let binary = build_generated_crate_with_rustc(
         &renamed_root,
         &paths,
-        &BackendMachineTarget::host().unwrap(),
+        &ResolvedTarget::host().unwrap(),
         BackendBuildProfile::Release,
         crate::model::BackendProductKind::Executable,
         &[],
@@ -1584,7 +1603,7 @@ fn target_scoped_runtime_and_binary_outputs_use_resolved_machine_target_dirs() {
     let paths = prepare_backend_build_paths(&temp_root).expect("prepare paths");
     let crate_root =
         write_generated_crate(Path::new(&paths.build_root), &artifact).expect("write crate");
-    let machine_target = BackendMachineTarget::resolve("x86_64-linux-gnu").unwrap();
+    let machine_target = ResolvedTarget::resolve("x86_64-linux-gnu").unwrap();
 
     let runtime_dir =
         backend_runtime_build_dir(&paths, &machine_target, BackendBuildProfile::Release)

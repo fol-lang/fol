@@ -14,6 +14,7 @@
 //! It also holds M9's rule that runtime lookup must not be bought with a
 //! hidden default rpath, and the concurrent-build/cache-isolation check.
 
+use fol_testkit::skip;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -130,19 +131,6 @@ fn dynamic_section(readelf: &str, file: &Path) -> String {
         file.display()
     );
     String::from_utf8_lossy(&output.stdout).into_owned()
-}
-
-/// Report a missing tool as a skip, or as a failure on the certified lane.
-///
-/// A lane that quietly skips is indistinguishable from one that passed, which
-/// is exactly what M9's STOP rules out. `FOL_H7_REQUIRED` is how the certified
-/// build says every inspection must actually run.
-fn skip(reason: &str) {
-    assert!(
-        std::env::var_os("FOL_H7_REQUIRED").is_none(),
-        "FOL_H7_REQUIRED is set but this lane cannot run: {reason}"
-    );
-    eprintln!("SKIP: {reason}");
 }
 
 /// An installed shared library names itself.

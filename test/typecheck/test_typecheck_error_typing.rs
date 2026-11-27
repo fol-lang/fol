@@ -503,7 +503,7 @@ fn recoverable_calls_do_not_implicitly_convert_into_err_shell_bindings() {
             error.kind() == TypecheckErrorKind::Unsupported
                 && error
                     .message()
-                    .contains("cannot turn a '/ ErrorType' routine result into err[...] in V1")
+                    .contains("cannot turn a '/ ErrorType' routine result into err[...]")
                 && error.message().contains("initializer for 'captured'")
         }),
         "Expected the err-shell binding boundary diagnostic, got: {errors:?}"
@@ -528,7 +528,7 @@ fn recoverable_calls_do_not_implicitly_convert_into_err_shell_returns() {
             error.kind() == TypecheckErrorKind::Unsupported
                 && error
                     .message()
-                    .contains("cannot turn a '/ ErrorType' routine result into err[...] in V1")
+                    .contains("cannot turn a '/ ErrorType' routine result into err[...]")
                 && error.message().contains("return cannot turn")
         }),
         "Expected the err-shell return boundary diagnostic, got: {errors:?}"
@@ -556,7 +556,7 @@ fn recoverable_calls_do_not_implicitly_convert_into_err_shell_arguments() {
             error.kind() == TypecheckErrorKind::Unsupported
                 && error
                     .message()
-                    .contains("cannot turn a '/ ErrorType' routine result into err[...] in V1")
+                    .contains("cannot turn a '/ ErrorType' routine result into err[...]")
                 && error.message().contains("call to 'consume'")
         }),
         "Expected the err-shell call-argument boundary diagnostic, got: {errors:?}"

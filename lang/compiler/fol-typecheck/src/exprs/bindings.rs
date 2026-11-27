@@ -1,6 +1,6 @@
 use crate::model::ActiveBorrow;
 use crate::{CheckedType, TypecheckError, TypecheckErrorKind, TypedProgram};
-use fol_parser::ast::{AstNode, UnaryOperator};
+use fol_parser::ast::AstNode;
 use fol_resolver::{ReferenceKind, ResolvedProgram, SymbolId};
 use std::collections::BTreeSet;
 
@@ -235,7 +235,7 @@ pub(crate) fn type_binding_initializer(
                             TypecheckError::new(
                                 TypecheckErrorKind::Ownership,
                                 format!(
-                                    "initializer for '{name}' cannot wrap the internal eventual type in an ownership or borrow shell in V3"
+                                    "initializer for '{name}' cannot wrap the internal eventual type in an ownership or borrow shell"
                                 ),
                             )
                         },
@@ -243,7 +243,7 @@ pub(crate) fn type_binding_initializer(
                             TypecheckError::with_origin(
                                 TypecheckErrorKind::Ownership,
                                 format!(
-                                    "initializer for '{name}' cannot wrap the internal eventual type in an ownership or borrow shell in V3"
+                                    "initializer for '{name}' cannot wrap the internal eventual type in an ownership or borrow shell"
                                 ),
                                 origin,
                             )
@@ -436,7 +436,7 @@ pub(crate) fn reject_unsupported_top_level_binding_type(
         Some(CheckedType::Channel { .. })
     ) {
         let message =
-            "top-level channel bindings are not supported in V3; declare the channel inside its receiving routine";
+            "top-level channel bindings are not supported; declare the channel inside its receiving routine";
         return Err(origin.map_or_else(
             || TypecheckError::new(TypecheckErrorKind::Unsupported, message),
             |origin| TypecheckError::with_origin(TypecheckErrorKind::Unsupported, message, origin),
@@ -444,19 +444,19 @@ pub(crate) fn reject_unsupported_top_level_binding_type(
     }
     let message = if super::helpers::type_contains_fin(typed, type_id) {
         Some(
-            "top-level bindings of a 'fin' type are forbidden in V3; a finalized value must be owned by a routine scope, not global storage",
+            "top-level bindings of a 'fin' type are forbidden; a finalized value must be owned by a routine scope, not global storage",
         )
     } else if ownership_moves_on_transfer(typed, type_id) {
         Some(
-            "top-level move-only bindings are not supported in V3; global loads cannot transfer unique ownership, so declare the value inside a routine",
+            "top-level move-only bindings are not supported; global loads cannot transfer unique ownership, so declare the value inside a routine",
         )
     } else if super::helpers::type_contains_borrowed(typed, type_id) {
         Some(
-            "top-level bindings containing borrowed values are not supported in V3; global storage cannot preserve lexical borrow lifetimes",
+            "top-level bindings containing borrowed values are not supported; global storage cannot preserve lexical borrow lifetimes",
         )
     } else if super::helpers::type_contains_shared_pointer(typed, type_id) {
         Some(
-            "top-level bindings containing ptr[shared, T] are not supported in V3; Rc-backed values are not thread-safe global storage",
+            "top-level bindings containing ptr[shared, T] are not supported; Rc-backed values are not thread-safe global storage",
         )
     } else {
         None
@@ -475,23 +475,13 @@ fn is_borrow_from_expression(node: &AstNode) -> bool {
     if let AstNode::OwnershipOp { options, .. } = node {
         return options.contains(&fol_parser::ast::OwnershipOption::Borrow);
     }
-    matches!(
-        node,
-        AstNode::UnaryOp {
-            op: UnaryOperator::BorrowFrom,
-            ..
-        }
-    )
+    false
 }
 
 fn borrow_source_identifier(node: &AstNode) -> Option<(&AstNode, fol_parser::ast::SyntaxNodeId)> {
     let node = match node {
-        AstNode::UnaryOp {
-            op: UnaryOperator::BorrowFrom,
-            operand,
-        } => operand.as_ref(),
-        // The canonical borrow operation `[bor]owner` / `[mut, bor]owner` peels
-        // to its owner operand, exactly like the legacy `#owner`.
+        // The borrow operation `[bor]owner` / `[mut, bor]owner` peels to its
+        // owner operand.
         AstNode::OwnershipOp {
             options, operand, ..
         } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => operand.as_ref(),
@@ -519,11 +509,7 @@ fn borrow_source_identifier(node: &AstNode) -> Option<(&AstNode, fol_parser::ast
 pub(crate) fn borrow_source_symbol(resolved: &ResolvedProgram, node: &AstNode) -> Option<SymbolId> {
     let (_, syntax_id) = borrow_source_identifier(node)?;
     resolved
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(syntax_id) && reference.kind == ReferenceKind::Identifier
-        })?
+        .reference_at(syntax_id, ReferenceKind::Identifier)?
         .resolved
 }
 
@@ -652,7 +638,7 @@ pub(crate) fn reject_nested_eventual_value(
         return Ok(());
     }
     let message = format!(
-        "{} cannot embed the internal eventual type in a composite value in V3; transfer or await the eventual directly",
+        "{} cannot embed the internal eventual type in a composite value; transfer or await the eventual directly",
         surface.into()
     );
     Err(match origin {
@@ -671,10 +657,6 @@ fn type_borrow_source(
     // `[bor]obj.field`) must be typed fully so the borrowed type is the accessed
     // place's type, not the whole aggregate's type.
     let operand = match super::helpers::strip_comments(value) {
-        AstNode::UnaryOp {
-            op: UnaryOperator::BorrowFrom,
-            operand,
-        } => operand.as_ref(),
         AstNode::OwnershipOp {
             options, operand, ..
         } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => operand.as_ref(),
@@ -703,12 +685,6 @@ fn type_borrow_source(
 fn collect_call_borrow_owners(resolved: &ResolvedProgram, node: &AstNode, out: &mut Vec<SymbolId>) {
     let node = super::helpers::strip_comments(node);
     let is_explicit_borrow = matches!(
-        node,
-        AstNode::UnaryOp {
-            op: UnaryOperator::BorrowFrom,
-            ..
-        }
-    ) || matches!(
         node,
         AstNode::OwnershipOp { options, .. }
             if options.contains(&fol_parser::ast::OwnershipOption::Borrow)
@@ -923,10 +899,8 @@ fn track_identifier_transfer(
     if !eventual && !ownership_move {
         return Ok(());
     }
-    let Some(reference) = resolved.references.iter().find(|reference| {
-        reference.syntax_id == Some(syntax_id)
-            && reference.kind == fol_resolver::ReferenceKind::Identifier
-    }) else {
+    let Some(reference) = resolved.reference_at(syntax_id, fol_resolver::ReferenceKind::Identifier)
+    else {
         return Ok(());
     };
     let Some(symbol) = reference.resolved else {
@@ -958,12 +932,7 @@ fn track_move_only_field_transfer(
         return Ok(());
     };
     let symbol = resolved
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(syntax_id)
-                && reference.kind == fol_resolver::ReferenceKind::Identifier
-        })
+        .reference_at(syntax_id, fol_resolver::ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved);
     let root_symbol = symbol.and_then(|symbol| typed.typed_symbol(symbol));
     let borrowed_root = root_symbol
@@ -1052,7 +1021,7 @@ fn reject_move_only_projection_transfer(
     surface: impl std::fmt::Display,
 ) -> Result<(), TypecheckError> {
     let message =
-        format!("move-only {surface} cannot be transferred in V3; partial moves are not supported");
+        format!("move-only {surface} cannot be transferred; partial moves are not supported");
     Err(node_origin(resolved, value).map_or_else(
         || TypecheckError::new(TypecheckErrorKind::Ownership, message.clone()),
         |origin| {
@@ -1120,12 +1089,7 @@ pub(crate) fn reject_untagged_owned_transfer(
     } = super::helpers::strip_comments(value)
     {
         let escaping_closure = resolved
-            .references
-            .iter()
-            .find(|reference| {
-                reference.syntax_id == Some(*syntax_id)
-                    && reference.kind == fol_resolver::ReferenceKind::Identifier
-            })
+            .reference_at(*syntax_id, fol_resolver::ReferenceKind::Identifier)
             .and_then(|reference| reference.resolved)
             .filter(|symbol| typed.is_bor_env_closure(*symbol));
         if let Some(symbol) = escaping_closure {
@@ -1298,13 +1262,13 @@ pub(crate) fn type_record_init(
             || {
                 TypecheckError::new(
                     TypecheckErrorKind::Unsupported,
-                    "record initializers require an expected record type in V1",
+                    "record initializers require an expected record type",
                 )
             },
             |origin| {
                 TypecheckError::with_origin(
                     TypecheckErrorKind::Unsupported,
-                    "record initializers require an expected record type in V1",
+                    "record initializers require an expected record type",
                     origin,
                 )
             },

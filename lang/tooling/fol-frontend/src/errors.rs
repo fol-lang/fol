@@ -90,6 +90,13 @@ impl FrontendError {
         self
     }
 
+    /// Attach one diagnostic per underlying error, each with its own code.
+    pub fn with_diagnostics<E: ToDiagnostic>(mut self, errors: &[E]) -> Self {
+        self.diagnostics
+            .extend(errors.iter().map(ToDiagnostic::to_diagnostic));
+        self
+    }
+
     /// The status the frontend itself should exit with. Set when the failure
     /// is a launched program's own status, so `fol code run` is transparent to
     /// what the program reported instead of collapsing everything to 1.

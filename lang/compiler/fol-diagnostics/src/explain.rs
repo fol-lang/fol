@@ -204,7 +204,7 @@ static REGISTRY: &[Explanation] = &[
     explanation!(
         "O2001",
         "owner accessed while borrowed",
-        "A lexical borrow is still active, so the owner is inaccessible. Let the borrow scope end or return the borrower early with `!binding`."
+        "A lexical borrow is still active, so the owner is inaccessible. Let the borrow scope end or end the borrower early with `[end]binding`."
     ),
     explanation!(
         "O2002",
@@ -219,7 +219,7 @@ static REGISTRY: &[Explanation] = &[
     explanation!(
         "O2004",
         "returned borrow reused",
-        "The borrow was returned with `!binding`; the borrower is no longer accessible after give-back."
+        "The borrow was ended with `[end]binding`; the borrower is no longer accessible after that."
     ),
     explanation!(
         "O2005",
@@ -663,6 +663,95 @@ static REGISTRY: &[Explanation] = &[
          - read the program's own output above this summary; the status is\n\
            the program's answer, not a toolchain error\n\n\
          `fol code run` and `fol code test` exit with the program's own status."
+    ),
+    // ── Native link plan (fol-build :: LinkPlanErrorKind) ──────────────
+    explanation!(
+        "F2001",
+        "artifact links itself",
+        "An artifact names itself as one of its own link inputs.\n\n\
+         How to fix:\n\
+         - remove the `artifact.link(...)` call that names the artifact itself"
+    ),
+    explanation!(
+        "F2002",
+        "link cycle",
+        "Artifacts link each other in a cycle, so no order can satisfy the linker.\n\n\
+         How to fix:\n\
+         - break the cycle by moving the shared part into its own library"
+    ),
+    explanation!(
+        "F2003",
+        "link input of the wrong kind",
+        "A link input is not something the linker can consume as declared: an\n\
+         executable, a directory, or a file whose bytes are another kind than\n\
+         the one it is declared as (an object file declared a static library).\n\n\
+         How to fix:\n\
+         - link against a static or shared library instead of an executable\n\
+         - point the provider at a file of the declared kind, or declare the\n\
+           kind the file is"
+    ),
+    explanation!(
+        "F2004",
+        "link input built for another target",
+        "A link input was built for a different target than the artifact that\n\
+         links it. The check reads the file's own header, so a C import\n\
+         provider archive of aarch64 objects is refused for an x86_64 build\n\
+         before the C pipeline or the linker runs.\n\n\
+         How to fix:\n\
+         - build the input for the same target, or select the matching provider"
+    ),
+    explanation!(
+        "F2005",
+        "link input in the wrong object format",
+        "A link input's object format (ELF, Mach-O, COFF) is not the target's.\n\n\
+         How to fix:\n\
+         - rebuild or replace the input with one built for the target"
+    ),
+    explanation!(
+        "F2006",
+        "link input cannot be found",
+        "A link input names an artifact the graph does not contain, a\n\
+         package-owned search path that is absolute or leaves its package, or a\n\
+         dependency role path -- the file a dependency exports as a provider --\n\
+         that is absolute, leaves the dependency (by `..` or through a\n\
+         symlink), or names no file.\n\n\
+         How to fix:\n\
+         - check the artifact name and keep search paths inside the package\n\
+         - export the provider from a path inside the dependency package"
+    ),
+    explanation!(
+        "F2007",
+        "two inputs provide the same library",
+        "Two link inputs provide the same library name, so which one the linker\n\
+         picks depends on their order.\n\n\
+         How to fix:\n\
+         - keep exactly one provider for each library name"
+    ),
+    explanation!(
+        "F2008",
+        "framework outside an Apple lane",
+        "An Apple framework was named for a target that is not a promoted Apple\n\
+         lane.\n\n\
+         How to fix:\n\
+         - link frameworks only from an Apple target"
+    ),
+    explanation!(
+        "F2009",
+        "import library outside a Windows lane",
+        "A Windows import library was named for a target that is not a promoted\n\
+         MSVC or MinGW lane.\n\n\
+         How to fix:\n\
+         - link import libraries only from a Windows target"
+    ),
+    explanation!(
+        "F2010",
+        "no provider for the selected target",
+        "A C import declares its provider for one target (`target = ...` on\n\
+         `add_c_import`), and the artifact is being built for another, so the\n\
+         import's routines have nothing to link against.\n\n\
+         How to fix:\n\
+         - build for the target the provider is declared for\n\
+         - or declare the import for the selected target"
     ),
     explanation!(
         "F1099",

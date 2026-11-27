@@ -103,7 +103,7 @@ fn run_folc(root: &Path, compiler: &str, temp: &Path, args: &[&str]) -> (bool, S
 /// the alias `<stem>`, and run it. Returns the run's success and output.
 fn build_bind_and_run(example: &str, stem: &str) -> Option<(bool, String)> {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the out-record slice");
+        fol_testkit::skip("no C toolchain for the out-record slice");
         return None;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_out_record");

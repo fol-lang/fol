@@ -1530,7 +1530,7 @@ fn lsp_server_reports_model_aware_diagnostics_for_real_example_roots() {
             "fun[] tail(values: vec[ptr[int]]): vec[ptr[int]] = {\n\
                  return values[1:];\n\
              };\n",
-            Some("slices of move-only elements are not supported in V3"),
+            Some("slices of move-only elements are not supported"),
         ),
         (
             "examples/mem_move_stack_vs_heap_m1",
@@ -1578,7 +1578,7 @@ fn lsp_server_reports_model_aware_diagnostics_for_real_example_roots() {
                  [>]action();\n\
                  return 0;\n\
              };\n",
-            Some("spawn requires a direct call to a named routine declaration in V3"),
+            Some("spawn requires a direct call to a named routine declaration"),
         ),
         (
             "examples/proc_async_await_m4",
@@ -1588,7 +1588,7 @@ fn lsp_server_reports_model_aware_diagnostics_for_real_example_roots() {
                  var pending = action() | async;\n\
                  return 0;\n\
              };\n",
-            Some("| async requires a direct call to a named routine declaration in V3"),
+            Some("| async requires a direct call to a named routine declaration"),
         ),
         (
             "examples/std_bundled_fmt",

@@ -519,7 +519,7 @@ fn standards_m2_reject_blueprint_conformer_with_wrong_field_type() {
 
 #[test]
 fn standards_m2_reject_blueprint_conformer_missing_required_field() {
-    // Blueprint standards now ship in V2 — the conformer must declare
+    // Blueprint standards now ship — the conformer must declare
     // a field with the required name and type. A conformer with only
     // an unrelated field should fail conformance with a clean message.
     let errors = typecheck_fixture_folder_errors(&[(

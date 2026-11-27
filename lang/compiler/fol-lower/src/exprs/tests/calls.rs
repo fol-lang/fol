@@ -8,7 +8,7 @@ use fol_typecheck::Typechecker;
 fn int_constants_for_args(
     routine: &crate::LoweredRoutine,
     args: &[crate::LoweredLocalId],
-) -> Vec<i64> {
+) -> Vec<i128> {
     args.iter()
         .map(|local_id| {
             routine

@@ -264,16 +264,6 @@ impl InquiryTarget {
             InquiryTarget::Qualified(path) => path.joined(),
         }
     }
-
-    pub fn display_label(&self) -> String {
-        match self {
-            InquiryTarget::SelfValue => "self".to_string(),
-            InquiryTarget::ThisValue => "this".to_string(),
-            InquiryTarget::Named(name) => name.clone(),
-            InquiryTarget::Quoted(name) => format!("\"{}\"", name),
-            InquiryTarget::Qualified(path) => path.joined(),
-        }
-    }
 }
 
 #[derive(Debug, Clone, PartialEq)]

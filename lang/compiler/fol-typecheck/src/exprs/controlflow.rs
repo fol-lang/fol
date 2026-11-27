@@ -89,14 +89,14 @@ pub(crate) fn type_when(
                 return Err(unsupported_node_surface(
                     resolved,
                     expr,
-                    "membership when/has branches are not yet supported in V1",
+                    "membership when/has branches are not yet supported",
                 ));
             }
             WhenCase::In { .. } => {
                 return Err(unsupported_node_surface(
                     resolved,
                     expr,
-                    "range/set when/in branches are not yet supported in V1",
+                    "range/set when/in branches are not yet supported",
                 ));
             }
             WhenCase::On { channel, body } => {
@@ -235,7 +235,7 @@ pub(crate) fn type_when(
                 return Err(unsupported_node_surface(
                     resolved,
                     expr,
-                    "type-matching when/of branches are not yet supported in V1",
+                    "type-matching when/of branches are not yet supported",
                 ));
             }
         }
@@ -392,7 +392,7 @@ pub(crate) fn type_loop(
                         resolved,
                         iterable,
                         TypecheckErrorKind::Ownership,
-                        "iteration over a move-only collection is not supported in V3; index-based iteration would clone move-only elements",
+                        "iteration over a move-only collection is not supported; index-based iteration would clone move-only elements",
                     ));
                 }
                 element_type
@@ -628,7 +628,7 @@ pub(crate) fn type_return(
         return match value {
             Some(_) => Err(TypecheckError::new(
                 TypecheckErrorKind::InvalidInput,
-                "return with a value requires a declared routine return type in V1",
+                "return with a value requires a declared routine return type",
             )),
             None => {
                 super::helpers::reject_all_recoverable_eventuals(

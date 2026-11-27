@@ -1,0 +1,674 @@
+==================
+V4 C Import Handles
+==================
+
+use sq: pkg = {"sq"};
+
+fun[] main(): int / str = {
+    var path: str = ":memory:";
+    var db: sq::sqlite3 = sq::sqlite3_open([bor]path) || report "sqlite3_open failed";
+    var changes: int[32] = sq::sqlite3_total_changes([bor]db);
+    sq::sqlite3_progress_handler([bor]db, 1, fun(): int[32] = {
+        return 0;
+    });
+    var answer: int[32] = six_times_seven([bor]db) || 0;
+    sq::sqlite3_close([mov]db);
+    return 0;
+};
+
+fun[] six_times_seven(db: sq::sqlite3[bor]): int[32] / str = {
+    var sql: str = "SELECT 6*7";
+    var st: sq::sqlite3_stmt =
+        sq::sqlite3_prepare_v2([bor]db, [bor]sql, -1) || report "sqlite3_prepare_v2 failed";
+    var answer: int[32] = sq::sqlite3_column_int([bor]st, 0);
+    var closed: int[32] = sq::sqlite3_finalize([mov]st);
+    return answer;
+};
+
+---
+
+(source_file
+  (use_decl
+    (identifier)
+    (source_kind)
+    (string_literal))
+  (fun_decl
+    (decl_modifiers)
+    (plain_fun_decl
+      (identifier)
+      (params)
+      (return_type
+        (type_expr
+          (identifier)))
+      (error_type
+        (type_expr
+          (identifier)))
+      (block
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier)
+              (type_expr
+                (identifier)))
+            (expr
+              (expr_atom
+                (string_literal)))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier)
+              (type_expr
+                (qualified_path
+                  (identifier)
+                  (identifier))))
+            (expr
+              (pipe_or_expr
+                (expr_atom
+                  (call_expr
+                    (qualified_path
+                      (identifier)
+                      (identifier))
+                    (call_arg
+                      (expr
+                        (ownership_op
+                          (ownership_option)
+                          (expr_atom
+                            (identifier)))))))
+                (report_stmt
+                  (expr
+                    (expr_atom
+                      (string_literal))))))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier)
+              (type_expr
+                (generic_type_expr
+                  (identifier)
+                  (integer_literal))))
+            (expr
+              (expr_atom
+                (call_expr
+                  (qualified_path
+                    (identifier)
+                    (identifier))
+                  (call_arg
+                    (expr
+                      (ownership_op
+                        (ownership_option)
+                        (expr_atom
+                          (identifier))))))))))
+        (stmt
+          (expr
+            (expr_atom
+              (call_expr
+                (qualified_path
+                  (identifier)
+                  (identifier))
+                (call_arg
+                  (expr
+                    (ownership_op
+                      (ownership_option)
+                      (expr_atom
+                        (identifier)))))
+                (call_arg
+                  (expr
+                    (expr_atom
+                      (integer_literal))))
+                (call_arg
+                  (expr
+                    (anonymous_fun_expr
+                      (params)
+                      (return_type
+                        (type_expr
+                          (generic_type_expr
+                            (identifier)
+                            (integer_literal))))
+                      (routine_body_expr
+                        (block
+                          (stmt
+                            (return_stmt
+                              (expr
+                                (expr_atom
+                                  (integer_literal))))))))))))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier)
+              (type_expr
+                (generic_type_expr
+                  (identifier)
+                  (integer_literal))))
+            (expr
+              (pipe_or_expr
+                (expr_atom
+                  (call_expr
+                    (identifier)
+                    (call_arg
+                      (expr
+                        (ownership_op
+                          (ownership_option)
+                          (expr_atom
+                            (identifier)))))))
+                (expr
+                  (expr_atom
+                    (integer_literal)))))))
+        (stmt
+          (expr
+            (expr_atom
+              (call_expr
+                (qualified_path
+                  (identifier)
+                  (identifier))
+                (call_arg
+                  (expr
+                    (ownership_op
+                      (ownership_option)
+                      (expr_atom
+                        (identifier)))))))))
+        (stmt
+          (return_stmt
+            (expr
+              (expr_atom
+                (integer_literal))))))))
+  (fun_decl
+    (decl_modifiers)
+    (plain_fun_decl
+      (identifier)
+      (params
+        (param
+          (identifier)
+          (type_expr
+            (generic_type_expr
+              (qualified_path
+                (identifier)
+                (identifier))
+              (type_expr
+                (identifier))))))
+      (return_type
+        (type_expr
+          (generic_type_expr
+            (identifier)
+            (integer_literal))))
+      (error_type
+        (type_expr
+          (identifier)))
+      (block
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier)
+              (type_expr
+                (identifier)))
+            (expr
+              (expr_atom
+                (string_literal)))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier)
+              (type_expr
+                (qualified_path
+                  (identifier)
+                  (identifier))))
+            (expr
+              (pipe_or_expr
+                (expr_atom
+                  (call_expr
+                    (qualified_path
+                      (identifier)
+                      (identifier))
+                    (call_arg
+                      (expr
+                        (ownership_op
+                          (ownership_option)
+                          (expr_atom
+                            (identifier)))))
+                    (call_arg
+                      (expr
+                        (ownership_op
+                          (ownership_option)
+                          (expr_atom
+                            (identifier)))))
+                    (call_arg
+                      (expr
+                        (unary_expr
+                          (expr_atom
+                            (integer_literal)))))))
+                (report_stmt
+                  (expr
+                    (expr_atom
+                      (string_literal))))))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier)
+              (type_expr
+                (generic_type_expr
+                  (identifier)
+                  (integer_literal))))
+            (expr
+              (expr_atom
+                (call_expr
+                  (qualified_path
+                    (identifier)
+                    (identifier))
+                  (call_arg
+                    (expr
+                      (ownership_op
+                        (ownership_option)
+                        (expr_atom
+                          (identifier)))))
+                  (call_arg
+                    (expr
+                      (expr_atom
+                        (integer_literal)))))))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier)
+              (type_expr
+                (generic_type_expr
+                  (identifier)
+                  (integer_literal))))
+            (expr
+              (expr_atom
+                (call_expr
+                  (qualified_path
+                    (identifier)
+                    (identifier))
+                  (call_arg
+                    (expr
+                      (ownership_op
+                        (ownership_option)
+                        (expr_atom
+                          (identifier))))))))))
+        (stmt
+          (return_stmt
+            (expr
+              (expr_atom
+                (identifier)))))))))
+
+==================
+V4 C Import Records And Buffers
+==================
+
+use gm: pkg = {"geom"};
+use ev: pkg = {"ev"};
+use dig: pkg = {"digest"};
+
+fun[] main(): int = {
+    var p: gm::Point = { x = 0, y = 0 };
+    gm::scale(4, [mut, bor]p);
+    var user: u32 = 9;
+    var sent: ev::ev_event_t = { type = user };
+    var pushed: i32 = ev::ev_push([bor]sent);
+    var same: bol = .eq(sent.type, user);
+    var filled: vec[u8] = {0, 0, 0};
+    dig::digest_fill([mut, bor]filled, 5);
+    var total: u32 = dig::digest_sum([bor]filled);
+    var area: f64 = 2.5;
+    return p.x + p.y;
+};
+
+---
+
+(source_file
+  (use_decl
+    (identifier)
+    (source_kind)
+    (string_literal))
+  (use_decl
+    (identifier)
+    (source_kind)
+    (string_literal))
+  (use_decl
+    (identifier)
+    (source_kind)
+    (string_literal))
+  (fun_decl
+    (decl_modifiers)
+    (plain_fun_decl
+      (identifier)
+      (params)
+      (return_type
+        (type_expr
+          (identifier)))
+      (block
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier)
+              (type_expr
+                (qualified_path
+                  (identifier)
+                  (identifier))))
+            (expr
+              (expr_atom
+                (record_literal
+                  (field_init
+                    (identifier)
+                    (expr
+                      (expr_atom
+                        (integer_literal))))
+                  (field_init
+                    (identifier)
+                    (expr
+                      (expr_atom
+                        (integer_literal)))))))))
+        (stmt
+          (expr
+            (expr_atom
+              (call_expr
+                (qualified_path
+                  (identifier)
+                  (identifier))
+                (call_arg
+                  (expr
+                    (expr_atom
+                      (integer_literal))))
+                (call_arg
+                  (expr
+                    (ownership_op
+                      (ownership_option)
+                      (ownership_option)
+                      (expr_atom
+                        (identifier)))))))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier)
+              (type_expr
+                (identifier)))
+            (expr
+              (expr_atom
+                (integer_literal)))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier)
+              (type_expr
+                (qualified_path
+                  (identifier)
+                  (identifier))))
+            (expr
+              (expr_atom
+                (record_literal
+                  (field_init
+                    (identifier)
+                    (expr
+                      (expr_atom
+                        (identifier)))))))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier)
+              (type_expr
+                (identifier)))
+            (expr
+              (expr_atom
+                (call_expr
+                  (qualified_path
+                    (identifier)
+                    (identifier))
+                  (call_arg
+                    (expr
+                      (ownership_op
+                        (ownership_option)
+                        (expr_atom
+                          (identifier))))))))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier)
+              (type_expr
+                (identifier)))
+            (expr
+              (expr_atom
+                (dot_intrinsic
+                  (identifier)
+                  (expr
+                    (expr_atom
+                      (field_access
+                        (identifier)
+                        (identifier))))
+                  (expr
+                    (expr_atom
+                      (identifier))))))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier)
+              (type_expr
+                (container_type
+                  (type_expr
+                    (identifier)))))
+            (expr
+              (expr_atom
+                (container_literal
+                  (expr
+                    (expr_atom
+                      (integer_literal)))
+                  (expr
+                    (expr_atom
+                      (integer_literal)))
+                  (expr
+                    (expr_atom
+                      (integer_literal))))))))
+        (stmt
+          (expr
+            (expr_atom
+              (call_expr
+                (qualified_path
+                  (identifier)
+                  (identifier))
+                (call_arg
+                  (expr
+                    (ownership_op
+                      (ownership_option)
+                      (ownership_option)
+                      (expr_atom
+                        (identifier)))))
+                (call_arg
+                  (expr
+                    (expr_atom
+                      (integer_literal))))))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier)
+              (type_expr
+                (identifier)))
+            (expr
+              (expr_atom
+                (call_expr
+                  (qualified_path
+                    (identifier)
+                    (identifier))
+                  (call_arg
+                    (expr
+                      (ownership_op
+                        (ownership_option)
+                        (expr_atom
+                          (identifier))))))))))
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier)
+              (type_expr
+                (identifier)))
+            (expr
+              (expr_atom
+                (float_literal)))))
+        (stmt
+          (return_stmt
+            (expr
+              (binary_expr
+                (expr_atom
+                  (field_access
+                    (identifier)
+                    (identifier)))
+                (expr
+                  (expr_atom
+                    (field_access
+                      (identifier)
+                      (identifier))))))))))))
+
+==================
+V4 C Import Failure Routes
+==================
+
+use sq: pkg = {"sq"};
+
+fun[] probe(path: str): int = {
+    var db: sq::sqlite3 = sq::sqlite3_open([bor]path) || return 0;
+    sq::sqlite3_close([mov]db);
+    return 1;
+};
+
+fun[] must_open(path: str): sq::sqlite3 = {
+    return sq::sqlite3_open([bor]path) || panic "sqlite3_open failed";
+};
+
+fun[] open_or_report(path: str): sq::sqlite3 / str = {
+    return sq::sqlite3_open([bor]path) || report "sqlite3_open failed: " + path;
+};
+
+---
+
+(source_file
+  (use_decl
+    (identifier)
+    (source_kind)
+    (string_literal))
+  (fun_decl
+    (decl_modifiers)
+    (plain_fun_decl
+      (identifier)
+      (params
+        (param
+          (identifier)
+          (type_expr
+            (identifier))))
+      (return_type
+        (type_expr
+          (identifier)))
+      (block
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier)
+              (type_expr
+                (qualified_path
+                  (identifier)
+                  (identifier))))
+            (expr
+              (pipe_or_expr
+                (expr_atom
+                  (call_expr
+                    (qualified_path
+                      (identifier)
+                      (identifier))
+                    (call_arg
+                      (expr
+                        (ownership_op
+                          (ownership_option)
+                          (expr_atom
+                            (identifier)))))))
+                (return_stmt
+                  (expr
+                    (expr_atom
+                      (integer_literal))))))))
+        (stmt
+          (expr
+            (expr_atom
+              (call_expr
+                (qualified_path
+                  (identifier)
+                  (identifier))
+                (call_arg
+                  (expr
+                    (ownership_op
+                      (ownership_option)
+                      (expr_atom
+                        (identifier)))))))))
+        (stmt
+          (return_stmt
+            (expr
+              (expr_atom
+                (integer_literal))))))))
+  (fun_decl
+    (decl_modifiers)
+    (plain_fun_decl
+      (identifier)
+      (params
+        (param
+          (identifier)
+          (type_expr
+            (identifier))))
+      (return_type
+        (type_expr
+          (qualified_path
+            (identifier)
+            (identifier))))
+      (block
+        (stmt
+          (return_stmt
+            (expr
+              (pipe_or_expr
+                (expr_atom
+                  (call_expr
+                    (qualified_path
+                      (identifier)
+                      (identifier))
+                    (call_arg
+                      (expr
+                        (ownership_op
+                          (ownership_option)
+                          (expr_atom
+                            (identifier)))))))
+                (panic_stmt
+                  (expr
+                    (expr_atom
+                      (string_literal)))))))))))
+  (fun_decl
+    (decl_modifiers)
+    (plain_fun_decl
+      (identifier)
+      (params
+        (param
+          (identifier)
+          (type_expr
+            (identifier))))
+      (return_type
+        (type_expr
+          (qualified_path
+            (identifier)
+            (identifier))))
+      (error_type
+        (type_expr
+          (identifier)))
+      (block
+        (stmt
+          (return_stmt
+            (expr
+              (pipe_or_expr
+                (expr_atom
+                  (call_expr
+                    (qualified_path
+                      (identifier)
+                      (identifier))
+                    (call_arg
+                      (expr
+                        (ownership_op
+                          (ownership_option)
+                          (expr_atom
+                            (identifier)))))))
+                (report_stmt
+                  (expr
+                    (binary_expr
+                      (expr_atom
+                        (string_literal))
+                      (expr
+                        (expr_atom
+                          (identifier))))))))))))))

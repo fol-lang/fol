@@ -1426,17 +1426,16 @@ fn fail_shell_unwrap_boundary_fixture_fails_cleanly() {
     let fixture = fixture_root("fail_shell_unwrap_boundary");
 
     let output = compile_app_expect_failure(&fixture);
-    assert_output_contains(&output, "postfix '!'");
+    assert_output_contains(&output, "'[uwp]' applies to opt[...] and err[...]");
     assert_output_contains(&output, "/ ErrorType");
 }
 
 #[test]
-fn fail_deferred_intrinsic_fixture_fails_cleanly() {
-    let fixture = fixture_root("fail_deferred_intrinsic");
+fn fail_unknown_intrinsic_fixture_fails_cleanly() {
+    let fixture = fixture_root("fail_unknown_intrinsic");
 
     let output = compile_app_expect_failure(&fixture);
-    assert_output_contains(&output, "not yet supported");
-    assert_output_contains(&output, ".cap");
+    assert_output_contains(&output, "unknown dot-root intrinsic '.cap(...)'");
 }
 
 #[test]
@@ -1445,6 +1444,14 @@ fn fail_dfr_return_nested_fixture_fails_cleanly() {
 
     let output = compile_app_expect_failure(&fixture);
     assert_output_contains(&output, "return is not allowed inside dfr/edf blocks");
+}
+
+#[test]
+fn fail_dfr_break_in_select_fixture_fails_cleanly() {
+    let fixture = fixture_root("fail_dfr_break_in_select");
+
+    let output = compile_app_expect_failure(&fixture);
+    assert_output_contains(&output, "break is not allowed inside dfr/edf blocks");
 }
 
 #[test]
@@ -1542,7 +1549,7 @@ fn fail_unpack_non_variadic_free_fixture_rejects_cleanly() {
     let output = compile_app_expect_failure(&fixture);
     assert_output_contains(
         &output,
-        "call-site unpack is only supported for variadic calls in V1",
+        "call-site unpack is only supported for variadic calls",
     );
 }
 
@@ -1568,7 +1575,7 @@ fn fail_double_unpack_free_fixture_rejects_cleanly() {
     let output = compile_app_expect_failure(&fixture);
     assert_output_contains(
         &output,
-        "call-site unpack cannot be combined with other variadic arguments in V1",
+        "call-site unpack cannot be combined with other variadic arguments",
     );
 }
 
@@ -1578,7 +1585,7 @@ fn fail_double_unpack_method_fixture_rejects_cleanly() {
     let output = compile_app_expect_failure(&fixture);
     assert_output_contains(
         &output,
-        "call-site unpack cannot be combined with other variadic arguments in V1",
+        "call-site unpack cannot be combined with other variadic arguments",
     );
 }
 
@@ -1588,7 +1595,7 @@ fn fail_unpack_non_variadic_method_fixture_rejects_cleanly() {
     let output = compile_app_expect_failure(&fixture);
     assert_output_contains(
         &output,
-        "call-site unpack is only supported for variadic calls in V1",
+        "call-site unpack is only supported for variadic calls",
     );
 }
 
@@ -1794,4 +1801,44 @@ fn strip_ansi(text: &str) -> String {
         }
     }
     out
+}
+
+#[test]
+fn rust_reserved_words_as_fol_names_compile_and_run() {
+    // `box`, `try`, `final`, and `gen` as fields and `macro` as a namespace are
+    // ordinary FOL names; emitted verbatim each is a Rust syntax error.
+    let fixture = fixture_root("rust_keyword_names");
+
+    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    assert_artifact_paths_exist(&compile_output);
+
+    let run_output = compile_and_run_app(&fixture);
+    assert_exit_code(&run_output, 13);
+}
+
+#[test]
+fn a_twelve_deep_fallback_chain_keeps_its_recoverable_type() {
+    let fixture = fixture_root("fallback_chain_deep");
+
+    let run_output = compile_and_run_app(&fixture);
+    assert_exit_code(&run_output, 7);
+}
+
+#[test]
+fn integer_literals_hold_each_width_edge_at_run_time() {
+    let fixture = fixture_root("int_literal_full_range");
+
+    let run_output = compile_and_run_app(&fixture);
+    assert_exit_code(&run_output, 6);
+}
+
+#[test]
+fn a_generic_routine_over_a_pointer_target_compiles_and_runs() {
+    let fixture = fixture_root("generic_pointer_target");
+
+    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    assert_artifact_paths_exist(&compile_output);
+
+    let run_output = compile_and_run_app(&fixture);
+    assert_exit_code(&run_output, 7);
 }

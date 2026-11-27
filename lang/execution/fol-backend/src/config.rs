@@ -69,9 +69,8 @@ impl From<BackendFolModel> for BackendRuntimeTier {
     }
 }
 
-/// Compatibility name retained at the backend API surface. The value itself
-/// is already resolved and cannot contain a host alias or unknown spelling.
-pub type BackendMachineTarget = fol_types::ResolvedTarget;
+/// The resolved machine target: never a host alias or an unknown spelling.
+pub use fol_types::ResolvedTarget;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BackendBuildProfile {
@@ -85,6 +84,67 @@ impl BackendBuildProfile {
             Self::Debug => "debug",
             Self::Release => "release",
         }
+    }
+}
+
+/// A C sanitizer runtime the final link carries.
+///
+/// The pinned stable rustc has no sanitizer instrumentation (`-Zsanitizer` is
+/// nightly-only), so generated Rust is never instrumented. What a sanitizer
+/// changes is the link: the executable or shared library is linked with the C
+/// driver's `-fsanitize=` runtime, so a C provider compiled with the same flag
+/// links and reports, and every `malloc`/`free` in the process, Rust's
+/// included, goes through the sanitizer's allocator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub enum BackendSanitizer {
+    Address,
+    Undefined,
+}
+
+impl BackendSanitizer {
+    pub const ALL: [Self; 2] = [Self::Address, Self::Undefined];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Address => "address",
+            Self::Undefined => "undefined",
+        }
+    }
+
+    pub fn parse(name: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|sanitizer| sanitizer.as_str() == name)
+    }
+
+    /// A comma-separated list, sorted and without repeats.
+    pub fn parse_list(raw: &str) -> Result<Vec<Self>, String> {
+        let mut sanitizers = Vec::new();
+        for name in raw.split(',').map(str::trim) {
+            let Some(sanitizer) = Self::parse(name) else {
+                let known: Vec<&str> = Self::ALL.iter().map(|known| known.as_str()).collect();
+                return Err(format!(
+                    "unknown sanitizer '{name}'; the known sanitizers are {}",
+                    known.join(", ")
+                ));
+            };
+            sanitizers.push(sanitizer);
+        }
+        sanitizers.sort();
+        sanitizers.dedup();
+        Ok(sanitizers)
+    }
+
+    /// The driver flag that links these runtimes, or `None` for an empty set.
+    pub fn driver_flag(sanitizers: &[Self]) -> Option<String> {
+        if sanitizers.is_empty() {
+            return None;
+        }
+        let names: Vec<&str> = sanitizers
+            .iter()
+            .map(|sanitizer| sanitizer.as_str())
+            .collect();
+        Some(format!("-fsanitize={}", names.join(",")))
     }
 }
 
@@ -107,7 +167,7 @@ impl BackendMode {
 pub struct BackendConfig {
     pub target: BackendTarget,
     pub fol_model: BackendFolModel,
-    pub machine_target: BackendMachineTarget,
+    pub machine_target: ResolvedTarget,
     pub build_profile: BackendBuildProfile,
     pub mode: BackendMode,
     pub keep_build_dir: bool,
@@ -133,6 +193,9 @@ pub struct BackendConfig {
     /// Absent when the artifact declares none, which is the common case: a
     /// library is not a C surface until an allowlist names what crosses.
     pub abi_exports: Option<AbiExportRequestSet>,
+    /// C sanitizer runtimes linked into an executable or shared library.
+    /// Sorted and without repeats; empty links none.
+    pub sanitizers: Vec<BackendSanitizer>,
 }
 
 impl Default for BackendConfig {
@@ -140,7 +203,7 @@ impl Default for BackendConfig {
         Self {
             target: BackendTarget::Rust,
             fol_model: BackendFolModel::Std,
-            machine_target: BackendMachineTarget::host()
+            machine_target: ResolvedTarget::host()
                 .expect("fol-backend requires a supported concrete host target"),
             build_profile: BackendBuildProfile::Release,
             mode: BackendMode::BuildArtifact,
@@ -149,6 +212,7 @@ impl Default for BackendConfig {
             artifact_plan: None,
             native_link_plan: None,
             abi_exports: None,
+            sanitizers: Vec::new(),
         }
     }
 }
@@ -161,26 +225,26 @@ impl BackendConfig {
 
 #[cfg(test)]
 mod tests {
-    use super::{BackendConfig, BackendFolModel, BackendMachineTarget, BackendRuntimeTier};
+    use super::{BackendConfig, BackendFolModel, BackendRuntimeTier, ResolvedTarget};
 
     #[test]
     fn machine_target_resolves_host_aliases_to_one_concrete_target() {
-        let host = BackendMachineTarget::host().unwrap();
-        assert_eq!(BackendMachineTarget::resolve("host").unwrap(), host);
-        assert_eq!(BackendMachineTarget::resolve("native").unwrap(), host);
-        assert_eq!(BackendMachineTarget::resolve("  host  ").unwrap(), host);
+        let host = ResolvedTarget::host().unwrap();
+        assert_eq!(ResolvedTarget::resolve("host").unwrap(), host);
+        assert_eq!(ResolvedTarget::resolve("native").unwrap(), host);
+        assert_eq!(ResolvedTarget::resolve("  host  ").unwrap(), host);
     }
 
     #[test]
     fn machine_target_normalization_canonicalizes_explicit_triples() {
         assert_eq!(
-            BackendMachineTarget::resolve("aarch64-linux-gnu")
+            ResolvedTarget::resolve("aarch64-linux-gnu")
                 .unwrap()
                 .as_str(),
             "aarch64-unknown-linux-gnu"
         );
         assert_eq!(
-            BackendMachineTarget::resolve("  x86_64-pc-windows-gnu  ")
+            ResolvedTarget::resolve("  x86_64-pc-windows-gnu  ")
                 .unwrap()
                 .as_str(),
             "x86_64-pc-windows-gnu"
@@ -189,8 +253,8 @@ mod tests {
 
     #[test]
     fn machine_target_rejects_unknown_target_spellings() {
-        assert!(BackendMachineTarget::resolve("sparc-linux-gnu").is_err());
-        assert!(BackendMachineTarget::resolve("aarch64-macos-msvc").is_err());
+        assert!(ResolvedTarget::resolve("sparc-linux-gnu").is_err());
+        assert!(ResolvedTarget::resolve("aarch64-macos-msvc").is_err());
     }
 
     #[test]

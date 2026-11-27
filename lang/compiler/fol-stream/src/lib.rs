@@ -31,12 +31,6 @@ pub trait CharacterProvider {
     fn next_char(&mut self) -> Option<(char, Location)>;
 }
 
-/// Stream source trait for converting paths to character providers
-pub trait StreamSource {
-    type Provider: CharacterProvider;
-    fn into_provider(self) -> Result<Self::Provider, StreamError>;
-}
-
 /// Location tracking for characters in source files
 #[derive(Debug, Clone)]
 pub struct Location {

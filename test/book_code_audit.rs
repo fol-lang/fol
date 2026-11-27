@@ -310,7 +310,91 @@ fn the_library_chapter_lists_every_exported_std_routine() {
     );
 }
 
-// There is deliberately no test that every `pkg = {...}` target is quoted:
-// `600_modules/100_import.md` shows an unquoted one on purpose, under the line
-// "Old unquoted targets are invalid and should fail in the parser". A lint for
-// it would report the book's own counter-example as a defect.
+/// The markers that say a `fol` fence is not meant to parse, on the line
+/// directly above it so the claim is visible where the code is:
+///
+/// - design: syntax the chapter describes but the compiler does not accept;
+/// - fragment: a signature listing, a grammar template, or an elided body --
+///   real syntax, shown in a shape that is not a whole program.
+const DESIGN_MARKER: &str = "<!-- fol: design -->";
+const FRAGMENT_MARKER: &str = "<!-- fol: fragment -->";
+
+/// Every ```fol fence, with its opening line number and whether the line
+/// above it carries a marker.
+fn fol_fences(text: &str) -> Vec<(usize, String, bool)> {
+    let lines: Vec<&str> = text.lines().collect();
+    let mut fences = Vec::new();
+    let mut index = 0;
+    while index < lines.len() {
+        if lines[index].trim_end() == "```fol" {
+            let opened = index;
+            let marked =
+                index > 0 && matches!(lines[index - 1].trim(), DESIGN_MARKER | FRAGMENT_MARKER);
+            let mut body = Vec::new();
+            index += 1;
+            while index < lines.len() && lines[index].trim_end() != "```" {
+                body.push(lines[index]);
+                index += 1;
+            }
+            fences.push((opened + 1, body.join("\n"), marked));
+        }
+        index += 1;
+    }
+    fences
+}
+
+fn parses(source: &str) -> bool {
+    let source = fol_stream::Source {
+        call: "book.fol".to_string(),
+        path: "book.fol".to_string(),
+        data: source.to_string(),
+        namespace: String::new(),
+        package: "book".to_string(),
+    };
+    let Ok(mut stream) = fol_stream::FileStream::from_preloaded(vec![source]) else {
+        return false;
+    };
+    let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+    fol_parser::ast::AstParser::new()
+        .parse_script_package(&mut lexer)
+        .is_ok()
+}
+
+/// A `fol` fence is current syntax or says it is not.
+///
+/// A snippet passes when it parses as a file, or as the body of a routine for
+/// statement-level examples. Anything else is design text and must carry
+/// [`DESIGN_MARKER`]; a fence that does neither is the book claiming syntax
+/// the compiler rejects. A marked fence that parses is stale the other way.
+#[test]
+fn every_fol_fence_parses_or_is_marked_as_design() {
+    let root = repo_root();
+    let mut unmarked = Vec::new();
+    let mut stale_markers = Vec::new();
+    for page in book_pages(&root) {
+        let text = std::fs::read_to_string(&page).expect("page should be readable");
+        for (line, body, marked) in fol_fences(&text) {
+            let current = parses(&body)
+                || parses(&format!("fun[] book_snippet(): non = {{\n{body}\n}};\n"))
+                || parses(&format!("fun[] book_snippet(): int = {{\n{body}\n}};\n"));
+            let label = format!("{}:{line}", page_label(&root, &page));
+            match (current, marked) {
+                (false, false) => unmarked.push(label),
+                (true, true) => stale_markers.push(label),
+                _ => {}
+            }
+        }
+    }
+    assert!(
+        unmarked.is_empty(),
+        "{} fol fence(s) do not parse; fix them or put `{DESIGN_MARKER}` or `{FRAGMENT_MARKER}` above the fence:\n{}",
+        unmarked.len(),
+        unmarked.join("\n")
+    );
+    assert!(
+        stale_markers.is_empty(),
+        "{} fence(s) carry a design or fragment marker but parse; drop the marker:\n{}",
+        stale_markers.len(),
+        stale_markers.join("\n")
+    );
+}

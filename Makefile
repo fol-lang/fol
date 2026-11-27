@@ -19,9 +19,11 @@ $(info Project: $(PROJECT_NAME))
 $(info Version: $(CURRENT_VERSION))
 $(info ------------------------------------------)
 
-.PHONY: build b compile c fmt f fmt-changed fmt-check lint run r test t test-network print-version tree tree-test interop-check interop-locked test-interop test-build-actions test-native abi-check test-v4-c test-v4-c-import test-v4-c-handle test-v4-c-callback test-v4-c-buffer test-v4-doc-matrix test-v4-c-shapes test-v4-c-zlib test-v4-linear test-v4-sanitize verify verify-all help h clean docs release
+.PHONY: build b compile c fmt f fmt-changed fmt-check lint run r test t test-network print-version tree tree-test tree-check book-check interop-check interop-locked test-interop test-build-actions test-native abi-check test-v4-c test-v4-c-import test-v4-c-handle test-v4-c-callback test-v4-c-out-record test-v4-c-versioned test-v4-c-jansson test-v4-c-math test-v4-c-buffer test-v4-doc-matrix test-v4-c-shapes test-v4-c-zlib test-v4-c-sqlite test-v4-c-lua test-v4-c-expat test-v4-linear test-v4-sanitize test-v4-sanitize-export test-v4-sanitize-import test-v4-c-platform test-v4-c-roundtrip test-v4-c-release verify verify-all help h clean docs release
 
-SHELL := /bin/bash
+# Resolved rather than hard-coded: NixOS has no /bin/bash, and the dev shell's
+# bash is the one every recipe expects.
+SHELL := $(shell command -v bash 2>/dev/null || echo /bin/bash)
 
 
 build:
@@ -86,6 +88,15 @@ tree-test: tree
 		printf '%s\n' "$$output"; \
 		printf '%s\n' "$$output" | grep -Eq 'Total parses: [1-9][0-9]*; successful parses: [1-9][0-9]*; failed parses: 0;'
 
+# The checked-in bundle must be exactly what the generator writes: a capture
+# added by hand to the bundle and not to its source vanishes on regeneration.
+tree-check: tree-test
+	@git diff --exit-code --stat -- "$(TREE_DIR)" || { echo "the tree-sitter bundle differs from its generator; run 'make tree' and commit the result" >&2; exit 1; }
+
+# The book, built the way `make docs TYPE=mdbook` builds it, as a gate.
+book-check:
+	@$(MAKE) --no-print-directory docs TYPE=mdbook
+
 interop-check:
 	@bash tools/verify-interop-lock.sh
 	@cargo test -p fol-interop -p fol-frontend --no-run
@@ -147,12 +158,22 @@ test-v4-c:
 test-v4-c-import:
 	@cargo test -p fol --test v4_c_import -- --nocapture
 
-# The ASan/UBSan boundary lane. Compiles each checked-in C consumer with
-# sanitizers on and runs it, plus a deliberate-overflow control so the lane
-# cannot pass by not running. Skips with a message when no sanitizer-capable
-# compiler is present.
-test-v4-sanitize:
-	@cargo test -p fol --test v4_c_sanitize -- --nocapture
+# The ASan/UBSan boundary lane, both directions, with leak detection on. Each
+# half has deliberate-violation controls and fails when it ran fewer tests than
+# it owns, so neither can pass by not running. Skips with a message when no
+# sanitizer-capable compiler is present, unless FOL_H7_REQUIRED is set.
+test-v4-sanitize: test-v4-sanitize-export test-v4-sanitize-import
+
+# Export: each checked-in C consumer compiled with sanitizers and linked
+# against the FOL static library.
+test-v4-sanitize-export:
+	@bash tools/sanitize-lane.sh test-v4-sanitize-export 5 cargo test -p fol --test v4_c_sanitize -- --nocapture --skip import_side::
+
+# Import: each hermetic C provider compiled with sanitizers, the FOL program
+# built with `--sanitize address,undefined`, and the run-time `fail_v4_*`
+# negatives asserted to fail for their own reason.
+test-v4-sanitize-import:
+	@bash tools/sanitize-lane.sh test-v4-sanitize-import 4 cargo test -p fol --test v4_c_sanitize import_side:: -- --nocapture
 
 # M7.4's linear resource gate: a handle released two ways, and the three
 # refusals (leak, report-while-holding, one-sided branch) with their reasons.
@@ -265,7 +286,7 @@ print-version:
 
 t: test
 
-verify: fmt-check lint test test-build-actions test-native abi-check test-v4-c test-v4-c-import test-v4-c-handle test-v4-c-callback test-v4-c-out-record test-v4-c-versioned test-v4-c-jansson test-v4-c-math test-v4-c-buffer test-v4-doc-matrix test-v4-c-shapes test-v4-c-zlib test-v4-linear test-v4-sanitize test-v4-c-platform test-v4-c-roundtrip test-v4-c-release interop-check test-interop
+verify: fmt-check lint test test-build-actions test-native abi-check test-v4-c test-v4-c-import test-v4-c-handle test-v4-c-callback test-v4-c-out-record test-v4-c-versioned test-v4-c-jansson test-v4-c-math test-v4-c-buffer test-v4-doc-matrix test-v4-c-shapes test-v4-c-zlib test-v4-c-sqlite test-v4-c-lua test-v4-c-expat test-v4-linear test-v4-sanitize test-v4-c-platform test-v4-c-roundtrip test-v4-c-release interop-check test-interop tree-check book-check
 
 verify-all: verify test-network
 
@@ -283,6 +304,13 @@ help:
 	@echo "  run          Run the main executable"
 	@echo "  tree         Regenerate the checked-in tree-sitter bundle"
 	@echo "  tree-test    Regenerate and run non-empty tree-sitter corpus tests"
+	@echo "  tree-check   tree-test, then fail if the bundle differs from its generator"
+	@echo "  book-check   Build the mdbook book as a gate"
+	@echo "  test-v4-*    One C-boundary lane each (c, c-import, c-handle, c-callback,"
+	@echo "               c-out-record, c-versioned, c-jansson, c-math, c-buffer,"
+	@echo "               doc-matrix, c-shapes, c-zlib, c-sqlite, c-lua, c-expat, linear,"
+	@echo "               sanitize, sanitize-export, sanitize-import, c-platform,"
+	@echo "               c-roundtrip, c-release)"
 	@echo "  interop-check Verify the sibling lock and compile the H7 integration"
 	@echo "  interop-locked Require exact clean sibling revisions and remotes"
 	@echo "  test-interop Run the required Linux/GCC H7 link-and-run smoke"

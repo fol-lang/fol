@@ -124,30 +124,6 @@ impl AstParser {
                         break;
                     }
                 }
-                KEYWORD::Symbol(SYMBOL::Colon) => {
-                    let next_key = self.next_significant_key_from_window(tokens);
-                    if matches!(next_key, Some(KEYWORD::Symbol(SYMBOL::SquarO))) {
-                        node = self.attach_leading_comments(
-                            self.parse_prefix_availability_expression(tokens, node)?,
-                            leading_comments,
-                        );
-                    } else if matches!(
-                        node,
-                        AstNode::IndexAccess { .. }
-                            | AstNode::SliceAccess { .. }
-                            | AstNode::PatternAccess { .. }
-                    ) {
-                        let _ = tokens.bump();
-                        node = self.attach_leading_comments(
-                            AstNode::AvailabilityAccess {
-                                target: Box::new(node),
-                            },
-                            leading_comments,
-                        );
-                    } else {
-                        break;
-                    }
-                }
                 KEYWORD::Symbol(SYMBOL::Bang) => {
                     // Postfix `value!` shell unwrap is removed (V3: no raw symbols
                     // on values — use `[uwp]value`). A `!` here is not a postfix

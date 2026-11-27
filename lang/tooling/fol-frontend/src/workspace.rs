@@ -42,19 +42,6 @@ impl FrontendWorkspace {
         }
     }
 
-    pub fn with_members(root: WorkspaceRoot, member_paths: &[PathBuf]) -> FrontendResult<Self> {
-        Ok(Self {
-            members: enumerate_member_packages(&root, member_paths)?,
-            build_root: default_build_root(&root.root),
-            cache_root: default_cache_root(&root.root),
-            git_cache_root: default_git_cache_root(&root.root),
-            install_prefix: default_install_prefix(&root.root),
-            root,
-            std_root_override: None,
-            package_store_root_override: None,
-        })
-    }
-
     pub fn from_config(
         root: WorkspaceRoot,
         config: &FrontendWorkspaceConfig,

@@ -560,11 +560,11 @@ impl AstParser {
             }
 
             let option = match token.con().trim() {
-                "+" | "pub" | "exp" | "export" => TypeOption::Export,
-                "-" | "hid" | "hidden" => TypeOption::Hidden,
+                "+" | "exp" => TypeOption::Export,
+                "-" | "hid" => TypeOption::Hidden,
                 "set" => TypeOption::Set,
                 "get" => TypeOption::Get,
-                "nothing" | "non" => TypeOption::Nothing,
+                "non" => TypeOption::Nothing,
                 "ext" => TypeOption::Extension,
                 "ali" => TypeOption::Alias,
                 _ => {

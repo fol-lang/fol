@@ -59,10 +59,6 @@ impl<T, E> FolRecover<T, E> {
         }
     }
 
-    pub fn into_result(self) -> Result<T, E> {
-        self.into()
-    }
-
     pub fn as_ref(&self) -> FolRecover<&T, &E> {
         match self {
             Self::Ok(value) => FolRecover::Ok(value),
@@ -372,6 +368,195 @@ mod abi_split_tests {
 
         let err: FolRecover<i64, i64> = FolRecover::Err(9);
         assert_eq!(split_recoverable(err), Err(9));
+    }
+}
+
+/// The next token an exported handle registry issues. Zero is never issued.
+static NEXT_EXPORTED_HANDLE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(1);
+
+/// The live values of one exported handle domain, keyed by the token C holds.
+///
+/// Tokens are issued once per library and never reused: a released, forged, or
+/// other-domain token finds nothing. Addresses are stored complemented: a leak
+/// checker scanning this table finds no pointer to an unreleased value.
+pub struct ExportedHandles<T> {
+    live: std::sync::Mutex<std::collections::BTreeMap<usize, ExportedSlot>>,
+    domain: core::marker::PhantomData<fn() -> T>,
+}
+
+struct ExportedSlot {
+    hidden_address: usize,
+    loans: usize,
+}
+
+impl<T> Default for ExportedHandles<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> ExportedHandles<T> {
+    pub const fn new() -> Self {
+        Self {
+            live: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            domain: core::marker::PhantomData,
+        }
+    }
+
+    fn slots(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<usize, ExportedSlot>> {
+        self.live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Box `value` and return its new token, or `None` once tokens run out.
+    pub fn adopt(&self, value: T) -> Option<*mut core::ffi::c_void> {
+        let token = NEXT_EXPORTED_HANDLE
+            .fetch_update(
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+                |next| next.checked_add(1),
+            )
+            .ok()?;
+        let address = Box::into_raw(Box::new(value)).expose_provenance();
+        self.slots().insert(
+            token,
+            ExportedSlot {
+                hidden_address: !address,
+                loans: 0,
+            },
+        );
+        Some(core::ptr::without_provenance_mut(token))
+    }
+
+    /// Lend the value behind `token` until the loan drops, or `None` if not live.
+    ///
+    /// # Safety
+    ///
+    /// No other thread uses a value of this domain while the loan is held,
+    /// unless `T` may be shared between threads.
+    pub unsafe fn lend(&self, token: *mut core::ffi::c_void) -> Option<ExportedHandleLoan<'_, T>> {
+        let mut slots = self.slots();
+        let slot = slots.get_mut(&token.addr())?;
+        slot.loans += 1;
+        Some(ExportedHandleLoan {
+            handles: self,
+            token: token.addr(),
+            value: core::ptr::with_exposed_provenance::<T>(!slot.hidden_address),
+        })
+    }
+
+    /// Take the value behind `token` back, or `None` if not live or still lent.
+    ///
+    /// # Safety
+    ///
+    /// The value is not moved to another thread unless `T` may be sent.
+    pub unsafe fn take(&self, token: *mut core::ffi::c_void) -> Option<T> {
+        let mut slots = self.slots();
+        if slots.get(&token.addr())?.loans != 0 {
+            return None;
+        }
+        let slot = slots.remove(&token.addr())?;
+        drop(slots);
+        // SAFETY: the slot held the only record of a `Box<T>` that `adopt`
+        // leaked, and removing it under the lock makes this the only take.
+        let value = unsafe {
+            Box::from_raw(core::ptr::with_exposed_provenance_mut::<T>(
+                !slot.hidden_address,
+            ))
+        };
+        Some(*value)
+    }
+}
+
+/// A shared borrow of one live exported handle; releasing it is refused meanwhile.
+pub struct ExportedHandleLoan<'a, T> {
+    handles: &'a ExportedHandles<T>,
+    token: usize,
+    value: *const T,
+}
+
+impl<T> ExportedHandleLoan<'_, T> {
+    pub fn value(&self) -> &T {
+        // SAFETY: the slot counts this loan, so `take` refuses to free the
+        // value until the loan drops.
+        unsafe { &*self.value }
+    }
+}
+
+impl<T> Drop for ExportedHandleLoan<'_, T> {
+    fn drop(&mut self) {
+        if let Some(slot) = self.handles.slots().get_mut(&self.token) {
+            slot.loans -= 1;
+        }
+    }
+}
+
+#[cfg(test)]
+mod exported_handle_tests {
+    use super::ExportedHandles;
+
+    #[test]
+    fn a_taken_handle_is_refused_on_every_later_use() {
+        let handles = ExportedHandles::<String>::new();
+        let token = handles.adopt("open".to_string()).expect("a token");
+        assert!(!token.is_null());
+        assert_eq!(
+            unsafe { handles.lend(token) }.map(|loan| loan.value().clone()),
+            Some("open".to_string())
+        );
+        assert_eq!(unsafe { handles.take(token) }, Some("open".to_string()));
+        assert!(unsafe { handles.take(token) }.is_none());
+        assert!(unsafe { handles.lend(token) }.is_none());
+    }
+
+    #[test]
+    fn tokens_are_never_reissued_across_domains_or_releases() {
+        let first = ExportedHandles::<u8>::new();
+        let second = ExportedHandles::<u8>::new();
+        let released = first.adopt(1).expect("a token");
+        assert_eq!(unsafe { first.take(released) }, Some(1));
+        let fresh = first.adopt(2).expect("a token");
+        let other = second.adopt(3).expect("a token");
+        assert_ne!(released, fresh);
+        assert!(unsafe { first.take(released) }.is_none());
+        assert!(unsafe { second.take(fresh) }.is_none());
+        assert!(unsafe { first.take(other) }.is_none());
+        assert!(unsafe { first.take(core::ptr::null_mut()) }.is_none());
+        assert_eq!(unsafe { first.take(fresh) }, Some(2));
+        assert_eq!(unsafe { second.take(other) }, Some(3));
+    }
+
+    #[test]
+    fn a_lent_handle_cannot_be_taken_until_every_loan_ends() {
+        let handles = ExportedHandles::<u32>::new();
+        let token = handles.adopt(7).expect("a token");
+        let outer = unsafe { handles.lend(token) }.expect("a loan");
+        let inner = unsafe { handles.lend(token) }.expect("a nested loan");
+        assert!(unsafe { handles.take(token) }.is_none());
+        drop(inner);
+        assert!(unsafe { handles.take(token) }.is_none());
+        assert_eq!(*outer.value(), 7);
+        drop(outer);
+        assert_eq!(unsafe { handles.take(token) }, Some(7));
+    }
+
+    #[test]
+    fn the_table_keeps_no_plain_address_of_a_live_value() {
+        let handles = ExportedHandles::<u64>::new();
+        let token = handles.adopt(11).expect("a token");
+        let address = unsafe { handles.lend(token) }
+            .map(|loan| loan.value() as *const u64 as usize)
+            .expect("a loan");
+        let stored: Vec<usize> = handles
+            .slots()
+            .values()
+            .map(|slot| slot.hidden_address)
+            .collect();
+        assert!(!stored.contains(&address));
+        assert_ne!(token.addr(), address);
+        assert_eq!(unsafe { handles.take(token) }, Some(11));
     }
 }
 

@@ -44,10 +44,13 @@ pub(crate) fn hydrate_c_import_symbol_types(
             // The resolver declined to mount it, which it already reported.
             continue;
         };
+        // Every symbol but the enumerators, which are typed from their
+        // bindings below.
         let symbols: BTreeMap<String, SymbolId> = typed
             .resolved()
             .symbols_in_scope(scope_id)
             .iter()
+            .filter(|symbol| typed.resolved().foreign_constant(symbol.id).is_none())
             .map(|symbol| (symbol.name.clone(), symbol.id))
             .collect();
 
@@ -108,6 +111,34 @@ pub(crate) fn hydrate_c_import_symbol_types(
                         // C has neither, and inventing one would let a caller
                         // omit an argument the provider requires.
                         symbol.param_defaults = vec![None; routine.call_parameters().len()];
+                    }
+                }
+                Err(error) => errors.push(error),
+            }
+        }
+
+        // Each enumerator is a value of its enum's storage scalar, which is
+        // also the type every routine taking that enum declares.
+        let constants: Vec<(SymbolId, String)> = typed
+            .resolved()
+            .foreign_constants()
+            .filter(|(_, binding)| binding.alias == interface.alias)
+            .map(|(symbol_id, binding)| (symbol_id, binding.name.clone()))
+            .collect();
+        for (symbol_id, name) in constants {
+            let Some(constant) = interface.constants.get(&name) else {
+                continue;
+            };
+            match checked_type_for(
+                typed,
+                &interface.alias,
+                &interface.types,
+                constant.type_id,
+                &format!("imported constant {name:?}"),
+            ) {
+                Ok(type_id) => {
+                    if let Some(symbol) = typed.typed_symbol_mut(symbol_id) {
+                        symbol.declared_type = Some(type_id);
                     }
                 }
                 Err(error) => errors.push(error),
@@ -555,6 +586,10 @@ mod tests {
     use fol_resolver::model::ResolvedProgram;
 
     fn empty_program() -> TypedProgram {
+        program_with(scalar_interface())
+    }
+
+    fn program_with(interface: ImportedInterface) -> TypedProgram {
         let parsed = fol_parser::ast::ParsedPackage {
             package: "demo".to_string(),
             source_units: vec![fol_parser::ast::ParsedSourceUnit {
@@ -567,7 +602,7 @@ mod tests {
             syntax_index: Default::default(),
         };
         let mut resolved = ResolvedProgram::new(parsed);
-        fol_resolver::inject_c_import_namespaces(&mut resolved, &[scalar_interface()]);
+        fol_resolver::inject_c_import_namespaces(&mut resolved, &[interface]);
         TypedProgram::from_resolved(resolved)
     }
 
@@ -586,6 +621,7 @@ mod tests {
         ImportedInterface {
             alias: "c_math".to_string(),
             type_aliases: Default::default(),
+            constants: Default::default(),
             target: fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-gnu")
                 .expect("certified target"),
             types,
@@ -766,5 +802,42 @@ mod tests {
         // The resolver reports its own failure; this pass must not report a
         // second, confusing one for the same cause.
         assert!(hydrate_c_import_symbol_types(&mut typed, &[absent]).is_ok());
+    }
+
+    #[test]
+    fn an_enumerator_is_typed_at_its_enums_storage_scalar() {
+        let mut interface = scalar_interface();
+        let u32_id = interface.types.intern_int(fol_types::IntWidth::U32);
+        interface.constants.insert(
+            "BLUE".to_string(),
+            fol_abi::ImportedConstant {
+                type_id: u32_id,
+                value: 9,
+            },
+        );
+        let mut typed = program_with(interface.clone());
+        hydrate_c_import_symbol_types(&mut typed, &[interface]).expect("hydration");
+
+        let scope = typed
+            .resolved()
+            .c_import_scope("c_math")
+            .expect("namespace");
+        let blue = typed
+            .resolved()
+            .symbols_in_scope(scope)
+            .into_iter()
+            .find(|symbol| symbol.name == "BLUE")
+            .expect("the enumerator should be mounted");
+        assert_eq!(blue.kind, SymbolKind::ValueBinding);
+        let declared = typed
+            .typed_symbol(blue.id)
+            .and_then(|symbol| symbol.declared_type)
+            .expect("a hydrated enumerator has a declared type");
+        assert_eq!(
+            typed.type_table().get(declared),
+            Some(&CheckedType::Builtin(BuiltinType::Int(
+                fol_types::IntWidth::U32
+            )))
+        );
     }
 }

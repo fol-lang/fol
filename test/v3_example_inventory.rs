@@ -29,19 +29,6 @@ macro_rules! v3_failure {
     };
 }
 
-macro_rules! v3_failure_codes {
-    ($path:literal, $code:literal, $lsp_code:literal, $message:literal, $needs_std:literal, $related:literal) => {
-        V3FailureExample {
-            path: $path,
-            code: $code,
-            lsp_code: $lsp_code,
-            message_contains: $message,
-            needs_std: $needs_std,
-            expect_related_site: $related,
-        }
-    };
-}
-
 pub(crate) type V3NavigationProbe = (&'static str, &'static str, usize, Option<u32>);
 
 pub(crate) const V3_MEM_M1_POSITIVES: &[V3PositiveExample] = &[
@@ -604,7 +591,7 @@ pub(crate) const V3_PROC_M1_FAILURES: &[V3FailureExample] = &[
     v3_failure!(
         "examples/fail_proc_spawn_indirect_m1",
         "T1002",
-        "spawn requires a direct call to a named routine declaration in V3",
+        "spawn requires a direct call to a named routine declaration",
         true,
         false
     ),
@@ -684,14 +671,6 @@ pub(crate) const V3_PROC_M3_FAILURES: &[V3FailureExample] = &[
         true,
         false
     ),
-    v3_failure_codes!(
-        "examples/fail_proc_select_old_form_m3",
-        "P1001",
-        "P1001",
-        "old select(channel as binding) form is not supported",
-        true,
-        false
-    ),
     v3_failure!(
         "examples/fail_proc_select_in_core_m3",
         "T1002",
@@ -710,14 +689,6 @@ pub(crate) const V3_PROC_M3_FAILURES: &[V3FailureExample] = &[
         "examples/fail_proc_select_empty_m3",
         "T1001",
         "blocking select requires at least one channel arm",
-        true,
-        false
-    ),
-    v3_failure_codes!(
-        "examples/fail_proc_mutex_double_paren_m3",
-        "P1001",
-        "P1001",
-        "Expected generic parameter name",
         true,
         false
     ),
@@ -839,7 +810,7 @@ pub(crate) const V3_PROC_M4_FAILURES: &[V3FailureExample] = &[
     v3_failure!(
         "examples/fail_proc_async_indirect_m4",
         "T1002",
-        "async requires a direct call to a named routine declaration in V3",
+        "async requires a direct call to a named routine declaration",
         true,
         false
     ),

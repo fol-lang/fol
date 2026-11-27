@@ -81,7 +81,8 @@ pub enum ContainerType {
 /// Literal values
 #[derive(Debug, Clone, PartialEq)]
 pub enum Literal {
-    Integer(i64),
+    /// The magnitude; a negative constant is unary minus over it.
+    Integer(u128),
     Float(f64),
     String(String),
     Character(char),
@@ -117,7 +118,6 @@ pub enum BinaryOperator {
     In,
     Has,
     Is,
-    As,
     Pipe,
     PipeOr,
 }
@@ -129,7 +129,6 @@ pub enum UnaryOperator {
     Not,
     Ref,
     Deref,
-    BorrowFrom,
     GiveBack,
     Unwrap,
 }
@@ -137,17 +136,16 @@ pub enum UnaryOperator {
 /// Canonical ownership operations for the V3 prefix option-expression grammar
 /// (`[mov]value`, `[cpy]value`, `[cln]value`, `[bor]place`, `[mut, bor]place`,
 /// `[new, mov]value`, `[new, cln]value`, `[weak]shared`, `[upg]weak`,
-/// `[fin]value`). Long aliases (`move`, `copy`, `clone`, `borrow`) normalize to
-/// the same value; the formatter emits the canonical short spelling.
+/// `[fin]value`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnershipOption {
-    /// `mov` / `move` — transfer the owned value, invalidating the source.
+    /// `mov` — transfer the owned value, invalidating the source.
     Move,
-    /// `cpy` / `copy` — duplicate a `copy` value; the source stays usable.
+    /// `cpy` — duplicate a `copy` value; the source stays usable.
     Copy,
-    /// `cln` / `clone` — create an independent `clone`; the source stays usable.
+    /// `cln` — create an independent `clone`; the source stays usable.
     Clone,
-    /// `bor` / `borrow` — create a shared loan.
+    /// `bor` — create a shared loan.
     Borrow,
     /// `mut` — combine with `bor` for an exclusive mutable loan.
     Mutable,
@@ -162,13 +160,13 @@ pub enum OwnershipOption {
 }
 
 impl OwnershipOption {
-    /// Map an option spelling (canonical or long alias) to its operation.
+    /// Map an option spelling to its operation.
     pub fn from_keyword(keyword: &str) -> Option<Self> {
         Some(match keyword {
-            "mov" | "move" => Self::Move,
-            "cpy" | "copy" => Self::Copy,
-            "cln" | "clone" => Self::Clone,
-            "bor" | "borrow" => Self::Borrow,
+            "mov" => Self::Move,
+            "cpy" => Self::Copy,
+            "cln" => Self::Clone,
+            "bor" => Self::Borrow,
             "mut" => Self::Mutable,
             "new" => Self::New,
             "weak" => Self::Weak,

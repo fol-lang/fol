@@ -1,5 +1,5 @@
 use crate::TypecheckCapabilityModel;
-use fol_intrinsics::{intrinsic_registry, IntrinsicStatus, IntrinsicSurface};
+use fol_intrinsics::{intrinsic_registry, IntrinsicSurface};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EditorIntrinsicInfo {
@@ -107,7 +107,6 @@ pub fn editor_source_kind_names() -> &'static [&'static str] {
 pub fn editor_implemented_intrinsics() -> Vec<EditorIntrinsicInfo> {
     intrinsic_registry()
         .iter()
-        .filter(|entry| entry.status == IntrinsicStatus::Implemented)
         .map(|entry| EditorIntrinsicInfo {
             name: entry.name,
             surface: entry.surface,
@@ -210,7 +209,7 @@ mod tests {
         EditorProcessorKeywordContext, EditorTypeFamily,
     };
     use crate::TypecheckCapabilityModel;
-    use fol_intrinsics::{intrinsic_registry, IntrinsicStatus, IntrinsicSurface};
+    use fol_intrinsics::{intrinsic_registry, IntrinsicSurface};
 
     #[test]
     fn editor_metadata_api_exposes_nonempty_language_facts() {
@@ -304,7 +303,6 @@ mod tests {
         from_editor.sort_by_key(|info| (info.name, format!("{:?}", info.surface)));
         let mut from_registry: Vec<_> = intrinsic_registry()
             .iter()
-            .filter(|entry| entry.status == IntrinsicStatus::Implemented)
             .map(|entry| EditorIntrinsicInfo {
                 name: entry.name,
                 surface: entry.surface,

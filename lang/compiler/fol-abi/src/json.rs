@@ -26,7 +26,11 @@ impl JsonValue {
     /// Parse one complete JSON document.
     pub fn parse(text: &str) -> Result<Self, JsonError> {
         let bytes = text.as_bytes();
-        let mut reader = Reader { bytes, offset: 0 };
+        let mut reader = Reader {
+            bytes,
+            offset: 0,
+            depth: 0,
+        };
         reader.skip_whitespace();
         let value = reader.read_value()?;
         reader.skip_whitespace();
@@ -145,6 +149,9 @@ pub enum JsonError {
         field: String,
         expected: &'static str,
     },
+    TooDeep {
+        offset: usize,
+    },
 }
 
 impl std::fmt::Display for JsonError {
@@ -170,6 +177,10 @@ impl std::fmt::Display for JsonError {
             Self::WrongType { field, expected } => {
                 write!(f, "field '{field}' must be {expected}")
             }
+            Self::TooDeep { offset } => write!(
+                f,
+                "byte {offset}: nested more than {MAX_JSON_DEPTH} levels deep"
+            ),
         }
     }
 }
@@ -179,7 +190,13 @@ impl std::error::Error for JsonError {}
 struct Reader<'a> {
     bytes: &'a [u8],
     offset: usize,
+    /// Open arrays and objects. The reader recurses once per level, so an
+    /// unbounded `[[[[...` would exhaust the stack instead of failing.
+    depth: usize,
 }
+
+/// Deeper than any manifest FOL writes, and far below what overflows a stack.
+const MAX_JSON_DEPTH: usize = 128;
 
 impl Reader<'_> {
     fn skip_whitespace(&mut self) {
@@ -215,8 +232,21 @@ impl Reader<'_> {
 
     fn read_value(&mut self) -> Result<JsonValue, JsonError> {
         match self.peek()? {
-            b'{' => self.read_object(),
-            b'[' => self.read_array(),
+            b'{' | b'[' => {
+                if self.depth == MAX_JSON_DEPTH {
+                    return Err(JsonError::TooDeep {
+                        offset: self.offset,
+                    });
+                }
+                self.depth += 1;
+                let value = if self.peek()? == b'{' {
+                    self.read_object()
+                } else {
+                    self.read_array()
+                };
+                self.depth -= 1;
+                value
+            }
             b'"' => Ok(JsonValue::String(self.read_string()?)),
             b't' => self.read_literal("true").map(|()| JsonValue::Bool(true)),
             b'f' => self.read_literal("false").map(|()| JsonValue::Bool(false)),
@@ -516,5 +546,25 @@ mod tests {
         assert_eq!(value.integer_field("max").expect("max"), i64::MAX);
         assert_eq!(value.integer_field("zero").expect("zero"), 0);
         assert_eq!(value.integer_field("neg").expect("neg"), -1);
+    }
+}
+
+#[cfg(test)]
+mod depth_tests {
+    use super::{JsonError, JsonValue, MAX_JSON_DEPTH};
+
+    #[test]
+    fn nesting_past_the_limit_is_an_error_rather_than_a_stack_overflow() {
+        let hostile = "[".repeat(100_000);
+        assert!(matches!(
+            JsonValue::parse(&hostile),
+            Err(JsonError::TooDeep { .. })
+        ));
+        let deep_enough = format!(
+            "{}{}",
+            "[".repeat(MAX_JSON_DEPTH),
+            "]".repeat(MAX_JSON_DEPTH)
+        );
+        assert!(JsonValue::parse(&deep_enough).is_ok());
     }
 }

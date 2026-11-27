@@ -492,8 +492,14 @@ fn translate_checked_type(
             raw,
             mutable,
         } => {
+            // A pointer to a declared type is a nominal reference, which is what
+            // lets a record point at itself. A generic parameter is not a
+            // declaration: naming it would hide it from monomorphization and
+            // leave `T` for the backend to find no declaration behind.
             let target = match program.type_table().get(target).cloned() {
-                Some(CheckedType::Declared { symbol, name, .. }) => {
+                Some(CheckedType::Declared {
+                    symbol, name, kind, ..
+                }) if kind != DeclaredTypeKind::GenericParameter => {
                     lowered_types.intern(LoweredType::Named {
                         package: package_identity.clone(),
                         symbol,

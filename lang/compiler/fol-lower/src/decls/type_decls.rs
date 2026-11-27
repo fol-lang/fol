@@ -984,7 +984,9 @@ pub(super) fn lower_global_decl(
         literal: &fol_parser::ast::Literal,
     ) -> Option<crate::control::LoweredOperand> {
         Some(match literal {
-            fol_parser::ast::Literal::Integer(value) => crate::control::LoweredOperand::Int(*value),
+            fol_parser::ast::Literal::Integer(value) => {
+                crate::control::LoweredOperand::integer(*value)
+            }
             fol_parser::ast::Literal::Float(value) => {
                 crate::control::LoweredOperand::Float(value.to_bits())
             }
@@ -1004,7 +1006,7 @@ pub(super) fn lower_global_decl(
         LoweringError::with_kind(
             LoweringErrorKind::Unsupported,
             format!(
-                "global binding '{name}' requires a literal initializer (a scalar, or a record of scalars) in V3; construct other values inside a routine"
+                "global binding '{name}' requires a literal initializer (a scalar, or a record of scalars); construct other values inside a routine"
             ),
         )
     };
@@ -1033,20 +1035,10 @@ pub(super) fn lower_global_decl(
         }
     }
     let apply_sign = move |operand: crate::control::LoweredOperand| {
-        if !negated {
-            return operand;
-        }
-        match operand {
-            crate::control::LoweredOperand::Int(value) => {
-                crate::control::LoweredOperand::Int(-value)
-            }
-            // Rebuilt from the negated value rather than by flipping the sign
-            // bit, so `-0.0` and the subnormals come out exactly as Rust would
-            // compute them.
-            crate::control::LoweredOperand::Float(bits) => {
-                crate::control::LoweredOperand::Float((-f64::from_bits(bits)).to_bits())
-            }
-            other => other,
+        if negated {
+            operand.negated()
+        } else {
+            operand
         }
     };
     let initializer = match stripped {
@@ -1080,30 +1072,40 @@ pub(super) fn lower_global_decl(
                 typed_package
                     .program
                     .resolved()
-                    .references
-                    .iter()
-                    .find(|candidate| candidate.syntax_id == Some(syntax_id))
+                    .references_at(syntax_id)
+                    .next()
                     .and_then(|candidate| candidate.resolved)
             });
             let Some(referenced) = referenced else {
                 return Err(unsupported_initializer());
             };
-            let (identity, origin_symbol) = typed_package
+            // A C enumerator initializes the global with its value.
+            if let Some(constant) = typed_package
                 .program
                 .resolved()
-                .symbol(referenced)
-                .and_then(|symbol| symbol.mounted_from.as_ref())
-                .map(|provenance| {
-                    (
-                        provenance.package_identity.clone(),
-                        provenance.foreign_symbol,
-                    )
+                .foreign_constant(referenced)
+            {
+                Some(crate::model::LoweredGlobalInit::Operand(
+                    crate::control::LoweredOperand::Int(constant.value),
+                ))
+            } else {
+                let (identity, origin_symbol) = typed_package
+                    .program
+                    .resolved()
+                    .symbol(referenced)
+                    .and_then(|symbol| symbol.mounted_from.as_ref())
+                    .map(|provenance| {
+                        (
+                            provenance.package_identity.clone(),
+                            provenance.foreign_symbol,
+                        )
+                    })
+                    .unwrap_or_else(|| (lowered_package.identity.clone(), referenced));
+                Some(crate::model::LoweredGlobalInit::GlobalRef {
+                    package: identity,
+                    symbol: origin_symbol,
                 })
-                .unwrap_or_else(|| (lowered_package.identity.clone(), referenced));
-            Some(crate::model::LoweredGlobalInit::GlobalRef {
-                package: identity,
-                symbol: origin_symbol,
-            })
+            }
         }
         Some(_) => {
             return Err(unsupported_initializer());

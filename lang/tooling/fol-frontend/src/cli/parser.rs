@@ -1134,6 +1134,7 @@ fn parse_test_command(
                 "--optimize" => {
                     cmd.options.build_optimize = Some(cursor.take_value(&token, "optimize")?)
                 }
+                "--sanitize" => cmd.options.sanitize = Some(cursor.take_value(&token, "sanitize")?),
                 "--build-option" => cmd
                     .options
                     .build_options
@@ -1821,6 +1822,7 @@ fn parse_build_flag(
         "--step" => step.step = Some(cursor.take_value(token, "step")?),
         "--target" => options.build_target = Some(cursor.take_value(token, "target")?),
         "--optimize" => options.build_optimize = Some(cursor.take_value(token, "optimize")?),
+        "--sanitize" => options.sanitize = Some(cursor.take_value(token, "sanitize")?),
         "--build-option" => options
             .build_options
             .push(cursor.take_value(token, "build-option")?),

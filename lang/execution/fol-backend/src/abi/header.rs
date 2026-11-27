@@ -65,7 +65,13 @@ fn render_handle_definitions(table: &fol_abi::AbiTypeTable) -> String {
     let mut out = String::from(
         "/* Opaque resources this library owns. Each is declared and never\n \
          * defined: hold the pointer, hand it back, and release it through the\n \
-         * routine paired with it. */\n",
+         * routine paired with it, using each handle from one thread at a time.\n \
+         *\n \
+         * A handle that is NULL, already released, never produced by this\n \
+         * library, or still lent to a running call when a releasing call\n \
+         * arrives is refused with FOL_STATUS_INVALID_ARGUMENT, and nothing\n \
+         * behind it is touched. A handle never released is a leak that\n \
+         * LeakSanitizer reports against its producing routine. */\n",
     );
     for domain in domains {
         let name = c_handle_name(domain);
@@ -100,6 +106,7 @@ fn c_tag_constant(entry: &str, variant: &str) -> String {
 fn render_entry_definition(
     table: &AbiTypeTable,
     name: &str,
+    tag: fol_types::IntWidth,
     variants: &[fol_abi::AbiVariant],
 ) -> String {
     let mut out = String::new();
@@ -124,7 +131,13 @@ fn render_entry_definition(
         .filter(|variant| variant.payload.is_some())
         .collect();
 
-    out.push_str(&format!("typedef struct {{\n    {tag_name} tag;\n"));
+    // The tag member is the fixed-width integer the model records, not the
+    // enum type: a C enum's underlying type is the compiler's choice, and the
+    // discriminant's width is part of the ABI. The enum names the values.
+    let tag_c_type = fol_abi::AbiScalar::Int(tag).c_type();
+    out.push_str(&format!(
+        "typedef struct {{\n    {tag_c_type} tag; /* one of {tag_name} */\n"
+    ));
     if payloads.is_empty() {
         // A tag-only entry gets no union member: an empty union is not C.
         out.push_str("    /* Every variant is tag-only, so there is no payload. */\n");
@@ -140,7 +153,11 @@ fn render_entry_definition(
         }
         out.push_str("    } payload;\n");
     }
-    out.push_str(&format!("}} {struct_name};\n\n"));
+    out.push_str(&format!("}} {struct_name};\n"));
+    let tag_bytes = tag.bits().map_or(4, |bits| bits / 8);
+    out.push_str(&format!(
+        "_Static_assert(sizeof((({struct_name} *)0)->tag) == {tag_bytes}, \"FOL and C disagree on the width of {struct_name}'s tag\");\n\n"
+    ));
     out
 }
 
@@ -162,8 +179,13 @@ pub fn c_struct_name(record: &str) -> String {
 fn render_record_definitions(table: &AbiTypeTable) -> String {
     let mut out = String::new();
     for (type_id, ty) in table.iter() {
-        if let AbiType::Entry { name, variants, .. } = ty {
-            out.push_str(&render_entry_definition(table, name, variants));
+        if let AbiType::Entry {
+            name,
+            tag,
+            variants,
+        } = ty
+        {
+            out.push_str(&render_entry_definition(table, name, *tag, variants));
             continue;
         }
         let AbiType::Record { name, fields, .. } = ty else {

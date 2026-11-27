@@ -3,7 +3,7 @@ use super::super::{
     BuildEvaluationOperationKind, BuildEvaluationRequest,
 };
 use crate::artifact::BuildArtifactFolModel;
-use crate::option::{BuildOptimizeMode, BuildTargetTriple};
+use crate::option::{BuildOptimizeMode, ResolvedTarget};
 use crate::runtime::{BuildRuntimeDependencyQueryKind, BuildRuntimeGeneratedFileKind};
 use std::{fs, path::PathBuf};
 
@@ -905,7 +905,7 @@ fn build_source_evaluator_resolves_deferred_artifact_option_values_into_runtime_
         package_root: package_root.display().to_string(),
         inputs: BuildEvaluationInputs {
             working_directory: package_root.display().to_string(),
-            target: BuildTargetTriple::parse("x86_64-linux-gnu"),
+            target: ResolvedTarget::parse("x86_64-linux-gnu"),
             optimize: BuildOptimizeMode::parse("release-fast"),
             ..BuildEvaluationInputs::default()
         },
@@ -944,7 +944,7 @@ fn build_source_evaluator_applies_build_inputs_and_option_overrides_to_artifact_
     let (package_root, build_path) = temp_build_package(source);
     let mut inputs = BuildEvaluationInputs {
         working_directory: package_root.display().to_string(),
-        target: BuildTargetTriple::parse("aarch64-macos-gnu"),
+        target: ResolvedTarget::parse("aarch64-macos-gnu"),
         optimize: BuildOptimizeMode::parse("release-small"),
         ..BuildEvaluationInputs::default()
     };
@@ -1047,7 +1047,7 @@ fn explicit_cli_target_and_optimize_override_literal_artifact_values() {
         package_root: package_root.display().to_string(),
         inputs: BuildEvaluationInputs {
             working_directory: package_root.display().to_string(),
-            target: BuildTargetTriple::parse("x86_64-linux-musl"),
+            target: ResolvedTarget::parse("x86_64-linux-musl"),
             optimize: Some(BuildOptimizeMode::ReleaseSmall),
             ..BuildEvaluationInputs::default()
         },

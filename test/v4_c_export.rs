@@ -183,7 +183,7 @@ fn run_consumer(cc: &str, prefix: &Path, library: &Path, shared: bool) -> String
 #[test]
 fn c_calls_every_scalar_export_through_a_static_library() {
     let Some(cc) = c_compiler() else {
-        eprintln!("skipping: no C compiler on PATH");
+        fol_testkit::skip("no C compiler on PATH");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_c_static");
@@ -201,7 +201,7 @@ fn c_calls_every_scalar_export_through_a_static_library() {
 #[test]
 fn c_calls_the_same_api_through_a_shared_library() {
     let Some(cc) = c_compiler() else {
-        eprintln!("skipping: no C compiler on PATH");
+        fol_testkit::skip("no C compiler on PATH");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_c_shared");
@@ -213,6 +213,272 @@ fn c_calls_the_same_api_through_a_shared_library() {
 
     let stdout = run_consumer(&cc, &prefix, &library, true);
     assert!(stdout.contains("all scalar exports ok"), "got: {stdout}");
+}
+
+/// Build the handle example as `kind` and return its install prefix.
+fn build_handle_library(fixture: &Path, kind: &str) -> PathBuf {
+    let root = fixture.join(format!("handle_{kind}"));
+    copy_dir(&repo_root().join("examples/v4_c_export_handle"), &root);
+    let build = root.join("build.fol");
+    let text = std::fs::read_to_string(&build).expect("build.fol should be readable");
+    std::fs::write(&build, text.replace("add_static_lib", kind))
+        .expect("build.fol should be writable");
+
+    let output = Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["code", "build", "--package-store-root"])
+        .arg(store_root())
+        .current_dir(&root)
+        .output()
+        .expect("the build should run");
+    assert!(
+        output.status.success(),
+        "the handle example failed to build as {kind}:\n{}",
+        strip_ansi(&format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ))
+    );
+    root.join(".fol/install")
+}
+
+/// How a handle consumer is linked.
+#[derive(Clone, Copy)]
+enum HandleLink {
+    Static,
+    Shared,
+    Sanitized,
+}
+
+/// Compile one of the handle example's C consumers against an installed prefix.
+fn link_handle_consumer(cc: &str, prefix: &Path, consumer: &str, link: HandleLink, binary: &Path) {
+    let source = repo_root()
+        .join("examples/v4_c_export_handle")
+        .join(consumer);
+    let lib_dir = prefix.join("lib");
+    let mut command = Command::new(cc);
+    command
+        .args(["-std=c11", "-g", "-Wall", "-Wextra", "-Werror", "-I"])
+        .arg(prefix.join("include"));
+    match link {
+        HandleLink::Static => {
+            command
+                .arg(&source)
+                .arg(lib_dir.join("libv4_c_export_handle.a"))
+                .args(["-lpthread", "-ldl", "-lm"]);
+        }
+        HandleLink::Shared => {
+            command
+                .arg(&source)
+                .arg(lib_dir.join("libv4_c_export_handle.so"))
+                .arg(format!("-Wl,-rpath,{}", lib_dir.display()));
+        }
+        HandleLink::Sanitized => {
+            command
+                .arg("-fsanitize=address,undefined")
+                .arg(&source)
+                .arg(lib_dir.join("libv4_c_export_handle.a"))
+                .args(["-lpthread", "-ldl", "-lm"]);
+        }
+    }
+    let output = command
+        .arg("-o")
+        .arg(binary)
+        .output()
+        .expect("the C compiler should run");
+    assert!(
+        output.status.success(),
+        "{consumer} failed to link:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Run a linked consumer with leak detection on, returning its exit and output.
+fn run_leak_checked(binary: &Path) -> (bool, String) {
+    let run = Command::new(binary)
+        .env(
+            "ASAN_OPTIONS",
+            "detect_leaks=1:fast_unwind_on_malloc=0:allow_addr2line=1",
+        )
+        .env("UBSAN_OPTIONS", "halt_on_error=1:print_stacktrace=1")
+        .env_remove("LSAN_OPTIONS")
+        .output()
+        .expect("the consumer should run");
+    let text = format!(
+        "{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    (run.status.success(), text)
+}
+
+/// A compiler whose AddressSanitizer build reports a leak, by function, on this host.
+fn leak_checking_compiler(scratch: &Path) -> Option<String> {
+    let source = scratch.join("leak_probe.c");
+    std::fs::write(
+        &source,
+        "#include <stdlib.h>\n\
+         static void *volatile sink;\n\
+         int main(void) { sink = malloc(16); sink = 0; return 0; }\n",
+    )
+    .ok()?;
+    for candidate in ["clang", "gcc", "cc"] {
+        let binary = scratch.join(format!("leak_probe_{candidate}"));
+        let built = Command::new(candidate)
+            .args(["-fsanitize=address", "-g", "-o"])
+            .arg(&binary)
+            .arg(&source)
+            .output();
+        if !built.is_ok_and(|built| built.status.success()) {
+            continue;
+        }
+        let (ok, output) = run_leak_checked(&binary);
+        if !ok
+            && output.contains("LeakSanitizer: detected memory leaks")
+            && output.contains(" in main ")
+        {
+            return Some(candidate.to_string());
+        }
+    }
+    None
+}
+
+/// The handle consumer passes through the shared library, and only loads it.
+#[test]
+fn c_owns_a_fol_handle_through_a_shared_library() {
+    let Some(cc) = c_compiler() else {
+        fol_testkit::skip("no C compiler on PATH");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_handle_shared");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let prefix = build_handle_library(fixture.path(), "add_shared_lib");
+    let library = prefix.join("lib/libv4_c_export_handle.so");
+    assert!(library.is_file(), "the shared library did not install");
+
+    for (consumer, final_line) in [
+        ("consumer.c", "all handle checks passed"),
+        (
+            "consumer_double_destroy.c",
+            "all double-destroy checks passed",
+        ),
+    ] {
+        let binary = fixture.path().join(consumer.replace(".c", "_shared"));
+        link_handle_consumer(&cc, &prefix, consumer, HandleLink::Shared, &binary);
+        let run = Command::new(&binary)
+            .env_remove("LD_LIBRARY_PATH")
+            .output()
+            .expect("the consumer should run");
+        let stdout = String::from_utf8_lossy(&run.stdout);
+        assert!(
+            run.status.success() && stdout.contains(final_line),
+            "{consumer} failed through the shared library (exit {:?}):\n{stdout}",
+            run.status.code()
+        );
+    }
+
+    let moved = prefix.join("lib/libv4_c_export_handle.so.moved");
+    std::fs::rename(&library, &moved).expect("the shared library should move");
+    let run = Command::new(fixture.path().join("consumer_shared"))
+        .env_remove("LD_LIBRARY_PATH")
+        .output()
+        .expect("the consumer should start");
+    assert!(
+        !run.status.success(),
+        "the consumer ran without its shared library, so it never loaded it"
+    );
+}
+
+/// A released handle is refused on every later use, through the static archive.
+#[test]
+fn a_released_fol_handle_is_refused_on_every_later_use() {
+    let Some(cc) = c_compiler() else {
+        fol_testkit::skip("no C compiler on PATH");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_handle_double");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let prefix = build_handle_library(fixture.path(), "add_static_lib");
+
+    let binary = fixture.path().join("double_destroy_static");
+    link_handle_consumer(
+        &cc,
+        &prefix,
+        "consumer_double_destroy.c",
+        HandleLink::Static,
+        &binary,
+    );
+    let run = Command::new(&binary)
+        .output()
+        .expect("the consumer should run");
+    let stdout = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && stdout.contains("all double-destroy checks passed"),
+        "a second release must be refused, not freed again (exit {:?}):\n{stdout}",
+        run.status.code()
+    );
+}
+
+/// LeakSanitizer reports a handle C never releases, and nothing else.
+///
+/// Requires leak detection: each run sets `ASAN_OPTIONS=detect_leaks=1` itself.
+/// The consumers that release every handle are the control and must be clean.
+#[test]
+fn leaksanitizer_reports_a_fol_handle_c_never_releases() {
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_handle_leak");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let Some(cc) = leak_checking_compiler(fixture.path()) else {
+        fol_testkit::skip("no compiler on this host runs LeakSanitizer");
+        return;
+    };
+    let prefix = build_handle_library(fixture.path(), "add_static_lib");
+
+    let leak = fixture.path().join("leak_sanitized");
+    link_handle_consumer(
+        &cc,
+        &prefix,
+        "consumer_leak.c",
+        HandleLink::Sanitized,
+        &leak,
+    );
+    let (ok, output) = run_leak_checked(&leak);
+    assert!(
+        output.contains("handle opened and never released"),
+        "the leaking consumer should reach its final line:\n{output}"
+    );
+    assert!(
+        !ok,
+        "a leaked handle must fail the sanitized run:\n{output}"
+    );
+    assert!(
+        output.contains("LeakSanitizer: detected memory leaks")
+            && output.contains("Direct leak")
+            && output.contains("fol_session_open")
+            && output.contains("in 1 allocation(s)"),
+        "the leak should be the one handle fol_session_open produced:\n{output}"
+    );
+
+    for (consumer, final_line) in [
+        ("consumer.c", "all handle checks passed"),
+        (
+            "consumer_double_destroy.c",
+            "all double-destroy checks passed",
+        ),
+    ] {
+        let binary = fixture.path().join(consumer.replace(".c", "_sanitized"));
+        link_handle_consumer(&cc, &prefix, consumer, HandleLink::Sanitized, &binary);
+        let (ok, output) = run_leak_checked(&binary);
+        for marker in ["AddressSanitizer", "LeakSanitizer", "runtime error:"] {
+            assert!(
+                !output.contains(marker),
+                "{consumer} released every handle, yet the sanitizer reported '{marker}':\n{output}"
+            );
+        }
+        assert!(
+            ok && output.contains(final_line),
+            "{consumer} failed under the sanitizer:\n{output}"
+        );
+    }
 }
 
 /// Symbol inspection finds all and only the allowlisted exports.
@@ -234,7 +500,7 @@ fn the_built_symbol_set_matches_the_allowlist_exactly() {
         .arg(prefix.join("lib/libv4_c_export_scalar.a"))
         .output()
     else {
-        eprintln!("skipping symbol inspection: no nm on PATH");
+        fol_testkit::skip("symbol inspection: no nm on PATH");
         return;
     };
     let text = String::from_utf8_lossy(&output.stdout);
@@ -381,7 +647,7 @@ fn the_frontend_reports_every_abi_role() {
 #[test]
 fn a_std_free_library_exports_without_bundled_std() {
     let Some(cc) = c_compiler() else {
-        eprintln!("skipping: no C compiler on PATH");
+        fol_testkit::skip("no C compiler on PATH");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_c_stdfree");
@@ -488,7 +754,7 @@ fn a_std_free_library_exports_without_bundled_std() {
 #[test]
 fn a_record_crosses_as_a_c_struct_whose_layout_c_agrees_with() {
     let Some(compiler) = c_compiler() else {
-        eprintln!("skipping: no C compiler for the record slice");
+        fol_testkit::skip("no C compiler for the record slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_c_record");
@@ -538,7 +804,7 @@ fn a_record_crosses_as_a_c_struct_whose_layout_c_agrees_with() {
 #[test]
 fn borrowed_text_crosses_inbound_and_bad_views_are_refused() {
     let Some(compiler) = c_compiler() else {
-        eprintln!("skipping: no C compiler for the string view slice");
+        fol_testkit::skip("no C compiler for the string view slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_c_string_view");
@@ -826,4 +1092,96 @@ fn abi_check_refuses_a_hand_edited_manifest() {
         text.contains("it was edited by hand or truncated"),
         "the diagnostic should say why:\n{text}"
     );
+}
+
+/// A record field named for a C keyword is refused at build time.
+///
+/// The header spells each field by its FOL name, so `int32_t long;` would ship
+/// a header no C consumer can compile. Refusing names the field instead.
+#[test]
+fn an_exported_record_field_named_for_a_c_keyword_is_refused() {
+    let fixture = fol_testkit::TempFixture::new("fol_v4_c_keyword_field");
+    let root = fixture.path().join("lib");
+    copy_dir(
+        &repo_root().join("examples/fail_v4_c_export_keyword_field"),
+        &root,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["code", "build", "--package-store-root"])
+        .arg(store_root())
+        .current_dir(&root)
+        .output()
+        .expect("the build should run");
+    let text = strip_ansi(&format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    ));
+    assert!(
+        !output.status.success(),
+        "the export must be refused:\n{text}"
+    );
+    assert!(
+        text.contains("'long'") && text.contains("C or C++ keyword"),
+        "the refusal must name the field and why:\n{text}"
+    );
+}
+
+/// The exported libraries whose C surface is a checked-in ABI baseline.
+const BASELINED_EXPORTS: &[&str] = &[
+    "v4_c_export_scalar",
+    "v4_c_export_handle",
+    "v4_c_export_callback",
+    "v4_c_export_entry",
+    "v4_c_record",
+    "v4_c_string_view",
+    "v4_c_differential",
+];
+
+/// Every exported library still matches its checked-in ABI baseline.
+///
+/// The baseline is the manifest a real build wrote, kept at
+/// `examples/<name>/abi/<name>.folabi.json`. A change to an exported surface
+/// shows up here as a diff to review, not as a consumer's link failure.
+/// `FOL_ABI_BASELINE_UPDATE=1` rewrites the baselines from the current build.
+#[test]
+fn every_exported_library_matches_its_checked_in_abi_baseline() {
+    let update = std::env::var_os("FOL_ABI_BASELINE_UPDATE").is_some();
+    let fixture = fol_testkit::TempFixture::new("fol_v4_abi_baselines");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    for example in BASELINED_EXPORTS {
+        let prefix = build_named_slice(&fixture, example);
+        let built = prefix.join(format!("share/fol/abi/{example}.folabi.json"));
+        let baseline = repo_root()
+            .join("examples")
+            .join(example)
+            .join(format!("abi/{example}.folabi.json"));
+        if update {
+            std::fs::create_dir_all(baseline.parent().unwrap()).expect("abi dir");
+            std::fs::copy(&built, &baseline).expect("baseline should be written");
+            continue;
+        }
+        assert!(
+            baseline.is_file(),
+            "{example} has no checked-in ABI baseline at {}; run with FOL_ABI_BASELINE_UPDATE=1",
+            baseline.display()
+        );
+        let output = Command::new(env!("CARGO_BIN_EXE_folc"))
+            .args(["tool", "abi", "check", "--baseline"])
+            .arg(&baseline)
+            .arg("--candidate")
+            .arg(&built)
+            .current_dir(fixture.path())
+            .output()
+            .expect("abi check should run");
+        let text = strip_ansi(&format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ));
+        assert!(
+            output.status.success() && text.contains("the public surface is unchanged"),
+            "{example} no longer matches its ABI baseline:\n{text}"
+        );
+    }
 }

@@ -346,6 +346,41 @@ fn build_api_add_c_import_records_an_authoritative_typed_graph_attachment() {
     );
 }
 
+/// A provider may be a file a dependency exports; the graph keeps the
+/// `$dep/<alias>/<export>` reference for the frontend to resolve.
+#[test]
+fn build_api_add_c_import_accepts_a_dependency_file_provider() {
+    let mut graph = BuildGraph::new();
+    let mut api = BuildApi::new(&mut graph);
+    let app = api
+        .add_exe(ExecutableRequest {
+            name: "app".to_string(),
+            root_module: "src/main.fol".into(),
+            ..ExecutableRequest::default()
+        })
+        .expect("executable should be created");
+    let attachment = api
+        .add_c_import(
+            app.artifact_id,
+            BuildCImportRequest {
+                alias: "widget".to_string(),
+                header: SourceFileHandle {
+                    relative_path: "native/widget.h".to_string(),
+                },
+                provider: SourceFileHandle {
+                    relative_path: "$dep/cvendor/archive".to_string(),
+                },
+                provider_kind: BuildCImportProviderKind::Static,
+                ..BuildCImportRequest::default()
+            },
+        )
+        .expect("a dependency-file provider should attach");
+    assert_eq!(
+        attachment.provider_dependency_file(),
+        Some(("cvendor", "archive"))
+    );
+}
+
 #[test]
 fn build_api_add_c_import_rejects_unsafe_or_dependency_paths_without_mutation() {
     let mut graph = BuildGraph::new();
@@ -381,7 +416,14 @@ fn build_api_add_c_import_rejects_unsafe_or_dependency_paths_without_mutation() 
             "provider",
             "native/widget.h",
             "$dep/native/widget.o",
-            "C import provider must be a local source-file path, not a dependency path",
+            "C import provider '$dep/native/widget.o' is not a dependency file; name one as \
+             $dep/<alias>/<export>, where both match [a-z][a-z0-9_-]*",
+        ),
+        (
+            "header",
+            "$dep/native/widget-header",
+            "native/widget.o",
+            "C import header must be a local source-file path, not a dependency path",
         ),
     ] {
         let error = api

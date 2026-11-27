@@ -134,7 +134,7 @@ fn installed_files(root: &Path, name: &str) -> Vec<String> {
 #[test]
 fn a_c_program_links_and_runs_against_a_fol_static_library() {
     let Some(cc) = c_compiler() else {
-        eprintln!("skipping: no C compiler on PATH");
+        fol_testkit::skip("no C compiler on PATH");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_native_static");
@@ -184,7 +184,7 @@ fn a_c_program_links_and_runs_against_a_fol_static_library() {
 #[test]
 fn a_c_program_links_and_runs_against_a_fol_shared_library() {
     let Some(cc) = c_compiler() else {
-        eprintln!("skipping: no C compiler on PATH");
+        fol_testkit::skip("no C compiler on PATH");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_native_shared");

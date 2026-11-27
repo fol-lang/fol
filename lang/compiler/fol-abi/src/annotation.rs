@@ -168,6 +168,14 @@ pub struct CallbackUse {
     /// one, the empty-slot check alone carries both the out-of-scope and the
     /// cross-thread refusals.
     pub context: Option<CallbackContext>,
+    /// Where the function pointer hands the context back, when the overlay
+    /// says so with `callback_context_slot = "first"` or `"last"`.
+    ///
+    /// Without it the slot is found by type, and a signature whose first and
+    /// last parameters both have the context's type -- GLib's
+    /// `GFunc(gpointer data, gpointer user_data)` -- is refused rather than
+    /// guessed, because the guess hands the closure the wrong address.
+    pub context_slot: Option<crate::CallbackContextSlot>,
     /// The parameter holding the handle that keeps the closure past the
     /// call, or `None` for a callback invoked only during it.
     ///
@@ -390,16 +398,40 @@ pub struct Upcast {
     pub derived: String,
 }
 
-/// An output buffer with no input length: `EVP_DigestFinal_ex(ctx, md, &s)`
-/// writes up to `capacity` elements into `md` and reports how many through `s`.
+/// An output buffer whose written count comes back through a pointer:
+/// `EVP_DigestFinal_ex(ctx, md, &s)` writes up to `capacity` elements into `md`
+/// and reports how many through `s`; zlib's `compress(dest, &destLen, ...)`
+/// also reads the room in `dest` from `destLen` on the way in.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WrittenBuffer {
     /// The parameter holding the address.
     pub parameter: String,
     /// The pointer the written count comes back through.
     pub length: String,
-    /// The elements the provider may write, which the caller must supply.
+    /// The fewest elements the caller must supply.
     pub capacity: u64,
+    /// What the count pointer holds when the provider is called.
+    pub length_in: WrittenLengthIn,
+}
+
+/// The value a written buffer's count pointer holds on the way in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum WrittenLengthIn {
+    /// Zero: the provider only writes the count.
+    #[default]
+    Zero,
+    /// The buffer's capacity: the provider reads the room from it, then
+    /// overwrites it with the count (`written_length_in = "capacity"`).
+    Capacity,
+}
+
+impl WrittenLengthIn {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Zero => "zero",
+            Self::Capacity => "capacity",
+        }
+    }
 }
 
 /// The accepted overlay for one import.
@@ -511,6 +543,13 @@ pub enum AnnotationError {
         symbol: String,
         parameters: usize,
         records: usize,
+    },
+    /// A written buffer under a status convention whose `out` is not the
+    /// written count, which is what the routine hands back on success.
+    WrittenStatusOut {
+        symbol: String,
+        out: String,
+        length: String,
     },
     /// A routine declaring both a borrowed pairing and an owned domain.
     BufferIsBothOwnedAndBorrowed {
@@ -680,6 +719,15 @@ impl std::fmt::Display for AnnotationError {
                 "routine '{symbol}' lists {parameters} upcast parameter(s) but {records} \
                  upcast_from record(s); pair each parameter with the record it accepts"
             ),
+            Self::WrittenStatusOut {
+                symbol,
+                out,
+                length,
+            } => write!(
+                f,
+                "routine '{symbol}' writes a buffer under a status convention, so its success \
+                 value is the written count: 'out' must name '{length}', not '{out}'"
+            ),
             Self::BufferPairsMismatch {
                 symbol,
                 buffers,
@@ -829,6 +877,7 @@ struct PendingRoutine {
     handle_role: Option<HandleRole>,
     callback: Option<Vec<String>>,
     callback_context: Option<String>,
+    callback_context_slot: Option<crate::CallbackContextSlot>,
     callback_kept_by: Option<String>,
     callback_strings: Option<Vec<i64>>,
     callback_string_lists: Option<Vec<i64>>,
@@ -847,6 +896,7 @@ struct PendingRoutine {
     written_buffer: Option<String>,
     written_length: Option<String>,
     written_capacity: Option<u64>,
+    written_length_in: Option<WrittenLengthIn>,
     upcast: Option<Vec<String>>,
     upcast_from: Option<Vec<String>>,
     callback_table: Option<String>,
@@ -1083,6 +1133,18 @@ impl<'a> Parser<'a> {
                 routine.callback_context =
                     Some(parse_string(value).ok_or(AnnotationError::MalformedLine { line })?);
             }
+            "callback_context_slot" => {
+                routine.callback_context_slot = Some(
+                    match parse_string(value)
+                        .ok_or(AnnotationError::MalformedLine { line })?
+                        .as_str()
+                    {
+                        "first" => crate::CallbackContextSlot::First,
+                        "last" => crate::CallbackContextSlot::Last,
+                        _ => return Err(AnnotationError::MalformedLine { line }),
+                    },
+                );
+            }
             "callback_kept_by" => {
                 routine.callback_kept_by =
                     Some(parse_string(value).ok_or(AnnotationError::MalformedLine { line })?);
@@ -1173,6 +1235,17 @@ impl<'a> Parser<'a> {
             "written_length" => {
                 routine.written_length =
                     Some(parse_string(value).ok_or(AnnotationError::MalformedLine { line })?);
+            }
+            "written_length_in" => {
+                routine.written_length_in = Some(
+                    match parse_string(value)
+                        .ok_or(AnnotationError::MalformedLine { line })?
+                        .as_str()
+                    {
+                        "capacity" => WrittenLengthIn::Capacity,
+                        _ => return Err(AnnotationError::MalformedLine { line }),
+                    },
+                );
             }
             // Record parameters accepting a derived record, paired in order
             // with the record each accepts.
@@ -1552,6 +1625,13 @@ impl PendingRoutine {
                 key: "callback",
             });
         }
+        // A declared slot places a context parameter. With no context, or with
+        // the keeper's handle (always first), there is nothing for it to place.
+        if self.callback_context_slot.is_some()
+            && !matches!(self.callback_context.as_deref(), Some(context) if context != "none" && context != "keeper")
+        {
+            return Err(AnnotationError::MalformedLine { line: self.line });
+        }
         let callback = match (self.callback, self.callback_context) {
             // `none` is the declaration that the provider has no context, and
             // is deliberately a word rather than an omission: leaving the key
@@ -1559,6 +1639,7 @@ impl PendingRoutine {
             (Some(parameter), Some(context)) if context == "none" => Some(CallbackUse {
                 parameters: parameter,
                 context: None,
+                context_slot: None,
                 kept_by: self.callback_kept_by,
                 context_setter: None,
                 strings: callback_strings.clone(),
@@ -1567,6 +1648,7 @@ impl PendingRoutine {
             (Some(parameter), Some(context)) if context == "keeper" => Some(CallbackUse {
                 parameters: parameter,
                 context: Some(CallbackContext::Keeper),
+                context_slot: None,
                 kept_by: self.callback_kept_by,
                 context_setter: None,
                 strings: callback_strings.clone(),
@@ -1575,6 +1657,7 @@ impl PendingRoutine {
             (Some(parameter), Some(context)) => Some(CallbackUse {
                 parameters: parameter,
                 context: Some(CallbackContext::Parameter(context)),
+                context_slot: self.callback_context_slot,
                 kept_by: self.callback_kept_by,
                 context_setter: None,
                 strings: callback_strings.clone(),
@@ -1692,11 +1775,12 @@ impl PendingRoutine {
             self.written_length,
             self.written_capacity,
         ) {
-            (None, None, None) => None,
+            (None, None, None) if self.written_length_in.is_none() => None,
             (Some(parameter), Some(length), Some(capacity)) => Some(WrittenBuffer {
                 parameter,
                 length,
                 capacity,
+                length_in: self.written_length_in.unwrap_or_default(),
             }),
             (parameter, length, _) => {
                 return Err(AnnotationError::MissingKey {
@@ -1711,6 +1795,17 @@ impl PendingRoutine {
                 })
             }
         };
+        if let (Some(written), ImportErrorConvention::Status { out_parameter, .. }) =
+            (&written, &error)
+        {
+            if out_parameter != &written.length {
+                return Err(AnnotationError::WrittenStatusOut {
+                    symbol: symbol.to_string(),
+                    out: out_parameter.clone(),
+                    length: written.length.clone(),
+                });
+            }
+        }
         let parameters = self.upcast.unwrap_or_default();
         let records = self.upcast_from.unwrap_or_default();
         if parameters.len() != records.len() {
@@ -1915,6 +2010,47 @@ effects = ["allocates"]
         );
         assert!(routine.effects.allocates);
         assert!(!routine.effects.hosted);
+    }
+
+    const COMPRESS_OVERLAY: &str = "version = 1\n[routine.compress]\nerror = \"status\"\n\
+        status_ok = [0]\nstatus_error = [-5]\nout = \"destLen\"\nwritten_buffer = \"dest\"\n\
+        written_length = \"destLen\"\nwritten_length_in = \"capacity\"\nwritten_capacity = 1\n";
+
+    #[test]
+    fn a_written_buffer_reads_its_room_from_the_count_under_a_status() {
+        let overlay = AnnotationOverlay::parse(COMPRESS_OVERLAY).expect("overlay should parse");
+        let written = overlay
+            .routine("compress")
+            .and_then(|routine| routine.written.clone())
+            .expect("a written buffer");
+        assert_eq!(written.length, "destLen");
+        assert_eq!(written.length_in, WrittenLengthIn::Capacity);
+    }
+
+    #[test]
+    fn a_written_status_must_return_the_written_count() {
+        let text = COMPRESS_OVERLAY.replace("out = \"destLen\"", "out = \"dest\"");
+        assert_eq!(
+            AnnotationOverlay::parse(&text).expect_err("out names the buffer, not the count"),
+            AnnotationError::WrittenStatusOut {
+                symbol: "compress".to_string(),
+                out: "dest".to_string(),
+                length: "destLen".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn a_count_direction_without_a_written_buffer_is_refused() {
+        let text =
+            "version = 1\n[routine.f]\nerror = \"infallible\"\nwritten_length_in = \"capacity\"\n";
+        assert_eq!(
+            AnnotationOverlay::parse(text).expect_err("nothing to read the room into"),
+            AnnotationError::MissingKey {
+                symbol: "f".to_string(),
+                key: "written_buffer",
+            }
+        );
     }
 
     #[test]

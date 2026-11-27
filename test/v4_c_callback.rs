@@ -199,7 +199,7 @@ fn bind_provider(root: &Path, compiler: &str, temp: &Path, provider: &str) -> (b
 #[test]
 fn c_invokes_a_fol_closure_during_the_call() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the callback slice");
+        fol_testkit::skip("no C toolchain for the callback slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_c_callback");
@@ -213,6 +213,39 @@ fn c_invokes_a_fol_closure_during_the_call() {
     assert!(
         output.lines().any(|line| line.trim() == "7"),
         "the accumulated total should be 10, which only C calling back produces:\n{output}"
+    );
+}
+
+/// A callback with no context pointer, declared `callback_context = "none"`.
+///
+/// `fold_range` calls back with 1..4 and sums the results. The printed 7
+/// stands for `total == 20`, which is each value doubled by the FOL closure.
+#[test]
+fn a_callback_without_a_context_is_invoked_during_the_call() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        fol_testkit::skip("no C toolchain for the callback slice");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_cb_no_context");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let root = stage_provider(
+        fixture.path(),
+        "v4_c_callback_no_context",
+        &compiler,
+        "fold",
+    );
+
+    let (ok, output) = bind_provider(&root, &compiler, &temp, "fold");
+    assert!(
+        ok,
+        "binding the context-free callback should succeed:\n{output}"
+    );
+
+    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
+    assert!(ok, "a context-free callback must run:\n{output}");
+    assert!(
+        output.lines().any(|line| line.trim() == "7"),
+        "the folded total should be 20, which only C calling back produces:\n{output}"
     );
 }
 
@@ -232,7 +265,7 @@ fn c_invokes_a_fol_closure_during_the_call() {
 #[test]
 fn a_kept_callback_is_invoked_after_the_call_returns() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the callback slice");
+        fol_testkit::skip("no C toolchain for the callback slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_cb_kept");
@@ -266,7 +299,7 @@ fn a_kept_callback_is_invoked_after_the_call_returns() {
 #[test]
 fn a_kept_callback_is_found_through_user_data_a_setter_installs() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the callback slice");
+        fol_testkit::skip("no C toolchain for the callback slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_cb_user_data");
@@ -305,7 +338,7 @@ fn a_kept_callback_is_found_through_user_data_a_setter_installs() {
 #[test]
 fn a_callback_receives_text_as_its_own_string() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the callback slice");
+        fol_testkit::skip("no C toolchain for the callback slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_cb_text");
@@ -335,7 +368,7 @@ fn a_callback_receives_text_as_its_own_string() {
 #[test]
 fn the_manifest_records_the_pairing_and_the_callback_signature() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the callback slice");
+        fol_testkit::skip("no C toolchain for the callback slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_cb_manifest");
@@ -373,7 +406,7 @@ fn the_manifest_records_the_pairing_and_the_callback_signature() {
 #[test]
 fn a_faulting_callback_is_contained_rather_than_unwound() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the callback slice");
+        fol_testkit::skip("no C toolchain for the callback slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_cb_panic");
@@ -411,7 +444,7 @@ fn a_faulting_callback_is_contained_rather_than_unwound() {
 #[test]
 fn a_context_in_any_other_position_is_refused_with_the_imported_shapes() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the callback slice");
+        fol_testkit::skip("no C toolchain for the callback slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_cb_shape");
@@ -430,6 +463,61 @@ fn a_context_in_any_other_position_is_refused_with_the_imported_shapes() {
     );
 }
 
+/// A declared context slot binds a callback whose two ends share the context's
+/// type, and the closure receives its own arguments rather than the context's
+/// address mistaken for a label.
+#[test]
+fn a_declared_context_slot_binds_an_ambiguous_callback_correctly() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        fol_testkit::skip("no C toolchain for the callback slice");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_cb_slot");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let root = stage(fixture.path(), "v4_c_callback_context_slot", &compiler);
+
+    let (ok, output) = bind(&root, &compiler, &temp);
+    assert!(ok, "a declared slot should bind:\n{output}");
+
+    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
+    assert!(ok, "the declared-slot program should run:\n{output}");
+    for marker in ["one", "two", "three", "four", "7"] {
+        assert!(
+            output.lines().any(|line| line.trim() == marker),
+            "'{marker}' should be printed:\n{output}"
+        );
+    }
+}
+
+/// Without the declaration the same callback is refused rather than guessed.
+///
+/// Taking the first parameter because it has the context's type is how the
+/// closure would be handed a label's address as its own.
+#[test]
+fn an_ambiguous_context_slot_is_refused_without_a_declaration() {
+    let Some((compiler, temp)) = require_or_skip() else {
+        fol_testkit::skip("no C toolchain for the callback slice");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_cb_ambiguous");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let root = stage(fixture.path(), "v4_c_callback_context_slot", &compiler);
+    let overlay = root.join("interop/tally.toml");
+    let text = std::fs::read_to_string(&overlay).expect("overlay readable");
+    std::fs::write(
+        &overlay,
+        text.replace("callback_context_slot = \"last\"\n", ""),
+    )
+    .expect("overlay writable");
+
+    let (ok, output) = bind(&root, &compiler, &temp);
+    assert!(!ok, "an ambiguous context slot must be refused:\n{output}");
+    assert!(
+        output.contains("both have the context's type") && output.contains("callback_context_slot"),
+        "the diagnostic must name the ambiguity and the key that settles it:\n{output}"
+    );
+}
+
 /// A record-kept callback fired after the routine that releases it.
 ///
 /// `tick_stop` is declared `releases_kept`, so the closure is dropped when it
@@ -439,7 +527,7 @@ fn a_context_in_any_other_position_is_refused_with_the_imported_shapes() {
 #[test]
 fn a_record_kept_callback_fired_after_its_release_is_refused() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the callback slice");
+        fol_testkit::skip("no C toolchain for the callback slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_cb_record_released");
@@ -476,7 +564,7 @@ fn a_record_kept_callback_fired_after_its_release_is_refused() {
 #[test]
 fn a_callback_kept_by_a_caller_owned_record_fires_from_a_later_call() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the callback slice");
+        fol_testkit::skip("no C toolchain for the callback slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_cb_record_keeper");
@@ -510,7 +598,7 @@ fn a_callback_kept_by_a_caller_owned_record_fires_from_a_later_call() {
 #[test]
 fn a_context_handed_back_last_reaches_the_closure_with_its_arguments() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the callback slice");
+        fol_testkit::skip("no C toolchain for the callback slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_cb_last");
@@ -544,7 +632,7 @@ fn a_context_handed_back_last_reaches_the_closure_with_its_arguments() {
 #[test]
 fn a_callback_invoked_after_the_call_returns_is_refused() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the callback slice");
+        fol_testkit::skip("no C toolchain for the callback slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_cb_retained");
@@ -590,7 +678,7 @@ fn a_callback_invoked_after_the_call_returns_is_refused() {
 #[test]
 fn a_callback_invoked_from_another_thread_is_refused() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the callback slice");
+        fol_testkit::skip("no C toolchain for the callback slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_cb_thread");
@@ -631,7 +719,7 @@ fn a_callback_invoked_from_another_thread_is_refused() {
 #[test]
 fn a_struct_of_callbacks_is_built_from_fol_closures() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the callback slice");
+        fol_testkit::skip("no C toolchain for the callback slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_c_callback_table");

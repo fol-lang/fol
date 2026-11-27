@@ -1,1 +1,1 @@
-use[export, export] math: loc = {"core::math"};
+use[exp, exp] math: loc = {"core::math"};

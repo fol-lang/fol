@@ -201,6 +201,46 @@ fn resolved_artifact_value(
     })
 }
 
+/// A C import's `target` as the triple it names.
+///
+/// A target option handle follows the selected target, exactly as an
+/// artifact's does; a literal names the one target the provider is for.
+fn resolve_c_import_target(
+    declared: &str,
+    request: &BuildEvaluationRequest,
+    declarations: &BuildOptionDeclarationSet,
+    options: &ResolvedBuildOptionSet,
+    origin: Option<fol_parser::ast::SyntaxOrigin>,
+) -> Result<String, BuildEvaluationError> {
+    let is_target_option = match declarations.find(declared) {
+        Some(BuildOptionDeclaration::StandardTarget(_)) => true,
+        Some(BuildOptionDeclaration::User(option)) => {
+            option.kind == crate::graph::BuildOptionKind::Target
+        }
+        _ => false,
+    };
+    let raw = match (&request.inputs.target, is_target_option) {
+        (Some(selected), true) => return Ok(selected.as_str().to_string()),
+        (None, true) => resolved_artifact_value(
+            &BuildArtifactConfigValue::OptionRef {
+                name: declared.to_string(),
+                kind: crate::graph::BuildOptionKind::Target,
+            },
+            "target",
+            &[crate::graph::BuildOptionKind::Target],
+            declarations,
+            options,
+            origin.clone(),
+        )?,
+        (_, false) => declared.to_string(),
+    };
+    fol_types::ResolvedTarget::resolve(&raw)
+        .map(|target| target.as_str().to_string())
+        .map_err(|error| {
+            evaluation_invalid_input(format!("C import target '{raw}': {error}"), origin)
+        })
+}
+
 fn resolve_artifact_fields(
     root: &BuildArtifactConfigValue,
     target: Option<&BuildArtifactConfigValue>,
@@ -696,7 +736,10 @@ pub fn evaluate_build_plan(
                 })?;
                 api.artifact_add_generated(artifact_id, gen_id);
             }
-            BuildEvaluationOperationKind::ArtifactAddCImport { artifact, request } => {
+            BuildEvaluationOperationKind::ArtifactAddCImport {
+                artifact,
+                request: c_import,
+            } => {
                 let artifact_id = artifact_names
                     .get(artifact)
                     .map(|handle: &crate::api::BuildArtifactHandle| handle.artifact_id)
@@ -706,7 +749,21 @@ pub fn evaluate_build_plan(
                             operation.origin.clone(),
                         )
                     })?;
-                api.add_c_import(artifact_id, request.clone())
+                let mut c_import = c_import.clone();
+                c_import.target = c_import
+                    .target
+                    .as_deref()
+                    .map(|declared| {
+                        resolve_c_import_target(
+                            declared,
+                            request,
+                            &option_declarations,
+                            &resolved_options,
+                            operation.origin.clone(),
+                        )
+                    })
+                    .transpose()?;
+                api.add_c_import(artifact_id, c_import)
                     .map_err(|error| evaluation_api_error(error, operation.origin.clone()))?;
             }
             BuildEvaluationOperationKind::ArtifactSetAbiVersion {

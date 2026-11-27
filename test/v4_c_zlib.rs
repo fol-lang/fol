@@ -67,12 +67,23 @@ fn system_libz() -> Option<PathBuf> {
     let listing = Command::new("sh")
         .args([
             "-c",
-            "ls -d /nix/store/*zlib*static*/lib/libz.a 2>/dev/null | head -1",
+            // The store can hold archives for other architectures too, so the
+            // first match is not necessarily one this host can link.
+            &host_archive_script("/nix/store/*zlib*static*/lib/libz.a"),
         ])
         .output()
         .ok()?;
     let path = PathBuf::from(String::from_utf8_lossy(&listing.stdout).trim());
     path.is_file().then_some(path)
+}
+
+/// A shell loop printing the first archive matching `glob` that was built for
+/// this host's architecture.
+fn host_archive_script(glob: &str) -> String {
+    format!(
+        "m=$(case $(uname -m) in x86_64) echo X86-64;; aarch64) echo AArch64;; *) uname -m;; esac); \
+         for f in {glob}; do readelf -h \"$f\" 2>/dev/null | grep -q \"Machine:.*$m\" && {{ echo \"$f\"; break; }}; done"
+    )
 }
 
 fn copy_tree(from: &Path, to: &Path) {
@@ -137,7 +148,7 @@ fn stage(fixture: &Path, libz: &Path) -> PathBuf {
 #[test]
 fn fol_calls_real_zlib_and_agrees_with_it() {
     let Some((compiler, temp, libz)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain or no system zlib");
+        fol_testkit::skip("no C toolchain or no system zlib");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_zlib");
@@ -170,14 +181,18 @@ fn fol_calls_real_zlib_and_agrees_with_it() {
     );
     assert!(ok, "binding real zlib should succeed:\n{output}");
     assert!(
-        output.contains("bound 2 routine(s)"),
-        "both checksums should bind:\n{output}"
+        output.contains("bound 4 routine(s)"),
+        "both checksums and both buffer routines should bind:\n{output}"
     );
 
     let (_, output) = run_folc(&root, &compiler, &temp, &["code", "run"]);
     assert!(
         output.lines().any(|line| line.trim() == "7"),
         "FOL should agree with zlib on both checksums:\n{output}"
+    );
+    assert!(
+        output.lines().any(|line| line.trim() == "9"),
+        "compress and uncompress should round-trip, and too little room should be refused:\n{output}"
     );
 }
 
@@ -200,7 +215,7 @@ fn fol_calls_real_zlib_and_agrees_with_it() {
 #[test]
 fn a_blocked_header_names_the_lines_that_blocked_it() {
     let Some((compiler, temp, libz)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain or no system zlib");
+        fol_testkit::skip("no C toolchain or no system zlib");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_zlib_blocked");
@@ -275,7 +290,7 @@ fn a_blocked_header_names_the_lines_that_blocked_it() {
 #[test]
 fn a_system_include_root_is_reachable() {
     let Some((compiler, temp, _)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain");
+        fol_testkit::skip("no C toolchain");
         return;
     };
     let gcc_include = Command::new(&compiler)
@@ -284,7 +299,7 @@ fn a_system_include_root_is_reachable() {
         .expect("the compiler should answer");
     let gcc_include = PathBuf::from(String::from_utf8_lossy(&gcc_include.stdout).trim());
     if !gcc_include.join("stdarg.h").is_file() {
-        eprintln!("skipping: this toolchain keeps no stdarg.h of its own");
+        fol_testkit::skip("this toolchain keeps no stdarg.h of its own");
         return;
     }
 

@@ -61,6 +61,17 @@ fn select_git_store_root(config: &FrontendConfig, workspace: &FrontendWorkspace)
     select_package_store_root(config, workspace).join("git")
 }
 
+/// Replace `path` with `contents` so a reader sees the old file or the new
+/// one, never a prefix: an interrupted plain write leaves a truncated
+/// `fol.lock` that pins nothing.
+fn write_file_atomically(path: &Path, contents: &str) -> std::io::Result<()> {
+    let staging = path.with_extension(format!("lock.tmp-{}", std::process::id()));
+    std::fs::write(&staging, contents)?;
+    std::fs::rename(&staging, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&staging);
+    })
+}
+
 fn lockfile_path(workspace: &FrontendWorkspace) -> PathBuf {
     workspace.root.root.join("fol.lock")
 }
@@ -263,9 +274,9 @@ pub fn fetch_workspace_with_config(
     let resolution = resolve_workspace_fetch(workspace, config)
         .map_err(|error| with_fetch_guidance(error, config))?;
     if !config.locked_fetch {
-        std::fs::write(
+        write_file_atomically(
             &resolution.lockfile_path,
-            fol_package::render_package_lockfile(&resolution.lockfile),
+            &fol_package::render_package_lockfile(&resolution.lockfile),
         )
         .map_err(|error| {
             FrontendError::new(
@@ -1132,5 +1143,35 @@ mod tests {
             .status()
             .expect("git command should run");
         assert!(status.success(), "git {:?} should succeed", args);
+    }
+}
+
+#[cfg(test)]
+mod atomic_write_tests {
+    use super::write_file_atomically;
+
+    #[test]
+    fn the_lockfile_is_replaced_whole_and_leaves_no_staging_file() {
+        let root = fol_testkit::TempFixture::new("fol_lockfile_atomic");
+        std::fs::create_dir_all(root.path()).unwrap();
+        let lockfile = root.path().join("fol.lock");
+        std::fs::write(&lockfile, "old\n").unwrap();
+
+        write_file_atomically(&lockfile, "new contents\n").unwrap();
+
+        assert_eq!(
+            std::fs::read_to_string(&lockfile).unwrap(),
+            "new contents\n"
+        );
+        let leftovers: Vec<_> = std::fs::read_dir(root.path())
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.file_name().to_string_lossy().into_owned())
+            .filter(|name| name != "fol.lock")
+            .collect();
+        assert!(
+            leftovers.is_empty(),
+            "staging files left behind: {leftovers:?}"
+        );
     }
 }

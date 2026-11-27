@@ -18,7 +18,7 @@ fn test_resolver_resolves_owned_recursive_type_edges_nominally() {
         .into_iter()
         .find(|symbol| symbol.kind == SymbolKind::Type && symbol.name == "Node")
         .expect("Node should resolve as a nominal type declaration");
-    assert!(resolved.references.iter().any(|reference| {
+    assert!(resolved.all_references().any(|reference| {
         reference.kind == ReferenceKind::TypeName
             && reference.name == "Node"
             && reference.resolved == Some(node.id)
@@ -186,12 +186,12 @@ fn test_resolver_keeps_generic_parameter_symbols_for_param_and_return_type_refer
         .filter(|reference| reference.kind == ReferenceKind::TypeName)
         .collect::<Vec<_>>();
 
-    assert!(type_refs.iter().any(|reference| {
-        reference.name == "T" && reference.resolved == Some(generic_t.id)
-    }));
-    assert!(type_refs.iter().any(|reference| {
-        reference.name == "U" && reference.resolved == Some(generic_u.id)
-    }));
+    assert!(type_refs
+        .iter()
+        .any(|reference| { reference.name == "T" && reference.resolved == Some(generic_t.id) }));
+    assert!(type_refs
+        .iter()
+        .any(|reference| { reference.name == "U" && reference.resolved == Some(generic_u.id) }));
     assert!(
         type_refs
             .iter()
@@ -230,7 +230,9 @@ fn test_resolver_reports_unresolved_named_types() {
         .expect("Plain unresolved named types should keep exact syntax origins");
 
     assert!(
-        error.to_string().contains("could not resolve type 'Missing'"),
+        error
+            .to_string()
+            .contains("could not resolve type 'Missing'"),
         "Resolver should report unresolved named type references explicitly"
     );
     assert_eq!(origin.line, 1);

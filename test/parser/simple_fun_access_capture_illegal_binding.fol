@@ -1,3 +1,0 @@
-fun capture(values: axi[int, int]): bol = {
-    return values:[even => bad__capture, 5];
-};

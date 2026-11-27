@@ -5,7 +5,7 @@ use fol_resolver::resolve_package_workspace;
 use fol_stream::FileStream;
 use fol_typecheck::Typechecker;
 
-fn collect_echoed_ints(routine: &crate::LoweredRoutine) -> Vec<i64> {
+fn collect_echoed_ints(routine: &crate::LoweredRoutine) -> Vec<i128> {
     let echo_id = fol_intrinsics::intrinsic_by_canonical_name("echo")
         .expect("echo intrinsic should exist")
         .id;

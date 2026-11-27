@@ -1,3 +1,0 @@
-fun run(parent: any, value: int): any = {
-    return parent:["bob"](value);
-};

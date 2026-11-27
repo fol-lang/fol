@@ -722,6 +722,7 @@ fn build_commands_parse_build_option_overrides() {
                     build_optimize: Some("release-fast".to_string()),
                     build_options: vec!["jobs=16".to_string(), "strip=true".to_string()],
                     define: Vec::new(),
+                    sanitize: None,
                 },
                 step: BuildStepArgs::default(),
                 locked: false,

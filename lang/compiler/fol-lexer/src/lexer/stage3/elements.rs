@@ -4,7 +4,13 @@ use crate::token::*;
 use crate::{Con, Vod};
 use fol_stream::FileStream;
 use fol_stream::Source;
-use fol_types::{Win, SLIDER};
+use fol_types::Win;
+
+/// Tokens the parser can see ahead. Wider than the character stages' window
+/// because whitespace occupies slots: a 9-token window could not see the `=`
+/// of `a.b.c.d.e = 5`, so the statement was misread as an expression.
+pub const LOOKAHEAD: usize = 32;
+const SLIDER: usize = LOOKAHEAD;
 
 pub struct Elements {
     elem: Box<dyn Iterator<Item = Con<Element>>>,

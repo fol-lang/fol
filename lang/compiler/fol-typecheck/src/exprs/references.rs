@@ -37,7 +37,7 @@ pub(crate) fn type_identifier_reference(
                     TypecheckError::new(
                         TypecheckErrorKind::Unsupported,
                         format!(
-                            "eventual binding '{name}' cannot be accessed inside edf in V3; await or transfer it in ordinary control flow"
+                            "eventual binding '{name}' cannot be accessed inside edf; await or transfer it in ordinary control flow"
                         ),
                     )
                 },
@@ -45,7 +45,7 @@ pub(crate) fn type_identifier_reference(
                     TypecheckError::with_origin(
                         TypecheckErrorKind::Unsupported,
                         format!(
-                            "eventual binding '{name}' cannot be accessed inside edf in V3; await or transfer it in ordinary control flow"
+                            "eventual binding '{name}' cannot be accessed inside edf; await or transfer it in ordinary control flow"
                         ),
                         origin,
                     )

@@ -10,7 +10,7 @@ use crate::{
     FrontendArtifactKind, FrontendConfig, FrontendProfile, FrontendWorkspace, PackageRoot,
     WorkspaceRoot,
 };
-use fol_backend::{BackendFolModel, BackendMachineTarget};
+use fol_backend::{BackendFolModel, ResolvedTarget};
 use std::{fs, path::PathBuf};
 
 fn semantic_bin_build() -> &'static str {
@@ -195,27 +195,27 @@ fn backend_config_threads_frontend_machine_target_selection() {
         backend_config(
             &default_config,
             fol_backend::BackendFolModel::Std,
-            BackendMachineTarget::host().unwrap(),
+            ResolvedTarget::host().unwrap(),
             fol_package::BuildOptimizeMode::Debug,
         )
         .machine_target,
-        BackendMachineTarget::host().unwrap()
+        ResolvedTarget::host().unwrap()
     );
     assert_eq!(
         backend_config(
             &cross_config,
             fol_backend::BackendFolModel::Core,
-            BackendMachineTarget::resolve("aarch64-macos-gnu").unwrap(),
+            ResolvedTarget::resolve("aarch64-macos-gnu").unwrap(),
             fol_package::BuildOptimizeMode::ReleaseSafe,
         )
         .machine_target,
-        BackendMachineTarget::resolve("aarch64-macos-gnu").unwrap()
+        ResolvedTarget::resolve("aarch64-macos-gnu").unwrap()
     );
     assert_eq!(
         backend_config(
             &cross_config,
             fol_backend::BackendFolModel::Core,
-            BackendMachineTarget::resolve("aarch64-macos-gnu").unwrap(),
+            ResolvedTarget::resolve("aarch64-macos-gnu").unwrap(),
             fol_package::BuildOptimizeMode::ReleaseSafe,
         )
         .fol_model,
@@ -225,7 +225,7 @@ fn backend_config_threads_frontend_machine_target_selection() {
         backend_config(
             &default_config,
             fol_backend::BackendFolModel::Std,
-            BackendMachineTarget::host().unwrap(),
+            ResolvedTarget::host().unwrap(),
             fol_package::BuildOptimizeMode::Debug,
         )
         .build_profile,

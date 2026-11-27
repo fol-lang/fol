@@ -14,10 +14,13 @@ pub(crate) struct PreparedH7Interop {
 ///
 /// The graph identity, target, optimization, compiler, and temporary parent
 /// are checked before `interop-generated` creation or any external process.
+/// `dependency_provider` is the provider a dependency exports, already
+/// resolved and checked inside that dependency.
 pub(crate) fn prepare_h7_interop_for_selection(
     selection: &FrontendArtifactExecutionSelection,
     config: &FrontendConfig,
     output_root: &Path,
+    dependency_provider: Option<&Path>,
 ) -> FrontendResult<Option<PreparedH7Interop>> {
     let Some(binding) = selection.graph_binding.as_ref() else {
         if selection.c_imports.is_empty() {
@@ -110,15 +113,18 @@ pub(crate) fn prepare_h7_interop_for_selection(
     })?;
 
     let generated_output_root = output_root.join("interop-generated");
-    let build = fol_interop::prepare_h7_interop(fol_interop::H7InteropRequest::new(
+    let mut request = fol_interop::H7InteropRequest::new(
         &binding.graph,
         binding.artifact_id,
         &selection.package_root,
         compiler,
         temporary_parent,
         &generated_output_root,
-    ))
-    .map_err(|error| {
+    );
+    if let Some(provider) = dependency_provider {
+        request = request.with_resolved_provider(provider);
+    }
+    let build = fol_interop::prepare_h7_interop(request).map_err(|error| {
         FrontendError::new(
             FrontendErrorKind::CommandFailed,
             format!("certified C import pipeline failed: {error}"),
@@ -263,7 +269,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&output);
 
         let error =
-            prepare_h7_interop_for_selection(&selection, &FrontendConfig::default(), &output)
+            prepare_h7_interop_for_selection(&selection, &FrontendConfig::default(), &output, None)
                 .err()
                 .expect("unsupported target must fail");
 
@@ -311,10 +317,14 @@ mod tests {
             ));
             let _ = std::fs::remove_dir_all(&output);
 
-            let error =
-                prepare_h7_interop_for_selection(&selection, &FrontendConfig::default(), &output)
-                    .err()
-                    .expect("graph identity mismatch must fail");
+            let error = prepare_h7_interop_for_selection(
+                &selection,
+                &FrontendConfig::default(),
+                &output,
+                None,
+            )
+            .err()
+            .expect("graph identity mismatch must fail");
 
             assert!(
                 error

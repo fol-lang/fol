@@ -69,8 +69,13 @@ pub fn render_record_structs(table: &AbiTypeTable) -> String {
         out.push_str(&render_str_view_struct());
     }
     for (_, ty) in table.iter() {
-        if let AbiType::Entry { name, variants, .. } = ty {
-            out.push_str(&render_entry_struct(table, name, variants));
+        if let AbiType::Entry {
+            name,
+            tag,
+            variants,
+        } = ty
+        {
+            out.push_str(&render_entry_struct(table, name, *tag, variants));
             continue;
         }
         let AbiType::Record { name, fields, .. } = ty else {
@@ -109,10 +114,13 @@ fn c_repr_union_name(entry: &str) -> String {
 fn render_entry_struct(
     table: &AbiTypeTable,
     name: &str,
+    tag: fol_types::IntWidth,
     variants: &[fol_abi::AbiVariant],
 ) -> String {
     let struct_name = c_repr_struct_name(name);
     let union_name = c_repr_union_name(name);
+    // The same fixed width the header declares, so the two cannot disagree.
+    let tag_rust = tag.as_str();
     let payloads: Vec<&fol_abi::AbiVariant> = variants
         .iter()
         .filter(|variant| variant.payload.is_some())
@@ -122,7 +130,7 @@ fn render_entry_struct(
     if payloads.is_empty() {
         out.push_str(&format!(
             "/// The C representation of FOL's `{name}`. Every variant is tag-only.\n\
-             #[repr(C)]\n#[derive(Clone, Copy)]\npub struct {struct_name} {{\n    pub tag: i32,\n}}\n\n"
+             #[repr(C)]\n#[derive(Clone, Copy)]\npub struct {struct_name} {{\n    pub tag: {tag_rust},\n}}\n\n"
         ));
         return out;
     }
@@ -144,7 +152,7 @@ fn render_entry_struct(
     out.push_str(&format!(
         "/// The C representation of FOL's `{name}`.\n\
          #[repr(C)]\n#[derive(Clone, Copy)]\npub struct {struct_name} {{\n    \
-         pub tag: i32,\n    pub payload: {union_name},\n}}\n\n"
+         pub tag: {tag_rust},\n    pub payload: {union_name},\n}}\n\n"
     ));
     out
 }
@@ -198,49 +206,93 @@ fn callback_inbound_conversion(
     )
 }
 
-/// Turn an incoming address back into the FOL value behind it.
+/// The static registry of one exported handle domain's live values.
+fn handle_registry_name(domain: &str) -> String {
+    format!("FOL_HANDLES_{domain}")
+}
+
+/// Render one registry per exported handle domain.
+pub fn render_handle_registries(
+    table: &AbiTypeTable,
+    record_paths: &std::collections::BTreeMap<String, String>,
+) -> String {
+    let mut domains: Vec<&str> = table
+        .iter()
+        .filter_map(|(_, ty)| match ty {
+            AbiType::OpaqueHandle { name } => Some(name.as_str()),
+            _ => None,
+        })
+        .collect();
+    domains.sort_unstable();
+    domains.dedup();
+    let mut out = String::new();
+    for domain in domains {
+        let Some(path) = record_paths.get(domain) else {
+            continue;
+        };
+        out.push_str(&format!(
+            "/// The live `{domain}` handles, keyed by the token C holds.\n\
+             #[allow(non_upper_case_globals)]\n\
+             static {}: rt::abi::ExportedHandles<{path}> = rt::abi::ExportedHandles::new();\n\n",
+            handle_registry_name(domain)
+        ));
+    }
+    out
+}
+
+/// Turn an incoming token back into the FOL value behind it.
 ///
-/// A borrower gets a reference and must not release anything; a consumer takes
-/// the box back, which is what makes the release happen exactly once. Either
-/// way the address is checked first: a null handle is a caller error C cannot
-/// be stopped from making, and reading through it would be undefined rather
-/// than wrong.
-fn handle_inbound_conversion(
+/// A borrower gets a loan and must not release anything; a consumer takes the
+/// value out of the domain's registry, which happens at most once per token.
+/// A null token is refused in the check phase, and a token the registry does
+/// not hold, or holds on loan to a running call, is refused in the take phase.
+///
+/// The check and the take are emitted separately. Every check of every
+/// argument runs before any handle is taken back, so a call refused with
+/// `INVALID_ARGUMENT` has released nothing and the caller still owns what it
+/// passed.
+fn handle_inbound_check(
     domain: &str,
     name: &str,
-    role: fol_abi::HandleRole,
     record_paths: &std::collections::BTreeMap<String, String>,
-    symbol: &str,
 ) -> String {
-    let Some(path) = record_paths.get(domain) else {
+    if !record_paths.contains_key(domain) {
         return String::new();
-    };
-    let _ = symbol;
-    let mut out = format!(
+    }
+    format!(
         "    if {name}.is_null() {{\n\
          \x20       return {};\n\
          \x20   }}\n",
         super::status::INVALID_ARGUMENT
-    );
-    match role {
-        fol_abi::HandleRole::Consumes => {
-            // The box comes back here and is dropped when the FOL routine that
-            // receives it finishes with it. That is the release.
-            out.push_str(&format!(
-                "    // SAFETY: the address came from this library's own producing\n\
-                 \x20   // wrapper, which handed out a `Box` of exactly this type.\n\
-                 \x20   let {name} = *unsafe {{ Box::from_raw({name} as *mut {path}) }};\n"
-            ));
-        }
-        _ => {
-            out.push_str(&format!(
-                "    // SAFETY: as above, and the reference does not outlive this\n\
-                 \x20   // call, so the caller still owns the box afterwards.\n\
-                 \x20   let {name} = unsafe {{ &*({name} as *const {path}) }};\n"
-            ));
-        }
+    )
+}
+
+fn handle_inbound_take(
+    domain: &str,
+    name: &str,
+    role: fol_abi::HandleRole,
+    record_paths: &std::collections::BTreeMap<String, String>,
+) -> String {
+    if !record_paths.contains_key(domain) {
+        return String::new();
     }
-    out
+    let registry = handle_registry_name(domain);
+    let invalid = super::status::INVALID_ARGUMENT;
+    match role {
+        fol_abi::HandleRole::Consumes => format!(
+            "    // SAFETY: the header requires one thread at a time per handle.\n\
+             \x20   let Some({name}) = (unsafe {{ {registry}.take({name}) }}) else {{\n\
+             \x20       return {invalid};\n\
+             \x20   }};\n"
+        ),
+        _ => format!(
+            "    // SAFETY: the header requires one thread at a time per handle.\n\
+             \x20   let Some(__fol_loan_{name}) = (unsafe {{ {registry}.lend({name}) }}) else {{\n\
+             \x20       return {invalid};\n\
+             \x20   }};\n\
+             \x20   let {name} = __fol_loan_{name}.value();\n"
+        ),
+    }
 }
 
 /// Validation and conversion from the C representation to the FOL value.
@@ -366,11 +418,16 @@ fn outbound_conversion(
     expr: &str,
     record_paths: &std::collections::BTreeMap<String, String>,
 ) -> String {
-    // The value moves to the heap and the caller receives its address. Nothing
-    // frees it here: that is the paired destroy routine's job, which is why a
-    // producing export cannot be declared without naming one.
-    if matches!(table.get(id), Some(AbiType::OpaqueHandle { .. })) {
-        return format!("Box::into_raw(Box::new({expr})) as *mut core::ffi::c_void");
+    // The value moves into the domain's registry and the caller receives its
+    // token; the paired destroy routine takes it back out.
+    if let Some(AbiType::OpaqueHandle { name }) = table.get(id) {
+        return format!(
+            "match {}.adopt({expr}) {{\n                \
+             Some(__fol_token) => __fol_token,\n                \
+             None => return {},\n            }}",
+            handle_registry_name(name),
+            super::status::INTERNAL
+        );
     }
     if let Some(AbiType::Entry { name, variants, .. }) = table.get(id) {
         let Some(path) = record_paths.get(name) else {
@@ -523,17 +580,7 @@ pub fn render_wrapper(
             continue;
         }
         if let Some(AbiType::OpaqueHandle { name }) = table.get(parameter.type_id) {
-            out.push_str(&handle_inbound_conversion(
-                name,
-                &parameter.name,
-                routine
-                    .handle
-                    .as_ref()
-                    .map(|use_| use_.role)
-                    .unwrap_or(fol_abi::HandleRole::Borrows),
-                record_paths,
-                &routine.symbol,
-            ));
+            out.push_str(&handle_inbound_check(name, &parameter.name, record_paths));
             continue;
         }
         out.push_str(&inbound_conversion(
@@ -542,6 +589,22 @@ pub fn render_wrapper(
             &parameter.name,
             record_paths,
         ));
+    }
+    // Only now, with every argument validated, are handles taken back.
+    let handle_role = routine
+        .handle
+        .as_ref()
+        .map(|use_| use_.role)
+        .unwrap_or(fol_abi::HandleRole::Borrows);
+    for parameter in &routine.parameters {
+        if let Some(AbiType::OpaqueHandle { name }) = table.get(parameter.type_id) {
+            out.push_str(&handle_inbound_take(
+                name,
+                &parameter.name,
+                handle_role,
+                record_paths,
+            ));
+        }
     }
 
     let call_args: Vec<String> = routine

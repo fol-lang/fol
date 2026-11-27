@@ -39,15 +39,11 @@ fn test_resolver_workspace_keeps_direct_loaded_packages() {
         "Workspace should retain the directly imported package"
     );
     assert!(
-        workspace
-            .entry_program()
-            .references
-            .iter()
-            .any(|reference| {
-                reference.kind == ReferenceKind::Identifier
-                    && reference.name == "answer"
-                    && reference.resolved.is_some()
-            }),
+        workspace.entry_program().all_references().any(|reference| {
+            reference.kind == ReferenceKind::Identifier
+                && reference.name == "answer"
+                && reference.resolved.is_some()
+        }),
         "Workspace handoff should preserve the existing resolved entry reference"
     );
 
@@ -180,15 +176,11 @@ fn test_resolver_workspace_keeps_transitive_loaded_packages() {
         "Workspace should retain transitive imported packages as well"
     );
     assert!(
-        workspace
-            .entry_program()
-            .references
-            .iter()
-            .any(|reference| {
-                reference.kind == ReferenceKind::QualifiedIdentifier
-                    && reference.name == "json::src::answer"
-                    && reference.resolved.is_some()
-            }),
+        workspace.entry_program().all_references().any(|reference| {
+            reference.kind == ReferenceKind::QualifiedIdentifier
+                && reference.name == "json::src::answer"
+                && reference.resolved.is_some()
+        }),
         "Workspace handoff should preserve existing entry-package resolution"
     );
 
@@ -225,10 +217,10 @@ fn test_resolver_legacy_program_api_matches_workspace_entry_program() {
 
     assert_eq!(legacy.package_name(), entry.package_name());
     assert_eq!(legacy.source_units.len(), entry.source_units.len());
-    assert_eq!(legacy.references.len(), entry.references.len());
+    assert_eq!(legacy.reference_count(), entry.reference_count());
     assert_eq!(legacy.imports.len(), entry.imports.len());
     assert!(
-        entry.references.iter().any(|reference| {
+        entry.all_references().any(|reference| {
             reference.kind == ReferenceKind::Identifier
                 && reference.name == "answer"
                 && reference.resolved.is_some()

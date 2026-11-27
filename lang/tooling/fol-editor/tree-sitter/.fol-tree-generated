@@ -18,5 +18,8 @@ test/corpus/v3_lexical_boundaries.txt
 test/corpus/v3_ownership.txt
 test/corpus/v3_pointers.txt
 test/corpus/v3_when_arms.txt
+test/corpus/v4_c_build.txt
+test/corpus/v4_c_import.txt
+test/corpus/v4_linear.txt
 test/fixtures/showcase.fol
 tree-sitter.json

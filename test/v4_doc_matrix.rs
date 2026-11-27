@@ -104,6 +104,17 @@ const SHAPES: &[Shape] = &[
         example: "v4_c_callback_kept",
         kind: Kind::Crossing,
         documented_as: &["callback_kept_by"],
+        retired: &[
+            "one synchronous callback shape all cross",
+            "one synchronous callback shape in both directions",
+        ],
+    },
+    // A callback whose two ends both have the context's type: the overlay
+    // declares the slot, and a context typed other than `void *` crosses.
+    Shape {
+        example: "v4_c_callback_context_slot",
+        kind: Kind::Crossing,
+        documented_as: &["callback_context_slot"],
         retired: &[],
     },
     // B22: a kept callback with no context, found by the handle that keeps it.
@@ -132,7 +143,7 @@ const SHAPES: &[Shape] = &[
         example: "v4_c_union_event",
         kind: Kind::Crossing,
         documented_as: &["a tagged union behind a pointer"],
-        retired: &[],
+        retired: &["Variadics, bitfields, unions, packed"],
     },
     // B64: a callback kept by a record the caller owns, libuv's timer.
     Shape {
@@ -188,7 +199,7 @@ const SHAPES: &[Shape] = &[
         example: "v4_c_aligned_state",
         kind: Kind::Crossing,
         documented_as: &["a record aligned past its fields"],
-        retired: &[],
+        retired: &["unions, packed and flexible-array members"],
     },
     // A record the provider fills through a mutable out-parameter.
     Shape {
@@ -213,7 +224,7 @@ const SHAPES: &[Shape] = &[
     Shape {
         example: "v4_c_export_handle",
         kind: Kind::Crossing,
-        documented_as: &["an opaque `fol_<domain>_t *`, released by a paired destroy"],
+        documented_as: &["an opaque `fol_<domain>_t *` token, released by a paired destroy"],
         retired: &[
             "they cannot yet be\nexported to it",
             "exporting handles or callbacks to C",

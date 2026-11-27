@@ -67,8 +67,8 @@ impl AstParser {
                 ));
             }
             match option.con().trim() {
-                "bor" | "borrow" | "borrowing" if !is_borrowable => is_borrowable = true,
-                "bor" | "borrow" | "borrowing" => {
+                "bor" if !is_borrowable => is_borrowable = true,
+                "bor" => {
                     return Err(ParseError::from_token(
                         &option,
                         "Duplicate 'bor' parameter option".to_string(),
@@ -563,10 +563,10 @@ impl AstParser {
             }
 
             let option = match token.con().trim() {
-                "+" | "exp" | "export" => FunOption::Export,
-                "-" | "hid" | "hidden" => FunOption::Hidden,
-                "mut" | "mutable" => FunOption::Mutable,
-                "itr" | "iter" | "iterator" => FunOption::Iterator,
+                "+" | "exp" => FunOption::Export,
+                "-" | "hid" => FunOption::Hidden,
+                "mut" => FunOption::Mutable,
+                "itr" => FunOption::Iterator,
                 _ => {
                     return Err(ParseError::from_token(
                         &token,
@@ -841,7 +841,7 @@ impl AstParser {
                 Some(other)
                     if matches!(
                         other.named_text().as_deref(),
-                        Some(name) if !matches!(name, "any" | "none" | "non")
+                        Some(name) if !matches!(name, "any" | "non")
                     ) => {}
                 Some(FolType::Int { .. })
                 | Some(FolType::Float { .. })

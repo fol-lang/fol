@@ -169,7 +169,7 @@ impl AstParser {
                 }
                 Ok(Some(FolType::Any))
             }
-            "non" | "none" => {
+            "non" => {
                 let args = self.parse_type_argument_list(tokens)?;
                 if !args.is_empty() {
                     let token = tokens.curr(false)?;
@@ -402,8 +402,8 @@ impl AstParser {
                 Ok(Some(FolType::Test { name, access }))
             }
             "int" => Ok(Some(self.parse_integer_type_reference(tokens)?)),
-            "flt" | "float" => Ok(Some(self.parse_float_type_reference(tokens)?)),
-            "chr" | "char" => Ok(Some(self.parse_char_type_reference(tokens)?)),
+            "flt" => Ok(Some(self.parse_float_type_reference(tokens)?)),
+            "chr" => Ok(Some(self.parse_char_type_reference(tokens)?)),
             _ => Ok(None),
         }
     }

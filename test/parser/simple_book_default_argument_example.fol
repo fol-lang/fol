@@ -1,1 +1,1 @@
-fun[] calc(el1, el2, el3: int, rise: bool = true): int = { result[0] = el1 + el2 * el3 | this | el1 + el2; };
+fun[] calc(el1, el2, el3: int, rise: bol = true): int = { result[0] = el1 + el2 * el3 | this | el1 + el2; };

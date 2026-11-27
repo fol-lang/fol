@@ -107,7 +107,7 @@ pub use build_native::{
 };
 pub use build_option::{
     BuildOptimizeMode, BuildOptionDeclaration, BuildOptionDeclarationSet, BuildOptionOverride,
-    BuildOptionOverrideParseError, BuildTargetTriple, ResolvedBuildOptionSet,
+    BuildOptionOverrideParseError, ResolvedBuildOptionSet, ResolvedTarget,
     StandardOptimizeDeclaration, StandardTargetDeclaration, UserOptionDeclaration,
 };
 pub use build_plan::{
@@ -154,8 +154,8 @@ pub use git::{
 };
 pub use identity::{PackageIdentity, PackageSourceKind};
 pub use locator::{
-    parse_package_locator, PackageGitLocator, PackageGitSelector, PackageGitTransport,
-    PackageLocator, PackageLocatorKind,
+    is_unsafe_path_segment, parse_package_locator, PackageGitLocator, PackageGitSelector,
+    PackageGitTransport, PackageLocator, PackageLocatorKind,
 };
 pub use lockfile::{
     parse_package_lockfile, render_package_lockfile, PackageLockEntry, PackageLockfile,
@@ -185,10 +185,10 @@ mod tests {
         BuildRuntimeExpr, BuildRuntimeGeneratedFileKind, BuildRuntimeHandle,
         BuildRuntimeHandleKind, BuildRuntimeLocalId, BuildRuntimeMethodCall,
         BuildRuntimeReceiverKind, BuildRuntimeRecordField, BuildRuntimeStmt, BuildRuntimeValue,
-        BuildSemanticChainKind, BuildSemanticType, BuildSemanticTypeFamily, BuildTargetTriple,
+        BuildSemanticChainKind, BuildSemanticType, BuildSemanticTypeFamily,
         DependencyBuildEvaluationMode, ForbiddenBuildTimeOperation, NativeArtifactDefinition,
         NativeArtifactKind, NativeArtifactSet, NativeLinkDirective, NativeLinkInput,
-        NativeLinkMode, PackageBuildMode, ParsedSourceUnitKind,
+        NativeLinkMode, PackageBuildMode, ParsedSourceUnitKind, ResolvedTarget,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -515,7 +515,7 @@ mod tests {
         let (package_root, build_path) = temp_build_package(source);
         let mut inputs = BuildEvaluationInputs {
             working_directory: package_root.display().to_string(),
-            target: BuildTargetTriple::parse("aarch64-macos-gnu"),
+            target: ResolvedTarget::parse("aarch64-macos-gnu"),
             optimize: BuildOptimizeMode::parse("release-small"),
             ..BuildEvaluationInputs::default()
         };

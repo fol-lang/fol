@@ -121,8 +121,8 @@ impl TypedExpr {
 }
 
 pub fn type_program(typed: &mut TypedProgram) -> TypecheckResult<()> {
-    let resolved = typed.resolved().clone();
-    let syntax = resolved.syntax().clone();
+    let resolved = typed.shared_resolved();
+    let syntax = resolved.syntax();
     let mut errors = Vec::new();
 
     for (source_unit_index, source_unit) in syntax.source_units.iter().enumerate() {
@@ -159,7 +159,7 @@ pub fn type_program(typed: &mut TypedProgram) -> TypecheckResult<()> {
         };
         for item in &source_unit.items {
             if let Err(error) = type_node(typed, &resolved, context, &item.node) {
-                errors.push(error);
+                errors.push(crate::decls::locate_at_item(&resolved, item, error));
             }
         }
     }
@@ -305,11 +305,7 @@ pub(crate) fn reject_sender_capture_receive(
         return Ok(());
     };
     let sender_only = resolved
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(*syntax_id) && reference.kind == ReferenceKind::Identifier
-        })
+        .reference_at(*syntax_id, ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved)
         .and_then(|symbol| typed.typed_symbol(symbol))
         .is_some_and(|symbol| symbol.is_channel_sender_capture);
@@ -337,12 +333,7 @@ pub(crate) fn reject_direct_spawn_channel_receiver(
             ..
         } => (
             resolved
-                .references
-                .iter()
-                .find(|reference| {
-                    reference.syntax_id == Some(*syntax_id)
-                        && reference.kind == ReferenceKind::FunctionCall
-                })
+                .reference_at(*syntax_id, ReferenceKind::FunctionCall)
                 .and_then(|reference| reference.resolved),
             name.clone(),
         ),
@@ -352,12 +343,7 @@ pub(crate) fn reject_direct_spawn_channel_receiver(
             };
             (
                 resolved
-                    .references
-                    .iter()
-                    .find(|reference| {
-                        reference.syntax_id == Some(syntax_id)
-                            && reference.kind == ReferenceKind::QualifiedFunctionCall
-                    })
+                    .reference_at(syntax_id, ReferenceKind::QualifiedFunctionCall)
                     .and_then(|reference| reference.resolved),
                 path.joined(),
             )
@@ -403,11 +389,7 @@ pub(crate) fn require_named_processor_call_target(
         _ => return Ok(()),
     };
     let target_kind = resolved
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(syntax_id) && reference.kind == reference_kind
-        })
+        .reference_at(syntax_id, reference_kind)
         .and_then(|reference| reference.resolved)
         .and_then(|symbol| resolved.symbol(symbol))
         .map(|symbol| symbol.kind);
@@ -418,7 +400,7 @@ pub(crate) fn require_named_processor_call_target(
         resolved,
         task,
         format!(
-            "{surface} requires a direct call to a named routine declaration in V3; indirect routine values, stored anonymous routines, and routine parameters are not supported"
+            "{surface} requires a direct call to a named routine declaration; indirect routine values, stored anonymous routines, and routine parameters are not supported"
         ),
     ))
 }
@@ -506,12 +488,8 @@ pub(crate) fn apply_spawn_argument_boundary(
             other => other,
         };
         let syntax_id = arg.syntax_id();
-        let resolved_reference = syntax_id.and_then(|syntax_id| {
-            resolved.references.iter().find(|reference| {
-                reference.syntax_id == Some(syntax_id)
-                    && reference.kind == ReferenceKind::Identifier
-            })
-        });
+        let resolved_reference = syntax_id
+            .and_then(|syntax_id| resolved.reference_at(syntax_id, ReferenceKind::Identifier));
         let resolved_type = resolved_reference
             .and_then(|reference| typed.typed_reference(reference.id))
             .and_then(|reference| reference.resolved_type)
@@ -520,16 +498,7 @@ pub(crate) fn apply_spawn_argument_boundary(
                     .and_then(|syntax_id| typed.typed_node(syntax_id))
                     .and_then(|node| node.inferred_type)
             });
-        let direct_borrow = matches!(
-            helpers::strip_comments(arg),
-            AstNode::UnaryOp {
-                op: UnaryOperator::BorrowFrom,
-                ..
-            }
-        );
-        if direct_borrow
-            || resolved_type.is_some_and(|type_id| helpers::type_contains_borrowed(typed, type_id))
-        {
+        if resolved_type.is_some_and(|type_id| helpers::type_contains_borrowed(typed, type_id)) {
             return Err(node_origin(resolved, arg).map_or_else(
                 || {
                     TypecheckError::new(
@@ -655,7 +624,7 @@ fn reject_unsupported_spawn_task_surface(
         _ => Err(unsupported_node_surface(
             resolved,
             task,
-            "spawn requires a direct named routine call or a zero-parameter anonymous routine in V3; method calls and other expressions are not supported",
+            "spawn requires a direct named routine call or a zero-parameter anonymous routine; method calls and other expressions are not supported",
         )),
     }
 }
@@ -939,7 +908,13 @@ fn type_node_with_expectation_inner(
             };
             type_routine_param_defaults(typed, resolved, routine_context, params)?;
             let body_type = type_body(typed, resolved, routine_context, body)?;
-            let _ = type_body(typed, resolved, routine_context, inquiries)?;
+            if !inquiries.is_empty() {
+                return Err(unsupported_node_surface(
+                    resolved,
+                    node,
+                    helpers::INQUIRY_BOUNDARY,
+                ));
+            }
             // Functions with a declared return type require explicit 'return' on all paths
             let routine_origin = syntax_id.and_then(|id| origin_for(resolved, id));
             if expected_return_type.is_some() && !body_type.is_never(typed) {
@@ -1012,7 +987,7 @@ fn type_node_with_expectation_inner(
             inquiries,
             ..
         } => {
-            let anonymous_channel_message = "anonymous routine chn[T] parameters are not supported in V3; use a named routine so channel effects can be refined, or capture an existing c[tx] sender explicitly";
+            let anonymous_channel_message = "anonymous routine chn[T] parameters are not supported; use a named routine so channel effects can be refined, or capture an existing c[tx] sender explicitly";
             if let Some(message) =
                 decls::unsupported_routine_param_surface_message(params, typed.capability_model())
             {
@@ -1022,7 +997,7 @@ fn type_node_with_expectation_inner(
                 return Err(unsupported_node_surface(
                     resolved,
                     node,
-                    "anonymous routines with mux[T] parameters are not supported in V3; use a named routine and call it directly so the mutex ABI remains explicit",
+                    "anonymous routines with mux[T] parameters are not supported; use a named routine and call it directly so the mutex ABI remains explicit",
                 ));
             }
             if params
@@ -1452,7 +1427,13 @@ fn type_node_with_expectation_inner(
             };
             type_routine_param_defaults(typed, resolved, routine_context, params)?;
             let body_type = type_body(typed, resolved, routine_context, body)?;
-            let _ = type_body(typed, resolved, routine_context, inquiries)?;
+            if !inquiries.is_empty() {
+                return Err(unsupported_node_surface(
+                    resolved,
+                    node,
+                    helpers::INQUIRY_BOUNDARY,
+                ));
+            }
             // Anonymous routines with a declared return type require explicit 'return'
             let anon_origin = node_origin(resolved, node);
             if expected_return_type.is_some() && !body_type.is_never(typed) {
@@ -1972,11 +1953,6 @@ fn type_node_with_expectation_inner(
             node,
             "template instantiation is not yet supported",
         )),
-        AstNode::AvailabilityAccess { .. } => Err(unsupported_node_surface(
-            resolved,
-            node,
-            "availability access is not yet supported",
-        )),
         AstNode::StdDecl { .. } => Ok(TypedExpr::none()),
         // Declaration-level constructs: type their children but produce no value.
         AstNode::DestructureDecl {
@@ -2242,9 +2218,7 @@ fn whole_binding_assignment_symbol(
         _ => return None,
     };
     resolved
-        .references
-        .iter()
-        .find(|reference| reference.syntax_id == Some(syntax_id) && reference.kind == kind)
+        .reference_at(syntax_id, kind)
         .and_then(|reference| reference.resolved)
 }
 
@@ -2304,33 +2278,25 @@ fn anonymous_routine_type_is_lowerable(typ: &FolType) -> bool {
 }
 
 fn body_contains_break(nodes: &[AstNode]) -> bool {
-    nodes.iter().any(|node| match node {
+    nodes.iter().any(node_contains_break)
+}
+
+/// Whether a `break` occurs at or below `node`, outside nested routines. It
+/// descends through every child, so no construct can hide one.
+fn node_contains_break(node: &AstNode) -> bool {
+    match node {
         AstNode::Break => true,
-        AstNode::Commented { node, .. } => body_contains_break(std::slice::from_ref(node.as_ref())),
-        AstNode::Block { statements, .. } => body_contains_break(statements),
-        AstNode::When { cases, default, .. } => {
-            cases.iter().any(|case| match case {
-                fol_parser::ast::WhenCase::Case { body, .. }
-                | fol_parser::ast::WhenCase::Is { body, .. }
-                | fol_parser::ast::WhenCase::In { body, .. }
-                | fol_parser::ast::WhenCase::Has { body, .. }
-                | fol_parser::ast::WhenCase::On { body, .. }
-                | fol_parser::ast::WhenCase::Of { body, .. } => body_contains_break(body),
-            }) || default
-                .as_ref()
-                .is_some_and(|body| body_contains_break(body))
-        }
-        AstNode::Loop { body, .. } | AstNode::Dfr { body, .. } | AstNode::Edf { body, .. } => {
-            body_contains_break(body)
-        }
         AstNode::FunDecl { .. }
         | AstNode::ProDecl { .. }
         | AstNode::LogDecl { .. }
         | AstNode::AnonymousFun { .. }
         | AstNode::AnonymousPro { .. }
         | AstNode::AnonymousLog { .. } => false,
-        _ => false,
-    })
+        _ => node
+            .children()
+            .iter()
+            .any(|child| node_contains_break(child)),
+    }
 }
 
 fn node_contains_return(node: &AstNode) -> bool {
@@ -2607,12 +2573,7 @@ fn compute_last_statement_use(
         } = node
         {
             if let Some(symbol) = resolved
-                .references
-                .iter()
-                .find(|reference| {
-                    reference.syntax_id == Some(*syntax_id)
-                        && reference.kind == ReferenceKind::Identifier
-                })
+                .reference_at(*syntax_id, ReferenceKind::Identifier)
                 .and_then(|reference| reference.resolved)
             {
                 out.insert(symbol);
@@ -2927,12 +2888,7 @@ fn register_deferred_outer_binding_uses_in_node(
     } = helpers::strip_comments(node)
     {
         let reference = resolved
-            .references
-            .iter()
-            .find(|reference| {
-                reference.syntax_id == Some(*syntax_id)
-                    && reference.kind == ReferenceKind::Identifier
-            })
+            .reference_at(*syntax_id, ReferenceKind::Identifier)
             .ok_or_else(|| {
                 internal_error(
                     "dfr/edf identifier use lost its resolved reference",

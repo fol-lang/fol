@@ -28,7 +28,6 @@ pub(crate) fn describe_unary_operator(op: &fol_parser::ast::UnaryOperator) -> &'
         fol_parser::ast::UnaryOperator::Not => "not",
         fol_parser::ast::UnaryOperator::Ref => "ref",
         fol_parser::ast::UnaryOperator::Deref => "deref",
-        fol_parser::ast::UnaryOperator::BorrowFrom => "borrow-from",
         fol_parser::ast::UnaryOperator::GiveBack => "give-back",
         fol_parser::ast::UnaryOperator::Unwrap => "unwrap",
     }
@@ -54,7 +53,6 @@ pub(crate) fn describe_binary_operator(op: &fol_parser::ast::BinaryOperator) -> 
         fol_parser::ast::BinaryOperator::In => "in",
         fol_parser::ast::BinaryOperator::Has => "has",
         fol_parser::ast::BinaryOperator::Is => "is",
-        fol_parser::ast::BinaryOperator::As => "as",
         fol_parser::ast::BinaryOperator::Pipe => "pipe",
         fol_parser::ast::BinaryOperator::PipeOr => "pipe_or",
     }

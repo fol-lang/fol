@@ -51,6 +51,8 @@ pub(crate) struct SemanticSnapshot {
     pub(super) diagnostics: Vec<LspDiagnostic>,
     pub(super) resolved_workspace: Option<fol_resolver::ResolvedWorkspace>,
     pub(super) typed_workspace: Option<fol_typecheck::TypedWorkspace>,
+    /// The checked C-import interfaces the workspace was resolved against.
+    pub(super) c_imports: Vec<fol_abi::ImportedInterface>,
 }
 
 impl SemanticSnapshot {
@@ -1659,7 +1661,15 @@ impl SemanticSnapshot {
                     .expect("typed package should exist when declared type is available");
                 render_checked_type(typed_package.program.type_table(), type_id)
             })
+            .or_else(|| self.foreign_type_name(program, symbol_id))
             .unwrap_or_else(|| "unknown".to_string());
+        let foreign_summary = self
+            .foreign_hover_summary(
+                program,
+                typed_package.map(|typed_package| &typed_package.program),
+                symbol_id,
+            )
+            .unwrap_or_default();
         let ownership_summary = typed_package
             .and_then(|typed_package| {
                 let file = self.analyzed_path.as_ref()?.to_str()?;
@@ -1761,13 +1771,14 @@ impl SemanticSnapshot {
             .unwrap_or_default();
         Some(LspHover {
             contents: format!(
-                "{} {}: {}{}{}{}",
+                "{} {}: {}{}{}{}{}",
                 render_symbol_kind(symbol.kind),
                 symbol.name,
                 type_summary,
                 ownership_summary,
                 borrow_summary,
-                pointer_summary
+                pointer_summary,
+                foreign_summary
             ),
             range: origin.map(|origin| {
                 location_to_range(&fol_diagnostics::DiagnosticLocation {
@@ -2770,6 +2781,7 @@ mod tests {
             diagnostics: Vec::new(),
             resolved_workspace: None,
             typed_workspace: None,
+            c_imports: Vec::new(),
         }
     }
 
@@ -3522,12 +3534,20 @@ fn reference_at_position_in_program(
         if file != &path_text {
             continue;
         }
-        if !origin_contains(origin, line, column) {
+        // A qualified type's origin is its first segment; the reference spans
+        // the whole path as written.
+        let length = match reference.kind {
+            fol_resolver::ReferenceKind::QualifiedTypeName => {
+                origin.length.max(reference.name.chars().count())
+            }
+            _ => origin.length,
+        };
+        if !span_contains(origin, length, line, column) {
             continue;
         }
         match best_reference {
-            Some((_, best_len)) if best_len <= origin.length => {}
-            _ => best_reference = Some((reference, origin.length.max(1))),
+            Some((_, best_len)) if best_len <= length => {}
+            _ => best_reference = Some((reference, length.max(1))),
         }
     }
     if let Some((reference, _)) = best_reference {
@@ -3662,10 +3682,18 @@ fn classify_build_receiver(
 }
 
 fn origin_contains(origin: &fol_parser::ast::SyntaxOrigin, line: usize, column: usize) -> bool {
-    let start_line = origin.line;
-    let start_column = origin.column;
-    let end_column = start_column + origin.length.max(1);
-    line == start_line && column >= start_column && column <= end_column
+    span_contains(origin, origin.length, line, column)
+}
+
+/// Whether `length` characters from `origin`'s start contain the position.
+fn span_contains(
+    origin: &fol_parser::ast::SyntaxOrigin,
+    length: usize,
+    line: usize,
+    column: usize,
+) -> bool {
+    let end_column = origin.column + length.max(1);
+    line == origin.line && column >= origin.column && column <= end_column
 }
 
 /// Heuristic: does the binding whose name ends at `origin` carry an explicit

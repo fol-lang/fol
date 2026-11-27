@@ -9,4 +9,4 @@ mod types;
 
 pub use core::BuildBodyExecutor;
 pub use output::ExecutionOutput;
-pub use types::{ExecArtifact, ExecConfigValue};
+pub use types::ExecArtifact;

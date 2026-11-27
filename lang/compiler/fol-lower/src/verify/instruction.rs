@@ -5,43 +5,6 @@ use std::collections::BTreeSet;
 
 use super::helpers::{verify_local_reference, verify_type_reference};
 
-fn recoverable_error_type_for_local(
-    routine: &crate::LoweredRoutine,
-    local_id: crate::LoweredLocalId,
-) -> Option<crate::LoweredTypeId> {
-    recoverable_error_type_for_local_inner(routine, local_id, 0)
-}
-
-fn recoverable_error_type_for_local_inner(
-    routine: &crate::LoweredRoutine,
-    local_id: crate::LoweredLocalId,
-    depth: usize,
-) -> Option<crate::LoweredTypeId> {
-    if depth > 8 {
-        return None;
-    }
-    routine
-        .instructions
-        .iter()
-        .find_map(|instr| match &instr.kind {
-            crate::LoweredInstrKind::Call { error_type, .. }
-            | crate::LoweredInstrKind::CallIndirect { error_type, .. }
-            | crate::LoweredInstrKind::ForeignCall { error_type, .. }
-            | crate::LoweredInstrKind::AwaitEventual { error_type, .. }
-            | crate::LoweredInstrKind::RuntimeHook { error_type, .. }
-                if instr.result == Some(local_id) =>
-            {
-                *error_type
-            }
-            // Chained fallbacks join a still-wrapped recoverable through a
-            // StoreLocal; follow the stored source.
-            crate::LoweredInstrKind::StoreLocal { local, value } if *local == local_id => {
-                recoverable_error_type_for_local_inner(routine, *value, depth + 1)
-            }
-            _ => None,
-        })
-}
-
 pub(super) fn verify_instruction(
     workspace: &LoweredWorkspace,
     package: &crate::LoweredPackage,
@@ -772,7 +735,7 @@ pub(super) fn verify_instruction(
         crate::LoweredInstrKind::CheckRecoverable { operand }
         | crate::LoweredInstrKind::UnwrapRecoverable { operand }
         | crate::LoweredInstrKind::ExtractRecoverableError { operand } => {
-            let operand_effect = recoverable_error_type_for_local(routine, *operand);
+            let operand_effect = routine.recoverable_error_type(*operand);
             if operand_effect.is_none() {
                 errors.push(LoweringError::with_kind(
                     LoweringErrorKind::InvalidInput,

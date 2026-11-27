@@ -87,9 +87,9 @@ impl AstParser {
             }
 
             let option = match token.con().trim() {
-                "+" | "pub" | "exp" | "export" => DeclOption::Export,
-                "-" | "hid" | "hidden" => DeclOption::Hidden,
-                "nor" | "normal" => DeclOption::Normal,
+                "+" | "exp" => DeclOption::Export,
+                "-" | "hid" => DeclOption::Hidden,
+                "nor" => DeclOption::Normal,
                 _ => {
                     return Err(ParseError::from_token(
                         &token,

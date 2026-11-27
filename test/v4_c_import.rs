@@ -200,7 +200,7 @@ fn bind(root: &Path, compiler: &str, temp: &Path, overlay: &str, out: &str) -> (
 #[test]
 fn fol_calls_a_checked_c_scalar_library_and_observes_both_outcomes() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the interop lane");
+        fol_testkit::skip("no C toolchain for the interop lane");
         return;
     };
     let root = stage_example();
@@ -247,7 +247,7 @@ fn fol_calls_a_checked_c_scalar_library_and_observes_both_outcomes() {
 #[test]
 fn swapping_the_provider_after_binding_is_refused() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the interop lane");
+        fol_testkit::skip("no C toolchain for the interop lane");
         return;
     };
     let root = stage_example();
@@ -288,7 +288,7 @@ fn swapping_the_provider_after_binding_is_refused() {
 #[test]
 fn editing_the_header_after_binding_is_refused_at_compile_time() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the interop lane");
+        fol_testkit::skip("no C toolchain for the interop lane");
         return;
     };
     let root = stage_example();
@@ -354,7 +354,7 @@ fn editing_the_header_after_binding_is_refused_at_compile_time() {
 #[test]
 fn editing_the_annotation_overlay_after_binding_is_refused() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the interop lane");
+        fol_testkit::skip("no C toolchain for the interop lane");
         return;
     };
     let root = stage_example();
@@ -396,7 +396,7 @@ fn editing_the_annotation_overlay_after_binding_is_refused() {
 #[test]
 fn an_unselected_unsupported_declaration_does_not_break_the_build() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the interop lane");
+        fol_testkit::skip("no C toolchain for the interop lane");
         return;
     };
     let root = stage_example();
@@ -447,7 +447,7 @@ fn an_unselected_unsupported_declaration_does_not_break_the_build() {
 #[test]
 fn compiling_without_a_checked_manifest_names_the_command_that_writes_one() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the interop lane");
+        fol_testkit::skip("no C toolchain for the interop lane");
         return;
     };
     let root = stage_example();
@@ -473,7 +473,7 @@ fn compiling_without_a_checked_manifest_names_the_command_that_writes_one() {
 #[test]
 fn a_hand_edited_manifest_is_refused() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the interop lane");
+        fol_testkit::skip("no C toolchain for the interop lane");
         return;
     };
     let root = stage_example();
@@ -501,7 +501,7 @@ fn a_hand_edited_manifest_is_refused() {
 #[test]
 fn a_guessed_error_convention_is_refused_by_name() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the interop lane");
+        fol_testkit::skip("no C toolchain for the interop lane");
         return;
     };
     let root = stage_example();
@@ -540,7 +540,7 @@ fn a_guessed_error_convention_is_refused_by_name() {
 #[test]
 fn an_overlay_naming_an_absent_declaration_is_refused() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the interop lane");
+        fol_testkit::skip("no C toolchain for the interop lane");
         return;
     };
     let root = stage_example();
@@ -574,7 +574,7 @@ fn an_overlay_naming_an_absent_declaration_is_refused() {
 #[test]
 fn an_unselected_declaration_does_not_become_callable() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the interop lane");
+        fol_testkit::skip("no C toolchain for the interop lane");
         return;
     };
     let root = stage_example();
@@ -617,7 +617,7 @@ fn an_unselected_declaration_does_not_become_callable() {
 #[test]
 fn a_c_enum_crosses_at_its_measured_width() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the interop lane");
+        fol_testkit::skip("no C toolchain for the interop lane");
         return;
     };
     let root = stage_example();
@@ -706,7 +706,7 @@ fn a_c_enum_crosses_at_its_measured_width() {
 #[test]
 fn a_c_record_crosses_inbound_and_survives_the_call() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the interop lane");
+        fol_testkit::skip("no C toolchain for the interop lane");
         return;
     };
     let root = stage_example();
@@ -795,7 +795,7 @@ fn a_c_record_crosses_inbound_and_survives_the_call() {
 #[test]
 fn a_self_referential_record_crosses_by_tokenizing_its_back_pointer() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the interop lane");
+        fol_testkit::skip("no C toolchain for the interop lane");
         return;
     };
     let root = stage_example();
@@ -852,7 +852,7 @@ fn a_self_referential_record_crosses_by_tokenizing_its_back_pointer() {
 #[test]
 fn the_compiler_is_recorded_by_content() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the import slice");
+        fol_testkit::skip("no C toolchain for the import slice");
         return;
     };
     let root = stage_example();
@@ -896,7 +896,7 @@ fn the_compiler_is_recorded_by_content() {
 #[test]
 fn an_edited_include_is_reported_as_staleness() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the import slice");
+        fol_testkit::skip("no C toolchain for the import slice");
         return;
     };
     let root = stage_example();
@@ -967,7 +967,7 @@ fn an_edited_include_is_reported_as_staleness() {
 #[test]
 fn hostile_headers_are_refused_by_name_and_never_panic() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the import slice");
+        fol_testkit::skip("no C toolchain for the import slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_import_fuzz");
@@ -1152,7 +1152,7 @@ fn hostile_headers_are_refused_by_name_and_never_panic() {
 #[test]
 fn the_hosts_real_system_headers_are_readable_only_with_its_predefines() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain or probe directory");
+        fol_testkit::skip("no C toolchain or probe directory");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_host_headers");

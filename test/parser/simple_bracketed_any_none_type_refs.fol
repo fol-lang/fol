@@ -1,6 +1,6 @@
 typ Dynamic: any[];
-typ Empty: none[];
+typ Empty: non[];
 
-fun finish(value: any[]): none[] = {
+fun finish(value: any[]): non[] = {
     return value;
 };

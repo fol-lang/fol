@@ -89,7 +89,9 @@ fn logical_operators_lower_to_branches_so_the_right_side_can_be_skipped() {
 
 #[test]
 fn negation_unary_operator_lowers_to_unary_op_instruction() {
-    let workspace = lower_fixture_workspace("fun[] main(): int = {\n    return -1;\n};\n");
+    let workspace = lower_fixture_workspace(
+        "fun[] main(): int = {\n    var one: int = 1;\n    return -one;\n};\n",
+    );
     let routine = workspace
         .entry_package()
         .routine_decls
@@ -108,6 +110,34 @@ fn negation_unary_operator_lowers_to_unary_op_instruction() {
     assert!(
         has_neg,
         "lowered IR should contain a UnaryOp::Neg instruction"
+    );
+}
+
+#[test]
+fn negated_number_literal_lowers_to_one_constant() {
+    let workspace = lower_fixture_workspace("fun[] main(): int = {\n    return -1;\n};\n");
+    let routine = workspace
+        .entry_package()
+        .routine_decls
+        .values()
+        .find(|r| r.name == "main")
+        .expect("should find main routine");
+    assert!(
+        routine.instructions.iter().any(|instr| matches!(
+            instr.kind,
+            LoweredInstrKind::Const(crate::LoweredOperand::Int(-1))
+        )),
+        "-1 should lower to the constant -1"
+    );
+    assert!(
+        !routine.instructions.iter().any(|instr| matches!(
+            instr.kind,
+            LoweredInstrKind::UnaryOp {
+                op: LoweredUnaryOp::Neg,
+                ..
+            }
+        )),
+        "a negated literal should not lower to a UnaryOp::Neg instruction"
     );
 }
 

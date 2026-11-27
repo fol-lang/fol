@@ -200,7 +200,9 @@ impl<'a> BuildApi<'a> {
         request: BuildCImportRequest,
     ) -> Result<crate::graph::BuildCImportAttachment, BuildApiError> {
         validate_c_import_source_path("header", &request.header.relative_path)?;
-        validate_c_import_source_path("provider", &request.provider.relative_path)?;
+        if crate::graph::dependency_file_reference(&request.provider.relative_path).is_none() {
+            validate_c_import_source_path("provider", &request.provider.relative_path)?;
+        }
         if let Some(annotations) = request.annotations.as_ref() {
             validate_c_import_source_path("annotations", &annotations.relative_path)?;
         }
@@ -720,9 +722,16 @@ fn validate_c_import_source_path(field: &str, path: &str) -> Result<(), BuildApi
         )));
     }
     if matches!(path, "$dep" | "$dep/") || path.starts_with("$dep/") || path.starts_with("$dep\\") {
-        return Err(BuildApiError::InvalidArtifactConfig(format!(
-            "C import {field} must be a local source-file path, not a dependency path"
-        )));
+        return Err(BuildApiError::InvalidArtifactConfig(
+            if field == "provider" {
+                format!(
+                    "C import provider '{path}' is not a dependency file; name one as \
+                 $dep/<alias>/<export>, where both match [a-z][a-z0-9_-]*"
+                )
+            } else {
+                format!("C import {field} must be a local source-file path, not a dependency path")
+            },
+        ));
     }
     Ok(())
 }

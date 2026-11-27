@@ -17,8 +17,8 @@ use fol_parser::ast::ParsedSourceUnitKind;
 
 use crate::{
     model::{
-        ForeignHandleBinding, ForeignRecordBinding, ForeignRoutineBinding, ResolvedProgram,
-        ResolvedScope, ResolvedSourceUnit, ResolvedSymbol, ScopeKind, SymbolKind,
+        ForeignConstantBinding, ForeignHandleBinding, ForeignRecordBinding, ForeignRoutineBinding,
+        ResolvedProgram, ResolvedScope, ResolvedSourceUnit, ResolvedSymbol, ScopeKind, SymbolKind,
     },
     ScopeId, SourceUnitId, SymbolId,
 };
@@ -32,7 +32,8 @@ pub fn synthetic_source_path(alias: &str) -> String {
     format!("<c-import:{alias}>")
 }
 
-/// Mount each checked import as a namespace of routine symbols.
+/// Mount each checked import as a namespace of its routines, types, and enum
+/// constants.
 ///
 /// Idempotent: an alias already mounted *as this import* is left alone, so
 /// repeated resolution of the same program does not accumulate duplicates.
@@ -279,6 +280,56 @@ fn inject_one(program: &mut ResolvedProgram, interface: &ImportedInterface) {
             },
         );
     }
+
+    // Enumerators last, as values. One whose folded name a routine already
+    // holds (`JSON_OBJECT` beside `json_object()`) is not mounted.
+    for (name, constant) in &interface.constants {
+        let canonical_name = fol_types::canonical_identifier_key(name);
+        let names_a_routine = program.scopes.get(root_scope).is_some_and(|scope| {
+            scope
+                .symbol_keys
+                .get(&canonical_name)
+                .into_iter()
+                .flatten()
+                .any(|id| program.foreign_routine(*id).is_some())
+        });
+        if names_a_routine {
+            continue;
+        }
+        let symbol_id = program.symbols.push(ResolvedSymbol {
+            id: SymbolId(0),
+            name: name.clone(),
+            canonical_name: canonical_name.clone(),
+            duplicate_key: format!("value#{canonical_name}"),
+            kind: SymbolKind::ValueBinding,
+            scope: root_scope,
+            source_unit: source_unit_id,
+            origin: None,
+            visibility: Some(fol_parser::ast::ParsedDeclVisibility::Exported),
+            declaration_scope: None,
+            mounted_from: None,
+            is_mutable: false,
+        });
+        if let Some(symbol) = program.symbols.get_mut(symbol_id) {
+            symbol.id = symbol_id;
+        }
+        if let Some(scope) = program.scopes.get_mut(root_scope) {
+            scope.symbols.push(symbol_id);
+            scope
+                .symbol_keys
+                .entry(canonical_name)
+                .or_default()
+                .push(symbol_id);
+        }
+        program.register_foreign_constant(
+            symbol_id,
+            ForeignConstantBinding {
+                alias: interface.alias.clone(),
+                name: name.clone(),
+                value: constant.value,
+            },
+        );
+    }
 }
 
 #[cfg(test)]
@@ -295,6 +346,7 @@ mod tests {
         ImportedInterface {
             alias: alias.to_string(),
             type_aliases: Default::default(),
+            constants: Default::default(),
             target: fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-gnu")
                 .expect("certified target"),
             types,
@@ -426,6 +478,41 @@ mod tests {
         // The same FOL name in two imports is two symbols, not a collision.
         assert_eq!(program.symbols_in_scope(math).len(), 1);
         assert_eq!(program.symbols_in_scope(string).len(), 1);
+    }
+
+    #[test]
+    fn enumerators_mount_as_values_and_a_routine_keeps_a_folded_name() {
+        let mut program = empty_program();
+        let mut import = interface("jsn", &["json_object"]);
+        let int_id = fol_abi::AbiTypeId(0);
+        for (name, value) in [("JSON_OBJECT", 0), ("JSON_ARRAY", 1), ("DOWN", -2)] {
+            import.constants.insert(
+                name.to_string(),
+                fol_abi::ImportedConstant {
+                    type_id: int_id,
+                    value,
+                },
+            );
+        }
+        inject_c_import_namespaces(&mut program, &[import]);
+
+        let scope = program.c_import_scope("jsn").expect("namespace");
+        let constants: Vec<(&str, i128)> = program
+            .symbols_in_scope(scope)
+            .iter()
+            .filter(|symbol| symbol.kind == SymbolKind::ValueBinding)
+            .map(|symbol| {
+                let binding = program
+                    .foreign_constant(symbol.id)
+                    .expect("every mounted value is a foreign constant");
+                assert_eq!(binding.name, symbol.name);
+                (symbol.name.as_str(), binding.value)
+            })
+            .collect();
+        assert_eq!(constants, vec![("DOWN", -2), ("JSON_ARRAY", 1)]);
+        let routine = program.symbols_named_in_scope(scope, "jsonobject");
+        assert_eq!(routine.len(), 1, "the routine keeps the folded name");
+        assert_eq!(routine[0].kind, SymbolKind::Routine);
     }
 
     #[test]

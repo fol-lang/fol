@@ -179,6 +179,18 @@ pub struct ForeignRecordBinding {
     pub align: Option<u64>,
 }
 
+/// A C enumerator mounted as a FOL value.
+///
+/// Lowering emits `value` as a literal; its type, the enum's storage scalar,
+/// is the symbol's declared type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignConstantBinding {
+    pub alias: String,
+    /// The enumerator as the header spells it.
+    pub name: String,
+    pub value: i128,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MountedSymbolProvenance {
     pub package_identity: PackageIdentity,
@@ -349,10 +361,14 @@ pub struct ResolvedProgram {
     /// not have to recognize it by the shape of its source-unit path.
     foreign_handles: BTreeMap<SymbolId, ForeignHandleBinding>,
     foreign_records: BTreeMap<SymbolId, ForeignRecordBinding>,
+    foreign_constants: BTreeMap<SymbolId, ForeignConstantBinding>,
     pub source_units: IdTable<SourceUnitId, ResolvedSourceUnit>,
     pub scopes: IdTable<ScopeId, ResolvedScope>,
     pub symbols: IdTable<SymbolId, ResolvedSymbol>,
-    pub references: IdTable<ReferenceId, ResolvedReference>,
+    references: IdTable<ReferenceId, ResolvedReference>,
+    /// Every reference made at a syntax node, so a use site is found without
+    /// scanning the whole table.
+    references_by_syntax: BTreeMap<SyntaxNodeId, Vec<ReferenceId>>,
     pub imports: IdTable<ImportId, ResolvedImport>,
 }
 
@@ -443,10 +459,12 @@ impl ResolvedProgram {
             foreign_routines: BTreeMap::new(),
             foreign_handles: BTreeMap::new(),
             foreign_records: BTreeMap::new(),
+            foreign_constants: BTreeMap::new(),
             source_units,
             scopes,
             symbols: IdTable::new(),
             references: IdTable::new(),
+            references_by_syntax: BTreeMap::new(),
             imports: IdTable::new(),
         }
     }
@@ -603,6 +621,26 @@ impl ResolvedProgram {
             .map(|(id, binding)| (*id, binding))
     }
 
+    pub(crate) fn register_foreign_constant(
+        &mut self,
+        symbol_id: SymbolId,
+        binding: ForeignConstantBinding,
+    ) {
+        self.foreign_constants.insert(symbol_id, binding);
+    }
+
+    /// The C enumerator this value symbol names, if it names one.
+    pub fn foreign_constant(&self, symbol_id: SymbolId) -> Option<&ForeignConstantBinding> {
+        self.foreign_constants.get(&symbol_id)
+    }
+
+    /// Every mounted C enumerator, as (symbol, binding).
+    pub fn foreign_constants(&self) -> impl Iterator<Item = (SymbolId, &ForeignConstantBinding)> {
+        self.foreign_constants
+            .iter()
+            .map(|(id, binding)| (*id, binding))
+    }
+
     pub fn scope_for_syntax(&self, syntax_id: SyntaxNodeId) -> Option<ScopeId> {
         self.syntax_scopes.get(&syntax_id).copied()
     }
@@ -613,6 +651,52 @@ impl ResolvedProgram {
 
     pub fn reference(&self, id: ReferenceId) -> Option<&ResolvedReference> {
         self.references.get(id)
+    }
+
+    /// Records a reference, assigning its id and indexing its syntax node.
+    pub fn push_reference(&mut self, reference: ResolvedReference) -> ReferenceId {
+        let syntax_id = reference.syntax_id;
+        let reference_id = self.references.push(reference);
+        if let Some(reference) = self.references.get_mut(reference_id) {
+            reference.id = reference_id;
+        }
+        if let Some(syntax_id) = syntax_id {
+            self.references_by_syntax
+                .entry(syntax_id)
+                .or_default()
+                .push(reference_id);
+        }
+        reference_id
+    }
+
+    /// Every reference made at `syntax_id`, in the order they were recorded.
+    pub fn references_at(
+        &self,
+        syntax_id: SyntaxNodeId,
+    ) -> impl Iterator<Item = &ResolvedReference> + '_ {
+        self.references_by_syntax
+            .get(&syntax_id)
+            .into_iter()
+            .flatten()
+            .filter_map(|reference_id| self.references.get(*reference_id))
+    }
+
+    /// The first reference of `kind` made at `syntax_id`.
+    pub fn reference_at(
+        &self,
+        syntax_id: SyntaxNodeId,
+        kind: ReferenceKind,
+    ) -> Option<&ResolvedReference> {
+        self.references_at(syntax_id)
+            .find(|reference| reference.kind == kind)
+    }
+
+    pub fn reference_count(&self) -> usize {
+        self.references.len()
+    }
+
+    pub fn references_with_ids(&self) -> impl Iterator<Item = (ReferenceId, &ResolvedReference)> {
+        self.references.iter_with_ids()
     }
 
     pub fn import(&self, id: ImportId) -> Option<&ResolvedImport> {

@@ -1945,7 +1945,7 @@ pub fn render_core_instruction_in_workspace(
             if type_table.moves_on_transfer(result_type) {
                 return Err(BackendError::new(
                     BackendErrorKind::InvalidInput,
-                    "move-only slice results are not supported in V3; slice emission would clone unique ownership",
+                    "move-only slice results are not supported; slice emission would clone unique ownership",
                 ));
             }
             let container_name = render_local_name(package_identity, routine, *container)?;

@@ -609,10 +609,10 @@ fun[exp] session_describe(s: Session): str = {
 
 ali TokenKind: int;
 
-var[exp] TOKEN_ACCESS: TokenKind = 0;
-var[exp] TOKEN_REFRESH: TokenKind = 1;
-var[exp] TOKEN_API: TokenKind = 2;
-var[exp] TOKEN_SERVICE: TokenKind = 3;
+var[exp] KIND_ACCESS: TokenKind = 0;
+var[exp] KIND_REFRESH: TokenKind = 1;
+var[exp] KIND_API: TokenKind = 2;
+var[exp] KIND_SERVICE: TokenKind = 3;
 
 typ[exp] Token: rec = {
     value: str;
@@ -626,7 +626,7 @@ typ[exp] Token: rec = {
 fun[exp] token_access(value: str, issued: int, expires: int): Token = {
     return {
         value = value,
-        kind = TOKEN_ACCESS,
+        kind = KIND_ACCESS,
         issued_at = issued,
         expires_at = expires,
         revoked = false,
@@ -637,7 +637,7 @@ fun[exp] token_access(value: str, issued: int, expires: int): Token = {
 fun[exp] token_refresh(value: str, issued: int, expires: int): Token = {
     return {
         value = value,
-        kind = TOKEN_REFRESH,
+        kind = KIND_REFRESH,
         issued_at = issued,
         expires_at = expires,
         revoked = false,
@@ -648,7 +648,7 @@ fun[exp] token_refresh(value: str, issued: int, expires: int): Token = {
 fun[exp] token_api(value: str, issued: int, scope: str): Token = {
     return {
         value = value,
-        kind = TOKEN_API,
+        kind = KIND_API,
         issued_at = issued,
         expires_at = 0,
         revoked = false,
@@ -659,7 +659,7 @@ fun[exp] token_api(value: str, issued: int, scope: str): Token = {
 fun[exp] token_service(value: str, issued: int): Token = {
     return {
         value = value,
-        kind = TOKEN_SERVICE,
+        kind = KIND_SERVICE,
         issued_at = issued,
         expires_at = 0,
         revoked = false,
@@ -704,9 +704,9 @@ fun[exp] token_valid(t: Token, now: int): bol = {
 
 fun[exp] token_kind_name(t: Token): str = {
     when(t.kind) {
-        case(TOKEN_ACCESS) { return "access"; }
-        case(TOKEN_REFRESH) { return "refresh"; }
-        case(TOKEN_API) { return "api"; }
+        case(KIND_ACCESS) { return "access"; }
+        case(KIND_REFRESH) { return "refresh"; }
+        case(KIND_API) { return "api"; }
         * { return "service"; }
     }
 };

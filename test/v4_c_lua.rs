@@ -165,7 +165,7 @@ const BIND_ARGS: &[&str] = &[
 #[test]
 fn lua_calls_a_fol_closure_it_was_given() {
     let Some((compiler, temp, archive)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain or no system Lua");
+        fol_testkit::skip("no C toolchain or no system Lua");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_lua");

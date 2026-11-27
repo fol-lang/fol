@@ -1,28 +1,192 @@
 use super::*;
 
+/// Each surface the parser accepts without semantics, with the refusal the
+/// checker gives it (`plan/V4_CLOSE.md` CL-D5).
+const PARSE_ONLY_SURFACES: &[(&str, &str, &str)] = &[
+    (
+        "template call",
+        "fun[] stringify(value: str): str = {\n    return value$;\n};\n",
+        "template instantiation is not yet supported",
+    ),
+    (
+        "rolling expression",
+        "fun[] build(items: vec[int]): vec[int] = {\n    return { x for x in items };\n};\n",
+        "rolling/comprehension expressions are not yet supported",
+    ),
+    (
+        "yield",
+        "fun[] step(a: int, b: int): int = {\n    loop (a < b) {\n        yield a;\n    }\n    return a;\n};\n",
+        "yield expressions are not yet supported",
+    ),
+    (
+        "range",
+        "fun[] span(a: int, b: int): vec[int] = {\n    return {a..b};\n};\n",
+        "range expressions are not yet supported",
+    ),
+    (
+        "binary in",
+        "fun[] contains(item: str, items: seq[str]): bol = {\n    return item in items;\n};\n",
+        "membership operators 'in' and 'has' are not yet supported",
+    ),
+    (
+        "binary has",
+        "fun[] holds(item: str, items: seq[str]): bol = {\n    return items has item;\n};\n",
+        "membership operators 'in' and 'has' are not yet supported",
+    ),
+    (
+        "binary is",
+        "fun[] same(value: int, expected: int): bol = {\n    return value is expected;\n};\n",
+        "type testing operator 'is' is not yet supported",
+    ),
+    (
+        "when in arm",
+        "fun[] bucket(value: int): str = {\n    return when(value) {\n        in {1..10} -> \"low\";\n        * -> \"high\";\n    };\n};\n",
+        "range/set when/in branches are not yet supported",
+    ),
+    (
+        "when has arm",
+        "fun[] found(value: str): bol = {\n    return when(value) {\n        has \"o\" -> true;\n        * -> false;\n    };\n};\n",
+        "membership when/has branches are not yet supported",
+    ),
+    (
+        "when of arm",
+        "fun[] classify(value: int): int = {\n    when(value) {\n        of(int) { return 1; }\n        * { return 0; }\n    }\n};\n",
+        "type-matching when/of branches are not yet supported",
+    ),
+    (
+        "seg",
+        "fun[] demo(): int = {\n    seg local: mod = {\n        def helper: blk[] = { }\n    };\n    return 1;\n};\n",
+        "segment declarations are planned for a future release",
+    ),
+    (
+        "typ[ext]",
+        "typ[ext] Label: str;\n",
+        "type extension declarations are planned for a future release",
+    ),
+    (
+        "def family",
+        "def mark: blk[];\n",
+        "definition/meta declarations are planned for a future release",
+    ),
+    (
+        "any type",
+        "fun[] keep(value: any): int = {\n    return 0;\n};\n",
+        "'any' type is not yet supported",
+    ),
+    (
+        "mat type",
+        "typ Grid: mat[int, 3, 4];\n",
+        "matrix types are not yet supported",
+    ),
+    (
+        "mul type",
+        "typ Many: mul[int, str];\n",
+        "multiple-return types are not yet supported",
+    ),
+    (
+        "uni type",
+        "typ Either: uni[int, str];\n",
+        "union types are not yet supported",
+    ),
+    (
+        "limited type",
+        "typ Byte: int[8][.range(255)];\n",
+        "limited/constrained types are not yet supported",
+    ),
+    (
+        "inquiry",
+        "fun[] total(values: seq[int]): int = {\n    return .len(values);\n    where(self) {\n        total({}) is 0;\n    }\n};\n",
+        "inquiry clauses ('where(...)') are not part of the current compiler",
+    ),
+];
+
 #[test]
-fn cast_policy_rejects_as_and_cast_surfaces_in_v1() {
+fn integer_literals_reach_each_width_edge_and_stop_there() {
+    for (declared, literal) in [
+        ("int[8]", "-128"),
+        ("int", "-9223372036854775808"),
+        ("u64", "18446744073709551615"),
+        ("i128", "-170141183460469231731687303715884105728"),
+        ("i128", "170141183460469231731687303715884105727"),
+        ("u128", "340282366920938463463374607431768211455"),
+        ("u8", "-0"),
+    ] {
+        let source = format!(
+            "fun[] main(): int = {{\n    var x: {declared} = {literal};\n    return 0;\n}};\n"
+        );
+        let _ = typecheck_fixture_folder(&[("main.fol", &source)]);
+    }
+
+    for (declared, literal, expected) in [
+        (
+            "int[8]",
+            "-129",
+            "the literal -129 does not fit 'i8', whose values run -128 to 127",
+        ),
+        ("int[8]", "128", "the literal 128 does not fit 'i8'"),
+        (
+            "u8",
+            "-1",
+            "the literal -1 does not fit 'u8', whose values run 0 to 255",
+        ),
+        (
+            "int",
+            "9223372036854775808",
+            "the literal 9223372036854775808 does not fit 'int'",
+        ),
+        (
+            "i128",
+            "170141183460469231731687303715884105728",
+            "does not fit 'i128'",
+        ),
+    ] {
+        let source = format!(
+            "fun[] main(): int = {{\n    var x: {declared} = {literal};\n    return 0;\n}};\n"
+        );
+        let errors = typecheck_fixture_folder_errors(&[("main.fol", &source)]);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.kind() == TypecheckErrorKind::IncompatibleType
+                    && error.message().contains(expected)),
+            "{literal} should not fit '{declared}' ({expected}), got {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn widening_refuses_u128_into_i128() {
     let errors = typecheck_fixture_folder_errors(&[(
         "main.fol",
-        "var text: str = \"label\";\n\
-         var target: int = 0;\n\
-         fun[] bad_as(value: int): int = {\n\
-             return value as text;\n\
-         };\n",
+        "fun[] main(): int = {\n    var big: u128 = 1;\n    var signed: i128 = .widen(big);\n    return 0;\n};\n",
     )]);
-
     assert!(
-        errors.iter().any(|error| {
-            error.kind() == TypecheckErrorKind::Unsupported
-                && error
-                    .message()
-                    .contains("operator 'as' is not yet supported")
-                && error.diagnostic_location().is_some()
-        }),
-        "Expected an unsupported 'as' cast diagnostic, got: {errors:?}"
+        errors.iter().any(|error| error
+            .message()
+            .contains("'i128' does not hold every 'u128'")),
+        "u128 values above i128::MAX would be lost, so this is not a widening: {errors:?}"
     );
-    // `cast` was deleted as a duplicate of `as`, so it is an ordinary
-    // identifier now rather than a rejected operator.
+}
+
+#[test]
+fn every_parse_only_design_surface_is_refused_by_the_checker() {
+    let mut failures = Vec::new();
+    for (surface, source, expected) in PARSE_ONLY_SURFACES {
+        let errors = typecheck_fixture_folder_errors(&[("main.fol", source)]);
+        let refused = errors.iter().any(|error| {
+            error.kind() == TypecheckErrorKind::Unsupported
+                && error.message().contains(expected)
+                && error.diagnostic_location().is_some()
+        });
+        if !refused {
+            failures.push(format!("{surface}: expected '{expected}', got {errors:?}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "parse-only surfaces must be refused by the checker with a located diagnostic:\n{}",
+        failures.join("\n")
+    );
 }
 
 #[test]
@@ -131,7 +295,7 @@ fn v1_boundary_rejects_type_matching_when_of_before_lowering() {
             error.kind() == TypecheckErrorKind::Unsupported
                 && error
                     .message()
-                    .contains("type-matching when/of branches are not yet supported in V1")
+                    .contains("type-matching when/of branches are not yet supported")
         }),
         "Expected when/of type-matching rejection before lowering, got: {errors:?}"
     );

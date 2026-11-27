@@ -77,8 +77,8 @@ pub(crate) struct ActiveDeferScope {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct WorkspaceDeclIndex {
-    typed_packages: BTreeMap<PackageIdentity, fol_typecheck::TypedPackage>,
+pub(crate) struct WorkspaceDeclIndex<'a> {
+    typed_packages: BTreeMap<PackageIdentity, &'a fol_typecheck::TypedPackage>,
     globals: BTreeMap<(PackageIdentity, SymbolId), LoweredGlobalId>,
     routines: BTreeMap<(PackageIdentity, SymbolId), LoweredRoutineId>,
     routine_params: BTreeMap<(PackageIdentity, LoweredRoutineId), Vec<LoweredTypeId>>,
@@ -90,16 +90,16 @@ pub(crate) struct WorkspaceDeclIndex {
     record_runtime_types: BTreeMap<(PackageIdentity, SymbolId), LoweredTypeId>,
 }
 
-impl WorkspaceDeclIndex {
+impl<'a> WorkspaceDeclIndex<'a> {
     pub(crate) fn from_workspace(
-        typed: &fol_typecheck::TypedWorkspace,
+        typed: &'a fol_typecheck::TypedWorkspace,
         packages: &BTreeMap<PackageIdentity, LoweredPackage>,
     ) -> Self {
         let mut index = Self::default();
         for typed_package in typed.packages() {
             index
                 .typed_packages
-                .insert(typed_package.identity.clone(), typed_package.clone());
+                .insert(typed_package.identity.clone(), typed_package);
             let Some(lowered_package) = packages.get(&typed_package.identity) else {
                 continue;
             };
@@ -287,7 +287,7 @@ impl WorkspaceDeclIndex {
         &self,
         identity: &PackageIdentity,
     ) -> Option<&fol_typecheck::TypedPackage> {
-        self.typed_packages.get(identity)
+        self.typed_packages.get(identity).copied()
     }
 
     pub(crate) fn entry_variant(
@@ -702,7 +702,7 @@ impl<'a> RoutineCursor<'a> {
         type_id: LoweredTypeId,
     ) -> Result<LoweredValue, LoweringError> {
         let operand = match literal {
-            Literal::Integer(value) => LoweredOperand::Int(*value),
+            Literal::Integer(value) => LoweredOperand::integer(*value),
             Literal::Float(value) => LoweredOperand::Float(value.to_bits()),
             Literal::String(value) => LoweredOperand::Str(value.clone()),
             Literal::Character(value) => LoweredOperand::Char(*value),
@@ -714,6 +714,15 @@ impl<'a> RoutineCursor<'a> {
                 ));
             }
         };
+        self.lower_constant(operand, type_id)
+    }
+
+    /// Stores one constant operand into a fresh local of `type_id`.
+    pub(crate) fn lower_constant(
+        &mut self,
+        operand: LoweredOperand,
+        type_id: LoweredTypeId,
+    ) -> Result<LoweredValue, LoweringError> {
         let local_id = self.allocate_local(type_id, None);
         self.push_instr(Some(local_id), LoweredInstrKind::Const(operand))?;
         Ok(LoweredValue {
@@ -721,6 +730,31 @@ impl<'a> RoutineCursor<'a> {
             type_id,
             recoverable_error_type: None,
         })
+    }
+
+    /// Negates the constant the current block's last instruction stored into
+    /// `local_id`. Returns `false`, changing nothing, when that instruction is
+    /// not a constant store into `local_id`.
+    pub(crate) fn negate_last_constant(&mut self, local_id: LoweredLocalId) -> bool {
+        let Some(&instr_id) = self
+            .routine
+            .blocks
+            .get(self.block_id)
+            .and_then(|block| block.instructions.last())
+        else {
+            return false;
+        };
+        let Some(instr) = self.routine.instructions.get_mut(instr_id) else {
+            return false;
+        };
+        if instr.result != Some(local_id) {
+            return false;
+        }
+        let LoweredInstrKind::Const(operand) = &mut instr.kind else {
+            return false;
+        };
+        *operand = std::mem::replace(operand, LoweredOperand::Nil).negated();
+        true
     }
 
     pub(crate) fn lower_identifier_reference(

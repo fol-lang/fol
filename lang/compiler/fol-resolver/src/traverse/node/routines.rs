@@ -288,7 +288,7 @@ fn record_capture_source_reference(
     ) else {
         return;
     };
-    let reference_id = program.references.push(crate::model::ResolvedReference {
+    program.push_reference(crate::model::ResolvedReference {
         id: crate::ReferenceId(0),
         kind: crate::model::ReferenceKind::Identifier,
         syntax_id: Some(syntax_id),
@@ -298,7 +298,4 @@ fn record_capture_source_reference(
         source_unit: source_unit_id,
         resolved: Some(outer_symbol),
     });
-    if let Some(reference) = program.references.get_mut(reference_id) {
-        reference.id = reference_id;
-    }
 }

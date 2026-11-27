@@ -208,7 +208,7 @@ fn traverse_node_inner(
         AstNode::QualifiedIdentifier { path } => {
             record_qualified_identifier_reference(program, source_unit_id, scope_id, path)?;
         }
-        AstNode::BinaryOp { op, left, right } => {
+        AstNode::BinaryOp { left, right, .. } => {
             traverse_node(
                 session,
                 program,
@@ -218,21 +218,15 @@ fn traverse_node_inner(
                 false,
                 routine_context,
             )?;
-            // `as` / `cast` right-hand sides are type positions, not value
-            // references; typecheck owns the explicit unsupported-casting
-            // boundary, so the resolver must not misreport them as
-            // unresolved value names.
-            if !matches!(op, fol_parser::ast::BinaryOperator::As) {
-                traverse_node(
-                    session,
-                    program,
-                    source_unit_id,
-                    scope_id,
-                    right,
-                    false,
-                    routine_context,
-                )?;
-            }
+            traverse_node(
+                session,
+                program,
+                source_unit_id,
+                scope_id,
+                right,
+                false,
+                routine_context,
+            )?;
         }
         AstNode::UnaryOp { operand, .. } => {
             traverse_node(
@@ -433,9 +427,7 @@ fn traverse_node_inner(
                 )?;
             }
         }
-        AstNode::TemplateCall { object, .. }
-        | AstNode::FieldAccess { object, .. }
-        | AstNode::AvailabilityAccess { target: object } => {
+        AstNode::TemplateCall { object, .. } | AstNode::FieldAccess { object, .. } => {
             traverse_node(
                 session,
                 program,

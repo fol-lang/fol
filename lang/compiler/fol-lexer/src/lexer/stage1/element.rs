@@ -142,7 +142,7 @@ impl Element {
     }
 
     pub fn backtick_comment(&mut self, code: &mut stage0::Elements) -> Vod {
-        // Backticks are the authoritative comment delimiters from the book.
+        // A backtick comment, which is also the documentation-comment form.
         self.push(code)?;
         while code.peek(0)?.0 != '`' {
             if code.peek(0)?.0 == '\0' || code.peek(0)?.0 == stage0::SOURCE_BOUNDARY_CHAR {

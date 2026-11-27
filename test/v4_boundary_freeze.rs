@@ -287,7 +287,7 @@ fn v4_contract_header_compiles_as_c_and_cxx() {
             .filter(|out| out.status.success())
             .map(|_| "clang".into())
     }) else {
-        eprintln!("skipping: no clang on PATH");
+        fol_testkit::skip("no clang on PATH");
         return;
     };
 

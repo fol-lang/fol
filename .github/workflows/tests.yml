@@ -1,10 +1,11 @@
 name: tests
 
 on:
+  # Milestone branches (`v4-c-abi`, ...) carry the work long before it merges,
+  # so they are verified on every push, not only once they reach main.
   push:
-    branches: ["main", "develop"]
-  pull_request:
-    branches: ["main", "develop"]
+    branches: ["main", "develop", "v*"]
+  pull_request: {}
   # Lets the release workflow gate a tag on exactly this verification.
   workflow_call: {}
   workflow_dispatch: {}

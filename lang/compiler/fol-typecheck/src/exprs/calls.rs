@@ -177,15 +177,7 @@ pub(crate) fn type_dot_intrinsic_call(
                     )?
                 }
                 None => {
-                    let message = if entry.availability != fol_intrinsics::IntrinsicAvailability::V1
-                    {
-                        fol_intrinsics::wrong_version_message(
-                            entry,
-                            fol_intrinsics::IntrinsicAvailability::V1,
-                        )
-                    } else {
-                        fol_intrinsics::unsupported_intrinsic_message(entry)
-                    };
+                    let message = fol_intrinsics::unsupported_intrinsic_message(entry);
                     return Err(match origin {
                         Some(origin) => TypecheckError::with_origin(
                             TypecheckErrorKind::Unsupported,
@@ -477,13 +469,13 @@ fn type_query_intrinsic(
             || {
                 TypecheckError::new(
                     TypecheckErrorKind::Ownership,
-                    "'.len(...)' through a move-only field projection is not supported in V3; length observation must not partially move its receiver",
+                    "'.len(...)' through a move-only field projection is not supported; length observation must not partially move its receiver",
                 )
             },
             |origin| {
                 TypecheckError::with_origin(
                     TypecheckErrorKind::Ownership,
-                    "'.len(...)' through a move-only field projection is not supported in V3; length observation must not partially move its receiver",
+                    "'.len(...)' through a move-only field projection is not supported; length observation must not partially move its receiver",
                     origin,
                 )
             },
@@ -1023,7 +1015,7 @@ pub(crate) fn type_report_call(
     let Some(expected) = context.routine_error_type else {
         return Err(TypecheckError::with_origin(
             TypecheckErrorKind::InvalidInput,
-            "report requires a declared routine error type in V1",
+            "report requires a declared routine error type",
             origin.unwrap_or(SyntaxOrigin {
                 file: None,
                 line: 1,
@@ -1036,10 +1028,7 @@ pub(crate) fn type_report_call(
     if args.len() != 1 {
         return Err(TypecheckError::with_origin(
             TypecheckErrorKind::InvalidInput,
-            format!(
-                "report expects exactly 1 value in V1 but got {}",
-                args.len()
-            ),
+            format!("report expects exactly 1 value but got {}", args.len()),
             origin.unwrap_or(SyntaxOrigin {
                 file: None,
                 line: 1,
@@ -1131,7 +1120,7 @@ fn type_assert_call(
     let origin = syntax_id.and_then(|syntax_id| origin_for(resolved, syntax_id));
     if args.is_empty() || args.len() > 2 {
         let message = format!(
-            "assert expects a condition and an optional message in V1, got {} arguments",
+            "assert expects a condition and an optional message, got {} arguments",
             args.len()
         );
         return Err(match origin {
@@ -1351,12 +1340,7 @@ pub(crate) fn type_method_call(
                 return None;
             };
             let mutex_symbol = resolved
-                .references
-                .iter()
-                .find(|reference| {
-                    reference.syntax_id == Some(*syntax_id)
-                        && reference.kind == ReferenceKind::Identifier
-                })
+                .reference_at(*syntax_id, ReferenceKind::Identifier)
                 .and_then(|reference| reference.resolved)?;
             typed
                 .typed_symbol(mutex_symbol)
@@ -1370,7 +1354,7 @@ pub(crate) fn type_method_call(
                 resolved,
                 node,
                 format!(
-                    "mutex .{method}() is not allowed inside dfr/edf in V3; delayed mutex guard effects are not modeled"
+                    "mutex .{method}() is not allowed inside dfr/edf; delayed mutex guard effects are not modeled"
                 ),
             ));
         }
@@ -1539,10 +1523,8 @@ pub(crate) fn find_reference_by_syntax(
     display_name: &str,
 ) -> Result<ReferenceId, TypecheckError> {
     resolved
-        .references
-        .iter_with_ids()
-        .find(|(_, reference)| reference.syntax_id == Some(syntax_id) && reference.kind == kind)
-        .map(|(reference_id, _)| reference_id)
+        .reference_at(syntax_id, kind)
+        .map(|reference| reference.id)
         .ok_or_else(|| {
             TypecheckError::with_origin(
                 TypecheckErrorKind::InvalidInput,
@@ -1904,13 +1886,13 @@ fn routine_signature_for_method(
             || {
                 TypecheckError::new(
                     TypecheckErrorKind::InvalidInput,
-                    format!("method '{method}' is not available for the receiver type in V1"),
+                    format!("method '{method}' is not available for the receiver type"),
                 )
             },
             |origin| {
                 TypecheckError::with_origin(
                     TypecheckErrorKind::InvalidInput,
-                    format!("method '{method}' is not available for the receiver type in V1"),
+                    format!("method '{method}' is not available for the receiver type"),
                     origin,
                 )
             },
@@ -2233,7 +2215,7 @@ fn validate_eventual_call_argument(
         )
     {
         let message = format!(
-            "call to '{callee}' cannot pass an internal eventual through a generic parameter in V3; await it before the call"
+            "call to '{callee}' cannot pass an internal eventual through a generic parameter; await it before the call"
         );
         return Err(match origin {
             Some(origin) => {
@@ -2365,7 +2347,7 @@ fn validate_deferred_mutex_argument_forwarding(
                 resolved,
                 arg,
                 format!(
-                    "mutex handles cannot be forwarded to mux[T] parameter {param_index} of '{callee}' inside dfr/edf in V3; delayed mutex guard effects are not modeled"
+                    "mutex handles cannot be forwarded to mux[T] parameter {param_index} of '{callee}' inside dfr/edf; delayed mutex guard effects are not modeled"
                 ),
             ));
         }
@@ -2449,10 +2431,6 @@ fn explicit_bound_arg<'a>(arg: &'a BoundCallArg<'a>) -> Option<&'a AstNode> {
 /// longer-lived borrow binding (rejected separately at the binding site).
 pub(crate) fn is_borrow_of_temporary(arg: &AstNode) -> bool {
     let operand = match strip_comments(arg) {
-        AstNode::UnaryOp {
-            op: fol_parser::ast::UnaryOperator::BorrowFrom,
-            operand,
-        } => operand.as_ref(),
         AstNode::OwnershipOp {
             options, operand, ..
         } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => operand.as_ref(),
@@ -2467,12 +2445,6 @@ pub(crate) fn is_borrow_of_temporary(arg: &AstNode) -> bool {
 fn borrow_from_owner(resolved: &ResolvedProgram, arg: &AstNode) -> Option<SymbolId> {
     let stripped = strip_comments(arg);
     let is_borrow = matches!(
-        stripped,
-        AstNode::UnaryOp {
-            op: fol_parser::ast::UnaryOperator::BorrowFrom,
-            ..
-        }
-    ) || matches!(
         stripped,
         AstNode::OwnershipOp { options, .. }
             if options.contains(&fol_parser::ast::OwnershipOption::Borrow)
@@ -2493,11 +2465,7 @@ fn argument_is_borrow_binding(
         return false;
     };
     resolved
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(*syntax_id) && reference.kind == ReferenceKind::Identifier
-        })
+        .reference_at(*syntax_id, ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved)
         .and_then(|symbol| typed.typed_symbol(symbol))
         .and_then(|symbol| symbol.declared_type)
@@ -2573,11 +2541,7 @@ fn direct_mutex_handle_symbol(
         return None;
     };
     resolved
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(*syntax_id) && reference.kind == ReferenceKind::Identifier
-        })
+        .reference_at(*syntax_id, ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved)
         .filter(|symbol| {
             typed
@@ -2605,11 +2569,10 @@ fn bound_arg_references_symbol(
 fn node_references_symbol(resolved: &ResolvedProgram, node: &AstNode, symbol: SymbolId) -> bool {
     let mut syntax_ids = BTreeSet::new();
     super::helpers::collect_syntax_ids(node, &mut syntax_ids);
-    resolved.references.iter().any(|reference| {
-        reference.resolved == Some(symbol)
-            && reference
-                .syntax_id
-                .is_some_and(|syntax_id| syntax_ids.contains(&syntax_id))
+    syntax_ids.iter().any(|syntax_id| {
+        resolved
+            .references_at(*syntax_id)
+            .any(|reference| reference.resolved == Some(symbol))
     })
 }
 
@@ -2882,6 +2845,144 @@ fn infer_generic_bindings_from_argument(
                 surface,
                 origin,
             )
+        }
+        // Pointers, eventuals, owned shells, channels, and sets carry their
+        // element the same way a vector does. Without these arms `ptr[T]`
+        // against `ptr[int]` left T unbound and the call was refused for
+        // expecting `ptr[T]`.
+        (
+            Some(CheckedType::Pointer {
+                target: expected_target,
+                shared: expected_shared,
+                weak: expected_weak,
+                sync: expected_sync,
+                raw: expected_raw,
+                mutable: expected_mutable,
+            }),
+            Some(CheckedType::Pointer {
+                target: actual_target,
+                shared,
+                weak,
+                sync,
+                raw,
+                mutable,
+            }),
+        ) if (
+            expected_shared,
+            expected_weak,
+            expected_sync,
+            expected_raw,
+            expected_mutable,
+        ) == (shared, weak, sync, raw, mutable) =>
+        {
+            let (expected_target, actual_target) = (*expected_target, *actual_target);
+            infer_generic_bindings_from_argument(
+                typed,
+                expected_target,
+                actual_target,
+                bindings,
+                surface,
+                origin,
+            )
+        }
+        (
+            Some(CheckedType::Eventual {
+                value_type: expected_value,
+                error_type: expected_error,
+            }),
+            Some(CheckedType::Eventual {
+                value_type: actual_value,
+                error_type: actual_error,
+            }),
+        ) => {
+            let (expected_value, actual_value) = (*expected_value, *actual_value);
+            let errors = (*expected_error, *actual_error);
+            infer_generic_bindings_from_argument(
+                typed,
+                expected_value,
+                actual_value,
+                bindings,
+                surface.clone(),
+                origin.clone(),
+            )?;
+            match errors {
+                (Some(expected_error), Some(actual_error)) => infer_generic_bindings_from_argument(
+                    typed,
+                    expected_error,
+                    actual_error,
+                    bindings,
+                    surface,
+                    origin,
+                ),
+                _ => Ok(()),
+            }
+        }
+        (
+            Some(CheckedType::Owned {
+                inner: expected_inner,
+            }),
+            Some(CheckedType::Owned {
+                inner: actual_inner,
+            }),
+        )
+        | (
+            Some(CheckedType::Channel {
+                element_type: expected_inner,
+            }),
+            Some(CheckedType::Channel {
+                element_type: actual_inner,
+            }),
+        )
+        | (
+            Some(CheckedType::ChannelSender {
+                element_type: expected_inner,
+            }),
+            Some(CheckedType::ChannelSender {
+                element_type: actual_inner,
+            }),
+        )
+        | (
+            Some(CheckedType::ChannelReceiver {
+                element_type: expected_inner,
+            }),
+            Some(CheckedType::ChannelReceiver {
+                element_type: actual_inner,
+            }),
+        ) => {
+            let (expected_inner, actual_inner) = (*expected_inner, *actual_inner);
+            infer_generic_bindings_from_argument(
+                typed,
+                expected_inner,
+                actual_inner,
+                bindings,
+                surface,
+                origin,
+            )
+        }
+        (
+            Some(CheckedType::Set {
+                member_types: expected_members,
+            }),
+            Some(CheckedType::Set {
+                member_types: actual_members,
+            }),
+        ) if expected_members.len() == actual_members.len() => {
+            let pairs: Vec<_> = expected_members
+                .iter()
+                .copied()
+                .zip(actual_members.iter().copied())
+                .collect();
+            for (expected_member, actual_member) in pairs {
+                infer_generic_bindings_from_argument(
+                    typed,
+                    expected_member,
+                    actual_member,
+                    bindings,
+                    surface.clone(),
+                    origin.clone(),
+                )?;
+            }
+            Ok(())
         }
         // Routine types are containers too: `fun(): T` against `fun(): int`
         // binds T. Falling through to a plain assignability check instead left
@@ -3292,6 +3393,40 @@ fn substitute_generic_type(
                 .type_table_mut()
                 .intern(CheckedType::ChannelReceiver { element_type }))
         }
+        CheckedType::Pointer {
+            target,
+            shared,
+            weak,
+            sync,
+            raw,
+            mutable,
+        } => {
+            let target = substitute_generic_type(typed, target, bindings, callee, origin.clone())?;
+            Ok(typed.type_table_mut().intern(CheckedType::Pointer {
+                target,
+                shared,
+                weak,
+                sync,
+                raw,
+                mutable,
+            }))
+        }
+        CheckedType::Eventual {
+            value_type,
+            error_type,
+        } => {
+            let value_type =
+                substitute_generic_type(typed, value_type, bindings, callee, origin.clone())?;
+            let error_type = error_type
+                .map(|error_type| {
+                    substitute_generic_type(typed, error_type, bindings, callee, origin.clone())
+                })
+                .transpose()?;
+            Ok(typed.type_table_mut().intern(CheckedType::Eventual {
+                value_type,
+                error_type,
+            }))
+        }
         other => Ok(typed.type_table_mut().intern(other)),
     }
 }
@@ -3392,7 +3527,7 @@ pub(super) fn bind_call_arguments<'a>(
                 let Some(index) = variadic_index else {
                     return Err(TypecheckError::with_origin(
                         TypecheckErrorKind::InvalidInput,
-                        "call-site unpack is only supported for variadic calls in V1",
+                        "call-site unpack is only supported for variadic calls",
                         origin.clone().unwrap_or(SyntaxOrigin {
                             file: None,
                             line: 1,
@@ -3407,7 +3542,7 @@ pub(super) fn bind_call_arguments<'a>(
                 {
                     return Err(TypecheckError::with_origin(
                         TypecheckErrorKind::InvalidInput,
-                        "call-site unpack cannot be combined with other variadic arguments in V1",
+                        "call-site unpack cannot be combined with other variadic arguments",
                         origin.clone().unwrap_or(SyntaxOrigin {
                             file: None,
                             line: 1,
@@ -3571,7 +3706,7 @@ pub(crate) fn type_for_reference(
             return Err(TypecheckError::with_origin(
                 TypecheckErrorKind::Unsupported,
                 format!(
-                    "routine '{symbol_name}' with mux[T] parameters cannot be used as a plain routine value in V3; call it directly instead"
+                    "routine '{symbol_name}' with mux[T] parameters cannot be used as a plain routine value; call it directly instead"
                 ),
                 origin.clone().unwrap_or(SyntaxOrigin {
                     file: None,
@@ -3622,7 +3757,7 @@ pub(crate) fn symbol_type(
             return Err(TypecheckError::with_origin(
                 TypecheckErrorKind::Unsupported,
                 format!(
-                    "imported symbol '{}' requires workspace-aware typechecking in V1; the legacy single-package path is not sufficient",
+                    "imported symbol '{}' requires workspace-aware typechecking; a single package cannot see it",
                     symbol.name
                 ),
                 fallback_origin,
@@ -3635,7 +3770,7 @@ pub(crate) fn symbol_type(
             return Err(TypecheckError::with_origin(
                 TypecheckErrorKind::InvalidInput,
                 format!(
-                    "binding '{}' needs a declared type or an inferable initializer in V1",
+                    "binding '{}' needs a declared type or an inferable initializer",
                     symbol.name
                 ),
                 symbol.origin.clone().unwrap_or(fallback_origin),

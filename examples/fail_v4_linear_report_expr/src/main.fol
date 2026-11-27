@@ -1,0 +1,28 @@
+// A report in expression position while the handle is still held.
+//
+// The report and the release would compete for the one result channel, the
+// same conflict a report statement has; its position inside an expression
+// does not change that.
+use std: pkg = {"std"};
+
+typ Handle()(lin, fin): rec = { descriptor: int };
+
+pro (Handle)finalize(): non = {
+    var discarded: int = std::io::echo_int(0);
+    return;
+};
+
+fun[] probe(code: int): int / int = {
+    when(code) {
+        is(0) { report 7; }
+        * { }
+    };
+    return code;
+};
+
+fun[] main(): int / int = {
+    var handle: Handle = { descriptor = 3 };
+    var value: int = probe(3) || report 9;
+    [fin]handle;
+    return std::io::echo_int(value);
+};

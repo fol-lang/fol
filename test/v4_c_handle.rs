@@ -197,7 +197,7 @@ fn bind(root: &Path, compiler: &str, temp: &Path) -> (bool, String) {
 #[test]
 fn a_c_handle_is_created_borrowed_and_released_exactly_once() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the opaque handle slice");
+        fol_testkit::skip("no C toolchain for the opaque handle slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_c_handle");
@@ -222,7 +222,7 @@ fn a_c_handle_is_created_borrowed_and_released_exactly_once() {
 #[test]
 fn the_manifest_records_the_domain_and_every_role() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the opaque handle slice");
+        fol_testkit::skip("no C toolchain for the opaque handle slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_c_handle_manifest");
@@ -254,7 +254,7 @@ fn the_manifest_records_the_domain_and_every_role() {
 #[test]
 fn every_handle_misuse_is_refused_with_its_reason() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the opaque handle slice");
+        fol_testkit::skip("no C toolchain for the opaque handle slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_c_handle_negatives");
@@ -296,7 +296,7 @@ fn every_handle_misuse_is_refused_with_its_reason() {
 #[test]
 fn a_producer_returning_null_is_refused() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the opaque handle slice");
+        fol_testkit::skip("no C toolchain for the opaque handle slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_handle_null");
@@ -334,7 +334,7 @@ fn a_producer_returning_null_is_refused() {
 #[test]
 fn a_handle_is_released_once_on_every_path() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the handle slice");
+        fol_testkit::skip("no C toolchain for the handle slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_handle_paths");
@@ -358,7 +358,7 @@ fn a_handle_is_released_once_on_every_path() {
 #[test]
 fn a_release_missed_on_one_branch_is_refused() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the handle slice");
+        fol_testkit::skip("no C toolchain for the handle slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_handle_missed");
@@ -449,7 +449,7 @@ const ADDRESS_PROGRAM: &str = "use std: pkg = {\"std\"};\n\
 #[test]
 fn a_getter_handle_needs_no_release_and_a_destroy_can_take_the_address() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the handle-address slice");
+        fol_testkit::skip("no C toolchain for the handle-address slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_c_handle_address");
@@ -514,7 +514,7 @@ fn a_getter_handle_needs_no_release_and_a_destroy_can_take_the_address() {
 #[test]
 fn a_handles_public_fields_are_read_through_a_borrowed_handle() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the handle slice");
+        fol_testkit::skip("no C toolchain for the handle slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_handle_fields");
@@ -545,7 +545,7 @@ fn a_handles_public_fields_are_read_through_a_borrowed_handle() {
 #[test]
 fn a_list_of_lent_handles_crosses_as_an_array_of_addresses() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the handle slice");
+        fol_testkit::skip("no C toolchain for the handle slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_handle_array");

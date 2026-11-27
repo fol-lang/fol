@@ -277,7 +277,7 @@ struct OwnershipEvent {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypedProgram {
     capability_model: TypecheckCapabilityModel,
-    resolved: fol_resolver::ResolvedProgram,
+    resolved: std::sync::Arc<fol_resolver::ResolvedProgram>,
     type_table: TypeTable,
     builtins: BuiltinTypeIds,
     source_units: Vec<TypedSourceUnit>,
@@ -961,10 +961,6 @@ impl TypedProgram {
         self.borrow_history.get(&binding)
     }
 
-    pub fn borrow_for_owner(&self, owner: SymbolId) -> Option<&ActiveBorrow> {
-        self.owner_borrow_history.get(&owner)
-    }
-
     pub fn borrows_for_owner(&self, owner: SymbolId) -> impl Iterator<Item = &ActiveBorrow> {
         self.borrow_history
             .values()
@@ -1184,8 +1180,7 @@ impl TypedProgram {
             })
             .collect::<BTreeMap<_, _>>();
         let references = resolved
-            .references
-            .iter_with_ids()
+            .references_with_ids()
             .map(|(reference_id, reference)| {
                 (
                     reference_id,
@@ -1202,7 +1197,7 @@ impl TypedProgram {
 
         Self {
             capability_model,
-            resolved,
+            resolved: std::sync::Arc::new(resolved),
             type_table,
             builtins,
             source_units,
@@ -1324,6 +1319,12 @@ impl TypedProgram {
         &self.resolved
     }
 
+    /// A shared handle on the resolved program, for a pass that reads it while
+    /// mutating this one.
+    pub fn shared_resolved(&self) -> std::sync::Arc<fol_resolver::ResolvedProgram> {
+        std::sync::Arc::clone(&self.resolved)
+    }
+
     pub fn type_table(&self) -> &TypeTable {
         &self.type_table
     }
@@ -1373,10 +1374,6 @@ impl TypedProgram {
 
     pub fn all_typed_symbols(&self) -> impl Iterator<Item = &TypedSymbol> {
         self.symbols.values()
-    }
-
-    pub fn all_typed_references(&self) -> impl Iterator<Item = &TypedReference> {
-        self.references.values()
     }
 
     pub fn typed_standard(&self, symbol_id: SymbolId) -> Option<&TypedStandard> {

@@ -15,6 +15,26 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::OnceLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+/// The variable that forbids a lane from skipping.
+pub const REQUIRED_ENV: &str = "FOL_H7_REQUIRED";
+
+/// Whether this run forbids skipping.
+pub fn skips_forbidden() -> bool {
+    std::env::var_os(REQUIRED_ENV).is_some()
+}
+
+/// Skip a test whose host prerequisite is missing.
+///
+/// Under `FOL_H7_REQUIRED` the missing prerequisite is a failure instead: a
+/// lane that skips is indistinguishable from one that passed. Every skip in the
+/// workspace goes through here; a guard test refuses any other spelling.
+pub fn skip(reason: &str) {
+    if skips_forbidden() {
+        panic!("{REQUIRED_ENV} is set, so this lane may not skip: {reason}");
+    }
+    eprintln!("skipping: {reason}");
+}
+
 /// Every fixture of one test process lives under a single parent directory.
 ///
 /// Drop cannot run when the process is killed outright -- a SIGKILL, an abort,

@@ -156,6 +156,57 @@ fn a_release_on_only_one_branch_is_refused() {
     );
 }
 
+/// The arms of a `select` are branches too, and must agree the same way.
+#[test]
+fn a_release_in_only_one_select_arm_is_refused() {
+    let fixture = fol_testkit::TempFixture::new("fol_v4_linear_select");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+
+    let (ok, output) = run_example(fixture.path(), "fail_v4_linear_select", "check");
+    assert!(
+        !ok,
+        "a one-armed release in a select must be refused:\n{output}"
+    );
+    assert!(
+        output.contains("released on some branches of this 'select'"),
+        "the diagnostic must name the select:\n{output}"
+    );
+}
+
+/// A return inside a `select` arm abandons a held resource like any return.
+#[test]
+fn a_return_in_a_select_arm_while_holding_is_refused() {
+    let fixture = fol_testkit::TempFixture::new("fol_v4_linear_select_return");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+
+    let (ok, output) = run_example(fixture.path(), "fail_v4_linear_select_return", "check");
+    assert!(
+        !ok,
+        "returning from a select arm while holding must be refused:\n{output}"
+    );
+    assert!(
+        output.contains("returning here would abandon the linear resource 'handle'"),
+        "the diagnostic must be about the abandoned handle:\n{output}"
+    );
+}
+
+/// A report inside an expression is still a report.
+#[test]
+fn a_report_in_expression_position_while_holding_is_refused() {
+    let fixture = fol_testkit::TempFixture::new("fol_v4_linear_report_expr");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+
+    let (ok, output) = run_example(fixture.path(), "fail_v4_linear_report_expr", "check");
+    assert!(
+        !ok,
+        "an expression-position report while holding must be refused:\n{output}"
+    );
+    assert!(
+        output.contains("cannot report while holding the linear resource 'handle'"),
+        "the diagnostic must be the report rule:\n{output}"
+    );
+}
+
 /// A container that owns a linear value is linear itself.
 ///
 /// Moving a handle into a vector used to count as its release, so dropping the

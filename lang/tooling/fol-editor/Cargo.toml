@@ -10,6 +10,7 @@ name = "fol_editor"
 path = "src/lib.rs"
 
 [dependencies]
+fol-abi = { path = "../../compiler/fol-abi" }
 fol-diagnostics = { path = "../../compiler/fol-diagnostics" }
 fol-intrinsics = { path = "../../compiler/fol-intrinsics" }
 fol-lexer = { path = "../../compiler/fol-lexer" }

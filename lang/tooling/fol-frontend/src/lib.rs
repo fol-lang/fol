@@ -260,6 +260,9 @@ fn apply_build_option_args(config: &mut FrontendConfig, options: &cli::BuildOpti
     if let Some(optimize) = &options.build_optimize {
         config.build_optimize_override = Some(optimize.clone());
     }
+    if let Some(sanitize) = &options.sanitize {
+        config.sanitize_override = Some(sanitize.clone());
+    }
     let mut overrides = options.build_options.clone();
     // Merge -D shorthand into overrides; -Dtarget=X and -Doptimize=X take precedence
     for define in &options.define {
@@ -529,6 +532,26 @@ mod tests {
             Some("release-fast")
         );
         assert_eq!(config.build_option_overrides, vec!["jobs=16".to_string()]);
+    }
+
+    #[test]
+    fn frontend_config_from_cli_keeps_the_sanitizer_list() {
+        let _env = EnvironmentGuard::removed(FRONTEND_ENV_KEYS);
+        for command in ["build", "run", "test"] {
+            let cli = FrontendCli::parse_from([
+                "fol",
+                "code",
+                command,
+                "--sanitize",
+                "address,undefined",
+            ]);
+            let config = frontend_config_from_cli(&cli, None);
+            assert_eq!(
+                config.sanitize_override.as_deref(),
+                Some("address,undefined"),
+                "{command}"
+            );
+        }
     }
 
     #[test]

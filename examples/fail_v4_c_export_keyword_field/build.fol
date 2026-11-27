@@ -1,0 +1,16 @@
+pro[] build(): non = {
+    var build = .build();
+    build.meta({
+        name = "fail_v4_c_export_keyword_field", version = "0.1.0", kind = "lib",
+        description = "an exported record field named for a C keyword",
+        license = "MIT",
+    });
+    var graph = build.graph();
+    var lib = graph.add_static_lib({
+        name = "fail_v4_c_export_keyword_field", root = "src/lib.fol", fol_model = "memo",
+    });
+    lib.set_abi_version({ major = 1, minor = 0 });
+    lib.add_abi_export({ routine = "measure", symbol = "fol_span_measure" });
+    graph.install(lib);
+    return;
+};

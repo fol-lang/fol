@@ -253,16 +253,6 @@ impl AbiType {
             Self::Callback { .. } => "callback",
         }
     }
-
-    /// The declared name, for the shapes that have one.
-    pub fn declared_name(&self) -> Option<&str> {
-        match self {
-            Self::Record { name, .. } | Self::Entry { name, .. } | Self::OpaqueHandle { name } => {
-                Some(name)
-            }
-            _ => None,
-        }
-    }
 }
 
 /// A flat, interned table of ABI types.

@@ -100,7 +100,9 @@ pub struct DependencyArtifactExport {
     pub package: String,
     pub artifact: String,
     pub kind: NativeArtifactKind,
-    /// Exact path of the produced role.
+    /// The directory the producer's outputs live under.
+    pub producer_root: String,
+    /// Path of the produced role, relative to `producer_root`.
     pub role_path: String,
     pub target: fol_types::ResolvedTarget,
     pub content_digest: String,
@@ -111,6 +113,24 @@ pub struct DependencyArtifactExport {
 }
 
 impl DependencyArtifactExport {
+    /// The exact path the role names: `role_path` under `producer_root`.
+    pub fn exact_path(&self) -> String {
+        std::path::Path::new(&self.producer_root)
+            .join(&self.role_path)
+            .display()
+            .to_string()
+    }
+
+    /// Check that the role is a file of the exported kind inside its producer.
+    pub fn validate_role(&self) -> Result<std::path::PathBuf, LinkPlanError> {
+        validate_role_path(
+            &self.package,
+            std::path::Path::new(&self.producer_root),
+            &self.role_path,
+            self.kind,
+        )
+    }
+
     pub fn as_atom(&self) -> NativeLinkAtom {
         NativeLinkAtom {
             origin: LinkAtomOrigin::DependencyArtifact {
@@ -118,7 +138,7 @@ impl DependencyArtifactExport {
                 artifact: self.artifact.clone(),
             },
             name: self.artifact.clone(),
-            path: Some(self.role_path.clone()),
+            path: Some(self.exact_path()),
             kind: self.kind,
             mode: match self.kind {
                 NativeArtifactKind::SharedLibrary => NativeLinkMode::Dynamic,
@@ -136,20 +156,17 @@ pub enum LinkPlanErrorKind {
     SelfLink,
     /// Artifacts link in a cycle.
     LinkCycle,
-    /// An executable cannot be a link input.
+    /// An input the linker cannot consume as declared: an executable, a
+    /// directory, or a file whose bytes are another kind than declared.
     IncompatibleArtifactKind,
     /// An input was built for a different target.
     TargetMismatch,
     /// An input's object format does not match the target's.
     ObjectFormatMismatch,
     /// A link input that cannot be resolved to a place on disk: an artifact
-    /// the graph does not contain, or a package-owned search path that is
-    /// absolute or leaves its package.
-    ///
-    /// Note what this does *not* cover: a dependency export whose `role_path`
-    /// names a file its producer did not build. That path is carried through
-    /// unvalidated, so it fails at the link rather than here -- reported by
-    /// the backend's link summary as an input that could not be opened.
+    /// the graph does not contain, a package-owned search path that is
+    /// absolute or leaves its package, or a dependency role path that is
+    /// absolute, leaves its producer, or names no file.
     MissingRole,
     /// Two inputs provide the same library name.
     DuplicateProvider,
@@ -157,6 +174,9 @@ pub enum LinkPlanErrorKind {
     FrameworkNotSupported,
     /// A Windows import library outside a promoted MSVC or MinGW lane.
     ImportLibraryNotSupported,
+    /// A C import declares its provider only for a target other than the one
+    /// being built.
+    MissingProvider,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -166,11 +186,36 @@ pub struct LinkPlanError {
 }
 
 impl LinkPlanError {
-    fn new(kind: LinkPlanErrorKind, message: impl Into<String>) -> Self {
+    pub fn new(kind: LinkPlanErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
             message: message.into(),
         }
+    }
+}
+
+impl LinkPlanErrorKind {
+    /// The diagnostic code for this kind, one per kind so `fol code explain`
+    /// can say what each one means.
+    pub const fn code(&self) -> &'static str {
+        match self {
+            Self::SelfLink => "F2001",
+            Self::LinkCycle => "F2002",
+            Self::IncompatibleArtifactKind => "F2003",
+            Self::TargetMismatch => "F2004",
+            Self::ObjectFormatMismatch => "F2005",
+            Self::MissingRole => "F2006",
+            Self::DuplicateProvider => "F2007",
+            Self::FrameworkNotSupported => "F2008",
+            Self::ImportLibraryNotSupported => "F2009",
+            Self::MissingProvider => "F2010",
+        }
+    }
+}
+
+impl fol_diagnostics::ToDiagnostic for LinkPlanError {
+    fn to_diagnostic(&self) -> fol_diagnostics::Diagnostic {
+        fol_diagnostics::Diagnostic::error(self.kind.code(), &self.message)
     }
 }
 
@@ -308,41 +353,18 @@ impl NativeLinkPlan {
     /// inputs this is not the judge of, and a linker that disagrees will say
     /// so with more context than a guess here would.
     pub fn validate_native_inputs(&self) -> Vec<LinkPlanError> {
-        let mut errors = Vec::new();
-        for atom in &self.atoms {
-            let Some(path) = &atom.path else { continue };
-            let Some(facts) = inspect_native_file(std::path::Path::new(path)) else {
-                continue;
-            };
-            if facts.format != self.target.object_format() {
-                errors.push(LinkPlanError::new(
-                    LinkPlanErrorKind::ObjectFormatMismatch,
-                    format!(
-                        "'{}' is {:?} on disk and '{}' needs {:?}",
-                        atom.name,
-                        facts.format,
-                        self.artifact,
-                        self.target.object_format()
-                    ),
-                ));
-                continue;
-            }
-            if let Some(arch) = facts.arch {
-                if arch != self.target.arch() {
-                    errors.push(LinkPlanError::new(
-                        LinkPlanErrorKind::TargetMismatch,
-                        format!(
-                            "'{}' is built for {:?} on disk and '{}' targets {:?}",
-                            atom.name,
-                            arch,
-                            self.artifact,
-                            self.target.arch()
-                        ),
-                    ));
-                }
-            }
-        }
-        errors
+        self.atoms
+            .iter()
+            .filter_map(|atom| {
+                let path = atom.path.as_deref()?;
+                check_native_file(
+                    &atom.name,
+                    std::path::Path::new(path),
+                    &self.artifact,
+                    &self.target,
+                )
+            })
+            .collect()
     }
 
     /// Framework and import-library inputs stay rejected until their sibling
@@ -549,79 +571,285 @@ pub struct NativeFileFacts {
     /// `None` when the format carries no architecture FOL models, or when the
     /// architecture is one FOL has no target for.
     pub arch: Option<fol_types::TargetArch>,
+    /// The raw ELF `e_machine`, which still names an architecture FOL has no
+    /// target for.
+    pub elf_machine: Option<u16>,
+    /// The link-input kind the bytes record, when the format records one.
+    pub kind: Option<NativeArtifactKind>,
 }
 
-/// Read the leading bytes of a native input and say what they are.
+/// Read a native input's headers and say what it is.
 ///
 /// `None` for a file that is not a native object, archive, or shared library,
 /// and for one that cannot be read. Neither is an error here: this reports what
 /// it can identify, and the caller decides what an unidentifiable input means.
 pub fn inspect_native_file(path: &std::path::Path) -> Option<NativeFileFacts> {
-    inspect_bytes(&read_prefix(path, 1024)?)
+    inspect_reader(&mut std::fs::File::open(path).ok()?)
 }
 
+#[cfg(test)]
 fn inspect_bytes(bytes: &[u8]) -> Option<NativeFileFacts> {
-    // A static archive: an 8-byte magic, a 60-byte member header, then the
-    // first member. Its format is the members' format, so identify one. A
-    // mixed-architecture archive is not something a linker accepts either, so
-    // the first member is enough.
-    if bytes.starts_with(b"!<arch>\n") {
-        return bytes.get(68..).and_then(inspect_bytes);
+    inspect_reader(&mut std::io::Cursor::new(bytes))
+}
+
+fn inspect_reader<R: std::io::Read + std::io::Seek>(reader: &mut R) -> Option<NativeFileFacts> {
+    let mut header = [0u8; 64];
+    let read = read_up_to(reader, &mut header)?;
+    if header[..read].starts_with(b"!<arch>\n") {
+        return inspect_archive(reader).map(|facts| NativeFileFacts {
+            kind: Some(NativeArtifactKind::StaticLibrary),
+            ..facts
+        });
     }
+    inspect_header(&header[..read])
+}
+
+/// An archive's format is its members' format, read from the first object.
+///
+/// `ar` leads with index members for the linker -- the GNU symbol table and
+/// long-name table, the BSD `__.SYMDEF` -- so those are skipped. A
+/// mixed-architecture archive is not something a linker accepts either, so the
+/// first object is enough.
+fn inspect_archive<R: std::io::Read + std::io::Seek>(reader: &mut R) -> Option<NativeFileFacts> {
+    use std::io::SeekFrom;
+
+    let mut offset = 8u64;
+    loop {
+        reader.seek(SeekFrom::Start(offset)).ok()?;
+        let mut header = [0u8; 60];
+        reader.read_exact(&mut header).ok()?;
+        if &header[58..60] != b"`\n" {
+            return None;
+        }
+        let size: u64 = std::str::from_utf8(&header[48..58])
+            .ok()?
+            .trim()
+            .parse()
+            .ok()?;
+        let mut name = header[..16].trim_ascii_end().to_vec();
+        // A BSD long name follows the header and counts toward the size.
+        let mut skipped = 0u64;
+        if let Some(length) = name.strip_prefix(b"#1/") {
+            skipped = std::str::from_utf8(length).ok()?.parse().ok()?;
+            name = vec![0u8; usize::try_from(skipped).ok()?];
+            reader.read_exact(&mut name).ok()?;
+        }
+        let index =
+            matches!(name.as_slice(), b"/" | b"//" | b"/SYM64/") || name.starts_with(b"__.SYMDEF");
+        if !index {
+            reader.seek(SeekFrom::Start(offset + 60 + skipped)).ok()?;
+            let mut member = [0u8; 64];
+            let read = read_up_to(reader, &mut member)?;
+            if let Some(facts) = inspect_header(&member[..read]) {
+                return Some(facts);
+            }
+        }
+        offset += 60 + size + size % 2;
+    }
+}
+
+fn inspect_header(bytes: &[u8]) -> Option<NativeFileFacts> {
     if bytes.starts_with(b"\x7fELF") {
+        let machine = elf_u16(bytes, 18);
         return Some(NativeFileFacts {
             format: fol_types::ObjectFormat::Elf,
-            arch: elf_arch(bytes),
+            arch: machine.and_then(|machine| match machine {
+                0x3e => Some(fol_types::TargetArch::X86_64),
+                0xb7 => Some(fol_types::TargetArch::Aarch64),
+                _ => None,
+            }),
+            elf_machine: machine,
+            kind: elf_u16(bytes, 16).and_then(|e_type| match e_type {
+                1 => Some(NativeArtifactKind::Object),
+                3 => Some(NativeArtifactKind::SharedLibrary),
+                _ => None,
+            }),
         });
     }
-    if bytes.starts_with(b"MZ") {
-        return Some(NativeFileFacts {
-            format: fol_types::ObjectFormat::Pe,
-            arch: None,
-        });
-    }
-    // Mach-O, in the four byte orders and widths it is written in.
-    let macho = [
+    let format = if bytes.starts_with(b"MZ") {
+        fol_types::ObjectFormat::Pe
+    } else if [
         [0xfeu8, 0xed, 0xfa, 0xce],
         [0xce, 0xfa, 0xed, 0xfe],
         [0xfe, 0xed, 0xfa, 0xcf],
         [0xcf, 0xfa, 0xed, 0xfe],
-    ];
-    if macho.iter().any(|magic| bytes.starts_with(magic)) {
-        return Some(NativeFileFacts {
-            format: fol_types::ObjectFormat::MachO,
-            arch: None,
-        });
-    }
-    None
-}
-
-/// `e_machine` from an ELF header, for the architectures FOL has targets for.
-fn elf_arch(bytes: &[u8]) -> Option<fol_types::TargetArch> {
-    // Byte 5 is EI_DATA: 1 little-endian, 2 big-endian. `e_machine` is a
-    // two-byte field at offset 18 written in that order.
-    let little = *bytes.get(5)? == 1;
-    let low = *bytes.get(18)?;
-    let high = *bytes.get(19)?;
-    let machine = if little {
-        u16::from(low) | (u16::from(high) << 8)
+    ]
+    .iter()
+    .any(|magic| bytes.starts_with(magic))
+    {
+        fol_types::ObjectFormat::MachO
     } else {
-        u16::from(high) | (u16::from(low) << 8)
+        return None;
     };
-    match machine {
-        0x3e => Some(fol_types::TargetArch::X86_64),
-        0xb7 => Some(fol_types::TargetArch::Aarch64),
-        _ => None,
+    Some(NativeFileFacts {
+        format,
+        arch: None,
+        elf_machine: None,
+        kind: None,
+    })
+}
+
+/// A two-byte ELF header field, in the byte order EI_DATA (byte 5) names.
+fn elf_u16(bytes: &[u8], offset: usize) -> Option<u16> {
+    let field = [*bytes.get(offset)?, *bytes.get(offset + 1)?];
+    Some(match *bytes.get(5)? {
+        2 => u16::from_be_bytes(field),
+        _ => u16::from_le_bytes(field),
+    })
+}
+
+/// Fill as much of `buffer` as the reader has; a short file is not an error.
+fn read_up_to<R: std::io::Read>(reader: &mut R, buffer: &mut [u8]) -> Option<usize> {
+    let mut filled = 0;
+    while filled < buffer.len() {
+        match reader.read(&mut buffer[filled..]).ok()? {
+            0 => break,
+            read => filled += read,
+        }
+    }
+    Some(filled)
+}
+
+/// Compare one native file's bytes with the target that links it.
+///
+/// `subject` names the input as the message should, quotes included. `None`
+/// when the file agrees or cannot be identified: a linker that disagrees with
+/// an unidentified file says so with more context than a guess here would.
+pub fn check_native_file(
+    subject: &str,
+    path: &std::path::Path,
+    consumer: &str,
+    target: &fol_types::ResolvedTarget,
+) -> Option<LinkPlanError> {
+    let facts = inspect_native_file(path)?;
+    if facts.format != target.object_format() {
+        return Some(LinkPlanError::new(
+            LinkPlanErrorKind::ObjectFormatMismatch,
+            format!(
+                "{subject} is {:?} on disk, and '{consumer}' needs {:?} for {}",
+                facts.format,
+                target.object_format(),
+                target.rust_target_triple()
+            ),
+        ));
+    }
+    let built_for = match (facts.arch, facts.elf_machine) {
+        (Some(arch), _) if arch == target.arch() => return None,
+        (Some(arch), _) => format!("{arch:?}"),
+        (None, Some(machine)) => format!("ELF machine {machine:#x}"),
+        (None, None) => return None,
+    };
+    Some(LinkPlanError::new(
+        LinkPlanErrorKind::TargetMismatch,
+        format!(
+            "{subject} is built for {built_for} on disk, and '{consumer}' targets {} ({:?})",
+            target.rust_target_triple(),
+            target.arch()
+        ),
+    ))
+}
+
+fn kind_label(kind: NativeArtifactKind) -> &'static str {
+    match kind {
+        NativeArtifactKind::Header => "a header",
+        NativeArtifactKind::Object => "an object file",
+        NativeArtifactKind::StaticLibrary => "a static library",
+        NativeArtifactKind::SharedLibrary => "a shared library",
     }
 }
 
-fn read_prefix(path: &std::path::Path, limit: usize) -> Option<Vec<u8>> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(path).ok()?;
-    let mut buffer = vec![0u8; limit];
-    let read = file.read(&mut buffer).ok()?;
-    buffer.truncate(read);
-    Some(buffer)
+/// Resolve a role path a producer exports, holding it inside the producer.
+///
+/// The role is relative to `producer_root`: the rule `validate_search_path`
+/// applies to a package-owned search path. Two further checks need the file
+/// itself -- a symlink that leaves the root, and bytes that are not the kind
+/// the role is exported as. Returns the canonical path on success.
+pub fn validate_role_path(
+    producer: &str,
+    producer_root: &std::path::Path,
+    role_path: &str,
+    kind: NativeArtifactKind,
+) -> Result<std::path::PathBuf, LinkPlanError> {
+    let refuse = |kind_error: LinkPlanErrorKind, detail: String| {
+        LinkPlanError::new(
+            kind_error,
+            format!("'{producer}' exports the role path '{role_path}', which {detail}"),
+        )
+    };
+    let missing = |detail: &str| refuse(LinkPlanErrorKind::MissingRole, detail.to_string());
+    let candidate = std::path::Path::new(role_path);
+    if role_path.trim().is_empty() {
+        return Err(missing("is empty"));
+    }
+    if candidate.is_absolute() {
+        return Err(missing(
+            "is absolute; a role path is relative to the package that produces it",
+        ));
+    }
+    if candidate
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
+        return Err(missing("leaves the package that produces it"));
+    }
+    let root = producer_root
+        .canonicalize()
+        .map_err(|_| missing("belongs to a package root that does not exist"))?;
+    let resolved = root
+        .join(candidate)
+        .canonicalize()
+        .map_err(|_| missing("does not exist"))?;
+    if !resolved.starts_with(&root) {
+        return Err(refuse(
+            LinkPlanErrorKind::MissingRole,
+            format!(
+                "resolves through a symlink to '{}', outside the package that produces it",
+                resolved.display()
+            ),
+        ));
+    }
+    let wrong_kind = |detail: String| refuse(LinkPlanErrorKind::IncompatibleArtifactKind, detail);
+    if !resolved.is_file() {
+        let entry = if resolved.is_dir() {
+            "directory"
+        } else {
+            "special file"
+        };
+        return Err(wrong_kind(format!(
+            "is a {entry}, not {}",
+            kind_label(kind)
+        )));
+    }
+    if kind == NativeArtifactKind::Header {
+        return Ok(resolved);
+    }
+    match inspect_native_file(&resolved) {
+        // An archive whose members are not objects FOL reads is still an
+        // archive.
+        None if kind == NativeArtifactKind::StaticLibrary
+            && std::fs::File::open(&resolved)
+                .ok()
+                .and_then(|mut file| {
+                    let mut magic = [0u8; 8];
+                    read_up_to(&mut file, &mut magic).map(|read| magic[..read] == *b"!<arch>\n")
+                })
+                .unwrap_or(false) =>
+        {
+            Ok(resolved)
+        }
+        None => Err(wrong_kind(format!(
+            "is declared {} and is not an object, archive, or shared library on disk",
+            kind_label(kind)
+        ))),
+        Some(NativeFileFacts {
+            kind: Some(actual), ..
+        }) if actual != kind => Err(wrong_kind(format!(
+            "is declared {} and is {} on disk",
+            kind_label(kind),
+            kind_label(actual)
+        ))),
+        Some(_) => Ok(resolved),
+    }
 }
 
 #[cfg(test)]
@@ -745,19 +973,13 @@ mod tests {
         use super::inspect_bytes;
         use fol_types::{ObjectFormat, TargetArch};
 
-        let mut archive = Vec::new();
-        archive.extend_from_slice(b"!<arch>\n");
-        archive.extend_from_slice(&[b' '; 60]); // the member header
-        let mut member = vec![0u8; 32];
-        member[..4].copy_from_slice(b"\x7fELF");
-        member[4] = 2;
-        member[5] = 1;
-        member[18] = 0x3e;
-        archive.extend_from_slice(&member);
+        let mut archive = b"!<arch>\n".to_vec();
+        archive.extend(ar_member("core.o/", &elf_header(1, 0x3e)));
 
         let facts = inspect_bytes(&archive).expect("an archive is identifiable");
         assert_eq!(facts.format, ObjectFormat::Elf);
         assert_eq!(facts.arch, Some(TargetArch::X86_64));
+        assert_eq!(facts.kind, Some(NativeArtifactKind::StaticLibrary));
     }
 
     /// The check that could not fire before: an input whose bytes disagree with
@@ -796,6 +1018,89 @@ mod tests {
             "the message should say the evidence came from the file: {}",
             errors[0].message
         );
+    }
+
+    /// One `ar` member: a 60-byte header, the data, and the pad to even.
+    fn ar_member(name: &str, data: &[u8]) -> Vec<u8> {
+        let header = format!(
+            "{name:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+            "0",
+            "0",
+            "0",
+            "644",
+            data.len()
+        );
+        assert_eq!(header.len(), 60);
+        let mut bytes = header.into_bytes();
+        bytes.extend_from_slice(data);
+        if data.len() % 2 == 1 {
+            bytes.push(b'\n');
+        }
+        bytes
+    }
+
+    /// A little-endian ELF64 header of type `e_type` for `machine`.
+    fn elf_header(e_type: u16, machine: u16) -> Vec<u8> {
+        let mut elf = vec![0u8; 64];
+        elf[..4].copy_from_slice(b"\x7fELF");
+        elf[4] = 2;
+        elf[5] = 1;
+        elf[16..18].copy_from_slice(&e_type.to_le_bytes());
+        elf[18..20].copy_from_slice(&machine.to_le_bytes());
+        elf
+    }
+
+    fn inspect_scratch(label: &str, bytes: &[u8]) -> (fol_testkit::TempFixture, String) {
+        let scratch = fol_testkit::TempFixture::new(label);
+        std::fs::create_dir_all(scratch.path()).expect("scratch");
+        let path = scratch.path().join("libinput.a");
+        std::fs::write(&path, bytes).expect("write");
+        let path = path.display().to_string();
+        (scratch, path)
+    }
+
+    /// An archive `ar` wrote leads with its symbol index, so the first object
+    /// is the second member; an aarch64 one is still refused for x86_64.
+    #[test]
+    fn an_archive_is_identified_past_its_symbol_index() {
+        let mut archive = b"!<arch>\n".to_vec();
+        archive.extend(ar_member("/", b"\0\0\0\x01\0\0\0\x50prov_triple\0"));
+        archive.extend(ar_member("prov.o/", &elf_header(1, 0xb7)));
+        let (_scratch, path) = inspect_scratch("fol_link_symtab", &archive);
+
+        let mut plan = plan();
+        plan.push(NativeLinkAtom::local_artifact(
+            "prov",
+            path,
+            NativeArtifactKind::StaticLibrary,
+            target("x86_64-unknown-linux-gnu"),
+        ));
+        let errors = plan.validate_native_inputs();
+        assert_eq!(errors.len(), 1, "expected one rejection: {errors:?}");
+        assert_eq!(errors[0].kind, LinkPlanErrorKind::TargetMismatch);
+        assert!(
+            errors[0].message.contains("Aarch64"),
+            "{}",
+            errors[0].message
+        );
+    }
+
+    /// An ELF machine FOL has no target for is still not the target's.
+    #[test]
+    fn an_elf_machine_without_a_fol_target_is_a_mismatch() {
+        let (_scratch, path) = inspect_scratch("fol_link_i386", &elf_header(1, 0x03));
+
+        let mut plan = plan();
+        plan.push(NativeLinkAtom::local_artifact(
+            "prov",
+            path,
+            NativeArtifactKind::Object,
+            target("x86_64-unknown-linux-gnu"),
+        ));
+        let errors = plan.validate_native_inputs();
+        assert_eq!(errors.len(), 1, "expected one rejection: {errors:?}");
+        assert_eq!(errors[0].kind, LinkPlanErrorKind::TargetMismatch);
+        assert!(errors[0].message.contains("0x3"), "{}", errors[0].message);
     }
 
     /// An input the inspector cannot identify is not an error: the plan carries
@@ -1127,7 +1432,8 @@ mod tests {
             package: "logtiny".to_string(),
             artifact: "logtiny".to_string(),
             kind: NativeArtifactKind::StaticLibrary,
-            role_path: "/store/logtiny/lib/liblogtiny.a".to_string(),
+            producer_root: "/store/logtiny".to_string(),
+            role_path: "lib/liblogtiny.a".to_string(),
             target: target("x86_64-unknown-linux-gnu"),
             content_digest: "0123456789abcdef".to_string(),
             provenance: "git+https://example.invalid/logtiny#abc123".to_string(),
@@ -1166,7 +1472,8 @@ mod tests {
             package: "logtiny".to_string(),
             artifact: "logtiny".to_string(),
             kind: NativeArtifactKind::StaticLibrary,
-            role_path: "/store/logtiny/lib/liblogtiny.a".to_string(),
+            producer_root: "/store/logtiny".to_string(),
+            role_path: "lib/liblogtiny.a".to_string(),
             target: target("x86_64-unknown-linux-gnu"),
             content_digest: "0123456789abcdef".to_string(),
             provenance: "path+deps/logtiny".to_string(),
@@ -1297,6 +1604,7 @@ pub fn resolve_link_plan(
     }
 
     for export in dependency_exports {
+        export.validate_role()?;
         plan.push(export.as_atom());
         for inherited in &export.transitive_interface {
             plan.push(inherited.clone());
@@ -1412,15 +1720,36 @@ mod resolve_tests {
             .any(|error| error.kind == LinkPlanErrorKind::IncompatibleArtifactKind));
     }
 
-    #[test]
-    fn a_dependency_export_and_its_interface_both_reach_the_plan() {
-        let mut graph = BuildGraph::new();
-        let app = configured(&mut graph, BuildArtifactKind::Executable, "app");
-        let export = DependencyArtifactExport {
+    /// A producer root holding `lib/liblogtiny.a`, an archive of one x86-64
+    /// object, and `lib/logtiny.o`, that object on its own.
+    fn producer() -> fol_testkit::TempFixture {
+        let root = fol_testkit::TempFixture::new("fol_link_producer");
+        std::fs::create_dir_all(root.path().join("lib")).expect("producer lib");
+        let mut object = vec![0u8; 64];
+        object[..4].copy_from_slice(b"\x7fELF");
+        object[4] = 2;
+        object[5] = 1;
+        object[16] = 1;
+        object[18] = 0x3e;
+        let header = format!(
+            "{:<16}{:<12}{:<6}{:<6}{:<8}{:<10}`\n",
+            "logtiny.o/", "0", "0", "0", "644", 64
+        );
+        let mut archive = b"!<arch>\n".to_vec();
+        archive.extend_from_slice(header.as_bytes());
+        archive.extend_from_slice(&object);
+        std::fs::write(root.path().join("lib/liblogtiny.a"), archive).expect("archive");
+        std::fs::write(root.path().join("lib/logtiny.o"), object).expect("object");
+        root
+    }
+
+    fn export(producer_root: &std::path::Path, role_path: &str) -> DependencyArtifactExport {
+        DependencyArtifactExport {
             package: "logtiny".to_string(),
             artifact: "logtiny".to_string(),
             kind: NativeArtifactKind::StaticLibrary,
-            role_path: "/store/liblogtiny.a".to_string(),
+            producer_root: producer_root.display().to_string(),
+            role_path: role_path.to_string(),
             target: target(),
             content_digest: "abc".to_string(),
             provenance: "path+deps/logtiny".to_string(),
@@ -1428,14 +1757,124 @@ mod resolve_tests {
                 "m",
                 NativeLinkMode::Dynamic,
             )],
-        };
+        }
+    }
+
+    #[test]
+    fn a_dependency_export_and_its_interface_both_reach_the_plan() {
+        let mut graph = BuildGraph::new();
+        let app = configured(&mut graph, BuildArtifactKind::Executable, "app");
+        let producer = producer();
+        let export = export(producer.path(), "lib/liblogtiny.a");
 
         let plan = resolve_link_plan(&graph, app, std::slice::from_ref(&export))
             .expect("the plan should resolve");
         let names: Vec<&str> = plan.atoms.iter().map(|atom| atom.name.as_str()).collect();
         assert_eq!(names, vec!["logtiny", "m"]);
-        assert!(plan
-            .to_rustc_args()
-            .contains(&OsString::from("link-arg=/store/liblogtiny.a")));
+        let exact = format!(
+            "link-arg={}",
+            producer.path().join("lib/liblogtiny.a").display()
+        );
+        assert!(plan.to_rustc_args().contains(&OsString::from(exact)));
+    }
+
+    /// A role path that is absolute, leaves its producer, or names no file is
+    /// refused before the plan carries it to the linker.
+    #[test]
+    fn a_dependency_role_path_that_leaves_its_producer_is_refused() {
+        let mut graph = BuildGraph::new();
+        let app = configured(&mut graph, BuildArtifactKind::Executable, "app");
+        let producer = producer();
+        let outside = producer
+            .path()
+            .join("lib/liblogtiny.a")
+            .display()
+            .to_string();
+        for (role, needle) in [
+            (outside.as_str(), "absolute"),
+            ("../elsewhere/liblogtiny.a", "leaves"),
+            ("lib/libabsent.a", "does not exist"),
+        ] {
+            let error = resolve_link_plan(&graph, app, &[export(producer.path(), role)])
+                .expect_err("the role path should be refused");
+            assert_eq!(error.kind, LinkPlanErrorKind::MissingRole, "{role}");
+            assert!(error.message.contains(needle), "{role}: {}", error.message);
+            assert!(error.message.contains("logtiny"), "{}", error.message);
+        }
+    }
+
+    /// A symlink inside the producer that points out of it is an escape.
+    #[test]
+    fn a_dependency_role_path_may_not_escape_through_a_symlink() {
+        let producer = producer();
+        let elsewhere = fol_testkit::TempFixture::new("fol_link_elsewhere");
+        std::fs::create_dir_all(elsewhere.path()).expect("elsewhere");
+        std::fs::copy(
+            producer.path().join("lib/liblogtiny.a"),
+            elsewhere.path().join("liblogtiny.a"),
+        )
+        .expect("copy");
+        std::os::unix::fs::symlink(
+            elsewhere.path().join("liblogtiny.a"),
+            producer.path().join("lib/libescape.a"),
+        )
+        .expect("symlink");
+        std::os::unix::fs::symlink("liblogtiny.a", producer.path().join("lib/libinside.a"))
+            .expect("symlink");
+
+        let error = export(producer.path(), "lib/libescape.a")
+            .validate_role()
+            .expect_err("the escaping symlink should be refused");
+        assert_eq!(error.kind, LinkPlanErrorKind::MissingRole);
+        assert!(error.message.contains("symlink"), "{}", error.message);
+
+        assert!(export(producer.path(), "lib/libinside.a")
+            .validate_role()
+            .is_ok());
+    }
+
+    /// A role of the wrong kind of file is refused under its own code.
+    #[test]
+    fn a_dependency_role_path_must_be_a_file_of_its_kind() {
+        let producer = producer();
+        for (role, needle) in [
+            ("lib", "is a directory"),
+            ("lib/logtiny.o", "is an object file on disk"),
+        ] {
+            let error = export(producer.path(), role)
+                .validate_role()
+                .expect_err("the wrong kind should be refused");
+            assert_eq!(error.kind, LinkPlanErrorKind::IncompatibleArtifactKind);
+            assert!(error.message.contains(needle), "{role}: {}", error.message);
+        }
+        std::fs::write(producer.path().join("lib/libtext.a"), b"not native").expect("text");
+        let error = export(producer.path(), "lib/libtext.a")
+            .validate_role()
+            .expect_err("a text file is not a static library");
+        assert_eq!(error.kind, LinkPlanErrorKind::IncompatibleArtifactKind);
+    }
+
+    /// Every kind's code has an explanation `fol code explain` can print.
+    #[test]
+    fn every_link_plan_code_is_explained() {
+        for kind in [
+            LinkPlanErrorKind::SelfLink,
+            LinkPlanErrorKind::LinkCycle,
+            LinkPlanErrorKind::IncompatibleArtifactKind,
+            LinkPlanErrorKind::TargetMismatch,
+            LinkPlanErrorKind::ObjectFormatMismatch,
+            LinkPlanErrorKind::MissingRole,
+            LinkPlanErrorKind::DuplicateProvider,
+            LinkPlanErrorKind::FrameworkNotSupported,
+            LinkPlanErrorKind::ImportLibraryNotSupported,
+            LinkPlanErrorKind::MissingProvider,
+        ] {
+            assert!(
+                fol_diagnostics::explanation(kind.code()).is_some(),
+                "{:?} ({}) has no explanation",
+                kind,
+                kind.code()
+            );
+        }
     }
 }

@@ -1,0 +1,13 @@
+// An exported record whose field is named for a C keyword.
+//
+// `long` is an ordinary FOL name, but the generated header spells every field
+// by its FOL name, so `int32_t long;` would not compile in any C consumer.
+// The export is refused at build time rather than shipped broken.
+typ[exp] Span: rec = {
+    var long: int[32];
+    var wide: int[32];
+};
+
+fun[exp] measure(seed: int[32]): Span = {
+    return { long = seed, wide = seed };
+};

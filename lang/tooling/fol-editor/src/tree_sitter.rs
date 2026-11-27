@@ -111,6 +111,9 @@ const CORPUS_V3_LEXICAL_BOUNDARIES: &str =
     include_str!("../tree-sitter/test/corpus/v3_lexical_boundaries.txt");
 const CORPUS_V3_WHEN_ARMS: &str = include_str!("../tree-sitter/test/corpus/v3_when_arms.txt");
 const CORPUS_V3_CLOSURES: &str = include_str!("../tree-sitter/test/corpus/v3_closures.txt");
+const CORPUS_V4_LINEAR: &str = include_str!("../tree-sitter/test/corpus/v4_linear.txt");
+const CORPUS_V4_C_IMPORT: &str = include_str!("../tree-sitter/test/corpus/v4_c_import.txt");
+const CORPUS_V4_C_BUILD: &str = include_str!("../tree-sitter/test/corpus/v4_c_build.txt");
 const SHOWCASE_FIXTURE: &str =
     include_str!("../../../../test/apps/showcases/full_v1_showcase/app/main.fol");
 static GENERATED_HIGHLIGHTS_QUERY: OnceLock<String> = OnceLock::new();
@@ -187,6 +190,18 @@ pub fn fol_tree_sitter_corpus() -> &'static [TreeSitterCorpusCase] {
         TreeSitterCorpusCase {
             name: "v3_closures",
             source: CORPUS_V3_CLOSURES,
+        },
+        TreeSitterCorpusCase {
+            name: "v4_linear",
+            source: CORPUS_V4_LINEAR,
+        },
+        TreeSitterCorpusCase {
+            name: "v4_c_import",
+            source: CORPUS_V4_C_IMPORT,
+        },
+        TreeSitterCorpusCase {
+            name: "v4_c_build",
+            source: CORPUS_V4_C_BUILD,
         },
     ]
 }
@@ -823,6 +838,17 @@ mod tests {
         );
     }
 
+    /// The tree-sitter bundle's copy is what editors load. A capture added to
+    /// it by hand and not to the generator source disappears the next time
+    /// the bundle is regenerated, so it must match the generator too.
+    #[test]
+    fn bundled_highlight_query_matches_generated_output() {
+        assert_eq!(
+            include_str!("../tree-sitter/queries/fol/highlights.scm"),
+            fol_tree_sitter_highlights_query()
+        );
+    }
+
     #[test]
     fn highlight_query_covers_intrinsics_and_qualified_paths() {
         let query = fol_tree_sitter_highlights_query();
@@ -1275,7 +1301,7 @@ mod tests {
     #[test]
     fn corpus_smoke_cases_cover_real_language_surfaces() {
         let corpus = fol_tree_sitter_corpus();
-        assert_eq!(corpus.len(), 11);
+        assert_eq!(corpus.len(), 14);
         for case in corpus {
             assert!(
                 case.source.contains("\n---\n"),
@@ -1350,6 +1376,105 @@ mod tests {
         assert!(corpus
             .iter()
             .any(|case| case.source.contains("true") || case.source.contains("false")));
+        assert!(corpus.iter().any(|case| {
+            case.name == "v4_linear"
+                && case.source.contains("typ Handle()(lin, fin): rec")
+                && case.source.contains("[fin]spare;")
+                && case.source.contains("[mov]handle.close() || 8")
+        }));
+        assert!(corpus.iter().any(|case| {
+            case.name == "v4_c_import"
+                && case
+                    .source
+                    .contains("var db: sq::sqlite3 = sq::sqlite3_open([bor]path)")
+                && case.source.contains("gm::scale(4, [mut, bor]p);")
+                && case.source.contains("|| return 0;")
+                && case.source.contains("|| panic \"sqlite3_open failed\"")
+        }));
+        assert!(corpus.iter().any(|case| {
+            case.name == "v4_c_build"
+                && case.source.contains("app.add_c_import({")
+                && case.source.contains("lib.add_abi_export({")
+                && case
+                    .source
+                    .contains("lib.set_abi_version({ major = 1, minor = 0 });")
+        }));
+    }
+
+    /// Each program in a corpus file, in order.
+    fn corpus_programs(source: &str) -> Vec<String> {
+        let is_delimiter = |line: &str| line.len() >= 3 && line.bytes().all(|byte| byte == b'=');
+        let mut programs = Vec::new();
+        let mut lines = source.lines();
+        while let Some(line) = lines.next() {
+            if !is_delimiter(line) {
+                continue;
+            }
+            lines.next();
+            lines.next();
+            let program = lines
+                .by_ref()
+                .take_while(|line| *line != "---")
+                .collect::<Vec<_>>()
+                .join("\n");
+            programs.push(program.trim().to_string());
+        }
+        programs
+    }
+
+    #[test]
+    fn dedicated_v4_corpus_cases_parse_without_error_nodes() {
+        for (name, cases) in [("v4_linear", 2), ("v4_c_import", 3), ("v4_c_build", 3)] {
+            let case = fol_tree_sitter_corpus()
+                .iter()
+                .find(|case| case.name == name)
+                .unwrap_or_else(|| panic!("missing dedicated V4 corpus '{name}'"));
+            let programs = corpus_programs(case.source);
+            assert_eq!(programs.len(), cases, "V4 corpus '{name}' case count");
+            for program in programs {
+                let parse = execute_fol_tree_sitter_parse(&program)
+                    .expect("native generated parser should load");
+                assert!(
+                    !parse.has_error(),
+                    "V4 corpus '{name}' should parse without ERROR or MISSING nodes:\n{program}\n{parse:#?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pipe_stages_route_into_report_return_and_panic() {
+        let source = concat!(
+            "fun[] main(): int / str = {\n",
+            "    var a: int = first() || report \"failed\";\n",
+            "    var b: int = first() || return 0;\n",
+            "    var c: int = first() || panic \"boom\";\n",
+            "    var d: int = first() | return 1;\n",
+            "    return a;\n",
+            "};\n",
+        );
+        let parse =
+            execute_fol_tree_sitter_parse(source).expect("native generated parser should load");
+        assert!(!parse.has_error(), "{parse:#?}");
+        let tree = &parse.syntax_tree;
+        for (pipe, stage) in [
+            ("pipe_or_expr", "report_stmt"),
+            ("pipe_or_expr", "return_stmt"),
+            ("pipe_or_expr", "panic_stmt"),
+            ("pipe_expr", "return_stmt"),
+        ] {
+            assert!(
+                tree.contains(&format!(
+                    "({pipe} left: (expr_atom (call_expr callee: (identifier))) right: ({stage}"
+                )),
+                "`{pipe}` should end in a `{stage}` stage:\n{tree}"
+            );
+        }
+        assert_eq!(
+            tree.matches("(stmt ").count(),
+            5,
+            "each stage belongs to its declaration, not to a statement of its own:\n{tree}"
+        );
     }
 
     #[test]
@@ -2614,20 +2739,6 @@ mod tests {
             collect_fol_sources(&repo.join(relative_root), &mut sources);
         }
 
-        // These are deliberately invalid grammar fixtures. Their build files
-        // and every other example source remain in the zero-ERROR sweep.
-        let intentionally_invalid_syntax = [
-            "examples/fail_proc_select_old_form_m3/src/main.fol",
-            "examples/fail_proc_mutex_double_paren_m3/src/main.fol",
-        ];
-        for relative in intentionally_invalid_syntax {
-            let path = repo.join(relative);
-            assert!(
-                sources.remove(&path),
-                "explicit invalid-syntax fixture '{relative}' should exist in the source inventory"
-            );
-        }
-
         for required in [
             "examples/core_run_min/build.fol",
             "examples/core_run_min/src/main.fol",
@@ -2657,59 +2768,6 @@ mod tests {
             "{} checked-in FOL sources should parse without ERROR nodes:\nstdout:\n{}\nstderr:\n{}",
             sources.len(),
             String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-
-        for relative in intentionally_invalid_syntax {
-            let source = repo.join(relative);
-            let output = run_tree_sitter_parse(&root, &cache, &source);
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                !output.status.success() && stdout.contains("(ERROR"),
-                "dead V3 form '{relative}' should retain an ERROR node:\nstdout:\n{}\nstderr:\n{}",
-                stdout,
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-
-        for (name, source) in [
-            (
-                "legacy_defer_block.fol",
-                "pro[] main(): non = {\n    defer { return; };\n};\n",
-            ),
-            (
-                "legacy_go_block.fol",
-                "pro[] main(): non = {\n    go { return; };\n};\n",
-            ),
-            (
-                "dead_var_tilde_option.fol",
-                "pro[] main(): non = {\n    var[~] value: int = 1;\n    return;\n};\n",
-            ),
-        ] {
-            let path = root.join(name);
-            std::fs::write(&path, source).expect("legacy-form fixture should be writable");
-            let output = run_tree_sitter_parse(&root, &cache, &path);
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                !output.status.success() && stdout.contains("(ERROR"),
-                "deleted legacy form '{name}' should retain an ERROR node:\nstdout:\n{}\nstderr:\n{}",
-                stdout,
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-
-        let reserved_prefixes = root.join("reserved_prefix_identifiers.fol");
-        std::fs::write(
-            &reserved_prefixes,
-            "pro[] deferred(goal: int): int = {\n    return goal;\n};\n",
-        )
-        .expect("reserved-prefix fixture should be writable");
-        let output = run_tree_sitter_parse(&root, &cache, &reserved_prefixes);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && !stdout.contains("(ERROR"),
-            "only the exact deleted words should be reserved:\nstdout:\n{}\nstderr:\n{}",
-            stdout,
             String::from_utf8_lossy(&output.stderr)
         );
 

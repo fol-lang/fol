@@ -1,3 +1,0 @@
-fun has_slot(values: any): bol = {
-    return values:[5];
-};

@@ -554,8 +554,9 @@ fn render_callback_table(
     ))
 }
 
-/// An infallible routine writing into a buffer and reporting how much through
-/// a pointer: `EVP_DigestFinal_ex(ctx, md, &s)`.
+/// A routine writing into a buffer and reporting how much through a pointer:
+/// `EVP_DigestFinal_ex(ctx, md, &s)`, or zlib's `compress(dest, &destLen, ...)`,
+/// whose count pointer also carries the room in and whose result is a status.
 fn render_written_buffer(
     interface: &ImportedInterface,
     routine: &ImportedRoutine,
@@ -563,12 +564,6 @@ fn render_written_buffer(
     raw: &str,
     params: &str,
 ) -> Result<String, AdapterError> {
-    if !matches!(routine.error, ImportErrorConvention::Infallible) {
-        return Err(AdapterError::UnsupportedType {
-            symbol: routine.symbol.clone(),
-            detail: "a written buffer under a status convention".to_string(),
-        });
-    }
     let symbol = &routine.symbol;
     let buffer = rust_param_name(&written.parameter);
     let capacity = written.capacity;
@@ -596,39 +591,69 @@ fn render_written_buffer(
         })
         .collect::<Vec<_>>()
         .join(", ");
-    let return_type = match interface.types.get(routine.result) {
-        Some(AbiType::Void) => String::new(),
-        _ => format!(
-            " -> {}",
-            rust_scalar(&interface.types, routine.result, symbol)?
-        ),
-    };
     let params = if params.is_empty() {
         "__fol_written: &mut usize".to_string()
     } else {
         format!("{params}, __fol_written: &mut usize")
     };
-    Ok(format!(
-        "    #[inline]\n    pub fn {name}({params}){return_type} {{\n        \
-         if {buffer}_capacity < {capacity} {{\n            \
+    let count_in = match written.length_in {
+        fol_abi::WrittenLengthIn::Zero => "0".to_string(),
+        fol_abi::WrittenLengthIn::Capacity => {
+            format!("<{count_type}>::try_from({buffer}_capacity).unwrap_or(<{count_type}>::MAX)")
+        }
+    };
+    let call = format!(
+        "        if {buffer}_capacity < {capacity} {{\n            \
          panic!(\"fol interop fault: '{symbol}' writes up to {capacity} element(s) into \
          '{written_parameter}', and was handed a buffer of {{}}\", {buffer}_capacity);\n        \
          }}\n        \
-         let mut __fol_count: {count_type} = 0;\n        \
+         let mut __fol_count: {count_type} = {count_in};\n        \
          // SAFETY: `{raw}` is the LINC-certified declaration of a symbol this\n        \
          // provider defines; the buffer holds at least the {capacity} element(s) the\n        \
          // overlay says it writes, and the count is this frame's own storage.\n        \
-         let __fol_result = unsafe {{ {raw}({call_args}) }};\n        \
-         let __fol_reported = usize::try_from(__fol_count).unwrap_or(usize::MAX);\n        \
+         let __fol_result = unsafe {{ {raw}({call_args}) }};\n",
+        written_parameter = written.parameter,
+    );
+    let report = format!(
+        "let __fol_reported = usize::try_from(__fol_count).unwrap_or(usize::MAX);\n        \
          if __fol_reported > {buffer}_capacity {{\n            \
          panic!(\"fol interop fault: '{symbol}' reported writing {{}} element(s) into a \
          buffer of {{}}\", __fol_reported, {buffer}_capacity);\n        \
          }}\n        \
-         *__fol_written = __fol_reported;\n        \
-         __fol_result\n    }}\n",
-        name = rust_param_name(&routine.fol_name),
-        written_parameter = written.parameter,
-    ))
+         *__fol_written = __fol_reported;\n"
+    );
+    let name = rust_param_name(&routine.fol_name);
+    match &routine.error {
+        ImportErrorConvention::Infallible => {
+            let return_type = match interface.types.get(routine.result) {
+                Some(AbiType::Void) => String::new(),
+                _ => format!(
+                    " -> {}",
+                    rust_scalar(&interface.types, routine.result, symbol)?
+                ),
+            };
+            Ok(format!(
+                "    #[inline]\n    pub fn {name}({params}){return_type} {{\n{call}        \
+                 {report}        __fol_result\n    }}\n"
+            ))
+        }
+        // The count is read only on a status the overlay calls success; on any
+        // other, nothing was written that FOL may read, and the count stays 0.
+        ImportErrorConvention::Status { success, .. } => {
+            let status_type = rust_scalar(&interface.types, routine.result, symbol)?;
+            let success_arms = success
+                .iter()
+                .map(|code| code.to_string())
+                .collect::<Vec<_>>()
+                .join(" | ");
+            Ok(format!(
+                "    #[inline]\n    pub fn {name}({params}) -> Result<{count_type}, {status_type}> {{\n\
+                 {call}        match __fol_result {{\n            \
+                 {success_arms} => {{\n        {report}        Ok(__fol_count)\n            }}\n            \
+                 other => Err(other),\n        }}\n    }}\n"
+            ))
+        }
+    }
 }
 
 /// A getter a domain's `fields` declared: one field read through the borrowed
@@ -728,7 +753,7 @@ fn owned_buffer_return(
 /// reading the buffer on either would read memory that was never described.
 /// The bytes are *copied*, because FOL's allocator did not make this
 /// allocation and must never free it. And the domain's release is *called*,
-/// exactly once, before the copy is handed back.
+/// exactly once, before the copy is handed back or a refused report faults.
 fn owned_buffer_body(
     interface: &ImportedInterface,
     routine: &ImportedRoutine,
@@ -758,8 +783,14 @@ fn owned_buffer_body(
         let name = rust_param_name(&routine.parameters[index].name);
         let ty = out_pointee(&interface.types, routine, index)?;
         lines.push(format!("        let mut {name}: {ty} = 0;"));
+        let refused_release = release_arguments(interface, routine, destroy, &name)?;
         capacity_check = vec![
             format!("        if {length_name} > {name} {{"),
+            "            // SAFETY: the address came from this domain's one producer and is"
+                .to_string(),
+            "            // released once, at the capacity it reported, and never read."
+                .to_string(),
+            format!("            unsafe {{ fol_h7_raw::{destroy}({refused_release}) }};"),
             format!(
                 "            panic!(\"fol interop fault: '{}' reported a longer buffer than \
                  the capacity it allocated\");",
@@ -959,6 +990,17 @@ fn cast_argument(
                 format!("unsafe {{ core::ptr::read({name}) }}")
             }
         }
+        // A context the provider declares as something other than `void *`:
+        // the adapter carries it as `*mut c_void`, like every context, and
+        // hands the provider the same address at its own pointee type. The
+        // function pointer differs from the provider's spelling only in that
+        // slot, and every object pointer has one ABI, so it is reinterpreted.
+        _ if has_typed_context(types, routine) && is_context_parameter(routine, parameter) => {
+            format!("{name} as _")
+        }
+        Some(AbiType::Callback { .. }) if has_typed_context(types, routine) => {
+            format!("unsafe {{ core::mem::transmute::<_, Option<_>>({name}) }}")
+        }
         // A callback and its context both already have the provider's own
         // spelling: the adapter declares the function pointer exactly as GERC
         // projected it, and `void *` projects to `*mut c_void` on both sides.
@@ -966,21 +1008,28 @@ fn cast_argument(
     }
 }
 
+/// Whether the routine's callback context is a pointer to something other
+/// than `void`.
+fn has_typed_context(types: &AbiTypeTable, routine: &ImportedRoutine) -> bool {
+    let Some(index) = routine.callback_context_index() else {
+        return false;
+    };
+    !matches!(
+        types.get(routine.parameters[index].type_id),
+        Some(AbiType::Pointer { target, .. }) if matches!(types.get(*target), Some(AbiType::Void))
+    )
+}
+
+fn is_context_parameter(routine: &ImportedRoutine, parameter: &fol_abi::AbiParameter) -> bool {
+    routine
+        .callback_context_index()
+        .is_some_and(|index| routine.parameters[index].name == parameter.name)
+}
+
 /// A C parameter may be named for a Rust keyword; raw identifiers keep the
 /// provider's own spelling rather than renaming its API.
 fn rust_param_name(name: &str) -> String {
-    const RESERVED: &[&str] = &[
-        "as", "break", "const", "continue", "crate", "else", "enum", "extern", "false", "fn",
-        "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref",
-        "return", "self", "static", "struct", "super", "trait", "true", "type", "unsafe", "use",
-        "where", "while", "async", "await", "dyn", "abstract", "become", "box", "do", "final",
-        "macro", "override", "priv", "typeof", "unsized", "virtual", "yield",
-    ];
-    match name {
-        "crate" | "self" | "super" | "Self" => format!("{name}_kw"),
-        _ if RESERVED.contains(&name) => format!("r#{name}"),
-        _ => name.to_string(),
-    }
+    fol_types::rust_ident::escape_rust_identifier(name)
 }
 
 /// One position inside a callback's signature.
@@ -1196,6 +1245,7 @@ mod tests {
         ImportedInterface {
             alias: "c_math".to_string(),
             type_aliases: Default::default(),
+            constants: Default::default(),
             target: fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-gnu")
                 .expect("certified target"),
             types,

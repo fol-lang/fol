@@ -21,7 +21,7 @@ pub mod verify;
 pub use annotation::{
     AnnotationError, AnnotationOverlay, BufferDomain, BufferRole, BufferUse, CallbackContext,
     CallbackUse, HandleDomain, HandleRole, HandleUse, ImportEffects, ImportErrorConvention,
-    OwnedBufferUse, PointerContract, RoutineAnnotation, Upcast, WrittenBuffer,
+    OwnedBufferUse, PointerContract, RoutineAnnotation, Upcast, WrittenBuffer, WrittenLengthIn,
     ANNOTATION_SCHEMA_VERSION,
 };
 pub use compat::{
@@ -31,12 +31,12 @@ pub use compat::{
 pub use import::{
     scalar_for_measured_float, scalar_for_measured_integer, verify_effects, verify_status_mapping,
     CallbackTable, CallbackTableField, CapabilityModel, FieldRead, ImportRejection,
-    ImportedInterface, ImportedRoutine,
+    ImportedConstant, ImportedInterface, ImportedRoutine,
 };
 pub use import_manifest::{
-    canonical_import_interface_json, ImportInclude, ImportManifest, ImportManifestError,
-    ImportProvenance, ProviderDependency, StaleImportInput, IMPORT_MANIFEST_SCHEMA,
-    IMPORT_MANIFEST_SCHEMA_VERSION,
+    canonical_import_interface_json, import_manifest_path, ImportInclude, ImportManifest,
+    ImportManifestError, ImportProvenance, ProviderDependency, StaleImportInput,
+    IMPORT_MANIFEST_SCHEMA, IMPORT_MANIFEST_SCHEMA_VERSION,
 };
 pub use interface::{
     AbiCallingConvention, AbiDirection, AbiEffects, AbiErrorContract, AbiFacing, AbiParameter,

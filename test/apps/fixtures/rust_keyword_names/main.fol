@@ -1,0 +1,15 @@
+// Field and namespace names that are reserved words in Rust but ordinary
+// names in FOL. Each reaches the generated Rust as an identifier, so each
+// must be escaped there: a struct field `box` or a module `macro` is a Rust
+// syntax error when emitted verbatim.
+typ Crate: rec = {
+    var box: int;
+    var try: int;
+    var final: int;
+    var gen: int;
+};
+
+fun[] main(): int = {
+    var held: Crate = { box = 1, try = 2, final = 3, gen = 0 };
+    return held.box + held.try + held.final + macro::seven();
+};

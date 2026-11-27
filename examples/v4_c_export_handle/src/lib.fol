@@ -12,20 +12,28 @@ typ[exp] Session: rec = {
     var seed: int[32];
 };
 
-// Produces: FOL builds the value, and the wrapper moves it to the heap and
-// returns its address. Nothing frees it here -- that is `close`.
+// Produces: FOL builds the value, and the wrapper moves it into the domain's
+// handle registry and returns its token. Nothing frees it here -- that is
+// `close`.
 fun[exp] open(seed: int[32]): Session = {
     return { seed = seed };
 };
 
-// Borrows: the wrapper lends what the address points at for the duration of
+// Borrows: the wrapper lends the value the token names for the duration of
 // the call. The caller still owns it afterwards.
 fun[exp] size(session: Session[bor]): int[32] = {
     return session.seed * 2;
 };
 
-// Consumes: the wrapper takes the box back, so the value is released here and
-// exactly once.
+// Consumes: the wrapper takes the value out of the registry, so it is released
+// here and every later use of the token is refused.
 fun[exp] close(session: Session): int[32] = {
+    return session.seed;
+};
+
+// Consumes, with a second argument C can get wrong. A call refused for a bad
+// label takes nothing back: the session still belongs to the caller.
+fun[exp] close_labeled(session: Session, label: str): int[32] = {
+    var length: int = .len(label);
     return session.seed;
 };

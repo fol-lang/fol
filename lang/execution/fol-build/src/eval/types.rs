@@ -7,7 +7,7 @@ use crate::api::{
 use crate::codegen::{CodegenRequest, SystemToolRequest};
 use crate::graph::BuildGraph;
 use crate::option::{
-    BuildOptimizeMode, BuildOptionDeclarationSet, BuildTargetTriple, ResolvedBuildOptionSet,
+    BuildOptimizeMode, BuildOptionDeclarationSet, ResolvedBuildOptionSet, ResolvedTarget,
 };
 use crate::runtime::{
     BuildRuntimeArtifact, BuildRuntimeDependency, BuildRuntimeDependencyExport,
@@ -28,7 +28,7 @@ pub struct BuildEvaluationRequest {
 pub struct BuildEvaluationInputs {
     pub working_directory: String,
     pub install_prefix: String,
-    pub target: Option<BuildTargetTriple>,
+    pub target: Option<ResolvedTarget>,
     pub optimize: Option<BuildOptimizeMode>,
     pub options: BTreeMap<String, String>,
     pub environment_policy: BuildEnvironmentSelectionPolicy,
@@ -39,7 +39,7 @@ pub struct BuildEvaluationInputs {
 pub struct BuildEvaluationInputEnvelope {
     pub working_directory: String,
     pub install_prefix: String,
-    pub target: Option<BuildTargetTriple>,
+    pub target: Option<ResolvedTarget>,
     pub optimize: Option<BuildOptimizeMode>,
     pub options: BTreeMap<String, String>,
     pub declared_environment: Vec<String>,

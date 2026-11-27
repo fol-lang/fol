@@ -970,7 +970,7 @@ fn workspace_expression_typing_rejects_unpack_for_imported_non_variadic_free_cal
             error.kind() == TypecheckErrorKind::InvalidInput
                 && error
                     .message()
-                    .contains("call-site unpack is only supported for variadic calls in V1")
+                    .contains("call-site unpack is only supported for variadic calls")
         }),
         "Expected an imported non-variadic unpack diagnostic, got: {errors:?}"
     );
@@ -1172,7 +1172,7 @@ fn reopened_v1_imported_missing_method_diagnostics_keep_call_site_locations() {
         .find(|error| {
             error
                 .message()
-                .contains("method 'bump' is not available for the receiver type in V1")
+                .contains("method 'bump' is not available for the receiver type")
         })
         .expect("Expected missing imported-method diagnostic");
 
@@ -1210,7 +1210,7 @@ fn legacy_single_package_typecheck_rejects_imported_loc_values_explicitly() {
             error.kind() == TypecheckErrorKind::Unsupported
                 && error
                     .message()
-                    .contains("requires workspace-aware typechecking in V1")
+                    .contains("requires workspace-aware typechecking")
                 && error.diagnostic_location().is_some()
         }),
         "Expected the explicit legacy loc-import diagnostic, got: {errors:?}"
@@ -1258,7 +1258,7 @@ fn legacy_single_package_typecheck_rejects_imported_std_values_explicitly() {
             error.kind() == TypecheckErrorKind::Unsupported
                 && error
                     .message()
-                    .contains("requires workspace-aware typechecking in V1")
+                    .contains("requires workspace-aware typechecking")
                 && error.diagnostic_location().is_some()
         }),
         "Expected the explicit legacy std-import diagnostic, got: {errors:?}"
@@ -1307,7 +1307,7 @@ fn legacy_single_package_typecheck_rejects_imported_pkg_values_explicitly() {
             error.kind() == TypecheckErrorKind::Unsupported
                 && error
                     .message()
-                    .contains("requires workspace-aware typechecking in V1")
+                    .contains("requires workspace-aware typechecking")
                 && error.diagnostic_location().is_some()
         }),
         "Expected the explicit legacy pkg-import diagnostic, got: {errors:?}"
@@ -1342,7 +1342,7 @@ fn legacy_single_package_typecheck_rejects_imported_routine_calls_explicitly() {
             error.kind() == TypecheckErrorKind::Unsupported
                 && error
                     .message()
-                    .contains("requires workspace-aware typechecking in V1")
+                    .contains("requires workspace-aware typechecking")
                 && error.diagnostic_location().is_some()
         }),
         "Expected the explicit legacy imported-call diagnostic, got: {errors:?}"
@@ -1392,9 +1392,9 @@ fn typecheck_reports_explicit_top_level_binding_type_requirements() {
     assert!(
         errors.iter().any(|error| {
             error.kind() == TypecheckErrorKind::InvalidInput
-                && error.message().contains(
-                    "binding 'mystery' needs a declared type or an inferable initializer in V1",
-                )
+                && error
+                    .message()
+                    .contains("binding 'mystery' needs a declared type or an inferable initializer")
         }),
         "Expected the explicit top-level binding type diagnostic, got: {errors:?}"
     );
@@ -1410,9 +1410,9 @@ fn typecheck_reports_explicit_local_binding_type_requirements() {
     assert!(
         errors.iter().any(|error| {
             error.kind() == TypecheckErrorKind::InvalidInput
-                && error.message().contains(
-                    "binding 'mystery' needs a declared type or an inferable initializer in V1",
-                )
+                && error
+                    .message()
+                    .contains("binding 'mystery' needs a declared type or an inferable initializer")
         }),
         "Expected the explicit local binding type diagnostic, got: {errors:?}"
     );
@@ -1595,7 +1595,7 @@ fn reopened_v1_nil_diagnostics_keep_binding_site_locations() {
         .find(|error| {
             error
                 .message()
-                .contains("nil literals require an expected opt[...] or err[...] shell type in V1")
+                .contains("nil literals require an expected opt[...] or err[...] shell type")
         })
         .expect("Expected nil expected-shell diagnostic");
     let location = error
@@ -1691,7 +1691,7 @@ fn reopened_v1_unwrap_diagnostics_keep_receiver_site_locations() {
         .find(|error| {
             error
                 .message()
-                .contains("unwrap requires an opt[...] or err[...] shell with a value type in V1")
+                .contains("unwrap requires an opt[...] or err[...] shell with a value type")
         })
         .expect("Expected unwrap shell diagnostic");
     let location = error
@@ -1717,9 +1717,9 @@ fn nil_typing_rejects_missing_expected_shell_contexts() {
     assert!(
         errors.iter().any(|error| {
             error.kind() == TypecheckErrorKind::InvalidInput
-                && error.message().contains(
-                    "nil literals require an expected opt[...] or err[...] shell type in V1",
-                )
+                && error
+                    .message()
+                    .contains("nil literals require an expected opt[...] or err[...] shell type")
         }),
         "Expected the nil expected-shell diagnostic, got: {errors:?}"
     );

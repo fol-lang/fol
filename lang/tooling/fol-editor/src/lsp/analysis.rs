@@ -124,6 +124,7 @@ pub(super) fn analyze_document_semantics(
             diagnostics: diagnostics.iter().map(diagnostic_to_lsp).collect(),
             resolved_workspace: None,
             typed_workspace: None,
+            c_imports: Vec::new(),
         });
     }
 
@@ -155,6 +156,7 @@ pub(super) fn analyze_document_semantics(
                 diagnostics: parser_lsp_diags,
                 resolved_workspace: None,
                 typed_workspace: None,
+                c_imports: Vec::new(),
             });
         }
         if !parser_diags.is_empty() {
@@ -181,6 +183,7 @@ pub(super) fn analyze_document_semantics(
                     compiler_diagnostics: current_parser_diags,
                     resolved_workspace: None,
                     typed_workspace: None,
+                    c_imports: Vec::new(),
                 });
             }
         }
@@ -221,11 +224,16 @@ pub(super) fn analyze_document_semantics(
                     diagnostics: lsp_diags,
                     resolved_workspace: None,
                     typed_workspace: None,
+                    c_imports: Vec::new(),
                 });
             }
         };
 
         let package_store_root = package_root.join(".fol/pkg");
+        let c_imports = checked_c_imports(
+            mapping.package_root.as_deref().unwrap_or(package_root),
+            &mapping.c_import_aliases,
+        );
         let mut resolver = Resolver::new();
         #[cfg(test)]
         RESOLVE_WORKSPACE_CALLS.with(|cell| cell.set(cell.get() + 1));
@@ -236,7 +244,7 @@ pub(super) fn analyze_document_semantics(
                 package_store_root: package_store_root
                     .is_dir()
                     .then(|| package_store_root.to_string_lossy().to_string()),
-                ..ResolverConfig::default()
+                c_imports: c_imports.clone(),
             },
         ) {
             Ok(resolved) => resolved,
@@ -267,6 +275,7 @@ pub(super) fn analyze_document_semantics(
                         .collect(),
                     resolved_workspace: None,
                     typed_workspace: None,
+                    c_imports: Vec::new(),
                 });
             }
         };
@@ -277,7 +286,8 @@ pub(super) fn analyze_document_semantics(
             } else {
                 mapping.active_fol_model.unwrap_or_default()
             },
-        });
+        })
+        .with_c_imports(c_imports.clone());
         #[cfg(test)]
         TYPECHECK_WORKSPACE_CALLS.with(|cell| cell.set(cell.get() + 1));
         match typechecker.check_resolved_workspace(resolved.clone()) {
@@ -295,6 +305,7 @@ pub(super) fn analyze_document_semantics(
                 diagnostics: Vec::new(),
                 resolved_workspace: Some(resolved),
                 typed_workspace: Some(typed_workspace),
+                c_imports,
             }),
             Err(errors) => {
                 let diagnostics = errors
@@ -323,6 +334,7 @@ pub(super) fn analyze_document_semantics(
                         .collect(),
                     resolved_workspace: Some(resolved),
                     typed_workspace: None,
+                    c_imports,
                 })
             }
         }
@@ -346,8 +358,24 @@ pub(super) fn analyze_document_semantics(
                 .collect(),
             resolved_workspace: None,
             typed_workspace: None,
+            c_imports: Vec::new(),
         })
     }
+}
+
+/// The checked interface of each annotated C import, read from the manifest
+/// beside its overlay. A manifest that is missing, unreadable, or names
+/// another alias is skipped, and resolution reports the namespace it lacks.
+fn checked_c_imports(package_root: &Path, aliases: &[String]) -> Vec<fol_abi::ImportedInterface> {
+    aliases
+        .iter()
+        .filter_map(|alias| {
+            let path = fol_abi::import_manifest_path(package_root, alias);
+            let manifest =
+                fol_abi::ImportManifest::parse(&std::fs::read_to_string(path).ok()?).ok()?;
+            (manifest.interface.alias == *alias).then_some(manifest.interface)
+        })
+        .collect()
 }
 
 fn prepare_analysis_entry_package(

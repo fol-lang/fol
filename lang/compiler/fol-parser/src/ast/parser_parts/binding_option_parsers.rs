@@ -35,15 +35,15 @@ impl AstParser {
             }
 
             let option = match token.con().trim() {
-                "mut" | "mutable" => VarOption::Mutable,
-                "imu" | "immutable" => VarOption::Immutable,
-                "exp" | "export" | "pub" | "+" => VarOption::Export,
-                "hid" | "hidden" | "-" => VarOption::Hidden,
-                "nor" | "normal" => VarOption::Normal,
-                "sta" | "static" | "!" => VarOption::Static,
-                "rac" | "reactive" | "?" => VarOption::Reactive,
+                "mut" => VarOption::Mutable,
+                "imu" => VarOption::Immutable,
+                "exp" | "+" => VarOption::Export,
+                "hid" | "-" => VarOption::Hidden,
+                "nor" => VarOption::Normal,
+                "sta" | "!" => VarOption::Static,
+                "rac" | "?" => VarOption::Reactive,
                 "new" => VarOption::New,
-                "bor" | "borrow" | "borrowing" => VarOption::Borrowing,
+                "bor" => VarOption::Borrowing,
                 _ => {
                     return Err(ParseError::from_token(
                         &token,

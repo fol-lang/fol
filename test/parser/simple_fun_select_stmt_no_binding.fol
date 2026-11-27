@@ -1,5 +1,0 @@
-pro main(): int = {
-    select(channel) {
-        .echo(channel);
-    }
-};

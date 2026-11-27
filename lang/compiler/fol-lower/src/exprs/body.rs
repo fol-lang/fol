@@ -815,7 +815,7 @@ pub(crate) fn lower_body_node(
                 let index_local = cursor.allocate_local(int_type, None);
                 cursor.push_instr(
                     Some(index_local),
-                    crate::LoweredInstrKind::Const(crate::LoweredOperand::Int(position as i64)),
+                    crate::LoweredInstrKind::Const(crate::LoweredOperand::Int(position as i128)),
                 )?;
                 let element_local = cursor.allocate_local(binding_type, Some(name.clone()));
                 cursor.push_instr(
@@ -897,12 +897,7 @@ pub(crate) fn lower_body_node(
             let symbol = typed_package
                 .program
                 .resolved()
-                .references
-                .iter()
-                .find(|reference| {
-                    reference.syntax_id == Some(*syntax_id)
-                        && reference.kind == ReferenceKind::Identifier
-                })
+                .reference_at(*syntax_id, ReferenceKind::Identifier)
                 .and_then(|reference| reference.resolved)
                 .ok_or_else(|| {
                     LoweringError::with_kind(

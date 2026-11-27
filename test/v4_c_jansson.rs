@@ -176,7 +176,7 @@ const PROGRAM: &[u8] = b"use std: pkg = {\"std\"};\n\
 #[test]
 fn fol_uses_a_json_value_through_an_opaque_handle() {
     let Some((compiler, temp, library, include)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain or no system jansson");
+        fol_testkit::skip("no C toolchain or no system jansson");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_jansson");

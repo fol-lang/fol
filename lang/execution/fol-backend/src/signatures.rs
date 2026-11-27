@@ -191,43 +191,6 @@ fn render_generic_clause(
     }
 }
 
-fn recoverable_error_type_for_local(
-    routine: &LoweredRoutine,
-    local_id: fol_lower::LoweredLocalId,
-) -> Option<LoweredTypeId> {
-    recoverable_error_type_for_local_inner(routine, local_id, 0)
-}
-
-fn recoverable_error_type_for_local_inner(
-    routine: &LoweredRoutine,
-    local_id: fol_lower::LoweredLocalId,
-    depth: usize,
-) -> Option<LoweredTypeId> {
-    if depth > 8 {
-        return None;
-    }
-    routine
-        .instructions
-        .iter()
-        .find_map(|instruction| match &instruction.kind {
-            fol_lower::LoweredInstrKind::Call { error_type, .. }
-            | fol_lower::LoweredInstrKind::CallIndirect { error_type, .. }
-            | fol_lower::LoweredInstrKind::ForeignCall { error_type, .. }
-            | fol_lower::LoweredInstrKind::AwaitEventual { error_type, .. }
-            | fol_lower::LoweredInstrKind::RuntimeHook { error_type, .. }
-                if instruction.result == Some(local_id) =>
-            {
-                *error_type
-            }
-            // Chained fallbacks join a still-wrapped recoverable through a
-            // StoreLocal; the join local carries the same FolRecover shape.
-            fol_lower::LoweredInstrKind::StoreLocal { local, value } if *local == local_id => {
-                recoverable_error_type_for_local_inner(routine, *value, depth + 1)
-            }
-            _ => None,
-        })
-}
-
 pub fn render_global_declaration(
     workspace: &LoweredWorkspace,
     package_identity: &PackageIdentity,
@@ -544,10 +507,7 @@ fn render_local_declaration(
     local: &fol_lower::LoweredLocal,
     type_table: &LoweredTypeTable,
 ) -> BackendResult<String> {
-    let mut rendered_type = match (
-        local.type_id,
-        recoverable_error_type_for_local(routine, local_id),
-    ) {
+    let mut rendered_type = match (local.type_id, routine.recoverable_error_type(local_id)) {
         (Some(type_id), Some(error_type)) => format!(
             "rt::FolRecover<{}, {}>",
             render_rust_type_in_workspace(Some(workspace), type_table, type_id)?,
@@ -559,7 +519,7 @@ fn render_local_declaration(
         (None, _) => "_".to_string(),
     };
     if routine.mutex_params.contains(&local_id)
-        && recoverable_error_type_for_local(routine, local_id).is_none()
+        && routine.recoverable_error_type(local_id).is_none()
     {
         rendered_type = format!("rt::FolMutex<{rendered_type}>");
     }
@@ -605,7 +565,7 @@ fn render_local_declaration(
             // placeholder has to sit inside it. A fallible handle producer --
             // `sqlite3_open` and every `thing_create(&out)` -- is the shape
             // that reaches here with both a handle and an error channel.
-            match recoverable_error_type_for_local(routine, local_id) {
+            match routine.recoverable_error_type(local_id) {
                 Some(_) => format!("rt::FolRecover::Ok({inner})"),
                 None => inner,
             }

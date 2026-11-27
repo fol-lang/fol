@@ -33,6 +33,20 @@ int main(void) {
     check("second borrow status", fol_session_size(session, &again), FOL_STATUS_OK);
     check("second borrow value", again, 42);
 
+    /* A refused consuming call takes nothing. The label is rejected before the
+     * handle is taken back, so the session is still ours: borrowing it still
+     * works, and the ordinary close below releases it exactly once. */
+    fol_str_view_t bad_label = { (const uint8_t *)"\x80\x80", 2 };
+    int32_t refused = 7;
+    check("refused consume status",
+          fol_session_close_labeled(session, bad_label, &refused),
+          FOL_STATUS_INVALID_ARGUMENT);
+    check("refused consume leaves the out value", refused, 7);
+    int32_t survived = 0;
+    check("borrow after a refused consume", fol_session_size(session, &survived),
+          FOL_STATUS_OK);
+    check("borrow after a refused consume value", survived, 42);
+
     /* Releasing consumes it exactly once. */
     int32_t seed = 0;
     check("close status", fol_session_close(session, &seed), FOL_STATUS_OK);

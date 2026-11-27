@@ -271,8 +271,8 @@ fn build_source_evaluator_rejects_public_graph_type_annotations() {
         super::super::BuildEvaluationErrorKind::InvalidInput
     );
     assert!(
-        error.message().contains("public `Graph` type syntax"),
-        "expected Graph-type rejection, got: {error:?}"
+        error.message().contains("could not resolve type 'Graph'"),
+        "a named type in build.fol must be the ordinary unresolved-type error, got: {error:?}"
     );
 }
 

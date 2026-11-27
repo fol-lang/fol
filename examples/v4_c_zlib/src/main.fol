@@ -7,12 +7,9 @@
 // is agreeing with the rest of the world rather than with FOL's own idea of
 // itself.
 //
-// It once needed a define, too. `zconf.h` gates on
-// `#if (UINT_MAX == 0xffffffffUL)`, and PARC refused every conditional with an
-// unsigned operand, so `Z_SOLO` was passed to skip the block -- and with it,
-// the `compress`/`uncompress` helpers, whose in/out length pointer is a shape
-// the buffer pairing still does not have. Unsigned `#if` arithmetic is exactly
-// what C specifies, PARC evaluates it now, and this header binds as it ships.
+// The header binds as it ships, including `zconf.h`'s unsigned
+// `#if (UINT_MAX == 0xffffffffUL)`, and so do the `compress`/`uncompress`
+// helpers, whose length pointer carries the room in and the written count out.
 
 use std: pkg = {"std"};
 use zz: pkg = {"z"};
@@ -39,5 +36,57 @@ fun[] main(): int = {
         * { marker = 1; }
     };
     var shown: int = std::io::echo_int(marker);
+
+    // A round trip through `compress` and `uncompress`. Each takes a mutable
+    // loan of a vector whose length is the room it offers; zlib reads that room
+    // through the in/out length pointer, writes some of it, and the vector
+    // comes back shortened to what was written. A status other than `Z_OK` is
+    // the recoverable failure.
+    var packed: vec[u8] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                           0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    var packed_length: u64 = zz::compress([mut, bor]packed, [bor]data) || 0;
+    var unpacked: vec[u8] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    var unpacked_length: u64 = zz::uncompress([mut, bor]unpacked, [bor]packed) || 0;
+
+    // One byte is less room than any compressed stream needs: `Z_BUF_ERROR`.
+    var cramped: vec[u8] = {0};
+    var refused: bol = check(zz::compress([mut, bor]cramped, [bor]data));
+
+    // 9 needs: the compressed vector shortened below its 32 bytes of room, the
+    // reported and actual decompressed lengths both 5, the first and last
+    // bytes back as they went in, and the cramped call refused.
+    var five: u64 = 5;
+    var room: int = 32;
+    var round: int = 0;
+    when(.lt(.len(packed), room)) {
+        case(true) {
+            when(.eq(unpacked_length, five)) {
+                case(true) {
+                    when(.eq(.len(unpacked), 5)) {
+                        case(true) {
+                            when(.eq(unpacked[0], data[0])) {
+                                case(true) {
+                                    when(.eq(unpacked[4], data[4])) {
+                                        case(true) {
+                                            when(refused) {
+                                                case(true) { round = 9; }
+                                                * { round = 6; }
+                                            };
+                                        }
+                                        * { round = 5; }
+                                    };
+                                }
+                                * { round = 4; }
+                            };
+                        }
+                        * { round = 3; }
+                    };
+                }
+                * { round = 2; }
+            };
+        }
+        * { round = 1; }
+    };
+    var round_shown: int = std::io::echo_int(round);
     return 0;
 };

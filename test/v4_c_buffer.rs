@@ -206,7 +206,7 @@ fn bind(root: &Path, compiler: &str, temp: &Path) -> (bool, String) {
 #[test]
 fn a_buffer_crosses_as_one_value_in_both_directions() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the buffer slice");
+        fol_testkit::skip("no C toolchain for the buffer slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_c_buffer");
@@ -231,7 +231,7 @@ fn a_buffer_crosses_as_one_value_in_both_directions() {
 #[test]
 fn the_length_follows_the_value_rather_than_the_declaration() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the buffer slice");
+        fol_testkit::skip("no C toolchain for the buffer slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_buffer_len");
@@ -266,7 +266,7 @@ fn the_length_follows_the_value_rather_than_the_declaration() {
 #[test]
 fn the_manifest_records_the_pairing_and_the_element() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the buffer slice");
+        fol_testkit::skip("no C toolchain for the buffer slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_buffer_manifest");
@@ -307,7 +307,7 @@ fn the_manifest_records_the_pairing_and_the_element() {
 #[test]
 fn incoherent_buffer_pairings_are_refused() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the buffer slice");
+        fol_testkit::skip("no C toolchain for the buffer slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_buffer_reject");
@@ -364,7 +364,7 @@ fn incoherent_buffer_pairings_are_refused() {
 #[test]
 fn an_owned_buffer_is_copied_and_released_inside_the_call() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the buffer slice");
+        fol_testkit::skip("no C toolchain for the buffer slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_buffer_owned");
@@ -388,7 +388,7 @@ fn an_owned_buffer_is_copied_and_released_inside_the_call() {
 #[test]
 fn a_release_that_does_not_run_is_visible() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the buffer slice");
+        fol_testkit::skip("no C toolchain for the buffer slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_buffer_leak");
@@ -419,7 +419,7 @@ fn a_release_that_does_not_run_is_visible() {
 #[test]
 fn a_provider_contradicting_its_own_report_is_refused() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the buffer slice");
+        fol_testkit::skip("no C toolchain for the buffer slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_buffer_lies");
@@ -457,7 +457,7 @@ fn a_provider_contradicting_its_own_report_is_refused() {
 #[test]
 fn incoherent_buffer_domains_are_refused() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the buffer slice");
+        fol_testkit::skip("no C toolchain for the buffer slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_buffer_domain");
@@ -521,7 +521,7 @@ fn incoherent_buffer_domains_are_refused() {
 #[test]
 fn a_link_failure_names_the_symbol_rather_than_dumping_the_linker() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the buffer slice");
+        fol_testkit::skip("no C toolchain for the buffer slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_link_summary");
@@ -583,7 +583,7 @@ fn a_link_failure_names_the_symbol_rather_than_dumping_the_linker() {
 #[test]
 fn the_generated_crate_does_not_warn_at_the_user() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the buffer slice");
+        fol_testkit::skip("no C toolchain for the buffer slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_no_lints");
@@ -612,7 +612,7 @@ fn the_generated_crate_does_not_warn_at_the_user() {
 #[test]
 fn a_missing_provider_symbol_names_its_header_line() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the buffer slice");
+        fol_testkit::skip("no C toolchain for the buffer slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_decl_origin");
@@ -662,7 +662,7 @@ fn a_missing_provider_symbol_names_its_header_line() {
 #[test]
 fn each_provider_failure_says_which_one_it_is() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the buffer slice");
+        fol_testkit::skip("no C toolchain for the buffer slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_provider_forms");
@@ -748,7 +748,7 @@ fn each_provider_failure_says_which_one_it_is() {
 #[test]
 fn fol_text_crosses_as_a_nul_terminated_string() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the string slice");
+        fol_testkit::skip("no C toolchain for the string slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_string_arg");
@@ -820,7 +820,7 @@ fn fol_text_crosses_as_a_nul_terminated_string() {
 #[test]
 fn an_undeclared_char_pointer_is_not_text() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the string slice");
+        fol_testkit::skip("no C toolchain for the string slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_string_undeclared");
@@ -888,7 +888,7 @@ fn an_undeclared_char_pointer_is_not_text() {
 #[test]
 fn a_written_buffer_comes_back_shortened_to_what_the_provider_wrote() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the buffer slice");
+        fol_testkit::skip("no C toolchain for the buffer slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_c_written_buffer");
@@ -911,7 +911,7 @@ fn a_written_buffer_comes_back_shortened_to_what_the_provider_wrote() {
 #[test]
 fn a_written_buffer_smaller_than_its_capacity_is_refused() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the buffer slice");
+        fol_testkit::skip("no C toolchain for the buffer slice");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_c_written_short");

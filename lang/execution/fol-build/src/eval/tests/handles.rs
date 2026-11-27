@@ -1023,6 +1023,74 @@ fn build_source_evaluator_projects_typed_c_imports_through_graph_and_runtime() {
     );
 }
 
+/// A C import's `target` is recorded as the triple it names: a target option
+/// handle follows the selected target, a literal names its own, and a literal
+/// that names no target is refused.
+#[test]
+fn build_source_evaluator_resolves_c_import_targets() {
+    let source = |target: &str| {
+        format!(
+            "pro[] build(): non = {{\n\
+             \x20   var graph = .build().graph();\n\
+             \x20   var selected = graph.standard_target();\n\
+             \x20   var app = graph.add_exe({{ name = \"app\", root = \"src/main.fol\" }});\n\
+             \x20   var header = graph.file_from_root(\"native/widget.h\");\n\
+             \x20   var provider = graph.file_from_root(\"native/widget.o\");\n\
+             \x20   app.add_c_import({{ alias = \"widget\", header = header, provider = provider, provider_kind = \"object\", target = {target} }});\n\
+             \x20   return;\n\
+             }};\n"
+        )
+    };
+    let evaluate = |source: &str, selected: Option<&str>| {
+        let (package_root, build_path) = temp_build_package(source);
+        let request = BuildEvaluationRequest {
+            package_root: package_root.display().to_string(),
+            inputs: BuildEvaluationInputs {
+                working_directory: package_root.display().to_string(),
+                target: selected.map(|raw| crate::option::ResolvedTarget::resolve(raw).unwrap()),
+                ..BuildEvaluationInputs::default()
+            },
+            operations: Vec::new(),
+        };
+        evaluate_build_source(&request, &build_path, source).map(|evaluated| {
+            evaluated
+                .expect("build body should produce operations")
+                .result
+                .graph
+                .c_imports()[0]
+                .target
+                .clone()
+        })
+    };
+    let host = crate::option::ResolvedTarget::host().unwrap();
+
+    assert_eq!(
+        evaluate(&source("selected"), None).unwrap(),
+        Some(host.as_str().to_string())
+    );
+    assert_eq!(
+        evaluate(&source("selected"), Some("x86_64-unknown-linux-musl")).unwrap(),
+        Some("x86_64-unknown-linux-musl".to_string())
+    );
+    assert_eq!(
+        evaluate(
+            &source("\"x86_64-linux-gnu\""),
+            Some("x86_64-unknown-linux-musl")
+        )
+        .unwrap(),
+        Some("x86_64-unknown-linux-gnu".to_string())
+    );
+    let error = evaluate(&source("\"mystery-vendor-os\""), None).unwrap_err();
+    assert_eq!(error.kind(), BuildEvaluationErrorKind::InvalidInput);
+    assert!(
+        error
+            .message()
+            .contains("C import target 'mystery-vendor-os'"),
+        "{}",
+        error.message()
+    );
+}
+
 #[test]
 fn build_source_evaluator_rejects_non_source_c_import_handles_with_exact_provenance() {
     let cases = [
@@ -1048,7 +1116,7 @@ fn build_source_evaluator_rejects_non_source_c_import_handles_with_exact_provena
                 "    return;\n",
                 "};\n",
             ),
-            "add_c_import config is invalid: 'provider' must be a local source-file handle",
+            "add_c_import config is invalid: 'provider' must be a local source-file or dependency-file handle",
         ),
         (
             concat!(
@@ -1074,7 +1142,7 @@ fn build_source_evaluator_rejects_non_source_c_import_handles_with_exact_provena
                 "    return;\n",
                 "};\n",
             ),
-            "add_c_import config is invalid: 'provider' must be a local source-file handle, not a generated-output handle",
+            "add_c_import config is invalid: 'provider' must be a local source-file or dependency-file handle, not a generated-output handle",
         ),
         (
             concat!(
@@ -1083,13 +1151,13 @@ fn build_source_evaluator_rejects_non_source_c_import_handles_with_exact_provena
                 "    var graph = build.graph();\n",
                 "    var dep = build.add_dep({ alias = \"native\", source = \"pkg\", target = \"native\" });\n",
                 "    var app = graph.add_exe({ name = \"app\", root = \"src/main.fol\" });\n",
-                "    var header = graph.file_from_root(\"native/widget.h\");\n",
-                "    var provider = dep.file(\"widget-object\");\n",
+                "    var header = dep.file(\"widget-header\");\n",
+                "    var provider = graph.file_from_root(\"native/widget.o\");\n",
                 "    app.add_c_import({ alias = \"widget\", header = header, provider = provider, provider_kind = \"object\" });\n",
                 "    return;\n",
                 "};\n",
             ),
-            "add_c_import config is invalid: 'provider' must be a local source-file handle, not a dependency-file handle",
+            "add_c_import config is invalid: 'header' must be a local source-file handle, not a dependency-file handle",
         ),
         (
             concat!(
@@ -1104,7 +1172,7 @@ fn build_source_evaluator_rejects_non_source_c_import_handles_with_exact_provena
                 "    return;\n",
                 "};\n",
             ),
-            "add_c_import config is invalid: 'provider' must be a local source-file handle, not a dependency-dir handle",
+            "add_c_import config is invalid: 'provider' must be a local source-file or dependency-file handle, not a dependency-dir handle",
         ),
         (
             concat!(
@@ -1119,7 +1187,7 @@ fn build_source_evaluator_rejects_non_source_c_import_handles_with_exact_provena
                 "    return;\n",
                 "};\n",
             ),
-            "add_c_import config is invalid: 'provider' must be a local source-file handle, not a dependency-path handle",
+            "add_c_import config is invalid: 'provider' must be a local source-file or dependency-file handle, not a dependency-path handle",
         ),
         (
             concat!(
@@ -1134,7 +1202,7 @@ fn build_source_evaluator_rejects_non_source_c_import_handles_with_exact_provena
                 "    return;\n",
                 "};\n",
             ),
-            "add_c_import config is invalid: 'provider' must be a local source-file handle, not a dependency-generated-output handle",
+            "add_c_import config is invalid: 'provider' must be a local source-file or dependency-file handle, not a dependency-generated-output handle",
         ),
     ];
 

@@ -1,7 +1,7 @@
 use crate::{
     BackendArtifact, BackendAuxiliaryRustCrate, BackendAuxiliaryRustPlan, BackendBuildPaths,
-    BackendBuildProfile, BackendConfig, BackendError, BackendErrorKind, BackendMachineTarget,
-    BackendMode, BackendResult, BackendSession,
+    BackendBuildProfile, BackendConfig, BackendError, BackendErrorKind, BackendMode, BackendResult,
+    BackendSession, ResolvedTarget,
 };
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -136,7 +136,7 @@ fn rustc_search_path_assignment(kind: &str, path: &Path) -> OsString {
 pub(crate) fn configure_auxiliary_crate_rustc_command(
     auxiliary_crate: &BackendAuxiliaryRustCrate,
     auxiliary_build_dir: &Path,
-    machine_target: &BackendMachineTarget,
+    machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
     dependency_rlibs: &BTreeMap<String, PathBuf>,
 ) -> BackendResult<Command> {
@@ -181,9 +181,21 @@ pub(crate) fn configure_auxiliary_crate_rustc_command(
 pub(crate) fn configure_runtime_rustc_command(
     runtime_source: &Path,
     runtime_build_dir: &Path,
-    machine_target: &BackendMachineTarget,
+    machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
 ) -> BackendResult<Command> {
+    // The runtime calls POSIX directly (`tzset`, `flock`, `kill`, Unix
+    // symlinks and permissions), so on Windows it fails deep inside rustc or
+    // the linker. Refusing here names the real reason instead.
+    if machine_target.os() == fol_types::TargetOs::Windows {
+        return Err(BackendError::new(
+            BackendErrorKind::InvalidInput,
+            format!(
+                "target '{}' is Windows, and the FOL runtime supports only Unix targets (Linux and Darwin)",
+                machine_target.rust_target_triple()
+            ),
+        ));
+    }
     let mut command = Command::new("rustc");
     command
         .arg("--crate-name")
@@ -209,7 +221,7 @@ pub(crate) fn configure_generated_crate_rustc_command(
     main_rs: &Path,
     runtime_rlib: &Path,
     binary_path: &Path,
-    machine_target: &BackendMachineTarget,
+    machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
     product_kind: crate::model::BackendProductKind,
     native_link_args: &[OsString],
@@ -233,7 +245,7 @@ pub(crate) fn configure_generated_crate_rustc_command_with_args(
     main_rs: &Path,
     runtime_rlib: &Path,
     binary_path: &Path,
-    machine_target: &BackendMachineTarget,
+    machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
     additional_rustc_args: &[OsString],
     product_kind: crate::model::BackendProductKind,
@@ -261,7 +273,7 @@ pub(crate) fn configure_generated_crate_rustc_command_with_auxiliary(
     main_rs: &Path,
     runtime_rlib: &Path,
     binary_path: &Path,
-    machine_target: &BackendMachineTarget,
+    machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
     entry_crate_name: &str,
     entry_rlib: &Path,
@@ -290,7 +302,7 @@ fn configure_generated_crate_rustc_command_impl(
     main_rs: &Path,
     runtime_rlib: &Path,
     binary_path: &Path,
-    machine_target: &BackendMachineTarget,
+    machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
     auxiliary_entry: Option<(&str, &Path, &Path)>,
     additional_rustc_args: &[OsString],
@@ -365,17 +377,13 @@ fn configure_generated_crate_rustc_command_impl(
     Ok(command)
 }
 
-fn runtime_rlib_path(runtime_build_dir: &Path) -> PathBuf {
-    runtime_build_dir.join("libfol_runtime.rlib")
-}
-
 fn auxiliary_rlib_path(auxiliary_build_dir: &Path, crate_name: &str) -> PathBuf {
     auxiliary_build_dir.join(format!("lib{crate_name}.rlib"))
 }
 
 fn auxiliary_build_dir_for_generated_crate(
     crate_root: &Path,
-    machine_target: &BackendMachineTarget,
+    machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
 ) -> PathBuf {
     crate_root
@@ -394,7 +402,7 @@ struct BuiltAuxiliaryRustPlan {
 
 fn build_auxiliary_rust_plan(
     crate_root: &Path,
-    machine_target: &BackendMachineTarget,
+    machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
     plan: &BackendAuxiliaryRustPlan,
 ) -> BackendResult<BuiltAuxiliaryRustPlan> {
@@ -485,19 +493,6 @@ fn build_auxiliary_rust_plan(
     })
 }
 
-fn runtime_build_dir_for_generated_crate(
-    paths: &BackendBuildPaths,
-    machine_target: &BackendMachineTarget,
-    profile: BackendBuildProfile,
-    crate_root: &Path,
-) -> BackendResult<PathBuf> {
-    let crate_dir_name = package_name_for_generated_crate(crate_root)?;
-    Ok(
-        super::runtime::backend_runtime_build_dir(paths, machine_target, profile)?
-            .join(crate::sanitize_backend_ident(crate_dir_name)),
-    )
-}
-
 fn package_name_for_generated_crate(crate_root: &Path) -> BackendResult<&str> {
     crate_root
         .file_name()
@@ -521,7 +516,7 @@ fn rustc_crate_name_for_generated_crate(crate_root: &Path) -> BackendResult<Stri
 
 fn built_binary_output_path(
     crate_root: &Path,
-    machine_target: &BackendMachineTarget,
+    machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
     product_kind: crate::model::BackendProductKind,
 ) -> BackendResult<PathBuf> {
@@ -715,57 +710,16 @@ fn wait_for_emitted_path(path: &Path) -> Option<Duration> {
 
 pub fn build_runtime_rlib_with_rustc(
     paths: &BackendBuildPaths,
-    machine_target: &BackendMachineTarget,
+    machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
 ) -> BackendResult<PathBuf> {
-    let runtime_source = super::runtime::backend_runtime_source_entry();
-    let runtime_build_dir =
-        super::runtime::prepare_backend_runtime_build_dir(paths, machine_target, profile)?;
-    let mut command = configure_runtime_rustc_command(
-        &runtime_source,
-        &runtime_build_dir,
-        machine_target,
-        profile,
-    )?;
-    let output = command.output().map_err(|error| {
-        BackendError::new(
-            BackendErrorKind::BuildFailure,
-            format!(
-                "failed to launch rustc for runtime '{}': {error}",
-                runtime_source.display()
-            ),
-        )
-    })?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        return Err(BackendError::new(
-            BackendErrorKind::BuildFailure,
-            format!(
-                "rustc failed for runtime '{}'\nstdout:\n{}\nstderr:\n{}",
-                runtime_source.display(),
-                stdout.trim(),
-                stderr.trim()
-            ),
-        ));
-    }
-    let rlib_path = runtime_rlib_path(&runtime_build_dir);
-    if !rlib_path.exists() {
-        return Err(BackendError::new(
-            BackendErrorKind::BuildFailure,
-            format!(
-                "rustc succeeded but runtime artifact '{}' is missing",
-                rlib_path.display()
-            ),
-        ));
-    }
-    Ok(rlib_path)
+    super::runtime_cache::cached_runtime_rlib(paths, machine_target, profile)
 }
 
 pub fn build_generated_crate_with_rustc(
     crate_root: &Path,
     paths: &BackendBuildPaths,
-    machine_target: &BackendMachineTarget,
+    machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
     product_kind: crate::model::BackendProductKind,
     native_link_args: &[OsString],
@@ -791,7 +745,7 @@ pub fn build_generated_crate_with_rustc(
 pub fn build_generated_crate_with_rustc_args(
     crate_root: &Path,
     paths: &BackendBuildPaths,
-    machine_target: &BackendMachineTarget,
+    machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
     additional_rustc_args: &[OsString],
     product_kind: crate::model::BackendProductKind,
@@ -814,7 +768,7 @@ pub fn build_generated_crate_with_rustc_args(
 pub fn build_generated_crate_with_auxiliary_plan(
     crate_root: &Path,
     paths: &BackendBuildPaths,
-    machine_target: &BackendMachineTarget,
+    machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
     plan: &BackendAuxiliaryRustPlan,
     product_kind: crate::model::BackendProductKind,
@@ -836,7 +790,7 @@ pub fn build_generated_crate_with_auxiliary_plan(
 fn build_generated_crate_with_rustc_impl(
     crate_root: &Path,
     paths: &BackendBuildPaths,
-    machine_target: &BackendMachineTarget,
+    machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
     auxiliary_plan: Option<&BackendAuxiliaryRustPlan>,
     additional_rustc_args: &[OsString],
@@ -848,56 +802,7 @@ fn build_generated_crate_with_rustc_impl(
     if let Some(plan) = auxiliary_plan {
         plan.validate_for_build(machine_target, profile)?;
     }
-    let runtime_build_dir =
-        runtime_build_dir_for_generated_crate(paths, machine_target, profile, crate_root)?;
-    fs::create_dir_all(&runtime_build_dir).map_err(|error| {
-        BackendError::new(
-            BackendErrorKind::BuildFailure,
-            format!(
-                "failed to create generated runtime dir '{}': {error}",
-                runtime_build_dir.display()
-            ),
-        )
-    })?;
-    let runtime_source = super::runtime::backend_runtime_source_entry();
-    let runtime_rlib = runtime_rlib_path(&runtime_build_dir);
-    let mut runtime_command = configure_runtime_rustc_command(
-        &runtime_source,
-        &runtime_build_dir,
-        machine_target,
-        profile,
-    )?;
-    let runtime_output = runtime_command.output().map_err(|error| {
-        BackendError::new(
-            BackendErrorKind::BuildFailure,
-            format!(
-                "failed to launch rustc for runtime '{}': {error}",
-                runtime_source.display()
-            ),
-        )
-    })?;
-    if !runtime_output.status.success() {
-        let stderr = String::from_utf8_lossy(&runtime_output.stderr);
-        let stdout = String::from_utf8_lossy(&runtime_output.stdout);
-        return Err(BackendError::new(
-            BackendErrorKind::BuildFailure,
-            format!(
-                "rustc failed for runtime '{}'\nstdout:\n{}\nstderr:\n{}",
-                runtime_source.display(),
-                stdout.trim(),
-                stderr.trim()
-            ),
-        ));
-    }
-    if !runtime_rlib.exists() {
-        return Err(BackendError::new(
-            BackendErrorKind::BuildFailure,
-            format!(
-                "rustc succeeded but runtime artifact '{}' is missing",
-                runtime_rlib.display()
-            ),
-        ));
-    }
+    let runtime_rlib = super::runtime_cache::cached_runtime_rlib(paths, machine_target, profile)?;
     let built_auxiliary = auxiliary_plan
         .map(|plan| build_auxiliary_rust_plan(crate_root, machine_target, profile, plan))
         .transpose()?;
@@ -1009,11 +914,12 @@ pub fn emit_backend_artifact(
     // Rendered once, before either driver: the plan is validated at the graph
     // layer, and what reaches rustc is a structured argv rather than a flag
     // string anyone could have concatenated.
-    let native_link_args: Vec<OsString> = config
+    let mut native_link_args: Vec<OsString> = config
         .native_link_plan
         .as_ref()
         .map(|plan| plan.to_rustc_args())
         .unwrap_or_default();
+    native_link_args.extend(sanitizer_link_args(config)?);
     let built_binary = match config.mode {
         BackendMode::EmitSource => unreachable!("emit source handled above"),
         BackendMode::BuildArtifact => match &config.auxiliary_rust_plan {
@@ -1088,6 +994,40 @@ pub fn emit_backend_artifact(
         crate_root: crate_root.display().to_string(),
         binary_path: final_binary.display().to_string(),
     })
+}
+
+/// The link arguments that carry the configured sanitizer runtimes.
+///
+/// Only a product rustc links gets them. A static library is linked by its C
+/// consumer, which carries the runtime itself, so the archive is unchanged.
+/// Default linker libraries are re-enabled, which lets the driver place its
+/// sanitizer runtime first in the library list.
+pub(crate) fn sanitizer_link_args(config: &BackendConfig) -> BackendResult<Vec<OsString>> {
+    let Some(flag) = crate::BackendSanitizer::driver_flag(&config.sanitizers) else {
+        return Ok(Vec::new());
+    };
+    let target = &config.machine_target;
+    if target.os() != fol_types::TargetOs::Linux || target.env() != fol_types::TargetEnv::Gnu {
+        return Err(BackendError::new(
+            BackendErrorKind::InvalidInput,
+            format!(
+                "sanitizers link only on Linux GNU targets, and '{}' is not one",
+                target.rust_target_triple()
+            ),
+        ));
+    }
+    match config.product_kind() {
+        crate::model::BackendProductKind::Executable
+        | crate::model::BackendProductKind::TestExecutable
+        | crate::model::BackendProductKind::SharedLibrary => Ok(vec![
+            OsString::from("-C"),
+            OsString::from("default-linker-libraries=yes"),
+            OsString::from("-C"),
+            OsString::from(format!("link-arg={flag}")),
+        ]),
+        crate::model::BackendProductKind::StaticLibrary
+        | crate::model::BackendProductKind::Object => Ok(Vec::new()),
+    }
 }
 
 pub fn summarize_emitted_artifact(artifact: &BackendArtifact) -> String {
@@ -1232,6 +1172,95 @@ mod emitted_path_tests {
         assert!(
             started.elapsed() < Duration::from_secs(20),
             "giving up should be bounded"
+        );
+    }
+}
+
+#[cfg(test)]
+mod sanitizer_link_tests {
+    use super::*;
+    use crate::BackendSanitizer;
+    use fol_build::plan::ResolvedArtifactKind;
+
+    fn config_for(kind: ResolvedArtifactKind, triple: &str, raw: &str) -> BackendConfig {
+        let target = ResolvedTarget::resolve(triple).unwrap();
+        BackendConfig {
+            machine_target: target.clone(),
+            sanitizers: BackendSanitizer::parse_list(raw).unwrap(),
+            artifact_plan: Some(fol_build::plan::ResolvedArtifactPlan {
+                name: "core".to_string(),
+                kind,
+                provenance: Default::default(),
+                root_source: "src/main.fol".to_string(),
+                inputs: Vec::new(),
+                fol_model: Default::default(),
+                target,
+                optimize: fol_build::option::BuildOptimizeMode::Debug,
+                abi: Default::default(),
+                link_plan: Default::default(),
+                native_attachments: Default::default(),
+                outputs: Vec::new(),
+                installs: Vec::new(),
+            }),
+            ..BackendConfig::default()
+        }
+    }
+
+    #[test]
+    fn a_sanitizer_list_is_sorted_deduplicated_and_closed() {
+        assert_eq!(
+            BackendSanitizer::parse_list("undefined,address,undefined").unwrap(),
+            vec![BackendSanitizer::Address, BackendSanitizer::Undefined]
+        );
+        let error = BackendSanitizer::parse_list("address,thread").unwrap_err();
+        assert!(error.contains("unknown sanitizer 'thread'"), "{error}");
+        assert!(error.contains("address, undefined"), "{error}");
+    }
+
+    #[test]
+    fn an_executable_link_carries_the_driver_runtime_flag() {
+        for kind in [
+            ResolvedArtifactKind::Executable,
+            ResolvedArtifactKind::TestExecutable,
+            ResolvedArtifactKind::SharedLibrary,
+        ] {
+            let config = config_for(kind, "x86_64-unknown-linux-gnu", "undefined,address");
+            assert_eq!(
+                sanitizer_link_args(&config).unwrap(),
+                vec![
+                    OsString::from("-C"),
+                    OsString::from("default-linker-libraries=yes"),
+                    OsString::from("-C"),
+                    OsString::from("link-arg=-fsanitize=address,undefined"),
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn an_archive_and_an_unsanitized_link_are_unchanged() {
+        let archive = config_for(
+            ResolvedArtifactKind::StaticLibrary,
+            "x86_64-unknown-linux-gnu",
+            "address",
+        );
+        assert!(sanitizer_link_args(&archive).unwrap().is_empty());
+        let plain = BackendConfig::default();
+        assert!(sanitizer_link_args(&plain).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_target_without_the_runtime_is_refused() {
+        let musl = config_for(
+            ResolvedArtifactKind::Executable,
+            "x86_64-unknown-linux-musl",
+            "address",
+        );
+        let error = sanitizer_link_args(&musl).unwrap_err();
+        assert!(
+            error.to_string().contains("only on Linux GNU targets")
+                && error.to_string().contains("x86_64-unknown-linux-musl"),
+            "{error}"
         );
     }
 }

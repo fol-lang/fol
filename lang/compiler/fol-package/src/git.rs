@@ -147,10 +147,6 @@ impl PackageGitSourceSession {
         Ok(cache_root)
     }
 
-    pub fn sync_source_cache(&self, locator: &PackageLocator) -> Result<PathBuf, PackageError> {
-        self.sync_source_cache_with_options(locator, PackageGitFetchOptions::default())
-    }
-
     pub fn resolve_revision(
         &self,
         locator: &PackageLocator,
@@ -207,14 +203,6 @@ impl PackageGitSourceSession {
                 locator.raw, selected_revision, expected_hash
             ),
         ))
-    }
-
-    pub fn materialize_revision(
-        &self,
-        locator: &PackageLocator,
-        revision: &str,
-    ) -> Result<PackageGitMaterialization, PackageError> {
-        self.materialize_revision_with_options(locator, revision, PackageGitFetchOptions::default())
     }
 
     pub fn materialize_revision_with_options(

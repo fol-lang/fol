@@ -458,6 +458,18 @@ fn ask_compiler(compiler: &Path, args: &[&str]) -> Result<String, InteropSourceE
             path: compiler.to_path_buf(),
             source,
         })?;
+    // A failing compiler prints nothing useful, and reading that as "no
+    // predefines, no search roots" would scan the header against a target
+    // the compiler never described.
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let first_line = stderr.lines().next().unwrap_or("").trim();
+        return Err(InteropSourceError::Io {
+            operation: "run the C compiler for its own defaults",
+            path: compiler.to_path_buf(),
+            source: std::io::Error::other(format!("{}: {first_line}", output.status)),
+        });
+    }
     // The search list goes to stderr and the macros to stdout, so both streams
     // are kept rather than one chosen.
     Ok(format!(
@@ -1256,6 +1268,26 @@ mod tests {
                 .iter()
                 .map(|file| &file.logical_path)
                 .collect::<Vec<_>>()
+        );
+    }
+}
+
+#[cfg(test)]
+mod compiler_probe_tests {
+    use super::ask_compiler;
+    use std::path::Path;
+
+    #[test]
+    fn a_compiler_that_fails_is_an_error_rather_than_empty_defaults() {
+        // `false` exits non-zero and prints nothing, which used to read as a
+        // compiler with no predefines and no search roots.
+        let error = ask_compiler(Path::new("false"), &[])
+            .expect_err("a failing compiler must not yield empty defaults");
+        assert!(
+            error
+                .to_string()
+                .contains("run the C compiler for its own defaults"),
+            "{error}"
         );
     }
 }

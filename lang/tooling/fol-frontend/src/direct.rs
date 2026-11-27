@@ -56,7 +56,7 @@ fn backend_profile_for_direct_compile(
 }
 
 fn ensure_direct_target_runs_on_host(
-    machine_target: &fol_backend::BackendMachineTarget,
+    machine_target: &fol_backend::ResolvedTarget,
 ) -> FrontendResult<()> {
     if machine_target
         .runs_on_host()
@@ -75,7 +75,7 @@ fn ensure_direct_target_runs_on_host(
 
 fn resolved_backend_target(
     frontend_config: &FrontendConfig,
-) -> FrontendResult<fol_backend::BackendMachineTarget> {
+) -> FrontendResult<fol_backend::ResolvedTarget> {
     frontend_config
         .backend_machine_target()
         .map_err(|error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()))

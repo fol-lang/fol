@@ -191,7 +191,7 @@ fn bind(root: &Path, compiler: &str, temp: &Path) -> (bool, String) {
 #[test]
 fn a_fol_library_is_imported_back_through_the_ordinary_c_path() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the round-trip lane");
+        fol_testkit::skip("no C toolchain for the round-trip lane");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_roundtrip");
@@ -230,7 +230,7 @@ fn a_fol_library_is_imported_back_through_the_ordinary_c_path() {
 #[test]
 fn a_typedef_resolves_to_the_type_it_names() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the round-trip lane");
+        fol_testkit::skip("no C toolchain for the round-trip lane");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_roundtrip_typedef");
@@ -272,7 +272,7 @@ fn a_typedef_resolves_to_the_type_it_names() {
 #[test]
 fn the_measured_surface_matches_the_declared_export_surface() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the round-trip lane");
+        fol_testkit::skip("no C toolchain for the round-trip lane");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_roundtrip_correlate");

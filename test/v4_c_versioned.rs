@@ -6,11 +6,15 @@
 //! default version, exactly as the dynamic linker resolves it. This lane
 //! builds such a library at test time and proves FOL binds and runs it, and
 //! binds a provider whose dependency is needed through an unversioned symlink.
+//! The provider-form fixtures in `providers` share its toolchain helpers.
 //!
 //! Run by `make test-v4-c-versioned`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
+
+#[path = "v4_c_providers.rs"]
+mod providers;
 
 fn store_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("lang/library")
@@ -125,7 +129,7 @@ const PROGRAM: &[u8] = b"use std: pkg = {\"std\"};\n\
 #[test]
 fn fol_binds_a_version_scripted_shared_library() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the versioned-symbol lane");
+        fol_testkit::skip("no C toolchain for the versioned-symbol lane");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_versioned");
@@ -254,7 +258,7 @@ const PROV_PROGRAM: &[u8] = b"use std: pkg = {\"std\"};\n\
 #[test]
 fn fol_binds_a_provider_whose_dependency_is_needed_through_a_symlink() {
     let Some((compiler, temp)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain for the symlinked-dependency lane");
+        fol_testkit::skip("no C toolchain for the symlinked-dependency lane");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_symlinked_dep");

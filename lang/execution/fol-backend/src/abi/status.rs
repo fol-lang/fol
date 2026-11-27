@@ -8,7 +8,6 @@ pub const OK: &str = "0i32";
 pub const REPORT: &str = "1i32";
 pub const INVALID_ARGUMENT: &str = "-1i32";
 pub const PANIC: &str = "-2i32";
-/// An internal wrapper or runtime failure. Reserved; the generated wrappers
-/// have no path that produces it yet, because every failure they can observe
-/// is one of the four above.
+/// An internal wrapper or runtime failure: a producing wrapper returns it when
+/// its handle registry has no token left to issue.
 pub const INTERNAL: &str = "-3i32";

@@ -32,8 +32,7 @@ pub fn home_root() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-/// The shared package store inside FOL_HOME, written by `fol pack fetch
-/// --global` and readable by every toolchain.
+/// The shared package store inside FOL_HOME, readable by every toolchain.
 pub fn home_store_root() -> Option<PathBuf> {
     home_root().map(|home| home.join(STORE_DIR_NAME))
 }

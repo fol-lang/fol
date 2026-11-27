@@ -741,7 +741,7 @@ fn intrinsic_query_typing_rejects_non_query_receiver_families() {
 }
 
 #[test]
-fn intrinsic_query_typing_distinguishes_implemented_and_deferred_families() {
+fn intrinsic_query_typing_accepts_len_and_refuses_unknown_queries() {
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
         "fun[] count(items: seq[int]): int = {\n\
@@ -757,7 +757,7 @@ fn intrinsic_query_typing_distinguishes_implemented_and_deferred_families() {
         Some(&CheckedType::Builtin(BuiltinType::Int(
             fol_types::IntWidth::DEFAULT
         ))),
-        "Expected .len(...) to remain the implemented V1 query intrinsic",
+        "Expected .len(...) to type as the query intrinsic",
     );
 
     let errors = typecheck_fixture_folder_errors(&[(
@@ -774,16 +774,16 @@ fn intrinsic_query_typing_distinguishes_implemented_and_deferred_families() {
     )]);
 
     for expected in [
-        ".cap(...) is not yet supported",
-        ".low(...) is not yet supported",
-        ".clamp(...) is not yet supported",
+        "unknown dot-root intrinsic '.cap(...)'",
+        "unknown dot-root intrinsic '.low(...)'",
+        "unknown dot-root intrinsic '.clamp(...)'",
     ] {
         assert!(
             errors.iter().any(|error| {
-                error.kind() == TypecheckErrorKind::Unsupported
+                error.kind() == TypecheckErrorKind::InvalidInput
                     && error.message().contains(expected)
             }),
-            "Expected deferred intrinsic diagnostic containing '{expected}', got: {errors:?}"
+            "Expected unknown intrinsic diagnostic containing '{expected}', got: {errors:?}"
         );
     }
 }

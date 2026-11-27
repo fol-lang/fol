@@ -1,3 +1,4 @@
+mod c_imports;
 mod completion;
 mod completion_namespaced;
 mod completion_plain;

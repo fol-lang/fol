@@ -444,6 +444,80 @@ fn unify_template_type(
             bindings.insert(name.clone(), concrete_type);
             Ok(())
         }
+        // Shells and handles carry one element each, like a vector. Without
+        // these, `ptr[T]` against `ptr[int]` failed to unify and the template's
+        // `T` reached the backend unsubstituted.
+        (
+            LoweredType::Owned {
+                inner: template_inner,
+            },
+            LoweredType::Owned {
+                inner: concrete_inner,
+            },
+        )
+        | (
+            LoweredType::Borrowed {
+                inner: template_inner,
+                ..
+            },
+            LoweredType::Borrowed {
+                inner: concrete_inner,
+                ..
+            },
+        )
+        | (
+            LoweredType::Pointer {
+                target: template_inner,
+                ..
+            },
+            LoweredType::Pointer {
+                target: concrete_inner,
+                ..
+            },
+        )
+        | (
+            LoweredType::Channel {
+                element_type: template_inner,
+            },
+            LoweredType::Channel {
+                element_type: concrete_inner,
+            },
+        )
+        | (
+            LoweredType::ChannelSender {
+                element_type: template_inner,
+            },
+            LoweredType::ChannelSender {
+                element_type: concrete_inner,
+            },
+        )
+        | (
+            LoweredType::ChannelReceiver {
+                element_type: template_inner,
+            },
+            LoweredType::ChannelReceiver {
+                element_type: concrete_inner,
+            },
+        ) => unify_template_type(type_table, *template_inner, *concrete_inner, bindings),
+        (
+            LoweredType::Eventual {
+                value_type: template_value,
+                error_type: template_error,
+            },
+            LoweredType::Eventual {
+                value_type: concrete_value,
+                error_type: concrete_error,
+            },
+        ) => {
+            unify_template_type(type_table, *template_value, *concrete_value, bindings)?;
+            match (template_error, concrete_error) {
+                (Some(template_error), Some(concrete_error)) => {
+                    unify_template_type(type_table, *template_error, *concrete_error, bindings)
+                }
+                (None, None) => Ok(()),
+                _ => Err("eventuals disagree about their error type".to_string()),
+            }
+        }
         (
             LoweredType::Array {
                 element_type: template_element,
@@ -735,7 +809,8 @@ fn substitute_type(
             shared,
             weak,
             sync,
-            ..
+            raw,
+            mutable,
         } => {
             let target = substitute_type(type_table, bindings, memo, target)?;
             type_table.intern(LoweredType::Pointer {
@@ -743,8 +818,8 @@ fn substitute_type(
                 shared,
                 weak,
                 sync,
-                raw: false,
-                mutable: false,
+                raw,
+                mutable,
             })
         }
         LoweredType::Array { element_type, size } => {

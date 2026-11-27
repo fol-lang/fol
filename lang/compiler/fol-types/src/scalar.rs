@@ -106,38 +106,55 @@ impl IntWidth {
         }
     }
 
-    /// The inclusive range a constant must fall in to be stored at this width.
+    /// The inclusive bounds a constant must fall in to be stored at this width,
+    /// as magnitudes: `(lowest, highest)` means `-lowest ..= highest`.
     /// Pointer-width spellings are measured at their guaranteed-minimum 64 bits
     /// on the certified targets, so a constant accepted here fits everywhere
     /// those targets run.
-    pub const fn constant_range(self) -> (i128, i128) {
+    pub const fn constant_bounds(self) -> (u128, u128) {
         match self {
-            Self::I8 => (i8::MIN as i128, i8::MAX as i128),
-            Self::I16 => (i16::MIN as i128, i16::MAX as i128),
-            Self::I32 => (i32::MIN as i128, i32::MAX as i128),
-            Self::I64 | Self::Arch => (i64::MIN as i128, i64::MAX as i128),
-            Self::I128 => (i128::MIN, i128::MAX),
-            Self::U8 => (0, u8::MAX as i128),
-            Self::U16 => (0, u16::MAX as i128),
-            Self::U32 => (0, u32::MAX as i128),
-            Self::U64 | Self::UArch => (0, u64::MAX as i128),
-            Self::U128 => (0, i128::MAX),
+            Self::I8 => (1 << 7, i8::MAX as u128),
+            Self::I16 => (1 << 15, i16::MAX as u128),
+            Self::I32 => (1 << 31, i32::MAX as u128),
+            Self::I64 | Self::Arch => (1 << 63, i64::MAX as u128),
+            Self::I128 => (1 << 127, i128::MAX as u128),
+            Self::U8 => (0, u8::MAX as u128),
+            Self::U16 => (0, u16::MAX as u128),
+            Self::U32 => (0, u32::MAX as u128),
+            Self::U64 | Self::UArch => (0, u64::MAX as u128),
+            Self::U128 => (0, u128::MAX),
         }
+    }
+
+    /// The bounds as text, `("-128", "127")`, for diagnostics.
+    pub fn constant_bounds_text(self) -> (String, String) {
+        let (lowest, highest) = self.constant_bounds();
+        let low = if lowest == 0 {
+            "0".to_string()
+        } else {
+            format!("-{lowest}")
+        };
+        (low, highest.to_string())
     }
 
     /// Whether every value of `source` is representable at this width. This is
     /// what makes a conversion a widening: `u8` fits in `i16`, `i32` does not
     /// fit in `u32`, and neither direction of `i64`/`u64` fits the other.
     pub const fn contains_range_of(self, source: Self) -> bool {
-        let (low, high) = self.constant_range();
-        let (source_low, source_high) = source.constant_range();
-        low <= source_low && high >= source_high
+        let (lowest, highest) = self.constant_bounds();
+        let (source_lowest, source_highest) = source.constant_bounds();
+        lowest >= source_lowest && highest >= source_highest
     }
 
-    /// Whether a constant can be stored at this width without losing value.
-    pub const fn accepts_constant(self, value: i128) -> bool {
-        let (low, high) = self.constant_range();
-        value >= low && value <= high
+    /// Whether the constant `-magnitude` (when `negative`) or `magnitude` can be
+    /// stored at this width without losing value.
+    pub const fn accepts_constant(self, negative: bool, magnitude: u128) -> bool {
+        let (lowest, highest) = self.constant_bounds();
+        if negative {
+            magnitude <= lowest
+        } else {
+            magnitude <= highest
+        }
     }
 }
 
@@ -209,17 +226,41 @@ mod tests {
     }
 
     #[test]
-    fn constant_ranges_reject_the_values_that_used_to_be_accepted() {
-        // Both of these compiled and stored the full value before widths were
-        // preserved.
-        assert!(!IntWidth::U8.accepts_constant(999));
-        assert!(!IntWidth::I32.accepts_constant(5_000_000_000));
+    fn constant_bounds_hold_each_width_exactly() {
+        assert!(!IntWidth::U8.accepts_constant(false, 999));
+        assert!(!IntWidth::I32.accepts_constant(false, 5_000_000_000));
 
-        assert!(IntWidth::U8.accepts_constant(200));
-        assert!(IntWidth::U8.accepts_constant(0));
-        assert!(!IntWidth::U8.accepts_constant(-1));
-        assert!(IntWidth::I8.accepts_constant(-128));
-        assert!(!IntWidth::I8.accepts_constant(128));
+        assert!(IntWidth::U8.accepts_constant(false, 200));
+        assert!(IntWidth::U8.accepts_constant(false, 0));
+        assert!(IntWidth::U8.accepts_constant(true, 0));
+        assert!(!IntWidth::U8.accepts_constant(true, 1));
+        assert!(IntWidth::I8.accepts_constant(true, 128));
+        assert!(!IntWidth::I8.accepts_constant(false, 128));
+        assert!(!IntWidth::I8.accepts_constant(true, 129));
+
+        assert!(IntWidth::U64.accepts_constant(false, u64::MAX as u128));
+        assert!(!IntWidth::I64.accepts_constant(false, 1 << 63));
+        assert!(IntWidth::I64.accepts_constant(true, 1 << 63));
+        assert!(IntWidth::I128.accepts_constant(true, 1 << 127));
+        assert!(!IntWidth::I128.accepts_constant(false, 1 << 127));
+        assert!(IntWidth::U128.accepts_constant(false, u128::MAX));
+
+        assert_eq!(
+            IntWidth::I8.constant_bounds_text(),
+            ("-128".to_string(), "127".to_string())
+        );
+        assert_eq!(
+            IntWidth::U128.constant_bounds_text(),
+            ("0".to_string(), u128::MAX.to_string())
+        );
+    }
+
+    #[test]
+    fn neither_128_bit_width_contains_the_other() {
+        assert!(!IntWidth::I128.contains_range_of(IntWidth::U128));
+        assert!(!IntWidth::U128.contains_range_of(IntWidth::I128));
+        assert!(IntWidth::I128.contains_range_of(IntWidth::U64));
+        assert!(IntWidth::U128.contains_range_of(IntWidth::U64));
     }
 
     #[test]

@@ -522,7 +522,7 @@ fn slice_rendering_rejects_move_only_results_before_clone_emission() {
     assert_eq!(error.kind(), BackendErrorKind::InvalidInput);
     assert_eq!(
         error.message(),
-        "move-only slice results are not supported in V3; slice emission would clone unique ownership"
+        "move-only slice results are not supported; slice emission would clone unique ownership"
     );
 }
 

@@ -13,7 +13,7 @@ pub const CONTROL_KEYWORDS: &[&str] = &[
 
 /// Operator keyword names.
 pub const OPERATOR_KEYWORDS: &[&str] = &[
-    "not", "or", "xor", "nor", "and", "nand", "as", "is", "at", "has", "in", "on", "of",
+    "not", "or", "xor", "nor", "and", "nand", "is", "at", "has", "in", "on", "of",
 ];
 
 /// Literal keyword names.
@@ -23,7 +23,7 @@ pub const LITERAL_KEYWORDS: &[&str] = &["true", "false"];
 pub const DIAGNOSTIC_KEYWORDS: &[&str] = &["panic", "report", "check", "assert"];
 
 /// Other keyword names.
-pub const OTHER_KEYWORDS: &[&str] = &["this", "self", "where", "get", "async", "await"];
+pub const OTHER_KEYWORDS: &[&str] = &["this", "self", "where", "get", "async", "await", "as"];
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BUILDIN {

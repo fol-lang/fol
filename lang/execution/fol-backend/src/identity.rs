@@ -127,7 +127,7 @@ pub fn build_fingerprint(
 }
 
 /// The compiler's own version string, or a marker when it cannot be read.
-fn rustc_identity() -> String {
+pub(crate) fn rustc_identity() -> String {
     std::process::Command::new("rustc")
         .arg("--version")
         .output()

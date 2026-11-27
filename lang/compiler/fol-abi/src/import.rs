@@ -295,6 +295,20 @@ pub struct ImportedInterface {
     /// through its typedef (`yaml_parser_t`) as often as through its tag
     /// (`yaml_parser_s`), and both name one type.
     pub type_aliases: std::collections::BTreeMap<String, AbiTypeId>,
+    /// The enumerators of every C enum the accepted surface reaches, by the
+    /// name the header spells them.
+    pub constants: std::collections::BTreeMap<String, ImportedConstant>,
+}
+
+/// One C enumerator: a value of its enum's storage scalar.
+///
+/// `i128` holds every value a C enum can carry, from `INT64_MIN` to
+/// `UINT64_MAX`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImportedConstant {
+    /// The enum's storage scalar, which is also what the enum crosses as.
+    pub type_id: AbiTypeId,
+    pub value: i128,
 }
 
 impl ImportedInterface {
@@ -479,6 +493,16 @@ pub enum ImportRejection {
     /// *context)`, the context being the parameter of the context argument's
     /// own type. A context anywhere else is refused rather than guessed at.
     CallbackContextPosition { symbol: String, parameter: String },
+    /// A callback whose first and last parameters both have the context's
+    /// type, with no `callback_context_slot` saying which one it is.
+    CallbackContextAmbiguous { symbol: String, parameter: String },
+    /// A declared `callback_context_slot` whose parameter does not have the
+    /// context's type.
+    CallbackContextSlotMismatch {
+        symbol: String,
+        parameter: String,
+        slot: &'static str,
+    },
     /// A kept callback whose keeper is not a handle this routine borrows.
     KeptCallbackKeeperNotHandle { symbol: String, parameter: String },
     /// A kept callback declared with no context to be found through.
@@ -563,6 +587,8 @@ impl ImportRejection {
             Self::ContradictoryDirection { .. } => "contradictory-direction",
             Self::CallbackShapeMismatch { .. } => "callback-shape-mismatch",
             Self::CallbackContextPosition { .. } => "callback-context-position",
+            Self::CallbackContextAmbiguous { .. } => "callback-context-ambiguous",
+            Self::CallbackContextSlotMismatch { .. } => "callback-context-slot-mismatch",
             Self::KeptCallbackKeeperNotHandle { .. } => "kept-callback-keeper-not-handle",
             Self::KeptCallbackWithoutContext { .. } => "kept-callback-without-context",
             Self::KeeperContextNotFirst { .. } => "keeper-context-not-first",
@@ -599,6 +625,8 @@ impl ImportRejection {
             | Self::ContradictoryDirection { symbol, .. }
             | Self::CallbackShapeMismatch { symbol, .. }
             | Self::CallbackContextPosition { symbol, .. }
+            | Self::CallbackContextAmbiguous { symbol, .. }
+            | Self::CallbackContextSlotMismatch { symbol, .. }
             | Self::KeptCallbackKeeperNotHandle { symbol, .. }
             | Self::KeptCallbackWithoutContext { symbol, .. }
             | Self::KeeperContextNotFirst { symbol, .. }
@@ -802,6 +830,21 @@ impl std::fmt::Display for ImportRejection {
                  `f(..., void *context)`, where the context is the parameter of the context \
                  argument's own type, and refuses any other position rather than guessing \
                  which argument it is"
+            ),
+            Self::CallbackContextAmbiguous { symbol, parameter } => write!(
+                f,
+                "'{symbol}' passes a callback '{parameter}' whose first and last parameters \
+                 both have the context's type, so either could be where the context comes \
+                 back; declare `callback_context_slot = \"first\"` or `\"last\"` in the overlay"
+            ),
+            Self::CallbackContextSlotMismatch {
+                symbol,
+                parameter,
+                slot,
+            } => write!(
+                f,
+                "'{symbol}' declares `callback_context_slot = \"{slot}\"` for the callback \
+                 '{parameter}', but that parameter does not have the context's type"
             ),
             Self::UnsupportedCallbackSignature {
                 symbol,
@@ -1343,6 +1386,7 @@ mod tests {
         let interface = ImportedInterface {
             alias: "c_math".to_string(),
             type_aliases: Default::default(),
+            constants: Default::default(),
             target: fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-gnu")
                 .expect("certified target"),
             types: AbiTypeTable::new(),

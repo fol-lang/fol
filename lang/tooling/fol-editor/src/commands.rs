@@ -2014,26 +2014,6 @@ mod tests {
     }
 
     #[test]
-    fn removed_select_call_form_reports_a_real_tree_sitter_error() {
-        let path = repo_root().join("examples/fail_proc_select_old_form_m3/src/main.fol");
-        let parse = editor_parse_file(&path).expect("error-tolerant parse command should succeed");
-
-        assert!(parse
-            .details
-            .iter()
-            .any(|detail| detail == "parse_status=ERROR"));
-        assert!(numeric_detail(&parse, "error_count=") > 0);
-        assert!(parse
-            .details
-            .iter()
-            .any(|detail| detail.starts_with("error=ERROR@")));
-        assert!(parse
-            .details
-            .iter()
-            .any(|detail| detail.contains("syntax_tree=") && detail.contains("(ERROR)")));
-    }
-
-    #[test]
     fn public_tree_commands_accept_compiler_comment_and_raw_quote_boundaries() {
         let root = fol_testkit::TempFixture::new("fol_editor_tree_lexical_boundaries");
         std::fs::create_dir_all(&root).unwrap();
@@ -2133,7 +2113,7 @@ mod tests {
         assert!(summary
             .details
             .iter()
-            .any(|detail| detail == "corpus_files=11"));
+            .any(|detail| detail == "corpus_files=14"));
         assert!(summary
             .details
             .iter()

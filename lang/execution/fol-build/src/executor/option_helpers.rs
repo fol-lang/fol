@@ -66,7 +66,7 @@ pub(super) fn parse_option_default(
             Some(crate::BuildOptionValue::Bool(*b))
         }
         (OptionKind::Int, AstNode::Literal(Literal::Integer(i))) => {
-            Some(crate::BuildOptionValue::Int(*i))
+            i64::try_from(*i).ok().map(crate::BuildOptionValue::Int)
         }
         (OptionKind::String, _) => resolve_str(&field.value).map(crate::BuildOptionValue::String),
         (OptionKind::Enum, _) => resolve_str(&field.value).map(crate::BuildOptionValue::Enum),

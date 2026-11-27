@@ -111,6 +111,12 @@ impl PackageSession {
         store_root: &Path,
         path_segments: &[UsePathSegment],
     ) -> Result<PreparedPackage, PackageError> {
+        let spelled = path_segments
+            .iter()
+            .map(|segment| segment.spelling.as_str())
+            .collect::<Vec<_>>()
+            .join("/");
+        reject_escaping_store_target(&spelled)?;
         let target_root = resolve_directory_path(store_root, path_segments);
         let canonical_root =
             canonical_directory_root(target_root.as_path(), PackageSourceKind::Package)?;
@@ -145,6 +151,7 @@ impl PackageSession {
         store_root: &Path,
         import_target: &str,
     ) -> Result<PreparedPackage, PackageError> {
+        reject_escaping_store_target(import_target)?;
         let target_root = resolve_directory_target(store_root, import_target);
         let canonical_root =
             canonical_directory_root(target_root.as_path(), PackageSourceKind::Package)?;
@@ -527,6 +534,35 @@ pub fn canonical_directory_root(
             ),
         )
     })
+}
+
+/// A store target names a package inside the store. One that climbs out of it,
+/// or starts from the filesystem root, would load whatever lives there under
+/// the store's trust.
+fn reject_escaping_store_target(target: &str) -> Result<(), PackageError> {
+    if let Some(segment) = target
+        .split(['/', '\\'])
+        .find(|segment| crate::is_unsafe_path_segment(segment))
+    {
+        return Err(PackageError::new(
+            PackageErrorKind::InvalidInput,
+            format!(
+                "package store target '{}' contains the path segment '{}', which would leave the package store",
+                target.escape_debug(),
+                segment.escape_debug()
+            ),
+        ));
+    }
+    if Path::new(target).is_absolute() || target.contains('\\') {
+        return Err(PackageError::new(
+            PackageErrorKind::InvalidInput,
+            format!(
+                "package store target '{}' does not name a package inside the store",
+                target.escape_debug()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 pub fn resolve_directory_path(source_dir: &Path, path_segments: &[UsePathSegment]) -> PathBuf {

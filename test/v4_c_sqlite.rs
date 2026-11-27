@@ -72,7 +72,10 @@ fn system_sqlite() -> Option<PathBuf> {
     let listing = Command::new("sh")
         .args([
             "-c",
-            "ls -d /nix/store/*sqlite*/lib/libsqlite3.a 2>/dev/null | head -1",
+            // The store can hold archives for other architectures too, so the
+            // first match is not necessarily one this host can link.
+            "m=$(case $(uname -m) in x86_64) echo X86-64;; aarch64) echo AArch64;; *) uname -m;; esac); \
+             for f in /nix/store/*sqlite*/lib/libsqlite3.a; do readelf -h \"$f\" 2>/dev/null | grep -q \"Machine:.*$m\" && { echo \"$f\"; break; }; done",
         ])
         .output()
         .ok()?;
@@ -164,7 +167,7 @@ const BIND_ARGS: &[&str] = &[
 #[test]
 fn fol_queries_a_real_sqlite_database_and_closes_it() {
     let Some((compiler, temp, archive)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain or no system SQLite");
+        fol_testkit::skip("no C toolchain or no system SQLite");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_sqlite");
@@ -218,7 +221,7 @@ fn fol_queries_a_real_sqlite_database_and_closes_it() {
 #[test]
 fn a_failed_open_reaches_fol_as_a_failure() {
     let Some((compiler, temp, archive)) = require_or_skip() else {
-        eprintln!("skipping: no C toolchain or no system SQLite");
+        fol_testkit::skip("no C toolchain or no system SQLite");
         return;
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_sqlite_failure");
