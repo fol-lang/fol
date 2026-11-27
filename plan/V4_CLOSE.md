@@ -1,8 +1,8 @@
 # V4 Close-Out Plan
 
-> **Status: draft for owner review.** Section 4 lists the decisions the owner
-> makes before C3 starts. C1 and C4 do not depend on any decision and can start
-> immediately.
+> **Status: done (2026-11-27).** Every C1–C6 item landed; `make verify` and CI
+> run green on `v4-c-abi`. Section 7 is the record, and section 4.1 lists the
+> decisions taken while the owner's answers were pending.
 
 > **HARD RULE — NO LEGACY, NO COMPATIBILITY LAYER.** The rule in
 > `plan/V3_MEM.md` applies unchanged. C2 exists because the tree currently
