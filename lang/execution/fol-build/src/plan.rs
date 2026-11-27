@@ -1,6 +1,6 @@
 //! The one resolved artifact plan.
 //!
-//! Section 4.3 of `plan/V4_PLAN.md` requires that a single value carry every
+//! Section 4.3 of `plan/FINISHED/V4_PLAN.md` requires that a single value carry every
 //! ABI-affecting fact about an artifact from build evaluation through to the
 //! backend. Before this, the same artifact was described several times over --
 //! graph artifact, projected definition, executor artifact, frontend selection,

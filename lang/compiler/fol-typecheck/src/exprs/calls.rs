@@ -768,7 +768,7 @@ fn terminal_intrinsic_signature(
 /// The direction is checked rather than assumed. Widening is refused when it
 /// would not actually widen, so the two names always mean what they say, and
 /// narrowing is refused when nothing could be lost — there is no reason to pay
-/// for a failure that cannot happen (`plan/V4_SCALAR_WIDTHS.md`).
+/// for a failure that cannot happen (`plan/FINISHED/V4_SCALAR_WIDTHS.md`).
 fn type_width_conversion(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,

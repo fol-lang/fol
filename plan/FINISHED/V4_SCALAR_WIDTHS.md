@@ -185,7 +185,7 @@ Two smaller notes for whoever implements it:
   `int[bor]`). They are disjoint by name today, and any new size spelling must
   stay disjoint.
 
-## 7. Consequences for `plan/V4_PLAN.md`
+## 7. Consequences for `plan/FINISHED/V4_PLAN.md`
 
 - **§3.1** records the collapse as a blocker and is accurate. It should gain the
   fact that the sized spellings are already reachable from source and silently

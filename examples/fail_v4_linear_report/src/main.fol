@@ -6,7 +6,7 @@
 // the situation instead of choosing a winner. Release first, then report.
 //
 // The rule is the deliberately restrictive resolution 4 of
-// plan/V4_LINEAR_RESOURCES.md: relaxing it later to an aggregate error is a
+// plan/FINISHED/V4_LINEAR_RESOURCES.md: relaxing it later to an aggregate error is a
 // widening, whereas shipping "the body's error wins" would be a narrowing to
 // undo.
 use std: pkg = {"std"};

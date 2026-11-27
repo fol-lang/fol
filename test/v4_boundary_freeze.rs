@@ -33,7 +33,7 @@ fn collect_files(root: &Path, name: &str, out: &mut Vec<PathBuf>) {
 #[test]
 fn v4_build_surface_names_no_rust_specific_field() {
     // Each token is a field or value a Rust seam would need. Section 4.14 of
-    // plan/V4_PLAN.md excludes all of them from V4.
+    // plan/FINISHED/V4_PLAN.md excludes all of them from V4.
     let forbidden = [
         "rust_name",
         "rust_provider",
@@ -103,7 +103,7 @@ fn fol_has_no_general_unsafe_keyword() {
         assert!(
             !all_keywords.contains(&spelling),
             "'{spelling}' became a FOL keyword; V4 has no general unsafe escape \
-             (plan/V4_PLAN.md section 4.8)"
+             (plan/FINISHED/V4_PLAN.md section 4.8)"
         );
     }
 }
@@ -139,7 +139,7 @@ fn sibling_interop_crates_do_not_depend_on_fol() {
         assert!(
             offenders.is_empty(),
             "{sibling} depends on {offenders:?}; the interop stack must stay usable \
-             without FOL types (plan/V4_PLAN.md section 4.12)"
+             without FOL types (plan/FINISHED/V4_PLAN.md section 4.12)"
         );
     }
 
@@ -265,7 +265,7 @@ fn v4_contract_install_layout_covers_every_output_role() {
             ("library", "lib/lib<artifact>.so"),
             ("abi", "share/fol/abi/<artifact>.folabi.json"),
         ],
-        "the frozen install layout changed; update plan/V4_PLAN.md section 4.16 \
+        "the frozen install layout changed; update plan/FINISHED/V4_PLAN.md section 4.16 \
          in the same commit"
     );
 }
@@ -356,7 +356,7 @@ fn certified_interop_lanes_cannot_be_skipped() {
         assert!(
             recipe.contains(toolchain),
             "{toolchain} left the interop gate; a certified lane became optional \
-             (plan/V4_PLAN.md section 16.3)"
+             (plan/FINISHED/V4_PLAN.md section 16.3)"
         );
     }
     assert!(

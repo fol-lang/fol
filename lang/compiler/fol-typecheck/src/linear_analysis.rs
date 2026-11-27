@@ -24,7 +24,7 @@
 //!   avoid.
 //!
 //! The decision this implements, including why the `report` rule is the
-//! restrictive option on purpose, is `plan/V4_LINEAR_RESOURCES.md`.
+//! restrictive option on purpose, is `plan/FINISHED/V4_LINEAR_RESOURCES.md`.
 
 use crate::{CheckedType, TypecheckError, TypecheckErrorKind, TypedProgram};
 use fol_parser::ast::{AstNode, OwnershipOption, ParsedSourceUnitKind, SyntaxNodeId, SyntaxOrigin};

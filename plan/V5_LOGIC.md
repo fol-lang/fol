@@ -6,7 +6,7 @@
 > changes.
 
 > **HARD RULE — NO LEGACY, NO COMPATIBILITY LAYER.** The rule in
-> `plan/V3_MEM.md` applies unchanged. Every logicals form this plan replaces is
+> `plan/FINISHED/V3_MEM.md` applies unchanged. Every logicals form this plan replaces is
 > deleted from the lexer, parser, AST, typecheck, lowering, backend, formatter,
 > tree-sitter grammar/queries/corpus, LSP, book, and fixtures. A removed form
 > fails with the ordinary unknown-syntax error, with no migration hint.

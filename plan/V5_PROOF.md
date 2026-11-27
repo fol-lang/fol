@@ -5,7 +5,7 @@
 > section is written against the recommended answers.
 
 > **HARD RULE — NO LEGACY, NO COMPATIBILITY LAYER.** The rule in
-> `plan/V3_MEM.md` applies unchanged.
+> `plan/FINISHED/V3_MEM.md` applies unchanged.
 
 V5 adds a Lean-style prover to FOL. Propositions are types, proofs are terms,
 tactics build terms, and a small kernel checks every term. `fol code check`
@@ -398,7 +398,7 @@ User-defined tactics wait for the `def` meta family, which is outside V5.
   `x + 1 > x` is a theorem for every `x: int`, while `inc(x) == x + 1` is false
   at `x = 9223372036854775807`, because `inc` breaks there.
 - Sized widths (`int[8]` and the like) reflect as range-restricted `int`,
-  following whatever `plan/V4_SCALAR_WIDTHS.md` makes real.
+  following whatever `plan/FINISHED/V4_SCALAR_WIDTHS.md` makes real.
 - `flt` reflects as an opaque type. No floating-point theorems are planned.
 
 ## 5.9 Reflection of exec code

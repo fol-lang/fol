@@ -409,7 +409,7 @@ fn the_frozen_c_import_field_spelling_is_implemented() {
     );
 }
 
-/// The frozen `build.fol` spellings from `plan/V4_PLAN.md` section 4.15.
+/// The frozen `build.fol` spellings from `plan/FINISHED/V4_PLAN.md` section 4.15.
 ///
 /// Each fixture writes a spelling this plan has committed to and asserts what
 /// the evaluator does with it today. The point is not the rejection: it is that

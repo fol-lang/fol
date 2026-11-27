@@ -1,7 +1,7 @@
 use super::*;
 
 /// Each surface the parser accepts without semantics, with the refusal the
-/// checker gives it (`plan/V4_CLOSE.md` CL-D5).
+/// checker gives it (`plan/FINISHED/V4_CLOSE.md` CL-D5).
 const PARSE_ONLY_SURFACES: &[(&str, &str, &str)] = &[
     (
         "template call",

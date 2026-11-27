@@ -1,9 +1,9 @@
 # V4 C ABI and Toolchain Boundary Plan
 
-> **Status: M0–M9 shipped, with the exceptions `plan/V4_CLOSE.md` records.**
-> The continuation milestones M10–M16 are in `plan/V4_CONTINUE.md`, and the
-> real-header gap scan is in `plan/V4_GAPS.md`. V4 is complete under §23 only
-> when `plan/V4_CLOSE.md`'s definition of done holds. A checked box in this
+> **Status: M0–M9 shipped, with the exceptions `plan/FINISHED/V4_CLOSE.md` records.**
+> The continuation milestones M10–M16 are in `plan/FINISHED/V4_CONTINUE.md`, and the
+> real-header gap scan is in `plan/FINISHED/V4_GAPS.md`. V4 is complete under §23 only
+> when `plan/FINISHED/V4_CLOSE.md`'s definition of done holds. A checked box in this
 > file means a verified shipped result, not parser acceptance or an
 > implementation sketch; `[~]` means shipped with a recorded limit.
 >
@@ -147,7 +147,7 @@ milestones M0 through M9 are complete and all of these statements are true:
    under a foreign target directory.
 3. Executables, test executables, static libraries, and shared libraries
    produce honest target-specific outputs, and the object form is refused by
-   name (a §22 non-goal per `plan/V4_CLOSE.md` CL-D1). Library-only workspaces
+   name (a §22 non-goal per `plan/FINISHED/V4_CLOSE.md` CL-D1). Library-only workspaces
    never require or synthesize `main`.
 4. Native link plans are typed, ordered, target-checked, provenance-carrying,
    and operational. Local, dependency-provided, exact-file, system-library,
@@ -275,7 +275,7 @@ the repository as measured, not the desired V4 result.
   `Float(FloatWidth)`, width and sign survive to codegen, a literal adopts its
   target and is range-checked, and mixed widths are rejected. `Char` is still
   unsized, which is the one part of this bullet that remains open. See
-  `plan/V4_SCALAR_WIDTHS.md`.
+  `plan/FINISHED/V4_SCALAR_WIDTHS.md`.
 - `lang/compiler/fol-typecheck/src/types.rs::CheckedType::Pointer` carries
   `target`, `shared`, `weak`, and `sync`. Those describe FOL-side sharing, not
   the C boundary: it still cannot represent raw-pointer constness, nullability,
@@ -302,7 +302,7 @@ the repository as measured, not the desired V4 result.
 - **Resolved 2026-08-22.** `.de_alloc(...)` is deleted rather than reserved;
   `fol-intrinsics` now carries guard tests asserting the name resolves to
   nothing. An allocator and destructor-provenance model is still owed, and is
-  specified by `plan/V4_LINEAR_RESOURCES.md`.
+  specified by `plan/FINISHED/V4_LINEAR_RESOURCES.md`.
 
 Scalar preservation is done; a canonical foreign model and declaration-order
 record layout are still blockers. Generating wrappers from today's
@@ -815,7 +815,7 @@ unsupported. Plain `extern "C"` never carries an unwind.
 
 ## 4.8 Raw pointers, ownership, and cleanup
 
-> **Amended by `plan/V4_LINEAR_RESOURCES.md` (decided 2026-08-22).** Ownership
+> **Amended by `plan/FINISHED/V4_LINEAR_RESOURCES.md` (decided 2026-08-22).** Ownership
 > and escape remain signature/manifest metadata. **Destructor provenance does
 > not**: a resource whose release can fail is a linear type that must be
 > consumed exactly once by an explicit fallible release, and a scope still
@@ -863,7 +863,7 @@ and borrowed-release cases.
 
 > **Revalidated 2026-08-23.** This section was written before the conversion
 > surface existed and specified `as` as its spelling, with narrowing deferred.
-> Both are now wrong: `plan/V4_SCALAR_WIDTHS.md` chose dot-root intrinsics, and
+> Both are now wrong: `plan/FINISHED/V4_SCALAR_WIDTHS.md` chose dot-root intrinsics, and
 > narrowing shipped with the checked result contract this section said a later
 > plan would have to supply. Rewritten against what is built.
 
@@ -1363,7 +1363,7 @@ and link order. A compiler upgrade must move the second and not the first.
 
 # 5. M0 — Contract Freeze, Characterization, and Truth Repair
 
-> **Scalar widths are specified by `plan/V4_SCALAR_WIDTHS.md` (decided
+> **Scalar widths are specified by `plan/FINISHED/V4_SCALAR_WIDTHS.md` (decided
 > 2026-08-22).** Width and signedness are preserved; `int` stays an alias for
 > `i64`; a literal adopts its target type and is range-checked; widths never mix
 > implicitly, with explicit widening and fallible narrowing spelled as dot-root
@@ -1374,7 +1374,7 @@ M0 lands before semantic or backend V4 code.
 
 Primary files:
 
-- `plan/V4_PLAN.md`
+- `plan/FINISHED/V4_PLAN.md`
 - `ARCHITECTURE.md`
 - `book/src/055_build/200_graph_api.md`
 - `book/src/055_build/300_handle_api.md`
@@ -2055,7 +2055,7 @@ Tasks:
 
 - [x] Carry integer width/sign, float width, and character encoding into checked
   and lowered type identity without breaking ordinary runtime defaults. Integer
-  and float widths landed with `plan/V4_SCALAR_WIDTHS.md`; character encoding
+  and float widths landed with `plan/FINISHED/V4_SCALAR_WIDTHS.md`; character encoding
   is now `BuiltinType::Char(CharEncoding)` and
   `LoweredBuiltinType::Char(CharEncoding)`.
 
@@ -2163,7 +2163,7 @@ Tasks:
   beyond the three producers is registered.
 - [x] Implement only lossless numeric `as`; remove every remaining `cast`
   spelling and keep pointer/ownership/transmute conversions rejected. Done
-  before M4: `cast` is deleted, and `plan/V4_SCALAR_WIDTHS.md` chose
+  before M4: `cast` is deleted, and `plan/FINISHED/V4_SCALAR_WIDTHS.md` chose
   `.widen`/`.narrow` over `as` as the spelling -- section 4.9 records the
   revalidation. Widening is infallible, narrowing returns `/ E`, the surface is
   integer widths only, and pointer, ownership, bit-reinterpretation, and
@@ -2462,7 +2462,7 @@ safety contract is unknown.
 
 # 12. M7 — Records, Entries, Errors, Views, Buffers, and Handles
 
-> **Specified by `plan/V4_LINEAR_RESOURCES.md` (decided 2026-08-22).** Section
+> **Specified by `plan/FINISHED/V4_LINEAR_RESOURCES.md` (decided 2026-08-22).** Section
 > 12.4 must not release a handle through a `fin` finalizer: a C release can
 > fail and finalization has no caller to report to. Handles are linear —
 > consumed exactly once by an explicit fallible release, with `[fin]handle` as
@@ -2627,7 +2627,7 @@ explicitly rather than half-built.
 
 ## 12.4 Owned buffers and opaque handles
 
-Handles are linear, per `plan/V4_LINEAR_RESOURCES.md`. The first four items
+Handles are linear, per `plan/FINISHED/V4_LINEAR_RESOURCES.md`. The first four items
 below are the linear-resource design that decision requires; the rest is the
 existing provider and buffer work, which it does not change.
 
@@ -4131,10 +4131,10 @@ Not part of V4 unless this plan is deliberately revised first:
   during the call, kept by a handle or a caller-owned record, callback tables)
 - concurrent, cross-thread, or asynchronous callbacks
 - relocatable object output (`add_object`) and its link-interface sidecar.
-  Decided in `plan/V4_CLOSE.md` CL-D1: the sidecar is undesigned, nothing in
+  Decided in `plan/FINISHED/V4_CLOSE.md` CL-D1: the sidecar is undesigned, nothing in
   the tree consumes objects, and the backend refuses the product kind by name
 - linking a system library by name (`library_paths`, a dynamic or system
-  provider found on a search path). Decided in `plan/V4_CLOSE.md` CL-D3: LINC's
+  provider found on a search path). Decided in `plan/FINISHED/V4_CLOSE.md` CL-D3: LINC's
   certification policy admits only exact provider paths, and changing it is a
   sibling-crate change outside V4
 - channels, eventuals, mutexes, tasks, async, or generators across the ABI

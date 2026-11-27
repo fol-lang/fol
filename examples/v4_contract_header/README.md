@@ -9,4 +9,4 @@ of a choice to make. `v4_contract_header_freezes_naming_guard_and_status` in
 `test/v4_boundary_freeze.rs` asserts the parts a later change is most likely to
 drift on.
 
-See `plan/V4_PLAN.md` section 4.16.
+See `plan/FINISHED/V4_PLAN.md` section 4.16.

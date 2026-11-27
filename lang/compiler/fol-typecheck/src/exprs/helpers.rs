@@ -2001,7 +2001,7 @@ pub(crate) fn unsupported_node_surface(
 
 /// The canonical width for a parsed integer type. An unsized `int` is the
 /// default width, which is `i64`; every other spelling keeps exactly what it
-/// was written as (`plan/V4_SCALAR_WIDTHS.md`).
+/// was written as (`plan/FINISHED/V4_SCALAR_WIDTHS.md`).
 pub fn int_width_of(size: Option<&fol_parser::ast::IntSize>, signed: bool) -> IntWidth {
     use fol_parser::ast::IntSize;
     match (size, signed) {

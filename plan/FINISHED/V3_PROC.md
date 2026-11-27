@@ -2,11 +2,11 @@
 
 > **Status: the integrated processor contract is implemented.** This file
 > preserves the P1-P4/W-Z processor implementation record and points to the
-> integrated replacement contract in `plan/V3_MEM.md`, which is implemented
+> integrated replacement contract in `plan/FINISHED/V3_MEM.md`, which is implemented
 > end to end. It is not a second normative implementation plan.
 
 The normative ownership and processor design is
-[`plan/V3_MEM.md`](./V3_MEM.md), especially:
+[`plan/FINISHED/V3_MEM.md`](./V3_MEM.md), especially:
 
 - [Ownership Operations](./V3_MEM.md#2-ownership-operations)
 - [Finalization and Delayed Cleanup](./V3_MEM.md#6-finalization-and-delayed-cleanup)
@@ -157,14 +157,14 @@ eventuals.
 Do not duplicate the complete example matrix here. The canonical checked-in
 processor inventory is maintained in:
 
-- [`book/src/900_processor/_index.md`](../book/src/900_processor/_index.md#shipped-example-inventory)
+- [`book/src/900_processor/_index.md`](../../book/src/900_processor/_index.md#shipped-example-inventory)
 - `test/v3_example_inventory.rs`
 - the `examples/proc_*` and `examples/fail_proc_*` package directories
 
 The primary historical book chapters are:
 
-- [`book/src/900_processor/100_eventuals.md`](../book/src/900_processor/100_eventuals.md)
-- [`book/src/900_processor/200_corutines.md`](../book/src/900_processor/200_corutines.md)
+- [`book/src/900_processor/100_eventuals.md`](../../book/src/900_processor/100_eventuals.md)
+- [`book/src/900_processor/200_corutines.md`](../../book/src/900_processor/200_corutines.md)
 
 Those artifacts are regression evidence, not permission to preserve obsolete
 syntax. Positive packages migrate in the vertical slice that changes their

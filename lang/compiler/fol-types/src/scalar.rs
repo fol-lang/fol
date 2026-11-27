@@ -6,7 +6,7 @@
 //! `i64` is a promise the compiler does not keep. This module is the one
 //! spelling of a width, so the layers cannot disagree about what `u32` means.
 //!
-//! `plan/V4_SCALAR_WIDTHS.md` records why `int` is an alias for `i64` and why
+//! `plan/FINISHED/V4_SCALAR_WIDTHS.md` records why `int` is an alias for `i64` and why
 //! widths never mix implicitly.
 
 /// The width and signedness of a FOL integer.

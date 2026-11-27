@@ -15,7 +15,7 @@
 > The capability is spelled `lin`, as shipped: `typ Handle()(lin, fin)` and
 > imported C handles projected as `lin` (`book/src/800_memory/170_linear.md`).
 >
-> `plan/V4_PLAN.md` remains the implementation authority. Section 4.8 and
+> `plan/FINISHED/V4_PLAN.md` remains the implementation authority. Section 4.8 and
 > milestone M7 are specified from this record.
 
 ## 1. The constraint
@@ -187,7 +187,7 @@ The cost is real and should be expected: the diagnostic for a rejected
 `report` has to name the resource still held and point at where it was
 acquired, or the rule will read as arbitrary.
 
-## 7. Consequences for `plan/V4_PLAN.md`
+## 7. Consequences for `plan/FINISHED/V4_PLAN.md`
 
 - **§4.8** stated that "ownership, escape, and destructor provenance are
   signature/manifest metadata." Destructor provenance is not metadata: it is a

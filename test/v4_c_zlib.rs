@@ -1,6 +1,6 @@
 //! FOL against a real third-party library.
 //!
-//! `plan/V4_GAPS.md`'s completion rule: the C ABI is done when a program
+//! `plan/FINISHED/V4_GAPS.md`'s completion rule: the C ABI is done when a program
 //! written against a real library's real header compiles, runs, and agrees
 //! with the rest of the world. Every other lane in this repository tests a
 //! header FOL wrote for itself.

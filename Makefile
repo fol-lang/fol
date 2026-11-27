@@ -204,7 +204,7 @@ test-v4-doc-matrix:
 
 # The C boundary's shape: every construct a real header contains, and what the
 # boundary does with each. Binding is not the gate a caller meets, so each
-# accepted row is also mounted. Tracked in plan/V4_GAPS.md.
+# accepted row is also mounted. Tracked in plan/FINISHED/V4_GAPS.md.
 test-v4-c-shapes:
 	@cargo test -p fol --test v4_c_shapes -- --nocapture
 

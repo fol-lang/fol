@@ -524,7 +524,7 @@ See `plan/VERSIONS.md` for the full rationale.
   anonymous members. The exclusions are
   enumerated in the
   [Interop chapter](book/src/950_interop/_index.md) and tracked in
-  `plan/V4_PLAN.md`.
+  `plan/FINISHED/V4_PLAN.md`.
 
 ### V3 completeness boundary
 

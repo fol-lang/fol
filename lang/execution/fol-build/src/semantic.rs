@@ -1385,7 +1385,7 @@ mod tests {
 /// The evaluator reads config fields one at a time by name, so an unknown field
 /// used to be silently ignored: a `build.fol` that wrote `optimze` got the
 /// default and no diagnostic. That also made the frozen spellings in
-/// `plan/V4_PLAN.md` section 4.15 unenforceable, since any spelling was
+/// `plan/FINISHED/V4_PLAN.md` section 4.15 unenforceable, since any spelling was
 /// accepted. Methods listed here reject a field their shape does not declare.
 pub fn config_shape_for_method(method: &str) -> Option<BuildSemanticRecordShape> {
     let name = match method {
@@ -1442,7 +1442,7 @@ mod config_shape_tests {
                 "optimize".to_string(),
             ])
         );
-        // The whole C-import record, frozen by plan/V4_PLAN.md section 4.15
+        // The whole C-import record, frozen by plan/FINISHED/V4_PLAN.md section 4.15
         // and implemented in M6. Adding a field here means adding it to that
         // table and to the checked-in fixture in the same change.
         assert_eq!(

@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum LoweredBuiltinType {
     /// Width and sign survive lowering unchanged; codegen needs them to emit
-    /// the right Rust primitive (`plan/V4_SCALAR_WIDTHS.md`).
+    /// the right Rust primitive (`plan/FINISHED/V4_SCALAR_WIDTHS.md`).
     Int(IntWidth),
     Float(FloatWidth),
     Bool,

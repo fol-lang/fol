@@ -54,7 +54,7 @@ pub enum Endianness {
 
 /// How much of the pipeline is proven for a target.
 ///
-/// The tiers are `plan/V4_PLAN.md` section 16.3. A tier is not a promise that
+/// The tiers are `plan/FINISHED/V4_PLAN.md` section 16.3. A tier is not a promise that
 /// `rustc` accepts the triple — it records whether FOL's own gate builds,
 /// links, and runs there.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -636,7 +636,7 @@ mod fact_tests {
 
     #[test]
     fn certified_tier_matches_the_gated_lanes() {
-        // plan/V4_PLAN.md section 16.3: the gnu and musl x86_64 Linux lanes are
+        // plan/FINISHED/V4_PLAN.md section 16.3: the gnu and musl x86_64 Linux lanes are
         // release-blocking. A second Linux architecture is a candidate, and
         // Windows and Darwin are experimental.
         let certified: Vec<&str> = TARGETS

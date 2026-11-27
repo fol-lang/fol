@@ -5,7 +5,7 @@
 > decisions taken while the owner's answers were pending.
 
 > **HARD RULE — NO LEGACY, NO COMPATIBILITY LAYER.** The rule in
-> `plan/V3_MEM.md` applies unchanged. C2 exists because the tree currently
+> `plan/FINISHED/V3_MEM.md` applies unchanged. C2 exists because the tree currently
 > breaks it.
 
 On 2026-11-26 a seven-agent scan of `v4-c-abi` at `0fbaced6` asked three
@@ -132,7 +132,7 @@ These are confirmed or refuted at the start of the milestone shown.
 | CL-D4 | Comment syntax. The book calls `//` and `/* */` "frozen compatibility syntax", while the sources have 6,835 `//` lines and 33 backtick lines. | **Keep `//` and `/* */`, and delete backtick comments.** | Keep backticks and convert every `//`. |
 | CL-D5 | Parsed surfaces with no semantics and no plan (C2 table) | **Delete them end to end.** They come back when a plan schedules them. | Keep them parse-only, each with an explicit rejection diagnostic. |
 | CL-D6 | CI trigger | **Run `tests.yml` on every push to `v*` branches and on every PR.** | Merge into `develop` more often. |
-| CL-D7 | Integer-width spellings (bare `u32` and the option form `int[32]` / `int[u8]`) | **Keep both.** `plan/V4_SCALAR_WIDTHS.md` documents both as the decided surface, and neither replaced the other, so they are not legacy under the no-legacy rule. Collapsing them is a language-design change with a large corpus rewrite. | Keep one spelling and rewrite every use. |
+| CL-D7 | Integer-width spellings (bare `u32` and the option form `int[32]` / `int[u8]`) | **Keep both.** `plan/FINISHED/V4_SCALAR_WIDTHS.md` documents both as the decided surface, and neither replaced the other, so they are not legacy under the no-legacy rule. Collapsing them is a language-design change with a large corpus rewrite. | Keep one spelling and rewrite every use. |
 
 ## 4.1 Decisions taken
 

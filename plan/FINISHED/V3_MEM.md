@@ -19,7 +19,7 @@
 > remains recorded in Appendix A.
 >
 > **V4 gate:** the completion gates in this document pass (`make test`,
-> `make tree-test`, `make docs TYPE=mdbook`, `make verify`); `plan/V4_PLAN.md`
+> `make tree-test`, `make docs TYPE=mdbook`, `make verify`); `plan/FINISHED/V4_PLAN.md`
 > consumes only the implemented ownership primitives. The root package version
 > remains exactly `0.2.0`.
 
@@ -45,7 +45,7 @@
 V3 is one integrated systems-semantics milestone. Ownership, borrowing,
 lifetimes, finalization, pointers, tasks, channels, eventuals, and mutexes must
 share one semantic model rather than remain independent compiler features.
-`plan/V3_PROC.md` is the processor history and navigation index; when the two
+`plan/FINISHED/V3_PROC.md` is the processor history and navigation index; when the two
 documents differ, this document wins.
 
 The redesign has six goals:
@@ -701,7 +701,7 @@ The wrapper:
 - is owned and moved like any other FOL record;
 - releases through the imported C destroy routine as a `lin` resource, not a
   `fin` finalizer: the release can fail, and a finalizer has no caller to
-  report to (`plan/V4_LINEAR_RESOURCES.md`);
+  report to (`plan/FINISHED/V4_LINEAR_RESOURCES.md`);
 - may expose lifetime-bound borrowed views;
 - may be cloneable only when a custom clone creates an independent foreign
   owner; and
@@ -1115,7 +1115,7 @@ The original processor pillar completed workstreams W through Z:
 Transfers at those boundaries reused the original implicit clone/move rule.
 Eventuals were not public types, tasks were process-joined rather than lexically
 scoped, and mutexes were parameter metadata rather than first-class owned
-values. `plan/V3_PROC.md` retains the detailed history and inventory links.
+values. `plan/FINISHED/V3_PROC.md` retains the detailed history and inventory links.
 
 ## A.3 Confirmed reasons for reopening
 

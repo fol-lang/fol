@@ -9,7 +9,7 @@
 //!
 //! An action is the declaration plus the four facts that make it executable:
 //! what it reads, what it produces and in what role, what must happen first,
-//! and which target it belongs to. Section 4.3 of `plan/V4_PLAN.md` calls the
+//! and which target it belongs to. Section 4.3 of `plan/FINISHED/V4_PLAN.md` calls the
 //! result an operational action graph.
 
 use crate::plan::OutputRole;

@@ -116,7 +116,7 @@ devShells.release  the musl static-release shell
 ```
 
 Linux only for now: `meta.platforms` is `platforms.linux`, matching the
-certified lanes in `plan/V4_PLAN.md` section 16.3. The flake still evaluates
+certified lanes in `plan/FINISHED/V4_PLAN.md` section 16.3. The flake still evaluates
 on darwin so `nix flake show` works everywhere.
 
 #### What the derivation contains

@@ -3,7 +3,7 @@
  * This file is a checked-in reference, not generated output. Nothing produces
  * a header yet; V4 milestone M5 does, and what it emits must match this shape.
  * Freezing it here means the naming, include guard, typedefs, and status
- * values are decided once, in plan/V4_PLAN.md section 4.16, rather than being
+ * values are decided once, in plan/FINISHED/V4_PLAN.md section 4.16, rather than being
  * invented by whoever writes the emitter.
  */
 

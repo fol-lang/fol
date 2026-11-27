@@ -17,7 +17,7 @@
 //!   test until its row moves, because a gap that quietly starts working is a
 //!   gap nobody wrote down.
 //!
-//! Run by `make test-v4-c-shapes`. Tracked in `plan/V4_GAPS.md`.
+//! Run by `make test-v4-c-shapes`. Tracked in `plan/FINISHED/V4_GAPS.md`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -102,7 +102,7 @@ enum Verdict {
     Binds,
     /// Refused deliberately; the phrase must appear in the diagnostic.
     Refused(&'static str),
-    /// Refused at bind, and that is the defect. `plan/V4_GAPS.md` carries the
+    /// Refused at bind, and that is the defect. `plan/FINISHED/V4_GAPS.md` carries the
     /// reason.
     ///
     /// Unconstructed while the corpus has none. It stays as the vocabulary for
@@ -1638,7 +1638,7 @@ fn every_c_construct_lands_where_the_gap_plan_says() {
             )),
             Verdict::Refused(phrase) | Verdict::Blocker(phrase) if ok => wrong.push(format!(
                 "{}: expected refusal ({phrase}) but it bound. If this gap \
-                 closed, move its row in this file and in plan/V4_GAPS.md.",
+                 closed, move its row in this file and in plan/FINISHED/V4_GAPS.md.",
                 shape.name
             )),
             Verdict::Refused(phrase) if !phrase.is_empty() && !output.contains(phrase) => wrong
@@ -1665,7 +1665,7 @@ fn every_c_construct_lands_where_the_gap_plan_says() {
                 if mounted {
                     wrong.push(format!(
                         "{}: now mounts ({why}). If this gap closed, move its row \
-                         here and in plan/V4_GAPS.md.",
+                         here and in plan/FINISHED/V4_GAPS.md.",
                         shape.name
                     ));
                 } else if !report.contains(at_mount) {
@@ -1843,7 +1843,7 @@ fn the_blocker_count_is_what_the_gap_plan_records() {
     assert_eq!(
         blockers,
         Vec::<&str>::new(),
-        "plan/V4_GAPS.md names these blockers; this list and that one move together"
+        "plan/FINISHED/V4_GAPS.md names these blockers; this list and that one move together"
     );
 }
 

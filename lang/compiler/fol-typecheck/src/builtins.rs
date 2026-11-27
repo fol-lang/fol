@@ -3,7 +3,7 @@ use fol_types::{FloatWidth, IntWidth};
 
 /// The interned ids for the scalar types. `int` and `flt` are the default
 /// widths rather than separate types, so `int` and `i64` share one id and are
-/// the same type — see `plan/V4_SCALAR_WIDTHS.md`.
+/// the same type — see `plan/FINISHED/V4_SCALAR_WIDTHS.md`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BuiltinTypeIds {
     pub int: CheckedTypeId,

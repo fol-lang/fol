@@ -4,7 +4,7 @@
 > limit). This is the continuation of `V4_PLAN.md`, not a new release. Same
 > milestone family, same branch, same guardrails; the numbering picks up at M10.
 > M0–M9 shipped with the exceptions `V4_PLAN.md`'s status records, and the
-> close-out is `plan/V4_CLOSE.md`. A checked box here means a verified shipped
+> close-out is `plan/FINISHED/V4_CLOSE.md`. A checked box here means a verified shipped
 > result, not parser acceptance or an implementation sketch.
 
 M0-M9 made FOL a participant in C toolchains: it exports a real C ABI, imports
