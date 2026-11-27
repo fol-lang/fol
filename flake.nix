@@ -77,11 +77,12 @@
           # own clang observation path need a real one on PATH.
           clang
           binutils
-          # The SQLite lane links the system's own static archive, and CI runs
-          # with `FOL_H7_REQUIRED=1`, which turns a missing provider from a
-          # skip into a failure. Declared rather than relied on: it was only in
-          # the store here because something else happened to pull it in.
-          sqlite
+          # The SQLite and zlib lanes link the system's own static archives,
+          # and CI runs with `FOL_H7_REQUIRED=1`, which turns a missing provider
+          # from a skip into a failure. nixpkgs builds SQLite shared-only and
+          # keeps zlib's archive in a separate output, so both are declared.
+          (sqlite.overrideAttrs (_: { dontDisableStatic = true; }))
+          zlib.static
           # The expat, Lua and jansson lanes bind the system library the same
           # way; jansson had already been collected out of the store.
           expat
