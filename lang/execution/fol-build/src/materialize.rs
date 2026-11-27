@@ -832,9 +832,21 @@ mod tests {
         );
 
         // Releasing lets the next build in, including after a panic, because
-        // the release is in `Drop`.
+        // the release is in `Drop`. A process another test thread spawns holds
+        // a copy of the descriptor until its exec closes it, so the release is
+        // awaited briefly rather than assumed to be instant.
         drop(first);
-        assert!(MaterializeLock::acquire(&lock_root, "plan-identity").is_ok());
+        let mut reacquired = MaterializeLock::acquire(&lock_root, "plan-identity");
+        for _ in 0..200 {
+            if reacquired.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            reacquired = MaterializeLock::acquire(&lock_root, "plan-identity");
+        }
+        if let Err(error) = reacquired {
+            panic!("the lock should be free once its holder is dropped: {error}");
+        }
     }
 
     /// A lock file left behind by a build that was killed does not block the
