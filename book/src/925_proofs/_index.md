@@ -64,6 +64,15 @@ unbounded integers; all three exist only in proofs. `thm[axm]` states a
 proposition without proof; it is the only way to skip one, and `fol code check`
 reports every theorem that rests on it.
 
+A ghost body names other declarations by path, the prelude's included, as a
+theorem statement does; a path that nothing declares is V1007:
+
+```fol
+fun[gho] magnitude(x: big): nat = big::nat_abs(x);
+
+thm magnitude_neg: magnitude(-3) == 3 = prf { evl; };
+```
+
 ## Propositions
 
 Propositions reuse the expression grammar and add three looser levels on top:
@@ -239,6 +248,25 @@ without a measure) is error V1003 when a theorem names it. A receiver routine
 is reflected like any other, with the receiver as its first parameter, so
 `x.m(y)` in a proposition is the routine `T::m` of `x`'s type `T`.
 
+Reflected values are `bol`, `int`, `chr`, `str`, records, `opt`, and `vec`,
+`arr`, and `seq`, which are lists. A `chr` compares by its code point, which
+`.chr_to_int` reads, and `.len` of a `str` counts its UTF-8 bytes, as the
+compiled program does. A block that several branches reach outside every loop
+is reflected once and shared, so a reflected routine grows with its code, not
+with its paths.
+
+```fol
+fun[exp] tally(word: str): int = {
+    if (word == "") {
+        return 0;
+    } else {
+    };
+    return .len(word);
+};
+
+thm tally_two: tally("ab") == 2 = prf { evl; };
+```
+
 ## Lawful standards
 
 A standard may state laws: `thm` members about its required routines and the
@@ -310,8 +338,10 @@ thm str_trans(a, b, c: str): a <= b -> b <= c -> a <= c = prf {
 
 `fol code check` and `fol code build` run the prover after lowering. Verdicts
 are cached per declaration in `.fol/build/proof/`, keyed by a fingerprint of the
-declaration and everything it mentions, including the reflected routines; a
-cached theorem is still re-checked by the kernel. `--recheck` ignores the cache.
+declaration and everything it mentions, including the reflected routines and,
+transitively, the routines they call, so a changed callee proves its callers'
+theorems again; a cached theorem is still re-checked by the kernel.
+`--recheck` ignores the cache.
 
 | Code | Meaning |
 |---|---|
@@ -495,7 +525,9 @@ relation, and a clause that calls exec code.
 ## What is trusted
 
 Only the kernel, and the one translator that reflects lowered exec code into
-the logic. The elaborator, the tactics, and the automation can fail to find a
+the logic, which a differential harness checks against the compiled program:
+on the same inputs, the outcome and the value returned or reported must be
+equal. The elaborator, the tactics, and the automation can fail to find a
 proof but can never admit a false one, because every theorem ends as a term the
 kernel checks. There is no way to leave a hole: the only skip is `thm[axm]`,
 which is always reported.
