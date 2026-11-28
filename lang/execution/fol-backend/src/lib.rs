@@ -16,6 +16,7 @@ mod error;
 mod identity;
 mod instructions;
 mod layout;
+mod logic;
 mod mangle;
 mod model;
 pub mod preflight;

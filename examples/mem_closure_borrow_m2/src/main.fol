@@ -4,7 +4,7 @@
 
 use std: pkg = {"std"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var base: int = 30;
     var reader: {fun (n: int): int} = fun(n: int)[base[bor]]: int = { return n + base; };
     var first: int = reader(12);

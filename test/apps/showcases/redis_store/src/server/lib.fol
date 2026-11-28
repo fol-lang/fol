@@ -49,7 +49,7 @@ fun[exp] value_of(id: int, step: int): str = {
 // Hand one reply back. A send yields a must-handle `err[T]` whose present
 // branch owns a payload nobody will receive, so `false` means the reader has
 // gone -- the analogue of a client hanging up mid-reply.
-fun deliver(out: chn[tx, Reply], message: Reply): bol = {
+pro deliver(out: chn[tx, Reply], message: Reply): bol = {
     var[mut] accepted: bol = true;
     var sent: err[Reply] = message | out;
     when (sent) {
@@ -68,7 +68,7 @@ typ[exp] Framed: rec = {
     rest: str,
 };
 
-fun[exp] read_frame(sock: int, buffered: str): Framed = {
+pro[exp] read_frame(sock: int, buffered: str): Framed = {
     var[mut] buffer: str = buffered;
     var[mut] scanning: bol = true;
     loop (scanning) {
@@ -101,7 +101,7 @@ fun[exp] read_frame(sock: int, buffered: str): Framed = {
 // One accepted socket, the original's `Handler::run`: frame a request, dispatch
 // it against the shared store, write the reply, until the peer hangs up. Runs on
 // its own OS thread, contending with the others for the same store handle.
-fun[exp] connection(state: mux[store::Store], sock: int, now: int): int = {
+pro[exp] connection(state: mux[store::Store], sock: int, now: int): int = {
     var[mut] rest: str = "";
     var[mut] served: int = 0;
     var[mut] open: bol = true;
@@ -126,7 +126,7 @@ fun[exp] connection(state: mux[store::Store], sock: int, now: int): int = {
 
 // One client, over a real socket. Sends the same SET/GET pairs and closing DEL
 // the in-process fan-out used to send, and reports each reply it reads back.
-fun[exp] client(out: chn[tx, Reply], notes: chn[tx, int], addr: str, id: int): int = {
+pro[exp] client(out: chn[tx, Reply], notes: chn[tx, int], addr: str, id: int): int = {
     var sock: int = .tcp_connect(addr);
     when (sock < 0) {
         case(true) { return 0; }
@@ -207,7 +207,7 @@ fun[exp] absorb(seen: Tally, message: Reply): Tally = {
 // Drain every reply. The loop ends when the last handler drops its sender, so
 // it doubles as the join point. The whole `chn[T]` is moved in: iterating an
 // extracted endpoint blocks forever while the channel binding is still alive.
-fun[exp] drain(inbox: chn[Reply]): Tally = {
+pro[exp] drain(inbox: chn[Reply]): Tally = {
     var[mut] totals: Tally = empty();
     for (message in inbox[rx]) {
         totals = absorb(totals, message);
@@ -218,7 +218,7 @@ fun[exp] drain(inbox: chn[Reply]): Tally = {
 // Bind, fan the clients out, then accept one connection per client and give each
 // its own task -- the original's `run` loop, with the store handle shared by
 // every accepted socket.
-fun[exp] serve_all(state: mux[store::Store], now: int): Tally = {
+pro[exp] serve_all(state: mux[store::Store], now: int): Tally = {
     var listener: int = .tcp_listen("127.0.0.1:0");
     var addr: str = .tcp_local_addr(listener);
     var replies: chn[Reply];
@@ -273,6 +273,6 @@ fun[exp] compose(totals: Tally, alive: int, writes: int): str = {
 
 // The one-shot result of the run. The eventual crosses a routine signature, so
 // its parent-scope lifetime `L` is spelled on both sides.
-fun[exp] summarize(L: lif)(totals: Tally, alive: int, writes: int): evt[L, str] = {
+pro[exp] summarize(L: lif)(totals: Tally, alive: int, writes: int): evt[L, str] = {
     return compose(totals, alive, writes) | async;
 };

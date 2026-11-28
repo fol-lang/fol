@@ -1,0 +1,13 @@
+// expect: check
+// A ghost inductive predicate and a proof by its constructors.
+
+log[gho] even(n: nat) = {
+    zero => n == 0;
+    step => exi k: nat, n == k + 2 and even(k);
+};
+
+thm[exp] even_four: even(4) = prf {
+    app even::step;
+    app even::step;
+    app even::zero;
+};

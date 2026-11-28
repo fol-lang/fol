@@ -11,7 +11,7 @@ use walk: loc = {"../src/walk"};
 // The walk is checked against `assets/tree`, a fixture whose contents and
 // byte sizes are fixed, so the totals below are exact rather than indicative.
 
-fun[] expect_int(label: str, actual: int, wanted: int): int = {
+pro[] expect_int(label: str, actual: int, wanted: int): int = {
     if (actual == wanted) {
         std::io::echo_str("ok    " + label);
         return 0;
@@ -22,7 +22,7 @@ fun[] expect_int(label: str, actual: int, wanted: int): int = {
     return 1;
 };
 
-fun[] expect_str(label: str, actual: str, wanted: str): int = {
+pro[] expect_str(label: str, actual: str, wanted: str): int = {
     if (actual == wanted) {
         std::io::echo_str("ok    " + label);
         return 0;
@@ -31,7 +31,7 @@ fun[] expect_str(label: str, actual: str, wanted: str): int = {
     return 1;
 };
 
-fun[] check_text(): int = {
+pro[] check_text(): int = {
     var bad: int = 0;
     var listing: str = "one\ntwo\nthree";
     bad = bad + expect_int("text::count", text::count(listing), 3);
@@ -45,7 +45,7 @@ fun[] check_text(): int = {
     return bad;
 };
 
-fun[] check_kinds(): int = {
+pro[] check_kinds(): int = {
     var bad: int = 0;
     bad = bad + expect_str("kinds::bare strips slash", kinds::bare("src/"), "src");
     bad = bad + expect_str("kinds::bare keeps file", kinds::bare("a.fol"), "a.fol");
@@ -60,7 +60,7 @@ fun[] check_kinds(): int = {
     return bad;
 };
 
-fun[] check_counts(): int = {
+pro[] check_counts(): int = {
     var bad: int = 0;
     var left: counts::Tally = counts::empty();
     left.code = 2;
@@ -76,7 +76,7 @@ fun[] check_counts(): int = {
     return bad;
 };
 
-fun[] check_join(): int = {
+pro[] check_join(): int = {
     var bad: int = 0;
     bad = bad + expect_str("join plain", walk::join("a", "b"), "a/b");
     bad = bad + expect_str("join trailing slash", walk::join("a/", "b"), "a/b");
@@ -85,7 +85,7 @@ fun[] check_join(): int = {
 };
 
 // `show_depth = -1` keeps the walk silent so the suite output stays readable.
-fun[] check_walk(): int = {
+pro[] check_walk(): int = {
     var bad: int = 0;
     var totals: counts::Tally = walk::walk("assets/tree", 0, 3, -1);
     bad = bad + expect_int("walk dirs", totals.dirs, 1);
@@ -109,7 +109,7 @@ fun[] check_walk(): int = {
     return bad;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var bad: int = 0;
     bad = bad + check_text();
     bad = bad + check_kinds();

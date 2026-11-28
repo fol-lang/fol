@@ -641,7 +641,7 @@ fn a_c_enum_crosses_at_its_measured_width() {
     std::fs::write(
         root.join("src/main.fol"),
         b"use std: pkg = {\"std\"};\nuse cm: pkg = {\"c_math\"};\n\n\
-          fun[] main(): int = {\n\
+          pro[] main(): int = {\n\
           \x20   var bright: u32 = 9;\n\
           \x20   var got: int[32] = cm::level(bright);\n\
           \x20   var expected: int[32] = 18;\n\
@@ -730,7 +730,7 @@ fn a_c_record_crosses_inbound_and_survives_the_call() {
     std::fs::write(
         root.join("src/main.fol"),
         b"use std: pkg = {\"std\"};\nuse cm: pkg = {\"c_math\"};\n\n\
-          fun[] main(): int = {\n\
+          pro[] main(): int = {\n\
           \x20   var p: cm::point = { zulu = 6, alpha = 7 };\n\
           \x20   var area: int[32] = cm::area(p);\n\
           \x20   var back: int[32] = p.zulu;\n\

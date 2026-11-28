@@ -129,7 +129,7 @@ pro[] show_flt(label: str, value: flt): non = {
 
 // Self-checks print their own verdict so a regression is visible in the
 // output, not only in the exit status.
-fun[] expect_flt(label: str, actual: flt, expected: flt): int = {
+pro[] expect_flt(label: str, actual: flt, expected: flt): int = {
     if (close_enough(actual, expected)) {
         std::io::echo_str("  ok   " + label + " = " + std::fmt::float_to_str(actual, 6));
         return 0;
@@ -140,7 +140,7 @@ fun[] expect_flt(label: str, actual: flt, expected: flt): int = {
     };
 };
 
-fun[] expect_bol(label: str, holds: bol): int = {
+pro[] expect_bol(label: str, holds: bol): int = {
     if (holds) {
         std::io::echo_str("  ok   " + label);
         return 0;
@@ -150,7 +150,7 @@ fun[] expect_bol(label: str, holds: bol): int = {
     };
 };
 
-fun[] expect_int(label: str, actual: int, expected: int): int = {
+pro[] expect_int(label: str, actual: int, expected: int): int = {
     if (actual == expected) {
         std::io::echo_str("  ok   " + label + " = " + std::fmt::int_to_str(actual));
         return 0;
@@ -174,7 +174,7 @@ fun[] expect_int(label: str, actual: int, expected: int): int = {
 //
 // Rebinding `c` and `d` mirrors Python's `+=` on an immutable-ish object:
 // the name moves to a new node, the old node stays in the graph as a child.
-fun[] readme_example(): int = {
+pro[] readme_example(): int = {
     var tape: engine::Tape = engine::new_tape();
 
     var a: int = [mut, bor]tape.leaf(-4.0);
@@ -259,7 +259,7 @@ fun[] readme_example(): int = {
 // One forward pass through MLP(2, [2, 1]) and one backward pass over its
 // parameters. x0 feeds both hidden neurons, so dL/dx0 is the sum of two
 // contributions -- the shared-node case that motivated the arena.
-fun[] mlp_example(): int = {
+pro[] mlp_example(): int = {
     var tape: engine::Tape = engine::new_tape();
     var model: net::Mlp = [mut, bor]tape.sample_mlp();
 
@@ -322,7 +322,7 @@ fun[] mlp_example(): int = {
 
 // A three-node graph whose op tags are printed, so the `_op` field the
 // original keeps for graphviz is visible rather than merely stored.
-fun[] show_ops(): int = {
+pro[] show_ops(): int = {
     var tape: engine::Tape = engine::new_tape();
     var p: int = [mut, bor]tape.leaf(3.0);
     var q: int = [mut, bor]tape.leaf(4.0);
@@ -340,7 +340,7 @@ fun[] show_ops(): int = {
     return failures;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     std::io::echo_str("== autodiff_grad (micrograd) ==");
     var failures: int = 0;
     failures = failures + readme_example();

@@ -1005,7 +1005,7 @@ arrives as a borrowed handle of a declared domain, read through its `fields`:
 <!-- fol: fragment -->
 ```fol
 var walked: i32 = ft::FT_Outline_Decompose([bor]outline,
-    fun(to: ft::FT_Vector[bor]): i32 = {
+    pro(to: ft::FT_Vector[bor]): i32 = {
         std::io::echo_int(ft::FT_Vector_x(to));
         return 0;
     }, ...);

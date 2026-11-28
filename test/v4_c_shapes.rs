@@ -1399,13 +1399,13 @@ const CALLS: &[Call] = &[
     Call { shape: "callback_string_param", header: None, overlay: None,
         defs: Some("int32_t probe(int32_t (*f)(void*,const char*), void *c){ \
                     return f(c, \"abc\") * 10 + f(c, \"de\"); }"),
-        main: "    .echo(prb::probe(fun(s: str): int[32] = {\n\
+        main: "    .echo(prb::probe(pro(s: str): int[32] = {\n\
                \x20       .echo(s);\n        return 4;\n    }));\n",
         prints: &["abc", "de", "44"] },
     Call { shape: "callback_string_list_param", header: None, overlay: None,
         defs: Some("int32_t probe(int32_t (*f)(void*,const char**), void *c){ \
                     const char *l[] = {\"x\", \"yz\", 0}; return f(c, l) * 10; }"),
-        main: "    .echo(prb::probe(fun(items: vec[str]): int[32] = {\n\
+        main: "    .echo(prb::probe(pro(items: vec[str]): int[32] = {\n\
                \x20       .echo(.len(items));\n        .echo(items[1]);\n        return 5;\n    }));\n",
         prints: &["2", "yz", "50"] },
     Call { shape: "callback_no_context", header: None, overlay: None,
@@ -1550,7 +1550,7 @@ fn build_package(root: &Path, compiler: &str, temp: &Path, body: &str) -> (bool,
         root,
         &format!(
             "use std: pkg = {{\"std\"}};\nuse prb: pkg = {{\"probe\"}};\n\n\
-             fun[] main(): int = {{\n{body}    return 0;\n}};\n"
+             pro[] main(): int = {{\n{body}    return 0;\n}};\n"
         ),
     );
     folc_in(root, compiler, temp, "build")
@@ -1873,7 +1873,7 @@ use prb: pkg = {"probe"};
 
 var chosen: u32 = prb::GREEN;
 
-fun[] say(ok: bol, label: str): non = {
+pro[] say(ok: bol, label: str): non = {
     when(ok) {
         case(true) { std::io::echo_str(label); }
         * { std::io::echo_str("WRONG"); }
@@ -1881,7 +1881,7 @@ fun[] say(ok: bol, label: str): non = {
     return;
 };
 
-fun[] main(): non = {
+pro[] main(): non = {
     var nine: u32 = 9;
     var minus_two: i32 = -2;
     say(.eq(prb::BLUE, nine), "BLUE is 9");

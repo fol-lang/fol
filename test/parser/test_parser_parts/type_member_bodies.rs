@@ -24,7 +24,6 @@ fn test_record_type_accepts_routine_members() {
                 if name == "Computer"
                     && members.iter().any(|member| matches!(member, AstNode::FunDecl { name, .. } if name == "getBrand"))
                     && members.iter().any(|member| matches!(member, AstNode::ProDecl { name, .. } if name == "reset"))
-                    && members.iter().any(|member| matches!(member, AstNode::LogDecl { name, .. } if name == "ready"))
             )));
         }
         _ => panic!("Expected program node"),
@@ -71,14 +70,6 @@ fn test_record_type_routine_members_retain_receiver_types() {
                         }
                             if name == "store"
                                 && fol_type_has_qualified_segments(element_type.as_ref(), &["pkg", "Item"])
-                    ))
-                    && members.iter().any(|member| matches!(
-                        member,
-                        AstNode::LogDecl {
-                            name,
-                            receiver_type: Some(receiver),
-                            ..
-                        } if name == "ready" && fol_type_has_qualified_segments(receiver, &["pkg", "Status"])
                     ))
             )));
         }

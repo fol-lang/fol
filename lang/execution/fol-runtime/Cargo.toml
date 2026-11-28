@@ -10,3 +10,8 @@ name = "fol_runtime"
 path = "src/lib.rs"
 
 [dependencies]
+
+# The `logic` cross-checks run generated-style code against the rule IR's
+# reference evaluator. Test-only: the runtime itself stays dependency-free.
+[dev-dependencies]
+fol-logic = { path = "../../compiler/fol-logic" }

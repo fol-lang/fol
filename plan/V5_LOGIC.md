@@ -1,9 +1,9 @@
 # V5 Logicals Plan
 
-> **Status: draft for owner review.** Nothing in this document is implemented.
-> Section 4 lists the decisions the owner makes before L1 starts. Every later
-> section is written against the recommended answers and changes if an answer
-> changes.
+> **Status: implemented (2026-11-28).** Section 4.1 records the decisions
+> taken; every later section is written against them. L0–L4 are done (see each
+> milestone's record), within the boundaries the L2–L4 records list. The proof
+> reading of logicals is `plan/V5_PROOF.md` P5.
 
 > **HARD RULE — NO LEGACY, NO COMPATIBILITY LAYER.** The rule in
 > `plan/FINISHED/V3_MEM.md` applies unchanged. Every logicals form this plan replaces is
@@ -147,6 +147,22 @@ The chapter is rewritten in L0, not patched.
 | L-D5 | `log` header | **No return type.** A `log` is always a relation. | Keep a mandatory `: bol` |
 | L-D6 | Deletions (section 5.11) | **Delete** anonymous `log`, receiver-qualified `log`, `std` default `log` bodies, statement-block bodies, `AvailabilityAccess`, conditional facts, and `+[...]`. | Keep receiver logicals as sugar for a relation parameter. |
 | L-D7 | Relation parameters | **Allowed. Passed unchanged through a recursive component.** Inside a proof they become inductive parameters. | Only global `con`/`var` relations |
+
+## 4.1 Decisions taken
+
+The owner set the goal "implement V5_LOGIC.md and V5_PROOF.md" (2026-11-27)
+without answering section 4, so every decision takes the recommendation, which
+is what the rest of this plan is written against. Each stays open to override.
+
+| # | Taken |
+|---|---|
+| L-D1 | Datalog with stratified negation |
+| L-D2 | `rel[...]`, `axi` deleted |
+| L-D3 | `exi x: T,` binder plus `_` |
+| L-D4 | `bol` / `set[T]` / `rel[...]` by number of free columns |
+| L-D5 | no return type on `log` |
+| L-D6 | delete every form in section 5.11 |
+| L-D7 | relation parameters allowed, fixed through a recursive component |
 
 ---
 
@@ -351,6 +367,18 @@ Each code gets a `fol code explain` entry with a failing and a fixed example.
 **Gate:** `make docs TYPE=mdbook` passes, and `book_code_audit` accepts the new
 chapter's boundary markers.
 
+**Record (2026-11-27): done.** Section 4.1 holds the answers.
+`400_logicals.md` is rewritten to sections 5.1–5.10 under a "designed, not yet
+implemented" boundary, and every section 3.2 inconsistency is gone: one query
+spelling `r(args)`, `exi` and `_` variables, `.add` insertion, `set`/`rel`
+answers, formula clauses, well-formed literals, and stated termination,
+negation, and evaluation. Design fences are marked for `book_code_audit`.
+`log` bodies are pure (T1008). The acceptance set, failing today, is
+`test/logic/accept/{family_tree,reachability,lonely}.fol` and
+`test/logic/reject/q1001…q1007_*.fol`, asserted by `test/v5_acceptance.rs`;
+L1–L3 flip it. Ten of the fixtures are listed in `known-parse-gaps.txt` until
+the L1 grammar parses them.
+
 ## L1 — Surface
 
 - Parser: the clause-list body for `log`, `label =>` clause names, the
@@ -365,6 +393,22 @@ chapter's boundary markers.
 
 **Gate:** parse fixtures for every new shape, `make tree-test`, the ratchet diff
 contains deletions plus the new shapes only, and formatter idempotence passes.
+
+**Record (2026-11-27): surface landed; semantics pending.** These now parse:
+`log[opts] name(generics)?(params) = { (label =>)? proposition; ... };` at file
+scope with `exp`, `hid`, or `gho`; `rel[...]` (`FolType::Relation`); nested
+tuple literals and `{}` as relation values; `exi`/`all` binders; and `_` call
+arguments (`AstNode::Wildcard`). `LogDecl` holds `clauses: Vec<LogClause>`.
+Deleted everywhere: `AnonymousLog`, `PatternCapture`, `PatternWildcard`,
+statement-block and return-typed `log`, the alternate header,
+receiver-qualified `log`, `log` members of `std` and type bodies, nested
+`log`, and `axi`. The resolver scopes parameters over clauses and binders per
+quantifier. Exec `log`, `rel[...]`, and `_` report T1009 "logicals are parsed
+but not yet executable"; `log[gho]` is erased. Tree-sitter gains `log_body`,
+`log_clause`, `quantified_expr`, `wildcard`, and `rel`, and the corpus parses
+35 of 35. Every L0 fixture that tree-sitter could not parse now parses, so all
+ten leave `known-parse-gaps.txt`. Open for L2: Q-codes, clause labels as
+symbols, lowering into `fol_logic::Program`, and replacing T1009.
 
 ## L2 — Semantics
 
@@ -381,6 +425,63 @@ contains deletions plus the new shapes only, and formatter idempotence passes.
 **Gate:** every Q-code fires on its fixture and only there, and the positive
 fixtures type-check.
 
+**Record (2026-11-27): rule-IR core landed; front end pending.**
+`lang/compiler/fol-logic` (no workspace dependencies) is the checked rule IR.
+`check()` runs well-formedness and Q1001–Q1005 and returns a `CheckedProgram`:
+the program with positive `_` turned into anonymous variables, plus its
+components in dependency order with their strata. Decisions taken while
+building it:
+
+- an equality binds a variable once its other side is bound;
+- an unused `exi` binder is Q1001;
+- "computed" means bound only through an operator or call, so the Q1003
+  verdict does not depend on literal order;
+- Q1003 also catches a computed argument of a recursive goal, by not counting
+  recursive goals as binders;
+- Q1004 also rejects a relation argument drawn from the caller's own component;
+- Q1002 sees negation through relation arguments by slot polarity;
+- undefined arithmetic (overflow, division by zero, a function returning
+  `None`) makes the comparison false instead of faulting, so answers never
+  depend on goal order.
+
+The front end owes the IR four lowerings: `or` into one clause per disjunct,
+`not` of a comparison into its complement, an expression goal argument into
+`exi` plus `==`, and Q1006/Q1007 reported before the IR is built. Still open
+for L2: resolver scopes, lowering into `fol_logic::Program` from
+`logic_analysis.rs`, Q1006/Q1007, and the `fol-diagnostics` Q registry with
+explain entries.
+
+**Record (2026-11-28): done.** `fol-typecheck` types:
+
+- `rel[...]` (`CheckedType::Relation`): each column must be an ordered scalar
+  the rule IR has (`int` widths up to 64 bits and `i128`, `bol`, `chr`, `str`),
+  else Q1006;
+- relation literals, `con`/`var[mut]` bindings, `.add`/`.remove`/`.has`/`.len()`,
+  and `each` (a positional record `{c0, c1, …}` for wider relations);
+- `cpy` per column, while `cln`, `send`, and `share` always hold;
+- queries as `bol`/`set[T]`/`rel[...]`, with `_` elsewhere an error.
+
+Clause typing checks goals (arity Q1005 at the goal), relation arguments,
+comparisons, arithmetic, pure-`fun` calls, and `exi` binders. `all`, `->`,
+`<->`, and `not exi` are Q1007, and a `pro` or effectful intrinsic in a clause
+is T1008.
+
+`logic_analysis.rs` is the one lowering into `fol_logic::Program`: `or` per
+disjunct, De Morgan `not` onto goals and complemented comparisons, expression
+goal arguments as `exi` + `==`, `_` as `Term::Wildcard`, relation parameters,
+and `con` facts evaluated at compile time. It runs `check` and maps each error
+to Q1001–Q1005 with source spans (Q1002 prints the cycle). The IR is reached
+through `TypedWorkspace::logic(identity)` / `TypedProgram::logic()`. The Q
+family has `fol code explain` entries, and T1009 is gone. Clause labels are
+symbols, and `exi` binders resolve and rename. Every Q-code fires on its
+fixture only.
+
+**Boundaries:** querying a `log` from another package is not supported (a
+rule reads only relations of its own package); `.add`/`.remove` on a
+file-scope relation is rejected; a clause cannot call a `fun` returning
+`opt[T]`; and an `or`-split labelled clause gives every alternative the same
+label.
+
 ## L3 — Lowering, runtime, backend
 
 - The lowered program gains a relation table (strata, then clause plans), and a
@@ -394,6 +495,42 @@ fixtures type-check.
 **Gate:** the L0 fixtures run with the expected answers, the differential suite
 passes (`make test-logic`), and the probe round finds no panics.
 
+**Record (2026-11-27): engines and runtime landed; lowering and backend
+pending.** `fol_logic::plan` produces one plan per clause (join with
+old/delta/full version and bound-column mask, filter, assign, antijoin).
+`Evaluation` is the semi-naive engine: masked indexes, antijoins, one instance
+per distinct relation argument, query patterns, derivation DAGs, closed worlds,
+and fuel. `fol_logic::reference` is the naive oracle. `fol_runtime::logic`
+provides `Relation`, `Index`, `Recursive`, and `RecursiveIndex`, and
+hand-written generated-style closures and an antijoin match the reference.
+The differential suite runs 60,000 seeded cases in release (`make test-logic`),
+with reordering checks and verified derivations and closed worlds; four
+injected engine bugs were each caught. Transitive closure over 10,000 edges
+(1,000,000 tuples) takes 1.4–1.9 s through the runtime against 0.6–0.7 s for a
+hand-written loop, in release. Still open for L3: `Query` lowering, typed Rust
+per clause plan, the `rel` type, and caching of `con` strata.
+
+**Record (2026-11-28): done.** `LoweredPackage::logic` is the relation table:
+one stratum per component, with its full and delta clause plans and a `cached`
+flag. Query sites lower to `Query { relation, rel_args, args, free_mask }`, and
+`rel` lowers to `fol_runtime::logic::Relation`. The backend emits typed Rust
+per plan into `packages::<pkg>::fol_logic`:
+
+- `OnceLock` fact bases;
+- one function per component, of nested scan / indexed-join / filter / assign
+  / antijoin loops over `Relation`, `Index`, `Recursive`, and `RecursiveIndex`;
+- `while a.advance() | b.advance()` semi-naive loops;
+- components without relation parameters cached once per process, and one
+  component call per distinct relation argument;
+- checked `arith`, so undefined arithmetic fails the comparison.
+
+The L0 programs run with their answers. `test/v5_logic.rs` compiles 40 seeded
+generated rule sets whose answers equal the reference's (895 rows), and
+checker-rejected programs fail in `folc` with the same Q-codes. Probes found no
+panic. **Boundaries:** `each` over a relation is index-based, so a whole loop
+is quadratic; a `con` relation exists twice at runtime (as the logic module's
+facts and as the ordinary global).
+
 ## L4 — Hardening, performance, docs
 
 - A performance budget, fixed in L0, for transitive closure over a
@@ -404,6 +541,19 @@ passes (`make test-logic`), and the probe round finds no panics.
   by `book_code_audit`.
 
 **Gate:** the definition of done in section 1.
+
+**Record (2026-11-28): done.** Transitive closure over 10,000 edges written in
+FOL (1,000,000 tuples), compiled in release: 1.30 s for the whole process
+against 0.45 s for the hand-written semi-naive loop (ratio 2.9; 2.1 on a
+loaded run). `make test-logic` enforces at most 5×. Hover shows arity, column
+types, relation parameters, and stratum, and definition and rename cover
+clause labels and `exi` binders. No grammar change was needed (tree-sitter
+reads `.has(` as an identifier; the ratchet is green). Formatting the logic
+programs is idempotent. The chapter describes the implemented surface, and
+`book_code_audit` type-checks its fences as one program. Definition-of-done
+items 1–7 hold within the L2/L3 boundaries. Item 8 holds: theorems over exec
+logicals check through `fol code check` (`plan/V5_PROOF.md` P5 parser-hookup
+record), and `test/apps/showcases/proven_logic` proves them.
 
 ---
 
@@ -416,3 +566,13 @@ membership in its literal, and each relation parameter as an inductive
 parameter. Anything this plan accepts must therefore satisfy the kernel's strict
 positivity check. Stratification is what guarantees that, and P5's gate checks
 it on every fixture.
+
+**Record (2026-11-27): P5 reads the checked rule IR.** `fol-proof`'s
+`Session::mount_logic` consumes a `CheckedProgram` as it is: one inductive
+block per `Component`, declared in an order that also puts every rule set a
+relation argument names first. When a relation argument goes to a parameter
+its callee never reads and no such order exists, it is passed as the empty
+relation. `evl` uses `Evaluation::explain` and the new `fol_logic::eval_expr`
+accessor; P5 adds no rule semantics. The kernel's positivity check accepted
+every block of every accepted program tried: the hand-written tests and 3,351
+generated programs (10,040 in the release sweep).

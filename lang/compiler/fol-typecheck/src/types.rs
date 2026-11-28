@@ -77,6 +77,8 @@ pub struct RoutineType {
     /// (V3_MEM section 5.3): its value may hold borrowed captures whose loans
     /// are tied to the caller-provided region.
     pub env_lifetime: bool,
+    /// True for a `pro` routine type: calling a value of it is an effect.
+    pub procedure: bool,
 }
 
 impl RoutineType {
@@ -107,6 +109,7 @@ impl PartialEq for RoutineType {
             && self.return_type == other.return_type
             && self.error_type == other.error_type
             && self.env_lifetime == other.env_lifetime
+            && self.procedure == other.procedure
     }
 }
 
@@ -131,6 +134,7 @@ impl Ord for RoutineType {
             self.return_type,
             self.error_type,
             self.env_lifetime,
+            self.procedure,
         )
             .cmp(&(
                 &other.generic_params,
@@ -143,6 +147,7 @@ impl Ord for RoutineType {
                 other.return_type,
                 other.error_type,
                 other.env_lifetime,
+                other.procedure,
             ))
     }
 }
@@ -159,6 +164,7 @@ impl Hash for RoutineType {
         self.return_type.hash(state);
         self.error_type.hash(state);
         self.env_lifetime.hash(state);
+        self.procedure.hash(state);
     }
 }
 
@@ -194,6 +200,10 @@ pub enum CheckedType {
     Map {
         key_type: CheckedTypeId,
         value_type: CheckedTypeId,
+    },
+    /// `rel[T1, ..., Tn]`: a finite set of tuples with ordered scalar columns.
+    Relation {
+        columns: Vec<CheckedTypeId>,
     },
     Channel {
         element_type: CheckedTypeId,
@@ -407,6 +417,14 @@ impl TypeTable {
                 self.render_type(*key_type),
                 self.render_type(*value_type)
             ),
+            Some(CheckedType::Relation { columns }) => format!(
+                "rel[{}]",
+                columns
+                    .iter()
+                    .map(|column| self.render_type(*column))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             Some(CheckedType::Routine(routine)) => {
                 let params = routine
                     .params
@@ -418,9 +436,10 @@ impl TypeTable {
                     .return_type
                     .map(|r| self.render_type(r))
                     .unwrap_or_else(|| "void".to_string());
+                let kind = if routine.procedure { "pro" } else { "fun" };
                 match routine.error_type {
-                    Some(err) => format!("fun({params}): {returns} / {}", self.render_type(err)),
-                    None => format!("fun({params}): {returns}"),
+                    Some(err) => format!("{kind}({params}): {returns} / {}", self.render_type(err)),
+                    None => format!("{kind}({params}): {returns}"),
                 }
             }
             Some(CheckedType::Record { fields }) => {
@@ -505,6 +524,7 @@ mod tests {
             return_type: Some(declared),
             error_type: None,
             env_lifetime: false,
+            procedure: false,
         }));
 
         assert_eq!(record_first, record_second);
@@ -592,6 +612,7 @@ mod tests {
             return_type: Some(int_id),
             error_type: None,
             env_lifetime: false,
+            procedure: false,
         }));
         assert_eq!(table.render_type(routine_id), "fun(int, str): int");
     }

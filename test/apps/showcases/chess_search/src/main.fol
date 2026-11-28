@@ -121,7 +121,7 @@ use search: loc = {"search"};
 // `when` arm to end the enclosing `loop` -- reads about as well in FOL as it
 // does in Python.
 
-fun[] expect_int(name: str, actual: int, expected: int): int = {
+pro[] expect_int(name: str, actual: int, expected: int): int = {
     var got: str = std::fmt::int_to_str(actual);
     var want: str = std::fmt::int_to_str(expected);
     when(.eq(actual, expected)) {
@@ -136,7 +136,7 @@ fun[] expect_int(name: str, actual: int, expected: int): int = {
     }
 };
 
-fun[] claim(name: str, holds: bol): int = {
+pro[] claim(name: str, holds: bol): int = {
     when(holds) {
         case(true) {
             std::io::echo_str("  ok   " + name);
@@ -227,7 +227,7 @@ fun[] play(pos: board::Pos, pst: eval::Pst, name: str): board::Pos = {
 };
 
 // The generator against positions whose answers are known independently.
-fun[] check_generation(pst: eval::Pst): int = {
+pro[] check_generation(pst: eval::Pst): int = {
     ~var bad: int = 0;
     var start: board::Pos = board::position_from("rnbqkbnr" + "pppppppp"
         + "........" + "........" + "........" + "........"
@@ -312,7 +312,7 @@ fun[] check_generation(pst: eval::Pst): int = {
 // after every move, so the same pawn is called d2 before the push and d5
 // afterwards. That renaming is not a translation artefact -- it is what the
 // original's rotation does, and the passant square has to survive it.
-fun[] check_en_passant(pst: eval::Pst): int = {
+pro[] check_en_passant(pst: eval::Pst): int = {
     ~var bad: int = 0;
     var before: board::Pos = board::position_from(
         "....k..." + "........" + "........" + "........"
@@ -360,7 +360,7 @@ fun[] bare_king(pst: eval::Pst): board::Pos = {
 // 1.Rc1 mates just as fast by the mirror-image argument -- the position has
 // two solutions and the assertion below accepts either, because "the engine
 // found A rather than B" is not a defect.
-fun[] check_mate(pst: eval::Pst): int = {
+pro[] check_mate(pst: eval::Pst): int = {
     ~var bad: int = 0;
     var pos: board::Pos = board::position_from(
         ".k......" + "........" + "K......." + "........"
@@ -466,7 +466,7 @@ fun[] forces_mate(pos: board::Pos, pst: eval::Pst, code: int): bol = {
     return replies > 0;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     // No queens anywhere in this run, so the king reads from the endgame table
     // -- the same choice the original makes at the top of every search.
     var pst: eval::Pst = eval::tables(true);

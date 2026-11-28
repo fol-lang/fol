@@ -7,7 +7,7 @@ fun[] observe(shared: ptr[shared, sync, int]): int = {
     return [drf]shared;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var value: int = 42;
     var handle: ptr[shared, sync, int] = [ref]value;
     [>]observe([cln]handle);

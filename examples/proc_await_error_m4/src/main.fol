@@ -7,7 +7,7 @@ fun[] probe(fail: bol): int / int = {
     }
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var checked = probe(true) | async;
     var failed: bol = check(checked | await);
     var recovered = probe(true) | async;

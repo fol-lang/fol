@@ -792,10 +792,10 @@ fn intrinsic_query_typing_accepts_len_and_refuses_unknown_queries() {
 fn intrinsic_diagnostic_typing_accepts_echo_as_a_value_preserving_tap() {
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
-        "fun[] log_flag(flag: bol): bol = {\n\
+        "pro[] log_flag(flag: bol): bol = {\n\
              return .echo(flag);\n\
          };\n\
-         fun[] log_count(items: seq[int]): int = {\n\
+         pro[] log_count(items: seq[int]): int = {\n\
              return .echo(.len(items));\n\
          };\n",
     )]);
@@ -1028,7 +1028,7 @@ fn indexed_element_assignment_is_accepted_for_positional_containers() {
     for (shape, source) in [
         (
             "array local",
-            "fun[] main(): int = {\n\
+            "pro[] main(): int = {\n\
                  var[mut] cells: arr[int, 4] = { 0, 0, 0, 0 };\n\
                  cells[2] = 7;\n\
                  return cells[2];\n\
@@ -1036,7 +1036,7 @@ fn indexed_element_assignment_is_accepted_for_positional_containers() {
         ),
         (
             "vector local",
-            "fun[] main(): str = {\n\
+            "pro[] main(): str = {\n\
                  var[mut] names: vec[str] = { \"a\", \"b\" };\n\
                  names[1] = \"beta\";\n\
                  return names[1];\n\
@@ -1049,7 +1049,7 @@ fn indexed_element_assignment_is_accepted_for_positional_containers() {
                  self.ram[slot] = value;\n\
                  return;\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var[mut] m: Machine = { ram = { 0, 0, 0, 0 } };\n\
                  m.poke(1, 9);\n\
                  return m.ram[1];\n\

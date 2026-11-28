@@ -13,10 +13,10 @@
 use std: pkg = {"std"};
 use tk: pkg = {"tick"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var timer: tk::tick_t = { fired = 0 };
     tk::tick_init([mut, bor]timer);
-    var started: int[32] = tk::tick_start([mut, bor]timer, fun() = {
+    var started: int[32] = tk::tick_start([mut, bor]timer, pro() = {
         std::io::echo_int(5);
     });
     var fired: int[32] = tk::tick_run([mut, bor]timer, 2);

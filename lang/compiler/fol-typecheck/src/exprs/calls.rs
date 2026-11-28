@@ -445,6 +445,7 @@ fn type_query_intrinsic(
             | Some(CheckedType::Vector { .. })
             | Some(CheckedType::Sequence { .. })
             | Some(CheckedType::Set { .. })
+            | Some(CheckedType::Relation { .. })
             | Some(CheckedType::Map { .. })
     );
     if !valid {
@@ -490,6 +491,7 @@ fn type_query_intrinsic(
                 | Some(CheckedType::Vector { .. })
                 | Some(CheckedType::Sequence { .. })
                 | Some(CheckedType::Set { .. })
+                | Some(CheckedType::Relation { .. })
                 | Some(CheckedType::Map { .. })
         );
     if core_dynamic_length_query {
@@ -1821,6 +1823,9 @@ fn routine_signature_for_method(
                         return_type,
                         error_type,
                         env_lifetime: false,
+                        procedure: typed
+                            .typed_symbol(requirement.symbol_id)
+                            .is_some_and(|symbol| symbol.is_procedure),
                     };
                     if let Some(syntax_id) = call_syntax_id {
                         typed.record_constraint_call_site(syntax_id);
@@ -1866,6 +1871,9 @@ fn routine_signature_for_method(
                             return_type: requirement.return_type,
                             error_type: requirement.error_type,
                             env_lifetime: false,
+                            procedure: typed
+                                .typed_symbol(requirement.symbol_id)
+                                .is_some_and(|symbol| symbol.is_procedure),
                         };
                         matches.push((requirement.symbol_id, signature));
                     }
@@ -3147,6 +3155,7 @@ fn instantiate_generic_signature(
         return_type,
         error_type,
         env_lifetime: signature.env_lifetime,
+        procedure: signature.procedure,
     })
 }
 
@@ -3358,6 +3367,7 @@ fn substitute_generic_type(
                     return_type,
                     error_type,
                     env_lifetime: signature.env_lifetime,
+                    procedure: signature.procedure,
                 })))
         }
         // The same fallthrough also swallowed these wrappers, so a generic
@@ -3753,6 +3763,16 @@ pub(crate) fn symbol_type(
         length: 1,
     });
     if let Some(symbol) = resolved.symbol(symbol_id) {
+        if typed.is_erased_symbol(symbol_id) {
+            return Err(TypecheckError::with_origin(
+                TypecheckErrorKind::GhostInExec,
+                format!(
+                    "exec code names '{}', a ghost or proof declaration that is erased before lowering",
+                    symbol.name
+                ),
+                fallback_origin,
+            ));
+        }
         if symbol.mounted_from.is_some() {
             return Err(TypecheckError::with_origin(
                 TypecheckErrorKind::Unsupported,

@@ -281,6 +281,14 @@ mod tests {
     }
 
     #[test]
+    fn formatter_matches_proof_fixture_snapshot() {
+        let source = fixture("proof.misformatted.fol");
+        let expected = fixture("proof.formatted.fol");
+
+        assert_eq!(format_document(&source), expected);
+    }
+
+    #[test]
     fn formatter_matches_when_fixture_snapshot() {
         let source = fixture("when.misformatted.fol");
         let expected = fixture("when.formatted.fol");
@@ -473,6 +481,7 @@ mod tests {
             "alias.formatted.fol",
             "nested.formatted.fol",
             "broken.formatted.fol",
+            "proof.formatted.fol",
         ];
 
         for fixture_name in fixtures {

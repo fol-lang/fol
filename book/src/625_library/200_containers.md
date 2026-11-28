@@ -146,7 +146,7 @@ fun[exp] map_to(T: clone, U: clone)(values: vec[T], step: {fun (value: T): U}): 
 fun[exp] filter(T: clone)(values: vec[T], keep: {fun (value: T): bol}): vec[T]
 fun[exp] fold(T: clone, A: clone)(values: vec[T], start: A, step: {fun (carried: A, value: T): A}): A
 fun[exp] any(T: clone)(values: vec[T], test: {fun (value: T): bol}): bol
-fun[exp] all(T: clone)(values: vec[T], test: {fun (value: T): bol}): bol
+fun[exp] every(T: clone)(values: vec[T], test: {fun (value: T): bol}): bol
 fun[exp] position(T: clone)(values: vec[T], test: {fun (value: T): bol}): int
 fun[exp] count_if(T: clone)(values: vec[T], test: {fun (value: T): bol}): int
 fun[exp] take(T: clone)(values: vec[T], count: int): vec[T]

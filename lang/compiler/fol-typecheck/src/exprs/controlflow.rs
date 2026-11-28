@@ -751,8 +751,19 @@ pub(crate) fn type_return(
     Ok(TypedExpr::value(typed.builtin_types().never))
 }
 
+/// The fields of the positional record a relation tuple iterates as.
+pub(crate) fn relation_row_fields(
+    columns: &[crate::CheckedTypeId],
+) -> std::collections::BTreeMap<String, crate::CheckedTypeId> {
+    columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| (format!("c{index}"), *column))
+        .collect()
+}
+
 fn iterable_element_type(
-    typed: &TypedProgram,
+    typed: &mut TypedProgram,
     iterable_type: crate::CheckedTypeId,
 ) -> Result<crate::CheckedTypeId, TypecheckError> {
     use super::helpers::{apparent_type_id, describe_type};
@@ -763,6 +774,21 @@ fn iterable_element_type(
         Some(CheckedType::Array { element_type, .. })
         | Some(CheckedType::Vector { element_type })
         | Some(CheckedType::Sequence { element_type }) => Ok(*element_type),
+        // One column iterates as its value; wider relations as a positional
+        // record with fields `c0`, `c1`, ...
+        Some(CheckedType::Relation { columns }) => match columns.as_slice() {
+            [] => Err(TypecheckError::new(
+                TypecheckErrorKind::InvalidInput,
+                "a relation without columns has no tuples to iterate; query it as a 'bol'",
+            )),
+            [single] => Ok(*single),
+            columns => {
+                let fields = relation_row_fields(columns);
+                Ok(typed
+                    .type_table_mut()
+                    .intern(CheckedType::Record { fields }))
+            }
+        },
         Some(CheckedType::Set { member_types }) => {
             let Some(first) = member_types.first().copied() else {
                 return Err(TypecheckError::new(

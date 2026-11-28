@@ -1,18 +1,18 @@
 // Process and environment access.
 
-fun[exp] env(name: str): str = {
+pro[exp] env(name: str): str = {
     return .env_var(name);
 };
 
-fun[exp] shell(command: str): int = {
+pro[exp] shell(command: str): int = {
     return .shell(command);
 };
 
-fun[exp] arg_count(): int = {
+pro[exp] arg_count(): int = {
     return .arg_count();
 };
 
-fun[exp] arg(index: int): str = {
+pro[exp] arg(index: int): str = {
     return .arg_at(index);
 };
 
@@ -43,41 +43,41 @@ con[exp] ERR_INTERRUPTED: int = 16;
 con[exp] ERR_WRITE_ZERO: int = 17;
 con[exp] ERR_OTHER: int = 99;
 
-fun[exp] error(): str = {
+pro[exp] error(): str = {
     return .os_error();
 };
 
-fun[exp] error_kind(): int = {
+pro[exp] error_kind(): int = {
     return .os_error_kind();
 };
 
-fun[exp] failed(): bol = {
+pro[exp] failed(): bol = {
     return .os_error_kind() != ERR_NONE;
 };
 
 // Branch on the reason instead of matching the message text, which is the OS's
 // wording and not a contract.
-fun[exp] not_found(): bol = {
+pro[exp] not_found(): bol = {
     return .os_error_kind() == ERR_NOT_FOUND;
 };
 
-fun[exp] denied(): bol = {
+pro[exp] denied(): bol = {
     return .os_error_kind() == ERR_DENIED;
 };
 
 // The path this program was invoked as. `arg(0)` is the FIRST argument, so this
 // is what a usage message should name.
-fun[exp] program(): str = {
+pro[exp] program(): str = {
     return .arg_program();
 };
 
-fun[exp] set_env(name: str, value: str): int = {
+pro[exp] set_env(name: str, value: str): int = {
     return .set_env_var(name, value);
 };
 
 // Removing is not the same as setting to "": an empty value is still a present
 // variable, and a child process can tell the difference.
-fun[exp] unset_env(name: str): int = {
+pro[exp] unset_env(name: str): int = {
     return .unset_env_var(name);
 };
 
@@ -93,30 +93,30 @@ fun[exp] still_running(): int = {
     return 0 - 2;
 };
 
-fun[exp] spawn(program: str, args: vec[str]): int = {
+pro[exp] spawn(program: str, args: vec[str]): int = {
     return .child_spawn(program, args);
 };
 
-fun[exp] child_id(handle: int): int = {
+pro[exp] child_id(handle: int): int = {
     return .child_pid(handle);
 };
 
 // Exit status if finished, `still_running()` while still going, -1 for an unknown
 // handle — three outcomes, so a poll loop cannot confuse "not yet" with "gone".
-fun[exp] child_status(handle: int): int = {
+pro[exp] child_status(handle: int): int = {
     return .child_try_wait(handle);
 };
 
-fun[exp] child_running(handle: int): bol = {
+pro[exp] child_running(handle: int): bol = {
     return .child_try_wait(handle) == still_running();
 };
 
-fun[exp] await_child(handle: int): int = {
+pro[exp] await_child(handle: int): int = {
     return .child_wait(handle);
 };
 
 // `SIGNAL_TERM` asks politely and lets the child clean up; `SIGNAL_KILL` cannot
 // be caught.
-fun[exp] signal_child(handle: int, signum: int): int = {
+pro[exp] signal_child(handle: int, signum: int): int = {
     return .child_kill(handle, signum);
 };

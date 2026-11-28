@@ -19,7 +19,7 @@ fun[] script(): seq[int] = {
     };
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     std::io::echo_str(ui::rule("run"));
 
     var[mut] sig: states::Signal = states::fresh();

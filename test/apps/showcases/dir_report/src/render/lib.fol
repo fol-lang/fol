@@ -10,7 +10,7 @@ fun[exp] row(name: str, value: int): str = {
     return "  " + text::pad_right(name, 10) + std::fmt::int_to_str(value);
 };
 
-fun[exp] print(root: str, totals: counts::Tally): int = {
+pro[exp] print(root: str, totals: counts::Tally): int = {
     var rule: str = text::repeat("-", 34);
     std::io::echo_str(rule);
     std::io::echo_str("report for " + root);

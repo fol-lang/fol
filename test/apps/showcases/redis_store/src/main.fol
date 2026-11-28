@@ -124,7 +124,7 @@ use server: loc = {"server"};
 // Wall-clock free: every phase names the millisecond it happens at.
 con T0: int = 1000;
 
-fun[] main(): int = {
+pro[] main(): int = {
     var[mut] faults: int = 0;
     faults = faults + roundtrip();
     faults = faults + malformed();
@@ -140,13 +140,13 @@ fun[] main(): int = {
     return 0;
 };
 
-fun head(title: str): int = {
+pro head(title: str): int = {
     std::io::echo_str("");
     std::io::echo_str("== " + title + " ==");
     return 0;
 };
 
-fun claim(label: str, got: str, want: str): int = {
+pro claim(label: str, got: str, want: str): int = {
     when (got == want) {
         case(true) {
             std::io::echo_str("  ok   " + label + " = " + got);
@@ -159,12 +159,12 @@ fun claim(label: str, got: str, want: str): int = {
     }
 };
 
-fun claim_int(label: str, got: int, want: int): int = {
+pro claim_int(label: str, got: int, want: int): int = {
     return claim(label, std::fmt::int_to_str(got), std::fmt::int_to_str(want));
 };
 
 // Every RESP type out through `encode` and back in through `decode`.
-fun roundtrip(): int = {
+pro roundtrip(): int = {
     head("resp round-trip");
     var[mut] bad: int = 0;
 
@@ -213,7 +213,7 @@ fun nested(): resp::Frame = {
 };
 
 // Broken input answers with an error frame; nothing faults.
-fun malformed(): int = {
+pro malformed(): int = {
     head("malformed input");
     var[mut] bad: int = 0;
     var state: mux[store::Store] = store::fresh();
@@ -252,7 +252,7 @@ fun malformed(): int = {
 };
 
 // The command surface, one client, no contention.
-fun commands(): int = {
+pro commands(): int = {
     head("commands");
     var[mut] bad: int = 0;
     var state: mux[store::Store] = store::fresh();
@@ -283,14 +283,14 @@ fun commands(): int = {
     return bad;
 };
 
-fun reply_is(state: mux[store::Store], name: str, one: str, two: str, three: str, four: str, count: int, want: str): int = {
+pro reply_is(state: mux[store::Store], name: str, one: str, two: str, three: str, four: str, count: int, want: str): int = {
     var wire: str = command::wire_of(name, one, two, three, four, count);
     var reply: str = command::serve(wire, state, T0);
     return claim(name + "/" + std::fmt::int_to_str(count), resp::show(reply), want);
 };
 
 // SET ... PX, read before and after the deadline.
-fun expiry(): int = {
+pro expiry(): int = {
     head("px expiry");
     var[mut] bad: int = 0;
     var state: mux[store::Store] = store::fresh();
@@ -333,7 +333,7 @@ fun expiry(): int = {
 
 // Several handlers against one guarded store. Every client owns its own keys,
 // so a lost update is a missing key, and every reply is accounted for.
-fun concurrency(): int = {
+pro concurrency(): int = {
     head("concurrent clients");
     var[mut] bad: int = 0;
     var state: mux[store::Store] = store::fresh();

@@ -999,7 +999,7 @@ fun[exp] validate_config(cfg: ConfigInput): ValidationResult = {
 // Smoke test
 // ---------------------------------------------------------------------------
 
-fun[exp] validation_smoke_test(): int = {
+pro[exp] validation_smoke_test(): int = {
     var good_user: UserInput = user_input("alice", "alice@example.com", 30, true);
     var bad_user: UserInput = user_input("", "a", 5, false);
 

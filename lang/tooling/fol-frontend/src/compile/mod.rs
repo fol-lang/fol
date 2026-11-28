@@ -630,50 +630,28 @@ pub fn check_workspace_with_config(
     if config.locked_fetch {
         crate::fetch_workspace_with_config(workspace, config)?;
     }
+    let mut proofs = crate::proof::ProofSummary::default();
     for member in &workspace.members {
-        // A declared entry root that names no file is a build-blocking error
-        // that check should surface, not defer.
-        validate_declared_artifact_roots(&member.root, config)?;
-        // Check under the member's declared capability model so core/memo
-        // legality surfaces at check time, not first at build time.
-        let contract = package_wide_runtime_contract_for_package(&member.root, "check", config)?;
-        let declared = evaluated_package_capability_contract(&member.root, config)?;
-        // Check each declared artifact under the same source scope build uses.
-        // Compiling the member root as one scope instead put namespaces one
-        // directory higher, so `audit::f` resolved for `build` and
-        // `src::audit::f` for `check` -- the two commands disagreed about what
-        // the source even means.
-        if declared.artifacts.is_empty() {
-            compile_member_workspace_for_model(
+        let (fol_model, scopes) = member_check_scopes(&member.root, config)?;
+        for source_scope in scopes {
+            let (_, summary) = compile_member_source_scope_with_proofs(
                 workspace,
                 config,
                 &member.root,
-                contract.fol_model,
+                &source_scope,
+                fol_model,
             )?;
-        } else {
-            for artifact in &declared.artifacts {
-                // The scope only -- not build's entry-point requirement, which
-                // a library artifact like the bundled std cannot satisfy.
-                let (source_scope, _) = isolated_artifact_source_scope(
-                    &member.root,
-                    &artifact.root_module,
-                    contract.fol_model,
-                    &declared.artifacts,
-                )?;
-                compile_member_source_scope_for_model(
-                    workspace,
-                    config,
-                    &member.root,
-                    &source_scope,
-                    contract.fol_model,
-                )?;
-            }
+            proofs.absorb(summary);
         }
     }
 
     let mut result = FrontendCommandResult::new(
         "check",
-        format!("checked {} workspace package(s)", workspace.members.len()),
+        format!(
+            "checked {} workspace package(s){}",
+            workspace.members.len(),
+            proofs.render()
+        ),
     );
     for member in &workspace.members {
         result.artifacts.push(FrontendArtifactSummary::new(
@@ -687,6 +665,39 @@ pub fn check_workspace_with_config(
         ));
     }
     Ok(result)
+}
+
+/// The capability model and source scopes `check` compiles a member under:
+/// each declared artifact's scope, or the member root when it declares none.
+pub(crate) fn member_check_scopes(
+    member_root: &Path,
+    config: &FrontendConfig,
+) -> FrontendResult<(fol_backend::BackendFolModel, Vec<std::path::PathBuf>)> {
+    // A declared entry root that names no file is a build-blocking error
+    // that check should surface, not defer.
+    validate_declared_artifact_roots(member_root, config)?;
+    // Check under the member's declared capability model so core/memo
+    // legality surfaces at check time, not first at build time.
+    let contract = package_wide_runtime_contract_for_package(member_root, "check", config)?;
+    let declared = evaluated_package_capability_contract(member_root, config)?;
+    // Check each declared artifact under the same source scope build uses,
+    // so namespaces agree between `check` and `build`.
+    if declared.artifacts.is_empty() {
+        return Ok((contract.fol_model, vec![member_root.to_path_buf()]));
+    }
+    let mut scopes = Vec::new();
+    for artifact in &declared.artifacts {
+        // The scope only -- not build's entry-point requirement, which a
+        // library artifact like the bundled std cannot satisfy.
+        let (source_scope, _) = isolated_artifact_source_scope(
+            member_root,
+            &artifact.root_module,
+            contract.fol_model,
+            &declared.artifacts,
+        )?;
+        scopes.push(source_scope);
+    }
+    Ok((contract.fol_model, scopes))
 }
 
 pub fn check_workspace(workspace: &FrontendWorkspace) -> FrontendResult<FrontendCommandResult> {
@@ -1503,6 +1514,39 @@ fn compile_member_source_scope_for_model(
     source_scope: &Path,
     fol_model: fol_backend::BackendFolModel,
 ) -> FrontendResult<fol_lower::LoweredWorkspace> {
+    compile_member_source_scope_with_proofs(
+        workspace,
+        config,
+        package_root,
+        source_scope,
+        fol_model,
+    )
+    .map(|(lowered, _)| lowered)
+}
+
+/// Compiles one source scope through lowering and checks its proofs.
+pub(crate) fn compile_member_source_scope_with_proofs(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    package_root: &Path,
+    source_scope: &Path,
+    fol_model: fol_backend::BackendFolModel,
+) -> FrontendResult<(fol_lower::LoweredWorkspace, crate::proof::ProofSummary)> {
+    let (input, lowered) =
+        front_end_member(workspace, config, package_root, source_scope, fol_model)?;
+    let summary = crate::proof::run_proof_pass(workspace, config, package_root, &input, &lowered)?;
+    Ok((lowered, summary))
+}
+
+/// Parses, resolves, typechecks, and lowers one source scope, collecting the
+/// proof input from the resolved workspace on the way.
+pub(crate) fn front_end_member(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    package_root: &Path,
+    source_scope: &Path,
+    fol_model: fol_backend::BackendFolModel,
+) -> FrontendResult<(fol_proof::front::ProofInput, fol_lower::LoweredWorkspace)> {
     validate_build_dependency_queries(workspace, config, package_root)?;
     let display_name = package_root
         .file_name()
@@ -1544,15 +1588,17 @@ fn compile_member_source_scope_for_model(
     resolver_config.c_imports = c_imports.clone();
     let resolved = fol_resolver::resolve_prepared_workspace_with_config(prepared, resolver_config)
         .map_err(FrontendError::from_errors)?;
+    let input = fol_proof::front::collect(&resolved);
     let typed = fol_typecheck::Typechecker::with_config(fol_typecheck::TypecheckConfig {
         capability_model: typecheck_capability_model(fol_model),
     })
     .with_c_imports(c_imports)
     .check_resolved_workspace(resolved)
     .map_err(FrontendError::from_errors)?;
-    fol_lower::Lowerer::new()
+    let lowered = fol_lower::Lowerer::new()
         .lower_typed_workspace(typed)
-        .map_err(FrontendError::from_errors)
+        .map_err(FrontendError::from_errors)?;
+    Ok((input, lowered))
 }
 
 /// Check every C import provider of the selected artifact before the C

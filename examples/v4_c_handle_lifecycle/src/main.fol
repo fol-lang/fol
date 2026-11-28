@@ -11,7 +11,7 @@ use wid: pkg = {"widget"};
 
 // Early return with the handle already live: the release has to happen on the
 // path that leaves early as well as the one that falls through.
-fun[] early(seed: int[32]): int[32] = {
+pro[] early(seed: int[32]): int[32] = {
     var w: wid::Widget = wid::widget_new(seed);
     var size: int[32] = wid::widget_size([bor]w);
     var threshold: int[32] = 100;
@@ -25,7 +25,7 @@ fun[] early(seed: int[32]): int[32] = {
 
 // Two live at once. Neither release may be skipped, and neither may release
 // the other: the domain is the identity, not the position.
-fun[] nested(a: int[32], b: int[32]): int[32] = {
+pro[] nested(a: int[32], b: int[32]): int[32] = {
     var first: wid::Widget = wid::widget_new(a);
     var second: wid::Widget = wid::widget_new(b);
     var total: int[32] = wid::widget_size([bor]first) + wid::widget_size([bor]second);
@@ -36,7 +36,7 @@ fun[] nested(a: int[32], b: int[32]): int[32] = {
 
 // Acquired and released once per iteration. A release outside the loop would
 // free one handle and leak the rest.
-fun[] repeated(times: int[32]): int[32] = {
+pro[] repeated(times: int[32]): int[32] = {
     var total: int[32] = 0;
     var index: int[32] = 0;
     loop(.lt(index, times)) {
@@ -48,7 +48,7 @@ fun[] repeated(times: int[32]): int[32] = {
     return total;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var early_result: int[32] = early(21);
     var nested_result: int[32] = nested(3, 4);
     var repeated_result: int[32] = repeated(4);

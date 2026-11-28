@@ -2,7 +2,7 @@ use std::fmt;
 
 /// Declaration keyword names used by syntax tooling and tree-sitter.
 pub const DECLARATION_KEYWORDS: &[&str] = &[
-    "fun", "var", "def", "typ", "pro", "log", "seg", "ali", "lab", "con", "use", "std",
+    "fun", "var", "def", "typ", "pro", "log", "thm", "seg", "ali", "lab", "con", "use", "std",
 ];
 
 /// Control flow keyword names.
@@ -23,7 +23,9 @@ pub const LITERAL_KEYWORDS: &[&str] = &["true", "false"];
 pub const DIAGNOSTIC_KEYWORDS: &[&str] = &["panic", "report", "check", "assert"];
 
 /// Other keyword names.
-pub const OTHER_KEYWORDS: &[&str] = &["this", "self", "where", "get", "async", "await", "as"];
+pub const OTHER_KEYWORDS: &[&str] = &[
+    "this", "self", "where", "get", "async", "await", "as", "prf", "all", "exi",
+];
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum BUILDIN {
@@ -32,6 +34,10 @@ pub enum BUILDIN {
     Seg,
     Var,
     Log,
+    Thm,
+    Prf,
+    All,
+    Exi,
     Con,
     Fun,
     Pro,
@@ -88,6 +94,10 @@ impl fmt::Display for BUILDIN {
             BUILDIN::Use => "use",
             BUILDIN::Var => "var",
             BUILDIN::Log => "log",
+            BUILDIN::Thm => "thm",
+            BUILDIN::Prf => "prf",
+            BUILDIN::All => "all",
+            BUILDIN::Exi => "exi",
             BUILDIN::Con => "con",
             BUILDIN::Def => "def",
             BUILDIN::Seg => "seg",

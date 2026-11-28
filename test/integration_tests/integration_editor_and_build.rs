@@ -1358,7 +1358,7 @@ fn test_unique_pointer_deref_moves_move_only_pointee_end_to_end() {
         "fun[] read(pointer[bor]: ptr[int]): int = {\n\
              return [drf]pointer;\n\
          };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              var seed: int = 41;\n\
              var inner: ptr[int] = [ref]seed;\n\
              var outer: ptr[ptr[int]] = [ref]inner;\n\
@@ -1591,7 +1591,7 @@ fn test_v3_processor_m1_spawn_examples_build_run_and_join() {
 fn test_v3_qualified_spawn_and_async_targets_execute() {
     let root = write_temp_app(
         "qualified_processor_targets",
-        "fun[] main(): int = {\n\
+        "pro[] main(): int = {\n\
              [>]workers::launch();\n\
              var pending = workers::compute() | async;\n\
              var value: int = pending | await;\n\
@@ -1612,7 +1612,7 @@ fn test_v3_qualified_spawn_and_async_targets_execute() {
     std::fs::write(
         root.join("src/workers/tasks.fol"),
         "use std: pkg = {\"std\"};\n\
-         fun[] launch(value: int = 7): int = {\n\
+         pro[] launch(value: int = 7): int = {\n\
              return std::io::echo_int(value);\n\
          };\n\
          fun[] compute(value: int = 41): int = {\n\
@@ -1668,7 +1668,7 @@ fn test_v3_imported_qualified_processor_targets_execute() {
         "hosted",
         "use workers: pkg = {\"workers\"};\n\
          use std: pkg = {\"std\"};\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              [>]workers::src::launch();\n\
              var pending = workers::src::compute() | async;\n\
              return std::io::echo_int(pending | await);\n\
@@ -1765,8 +1765,8 @@ fn test_v3_channel_receiver_moves_into_a_synchronous_consumer() {
     std::fs::write(
         root.join("src/main.fol"),
         "use std: pkg = {\"std\"};\n\
-         fun[] consume(channel: chn[int]): int = { return channel[rx][]; };\n\
-         fun[] main(): int = {\n\
+         pro[] consume(channel: chn[int]): int = { return channel[rx][]; };\n\
+         pro[] main(): int = {\n\
              var channel: chn[int];\n\
              var sent: err[int] = 42 | channel[tx];\n\
              return std::io::echo_int(consume([mov]channel));\n\
@@ -3243,7 +3243,7 @@ fn test_memo_plus_bundled_std_artifact_accepts_core_and_memo_pkg_dependencies() 
             "use corelib: pkg = {\"corelib\"};\n",
             "use memolib: pkg = {\"memolib\"};\n",
             "use std: pkg = {\"std\"};\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    return std::io::echo_int(corelib::src::answer() + memolib::src::size());\n",
             "};\n",
         ),
@@ -3311,7 +3311,7 @@ fn test_memo_plus_bundled_std_consumer_emits_effective_std_runtime_only() {
         concat!(
             "use memolib: pkg = {\"memolib\"};\n",
             "use std: pkg = {\"std\"};\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    return std::io::echo_int(memolib::src::size());\n",
             "};\n",
         ),
@@ -3393,13 +3393,13 @@ fn test_build_fixtures_emit_runtime_imports_for_each_effective_tier() {
         (
             "core",
             false,
-            "fun[] main(): int = {\n    return 7;\n};\n",
+            "pro[] main(): int = {\n    return 7;\n};\n",
             "core",
         ),
         (
             "memo",
             false,
-            "fun[] main(): str = {\n    return \"memo-ready\";\n};\n",
+            "pro[] main(): str = {\n    return \"memo-ready\";\n};\n",
             "memo",
         ),
         (
@@ -3407,7 +3407,7 @@ fn test_build_fixtures_emit_runtime_imports_for_each_effective_tier() {
             true,
             concat!(
                 "use std: pkg = {\"std\"};\n",
-                "fun[] main(): int = {\n",
+                "pro[] main(): int = {\n",
                 "    return std::io::echo_int(7);\n",
                 "};\n",
             ),
@@ -7579,7 +7579,7 @@ fn test_cli_code_build_and_run_keep_effective_std_runtime_path() {
         root.join("src/main.fol"),
         concat!(
             "use std: pkg = {\"std\"};\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    return std::io::echo_int(7);\n",
             "};\n",
         ),

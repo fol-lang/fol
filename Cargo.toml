@@ -14,6 +14,9 @@ default-members = [
     "lang/compiler/fol-typecheck",
     "lang/compiler/fol-lower",
     "lang/compiler/fol-intrinsics",
+    "lang/compiler/fol-logic",
+    "lang/compiler/fol-kernel",
+    "lang/compiler/fol-proof",
     "lang/execution/fol-build",
     "lang/execution/fol-runtime",
     "lang/execution/fol-backend",
@@ -35,6 +38,9 @@ members = [
     "lang/compiler/fol-typecheck",
     "lang/compiler/fol-lower",
     "lang/compiler/fol-intrinsics",
+    "lang/compiler/fol-logic",
+    "lang/compiler/fol-kernel",
+    "lang/compiler/fol-proof",
     "lang/execution/fol-build",
     "lang/execution/fol-runtime",
     "lang/execution/fol-backend",
@@ -174,6 +180,12 @@ path = "test/v4_c_roundtrip.rs"
 name = "v4_c_release"
 path = "test/v4_c_release.rs"
 
+# V5 logicals end to end: generated rule sets compiled and answered against
+# the reference evaluator, and the transitive-closure performance budget.
+[[test]]
+name = "v5_logic"
+path = "test/v5_logic.rs"
+
 [dev-dependencies]
 fol-types = { path = "lang/compiler/fol-types" }
 fol-stream = { path = "lang/compiler/fol-stream" }
@@ -186,6 +198,7 @@ fol-typecheck = { path = "lang/compiler/fol-typecheck" }
 fol-intrinsics = { path = "lang/compiler/fol-intrinsics" }
 fol-editor = { path = "lang/tooling/fol-editor" }
 fol-runtime = { path = "lang/execution/fol-runtime" }
+fol-logic = { path = "lang/compiler/fol-logic" }
 fol-testkit = { path = "lang/tooling/fol-testkit" }
 serde_json = "1"
 

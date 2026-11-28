@@ -1,7 +1,7 @@
 mod bindings;
 mod body;
 mod calls;
-mod containers;
+pub(crate) mod containers;
 mod cursor;
 mod expressions;
 mod fin_paths;
@@ -10,7 +10,7 @@ mod flow;
 mod helpers;
 
 pub(crate) use body::lower_routine_bodies;
-pub(crate) use cursor::WorkspaceDeclIndex;
+pub(crate) use cursor::{canonical_symbol_key, WorkspaceDeclIndex};
 
 #[cfg(test)]
 mod tests;

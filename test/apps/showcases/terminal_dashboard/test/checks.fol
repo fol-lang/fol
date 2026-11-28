@@ -8,7 +8,7 @@ use input: loc = {"../src/input"};
 // whole suite is deterministic. Each check prints its verdict and the exit code
 // is the number of failures.
 
-fun expect_int(label: str, got: int, want: int): int = {
+pro expect_int(label: str, got: int, want: int): int = {
     when (got == want) {
         case (true) {
             std::io::echo_str("ok   " + label);
@@ -23,7 +23,7 @@ fun expect_int(label: str, got: int, want: int): int = {
     };
 };
 
-fun expect_str(label: str, got: str, want: str): int = {
+pro expect_str(label: str, got: str, want: str): int = {
     when (got == want) {
         case (true) {
             std::io::echo_str("ok   " + label);
@@ -46,7 +46,7 @@ fun meminfo_fixture(): str = {
     return head + "MemAvailable:   51999948 kB\nBuffers:          123456 kB\n";
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var[mut] failures: int = 0;
 
     var load: str = loadavg_fixture();

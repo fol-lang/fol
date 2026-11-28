@@ -11,7 +11,7 @@ use hunk: loc = {"../hunk"};
 
 con CONTEXT: int = 2;
 
-fun[exp] expect(name: str, ok: bol): int = {
+pro[exp] expect(name: str, ok: bol): int = {
     when(ok) {
         case(true) { std::io::echo_str("  ok   " + name); return 0; }
         * { std::io::echo_str("  FAIL " + name); return 1; }
@@ -36,7 +36,7 @@ fun word_grid(): str = {
     );
 };
 
-fun[exp] run_all(): int = {
+pro[exp] run_all(): int = {
     var bad: int = 0;
 
     // case folding is what lets "The" match "the"

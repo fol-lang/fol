@@ -20,7 +20,7 @@ con DATA: str = "id,region,customer,units,unit_price,shipped_on\nSO-1001,north,\
 // A CRLF file must land on exactly the same numbers as the LF one.
 con CRLF: str = "id,region,customer,units,unit_price,shipped_on\r\nSO-2001,north,Acme Inc,2,10.00,2024-01-15\r\nSO-2002,south,Bolt Works,3,5.00,2024-13-01\r\n";
 
-fun[] main(): int = {
+pro[] main(): int = {
     std::io::echo_str("csv-report  ::  shipment export, week 32");
 
     std::io::echo_str(report::head("ROWS"));
@@ -48,7 +48,7 @@ fun[] main(): int = {
     return 0;
 };
 
-fun[] expect_int(label: str, actual: int, wanted: int): int = {
+pro[] expect_int(label: str, actual: int, wanted: int): int = {
     if (actual == wanted) {
         std::io::echo_str("  ok    " + label + " = " + std::fmt::int_to_str(actual));
         return 0;
@@ -58,7 +58,7 @@ fun[] expect_int(label: str, actual: int, wanted: int): int = {
     return 1;
 };
 
-fun[] expect_str(label: str, actual: str, wanted: str): int = {
+pro[] expect_str(label: str, actual: str, wanted: str): int = {
     if (actual == wanted) {
         std::io::echo_str("  ok    " + label + " = '" + actual + "'");
         return 0;
@@ -67,7 +67,7 @@ fun[] expect_str(label: str, actual: str, wanted: str): int = {
     return 1;
 };
 
-fun[] expect_bool(label: str, actual: bol, wanted: bol): int = {
+pro[] expect_bool(label: str, actual: bol, wanted: bol): int = {
     if (actual == wanted) {
         std::io::echo_str("  ok    " + label);
         return 0;
@@ -79,7 +79,7 @@ fun[] expect_bool(label: str, actual: bol, wanted: bol): int = {
 // The three answers a reader would check by hand, plus the field-splitter and
 // calendar edge cases that are easy to get subtly wrong and hard to spot in a
 // printed table.
-fun[] self_check(): int = {
+pro[] self_check(): int = {
     var broken = 0;
 
     broken = broken + expect_int("rows read", report::data_count(DATA), 12);

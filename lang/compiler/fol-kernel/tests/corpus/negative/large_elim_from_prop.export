@@ -1,0 +1,34 @@
+1 #NS 0 Exists
+2 #NS 1 choose_bad
+3 #NS 0 Nat
+0 #EC 3
+1 #ES 0
+2 #EP #BD 0 0 1
+1 #US 0
+3 #EC 1 1
+4 #EA 3 0
+5 #EV 0
+6 #EA 4 5
+4 #NS 0 h
+7 #EP #BD 4 6 0
+5 #NS 0 p
+8 #EP #BD 5 2 7
+6 #NS 1 rec
+9 #EC 6 1
+10 #EA 9 0
+11 #EV 1
+12 #EA 10 11
+13 #EA 4 11
+7 #NS 0 _
+14 #EL #BD 7 13 0
+15 #EA 12 14
+16 #EV 2
+17 #EA 16 5
+18 #EL #BD 7 17 11
+8 #NS 0 w
+19 #EL #BD 8 0 18
+20 #EA 15 19
+21 #EA 20 5
+22 #EL #BD 4 6 21
+23 #EL #BD 5 2 22
+#DEF 2 8 23 R 1

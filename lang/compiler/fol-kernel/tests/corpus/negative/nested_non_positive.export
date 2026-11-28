@@ -1,0 +1,22 @@
+1 #NS 0 Neg
+1 #US 0
+0 #ES 1
+1 #EP #BD 0 0 0
+2 #NS 1 mk
+2 #EV 0
+3 #NS 0 Nat
+3 #EC 3
+4 #EP #BD 0 2 3
+5 #EC 1
+6 #EV 1
+7 #EA 5 6
+8 #EP #BD 0 4 7
+4 #NS 0 α
+9 #EP #BD 4 0 8
+#IND 1 1 1 1 1 2 9
+5 #NS 0 Bad
+6 #NS 5 mk
+10 #EC 5
+11 #EA 5 10
+12 #EP #BD 0 11 10
+#IND 0 1 5 0 1 6 12

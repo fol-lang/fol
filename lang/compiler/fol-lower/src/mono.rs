@@ -727,6 +727,7 @@ fn instantiate_template(
             | LoweredInstrKind::ConstructEntry { type_id, .. }
             | LoweredInstrKind::ConstructLinear { type_id, .. }
             | LoweredInstrKind::ConstructSet { type_id, .. }
+            | LoweredInstrKind::ConstructRelation { type_id, .. }
             | LoweredInstrKind::ConstructMap { type_id, .. }
             | LoweredInstrKind::ConstructOptional { type_id, .. }
             | LoweredInstrKind::ConstructOwned { type_id, .. }
@@ -865,6 +866,13 @@ fn substitute_type(
                 .map(|member_type| substitute_type(type_table, bindings, memo, member_type))
                 .collect::<Result<Vec<_>, _>>()?;
             type_table.intern(LoweredType::Set { member_types })
+        }
+        LoweredType::Relation { columns } => {
+            let columns = columns
+                .into_iter()
+                .map(|column| substitute_type(type_table, bindings, memo, column))
+                .collect::<Result<Vec<_>, _>>()?;
+            type_table.intern(LoweredType::Relation { columns })
         }
         LoweredType::Map {
             key_type,
@@ -1193,7 +1201,10 @@ fn collect_named_structural_types(
                 collect_named_structural_types(type_table, *error_type, out);
             }
         }
-        LoweredType::Set { member_types } => {
+        LoweredType::Set { member_types }
+        | LoweredType::Relation {
+            columns: member_types,
+        } => {
             for member_type in member_types {
                 collect_named_structural_types(type_table, *member_type, out);
             }
@@ -1288,7 +1299,10 @@ fn type_contains_generic_parameter(type_table: &LoweredTypeTable, type_id: Lower
                     type_contains_generic_parameter(type_table, error_type)
                 })
         }
-        LoweredType::Set { member_types } => member_types
+        LoweredType::Set { member_types }
+        | LoweredType::Relation {
+            columns: member_types,
+        } => member_types
             .iter()
             .any(|member_type| type_contains_generic_parameter(type_table, *member_type)),
         LoweredType::Map {

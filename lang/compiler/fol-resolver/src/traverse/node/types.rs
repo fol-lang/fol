@@ -3,6 +3,9 @@ use fol_parser::ast::{FolType, TypeDefinition};
 
 use super::super::references::record_contract_reference;
 use super::super::references::record_named_type_reference;
+
+/// Built-in type names that exist only in ghost and proof declarations.
+pub const GHOST_BUILTIN_TYPE_NAMES: &[&str] = &["nat", "big", "prp"];
 use super::super::references::record_qualified_type_reference;
 
 pub fn resolve_type_reference(
@@ -14,6 +17,8 @@ pub fn resolve_type_reference(
 ) -> Result<(), ResolverError> {
     match typ {
         typ if typ.is_builtin_str() => {}
+        FolType::Named { name, .. }
+            if session.ghost_depth > 0 && GHOST_BUILTIN_TYPE_NAMES.contains(&name.as_str()) => {}
         FolType::Named { name, .. } if name == "evt" || name.starts_with("evt[") => {
             // `evt[T]` is a deliberately non-nameable V3 internal type. Leave
             // the precise diagnostic to typecheck instead of reporting it as
@@ -45,7 +50,10 @@ pub fn resolve_type_reference(
         FolType::Matrix { element_type, .. } => {
             resolve_type_reference(session, program, source_unit_id, scope_id, element_type)?;
         }
-        FolType::Set { types } | FolType::Multiple { types } | FolType::Union { types } => {
+        FolType::Set { types }
+        | FolType::Multiple { types }
+        | FolType::Union { types }
+        | FolType::Relation { columns: types } => {
             for part in types {
                 resolve_type_reference(session, program, source_unit_id, scope_id, part)?;
             }
@@ -108,6 +116,7 @@ pub fn resolve_type_reference(
             params,
             return_type,
             env_lifetime: _,
+            procedure: _,
         } => {
             for param in params {
                 resolve_type_reference(session, program, source_unit_id, scope_id, param)?;
@@ -232,10 +241,27 @@ pub fn resolve_type_definition(
             }
         }
         TypeDefinition::Entry {
-            variants, members, ..
+            variants,
+            variant_meta,
+            variant_order,
+            members,
         } => {
             for variant_type in variants.values().flatten() {
                 resolve_type_reference(session, program, source_unit_id, scope_id, variant_type)?;
+            }
+            for meta in variant_order
+                .iter()
+                .filter_map(|name| variant_meta.get(name))
+            {
+                for field in &meta.fields {
+                    resolve_type_reference(
+                        session,
+                        program,
+                        source_unit_id,
+                        scope_id,
+                        &field.param_type,
+                    )?;
+                }
             }
             for member in members {
                 super::traverse_node(

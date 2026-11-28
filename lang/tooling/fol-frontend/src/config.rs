@@ -28,6 +28,8 @@ pub struct FrontendConfig {
     pub locked_fetch: bool,
     pub offline_fetch: bool,
     pub refresh_fetch: bool,
+    /// Ignore cached proof verdicts (`--recheck`).
+    pub proof_recheck: bool,
 }
 
 impl Default for FrontendConfig {
@@ -53,6 +55,7 @@ impl Default for FrontendConfig {
             locked_fetch: false,
             offline_fetch: false,
             refresh_fetch: false,
+            proof_recheck: false,
         }
     }
 }

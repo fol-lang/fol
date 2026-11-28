@@ -19,6 +19,7 @@ fol-resolver = { path = "../../compiler/fol-resolver" }
 fol-typecheck = { path = "../../compiler/fol-typecheck" }
 fol-abi = { path = "../../compiler/fol-abi" }
 fol-lower = { path = "../../compiler/fol-lower" }
+fol-proof = { path = "../../compiler/fol-proof" }
 fol-backend = { path = "../../execution/fol-backend" }
 fol-build = { path = "../../execution/fol-build" }
 fol-editor = { path = "../fol-editor" }

@@ -1,11 +1,11 @@
-fun[exp] raw_mode(enable: bol): bol = {
+pro[exp] raw_mode(enable: bol): bol = {
     return .raw_mode(enable);
 };
 
-fun[exp] cols(): int = {
+pro[exp] cols(): int = {
     return .term_cols();
 };
 
-fun[exp] rows(): int = {
+pro[exp] rows(): int = {
     return .term_rows();
 };

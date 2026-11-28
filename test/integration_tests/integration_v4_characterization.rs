@@ -208,7 +208,7 @@ fn two_artifacts_may_share_one_public_name_without_diagnosis() {
     .expect("build.fol should be writable");
     std::fs::write(
         root.join("src/main.fol"),
-        "use std: pkg = {\"std\"};\n\nfun[] main(): non = {\n    std::io::echo_str(\"FIRST\");\n    return;\n};\n",
+        "use std: pkg = {\"std\"};\n\npro[] main(): non = {\n    std::io::echo_str(\"FIRST\");\n    return;\n};\n",
     )
     .expect("main.fol should be writable");
 
@@ -273,7 +273,7 @@ fn workspace_identity_ignores_the_build_profile() {
     .expect("build.fol should be writable");
     std::fs::write(
         root.join("src/main.fol"),
-        "use std: pkg = {\"std\"};\n\nfun[] main(): non = {\n    std::io::echo_str(\"ONE\");\n    return;\n};\n",
+        "use std: pkg = {\"std\"};\n\npro[] main(): non = {\n    std::io::echo_str(\"ONE\");\n    return;\n};\n",
     )
     .expect("main.fol should be writable");
 
@@ -565,7 +565,7 @@ fn an_experimental_target_still_typechecks() {
     .expect("build.fol should be writable");
     std::fs::write(
         root.join("src/main.fol"),
-        "use std: pkg = {\"std\"};\n\nfun[] main(): non = {\n    std::io::echo_str(\"ONE\");\n    return;\n};\n",
+        "use std: pkg = {\"std\"};\n\npro[] main(): non = {\n    std::io::echo_str(\"ONE\");\n    return;\n};\n",
     )
     .expect("main.fol should be writable");
 
@@ -645,7 +645,7 @@ fn target_precedence_prefers_cli_then_artifact_then_host() {
         .expect("build.fol should be writable");
         std::fs::write(
             root.join("src/main.fol"),
-            "use std: pkg = {\"std\"};\n\nfun[] main(): non = {\n    std::io::echo_str(\"ONE\");\n    return;\n};\n",
+            "use std: pkg = {\"std\"};\n\npro[] main(): non = {\n    std::io::echo_str(\"ONE\");\n    return;\n};\n",
         )
         .expect("main.fol should be writable");
         root
@@ -723,7 +723,7 @@ fn the_frontend_announces_kind_target_and_model_before_compiling() {
     .expect("build.fol should be writable");
     std::fs::write(
         root.join("src/main.fol"),
-        "use std: pkg = {\"std\"};\n\nfun[] main(): non = {\n    std::io::echo_str(\"ONE\");\n    return;\n};\n",
+        "use std: pkg = {\"std\"};\n\npro[] main(): non = {\n    std::io::echo_str(\"ONE\");\n    return;\n};\n",
     )
     .expect("main.fol should be writable");
 

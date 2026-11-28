@@ -13,7 +13,7 @@ fun (Counter[bor])clone(): Counter = {
     return { value = self.value, clones = self.clones + 1 };
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var original: Counter = { value = 10, clones = 0 };
     var duplicate: Counter = [cln]original;
     return std::io::echo_int(duplicate.value + duplicate.clones + original.clones);

@@ -4,7 +4,6 @@ use super::*;
 enum AnonymousRoutineKind {
     Function,
     Procedure,
-    Logical,
 }
 
 impl AnonymousRoutineKind {
@@ -12,7 +11,6 @@ impl AnonymousRoutineKind {
         match self {
             Self::Function => "function",
             Self::Procedure => "procedure",
-            Self::Logical => "logical",
         }
     }
 
@@ -20,7 +18,6 @@ impl AnonymousRoutineKind {
         match self {
             Self::Function => "Expected '}' to close anonymous function body",
             Self::Procedure => "Expected '}' to close anonymous procedure body",
-            Self::Logical => "Expected '}' to close anonymous logical body",
         }
     }
 }
@@ -104,7 +101,11 @@ impl AstParser {
         let _ = tokens.bump();
         self.skip_ignorable(tokens)?;
 
-        let expr = self.parse_logical_expression(tokens)?;
+        let expr = if self.is_inside_ghost() {
+            self.parse_proposition(tokens)?
+        } else {
+            self.parse_logical_expression(tokens)?
+        };
         self.skip_ignorable(tokens)?;
         if matches!(
             tokens.curr(false).map(|token| token.key()),
@@ -228,7 +229,11 @@ impl AstParser {
             if matches!(token.key(), KEYWORD::Keyword(BUILDIN::Is)) {
                 let _ = tokens.bump();
                 self.skip_ignorable(tokens)?;
-                let value = self.parse_logical_expression(tokens)?;
+                let value = if self.is_inside_ghost() {
+                    AstNode::Pattern(self.parse_pattern(tokens)?)
+                } else {
+                    self.parse_logical_expression(tokens)?
+                };
                 let body = self.parse_match_arrow_body(tokens)?;
                 cases.push(WhenCase::Is { value, body });
                 continue;
@@ -436,23 +441,6 @@ impl AstParser {
         )
     }
 
-    pub(super) fn parse_anonymous_log_expr(
-        &self,
-        tokens: &mut fol_lexer::lexer::stage3::Elements,
-    ) -> Result<AstNode, ParseError> {
-        let routine_token = tokens.curr(false)?;
-        if !matches!(routine_token.key(), KEYWORD::Keyword(BUILDIN::Log)) {
-            return Err(ParseError::from_token(
-                &routine_token,
-                "Expected anonymous logical expression".to_string(),
-            ));
-        }
-        let syntax_id = self.record_syntax_origin(&routine_token);
-
-        let _ = tokens.bump();
-        self.parse_anonymous_routine_after_keyword(tokens, AnonymousRoutineKind::Logical, syntax_id)
-    }
-
     fn parse_anonymous_routine_after_keyword(
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,
@@ -538,16 +526,6 @@ impl AstParser {
                 captures,
                 params,
                 return_type,
-                error_type,
-                body,
-                inquiries,
-            }),
-            AnonymousRoutineKind::Logical => Ok(AstNode::AnonymousLog {
-                syntax_id,
-                options,
-                captures,
-                params,
-                return_type: Some(return_type.unwrap_or(FolType::Bool)),
                 error_type,
                 body,
                 inquiries,

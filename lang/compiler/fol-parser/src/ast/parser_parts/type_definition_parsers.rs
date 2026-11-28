@@ -269,9 +269,30 @@ impl AstParser {
             }
 
             self.skip_ignorable(tokens)?;
+            let mut fields = Vec::new();
+            let open_fields = tokens.curr(false)?;
+            if matches!(open_fields.key(), KEYWORD::Symbol(SYMBOL::RoundO)) {
+                if names.len() != 1 {
+                    return Err(ParseError::from_token(
+                        &open_fields,
+                        "Constructor fields belong to exactly one entry variant".to_string(),
+                    ));
+                }
+                let _ = tokens.bump();
+                fields = self.parse_parameter_list(tokens)?;
+                self.skip_ignorable(tokens)?;
+            }
+
             let mut variant_type = None;
             if let Ok(token) = tokens.curr(false) {
                 if matches!(token.key(), KEYWORD::Symbol(SYMBOL::Colon)) {
+                    if !fields.is_empty() {
+                        return Err(ParseError::from_token(
+                            &token,
+                            "An entry variant takes constructor fields or a payload type, not both"
+                                .to_string(),
+                        ));
+                    }
                     let _ = tokens.bump();
                     self.skip_ignorable(tokens)?;
                     variant_type = Some(self.parse_type_reference_tokens(tokens)?);
@@ -330,6 +351,7 @@ impl AstParser {
                         default: default.clone(),
                         options: default_options.clone(),
                         tag: variant_tag,
+                        fields: fields.clone(),
                     },
                 );
             }
@@ -701,9 +723,7 @@ impl AstParser {
 
     fn type_member_key(&self, node: &AstNode) -> String {
         match node {
-            AstNode::FunDecl { name, params, .. }
-            | AstNode::LogDecl { name, params, .. }
-            | AstNode::ProDecl { name, params, .. } => {
+            AstNode::FunDecl { name, params, .. } | AstNode::ProDecl { name, params, .. } => {
                 format!("{}#{}", name, params.len())
             }
             AstNode::AliasDecl { name, .. }
@@ -736,9 +756,7 @@ impl AstParser {
         };
         if !matches!(
             next_key,
-            KEYWORD::Keyword(BUILDIN::Fun)
-                | KEYWORD::Keyword(BUILDIN::Pro)
-                | KEYWORD::Keyword(BUILDIN::Log)
+            KEYWORD::Keyword(BUILDIN::Fun) | KEYWORD::Keyword(BUILDIN::Pro)
         ) {
             return Ok(None);
         }
@@ -747,9 +765,7 @@ impl AstParser {
         self.skip_ignorable(tokens)?;
         let mut member = self.parse_standard_routine_signature(tokens)?;
         match &mut member {
-            AstNode::FunDecl { options, .. }
-            | AstNode::LogDecl { options, .. }
-            | AstNode::ProDecl { options, .. } => {
+            AstNode::FunDecl { options, .. } | AstNode::ProDecl { options, .. } => {
                 if !options.contains(&FunOption::Export) {
                     options.insert(0, FunOption::Export);
                 }
@@ -766,9 +782,7 @@ impl AstParser {
         let token = tokens.curr(false)?;
         if !matches!(
             token.key(),
-            KEYWORD::Keyword(BUILDIN::Fun)
-                | KEYWORD::Keyword(BUILDIN::Pro)
-                | KEYWORD::Keyword(BUILDIN::Log)
+            KEYWORD::Keyword(BUILDIN::Fun) | KEYWORD::Keyword(BUILDIN::Pro)
         ) {
             return Ok(false);
         }

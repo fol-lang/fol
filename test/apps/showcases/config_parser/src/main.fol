@@ -15,7 +15,7 @@ con ORPHAN: str = "host = 1.2.3.4\n[server]\n";
 con OPEN_QUOTE: str = "[server]\nbanner = \"never closed\n";
 con ODD_KEY: str = "[server]\nho st = 1.2.3.4\n";
 
-fun[] main(): int = {
+pro[] main(): int = {
     emit::head("structure");
     emit::dump(SAMPLE, 0, 1);
 

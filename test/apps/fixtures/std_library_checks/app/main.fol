@@ -9,7 +9,7 @@
 
 use std: pkg = {"std"};
 
-fun[] want(name: str, actual: str, expected: str): int = {
+pro[] want(name: str, actual: str, expected: str): int = {
     when(.eq(actual, expected)) {
         case(true) { return 0; }
         * {
@@ -19,12 +19,12 @@ fun[] want(name: str, actual: str, expected: str): int = {
     }
 };
 
-fun[] want_int(name: str, actual: int, expected: int): int = {
+pro[] want_int(name: str, actual: int, expected: int): int = {
     return want(name, std::fmt::int_to_str(actual), std::fmt::int_to_str(expected));
 };
 
 // RFC 4648 section 10.
-fun[] base64_vectors(): int = {
+pro[] base64_vectors(): int = {
     var[mut] bad: int = 0;
     bad = bad + want("b64 ''", std::codec::base64_encode(""), "");
     bad = bad + want("b64 f", std::codec::base64_encode("f"), "Zg==");
@@ -40,7 +40,7 @@ fun[] base64_vectors(): int = {
 };
 
 // The CRC-32 check value, and the FNV-1a 32-bit reference offsets.
-fun[] digest_vectors(): int = {
+pro[] digest_vectors(): int = {
     var[mut] bad: int = 0;
     bad = bad + want("crc32 check", std::codec::crc32_hex("123456789"), "cbf43926");
     bad = bad + want_int("fnv1a ''", std::hash::fnv1a(""), 2166136261);
@@ -51,7 +51,7 @@ fun[] digest_vectors(): int = {
 
 // The cases a path splitter usually gets wrong: several dots, no dot, a dot in
 // a directory rather than the file, and an absolute right-hand join.
-fun[] path_edges(): int = {
+pro[] path_edges(): int = {
     var[mut] bad: int = 0;
     bad = bad + want("ext tar.gz", std::path::extension("archive.tar.gz"), "gz");
     bad = bad + want("ext none", std::path::extension("noext"), "");
@@ -73,7 +73,7 @@ fun[] path_edges(): int = {
 
 // A delimiter inside a quoted field, and a doubled quote meaning one literal
 // quote -- the two cases that separate a CSV reader from a `split`.
-fun[] csv_quoting(): int = {
+pro[] csv_quoting(): int = {
     var[mut] bad: int = 0;
     var commas: vec[str] = std::csv::parse_row("a,\"b,c\",d");
     bad = bad + want_int("quoted comma count", .len(commas), 3);
@@ -114,7 +114,7 @@ fun[] doubled(value: int): int = { return value * 2; };
 
 // A heap must drain in order, and the stack/queue shapes must agree with the
 // module header: the stack top is the END of the vector, the queue front is 0.
-fun[] ordering_invariants(): int = {
+pro[] ordering_invariants(): int = {
     var[mut] bad: int = 0;
     var[mut] h: vec[int] = {};
     var seeds: vec[int] = { 5, 3, 9, 1, 7, 3, 8, 2 };
@@ -138,7 +138,7 @@ fun[] ordering_invariants(): int = {
 };
 
 // Set algebra over sorted-unique vectors.
-fun[] set_algebra(): int = {
+pro[] set_algebra(): int = {
     var[mut] bad: int = 0;
     var a: vec[int] = { 1, 2, 3, 4 };
     var b: vec[int] = { 3, 4, 5 };
@@ -155,7 +155,7 @@ fun[] set_algebra(): int = {
 };
 
 // Sequence helpers, including the empty and past-the-end cases.
-fun[] sequence_edges(): int = {
+pro[] sequence_edges(): int = {
     var[mut] bad: int = 0;
     var a: vec[int] = { 1, 2, 3, 4, 5 };
     var b: vec[int] = { 10, 20, 30, 40, 50 };
@@ -182,7 +182,7 @@ fun[] sequence_edges(): int = {
 
 // A 3x2 board laid out row major. `neighbours` is the eight surrounding cells,
 // with the missing ones reading as the fallback.
-fun[] grid_addressing(): int = {
+pro[] grid_addressing(): int = {
     var[mut] bad: int = 0;
     var cells: vec[int] = { 1, 2, 3, 4, 5, 6 };
     bad = bad + want("in_bounds yes", std::fmt::bol_to_str(std::grid::in_bounds(3, 2, 1, 2)), "true");
@@ -193,7 +193,7 @@ fun[] grid_addressing(): int = {
     return bad;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var[mut] bad: int = 0;
     bad = bad + base64_vectors();
     bad = bad + digest_vectors();
@@ -220,7 +220,7 @@ fun[] main(): int = {
 };
 
 // Boundaries and negatives, where an off-by-one or a sign slip would live.
-fun[] numeric_edges(): int = {
+pro[] numeric_edges(): int = {
     var[mut] bad: int = 0;
     bad = bad + want_int("clamp below", std::nums::clamp_int(1, 3, 7), 3);
     bad = bad + want_int("clamp above", std::nums::clamp_int(9, 3, 7), 7);
@@ -259,7 +259,7 @@ fun[] numeric_edges(): int = {
 
 // Text: empties, misses, and the difference between canonical equivalence and
 // case folding -- `same_text` normalises, `search_key` also folds.
-fun[] text_edges(): int = {
+pro[] text_edges(): int = {
     var[mut] bad: int = 0;
     bad = bad + want("is_empty yes", std::fmt::bol_to_str(std::strn::is_empty("")), "true");
     bad = bad + want("is_empty no", std::fmt::bol_to_str(std::strn::is_empty(" ")), "false");
@@ -310,7 +310,7 @@ fun[] show_str(values: vec[str]): str = {
 
 // Maps keep key order, and the flat JSON codec survives a value that needs
 // escaping and one that is empty.
-fun[] map_and_json(): int = {
+pro[] map_and_json(): int = {
     var[mut] bad: int = 0;
     var[mut] ages: map[str, int] = {};
     ages.insert("ada", 36);
@@ -349,7 +349,7 @@ fun[] map_and_json(): int = {
 
 // A pure generator: reproducible from a seed, half-open in range, and a shuffle
 // that is a permutation rather than a resample.
-fun[] random_invariants(): int = {
+pro[] random_invariants(): int = {
     var[mut] bad: int = 0;
     var a: std::rand::Draw = std::rand::next(std::rand::seeded(12345));
     var b: std::rand::Draw = std::rand::next(std::rand::seeded(12345));
@@ -405,7 +405,7 @@ fun[] random_invariants(): int = {
 };
 
 // The streaming file surface, against a real temp file that is removed after.
-fun[] file_surface(): int = {
+pro[] file_surface(): int = {
     var[mut] bad: int = 0;
     var path: str = std::fs::temp_path("fol_std_checks");
     bad = bad + want("temp_path is not empty", std::fmt::bol_to_str(.len(path) > 0), "true");
@@ -448,7 +448,7 @@ fun[] file_surface(): int = {
 
 // A supervised child and the shared-counter surface. The clock check asserts
 // only year and month, which no timezone offset can move for this instant.
-fun[] process_and_clock(): int = {
+pro[] process_and_clock(): int = {
     var[mut] bad: int = 0;
     var missing: str = std::fs::read_file("/nonexistent/fol/std/checks");
     bad = bad + want("not_found after a miss", std::fmt::bol_to_str(std::os::not_found()), "true");
@@ -498,7 +498,7 @@ fun[] process_and_clock(): int = {
 // Parsing hostile text must answer, never fault: a parser that panics on bad
 // input is a denial of service. `parse` is lenient by contract, so this asserts
 // survival and the two documented signals, not rejection.
-fun[] survives(name: str, text: str): int = {
+pro[] survives(name: str, text: str): int = {
     var doc: std::jsondoc::Doc = std::jsondoc::parse(text);
     var kind: int = std::jsondoc::kind_of([bor]doc, 0);
     // Every kind is either a real one or the -1 "nothing parsed" sentinel.
@@ -512,7 +512,7 @@ fun[] survives(name: str, text: str): int = {
     }
 };
 
-fun[] json_is_robust(): int = {
+pro[] json_is_robust(): int = {
     var[mut] bad: int = 0;
     bad = bad + survives("empty", "");
     bad = bad + survives("open brace", "{");
@@ -547,7 +547,7 @@ fun[] json_is_robust(): int = {
 
 // Decoders are handed hostile bytes by definition. None of these may fault, and
 // the two that document an all-or-nothing contract must honour it.
-fun[] decoders_are_robust(): int = {
+pro[] decoders_are_robust(): int = {
     var[mut] bad: int = 0;
     bad = bad + want_int("base64 rejects non-alphabet", .len(std::codec::base64_decode("!!!!")), 0);
     bad = bad + want_int("base64 rejects padding in the middle",
@@ -574,7 +574,7 @@ fun[] decoders_are_robust(): int = {
 
 // Text routines are what a program points at untrusted input, so an index past
 // the end must answer rather than fault. `byte_at` reports -1; `sub` clamps.
-fun[] text_boundaries_are_safe(): int = {
+pro[] text_boundaries_are_safe(): int = {
     var[mut] bad: int = 0;
     bad = bad + want_int("byte_at past the end", std::strn::byte_at("abc", 99), 0 - 1);
     bad = bad + want_int("byte_at negative", std::strn::byte_at("abc", 0 - 1), 0 - 1);
@@ -599,7 +599,7 @@ fun[] nested_json(depth: int): str = {
 // Building the tree recurses once per level, so an unbounded document used to
 // overflow the stack and ABORT the process -- which no caller can catch, and
 // which is worse than the faulting parser the leniency exists to avoid.
-fun[] deep_nesting_is_refused_not_fatal(): int = {
+pro[] deep_nesting_is_refused_not_fatal(): int = {
     var[mut] bad: int = 0;
     var at_cap: std::jsondoc::Doc = std::jsondoc::parse(nested_json(512));
     bad = bad + want_int("at the cap it still parses",
@@ -625,7 +625,7 @@ fun[] deep_nesting_is_refused_not_fatal(): int = {
 // A handle that has been closed, or never existed, must fail safely rather than
 // reach whatever now occupies its slot. Use-after-close is a vulnerability class,
 // not a style question, so every one of these is pinned.
-fun[] stale_handles_fail_safely(): int = {
+pro[] stale_handles_fail_safely(): int = {
     var[mut] bad: int = 0;
     var path: str = std::fs::temp_path("fol_stale_handle");
     var made: int = std::fs::write_atomic(path, "hello");
@@ -660,7 +660,7 @@ fun[] stale_handles_fail_safely(): int = {
 };
 
 // IEEE-754 corners, and the arithmetic identities that hide a division by zero.
-fun[] numeric_corners(): int = {
+pro[] numeric_corners(): int = {
     var[mut] bad: int = 0;
     var zero: flt = 0.0;
     var nan: flt = zero / zero;
@@ -700,7 +700,7 @@ fun[] numeric_corners(): int = {
 // byte world (`len`, `sub`, `byte_at`) and the char world (`str_char_len`,
 // `str_width`) are deliberately separate; `sub` snaps to boundaries so it can
 // never produce invalid UTF-8.
-fun[] unicode_is_never_split(): int = {
+pro[] unicode_is_never_split(): int = {
     var[mut] bad: int = 0;
     var jp: str = "日本語";
     bad = bad + want_int("three CJK characters are nine bytes", .len(jp), 9);

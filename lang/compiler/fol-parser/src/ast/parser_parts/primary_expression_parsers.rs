@@ -447,6 +447,14 @@ impl AstParser {
             return Ok(self.attach_leading_comments(operand, leading_comments));
         }
 
+        if matches!(
+            token.key(),
+            KEYWORD::Keyword(BUILDIN::All) | KEYWORD::Keyword(BUILDIN::Exi)
+        ) {
+            let node = self.parse_quantified(tokens)?;
+            return Ok(self.attach_leading_comments(node, leading_comments));
+        }
+
         let node = if matches!(
             token.key(),
             KEYWORD::Keyword(BUILDIN::If) | KEYWORD::Keyword(BUILDIN::When)
@@ -459,8 +467,6 @@ impl AstParser {
             self.parse_pipe_lambda_expr(tokens)?
         } else if matches!(token.key(), KEYWORD::Keyword(BUILDIN::Fun)) {
             self.parse_anonymous_fun_expr(tokens)?
-        } else if matches!(token.key(), KEYWORD::Keyword(BUILDIN::Log)) {
-            self.parse_anonymous_log_expr(tokens)?
         } else if matches!(token.key(), KEYWORD::Keyword(BUILDIN::Pro)) {
             self.parse_anonymous_pro_expr(tokens)?
         } else if matches!(token.key(), KEYWORD::Symbol(SYMBOL::CurlyO)) {
@@ -474,7 +480,7 @@ impl AstParser {
             self.parse_shorthand_anonymous_fun_expr(tokens)?
         } else if matches!(token.key(), KEYWORD::Symbol(SYMBOL::RoundO)) {
             let _ = tokens.bump();
-            let inner = self.parse_logical_expression(tokens)?;
+            let inner = self.parse_proposition(tokens)?;
             let inner = self.attach_trailing_comments(
                 inner,
                 self.collect_comments_before(tokens, |key| {

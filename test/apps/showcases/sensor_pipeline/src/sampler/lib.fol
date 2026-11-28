@@ -10,7 +10,7 @@ use sensors: loc = {"../sensors"};
 // Hand one reading to the collector. A send yields a must-handle `err[T]` whose
 // present branch owns the payload nobody will ever receive, so a `false` answer
 // means the collector is already gone.
-fun[exp] emit(out: chn[tx, sensors::Reading], reading: sensors::Reading): bol = {
+pro[exp] emit(out: chn[tx, sensors::Reading], reading: sensors::Reading): bol = {
     var[mut] accepted: bol = true;
     var sent: err[sensors::Reading] = reading | out;
     when (sent) {
@@ -34,7 +34,7 @@ fun[exp] emit(out: chn[tx, sensors::Reading], reading: sensors::Reading): bol = 
 //
 // Returns the number of faults this sensor raised, which a bare spawn discards;
 // it exists so the routine is still meaningful when called synchronously.
-fun[exp] run_sensor(
+pro[exp] run_sensor(
     out: chn[tx, sensors::Reading],
     faults: chn[tx, int],
     index: int,

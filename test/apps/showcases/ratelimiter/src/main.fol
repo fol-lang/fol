@@ -22,7 +22,7 @@ use clock: loc = {"clock"};
 use tasks: loc = {"tasks"};
 use report: loc = {"report"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var limiter: mux[bucket::Bucket] = {
         capacity = 10,
         tokens = 10,

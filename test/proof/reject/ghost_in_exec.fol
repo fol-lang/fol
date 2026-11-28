@@ -1,0 +1,9 @@
+// expect: V1001
+// Exec code may not call a ghost function: it is erased before lowering.
+
+fun[gho] twice(n: nat): nat = n + n;
+
+pro[] main(): int = {
+    var doubled: int = twice(2);
+    return doubled;
+};

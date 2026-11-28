@@ -42,7 +42,7 @@ fun[exp] lower(byte: int): int = {
 
 // A CSI sequence is ESC '[' final. The two follow-up bytes are read with a
 // short deadline so a bare ESC (nothing follows it) still reads as quit.
-fun[exp] escape_tail(): int = {
+pro[exp] escape_tail(): int = {
     var bracket: int = std::io::read_key_ms(20);
     when (bracket) {
         is (91) {
@@ -62,7 +62,7 @@ fun[exp] escape_tail(): int = {
 // Wait up to `budget_ms` for one command. Returns `key.IDLE` when the deadline
 // passes with nothing typed and `key.CLOSED` once the input stream ends, which
 // is how a piped run terminates instead of spinning.
-fun[exp] poll(budget_ms: int): int = {
+pro[exp] poll(budget_ms: int): int = {
     var raw: int = std::io::read_key_ms(budget_ms);
     when (raw) {
         is (-2) { return key.IDLE; }

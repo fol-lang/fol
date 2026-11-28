@@ -2113,7 +2113,7 @@ mod tests {
         assert!(summary
             .details
             .iter()
-            .any(|detail| detail == "corpus_files=14"));
+            .any(|detail| detail == "corpus_files=16"));
         assert!(summary
             .details
             .iter()

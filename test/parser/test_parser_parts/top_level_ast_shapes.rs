@@ -51,24 +51,6 @@ fn test_top_level_pro_stays_a_single_root_declaration() {
 }
 
 #[test]
-fn test_top_level_log_stays_a_single_root_declaration() {
-    let declarations = parse_program_declarations("test/parser/simple_log.fol");
-
-    assert_eq!(
-        declarations.len(),
-        1,
-        "Top-level logical fixture should no longer leak body statements into Program.declarations"
-    );
-    assert!(
-        matches!(
-            &declarations[0],
-            AstNode::LogDecl { name, body, .. } if name == "dating" && body.len() == 1
-        ),
-        "The only root node should be the authoritative logical declaration"
-    );
-}
-
-#[test]
 fn test_type_member_routines_stay_nested_and_do_not_leak_to_root() {
     let declarations = parse_program_declarations("test/parser/simple_typ_record_methods.fol");
 
@@ -91,11 +73,7 @@ fn test_type_member_routines_stay_nested_and_do_not_leak_to_root() {
                 matches!(fields.get("brand"), Some(FolType::Named { name, .. }) if name == "str"),
                 "Record field should remain on the type definition"
             );
-            assert_eq!(
-                members.len(),
-                3,
-                "All three routine members should stay nested"
-            );
+            assert_eq!(members.len(), 2, "Both routine members should stay nested");
             assert!(members.iter().any(|member| matches!(
                 member,
                 AstNode::FunDecl { name, .. } if name == "getBrand"
@@ -103,10 +81,6 @@ fn test_type_member_routines_stay_nested_and_do_not_leak_to_root() {
             assert!(members.iter().any(|member| matches!(
                 member,
                 AstNode::ProDecl { name, .. } if name == "reset"
-            )));
-            assert!(members.iter().any(|member| matches!(
-                member,
-                AstNode::LogDecl { name, .. } if name == "ready"
             )));
         }
         other => panic!("Expected record type declaration, got {:?}", other),

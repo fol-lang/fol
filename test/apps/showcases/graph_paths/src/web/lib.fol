@@ -7,22 +7,22 @@ use task: loc = {"../task"};
 // leaves-first, and every strong edge points at an already-allocated node.
 
 typ[exp] Web: rec = {
-    all: vec[task::Handle],
+    tasks: vec[task::Handle],
 };
 
 fun[exp] size(web: Web): int = {
-    return .len(web.all);
+    return .len(web.tasks);
 };
 
 fun[exp] node_at(web: Web, index: int): task::Handle = {
-    return web.all[index];
+    return web.tasks[index];
 };
 
 // Linear scan by name; the web is small and identity is the string label.
 fun[exp] find(web: Web, name: str): int = {
     ~var index: int = 0;
-    loop(index < .len(web.all)) {
-        when(task::task_name(web.all[index]) == name) {
+    loop(index < .len(web.tasks)) {
+        when(task::task_name(web.tasks[index]) == name) {
             * { return index; }
         };
         index = index + 1;
@@ -30,7 +30,7 @@ fun[exp] find(web: Web, name: str): int = {
     return 0 - 1;
 };
 
-fun[exp] sample(): Web = {
+pro[exp] sample(): Web = {
     var root_value: task::Task = {
         name = "toolchain",
         cost = 1,
@@ -91,7 +91,7 @@ fun[exp] sample(): Web = {
     var app: ptr[shared, task::Task] = [ref]app_value;
 
     return {
-        all = {
+        tasks = {
             { cell = root },
             { cell = libc },
             { cell = zlib },

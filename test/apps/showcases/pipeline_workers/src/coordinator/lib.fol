@@ -34,7 +34,7 @@ fun[exp] empty(): Tally = {
 // Fold one report into the guarded tally. `state` is a `mux[Tally]` handle, so
 // the mutation happens under an explicit lock and the guard is released before
 // the routine returns.
-fun[exp] absorb(state: mux[Tally], report: worker::Report): int = {
+pro[exp] absorb(state: mux[Tally], report: worker::Report): int = {
     state.lock();
     state.jobs = state.jobs + 1;
     state.cost = state.cost + report.cost;
@@ -56,7 +56,7 @@ fun[exp] absorb(state: mux[Tally], report: worker::Report): int = {
 // sender endpoint, so it doubles as the pipeline's join point for results. The
 // whole `chn[T]` is moved in, not a `chn[rx, T]` endpoint: iterating an
 // extracted endpoint blocks forever while its channel binding still exists.
-fun[exp] drain(state: mux[Tally], inbox: chn[worker::Report]): Tally = {
+pro[exp] drain(state: mux[Tally], inbox: chn[worker::Report]): Tally = {
     var[mut] last: int = 0;
     for (report in inbox[rx]) {
         last = absorb(state, report);
@@ -67,7 +67,7 @@ fun[exp] drain(state: mux[Tally], inbox: chn[worker::Report]): Tally = {
 // Read the finished tally out through the guard-VALUE surface: locking a
 // borrowed handle yields a named `var[mut, bor]` guard, and the copy is built
 // from the guarded fields rather than from the guarded value as a whole.
-fun[exp] snapshot(state: mux[Tally]): Tally = {
+pro[exp] snapshot(state: mux[Tally]): Tally = {
     var[mut, bor] guard: Tally = ([bor]state).lock();
     var copy: Tally = {
         jobs = guard.jobs,
@@ -89,7 +89,7 @@ fun[exp] snapshot(state: mux[Tally]): Tally = {
 // actually started. The alert and control streams are drained together under a
 // single `select`, which is the point of the exercise: they are independent
 // sources and neither one blocks the other.
-fun[exp] run_batch(slots: int): Tally = {
+pro[exp] run_batch(slots: int): Tally = {
     var progress: queue::Progress = queue::fresh();
     return execute([mov]progress, slots);
 };
@@ -97,7 +97,7 @@ fun[exp] run_batch(slots: int): Tally = {
 // The shared progress counter arrives as a `mux[Progress]` handle so it can be
 // handed to every spawned shard: a task boundary may receive the handle while
 // this routine keeps running, and each task acquires its own guard.
-fun[exp] execute(progress: mux[queue::Progress], slots: int): Tally = {
+pro[exp] execute(progress: mux[queue::Progress], slots: int): Tally = {
     var results: chn[worker::Report];
     var alerts: chn[int];
     var control: chn[int];
@@ -161,7 +161,7 @@ fun[exp] compose(
 
 // The one-shot result of the pipeline. The eventual crosses a routine
 // signature, so its parent-scope lifetime `L` is spelled on both sides.
-fun[exp] summarize(L: lif)(
+pro[exp] summarize(L: lif)(
     jobs: int,
     cost: int,
     peak: int,

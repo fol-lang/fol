@@ -31,7 +31,11 @@ pub(crate) fn refine_channel_parameters(typed: &mut TypedProgram) -> Result<(), 
             continue;
         }
         let source_unit = SourceUnitId(source_index);
-        for item in &unit.items {
+        for item in unit
+            .items
+            .iter()
+            .filter(|item| !item.node.is_erased_declaration())
+        {
             collect_routines(typed, &resolved, source_unit, &item.node, &mut routines)?;
         }
     }
@@ -125,7 +129,11 @@ pub(crate) fn validate_endpoint_lifecycles(typed: &TypedProgram) -> Result<(), T
             continue;
         }
         let source_unit = SourceUnitId(source_index);
-        for item in &unit.items {
+        for item in unit
+            .items
+            .iter()
+            .filter(|item| !item.node.is_erased_declaration())
+        {
             collect_routines(typed, resolved, source_unit, &item.node, &mut routines)?;
         }
     }
@@ -153,15 +161,6 @@ fn collect_routines(
             ..
         }
         | AstNode::ProDecl {
-            syntax_id,
-            name,
-            receiver_type,
-            params,
-            body,
-            inquiries,
-            ..
-        }
-        | AstNode::LogDecl {
             syntax_id,
             name,
             receiver_type,
@@ -238,15 +237,12 @@ fn collect_nested_routines(
     routines: &mut Vec<RoutineInfo>,
 ) -> Result<(), TypecheckError> {
     let node = strip_comments(node);
-    if matches!(
-        node,
-        AstNode::FunDecl { .. } | AstNode::ProDecl { .. } | AstNode::LogDecl { .. }
-    ) {
+    if matches!(node, AstNode::FunDecl { .. } | AstNode::ProDecl { .. }) {
         return collect_routines(typed, resolved, source_unit, node, routines);
     }
     if matches!(
         node,
-        AstNode::AnonymousFun { .. } | AstNode::AnonymousPro { .. } | AstNode::AnonymousLog { .. }
+        AstNode::AnonymousFun { .. } | AstNode::AnonymousPro { .. }
     ) {
         return Ok(());
     }
@@ -801,11 +797,6 @@ fn validate_endpoint_node(
             syntax_id,
             captures,
             ..
-        }
-        | AstNode::AnonymousLog {
-            syntax_id,
-            captures,
-            ..
         } => {
             let capture_scope = syntax_id
                 .and_then(|syntax_id| resolved.scope_for_syntax(syntax_id))
@@ -962,11 +953,6 @@ fn first_full_channel_use<'a>(
             ..
         }
         | AstNode::AnonymousPro {
-            syntax_id,
-            captures,
-            ..
-        }
-        | AstNode::AnonymousLog {
             syntax_id,
             captures,
             ..
@@ -1159,9 +1145,9 @@ fn is_routine_node(node: &AstNode) -> bool {
         AstNode::FunDecl { .. }
             | AstNode::ProDecl { .. }
             | AstNode::LogDecl { .. }
+            | AstNode::ThmDecl { .. }
             | AstNode::AnonymousFun { .. }
             | AstNode::AnonymousPro { .. }
-            | AstNode::AnonymousLog { .. }
     )
 }
 

@@ -1053,7 +1053,7 @@ fun[exp] span_analysis(): seq[str] = {
     return {span_describe(s1), span_describe(s2), span_describe(s3), span_describe(s4)};
 };
 
-fun[exp] collections_smoke_test(): int = {
+pro[exp] collections_smoke_test(): int = {
     var s: Stack = create_sample_stack();
     var q: Queue = create_sample_queue();
     var r: Registry = create_sample_registry();

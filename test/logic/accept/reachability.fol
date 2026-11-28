@@ -1,0 +1,37 @@
+// expect: exit 0
+// Transitive closure over a runtime edge relation, including a cycle, which
+// must terminate.
+
+log reach(edges: rel[int, int]; a, b: int) = {
+    edges(a, b);
+    exi m: int, edges(a, m) and reach(edges, m, b);
+};
+
+pro[] main(): int = {
+    var[mut] edges: rel[int, int] = {};
+    edges.add(1, 2);
+    edges.add(2, 3);
+    edges.add(3, 4);
+    edges.add(5, 6);
+    var[mut] failures: int = 0;
+    if (reach(edges, 1, 4)) {
+    } else {
+        failures = failures + 1;
+    };
+    if (reach(edges, 1, 6)) {
+        failures = failures + 1;
+    } else {
+    };
+    var forward: set[int] = reach(edges, 1, _);
+    if (.len(forward) == 3) {
+    } else {
+        failures = failures + 1;
+    };
+    edges.add(4, 1);
+    var around: set[int] = reach(edges, 1, _);
+    if (.len(around) == 4) {
+    } else {
+        failures = failures + 1;
+    };
+    return failures;
+};

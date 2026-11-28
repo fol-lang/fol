@@ -4,7 +4,7 @@ use crate::{
 };
 use fol_parser::ast::{AstNode, LoopCondition, WhenCase};
 
-use super::super::scope::insert_local_symbol;
+use super::super::scope::{insert_local_symbol, insert_local_symbol_with_origin};
 use super::RoutineContext;
 
 // These parameters mirror the statement AST fields plus resolver context.
@@ -49,6 +49,39 @@ pub fn traverse_when_node(
                     body,
                     routine_context,
                 )?;
+            }
+            WhenCase::Is {
+                value: AstNode::Pattern(pattern),
+                body,
+            } => {
+                // Every bare name in a ghost constructor pattern is bound for
+                // the arm body; constructor names resolve in the elaborator.
+                let arm_scope = program.add_scope(ScopeKind::Block, scope_id, source_unit_id);
+                for (name, syntax_id) in pattern.names() {
+                    let origin = syntax_id
+                        .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
+                        .cloned();
+                    insert_local_symbol_with_origin(
+                        program,
+                        source_unit_id,
+                        arm_scope,
+                        name,
+                        SymbolKind::Parameter,
+                        format!("symbol#{}", fol_types::canonical_identifier_key(name)),
+                        origin,
+                    )?;
+                }
+                for statement in body {
+                    super::traverse_node(
+                        session,
+                        program,
+                        source_unit_id,
+                        arm_scope,
+                        statement,
+                        false,
+                        routine_context,
+                    )?;
+                }
             }
             WhenCase::Is { value, body }
             | WhenCase::In { range: value, body }

@@ -33,7 +33,7 @@ typ[exp] Card: rec = {
     cell: ptr[shared, Sku],
 };
 
-fun[exp] publish(code: str, unit_price: int): Card = {
+pro[exp] publish(code: str, unit_price: int): Card = {
     var body: Sku = { code = code, unit_price = unit_price, generation = 0 };
     return { cell = [ref]body };
 };

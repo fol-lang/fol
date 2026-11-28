@@ -156,7 +156,7 @@ fn ref_deref_unary_operators_reject_at_typecheck() {
 #[test]
 fn move_only_unique_pointer_deref_lowers_as_consuming() {
     let workspace = lower_fixture_workspace(
-        "fun[] main(): int = {\n\
+        "pro[] main(): int = {\n\
              var seed: int = 7;\n\
              var inner: ptr[int] = [ref]seed;\n\
              var outer: ptr[ptr[int]] = [ref]inner;\n\
@@ -192,7 +192,7 @@ fn borrowed_pointer_deref_lowers_as_observation() {
         "fun[] read(pointer[bor]: ptr[int]): int = {\n\
              return [drf]pointer;\n\
          };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              var seed: int = 7;\n\
              var pointer: ptr[int] = [ref]seed;\n\
              return read([bor]pointer);\n\

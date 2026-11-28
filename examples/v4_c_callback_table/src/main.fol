@@ -13,12 +13,12 @@
 use std: pkg = {"std"};
 use pt: pkg = {"path"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var total: i32 = pt::path_walk(3,
-        fun(to: pt::path_point[bor]): i32 = {
+        pro(to: pt::path_point[bor]): i32 = {
             return pt::path_point_x(to);
         },
-        fun(from: pt::path_point[bor], to: pt::path_point[bor]): i32 = {
+        pro(from: pt::path_point[bor], to: pt::path_point[bor]): i32 = {
             return pt::path_point_x(to) - pt::path_point_x(from);
         });
     var marker: int = 1;

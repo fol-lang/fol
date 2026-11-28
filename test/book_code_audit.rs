@@ -398,3 +398,102 @@ fn every_fol_fence_parses_or_is_marked_as_design() {
         stale_markers.join("\n")
     );
 }
+
+/// The logicals chapter is implemented surface: its fences, read in order as
+/// one program, type-check and lower into the checked rule IR.
+#[test]
+fn the_logicals_chapter_type_checks_as_one_program() {
+    let root = repo_root();
+    let page = root.join("book/src/500_items/200_routines/400_logicals.md");
+    let text = std::fs::read_to_string(&page).expect("the logicals chapter should be readable");
+    let fences = fol_fences(&text);
+    assert!(
+        fences.iter().all(|(_, _, marked)| !marked),
+        "the logicals chapter is implemented; no fence may carry a design or fragment marker"
+    );
+    let program = fences
+        .iter()
+        .map(|(_, body, _)| body.as_str())
+        .collect::<Vec<_>>()
+        .join("\n\n");
+    let fixture = fol_testkit::TempFixture::new("fol_book_logicals");
+    std::fs::create_dir_all(fixture.path()).expect("fixture root");
+    let file = fixture.path().join("logicals.fol");
+    std::fs::write(&file, program).expect("the chapter program writes");
+    let mut stream = fol_stream::FileStream::from_file(file.to_str().expect("utf-8 path"))
+        .expect("the chapter program loads");
+    let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+    let syntax = fol_parser::ast::AstParser::new()
+        .parse_package(&mut lexer)
+        .expect("the chapter program parses");
+    let resolved = fol_resolver::resolve_package(syntax).expect("the chapter program resolves");
+    let typed = fol_typecheck::Typechecker::new()
+        .check_resolved_program(resolved)
+        .unwrap_or_else(|errors| panic!("the chapter program should type-check: {errors:#?}"));
+    let logic = typed
+        .logic()
+        .expect("the chapter's rule sets lower into the rule IR");
+    for name in ["grandparent", "ancestor", "lonely", "reach", "uncle"] {
+        assert!(
+            logic.checked().program().find(name).is_some(),
+            "the chapter's '{name}' should be a checked relation"
+        );
+    }
+}
+
+const UNCHECKED_MARKER: &str = "<!-- fol: unchecked -->";
+
+/// `fol code check` on `source` written to a scratch file: success and output.
+fn proofs_check(label: &str, source: &str) -> (bool, String) {
+    let temp = crate::fixture::TempFixture::new(&format!("book_proofs_{label}"));
+    std::fs::create_dir_all(temp.path()).expect("scratch directory");
+    let file = temp.join("chapter.fol");
+    std::fs::write(&file, source).expect("scratch source writes");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["--output", "plain", "code", "check"])
+        .arg(&file)
+        .current_dir(repo_root())
+        .output()
+        .expect("folc should run");
+    let text = format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    (output.status.success(), text)
+}
+
+/// Every fence of the Proofs chapter is one program whose theorems the kernel
+/// checks. A fence marked `<!-- fol: unchecked -->` names a surface the
+/// pipeline does not check yet and must still be refused, never accepted.
+#[test]
+fn the_proofs_chapter_checks_every_theorem() {
+    let page = repo_root().join("book/src/925_proofs/_index.md");
+    let text = std::fs::read_to_string(&page).expect("the Proofs chapter exists");
+    let lines: Vec<&str> = text.lines().collect();
+    let mut checked = Vec::new();
+    let mut unchecked = Vec::new();
+    for (line, body, marked) in fol_fences(&text) {
+        assert!(
+            !marked,
+            "925_proofs:{line}: proofs fences are checked, not design text"
+        );
+        let unchecked_marker = line >= 2 && lines[line - 2].trim() == UNCHECKED_MARKER;
+        if unchecked_marker {
+            unchecked.push((line, body));
+        } else {
+            checked.push(body);
+        }
+    }
+    assert!(checked.len() >= 5, "the chapter lost its proofs");
+    let program = checked.join("\n\n") + "\n";
+    let (ok, output) = proofs_check("checked", &program);
+    assert!(ok, "the Proofs chapter's theorems must check:\n{output}");
+    for (line, body) in unchecked {
+        let (ok, output) = proofs_check(&format!("unchecked_{line}"), &(body + "\n"));
+        assert!(
+            !ok,
+            "925_proofs:{line} is marked `{UNCHECKED_MARKER}` but now checks; drop the marker:\n{output}"
+        );
+    }
+}

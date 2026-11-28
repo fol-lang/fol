@@ -10,7 +10,7 @@
 use std: pkg = {"std"};
 use dig: pkg = {"digest"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var taken: vec[u8] = dig::digest_take(7);
     var shown: int = std::io::echo_int(0);
     return 0;

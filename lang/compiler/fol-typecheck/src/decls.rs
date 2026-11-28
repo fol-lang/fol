@@ -46,6 +46,10 @@ pub fn lower_declaration_signatures(typed: &mut TypedProgram) -> TypecheckResult
                 if is_type_decl_item(&item.node) != type_decls_only {
                     continue;
                 }
+                if item.node.is_erased_declaration() {
+                    mark_erased_item(typed, &resolved, source_unit_id, item);
+                    continue;
+                }
                 if let Err(error) =
                     lower_top_level_declaration(typed, &resolved, source_unit_id, item)
                 {
@@ -69,6 +73,33 @@ pub fn lower_declaration_signatures(typed: &mut TypedProgram) -> TypecheckResult
         Ok(())
     } else {
         Err(errors)
+    }
+}
+
+/// Records the top-level symbols a ghost or proof declaration introduced.
+fn mark_erased_item(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    source_unit_id: SourceUnitId,
+    item: &ParsedTopLevel,
+) {
+    let origin = resolved.syntax_index().origin(item.node_id);
+    let symbols = resolved
+        .symbols
+        .iter_with_ids()
+        .filter(|(_, symbol)| {
+            symbol.source_unit == source_unit_id
+                && symbol.mounted_from.is_none()
+                && symbol.origin.as_ref() == origin
+                && matches!(
+                    symbol.kind,
+                    SymbolKind::Routine | SymbolKind::Type | SymbolKind::Theorem
+                )
+        })
+        .map(|(symbol_id, _)| symbol_id)
+        .collect::<Vec<_>>();
+    for symbol_id in symbols {
+        typed.mark_erased_symbol(symbol_id);
     }
 }
 
@@ -409,18 +440,6 @@ fn lower_top_level_declaration(
             body,
             inquiries,
             ..
-        }
-        | AstNode::LogDecl {
-            syntax_id,
-            name,
-            generics,
-            receiver_type,
-            params,
-            return_type,
-            error_type,
-            body,
-            inquiries,
-            ..
         } => {
             let signature_scope = lower_named_routine_signature(
                 typed,
@@ -433,6 +452,7 @@ fn lower_top_level_declaration(
                 params,
                 return_type.as_ref(),
                 error_type.as_ref(),
+                matches!(item.node, AstNode::ProDecl { .. }),
             )?;
             reject_fun_finalizer(
                 typed,
@@ -462,6 +482,23 @@ fn lower_top_level_declaration(
                 source_unit_id,
                 signature_scope,
                 inquiries,
+            )?;
+        }
+        AstNode::LogDecl {
+            syntax_id,
+            name,
+            generics,
+            params,
+            ..
+        } => {
+            lower_log_signature(
+                typed,
+                resolved,
+                source_unit_id,
+                name,
+                *syntax_id,
+                generics,
+                params,
             )?;
         }
         AstNode::TypeDecl {
@@ -832,6 +869,11 @@ fn lower_top_level_declaration(
             }
             let mut required_routines = Vec::new();
             let mut required_fields = Vec::new();
+            // Laws are proof obligations: the prover checks them, not this pass.
+            let body: Vec<&AstNode> = body
+                .iter()
+                .filter(|member| !matches!(member, AstNode::ThmDecl { .. }))
+                .collect();
             match kind {
                 StandardKind::Protocol => {
                     for member in body {
@@ -865,9 +907,7 @@ fn lower_top_level_declaration(
                     // matching its AST shape.
                     for member in body {
                         match member {
-                            AstNode::FunDecl { .. }
-                            | AstNode::ProDecl { .. }
-                            | AstNode::LogDecl { .. } => {
+                            AstNode::FunDecl { .. } | AstNode::ProDecl { .. } => {
                                 let required = lower_protocol_standard_member(
                                     typed,
                                     resolved,
@@ -1098,18 +1138,6 @@ fn lower_nested_declarations_in_node(
             body,
             inquiries,
             ..
-        }
-        | AstNode::LogDecl {
-            syntax_id,
-            name,
-            generics,
-            receiver_type,
-            params,
-            return_type,
-            error_type,
-            body,
-            inquiries,
-            ..
         } => {
             let routine_scope = lower_named_routine_signature(
                 typed,
@@ -1122,6 +1150,7 @@ fn lower_nested_declarations_in_node(
                 params,
                 return_type.as_ref(),
                 error_type.as_ref(),
+                matches!(node, AstNode::ProDecl { .. }),
             )?;
             reject_fun_finalizer(
                 typed,
@@ -1156,15 +1185,6 @@ fn lower_nested_declarations_in_node(
             ..
         }
         | AstNode::AnonymousPro {
-            syntax_id,
-            params,
-            return_type,
-            error_type,
-            body,
-            inquiries,
-            ..
-        }
-        | AstNode::AnonymousLog {
             syntax_id,
             params,
             return_type,
@@ -1316,6 +1336,7 @@ fn lower_nested_declarations_in_node(
             syntax_id,
             condition,
             body,
+            ..
         } => {
             // Every loop body is a lexical scope. Iteration loops use that
             // same scope for their binder; condition loops use an ordinary
@@ -1457,6 +1478,121 @@ fn require_signature_eventual_lifetime(
     }
 }
 
+/// Types a `log` header: relation parameters are `rel[...]` input fact bases,
+/// every other parameter is a column, and the symbol's type is the relation
+/// the columns form.
+fn lower_log_signature(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    source_unit_id: SourceUnitId,
+    name: &str,
+    syntax_id: Option<SyntaxNodeId>,
+    generics: &[Generic],
+    params: &[Parameter],
+) -> Result<(), TypecheckError> {
+    let symbol_id = find_routine_symbol_id(resolved, source_unit_id, name, None, params)?;
+    let header_origin = syntax_id.and_then(|id| resolved.syntax_index().origin(id).cloned());
+    let located =
+        |kind: TypecheckErrorKind, message: String, origin: Option<SyntaxOrigin>| match origin
+            .or_else(|| header_origin.clone())
+        {
+            Some(origin) => TypecheckError::with_origin(kind, message, origin),
+            None => TypecheckError::new(kind, message),
+        };
+    if !generics.is_empty() {
+        return Err(located(
+            TypecheckErrorKind::Unsupported,
+            format!("logical '{name}' cannot be generic: relation columns have fixed types"),
+            None,
+        ));
+    }
+    let scope = syntax_id
+        .and_then(|id| resolved.scope_for_syntax(id))
+        .ok_or_else(|| internal_error("resolved logical scope disappeared", None))?;
+    let mut lowered = Vec::new();
+    let mut columns = Vec::new();
+    for param in params {
+        let origin = param
+            .syntax_id
+            .and_then(|id| resolved.syntax_index().origin(id).cloned());
+        if param.is_borrowable || param.is_mutex || param.is_variadic || param.default.is_some() {
+            return Err(located(
+                TypecheckErrorKind::InvalidInput,
+                format!(
+                    "parameter '{}' of logical '{name}' is a plain column or relation; options, defaults, and variadics do not apply",
+                    param.name
+                ),
+                origin,
+            ));
+        }
+        let type_id = lower_type(typed, resolved, scope, &param.param_type)?;
+        let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
+        let param_symbol = find_symbol_id_in_scope(
+            resolved,
+            source_unit_id,
+            scope,
+            &[SymbolKind::Parameter],
+            &param.name,
+        )?;
+        record_symbol_type(typed, param_symbol, type_id)?;
+        if matches!(
+            typed.type_table().get(apparent),
+            Some(CheckedType::Relation { .. })
+        ) {
+            lowered.push(crate::logic::LogParam::Relation {
+                symbol: param_symbol,
+                name: param.name.clone(),
+                type_id: apparent,
+            });
+            continue;
+        }
+        if crate::logic::column_type(typed.type_table(), apparent).is_none() {
+            return Err(located(
+                TypecheckErrorKind::LogicUnorderedColumn,
+                unordered_column_message(typed, type_id, &format!("column '{}'", param.name)),
+                origin,
+            ));
+        }
+        columns.push(apparent);
+        lowered.push(crate::logic::LogParam::Column {
+            symbol: param_symbol,
+            name: param.name.clone(),
+            type_id: apparent,
+        });
+    }
+    let relation_type = typed
+        .type_table_mut()
+        .intern(CheckedType::Relation { columns });
+    record_symbol_type(typed, symbol_id, relation_type)?;
+    typed.record_log_signature(
+        symbol_id,
+        crate::logic::LogSignature {
+            name: name.to_string(),
+            params: lowered,
+            relation_type,
+        },
+    );
+    Ok(())
+}
+
+/// The Q1006 message for a type that cannot be a relation column.
+pub(crate) fn unordered_column_message(
+    typed: &TypedProgram,
+    type_id: CheckedTypeId,
+    role: &str,
+) -> String {
+    let rendered = typed.type_table().render_type(type_id);
+    if checked_type_blocks_ordering(typed, type_id, &mut std::collections::BTreeSet::new()) {
+        format!(
+            "{role} has type '{rendered}', which does not satisfy 'ord'; relation columns need a total order"
+        )
+    } else {
+        format!(
+            "{role} has type '{rendered}', which is not an ordered scalar; relation columns are 'int' widths up to 64 bits and 'i128', 'bol', 'chr', or 'str'"
+        )
+    }
+}
+
 // Signature lowering receives the routine AST fields alongside its semantic
 // context; bundling them would duplicate the parser's routine representation.
 #[allow(clippy::too_many_arguments)]
@@ -1471,8 +1607,12 @@ fn lower_named_routine_signature(
     params: &[fol_parser::ast::Parameter],
     return_type: Option<&FolType>,
     error_type: Option<&FolType>,
+    procedure: bool,
 ) -> Result<ScopeId, TypecheckError> {
     let symbol_id = find_routine_symbol_id(resolved, source_unit_id, name, receiver_type, params)?;
+    if let Some(symbol) = typed.typed_symbol_mut(symbol_id) {
+        symbol.is_procedure = procedure;
+    }
     let signature_scope = syntax_id
         .and_then(|id| resolved.scope_for_syntax(id))
         .or_else(|| resolved.symbol(symbol_id).map(|symbol| symbol.scope))
@@ -1611,6 +1751,7 @@ fn lower_named_routine_signature(
             return_type: lowered_return,
             error_type: lowered_error,
             env_lifetime: false,
+            procedure,
         }));
     record_symbol_generic_constraints(typed, symbol_id, generic_constraints)?;
     record_symbol_type(typed, symbol_id, routine_type)?;
@@ -1660,19 +1801,6 @@ fn lower_protocol_standard_member(
             body,
             inquiries,
             ..
-        }
-        | AstNode::LogDecl {
-            name,
-            syntax_id,
-            generics,
-            receiver_type,
-            captures,
-            params,
-            return_type,
-            error_type,
-            body,
-            inquiries,
-            ..
         } => {
             let _ = (generics, receiver_type, captures);
             let has_default_body = !body.is_empty() || !inquiries.is_empty();
@@ -1695,7 +1823,11 @@ fn lower_protocol_standard_member(
                 params,
                 return_type.as_ref(),
                 error_type.as_ref(),
+                matches!(member, AstNode::ProDecl { .. }),
             )?;
+            if let Some(symbol) = typed.typed_symbol_mut(symbol_id) {
+                symbol.is_procedure = matches!(member, AstNode::ProDecl { .. });
+            }
             let signature = typed
                 .typed_symbol(symbol_id)
                 .and_then(|symbol| symbol.declared_type)
@@ -1922,6 +2054,9 @@ fn check_standard_conformance(
         }
         let source_unit_id = SourceUnitId(source_unit_index);
         for item in &source_unit.items {
+            if item.node.is_erased_declaration() {
+                continue;
+            }
             let AstNode::TypeDecl {
                 name,
                 explicit_contracts,
@@ -2904,7 +3039,10 @@ fn contains_generic_param_where(
         Some(CheckedType::Error { inner }) => {
             inner.is_some_and(|inner| contains_generic_param_where(typed, predicate, inner))
         }
-        Some(CheckedType::Set { member_types }) => member_types
+        Some(CheckedType::Set { member_types })
+        | Some(CheckedType::Relation {
+            columns: member_types,
+        }) => member_types
             .iter()
             .any(|member| contains_generic_param_where(typed, predicate, *member)),
         Some(CheckedType::Map {
@@ -3220,6 +3358,38 @@ fn lower_type_inner(
             }
             lower_type(typed, resolved, scope_id, inner)
         }
+        FolType::Relation { columns } => {
+            reject_heap_backed_type_in_core(typed, resolved, typ, "rel[...]", None)?;
+            let mut lowered = Vec::with_capacity(columns.len());
+            for (index, column) in columns.iter().enumerate() {
+                let column_type = lower_type(typed, resolved, scope_id, column)?;
+                let apparent = crate::exprs::helpers::apparent_type_id(typed, column_type)?;
+                if crate::logic::column_type(typed.type_table(), apparent).is_none() {
+                    let message = unordered_column_message(
+                        typed,
+                        column_type,
+                        &format!("relation column {index}"),
+                    );
+                    return Err(
+                        match type_origin(resolved, column).or_else(|| type_origin(resolved, typ)) {
+                            Some(origin) => TypecheckError::with_origin(
+                                TypecheckErrorKind::LogicUnorderedColumn,
+                                message,
+                                origin,
+                            ),
+                            None => TypecheckError::new(
+                                TypecheckErrorKind::LogicUnorderedColumn,
+                                message,
+                            ),
+                        },
+                    );
+                }
+                lowered.push(apparent);
+            }
+            Ok(typed
+                .type_table_mut()
+                .intern(CheckedType::Relation { columns: lowered }))
+        }
         FolType::ChannelSender { element_type } => {
             // `chn[tx, T]` names a first-class, clone-capable sender endpoint
             // value (V3_MEM §8.2). Like channels, it requires hosted std.
@@ -3421,6 +3591,7 @@ fn lower_type_inner(
             params,
             return_type,
             env_lifetime,
+            procedure,
         } => {
             // §5.3: the environment lifetime must name a declared generic
             // parameter (`L: lif`) reachable from this signature scope.
@@ -3467,6 +3638,7 @@ fn lower_type_inner(
                     return_type: lowered_return,
                     error_type: None,
                     env_lifetime: env_lifetime.is_some(),
+                    procedure: *procedure,
                 })))
         }
         unsupported => Err(unsupported_type_error(
@@ -3926,6 +4098,7 @@ fn checked_type_references_symbol(
         CheckedType::Set { member_types } => {
             member_types.iter().any(|member| refers(*member, visited))
         }
+        CheckedType::Relation { .. } => false,
         CheckedType::Map {
             key_type,
             value_type,
@@ -4011,6 +4184,7 @@ pub(crate) fn checked_type_blocks_ordering(
         CheckedType::Set { member_types } => {
             member_types.iter().any(|member| blocks(*member, visited))
         }
+        CheckedType::Relation { columns } => columns.iter().any(|column| blocks(*column, visited)),
         CheckedType::Map {
             key_type,
             value_type,
@@ -4130,8 +4304,10 @@ pub(crate) fn substitute_generic_checked_type(
         }
         // A foreign handle carries no type parameter, so substitution is
         // identity: `Widget` is `Widget` under every binding.
+        // Relation columns are concrete ordered scalars.
         CheckedType::Declared { .. }
         | CheckedType::ForeignHandle { .. }
+        | CheckedType::Relation { .. }
         | CheckedType::Builtin(_) => Ok(type_id),
         CheckedType::Array { element_type, size } => {
             let element_type =
@@ -4349,6 +4525,7 @@ pub(crate) fn substitute_generic_checked_type(
                     return_type,
                     error_type,
                     env_lifetime: signature.env_lifetime,
+                    procedure: signature.procedure,
                 })))
         }
     }
@@ -5041,6 +5218,15 @@ pub(crate) fn type_is_known_non_copy(
             let inner = *inner;
             type_is_known_non_copy(typed, inner)?
         }
+        // A relation copies exactly when every column does.
+        Some(CheckedType::Relation { columns }) => {
+            let columns = columns.clone();
+            let mut any = false;
+            for column in columns {
+                any |= type_is_known_non_copy(typed, column)?;
+            }
+            any
+        }
         _ => false,
     })
 }
@@ -5099,7 +5285,10 @@ fn type_transitively_non_thread_safe(
         | Some(CheckedType::Optional {
             inner: element_type,
         }) => nested.push(*element_type),
-        Some(CheckedType::Set { member_types }) => nested.extend(member_types.iter().copied()),
+        Some(CheckedType::Set { member_types })
+        | Some(CheckedType::Relation {
+            columns: member_types,
+        }) => nested.extend(member_types.iter().copied()),
         Some(CheckedType::Map {
             key_type,
             value_type,
@@ -5266,7 +5455,10 @@ fn type_transitively_non_clone(
         | Some(CheckedType::Optional {
             inner: element_type,
         }) => nested.push(*element_type),
-        Some(CheckedType::Set { member_types }) => nested.extend(member_types.iter().copied()),
+        Some(CheckedType::Set { member_types })
+        | Some(CheckedType::Relation {
+            columns: member_types,
+        }) => nested.extend(member_types.iter().copied()),
         Some(CheckedType::Map {
             key_type,
             value_type,
@@ -5421,9 +5613,7 @@ fn unsupported_v1_decl_with_origin(
         AstNode::VarDecl { options, .. } | AstNode::LabDecl { options, .. } => {
             unsupported_binding_surface_message(options)
         }
-        AstNode::FunDecl { params, .. }
-        | AstNode::ProDecl { params, .. }
-        | AstNode::LogDecl { params, .. } => {
+        AstNode::FunDecl { params, .. } | AstNode::ProDecl { params, .. } => {
             unsupported_routine_param_surface_message(params, model)
         }
         AstNode::TypeDecl { options, .. }
@@ -5432,6 +5622,12 @@ fn unsupported_v1_decl_with_origin(
                 .any(|option| matches!(option, TypeOption::Extension)) =>
         {
             Some("type extension declarations are planned for a future release")
+        }
+        AstNode::TypeDecl {
+            type_def: TypeDefinition::Entry { variant_meta, .. },
+            ..
+        } if variant_meta.values().any(|meta| !meta.fields.is_empty()) => {
+            Some("constructor fields on entry variants belong to ghost types; declare the type 'typ[gho]'")
         }
         AstNode::DefDecl { .. } => {
             Some("definition/meta declarations are planned for a future release")

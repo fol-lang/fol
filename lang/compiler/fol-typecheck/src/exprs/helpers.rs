@@ -111,7 +111,10 @@ pub(crate) fn type_embeds_full_channel(typed: &TypedProgram, type_id: CheckedTyp
                 | Some(CheckedType::Sequence { element_type }) => {
                     embeds(typed, *element_type, false, visiting)
                 }
-                Some(CheckedType::Set { member_types }) => member_types
+                Some(CheckedType::Set { member_types })
+                | Some(CheckedType::Relation {
+                    columns: member_types,
+                }) => member_types
                     .iter()
                     .any(|member| embeds(typed, *member, false, visiting)),
                 Some(CheckedType::Map {
@@ -230,7 +233,10 @@ pub(crate) fn type_contains_shared_pointer(typed: &TypedProgram, type_id: Checke
                 | Some(CheckedType::ChannelReceiver { element_type }) => {
                     contains(typed, *element_type, visiting)
                 }
-                Some(CheckedType::Set { member_types }) => member_types
+                Some(CheckedType::Set { member_types })
+                | Some(CheckedType::Relation {
+                    columns: member_types,
+                }) => member_types
                     .iter()
                     .any(|member| contains(typed, *member, visiting)),
                 Some(CheckedType::Map {
@@ -302,7 +308,10 @@ pub(crate) fn type_contains_borrowed(typed: &TypedProgram, type_id: CheckedTypeI
                 | Some(CheckedType::ChannelReceiver { element_type }) => {
                     contains(typed, *element_type, visiting)
                 }
-                Some(CheckedType::Set { member_types }) => member_types
+                Some(CheckedType::Set { member_types })
+                | Some(CheckedType::Relation {
+                    columns: member_types,
+                }) => member_types
                     .iter()
                     .any(|member| contains(typed, *member, visiting)),
                 Some(CheckedType::Map {
@@ -387,7 +396,10 @@ pub(crate) fn type_contains_fin(typed: &TypedProgram, type_id: CheckedTypeId) ->
                 | Some(CheckedType::Sequence { element_type }) => {
                     contains(typed, *element_type, visiting)
                 }
-                Some(CheckedType::Set { member_types }) => member_types
+                Some(CheckedType::Set { member_types })
+                | Some(CheckedType::Relation {
+                    columns: member_types,
+                }) => member_types
                     .iter()
                     .any(|member| contains(typed, *member, visiting)),
                 Some(CheckedType::Map {
@@ -465,7 +477,10 @@ pub(crate) fn type_has_nested_fin(typed: &TypedProgram, type_id: CheckedTypeId) 
                 return !typed.type_resolves_to_fin(element_type)
                     && type_contains_fin(typed, element_type);
             }
-            Some(CheckedType::Set { member_types }) => {
+            Some(CheckedType::Set { member_types })
+            | Some(CheckedType::Relation {
+                columns: member_types,
+            }) => {
                 let member_types = member_types.clone();
                 return member_types.iter().any(|member| {
                     !typed.type_resolves_to_fin(*member) && type_contains_fin(typed, *member)
@@ -1223,11 +1238,13 @@ pub(crate) fn is_v1_assignable(
         // names and defaultedness are per-declaration metadata (they are
         // part of the interned identity so named-argument binding stays
         // correct), but they must not block passing one routine where a
-        // same-shaped routine type is expected.
+        // same-shaped routine type is expected. A `fun` value fits a `pro`
+        // slot; a `pro` value never fits a `fun` slot.
         Some(CheckedType::Routine(expected_routine)) => {
             match typed.type_table().get(actual_apparent) {
                 Some(CheckedType::Routine(actual_routine)) => {
-                    expected_routine.params == actual_routine.params
+                    (expected_routine.procedure || !actual_routine.procedure)
+                        && expected_routine.params == actual_routine.params
                         && expected_routine.return_type == actual_routine.return_type
                         && expected_routine.error_type == actual_routine.error_type
                         && expected_routine.variadic_index == actual_routine.variadic_index
@@ -1638,7 +1655,7 @@ pub(crate) fn symbol_allows_mutable_borrow(typed: &TypedProgram, symbol: SymbolI
 /// the binding that owns it. Mirrors the checks the indexed-assignment path runs
 /// — same rules, own wording, because "indexed assignment" reads wrong on a
 /// `.push`.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(crate) enum ContainerFamily {
     Vector {
         element: CheckedTypeId,
@@ -1646,6 +1663,9 @@ pub(crate) enum ContainerFamily {
     Map {
         key: CheckedTypeId,
         value: CheckedTypeId,
+    },
+    Relation {
+        columns: Vec<CheckedTypeId>,
     },
 }
 
@@ -1839,6 +1859,9 @@ pub(crate) fn resolve_container_method_receiver(
             key: *key_type,
             value: *value_type,
         },
+        Some(CheckedType::Relation { columns }) => ContainerFamily::Relation {
+            columns: columns.clone(),
+        },
         Some(CheckedType::Array { .. }) => {
             return Err(TypecheckError::new(
                 TypecheckErrorKind::Unsupported,
@@ -1879,9 +1902,10 @@ pub(crate) fn resolve_container_method_receiver(
     // A container's `fin` elements are finalized by a scope-exit walk, which does
     // not model a set that changes size. Keeping the gate aligned with the
     // indexed path means one rule to reason about for `fin` containers.
-    let finalized = match family {
-        ContainerFamily::Vector { element } => typed.type_resolves_to_fin(element),
-        ContainerFamily::Map { value, .. } => typed.type_resolves_to_fin(value),
+    let finalized = match &family {
+        ContainerFamily::Vector { element } => typed.type_resolves_to_fin(*element),
+        ContainerFamily::Map { value, .. } => typed.type_resolves_to_fin(*value),
+        ContainerFamily::Relation { .. } => false,
     };
     if finalized {
         return Err(TypecheckError::new(

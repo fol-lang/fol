@@ -79,7 +79,7 @@ pro[] show_identity_check(): non = {
     return;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     std::io::echo_str("== matrix_math ==");
     render::print_matrix("A", left_operand());
     render::print_matrix("B", right_operand());

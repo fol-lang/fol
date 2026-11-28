@@ -216,7 +216,7 @@ pro[exp] (Store[mut, bor]) drop_key(key: str): bol = {
 // source terms only: the caller runs this while holding the guard. It lives in
 // its own routine because a `when` block between `lock()` and a guarded field
 // access makes the checker forget the lock (see FINDINGS 3).
-fun run_op(seed: Store, req: Request): Applied = {
+pro run_op(seed: Store, req: Request): Applied = {
     var[mut] work: Store = seed;
 
     // The original runs this on a background timer task; with no clock to wake
@@ -292,7 +292,7 @@ fun run_op(seed: Store, req: Request): Applied = {
 // `mux[T]` is not usable in this compiler (see DEVIATIONS 8). The critical
 // section still spans the copy-out, the mutation and the copy-back, so the
 // command is atomic with respect to every other handle.
-fun[exp] apply(state: mux[Store], req: Request): Outcome = {
+pro[exp] apply(state: mux[Store], req: Request): Outcome = {
     state.lock();
     var snapshot: Store = {
         keys = state.keys,
@@ -319,7 +319,7 @@ fun[exp] apply(state: mux[Store], req: Request): Outcome = {
 
 // Read-only snapshot through the guard-VALUE surface: locking a borrowed handle
 // yields a named `var[mut, bor]` guard whose fields are copied out one by one.
-fun[exp] stats(state: mux[Store]): Outcome = {
+pro[exp] stats(state: mux[Store]): Outcome = {
     var[mut, bor] guard: Store = ([bor]state).lock();
     var alive: int = guard.alive;
     var writes: int = guard.writes;

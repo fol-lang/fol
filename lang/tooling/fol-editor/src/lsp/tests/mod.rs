@@ -5,8 +5,10 @@ mod completion_plain;
 mod example_models;
 mod helpers;
 mod lifecycle;
+mod logic;
 mod nav_features;
 mod navigation;
+mod proofs;
 mod semantic_tokens;
 #[path = "../../../../../../test/v3_example_inventory.rs"]
 mod v3_example_inventory;

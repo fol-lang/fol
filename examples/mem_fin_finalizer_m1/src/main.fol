@@ -13,7 +13,7 @@ pro (File)finalize(): non = {
     return;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var handle: File = { descriptor = 3 };
     return std::io::echo_int(handle.descriptor);
 };

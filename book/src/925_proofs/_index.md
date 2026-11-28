@@ -1,0 +1,431 @@
+# Proofs
+
+> **Implemented** (`plan/V5_PROOF.md`). `fol code check` and `fol code build`
+> check every theorem of a package and its dependencies with a kernel that
+> implements Lean 4's type theory. Every proof in this chapter is checked by
+> the book audit.
+
+FOL has a prover in the style of Lean. Propositions are types, proofs are terms,
+tactics build terms, and a small kernel checks every term. `fol code check`
+rejects a program whose proofs do not check and prints the goal that is left.
+Proofs, propositions, and proof-only definitions are erased before lowering, so
+they cost nothing at run time: a program emits byte-identical Rust with and
+without them.
+
+## Three modes
+
+| Mode | Declarations | Reaches the backend | May call |
+|---|---|---|---|
+| exec | `fun`, `pro`, `log`, `typ`, `var`, `con` | yes | exec only |
+| ghost | `fun[gho]`, `typ[gho]`, `log[gho]` | no | ghost, and reflectable exec `fun` |
+| proof | `thm` | no | ghost, and exec `fun` (reflected) |
+
+Executable code that names a ghost or proof declaration is error V1001. Ghost
+and proof declarations are never compiled; they exist for the checker alone.
+
+## Declarations
+
+A ghost type with constructor fields is an inductive type, and it may be
+recursive because it has no memory layout. A ghost `fun` is total and
+expression-bodied; recursion on a constructor field is structural, and any
+other recursion takes a measure, `fun[gho, dec = m]`. A ghost `log` is an
+inductive predicate whose clauses are its constructors, named by `label =>`.
+
+```fol
+typ[gho] lst(T): ent = {
+    con nil;
+    con cons(head: T, tail: lst[T]);
+};
+
+fun[gho] len(T)(xs: lst[T]): nat = when(xs) {
+    is nil -> 0;
+    is cons(_, tail) -> len(tail) + 1;
+};
+
+log[gho] even(n: nat) = {
+    zero => n == 0;
+    step => exi k: nat, n == k + 2 and even(k);
+};
+```
+
+A theorem states a proposition and proves it:
+
+```fol
+thm[exp] even_four: even(4) = prf {
+    app even::step;
+    app even::step;
+    app even::zero;
+};
+```
+
+Its generic parameters and value parameters are universally quantified. `prp`
+is the sort of propositions, `nat` the unbounded naturals, and `big` the
+unbounded integers; all three exist only in proofs. `thm[axm]` states a
+proposition without proof; it is the only way to skip one, and `fol code check`
+reports every theorem that rests on it.
+
+## Propositions
+
+Propositions reuse the expression grammar and add three looser levels on top:
+
+| Level, loosest first | Form | Associativity |
+|---|---|---|
+| binder | `all x: T, P` and `exi x: T, P` | the body extends as far right as possible |
+| iff | `P <-> Q` | none |
+| implication | `P -> Q` | right |
+| the expression ladder | `or`, `xor`, `and`, `not`, comparisons, arithmetic | as today |
+
+In a proposition `==` is equality at any type and `!=` its negation. Source is
+ASCII only; editors may render `all` as ∀, `exi` as ∃, and `->` as →.
+
+## Tactics
+
+A proof block `prf { ... }` is a list of tactic statements. Every tactic has
+one shape, a name followed by optional options and arguments, and the names are
+looked up in a registry rather than reserved, so `app`, `fix`, and `gen` stay
+ordinary identifiers outside `prf`.
+
+```fol
+thm[exp] zero_add(n: nat): 0 + n == n = prf {
+    ind n {
+        is zero -> rfl;
+        is succ(k, ih) -> { rew nat::add_succ, ih; };
+    };
+};
+
+thm[exp] and_swap(p, q: prp): p and q -> q and p = prf {
+    fix h;
+    cas h { is intro(hp, hq) -> { ctr; qed hq; qed hp; }; };
+};
+```
+
+In `ind` arms the hypothesis comes after the constructor fields. An argument
+can also bind a name: `hav h: P = t` adds the proof `t` of `P` as `h`, `hav h: P`
+opens `P` as a new goal first, and `gen x = e` names a term.
+
+```fol
+thm[exp] modus(p, q: prp): p -> (p -> q) -> q = prf {
+    fix hp, hpq;
+    hav hq: q = hpq(hp);
+    qed hq;
+};
+```
+
+The set is three-letter throughout: `fix` (intro), `qed` (exact), `app`
+(apply), `rfl`, `rew` (rewrite), `unf` (unfold), `cas` (cases), `ind`
+(induction), `ctr` (constructor), `lft`, `rgt`, `wit` (exists), `hav` (have),
+`shw` (show), `exf` (exfalso), `abs` (contradiction), `asm` (assumption), `trv`,
+`spc`, `gen`, `rvt`, `spl`, and the automation tier `smp` (simp), `lia`
+(linear arithmetic over `nat`, `big`, and `int`), `evl` (decide), and `clc`
+(calc).
+
+### Calculation chains
+
+`clc` proves a goal from a chain of steps `a R1 b, b R2 c, ..., y Rn z`, each
+relation one of `==`, `<=`, and `<` over `nat`, `big`, or `int`, where every
+step starts where the one before it ends. The steps compose by transitivity: the
+chain is `<` when any step is, `<=` when any step is an order, and `==`
+otherwise. A goal the chain implies without spelling it, such as `a <= z` from
+a `<` chain, is closed by `lia` from the chain. Each step is justified by the
+first of `rfl`, `asm`, `lia`, and `smp` that closes it:
+
+```fol
+thm le_chain(a, b, c, d: nat): a <= b -> b <= c -> c < d -> a < d = prf {
+    fix hab, hbc, hcd;
+    clc a <= b, b <= c, c < d;
+};
+
+thm int_chain(x, y: int): x <= y -> x < y + 2 = prf {
+    fix h;
+    clc x <= y, y < y + 2;
+};
+```
+
+An arm names a step by its number, from 1, and justifies it with its own
+tactics; the other steps stay automatic:
+
+```fol
+thm by_steps(a, b, c: nat): a == b -> b <= c -> a <= c = prf {
+    fix hab, hbc;
+    clc a == b, b <= c {
+        is 1 -> qed hab;
+        is 2 -> { qed hbc; };
+    };
+};
+```
+
+A step that nothing justifies is V1004 at that step, with its goal:
+
+```text
+tactic `clc` failed in `gap`: no tactic among `rfl`, `asm`, `lia`, and `smp`
+proves the step `b <= c`; justify it with an arm `is <step> -> { ... };`
+    a, b, c: nat
+    hab: a <= b
+    |- b <= c
+```
+
+## Theorems about exec code
+
+A theorem may name an exec `fun`. The checker reflects it from the same lowered
+code the backend compiles, so the proof is about the program that ships. A call
+has three outcomes: it returns, it reports an error, or it breaks (overflow,
+division by zero, an index out of bounds, `assert`, `panic`). An atomic
+proposition over calls says every call returns and the relation holds of the
+results; `.ret(f(x))`, `.brk(f(x))`, and `.rpt(f(x), e)` state an outcome
+directly.
+
+```fol
+fun[exp] half_sum(a, b: int): int = {
+    return (a + b) / 2;
+};
+
+thm half_sum_breaks: .brk(half_sum(9223372036854775807, 1)) = prf { evl; };
+
+thm half_sum_le(a, b: int): 0 <= a and a <= b and b <= 1000000 -> half_sum(a, b) <= b = prf {
+    fix h;
+    unf half_sum;
+    lia;
+};
+```
+
+The upper bound on `b` is needed: without it `a + b` can overflow, and
+`half_sum` breaks instead of returning. In a proposition, arithmetic on `int` is
+exact; only the reflected exec code is checked.
+
+A `loop` in a reflected routine needs a termination measure into `nat` that
+falls on every iteration, written `loop[dec = m]`. The measure is proof-only and
+erased like every ghost; `lia` proves that it falls when the routine is
+reflected, and the error shows the goal when it cannot.
+
+```fol
+fun[exp] count_up(n: int): int = {
+    var[mut] i: int = 0;
+    loop[dec = big::nat_abs(n - i)](i < n) {
+        i = i + 1;
+    };
+    return i;
+};
+
+thm count_three: count_up(3) == 3 = prf { evl; };
+```
+
+A reflected loop is also named in proofs, as `count_up::loop0`, so a property
+of every input is proven by induction over the loop. The showcase
+`test/apps/showcases/proven_nums` proves this way that `std::nums::clamp_int`
+stays in range, that `std::nums::sign_int` matches the sign, and that
+`std::nums::gcd` is never negative when its inputs' `.abs` fit.
+
+A routine that cannot be reflected (a `pro`, an effect, `flt`, recursion, a loop
+without a measure) is error V1003 when a theorem names it. A receiver routine
+is reflected like any other, with the receiver as its first parameter, so
+`x.m(y)` in a proposition is the routine `T::m` of `x`'s type `T`.
+
+## Lawful standards
+
+A standard may state laws: `thm` members about its required routines and the
+conforming type, which a law calls `self`, the way the required routines
+have an implicit receiver. Every type that claims the standard takes on each
+law as a proof obligation. It proves the law with a receiver theorem,
+`thm (T)law`, whose statement must be the law with `self` and the standard's
+parameters instantiated at `T`; a law may also carry a default proof, which
+is checked at each type that writes none.
+
+```fol
+std ordered(T): pro = {
+    fun le(other: T): bol;
+    thm refl: self.le(self) = prf {
+        unf le;
+        lia;
+    };
+    thm total(b: T): self.le(b) or b.le(self);
+};
+
+typ Money()(ordered[Money]): rec = {
+    var cents: int;
+};
+
+fun (Money)le(other: Money): bol = {
+    return self.cents <= other.cents;
+};
+
+thm (Money)total(b: Money): self.le(b) or b.le(self) = prf {
+    unf le;
+    lia;
+};
+```
+
+Each obligation ends as the kernel theorem `Money::ordered::total`, whose type
+is the law at `Money` and whose value is the proof, so the kernel itself checks
+that the proof states the law. Inside `thm (Money)...`, and in a default
+proof, the names of `Money`'s receiver routines resolve directly, which is why
+`unf le` works. A missing proof, or a proof of a different statement, is
+V1008 at the type's claim; a law that is false for the type fails its proof
+with the goal, like any theorem.
+
+The built-in `ord` and `eq` are lawful. A `T: ord` bound carries the proofs
+that `<=` is reflexive (`ord::refl`), antisymmetric (`ord::antisymm`),
+transitive (`ord::trans`), and total (`ord::total`); a `T: eq` bound carries
+the proofs that its boolean equality `eqs::beq` is reflexive, symmetric, and
+transitive (`eqs::refl`, `eqs::symm`, `eqs::trans`). The laws are proven once,
+for `nat`, `big`, `int`, `bol`, `chr`, and `str`, and `<=` on `bol` (false
+below true), `chr` (by code point), and `str` (lexicographic by code point)
+uses them.
+
+```fol
+thm le_both(T: ord)(a, b: T): a <= b -> b <= a -> a == b = prf {
+    fix h1, h2;
+    qed ord::antisymm(a, b, h1, h2);
+};
+
+thm chr_total(a, b: chr): a <= b or b <= a = prf {
+    qed ord::total(a, b);
+};
+
+thm str_trans(a, b, c: str): a <= b -> b <= c -> a <= c = prf {
+    fix h1, h2;
+    qed ord::trans(a, b, c, h1, h2);
+};
+```
+
+## Checking
+
+`fol code check` and `fol code build` run the prover after lowering. Verdicts
+are cached per declaration in `.fol/build/proof/`, keyed by a fingerprint of the
+declaration and everything it mentions, including the reflected routines; a
+cached theorem is still re-checked by the kernel. `--recheck` ignores the cache.
+
+| Code | Meaning |
+|---|---|
+| V1001 | exec code names a ghost or proof declaration |
+| V1002 | goals are left when the proof ends; they are printed in FOL syntax |
+| V1003 | a named exec routine cannot be reflected, or a named exec logical has no rule program the prover can read |
+| V1004 | a tactic failed; the goal before it is printed |
+| V1005 | fuel ran out; raise one theorem's limit with `thm[lim = N]` |
+| V1006 | a ghost inductive is not strictly positive, or its universes do not fit |
+| V1007 | a statement or definition is ill-formed |
+| V1008 | a type claims a standard but does not prove one of its laws |
+| V9001 | the kernel refused an elaborated term, which is a prover bug |
+
+Each has a `fol code explain` entry with a failing and a fixed example. Limits
+are step counts, never time, so the verdict is the same on every machine.
+
+`fol tool proof axioms <theorem>` lists every axiom a theorem rests on,
+`fol tool proof show <routine>` prints a routine's reflected definition, and
+`fol tool proof goals <file>:<line>:<col>` prints the goals in front of the
+tactic at a position. The language server answers the same question through
+the `fol/goals` request.
+
+## Logicals in proofs
+
+`fol code check` mounts the checked rule program of every package in the
+prover, so a theorem names a `log` or a `con` relation by its path, an
+imported package's included, though exec code queries only its own. A `con`
+relation is decidable membership in its tuples. An executable `log` is an
+inductive predicate: each clause is a constructor, named by its label or, when
+it has none, `c0`, `c1`, ... in order; its `exi` variables and one proof per
+conjunct are the constructor's arguments. Integer columns are `big` in the
+prover, `str` columns are strings, and `bol` and `chr` columns are booleans and
+characters.
+
+`evl` decides a ground query in both directions. The logicals engine answers
+it, and the answer becomes a term the kernel checks: a derivation becomes
+constructor applications, and an absent tuple is refuted by a case split over
+the finite closed world. The engine is never trusted, so a wrong answer can
+make `evl` fail but cannot prove a false query.
+
+```fol
+con parent: rel[str, str] = { { "albert", "bob" }, { "bob", "carl" } };
+
+log grandparent(g, c: str) = {
+    via => exi p: str, parent(g, p) and parent(p, c);
+};
+
+thm carl: grandparent("albert", "carl") = prf { evl; };
+
+thm not_reverse: not grandparent("carl", "albert") = prf { evl; };
+```
+
+A relation parameter is a parameter of the predicate, so a theorem over it
+holds for every fact base. `cas` takes a derivation apart clause by clause,
+and `ind` is induction over the derivations of a recursive `log`:
+
+```fol
+log dating(likes: rel[str, str]; a, b: str) = {
+    duo => likes(a, b) and likes(b, a);
+};
+
+thm dating_sym(likes: rel[str, str]; a, b: str):
+    dating(likes, a, b) -> dating(likes, b, a) = prf {
+    fix h;
+    cas h { is duo(ab, ba) -> { ctr; qed ba; qed ab; }; };
+};
+
+log reach(edges: rel[int, int]; a, b: int) = {
+    base => edges(a, b);
+    step => exi m: int, edges(a, m) and reach(edges, m, b);
+};
+
+thm reach_trans(edges: rel[int, int]; a, b, c: big):
+    reach(edges, a, b) -> reach(edges, b, c) -> reach(edges, a, c) = prf {
+    fix h1, h2;
+    ind h1 {
+        is base(x, y, e) -> { qed reach::step(x, c, y, e, h2); };
+        is step(x, y, m, e, r, ih) -> { qed reach::step(x, c, m, e, ih(h2)); };
+    };
+};
+
+con edge: rel[int, int] = { { 1, 2 }, { 2, 3 }, { 3, 4 } };
+
+thm one_four: reach(edge, 1, 4) = prf { evl; };
+
+thm not_four_one: not reach(edge, 4, 1) = prf { evl; };
+```
+
+In the `ind` arms each constructor's fields come first, then the induction
+hypothesis for each recursive premise.
+
+A clause may call an exec `fun`. The prover reflects it from the lowered code,
+as for any theorem that names it, and models the call as the value it returns
+where it returns; where it breaks, the comparison is false. The engine
+evaluates the same reflected definition, and the kernel re-checks every
+answer:
+
+```fol
+fun[exp] triple(n: int): int = {
+    return n * 3;
+};
+
+con seeds: rel[int] = { 1, 2 };
+
+log tripled(n, m: int) = {
+    seeds(n) and m == triple(n);
+};
+
+thm two_six: tripled(2, 6) = prf { evl; };
+
+thm not_two_five: not tripled(2, 5) = prf { evl; };
+```
+
+What the bridge does not cover:
+
+- a theorem cannot name a `con` relation of a package that declares no exec
+  `log`, or one whose value is not a relation literal of constants, and a
+  clause cannot call a `fun` that is not reflectable; each is V1003 with the
+  reason;
+- `cas` and `ind` do not take apart a member of a mutually recursive block,
+  though `evl` decides its ground queries;
+- a compiled query whose clause calls a `fun` that breaks breaks with it,
+  while the rule program, and so the prover, read that call as a false
+  comparison, so a theorem speaks of every run that returns an answer.
+
+The showcase `test/apps/showcases/proven_logic` proves ground queries over a
+family tree, a negated rule, reachability with transitivity for every edge
+relation, and a clause that calls exec code.
+
+## What is trusted
+
+Only the kernel, and the one translator that reflects lowered exec code into
+the logic. The elaborator, the tactics, and the automation can fail to find a
+proof but can never admit a false one, because every theorem ends as a term the
+kernel checks. There is no way to leave a hole: the only skip is `thm[axm]`,
+which is always reported.

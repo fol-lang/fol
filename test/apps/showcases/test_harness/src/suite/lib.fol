@@ -1,6 +1,6 @@
 // The registry and the runner.
 //
-// A `Case` is a name plus a stored routine value of type `{fun (): bol}`. The
+// A `Case` is a name plus a stored routine value of type `{pro (): bol}`. The
 // runner never knows what any case does: it pulls the routine out of the row,
 // calls it, and tallies the answer.
 
@@ -9,7 +9,7 @@ use report: loc = {"../report"};
 
 typ[exp] Case: rec = {
     name: str,
-    probe: {fun (): bol}
+    probe: {pro (): bol}
 };
 
 typ[exp] Suite: rec = {
@@ -21,7 +21,7 @@ typ[exp] Suite: rec = {
 
 // `case` is a reserved keyword (it opens a `when` arm), so the constructor is
 // spelled `entry`.
-fun[exp] entry(name: str, probe: {fun (): bol}): Case = {
+fun[exp] entry(name: str, probe: {pro (): bol}): Case = {
     return { name = name, probe = probe };
 };
 
@@ -39,7 +39,7 @@ pro[exp] (Suite[mut, bor])run(): non = {
         // on `Case` -- so the stored routine is bound to a local first. The
         // field is named `probe` rather than `check`: `check` is the keyword
         // intrinsic, and both the parser and the grammar treat it as one.
-        var probe: {fun (): bol} = entry.probe;
+        var probe: {pro (): bol} = entry.probe;
         if (probe()) {
             self.passed = self.passed + 1;
         } else {

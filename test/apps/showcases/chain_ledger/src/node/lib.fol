@@ -115,7 +115,7 @@ fun[exp] decode_block(line: str): block::Block / str = {
     };
 };
 
-fun[exp] decode_chain(payload: str): chain::Chain / str = {
+pro[exp] decode_chain(payload: str): chain::Chain / str = {
     var[mut] c: chain::Chain = chain::empty();
     if(.eq(.len(payload), 0)) { return c; }
     var total: int = field_count(payload, ";");
@@ -139,7 +139,7 @@ typ[exp] Reaction: rec = {
 };
 
 // `handleBlockchainResponse`, branch for branch.
-fun[exp] handle_blockchain_response(held: chain::Chain, payload: str): Reaction / str = {
+pro[exp] handle_blockchain_response(held: chain::Chain, payload: str): Reaction / str = {
     var[mut] received: chain::Chain = decode_chain(payload) || report "unreadable RESPONSE_BLOCKCHAIN";
     received.sort_by_index();
 

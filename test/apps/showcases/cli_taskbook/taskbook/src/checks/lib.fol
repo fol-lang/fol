@@ -11,7 +11,7 @@
 // This file declares no imports. `std` and `kit` come from main.fol, since an
 // import alias belongs to the whole package.
 
-fun check_int(name: str, actual: int, expected: int): int = {
+pro check_int(name: str, actual: int, expected: int): int = {
     when(actual == expected) {
         case(true) { return 0; }
         * {
@@ -23,7 +23,7 @@ fun check_int(name: str, actual: int, expected: int): int = {
     }
 };
 
-fun check_str(name: str, actual: str, expected: str): int = {
+pro check_str(name: str, actual: str, expected: str): int = {
     when(actual == expected) {
         case(true) { return 0; }
         * {
@@ -33,7 +33,7 @@ fun check_str(name: str, actual: str, expected: str): int = {
     }
 };
 
-fun check_bool(name: str, actual: bol, expected: bol): int = {
+pro check_bool(name: str, actual: bol, expected: bol): int = {
     when(actual == expected) {
         case(true) { return 0; }
         * {
@@ -49,7 +49,7 @@ fun sample(): str = {
     + "3|2|1||archive photos\n";
 };
 
-fun test_text(): int = {
+pro test_text(): int = {
     var[mut] failures: int = 0;
     failures = failures + check_str("trim/spaces", kit::text::trim("  hi  "), "hi");
     failures = failures + check_str("trim/empty", kit::text::trim("   "), "");
@@ -74,7 +74,7 @@ fun test_text(): int = {
     return failures;
 };
 
-fun test_entry(): int = {
+pro test_entry(): int = {
     var[mut] failures: int = 0;
     var one: kit::entry::Task = kit::entry::decode("1|0|3|home|buy milk");
     failures = failures + check_int("decode/id", one.id, 1);
@@ -117,7 +117,7 @@ fun test_entry(): int = {
     return failures;
 };
 
-fun test_book(): int = {
+pro test_book(): int = {
     var[mut] failures: int = 0;
     var doc: str = sample();
     failures = failures + check_int("count", kit::book::count(doc), 3);
@@ -177,7 +177,7 @@ fun test_book(): int = {
     return failures;
 };
 
-fun test_workflow(): int = {
+pro test_workflow(): int = {
     var[mut] failures: int = 0;
     var doc: str = sample();
 
@@ -224,7 +224,7 @@ fun test_workflow(): int = {
     return failures;
 };
 
-fun[exp] run_all(): int = {
+pro[exp] run_all(): int = {
     var[mut] failures: int = 0;
     failures = failures + test_text();
     failures = failures + test_entry();

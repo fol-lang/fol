@@ -57,7 +57,7 @@ use rom: loc = {"rom"};
 use view: loc = {"view"};
 use vm: loc = {"vm"};
 
-fun[] want_int(label: str, actual: int, wanted: int): int = {
+pro[] want_int(label: str, actual: int, wanted: int): int = {
     when(actual == wanted) {
         case(true) {
             std::io::echo_str("  ok    " + label + " = " + std::fmt::int_to_str(actual));
@@ -72,7 +72,7 @@ fun[] want_int(label: str, actual: int, wanted: int): int = {
 
 // The four logic opcodes are worth testing on their own, before any ROM runs,
 // because every other result in this program depends on them.
-fun[] check_bits(): int = {
+pro[] check_bits(): int = {
     var[mut] bad: int = 0;
     std::io::echo_str(view::banner("bit kernel"));
     bad = bad + want_int("0x05 or 0x03 ", .bit_or(0x05, 0x03), 0x07);
@@ -125,7 +125,7 @@ pro[] show_screen(machine: vm::Chip8, rows: int): non = {
 
 // ROM 1: every 8XY_ form. The interesting assertions are VA (three logic
 // opcodes chained), V0 (the wrapped 8XY4 sum) and VF (the last flag written).
-fun[] run_arith(): int = {
+pro[] run_arith(): int = {
     var[mut] bad: int = 0;
     std::io::echo_str("");
     std::io::echo_str(view::banner("rom 1: arithmetic and logic"));
@@ -148,7 +148,7 @@ fun[] run_arith(): int = {
 };
 
 // ROM 2: two overlapping sprite draws, the collision flag, CALL/RET and BCD.
-fun[] run_draw(): int = {
+pro[] run_draw(): int = {
     var[mut] bad: int = 0;
     std::io::echo_str("");
     std::io::echo_str(view::banner("rom 2: sprites, collision, call"));
@@ -178,7 +178,7 @@ fun[] run_draw(): int = {
 
 // ROM 3: FX55/FX65 block transfer, the delay timer, FX1E, FX29 and the
 // equality skips.
-fun[] run_store(): int = {
+pro[] run_store(): int = {
     var[mut] bad: int = 0;
     std::io::echo_str("");
     std::io::echo_str(view::banner("rom 3: memory, timers, skips"));
@@ -202,7 +202,7 @@ fun[] run_store(): int = {
 };
 
 // ROM 4: BNNN, both key skips, CXNN and the screen clear.
-fun[] run_flow(): int = {
+pro[] run_flow(): int = {
     var[mut] bad: int = 0;
     std::io::echo_str("");
     std::io::echo_str(view::banner("rom 4: jumps, keys, random"));
@@ -224,7 +224,7 @@ fun[] run_flow(): int = {
     return bad;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var[mut] bad: int = 0;
     bad = bad + check_bits();
     bad = bad + run_arith();

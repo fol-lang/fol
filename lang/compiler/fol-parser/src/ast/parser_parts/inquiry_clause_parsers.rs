@@ -317,8 +317,9 @@ impl AstParser {
             // The lone-token path stays for everything else, and deliberately:
             // it is what lets a half-typed line (`graph.` while the editor asks
             // for completions) still produce a document to work with.
-            if (AstParser::token_can_be_logical_name(&key) || key.is_literal())
-                && self.statement_continues_with_operator(tokens)
+            if ((AstParser::token_can_be_logical_name(&key) || key.is_literal())
+                && self.statement_continues_with_operator(tokens))
+                || AstParser::is_reserved_keyword(&key)
             {
                 body.push(self.parse_logical_expression(tokens)?);
                 self.consume_required_semicolon(tokens)?;

@@ -19,7 +19,7 @@
 use std: pkg = {"std"};
 use txt: pkg = {"text"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var text: str = "hello";
 
     // 5 requires the bytes to arrive intact *and* terminated: C walks to the

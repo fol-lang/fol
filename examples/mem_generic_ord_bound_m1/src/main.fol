@@ -14,7 +14,7 @@ fun[] holds(T: ord)(probe: T): int = {
     return 0;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     std::io::echo_int(holds(7));
     return 0;
 };

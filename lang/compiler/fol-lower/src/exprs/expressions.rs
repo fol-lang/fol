@@ -1780,15 +1780,6 @@ fn lower_expression_observed_inner(
             error_type,
             body,
             ..
-        }
-        | AstNode::AnonymousLog {
-            syntax_id,
-            captures,
-            params,
-            return_type,
-            error_type,
-            body,
-            ..
         } => lower_anonymous_routine(
             typed_package,
             type_table,
@@ -2001,9 +1992,13 @@ fn lower_expression_observed_inner(
             LoweringErrorKind::InvalidInput,
             "named arguments and unpacks should be consumed by call-site lowering",
         )),
-        AstNode::PatternWildcard | AstNode::PatternCapture { .. } => Err(LoweringError::with_kind(
-            LoweringErrorKind::InvalidInput,
-            "pattern elements should be consumed by pattern matching lowering",
+        // Proof-only and logicals surface, rejected before lowering
+        AstNode::Quantified { .. }
+        | AstNode::Connective { .. }
+        | AstNode::Pattern(_)
+        | AstNode::Wildcard { .. } => Err(LoweringError::with_kind(
+            LoweringErrorKind::Unsupported,
+            "propositions, constructor patterns, and '_' arguments are not lowered",
         )),
         // Statement nodes in expression position
         AstNode::Return { .. } => Err(LoweringError::with_kind(
@@ -2028,6 +2023,7 @@ fn lower_expression_observed_inner(
         | AstNode::FunDecl { .. }
         | AstNode::ProDecl { .. }
         | AstNode::LogDecl { .. }
+        | AstNode::ThmDecl { .. }
         | AstNode::TypeDecl { .. }
         | AstNode::UseDecl { .. }
         | AstNode::AliasDecl { .. }
@@ -2125,14 +2121,6 @@ pub(crate) fn pre_intern_anonymous_capture_signatures(
             return_type,
             error_type,
             ..
-        }
-        | AstNode::AnonymousLog {
-            syntax_id,
-            captures,
-            params,
-            return_type,
-            error_type,
-            ..
         } = node
         {
             if !captures.is_empty() {
@@ -2222,7 +2210,11 @@ pub(crate) fn pre_intern_anonymous_capture_signatures(
         if source_unit.kind == fol_parser::ast::ParsedSourceUnitKind::Build {
             continue;
         }
-        for item in &source_unit.items {
+        for item in source_unit
+            .items
+            .iter()
+            .filter(|item| !item.node.is_erased_declaration())
+        {
             visit(
                 typed_package,
                 type_table,

@@ -9,7 +9,7 @@ typ Node: rec = {
     parent: opt ptr[weak, Node],
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var root: Node = { value = 10, parent = nil };
     var root_ptr: ptr[shared, Node] = [ref]root;
     var back: ptr[weak, Node] = [weak]root_ptr;

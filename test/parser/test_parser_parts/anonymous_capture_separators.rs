@@ -44,20 +44,6 @@ fn test_anonymous_routines_accept_semicolon_capture_separators() {
             )));
             assert!(declarations.iter().any(|node| matches!(
                 node,
-                AstNode::LogDecl { name, body, .. }
-                if name == "check_it"
-                    && body.iter().any(|stmt| matches!(
-                        stmt,
-                        AstNode::Return { value: Some(value), .. }
-                        if matches!(
-                            value.as_ref(),
-                            AstNode::AnonymousLog { captures, .. }
-                            if captures == &vec!["ready".to_string()]
-                        )
-                    ))
-            )));
-            assert!(declarations.iter().any(|node| matches!(
-                node,
                 AstNode::FunDecl { name, body, .. }
                 if name == "outer"
                     && body.iter().any(|stmt| matches!(

@@ -332,7 +332,7 @@ mod tests {
         std::fs::write(
             &fixture,
             concat!(
-                "fun[] main(flag: bol, items: seq[int]): bol = {\n",
+                "pro[] main(flag: bol, items: seq[int]): bol = {\n",
                 "    var shown: int = .echo(.len(items));\n",
                 "    return .eq(flag, .not(false));\n",
                 "};\n",

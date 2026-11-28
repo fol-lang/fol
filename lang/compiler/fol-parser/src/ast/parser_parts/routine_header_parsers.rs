@@ -540,14 +540,49 @@ impl AstParser {
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,
     ) -> Result<Vec<FunOption>, ParseError> {
+        self.parse_routine_options_for(tokens, RoutineOptionSurface::Routine)
+    }
+
+    /// Routine options for one declaration kind: `fun` also takes `gho` and
+    /// `dec = measure`; `log` takes only visibility and `gho`.
+    pub(super) fn parse_routine_options_for(
+        &self,
+        tokens: &mut fol_lexer::lexer::stage3::Elements,
+        surface: RoutineOptionSurface,
+    ) -> Result<Vec<FunOption>, ParseError> {
+        let options = self.parse_routine_option_list(tokens, surface)?;
+        let ghost = fun_options_are_ghost(&options);
+        if !ghost
+            && options
+                .iter()
+                .any(|option| matches!(option, FunOption::Decreases(_)))
+        {
+            let token = tokens.curr(false)?;
+            return Err(ParseError::from_token(
+                &token,
+                "Routine option 'dec' requires 'gho'".to_string(),
+            ));
+        }
+        Ok(options)
+    }
+
+    fn parse_routine_option_list(
+        &self,
+        tokens: &mut fol_lexer::lexer::stage3::Elements,
+        surface: RoutineOptionSurface,
+    ) -> Result<Vec<FunOption>, ParseError> {
+        let default_options = || match surface {
+            RoutineOptionSurface::Logical => Vec::new(),
+            _ => vec![FunOption::Mutable],
+        };
         self.skip_ignorable(tokens)?;
         let open = match tokens.curr(false) {
             Ok(token) => token,
-            Err(_) => return Ok(vec![FunOption::Mutable]),
+            Err(_) => return Ok(default_options()),
         };
 
         if !matches!(open.key(), KEYWORD::Symbol(SYMBOL::SquarO)) {
-            return Ok(vec![FunOption::Mutable]);
+            return Ok(default_options());
         }
         let _ = tokens.bump();
 
@@ -562,11 +597,47 @@ impl AstParser {
                 return Ok(options);
             }
 
+            let logical = surface == RoutineOptionSurface::Logical;
+            let ghostable = surface != RoutineOptionSurface::Routine;
             let option = match token.con().trim() {
                 "+" | "exp" => FunOption::Export,
                 "-" | "hid" => FunOption::Hidden,
-                "mut" => FunOption::Mutable,
-                "itr" => FunOption::Iterator,
+                "mut" if !logical => FunOption::Mutable,
+                "itr" if !logical => FunOption::Iterator,
+                "gho" if ghostable => FunOption::Ghost,
+                "dec" if surface == RoutineOptionSurface::Function => {
+                    let _ = tokens.bump();
+                    self.skip_ignorable(tokens)?;
+                    let equal = tokens.curr(false)?;
+                    if !matches!(equal.key(), KEYWORD::Symbol(SYMBOL::Equal)) {
+                        return Err(ParseError::from_token(
+                            &equal,
+                            "Expected '=' after routine option 'dec'".to_string(),
+                        ));
+                    }
+                    let _ = tokens.bump();
+                    self.skip_ignorable(tokens)?;
+                    options.push(FunOption::Decreases(Box::new(
+                        self.parse_logical_expression(tokens)?,
+                    )));
+                    self.skip_ignorable(tokens)?;
+                    let sep = tokens.curr(false)?;
+                    if matches!(
+                        sep.key(),
+                        KEYWORD::Symbol(SYMBOL::Comma) | KEYWORD::Symbol(SYMBOL::Semi)
+                    ) {
+                        let _ = tokens.bump();
+                        continue;
+                    }
+                    if matches!(sep.key(), KEYWORD::Symbol(SYMBOL::SquarC)) {
+                        let _ = tokens.bump();
+                        return Ok(options);
+                    }
+                    return Err(ParseError::from_token(
+                        &sep,
+                        "Expected ',', ';', or ']' in routine options".to_string(),
+                    ));
+                }
                 _ => {
                     return Err(ParseError::from_token(
                         &token,

@@ -27,7 +27,11 @@ pub fn lower_routine_signatures(
             continue;
         }
         let source_unit_id = SourceUnitId(source_unit_index);
-        for item in &source_unit.items {
+        for item in source_unit
+            .items
+            .iter()
+            .filter(|item| !item.node.is_erased_declaration())
+        {
             if let AstNode::StdDecl { body, .. } = &item.node {
                 // Lower default-body routines inside standards so they are
                 // visible to method resolution as regular routine decls.
@@ -36,9 +40,9 @@ pub fn lower_routine_signatures(
                         continue;
                     };
                     let has_default_body = match member {
-                        AstNode::FunDecl { body, .. }
-                        | AstNode::ProDecl { body, .. }
-                        | AstNode::LogDecl { body, .. } => !body.is_empty(),
+                        AstNode::FunDecl { body, .. } | AstNode::ProDecl { body, .. } => {
+                            !body.is_empty()
+                        }
                         _ => false,
                     };
                     if !has_default_body {
@@ -61,6 +65,10 @@ pub fn lower_routine_signatures(
                         Err(error) => errors.push(error),
                     }
                 }
+                continue;
+            }
+            // A `log` lowers through the package's relation table instead.
+            if matches!(item.node, AstNode::LogDecl { .. }) {
                 continue;
             }
             let Some(name) = routine_name(&item.node) else {
@@ -117,7 +125,11 @@ pub fn lower_routine_declarations(
             continue;
         }
         let source_unit_id = SourceUnitId(source_unit_index);
-        for item in &source_unit.items {
+        for item in source_unit
+            .items
+            .iter()
+            .filter(|item| !item.node.is_erased_declaration())
+        {
             let (name, syntax_id, params) = match &item.node {
                 AstNode::FunDecl {
                     name,
@@ -130,13 +142,8 @@ pub fn lower_routine_declarations(
                     syntax_id,
                     params,
                     ..
-                }
-                | AstNode::LogDecl {
-                    name,
-                    syntax_id,
-                    params,
-                    ..
                 } => (name.as_str(), *syntax_id, params.as_slice()),
+                AstNode::LogDecl { .. } => continue,
                 AstNode::StdDecl { body, .. } => {
                     // Standard default bodies: walk the inner routines and
                     // lower them as regular routines so method resolution
@@ -151,13 +158,6 @@ pub fn lower_routine_declarations(
                                 ..
                             }
                             | AstNode::ProDecl {
-                                name,
-                                syntax_id,
-                                params,
-                                body,
-                                ..
-                            }
-                            | AstNode::LogDecl {
                                 name,
                                 syntax_id,
                                 params,
@@ -414,9 +414,7 @@ pub fn lower_routine_decl(
 
 fn routine_name(node: &AstNode) -> Option<&str> {
     match node {
-        AstNode::FunDecl { name, .. }
-        | AstNode::ProDecl { name, .. }
-        | AstNode::LogDecl { name, .. } => Some(name.as_str()),
+        AstNode::FunDecl { name, .. } | AstNode::ProDecl { name, .. } => Some(name.as_str()),
         _ => None,
     }
 }

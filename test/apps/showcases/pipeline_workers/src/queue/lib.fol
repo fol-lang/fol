@@ -42,7 +42,7 @@ fun[exp] fresh(): Progress = {
 
 // Claim one job. Called from several OS threads at once, which is exactly why
 // the counter is guarded.
-fun[exp] take(progress: mux[Progress]): int = {
+pro[exp] take(progress: mux[Progress]): int = {
     progress.lock();
     progress.taken = progress.taken + 1;
     var claimed: int = progress.taken;
@@ -51,7 +51,7 @@ fun[exp] take(progress: mux[Progress]): int = {
 };
 
 // Read the counter back once the workers are done.
-fun[exp] taken_count(progress: mux[Progress]): int = {
+pro[exp] taken_count(progress: mux[Progress]): int = {
     progress.lock();
     var total: int = progress.taken;
     progress.unlock();

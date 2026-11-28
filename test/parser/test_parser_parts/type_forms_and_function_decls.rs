@@ -252,7 +252,7 @@ fn test_type_references_support_braced_function_types() {
                             AstNode::TypeDecl {
                                 name,
                                 type_def: TypeDefinition::Alias {
-                                    target: FolType::Function { params, return_type, env_lifetime: _,
+                                    target: FolType::Function { params, return_type, env_lifetime: _, procedure: false,
 }
                                 },
                                 ..
@@ -281,7 +281,7 @@ fn test_type_references_support_braced_function_types() {
                                     [
                                         Parameter {
                                             name: param_name,
-                                            param_type: FolType::Function { params, return_type, env_lifetime: _,
+                                            param_type: FolType::Function { params, return_type, env_lifetime: _, procedure: false,
 },
                                             ..
                                         },
@@ -348,7 +348,7 @@ fn test_function_types_are_supported_in_use_and_binding_declarations() {
                             node,
                             AstNode::UseDecl {
                                 name,
-                                path_type: FolType::Function { params, return_type, env_lifetime: _,
+                                path_type: FolType::Function { params, return_type, env_lifetime: _, procedure: false,
 },
                                 ..
                             }
@@ -365,7 +365,7 @@ fn test_function_types_are_supported_in_use_and_binding_declarations() {
                             node,
                             AstNode::VarDecl {
                                 name,
-                                type_hint: Some(FolType::Function { params, return_type, env_lifetime: _,
+                                type_hint: Some(FolType::Function { params, return_type, env_lifetime: _, procedure: false,
 }),
                                 value: None,
                                 ..
@@ -387,7 +387,7 @@ fn test_function_types_are_supported_in_use_and_binding_declarations() {
                                     statement,
                                     AstNode::VarDecl {
                                         name,
-                                        type_hint: Some(FolType::Function { params, return_type, env_lifetime: _,
+                                        type_hint: Some(FolType::Function { params, return_type, env_lifetime: _, procedure: false,
 }),
                                         value: Some(_),
                                         ..
@@ -675,68 +675,6 @@ fn test_function_declaration_header_parsing() {
     assert!(
         function_decl.3 > 0,
         "Function body should include parsed statements"
-    );
-}
-
-#[test]
-fn test_logical_declaration_parsing() {
-    let mut file_stream =
-        FileStream::from_file("test/parser/simple_log.fol").expect("Should read log test file");
-
-    let mut lexer = Elements::init(&mut file_stream);
-    let mut parser = AstParser::new();
-    let ast = parser
-        .parse(&mut lexer)
-        .expect("Parser should parse logical declaration");
-
-    let logical_decl = match ast {
-        AstNode::Program { declarations } => declarations
-            .iter()
-            .find_map(|node| {
-                if let AstNode::LogDecl {
-                    name,
-                    params,
-                    return_type,
-                    body,
-                    ..
-                } = node
-                {
-                    if name == "dating" {
-                        return Some((
-                            params.len(),
-                            return_type.clone(),
-                            body.iter().any(|statement| {
-                                matches!(
-                                    statement,
-                                    AstNode::Return {
-                                        value: Some(value),
-                                        ..
-                                    } if matches!(
-                                        value.as_ref(),
-                                        AstNode::BinaryOp {
-                                            op: fol_parser::ast::BinaryOperator::Eq,
-                                            ..
-                                        }
-                                    )
-                                )
-                            }),
-                        ));
-                    }
-                }
-                None
-            })
-            .expect("Program should include a dedicated logical declaration"),
-        _ => panic!("Expected program node"),
-    };
-
-    assert_eq!(logical_decl.0, 2, "Logical should have two parameters");
-    assert!(
-        matches!(logical_decl.1, Some(FolType::Bool)),
-        "Logical return type should lower to bol/bool"
-    );
-    assert!(
-        logical_decl.2,
-        "Logical body should include equality return expression"
     );
 }
 

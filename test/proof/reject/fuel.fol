@@ -1,0 +1,6 @@
+// expect: V1005
+// A fuel limit far too small for deciding even a closed sum.
+
+thm[lim = 1] sum: 2 + 2 == 4 = prf {
+    evl;
+};

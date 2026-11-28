@@ -90,7 +90,7 @@ fn builtin_type_tables_install_v1_scalar_types_canonically() {
 fn dfr_blocks_typecheck_as_scope_exit_statements() {
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
-        "fun[] main(): int = {\n\
+        "pro[] main(): int = {\n\
              dfr {\n\
                  .echo(1);\n\
              };\n\
@@ -523,6 +523,7 @@ fn semantic_type_table_covers_declared_and_structural_shapes() {
         return_type: Some(int_id),
         error_type: None,
         env_lifetime: false,
+        procedure: false,
     }));
 
     assert_ne!(record, routine);
@@ -613,6 +614,7 @@ fn render_type_handles_routines() {
         return_type: Some(int_id),
         error_type: None,
         env_lifetime: false,
+        procedure: false,
     }));
     assert_eq!(table.render_type(routine_id), "fun(int, str): int");
 }
@@ -1738,7 +1740,7 @@ fn move_only_shell_unwrap_consumes_the_shell_binding() {
 fn returning_from_a_loop_can_consume_inside_the_return_expression() {
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
-        "fun[] take(wrapped: opt[ptr[int]]): ptr[int] = {\n\
+        "pro[] take(wrapped: opt[ptr[int]]): ptr[int] = {\n\
              var seed: int = 0;\n\
              loop(true) {\n\
                  return wrapped[];\n\
@@ -1827,7 +1829,7 @@ fn echo_transfers_move_only_arguments_into_its_result() {
     let valid = typecheck_fixture_folder_with_config(
         &[(
             "main.fol",
-            "fun[] main(): int = {\n\
+            "pro[] main(): int = {\n\
                  var seed: int = 7;\n\
                  var pointer: ptr[int] = [ref]seed;\n\
                  var echoed: ptr[int] = .echo(pointer);\n\
@@ -1845,7 +1847,7 @@ fn echo_transfers_move_only_arguments_into_its_result() {
     let errors = typecheck_fixture_folder_errors_with_config(
         &[(
             "main.fol",
-            "fun[] main(): int = {\n\
+            "pro[] main(): int = {\n\
                  var seed: int = 7;\n\
                  var pointer: ptr[int] = [ref]seed;\n\
                  var echoed: ptr[int] = .echo(pointer);\n\
@@ -1872,7 +1874,7 @@ fn move_only_field_transfers_are_static_partial_moves() {
         (
             "direct unique field",
             "typ Holder: rec = { pointer: ptr[int] };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var seed: int = 7;\n\
                  var holder: Holder = { pointer = [ref]seed };\n\
                  var extracted: ptr[int] = holder.pointer;\n\
@@ -1883,7 +1885,7 @@ fn move_only_field_transfers_are_static_partial_moves() {
             "field aggregate containing a unique pointer",
             "typ Holder: rec = { pointer: ptr[int] };\n\
              typ Envelope: rec = { holder: Holder };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var seed: int = 7;\n\
                  var envelope: Envelope = { holder = { pointer = [ref]seed } };\n\
                  var extracted: Holder = envelope.holder;\n\
@@ -1894,7 +1896,7 @@ fn move_only_field_transfers_are_static_partial_moves() {
         (
             "sibling field survives a partial move",
             "typ Holder: rec = { pointer: ptr[int], value: int };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var seed: int = 7;\n\
                  var holder: Holder = { pointer = [ref]seed, value = 3 };\n\
                  var extracted: ptr[int] = holder.pointer;\n\
@@ -1914,7 +1916,7 @@ fn move_only_field_transfers_are_static_partial_moves() {
     let errors = typecheck_fixture_folder_errors(&[(
         "main.fol",
         "typ Holder: rec = { pointer: ptr[int], value: int };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              var seed: int = 7;\n\
              var holder: Holder = { pointer = [ref]seed, value = 3 };\n\
              var extracted: ptr[int] = holder.pointer;\n\
@@ -1934,7 +1936,7 @@ fn move_only_field_transfers_are_static_partial_moves() {
         "main.fol",
         "typ Holder: rec = { pointer: ptr[int], value: int };\n\
          fun[] take(h: Holder): int = { return h.value; };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              var seed: int = 7;\n\
              var holder: Holder = { pointer = [ref]seed, value = 3 };\n\
              var extracted: ptr[int] = holder.pointer;\n\
@@ -2115,7 +2117,7 @@ fn move_only_collection_iteration_requires_a_consuming_iterator_model() {
         ("sequence", "seq[ptr[int]]"),
     ] {
         let source = format!(
-            "fun[] first(values: {parameter_type}): int = {{\n\
+            "pro[] first(values: {parameter_type}): int = {{\n\
                  for (value in values) {{\n\
                      return [drf]value;\n\
                  }};\n\
@@ -2142,7 +2144,7 @@ fn move_only_collection_iteration_requires_a_consuming_iterator_model() {
         ("sequence", "seq[int]"),
     ] {
         let source = format!(
-            "fun[] first(values: {parameter_type}): int = {{\n\
+            "pro[] first(values: {parameter_type}): int = {{\n\
                  for (value in values) {{\n\
                      return value;\n\
                  }};\n\
@@ -2160,7 +2162,7 @@ fn move_only_collection_iteration_requires_a_consuming_iterator_model() {
     let typed = typecheck_fixture_folder_with_config(
         &[(
             "main.fol",
-            "fun[] first(channel: chn[ptr[int]]): int = {\n\
+            "pro[] first(channel: chn[ptr[int]]): int = {\n\
                  for (value in channel[rx]) {\n\
                      return [drf]value;\n\
                  };\n\
@@ -2315,7 +2317,7 @@ fn dereference_rejects_move_only_field_projections() {
 fn unique_pointer_deref_transfers_move_only_pointees() {
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
-        "fun[] main(): int = {\n\
+        "pro[] main(): int = {\n\
              var seed: int = 7;\n\
              var inner: ptr[int] = [ref]seed;\n\
              var outer: ptr[ptr[int]] = [ref]inner;\n\
@@ -2329,7 +2331,7 @@ fn unique_pointer_deref_transfers_move_only_pointees() {
 
     let moved_errors = typecheck_fixture_folder_errors(&[(
         "main.fol",
-        "fun[] main(): int = {\n\
+        "pro[] main(): int = {\n\
              var seed: int = 7;\n\
              var inner: ptr[int] = [ref]seed;\n\
              var outer: ptr[ptr[int]] = [ref]inner;\n\
@@ -2379,7 +2381,7 @@ fn borrowed_pointer_deref_is_read_only() {
         "fun[] read(pointer[bor]: ptr[int]): int = {\n\
              return [drf]pointer;\n\
          };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              var seed: int = 7;\n\
              var pointer: ptr[int] = [ref]seed;\n\
              return read([bor]pointer);\n\
@@ -2575,14 +2577,14 @@ fn pointer_deref_accepts_move_only_unique_pointees() {
     for (surface, source) in [
         (
             "unique pointer pointee",
-            "fun[] take(value: ptr[ptr[int]]): ptr[int] = {\n\
+            "pro[] take(value: ptr[ptr[int]]): ptr[int] = {\n\
                  return [drf]value;\n\
              };\n",
         ),
         (
             "aggregate pointee containing a unique pointer",
             "typ Holder: rec = { pointer: ptr[int] };\n\
-             fun[] take(): Holder = {\n\
+             pro[] take(): Holder = {\n\
                  var seed: int = 7;\n\
                  var holder: Holder = { pointer = [ref]seed };\n\
                  var holder_pointer = [ref]holder;\n\
@@ -2605,7 +2607,7 @@ fn clone_safe_field_and_index_projections_remain_transferable() {
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
         "typ Holder: rec = { value: int };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              var holder: Holder = { value = 7 };\n\
              var values: arr[int, 1] = { 3 };\n\
              var holder_pointer = [ref]holder;\n\
@@ -2624,7 +2626,7 @@ fn clone_safe_field_and_index_projections_remain_transferable() {
 fn when_results_transfer_move_only_branch_values() {
     let errors = typecheck_fixture_folder_errors(&[(
         "main.fol",
-        "fun[] main(): int = {\n\
+        "pro[] main(): int = {\n\
              var left_value: int = 7;\n\
              var right_value: int = 9;\n\
              var left: ptr[int] = [ref]left_value;\n\
@@ -2645,7 +2647,7 @@ fn when_results_transfer_move_only_branch_values() {
 
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
-        "fun[] main(): int = {\n\
+        "pro[] main(): int = {\n\
              var value: int = 7;\n\
              var pointer: ptr[int] = [ref]value;\n\
              var chosen: ptr[int] = when(true) {\n\
@@ -2661,7 +2663,7 @@ fn when_results_transfer_move_only_branch_values() {
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
         "fun[] consume(pointer: ptr[int]): int = { return [drf]pointer; };\n\
-         fun[] choose(flag: bol): int = {\n\
+         pro[] choose(flag: bol): int = {\n\
              var value: int = 7;\n\
              var pointer: ptr[int] = [ref]value;\n\
              when(flag) {\n\
@@ -3034,7 +3036,7 @@ fn existing_borrow_of_move_only_value_can_flow_to_borrow_parameter() {
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
         "fun[] inspect(value[bor]: ptr[int]): int = { return 0; };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              var seed: int = 7;\n\
              var owner: ptr[int] = [ref]seed;\n\
              var[bor] view: ptr[int] = owner;\n\
@@ -3075,7 +3077,7 @@ fn typecheck_capability_tiers_keep_memo_between_core_and_hosted_std() {
     let core_errors = typecheck_fixture_folder_errors_with_config(
         &[(
             "main.fol",
-            "fun[] main(): str = {\n    return \"heap\";\n};\n",
+            "pro[] main(): str = {\n    return \"heap\";\n};\n",
         )],
         TypecheckConfig {
             capability_model: TypecheckCapabilityModel::Core,
@@ -3089,7 +3091,7 @@ fn typecheck_capability_tiers_keep_memo_between_core_and_hosted_std() {
     let mem_typed = typecheck_fixture_folder_with_config(
         &[(
             "main.fol",
-            "fun[] main(): str = {\n    return \"heap\";\n};\n",
+            "pro[] main(): str = {\n    return \"heap\";\n};\n",
         )],
         TypecheckConfig {
             capability_model: TypecheckCapabilityModel::Memo,
@@ -3107,7 +3109,7 @@ fn typecheck_capability_tiers_keep_memo_between_core_and_hosted_std() {
     let mem_echo_errors = typecheck_fixture_folder_errors_with_config(
         &[(
             "main.fol",
-            "fun[] main(): int = {\n    return .echo(1);\n};\n",
+            "pro[] main(): int = {\n    return .echo(1);\n};\n",
         )],
         TypecheckConfig {
             capability_model: TypecheckCapabilityModel::Memo,
@@ -3121,7 +3123,7 @@ fn typecheck_capability_tiers_keep_memo_between_core_and_hosted_std() {
     let std_typed = typecheck_fixture_folder_with_config(
         &[(
             "main.fol",
-            "fun[] main(): int = {\n    return .echo(1);\n};\n",
+            "pro[] main(): int = {\n    return .echo(1);\n};\n",
         )],
         TypecheckConfig {
             capability_model: TypecheckCapabilityModel::Std,
@@ -3174,7 +3176,7 @@ fn ordinary_lock_and_unlock_method_names_remain_available() {
             "typ Gate: rec = { value: int };\n\
              pro (Gate)lock(): non = { return; };\n\
              fun (Gate)unlock(): int = { return self.value; };\n\
-             fun[] use(gate: Gate): int = {\n\
+             pro[] use(gate: Gate): int = {\n\
                  gate.lock();\n\
                  return gate.unlock();\n\
              };\n",
@@ -3416,7 +3418,7 @@ fn mutex_guard_auto_releases_at_lexical_scope_end() {
         &[(
             "main.fol",
             "typ Counter: rec = { value: int };\n\
-             fun[] update(counter: mux[Counter]): int = {\n\
+             pro[] update(counter: mux[Counter]): int = {\n\
                  {\n\
                      counter.lock();\n\
                      counter.value = 1;\n\
@@ -3477,7 +3479,7 @@ fn mux_forwarding_does_not_move_the_protected_value() {
             "main.fol",
             "typ Counter: rec = { marker: ptr[int], value: int };\n\
              fun[] leaf(counter: mux[Counter]): int = { return 1; };\n\
-             fun[] forward(counter: mux[Counter]): int = {\n\
+             pro[] forward(counter: mux[Counter]): int = {\n\
                  leaf(counter);\n\
                  counter.lock();\n\
                  var value: int = counter.value;\n\
@@ -3555,13 +3557,13 @@ fn guarded_mutex_handles_can_cross_spawn_and_async_task_boundaries() {
         &[(
             "main.fol",
             "typ Counter: rec = { value: int };\n\
-             fun[] worker(counter: mux[Counter]): int = {\n\
+             pro[] worker(counter: mux[Counter]): int = {\n\
                  counter.lock();\n\
                  var value: int = counter.value;\n\
                  counter.unlock();\n\
                  return value;\n\
              };\n\
-             fun[] launch(counter: mux[Counter]): int = {\n\
+             pro[] launch(counter: mux[Counter]): int = {\n\
                  counter.lock();\n\
                  [>]worker(counter);\n\
                  var pending = worker(counter) | async;\n\
@@ -3582,7 +3584,7 @@ fn guarded_mutex_handles_can_cross_spawn_and_async_task_boundaries() {
             (
                 "workers/tasks.fol",
                 "typ[exp] Counter: rec = { value: int };\n\
-                 fun[exp] worker(counter: mux[Counter]): int = {\n\
+                 pro[exp] worker(counter: mux[Counter]): int = {\n\
                      counter.lock();\n\
                      var value: int = counter.value;\n\
                      counter.unlock();\n\
@@ -3591,7 +3593,7 @@ fn guarded_mutex_handles_can_cross_spawn_and_async_task_boundaries() {
             ),
             (
                 "main.fol",
-                "fun[] launch(counter: mux[workers::Counter]): int = {\n\
+                "pro[] launch(counter: mux[workers::Counter]): int = {\n\
                      counter.lock();\n\
                      [>]workers::worker(counter);\n\
                      var pending = workers::worker(counter) | async;\n\
@@ -3908,7 +3910,7 @@ fn recoverable_eventual_obligations_follow_transfers_and_can_be_handled() {
                      * { return 7; }\n\
                  }\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var pending = work(false) | async;\n\
                  var moved = pending;\n\
                  return (moved | await) || 0;\n\
@@ -3989,7 +3991,7 @@ fn recoverable_eventual_branch_obligations_accept_all_paths_handled() {
                      * { return 7; }\n\
                  }\n\
              };\n\
-             fun[] main(flag: bol): int = {\n\
+             pro[] main(flag: bol): int = {\n\
                  var pending = work(false) | async;\n\
                  when(flag) {\n\
                      case(true) { var first: bol = check(pending | await); }\n\
@@ -4043,7 +4045,7 @@ fn infallible_unawaited_eventuals_remain_allowed() {
         &[(
             "main.fol",
             "fun[] work(): int = { return 7; };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var pending = work() | async;\n\
                  return 0;\n\
              };\n",
@@ -4068,7 +4070,7 @@ fn nested_anonymous_returns_ignore_outer_eventual_obligations() {
                      * { return 7; }\n\
                  }\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var pending = work(false) | async;\n\
                  var action = fun[](): int = { return 1; };\n\
                  var ignored: int = action();\n\
@@ -4329,7 +4331,7 @@ fn transferring_an_eventual_binding_moves_the_source() {
         &[(
             "main.fol",
             "fun[] work(): int = { return 1; };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var pending = work() | async;\n\
                  var moved = pending;\n\
                  return moved | await;\n\
@@ -4346,7 +4348,7 @@ fn transferring_an_eventual_binding_moves_the_source() {
         &[(
             "main.fol",
             "fun[] work(): int = { return 1; };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var pending = work() | async;\n\
                  var moved = pending;\n\
                  var value: int = moved | await;\n\
@@ -4493,8 +4495,8 @@ fn select_merges_ownership_from_mutually_exclusive_arms() {
         &[(
             "main.fol",
             "fun[] consume(pointer: ptr[int]): int = { return [drf]pointer; };\n\
-             fun[] produce(channel: chn[int]): int = { var sent: err[int] = 1 | channel[tx]; return 1; };\n\
-             fun[] main(): int = {\n\
+             pro[] produce(channel: chn[int]): int = { var sent: err[int] = 1 | channel[tx]; return 1; };\n\
+             pro[] main(): int = {\n\
                  var first: chn[int];\n\
                  var second: chn[int];\n\
                  [>]produce(first);\n\
@@ -4529,8 +4531,8 @@ fn select_merges_ownership_from_mutually_exclusive_arms() {
         &[(
             "main.fol",
             "fun[] consume(pointer: ptr[int]): int = { return [drf]pointer; };\n\
-             fun[] produce(channel: chn[int]): int = { var sent: err[int] = 1 | channel[tx]; return 1; };\n\
-             fun[] main(): int = {\n\
+             pro[] produce(channel: chn[int]): int = { var sent: err[int] = 1 | channel[tx]; return 1; };\n\
+             pro[] main(): int = {\n\
                  var first: chn[int];\n\
                  var second: chn[int];\n\
                  [>]produce(first);\n\
@@ -4711,7 +4713,7 @@ fn send_bounded_generic_values_may_cross_spawn_or_async_boundaries() {
     ] {
         let source = format!(
             "fun identity(T: send)(value: T): T = {{ return value; }};\n\
-             fun launch(T: send)(value: T): int = {{\n\
+             pro launch(T: send)(value: T): int = {{\n\
                  {statement}\n\
                  return 0;\n\
              }};\n"
@@ -4738,7 +4740,7 @@ fn concrete_generic_calls_can_cross_spawn_and_async_boundaries() {
         &[(
             "main.fol",
             "fun choose(T)(value: T, fallback: int = 1): T = { return value; };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  [>]choose(7);\n\
                  var pending = choose(9) | async;\n\
                  return pending | await;\n\
@@ -4765,7 +4767,7 @@ fn direct_qualified_calls_can_cross_processor_boundaries() {
             ),
             (
                 "main.fol",
-                "fun[] main(): int = {\n\
+                "pro[] main(): int = {\n\
                      [>]workers::launch();\n\
                      var pending = workers::compute() | async;\n\
                      return pending | await;\n\
@@ -4788,13 +4790,13 @@ fn processor_boundaries_reject_indirect_routine_value_calls() {
         (
             "stored named routine",
             "fun[] worker(): int = { return 7; };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var action = worker;\n",
             "return 0;\n};\n",
         ),
         (
             "stored anonymous routine",
-            "fun[] main(): int = {\n\
+            "pro[] main(): int = {\n\
                  var action = fun[](): int = { return 7; };\n",
             "return 0;\n};\n",
         ),
@@ -4803,7 +4805,7 @@ fn processor_boundaries_reject_indirect_routine_value_calls() {
             "fun[] launch(action: {fun (): int}): int = {\n",
             "return 0;\n};\n\
              fun[] worker(): int = { return 7; };\n\
-             fun[] main(): int = { return launch(worker); };\n",
+             pro[] main(): int = { return launch(worker); };\n",
         ),
     ] {
         for (processor_surface, statement) in [
@@ -4833,7 +4835,7 @@ fn processor_boundaries_reject_indirect_routine_value_calls() {
     let typed = typecheck_fixture_folder_with_config(
         &[(
             "main.fol",
-            "fun[] main(): int = {\n\
+            "pro[] main(): int = {\n\
                  [>]fun() = { return; };\n\
                  return 0;\n\
              };\n",
@@ -5146,7 +5148,7 @@ fn non_receiving_channel_parameters_are_sender_only_capabilities() {
     let typed = typecheck_fixture_folder_with_config(
         &[(
             "main.fol",
-            "fun[] produce(channel: chn[int]): int = {\n\
+            "pro[] produce(channel: chn[int]): int = {\n\
                  var sent: err[int] = 1 | channel[tx];\n\
                  return 1;\n\
              };\n",
@@ -6809,7 +6811,7 @@ fn moved_mutable_bindings_can_be_reinitialized() {
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
         "fun[] consume(pointer: ptr[int]): int = { return [drf]pointer; };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              var first: int = 1;\n\
              var second: int = 2;\n\
              var[mut] pointer: ptr[int] = [ref]first;\n\
@@ -6826,7 +6828,7 @@ fn moved_mutable_bindings_can_be_reinitialized() {
     let immutable_errors = typecheck_fixture_folder_errors(&[(
         "main.fol",
         "fun[] consume(pointer: ptr[int]): int = { return [drf]pointer; };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              var first: int = 1;\n\
              var second: int = 2;\n\
              con pointer: ptr[int] = [ref]first;\n\
@@ -6845,7 +6847,7 @@ fn moved_mutable_bindings_can_be_reinitialized() {
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
         "fun[] consume(pointer: ptr[int]): int = { return [drf]pointer; };\n\
-         fun[] choose(flag: bol): int = {\n\
+         pro[] choose(flag: bol): int = {\n\
              var first: int = 1;\n\
              var second: int = 2;\n\
              var[mut] pointer: ptr[int] = [ref]first;\n\
@@ -6867,7 +6869,7 @@ fn moved_mutable_bindings_can_be_reinitialized() {
     let partial_errors = typecheck_fixture_folder_errors(&[(
         "main.fol",
         "fun[] consume(pointer: ptr[int]): int = { return [drf]pointer; };\n\
-         fun[] choose(flag: bol): int = {\n\
+         pro[] choose(flag: bol): int = {\n\
              var value: int = 1;\n\
              var[mut] pointer: ptr[int] = [ref]value;\n\
              consume([mov]pointer);\n\

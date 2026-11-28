@@ -8,7 +8,7 @@ use scale: loc = {"../scale"};
 use bridge: loc = {"../bridge"};
 use sheet: loc = {"../sheet"};
 
-fun[exp] note(name: str, passed: bol): int = {
+pro[exp] note(name: str, passed: bol): int = {
     std::io::echo_str("  " + sheet::verdict(passed) + name);
     when(passed) {
         case(true) { return 0; }
@@ -16,7 +16,7 @@ fun[exp] note(name: str, passed: bol): int = {
     }
 };
 
-fun[exp] run_all(): int = {
+pro[exp] run_all(): int = {
     var[mut] bad: int = 0;
 
     var metre: scale::Meter = { places = 4 };

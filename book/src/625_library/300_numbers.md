@@ -65,7 +65,7 @@ typ[exp] Draw: rec = { rng: Rng, value: int };
 typ[exp] DrawVec: rec = { rng: Rng, values: vec[int] };
 
 fun[exp] seeded(seed: int): Rng
-fun[exp] from_os(): Rng
+pro[exp] from_os(): Rng
 fun[exp] next(rng: Rng): Draw
 fun[exp] next_range(rng: Rng, low: int, high: int): Draw
 fun[exp] next_bool(rng: Rng): Draw

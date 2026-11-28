@@ -8,7 +8,7 @@ use std: pkg = {"std"};
 use core: loc = {"../common"};
 
 // Compare one integer expectation and report the mismatch inline.
-fun[] expect(label: str, actual: int, wanted: int): int = {
+pro[] expect(label: str, actual: int, wanted: int): int = {
     when(.eq(actual, wanted)) {
         case(true) {
             std::io::echo_str("  ok  " + label);
@@ -31,7 +31,7 @@ fun[] fault_of(line: str): int = {
     return core::verdict(core::parse_entry(line), rules());
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var bad: int = 0;
 
     // Field splitting underpins every other rule.

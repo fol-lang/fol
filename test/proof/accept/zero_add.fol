@@ -1,0 +1,9 @@
+// expect: check
+// Induction over `nat`, with the hypothesis after the constructor fields.
+
+thm[exp] zero_add(n: nat): 0 + n == n = prf {
+    ind n {
+        is zero -> rfl;
+        is succ(k, ih) -> { rew nat::add_succ, ih; };
+    };
+};

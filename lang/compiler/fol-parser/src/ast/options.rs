@@ -231,6 +231,16 @@ pub enum FunOption {
     Hidden,   // hid or -
     Mutable,  // mut
     Iterator, // itr
+    Ghost,    // gho: proof-only, erased before lowering
+    /// `dec = measure`: termination measure of a `fun[gho]`.
+    Decreases(Box<super::node::AstNode>),
+}
+
+/// Whether routine options mark a ghost (`[gho]`) declaration.
+pub fn fun_options_are_ghost(options: &[FunOption]) -> bool {
+    options
+        .iter()
+        .any(|option| matches!(option, FunOption::Ghost))
 }
 
 /// Type declaration options
@@ -243,6 +253,7 @@ pub enum TypeOption {
     Nothing,   // nothing
     Extension, // ext
     Alias,     // ali — the book's typ[ali] aliasing marker
+    Ghost,     // gho — proof-only type, erased before lowering
 }
 
 /// Use declaration options

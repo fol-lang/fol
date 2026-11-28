@@ -1,0 +1,126 @@
+//! The proof front end end to end: FOL source to verdicts.
+
+mod rsupport;
+
+use fol_proof::front::{check, ProofOptions};
+
+fn run(rel: &str) -> fol_proof::front::ProofOutcome {
+    let path = rsupport::repo_root().join(rel);
+    let (input, lowered) = rsupport::front_path(&path).unwrap_or_else(|e| panic!("{rel}: {e}"));
+    let lowered = lowered.ok();
+    check(&input, lowered.as_ref(), &ProofOptions::default())
+}
+
+#[test]
+fn acceptance_theorems_check() {
+    for f in ["even_four", "zero_add", "and_swap"] {
+        let out = run(&format!("test/proof/accept/{f}.fol"));
+        let msgs: Vec<String> = out
+            .diagnostics
+            .iter()
+            .map(|d| d.error.to_string())
+            .collect();
+        assert!(out.is_ok(), "{f}: {msgs:#?}");
+        assert!(out.theorems().all(|v| v.accepted), "{f}");
+    }
+}
+
+#[test]
+fn the_erasure_fixture_checks() {
+    let out = run("test/proof_surface/erasure_ghost");
+    let msgs: Vec<String> = out
+        .diagnostics
+        .iter()
+        .map(|d| format!("{}:{}: {}", d.line, d.column, d.error))
+        .collect();
+    assert!(out.is_ok(), "{msgs:#?}");
+}
+
+#[test]
+fn loop_measures_map_to_the_ordinals_reflection_uses() {
+    let path = rsupport::repo_root().join("lang/compiler/fol-proof/tests/reflect_fixtures/loops");
+    let (input, lowered) = rsupport::front_path(&path).expect("the fixture resolves");
+    let lowered = lowered.expect("the fixture lowers");
+    assert_eq!(input.measures.len(), 4, "{:?}", input.measures);
+    let opts = fol_proof::front::run::measures(&input, &lowered);
+    let mut seen: Vec<(String, Vec<usize>)> = opts
+        .measures
+        .iter()
+        .map(|(r, m)| {
+            (
+                r.rsplit("::").next().unwrap_or("").to_string(),
+                m.keys().copied().collect(),
+            )
+        })
+        .collect();
+    seen.sort();
+    assert_eq!(
+        seen,
+        vec![
+            ("branch_loop".to_string(), vec![0, 1]),
+            ("two_loops".to_string(), vec![0, 1]),
+        ]
+    );
+    let first = &opts
+        .measures
+        .iter()
+        .find(|(r, _)| r.ends_with("two_loops"))
+        .unwrap()
+        .1[&0];
+    assert!(
+        format!("{first:?}").contains("\"i\""),
+        "loop 0 of two_loops is the `i` loop: {first:?}"
+    );
+    let out = check(&input, Some(&lowered), &ProofOptions::default());
+    let msgs: Vec<String> = out
+        .diagnostics
+        .iter()
+        .map(|d| d.error.to_string())
+        .collect();
+    assert!(out.is_ok(), "{msgs:#?}");
+    assert_eq!(out.theorems().filter(|v| v.accepted).count(), 2);
+}
+
+#[test]
+fn cached_verdicts_replay_and_a_changed_exec_routine_invalidates_them() {
+    let temp = fol_testkit::TempFixture::new("fol_proof_cache");
+    std::fs::create_dir_all(temp.path()).expect("scratch");
+    let src = rsupport::repo_root().join("test/proof_surface/erasure_ghost/src/main.fol");
+    let file = temp.join("main.fol");
+    std::fs::copy(&src, &file).expect("fixture copies");
+    let opts = ProofOptions {
+        cache_path: Some(temp.join("verdicts")),
+        ..ProofOptions::default()
+    };
+    let run = |opts: &ProofOptions| {
+        let (input, lowered) = rsupport::front_path(&file).expect("resolves");
+        let lowered = lowered.expect("lowers");
+        check(&input, Some(&lowered), opts)
+    };
+    let first = run(&opts);
+    assert!(first.is_ok());
+    assert_eq!(first.theorems().filter(|v| v.cached).count(), 0);
+    let second = run(&opts);
+    assert!(second.is_ok());
+    assert_eq!(second.theorems().filter(|v| v.cached).count(), 3);
+    let recheck = run(&ProofOptions {
+        recheck: true,
+        ..opts.clone()
+    });
+    assert_eq!(recheck.theorems().filter(|v| v.cached).count(), 0);
+
+    let source = std::fs::read_to_string(&file).expect("reads");
+    let changed = source.replace("return (a + b) / 2;", "return (a + b) / 2 + 1;");
+    assert_ne!(source, changed);
+    std::fs::write(&file, changed).expect("writes");
+    let after = run(&opts);
+    let refused: Vec<&str> = after
+        .diagnostics
+        .iter()
+        .map(|d| d.error.decl.as_str())
+        .collect();
+    assert!(
+        refused.iter().any(|d| d.ends_with("half_sum_le")),
+        "a theorem about a changed routine is re-checked, not replayed: {refused:?}"
+    );
+}

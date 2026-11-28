@@ -26,7 +26,7 @@ fun[hid] feed(): seq[str] = {
 // Severities are counted into five scalars rather than a map: FOL containers
 // are read-only once built, so `counts[level] = counts[level] + 1` is rejected
 // with T1001.
-fun[] main(): int = {
+pro[] main(): int = {
     var floor: int = 3;
     var scanned: int = 0;
     var kept: int = 0;

@@ -10,7 +10,7 @@ APIs.
 `ptr[T]` is a uniquely owned pointer to `T`:
 
 ```fol
-fun[] main(): int = {
+pro[] main(): int = {
     var value: int = 7;
     var inner: ptr[int] = [ref]value;
     var outer: ptr[ptr[int]] = [ref]inner;
@@ -111,7 +111,7 @@ shared owner, producing `opt[ptr[shared, T]]` — `nil` when the allocation is
 already gone. Neither operation consumes its operand.
 
 ```fol
-fun[] main(): int = {
+pro[] main(): int = {
     var value: int = 20;
     var strong: ptr[shared, int] = [ref]value;
     var observer: ptr[weak, int] = [weak]strong;

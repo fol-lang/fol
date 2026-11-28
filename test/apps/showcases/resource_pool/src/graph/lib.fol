@@ -22,7 +22,7 @@ fun[exp] child(name: str, weight: int, owner: ptr[weak, Node]): Node = {
 // The back-edge is followed with `[upg]`: it hands back an `opt` because the
 // owner allocation may already be gone. `nil` is a real answer here, not an
 // error, so the caller gets a readable placeholder.
-fun[exp] owner_name(node[bor]: Node): str = {
+pro[exp] owner_name(node[bor]: Node): str = {
     var revived: opt[ptr[shared, Node]] = [upg](node.owner[]);
     when(revived) {
         on(alive) { return ([drf]alive).name; }
@@ -30,7 +30,7 @@ fun[exp] owner_name(node[bor]: Node): str = {
     }
 };
 
-fun[exp] owner_weight(node[bor]: Node): int = {
+pro[exp] owner_weight(node[bor]: Node): int = {
     var revived: opt[ptr[shared, Node]] = [upg](node.owner[]);
     when(revived) {
         on(alive) { return ([drf]alive).weight; }
@@ -56,12 +56,12 @@ fun[exp] link(down: ptr[shared, Node], up: ptr[weak, Node]): Link = {
     return { down = down, up = up };
 };
 
-fun[exp] link_line(edge[bor]: Link): str = {
+pro[exp] link_line(edge[bor]: Link): str = {
     var below: str = ([drf](edge.down)).name;
     return below + " <- " + upgrade_name([bor](edge.up));
 };
 
-fun[exp] upgrade_name(watch[bor]: ptr[weak, Node]): str = {
+pro[exp] upgrade_name(watch[bor]: ptr[weak, Node]): str = {
     var revived: opt[ptr[shared, Node]] = [upg]watch;
     when(revived) {
         on(alive) { return ([drf]alive).name; }
@@ -72,7 +72,7 @@ fun[exp] upgrade_name(watch[bor]: ptr[weak, Node]): str = {
 // The strong owner lives and dies inside this routine; only the weak handle
 // escapes. A weak handle does not keep an allocation alive, so the caller's
 // upgrade has to fail.
-fun[exp] detached_edge(): ptr[weak, Node] = {
+pro[exp] detached_edge(): ptr[weak, Node] = {
     var seed: Node = root("scratch", 5);
     var strong: ptr[shared, Node] = [ref]seed;
     // The weak handle lands in its own binding first: `[weak]p` written
@@ -107,7 +107,7 @@ fun[exp] quota_line(label: str, value[bor]: Quota): str = {
 
 // A unique pointer owns its allocation outright; the budget is written through
 // the direct binding and read back by value.
-fun[exp] settle(start: int, spend: int): int = {
+pro[exp] settle(start: int, spend: int): int = {
     var seed: int = start;
     var[mut] budget: ptr[int] = [ref]seed;
     [drf]budget = [drf]budget - spend;

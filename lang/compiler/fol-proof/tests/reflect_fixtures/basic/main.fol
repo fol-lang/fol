@@ -1,0 +1,17 @@
+use std: pkg = {"std"};
+
+fun[exp] half_sum(a, b: int): int = {
+    return (a + b) / 2;
+};
+
+fun[exp] safe_div(a, b: int): int / int = {
+    if (b == 0) {
+        report 7;
+    } else {
+    };
+    return a / b;
+};
+
+fun[] main(): int = {
+    return std::nums::gcd(84, 36) + half_sum(1, 2);
+};

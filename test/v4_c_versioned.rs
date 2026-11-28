@@ -112,7 +112,7 @@ const MAP: &[u8] = b"ADDER_1 {\n    global: versioned_add;\n    local: *;\n};\n"
 const OVERLAY: &[u8] = b"version = 1\n\n[routine.versioned_add]\nerror = \"infallible\"\n";
 const PROGRAM: &[u8] = b"use std: pkg = {\"std\"};\n\
     use add: pkg = {\"add\"};\n\n\
-    fun[] main(): int = {\n\
+    pro[] main(): int = {\n\
     \x20   var got: int[32] = add::versioned_add(20, 22);\n\
     \x20   var want: int[32] = 42;\n\
     \x20   when(.eq(got, want)) {\n\
@@ -238,7 +238,7 @@ const PROV_SOURCE: &[u8] = b"#include \"prov.h\"\nint32_t dep_twice(int32_t v);\
 const PROV_OVERLAY: &[u8] = b"version = 1\n\n[routine.prov_quad]\nerror = \"infallible\"\n";
 const PROV_PROGRAM: &[u8] = b"use std: pkg = {\"std\"};\n\
     use quad: pkg = {\"quad\"};\n\n\
-    fun[] main(): int = {\n\
+    pro[] main(): int = {\n\
     \x20   var got: int[32] = quad::prov_quad(5);\n\
     \x20   var want: int[32] = 20;\n\
     \x20   when(.eq(got, want)) {\n\

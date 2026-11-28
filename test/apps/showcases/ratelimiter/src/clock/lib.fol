@@ -6,21 +6,21 @@
 
 use std: pkg = {"std"};
 
-fun[exp] now(): int = {
+pro[exp] now(): int = {
     return std::time::now_ms();
 };
 
-fun[exp] pause(ms: int): int = {
+pro[exp] pause(ms: int): int = {
     return std::time::sleep_ms(ms);
 };
 
-fun[exp] since(start: int): int = {
+pro[exp] since(start: int): int = {
     return std::time::now_ms() - start;
 };
 
 // Sleep and report how long the sleep really took. A limiter needs to know how
 // badly the host clock overshoots before it trusts a refill interval.
-fun[exp] timed_sleep(ms: int): int = {
+pro[exp] timed_sleep(ms: int): int = {
     var start: int = std::time::now_ms();
     std::time::sleep_ms(ms);
     return std::time::now_ms() - start;
@@ -28,7 +28,7 @@ fun[exp] timed_sleep(ms: int): int = {
 
 // The calibration runs on its own thread, so it overlaps the first contention
 // round instead of adding its sleep to the wall clock.
-fun[exp] calibrate(L: lif)(ms: int): evt[L, int] = {
+pro[exp] calibrate(L: lif)(ms: int): evt[L, int] = {
     return timed_sleep(ms) | async;
 };
 

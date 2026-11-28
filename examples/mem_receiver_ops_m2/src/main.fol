@@ -9,7 +9,7 @@ typ Tally: rec = { value: int };
 fun (Tally[bor])peek(): int = { return self.value; };
 pro (Tally[mut, bor])bump(): non = { self.value = self.value + 1; return; };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var[mut] tally: Tally = { value = 40 };
     [mut, bor]tally.bump();
     [mut, bor]tally.bump();

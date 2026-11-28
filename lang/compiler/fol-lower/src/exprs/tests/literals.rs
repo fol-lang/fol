@@ -515,7 +515,7 @@ fn length_intrinsic_lowering_emits_dedicated_length_instructions() {
 #[test]
 fn diagnostic_intrinsic_lowering_emits_runtime_hooks_and_forwards_values() {
     let lowered = lower_fixture_workspace(concat!(
-        "fun[] main(flag: bol): bol = {\n",
+        "pro[] main(flag: bol): bol = {\n",
         "    return .echo(flag);\n",
         "};\n",
     ));
@@ -583,12 +583,12 @@ fn registry_aliases_lower_exactly_like_their_canonical_intrinsic() {
         (
             "print",
             "echo",
-            "fun[] main(flag: bol): bol = {\n    return .NAME(flag);\n};\n",
+            "pro[] main(flag: bol): bol = {\n    return .NAME(flag);\n};\n",
         ),
         (
             "ne",
             "nq",
-            "fun[] main(): bol = {\n    return .NAME(1, 2);\n};\n",
+            "pro[] main(): bol = {\n    return .NAME(1, 2);\n};\n",
         ),
     ];
 

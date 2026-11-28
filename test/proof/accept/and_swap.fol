@@ -1,0 +1,7 @@
+// expect: check
+// Conjunction is symmetric: destructure the proof and rebuild it swapped.
+
+thm[exp] and_swap(p, q: prp): p and q -> q and p = prf {
+    fix h;
+    cas h { is intro(hp, hq) -> { ctr; qed hq; qed hp; }; };
+};

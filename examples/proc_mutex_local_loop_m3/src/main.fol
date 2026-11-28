@@ -10,7 +10,7 @@ typ Counter: rec = {
     value: int,
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var counter: Counter = { value = 0 };
     var state: mux[Counter] = [mov]counter;
     var[mut] index: int = 0;

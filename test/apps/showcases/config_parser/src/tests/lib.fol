@@ -8,7 +8,7 @@ use model: loc = {"../model"};
 
 con DOC: str = "[server]\nhost = 10.0.0.7\nbanner = \"hi there\"\n\n; note\n[limits]\nmax = 512\n";
 
-fun[] main(): int = {
+pro[] main(): int = {
     var failed = 0;
 
     failed = expect_str(failed, 1, find("server", "host"), "10.0.0.7");
@@ -39,7 +39,7 @@ fun find(section: str, key: str): str = {
 };
 
 // Keeps the first failing case number; later failures do not overwrite it.
-fun expect_str(failed: int, number: int, got: str, want: str): int = {
+pro expect_str(failed: int, number: int, got: str, want: str): int = {
     when(got == want) {
         case(true) { return failed; }
         * { }
@@ -51,7 +51,7 @@ fun expect_str(failed: int, number: int, got: str, want: str): int = {
     }
 };
 
-fun expect_int(failed: int, number: int, got: int, want: int): int = {
+pro expect_int(failed: int, number: int, got: int, want: int): int = {
     return expect_str(failed, number, std::fmt::int_to_str(got), std::fmt::int_to_str(want));
 };
 

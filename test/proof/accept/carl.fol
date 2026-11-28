@@ -1,0 +1,12 @@
+// expect: check
+// A ground query over a `con` relation, decided in both directions.
+
+con parent: rel[str, str] = { { "albert", "bob" }, { "bob", "carl" } };
+
+log grandparent(g, c: str) = {
+    via => exi p: str, parent(g, p) and parent(p, c);
+};
+
+thm carl: grandparent("albert", "carl") = prf { evl; };
+
+thm not_reverse: not grandparent("carl", "albert") = prf { evl; };

@@ -2,7 +2,7 @@ pro noop(): non = {
     return;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     noop();
     return 0;
 };

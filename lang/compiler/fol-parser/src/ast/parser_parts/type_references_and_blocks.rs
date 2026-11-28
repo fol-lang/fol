@@ -16,12 +16,16 @@ impl AstParser {
 
         self.skip_ignorable(tokens)?;
         let fun_token = tokens.curr(false)?;
-        if !matches!(fun_token.key(), KEYWORD::Keyword(BUILDIN::Fun)) {
-            return Err(ParseError::from_token(
-                &fun_token,
-                "Expected 'fun' in function type".to_string(),
-            ));
-        }
+        let procedure = match fun_token.key() {
+            KEYWORD::Keyword(BUILDIN::Fun) => false,
+            KEYWORD::Keyword(BUILDIN::Pro) => true,
+            _ => {
+                return Err(ParseError::from_token(
+                    &fun_token,
+                    "Expected 'fun' or 'pro' in routine type".to_string(),
+                ))
+            }
+        };
         let _ = tokens.bump();
 
         self.skip_ignorable(tokens)?;
@@ -83,6 +87,7 @@ impl AstParser {
                 params: params.into_iter().map(|param| param.param_type).collect(),
                 return_type: Box::new(return_type),
                 env_lifetime: None,
+                procedure,
             },
         ))
     }
@@ -495,8 +500,9 @@ impl AstParser {
             // The lone-token path stays for everything else, and deliberately:
             // it is what lets a half-typed line (`graph.` while the editor asks
             // for completions) still produce a document to work with.
-            if (AstParser::token_can_be_logical_name(&key) || key.is_literal())
-                && self.statement_continues_with_operator(tokens)
+            if ((AstParser::token_can_be_logical_name(&key) || key.is_literal())
+                && self.statement_continues_with_operator(tokens))
+                || AstParser::is_reserved_keyword(&key)
             {
                 body.push(self.parse_logical_expression(tokens)?);
                 self.consume_required_semicolon(tokens)?;

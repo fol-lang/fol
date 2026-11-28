@@ -1,0 +1,253 @@
+//! Declaration fingerprints and the verdict cache (P-D8).
+//!
+//! A fingerprint is FNV-1a over the declaration's pre-term with spans erased,
+//! mixed with the fingerprints of every name it mentions (and the prelude's
+//! for prelude names). A cached verdict holds the accepted theorem's export
+//! text; replaying it skips elaboration and tactics while the kernel still
+//! re-checks the term.
+
+use std::collections::BTreeMap;
+
+use crate::engine::Engine;
+use crate::pre::*;
+
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
+
+pub fn fnv1a(bytes: &[u8], seed: u64) -> u64 {
+    let mut h = seed;
+    for &b in bytes {
+        h ^= b as u64;
+        h = h.wrapping_mul(FNV_PRIME);
+    }
+    h
+}
+
+pub fn fnv(bytes: &[u8]) -> u64 {
+    fnv1a(bytes, FNV_OFFSET)
+}
+
+/// The prelude's identity: a hash of its source texts.
+pub fn prelude_fingerprint() -> u64 {
+    let mut h = FNV_OFFSET;
+    for (name, text) in crate::prelude::SOURCES {
+        h = fnv1a(name.as_bytes(), h);
+        h = fnv1a(text.as_bytes(), h);
+    }
+    h
+}
+
+/// `Debug` text with every `Span { start: .., end: .. }` removed.
+fn without_spans(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let pat = "Span { start: ";
+    let mut rest = text;
+    while let Some(i) = rest.find(pat) {
+        out.push_str(&rest[..i]);
+        match rest[i..].find('}') {
+            Some(j) => rest = &rest[i + j + 1..],
+            None => {
+                rest = "";
+            }
+        }
+    }
+    out.push_str(rest);
+    out
+}
+
+fn collect_paths(t: &Term, out: &mut Vec<String>) {
+    let mut rec = |x: &Term| collect_paths(x, out);
+    match &t.kind {
+        TermKind::Name(p) => out.push(p.joined()),
+        TermKind::App { func, args } | TermKind::Inst { func, args } => {
+            rec(func);
+            for a in args {
+                rec(a);
+            }
+        }
+        TermKind::Binary { lhs, rhs, .. } => {
+            rec(lhs);
+            rec(rhs);
+        }
+        TermKind::Unary { operand, .. } => rec(operand),
+        TermKind::Quant { binders, body, .. } | TermKind::Lambda { binders, body } => {
+            for b in binders {
+                rec(&b.ty);
+            }
+            rec(body);
+        }
+        TermKind::When { scrutinee, arms } => {
+            rec(scrutinee);
+            for a in arms {
+                rec(&a.body);
+            }
+        }
+        TermKind::If { cond, then_, else_ } => {
+            rec(cond);
+            rec(then_);
+            rec(else_);
+        }
+        TermKind::Seq(items) => {
+            for i in items {
+                rec(i);
+            }
+        }
+        TermKind::Field { base, .. } => rec(base),
+        TermKind::Ascribe { term, ty } => {
+            rec(term);
+            rec(ty);
+        }
+        _ => {}
+    }
+}
+
+fn tactic_paths(ts: &[Tactic], out: &mut Vec<String>) {
+    for t in ts {
+        for a in &t.args {
+            match &a.kind {
+                TacArgKind::Term(x) => collect_paths(x, out),
+                TacArgKind::Decl { ty, value, .. } => {
+                    if let Some(x) = ty {
+                        collect_paths(x, out);
+                    }
+                    if let Some(x) = value {
+                        collect_paths(x, out);
+                    }
+                }
+                TacArgKind::Step { rel, proof } => {
+                    collect_paths(rel, out);
+                    tactic_paths(proof, out);
+                }
+            }
+        }
+        for arm in &t.arms {
+            tactic_paths(&arm.body, out);
+        }
+    }
+}
+
+/// The names a declaration mentions (unresolved paths, deduplicated, sorted).
+pub fn mentioned_paths(d: &Decl) -> Vec<String> {
+    let mut out = Vec::new();
+    let params = |ps: &[Param], out: &mut Vec<String>| {
+        for p in ps {
+            collect_paths(&p.ty, out);
+        }
+    };
+    match &d.kind {
+        DeclKind::Type(t) => match &t.body {
+            TypeBody::Ent(cs) => {
+                for c in cs {
+                    params(&c.fields, &mut out);
+                }
+            }
+            TypeBody::Rec(fs) => params(fs, &mut out),
+        },
+        DeclKind::Fun(f) => {
+            params(&f.params, &mut out);
+            collect_paths(&f.ret, &mut out);
+            collect_paths(&f.body, &mut out);
+        }
+        DeclKind::Log(l) => {
+            params(&l.params, &mut out);
+            for c in &l.clauses {
+                collect_paths(&c.prop, &mut out);
+            }
+        }
+        DeclKind::Thm(t) => {
+            params(&t.params, &mut out);
+            collect_paths(&t.prop, &mut out);
+            if let Some(p) = &t.proof {
+                tactic_paths(&p.tactics, &mut out);
+            }
+            if t.opts.smp {
+                out.push("#smp".to_string());
+            }
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// The fingerprint of `d` in namespace `ns`, given what the engine has declared.
+pub fn fingerprint_decl(e: &Engine, ns: &[String], d: &Decl) -> u64 {
+    let text = without_spans(&format!("{:?}", d.kind));
+    let mut h = fnv(text.as_bytes());
+    h = fnv1a(ns.join("::").as_bytes(), h);
+    h = fnv1a(&prelude_fingerprint().to_le_bytes(), h);
+    for p in mentioned_paths(d) {
+        let qualified = crate::session::qualified(ns, &p);
+        let dep = e
+            .globals
+            .fingerprints
+            .get(&qualified)
+            .or_else(|| e.globals.fingerprints.get(&p))
+            .copied()
+            .unwrap_or(0);
+        h = fnv1a(p.as_bytes(), h);
+        h = fnv1a(&dep.to_le_bytes(), h);
+    }
+    h
+}
+
+/// Accepted theorems by name: their fingerprint and exported declarations.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct VerdictCache {
+    entries: BTreeMap<String, (u64, String)>,
+}
+
+impl VerdictCache {
+    pub fn new() -> VerdictCache {
+        VerdictCache::default()
+    }
+
+    pub fn lookup(&self, name: &str, fingerprint: u64) -> Option<String> {
+        match self.entries.get(name) {
+            Some((fp, text)) if *fp == fingerprint => Some(text.clone()),
+            _ => None,
+        }
+    }
+
+    pub fn store(&mut self, name: &str, fingerprint: u64, export: String) {
+        self.entries.insert(name.to_string(), (fingerprint, export));
+    }
+
+    pub fn len(&self) -> usize {
+        self.entries.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// `entry <name> <fingerprint> <bytes>` followed by the export text.
+    pub fn to_text(&self) -> String {
+        let mut out = String::new();
+        for (name, (fp, text)) in &self.entries {
+            out.push_str(&format!("entry {name} {fp:016x} {}\n", text.len()));
+            out.push_str(text);
+        }
+        out
+    }
+
+    pub fn from_text(text: &str) -> Option<VerdictCache> {
+        let mut c = VerdictCache::new();
+        let mut rest = text;
+        while !rest.is_empty() {
+            let nl = rest.find('\n')?;
+            let header: Vec<&str> = rest[..nl].split(' ').collect();
+            if header.len() != 4 || header[0] != "entry" {
+                return None;
+            }
+            let fp = u64::from_str_radix(header[2], 16).ok()?;
+            let len: usize = header[3].parse().ok()?;
+            let body_start = nl + 1;
+            let body = rest.get(body_start..body_start + len)?;
+            c.entries
+                .insert(header[1].to_string(), (fp, body.to_string()));
+            rest = &rest[body_start + len..];
+        }
+        Some(c)
+    }
+}

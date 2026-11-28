@@ -1864,6 +1864,137 @@ pub fn render_core_instruction_in_workspace(
                 "{result} = rt_model::FolMap::from_pairs(vec![{entries}]);"
             ))
         }
+        LoweredInstrKind::ConstructRelation { tuples, .. } => {
+            let result = rendered_result_local(package_identity, routine, instruction)?;
+            let tuples = tuples
+                .iter()
+                .map(|tuple| {
+                    let values = tuple
+                        .iter()
+                        .map(|value| {
+                            render_transfer_expr(type_table, package_identity, routine, *value)
+                        })
+                        .collect::<BackendResult<Vec<_>>>()?;
+                    Ok(match values.as_slice() {
+                        [single] => single.clone(),
+                        _ => format!("({})", values.join(", ")),
+                    })
+                })
+                .collect::<BackendResult<Vec<_>>>()?
+                .join(", ");
+            Ok(format!(
+                "{result} = fol_runtime::logic::Relation::from_iter([{tuples}]);"
+            ))
+        }
+        LoweredInstrKind::RelationOp {
+            base,
+            field,
+            op,
+            values,
+        } => {
+            use fol_lower::RelationOp;
+            let read_only = matches!(op, RelationOp::Has | RelationOp::Len);
+            let (_, place) = if read_only {
+                shared_container_place(
+                    type_table,
+                    package_identity,
+                    routine,
+                    *base,
+                    field,
+                    "relation read",
+                )?
+            } else {
+                mutable_container_place(
+                    type_table,
+                    package_identity,
+                    routine,
+                    *base,
+                    field,
+                    "relation mutation",
+                )?
+            };
+            let values = values
+                .iter()
+                .map(|value| render_transfer_expr(type_table, package_identity, routine, *value))
+                .collect::<BackendResult<Vec<_>>>()?;
+            let tuple = match values.as_slice() {
+                [single] => single.clone(),
+                _ => format!("({})", values.join(", ")),
+            };
+            match op {
+                RelationOp::Add => Ok(format!("({place}).add({tuple});")),
+                RelationOp::Remove => Ok(format!("({place}).remove(&{tuple});")),
+                RelationOp::Has => {
+                    let result = rendered_result_local(package_identity, routine, instruction)?;
+                    Ok(format!("{result} = ({place}).has(&{tuple});"))
+                }
+                RelationOp::Len => {
+                    let result = rendered_result_local(package_identity, routine, instruction)?;
+                    Ok(format!("{result} = ({place}).len() as rt::FolInt;"))
+                }
+            }
+        }
+        LoweredInstrKind::Query {
+            relation,
+            rel_args,
+            args,
+            free_mask,
+        } => {
+            let result = rendered_result_local(package_identity, routine, instruction)?;
+            let bound = args
+                .iter()
+                .map(|arg| render_transfer_expr(type_table, package_identity, routine, *arg))
+                .collect::<BackendResult<Vec<_>>>()?;
+            let arity = bound.len() + free_mask.count_ones() as usize;
+            let relation = match relation {
+                fol_lower::LoweredQueryRelation::Value(local) => {
+                    format!("&{}", render_local_name(package_identity, routine, *local)?)
+                }
+                fol_lower::LoweredQueryRelation::Rules { package, relation } => {
+                    let workspace = workspace.ok_or_else(|| {
+                        BackendError::new(
+                            BackendErrorKind::InvalidInput,
+                            "a rule-set query requires workspace context",
+                        )
+                    })?;
+                    let logic = workspace
+                        .package(package)
+                        .and_then(|package| package.logic.as_ref())
+                        .ok_or_else(|| {
+                            BackendError::new(
+                                BackendErrorKind::InvalidInput,
+                                "a rule-set query names a package without a relation table",
+                            )
+                        })?;
+                    let cached = crate::logic::stratum_of(logic, *relation)
+                        .is_some_and(|stratum| stratum.cached);
+                    let rel_args = rel_args
+                        .iter()
+                        .map(|arg| {
+                            Ok(format!(
+                                "&{}",
+                                render_local_name(package_identity, routine, *arg)?
+                            ))
+                        })
+                        .collect::<BackendResult<Vec<_>>>()?
+                        .join(", ");
+                    let call = format!(
+                        "{}::relation_{}({rel_args})",
+                        crate::logic::logic_module_path(package),
+                        relation.0
+                    );
+                    if cached {
+                        call
+                    } else {
+                        format!("&{call}")
+                    }
+                }
+            };
+            Ok(format!(
+                "{result} = {};",
+                crate::logic::render_query(&relation, arity, &bound, *free_mask)
+            ))
+        }
         LoweredInstrKind::IndexAccess { container, index } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let result_type = instruction
@@ -1914,6 +2045,25 @@ pub fn render_core_instruction_in_workspace(
                 Some(LoweredType::Set { .. }) => format!(
                     "rt::require(rt::index_set({container_ref}, {index_name}.clone())).clone()"
                 ),
+                // One column is the element itself; wider tuples become the
+                // positional record `{ c0, c1, ... }` the loop binder holds.
+                Some(LoweredType::Relation { columns }) if columns.len() == 1 => format!(
+                    "rt::require(({container_ref}).at({index_name}.clone())).clone()"
+                ),
+                Some(LoweredType::Relation { columns }) => {
+                    let record = crate::types::render_rust_type_in_workspace(
+                        workspace,
+                        type_table,
+                        result_type,
+                    )?;
+                    let fields = (0..columns.len())
+                        .map(|column| format!("c{column}: row.{column}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!(
+                        "{{ let row = rt::require(({container_ref}).at({index_name}.clone())).clone(); {record} {{ {fields} }} }}"
+                    )
+                }
                 Some(LoweredType::Map { .. }) => format!(
                     "rt::require(rt::lookup_map({container_ref}, &{index_name})).clone()"
                 ),

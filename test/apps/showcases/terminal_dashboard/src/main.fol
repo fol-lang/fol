@@ -12,7 +12,7 @@ use app: loc = {"app"};
 // program simply runs out its budget.
 
 // The value that follows `flag` on the command line, or `fallback`.
-fun option(flag: str, fallback: int): int = {
+pro option(flag: str, fallback: int): int = {
     var count: int = std::os::arg_count();
     var[mut] index: int = 0;
     var[mut] found: int = fallback;
@@ -32,7 +32,7 @@ fun option(flag: str, fallback: int): int = {
     return found;
 };
 
-fun has_flag(flag: str): bol = {
+pro has_flag(flag: str): bol = {
     var count: int = std::os::arg_count();
     var[mut] index: int = 0;
     var[mut] seen: bol = false;
@@ -46,7 +46,7 @@ fun has_flag(flag: str): bol = {
     return seen;
 };
 
-fun usage(): int = {
+pro usage(): int = {
     std::io::echo_str("machine pulse -- a live /proc dashboard");
     std::io::echo_str("");
     std::io::echo_str("  --frames N     how many frames to paint  (default 24)");
@@ -58,7 +58,7 @@ fun usage(): int = {
     return 0;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     when (has_flag("--help")) {
         case (true) { return usage(); }
         * { }

@@ -176,9 +176,6 @@ fn fol_type_origin<'a>(package: &'a ParsedPackage, typ: &FolType) -> &'a SyntaxO
 }
 
 #[cfg(test)]
-#[path = "test_parser_parts/access_pattern_captures.rs"]
-mod access_pattern_captures;
-#[cfg(test)]
 #[path = "test_parser_parts/alternative_routine_headers.rs"]
 mod alternative_routine_headers;
 #[cfg(test)]
@@ -190,9 +187,6 @@ mod anonymous_capture_separators;
 #[cfg(test)]
 #[path = "test_parser_parts/anonymous_function_expressions.rs"]
 mod anonymous_function_expressions;
-#[cfg(test)]
-#[path = "test_parser_parts/anonymous_logical_diagnostics.rs"]
-mod anonymous_logical_diagnostics;
 #[cfg(test)]
 #[path = "test_parser_parts/assignments_and_logical_expressions.rs"]
 mod assignments_and_logical_expressions;
@@ -562,6 +556,9 @@ mod v2_generics_m1;
 #[cfg(test)]
 #[path = "test_parser_parts/v2_standards_m2.rs"]
 mod v2_standards_m2;
+#[cfg(test)]
+#[path = "test_parser_parts/v5_logic_proof_surface.rs"]
+mod v5_logic_proof_surface;
 #[cfg(test)]
 #[path = "test_parser_parts/variadic_parameters.rs"]
 mod variadic_parameters;

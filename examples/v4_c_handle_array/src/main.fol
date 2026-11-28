@@ -11,7 +11,7 @@
 use std: pkg = {"std"};
 use wg: pkg = {"widget"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var first: wg::widget_t = wg::widget_new(3);
     var second: wg::widget_t = wg::widget_new(4);
     var third: wg::widget_t = wg::widget_new(5);

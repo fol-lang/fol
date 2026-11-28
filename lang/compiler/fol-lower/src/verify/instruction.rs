@@ -428,6 +428,45 @@ pub(super) fn verify_instruction(
                 verify_local_reference(routine, instr.id.0, "map value", *value, errors);
             }
         }
+        crate::LoweredInstrKind::ConstructRelation { type_id, tuples } => {
+            verify_type_reference(
+                workspace,
+                package,
+                routine,
+                instr.id.0,
+                "relation type",
+                *type_id,
+                errors,
+            );
+            for value in tuples.iter().flatten() {
+                verify_local_reference(routine, instr.id.0, "relation tuple value", *value, errors);
+            }
+        }
+        crate::LoweredInstrKind::RelationOp { base, values, .. } => {
+            verify_local_reference(routine, instr.id.0, "relation receiver", *base, errors);
+            for value in values {
+                verify_local_reference(
+                    routine,
+                    instr.id.0,
+                    "relation method value",
+                    *value,
+                    errors,
+                );
+            }
+        }
+        crate::LoweredInstrKind::Query {
+            relation,
+            rel_args,
+            args,
+            ..
+        } => {
+            if let crate::LoweredQueryRelation::Value(local) = relation {
+                verify_local_reference(routine, instr.id.0, "queried relation", *local, errors);
+            }
+            for arg in rel_args.iter().chain(args) {
+                verify_local_reference(routine, instr.id.0, "query argument", *arg, errors);
+            }
+        }
         crate::LoweredInstrKind::ConstructOptional { type_id, value }
         | crate::LoweredInstrKind::ConstructError { type_id, value } => {
             verify_type_reference(

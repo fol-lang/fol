@@ -187,3 +187,105 @@ fun[] main(): int = {
                 (expr
                   (expr_atom
                     (identifier)))))))))))
+
+==================
+V5 Procedure Routine Types
+==================
+
+pro[] run(step: {pro (n: int): int}): int = {
+    return step(1);
+};
+
+pro[] main(): int = {
+    var loud: {pro (n: int): int} = pro(n: int): int = { return .echo(n); };
+    return run(loud);
+};
+
+---
+
+(source_file
+  (pro_decl
+    (decl_modifiers)
+    (plain_pro_decl
+      (identifier)
+      (params
+        (param
+          (identifier)
+          (type_expr
+            (function_type
+              (params
+                (param
+                  (identifier)
+                  (type_expr
+                    (identifier))))
+              (return_type
+                (type_expr
+                  (identifier)))))))
+      (return_type
+        (type_expr
+          (identifier)))
+      (block
+        (stmt
+          (return_stmt
+            (expr
+              (expr_atom
+                (call_expr
+                  (identifier)
+                  (call_arg
+                    (expr
+                      (expr_atom
+                        (integer_literal))))))))))))
+  (pro_decl
+    (decl_modifiers)
+    (plain_pro_decl
+      (identifier)
+      (params)
+      (return_type
+        (type_expr
+          (identifier)))
+      (block
+        (stmt
+          (var_decl
+            (typed_binding
+              (identifier)
+              (type_expr
+                (function_type
+                  (params
+                    (param
+                      (identifier)
+                      (type_expr
+                        (identifier))))
+                  (return_type
+                    (type_expr
+                      (identifier))))))
+            (expr
+              (anonymous_pro_expr
+                (params
+                  (param
+                    (identifier)
+                    (type_expr
+                      (identifier))))
+                (return_type
+                  (type_expr
+                    (identifier)))
+                (routine_body_expr
+                  (block
+                    (stmt
+                      (return_stmt
+                        (expr
+                          (expr_atom
+                            (dot_intrinsic
+                              (identifier)
+                              (expr
+                                (expr_atom
+                                  (identifier))))))))))))))
+        (stmt
+          (return_stmt
+            (expr
+              (expr_atom
+                (call_expr
+                  (identifier)
+                  (call_arg
+                    (expr
+                      (expr_atom
+                        (identifier)))))))))))))

@@ -946,7 +946,7 @@ fun[exp] policy_describe(p: Policy): str = {
 // Smoke test
 // ---------------------------------------------------------------------------
 
-fun[exp] auth_smoke_test(): int = {
+pro[exp] auth_smoke_test(): int = {
     var alice: User = user_new("alice", "alice@example.com", "Alice");
     var bob: User = user_guest("bob");
     var carol: User = user_admin("carol", "carol@example.com");

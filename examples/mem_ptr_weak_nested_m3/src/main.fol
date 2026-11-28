@@ -14,7 +14,7 @@ typ Registry: rec = {
     root: ptr[shared, Node],
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var item: Node = { tag = 7, back = nil };
     var item_ptr: ptr[shared, Node] = [ref]item;
     var registry: Registry = { root = item_ptr };

@@ -4,7 +4,7 @@ fun[] work(value: int): int = {
     return value + 1;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     // The eventual produced by `| async` is namable with an elided lexical
     // lifetime: `evt[T]` (V3_MEM Slice E, §8.1).
     var pending: evt[int] = std::vecs::sum_int({work(20), 21}) | async;

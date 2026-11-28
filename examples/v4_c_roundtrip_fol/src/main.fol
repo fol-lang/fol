@@ -7,7 +7,7 @@
 use std: pkg = {"std"};
 use slice: pkg = {"folslice"};
 
-fun[] describe_add_i32(lhs: int[32], rhs: int[32]): str = {
+pro[] describe_add_i32(lhs: int[32], rhs: int[32]): str = {
     var fallback: int[32] = 0;
     var actual: int[32] = slice::add_i32(lhs, rhs) || fallback;
     var expected: int[32] = 5;
@@ -17,7 +17,7 @@ fun[] describe_add_i32(lhs: int[32], rhs: int[32]): str = {
     }
 };
 
-fun[] describe_add_i64(lhs: int[64], rhs: int[64]): str = {
+pro[] describe_add_i64(lhs: int[64], rhs: int[64]): str = {
     var fallback: int[64] = 0;
     var actual: int[64] = slice::add_i64(lhs, rhs) || fallback;
     var expected: int[64] = 30;
@@ -27,7 +27,7 @@ fun[] describe_add_i64(lhs: int[64], rhs: int[64]): str = {
     }
 };
 
-fun[] main(): non = {
+pro[] main(): non = {
     var two: int[32] = 2;
     var three: int[32] = 3;
     std::io::echo_str(describe_add_i32(two, three));

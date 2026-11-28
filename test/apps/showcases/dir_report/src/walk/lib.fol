@@ -20,11 +20,11 @@ fun[exp] join(parent: str, child: str): str = {
 // Size of a regular file, measured by reading it. `read_file` yields the
 // empty string for anything it cannot decode, so undecodable files simply
 // contribute nothing to the byte total.
-fun[exp] weigh(path: str): int = {
+pro[exp] weigh(path: str): int = {
     return .len(std::fs::read_file(path));
 };
 
-fun[exp] walk(path: str, depth: int, max_depth: int, show_depth: int): counts::Tally = {
+pro[exp] walk(path: str, depth: int, max_depth: int, show_depth: int): counts::Tally = {
     var totals: counts::Tally = counts::empty();
     var listing: str = std::fs::dir_list(path);
 

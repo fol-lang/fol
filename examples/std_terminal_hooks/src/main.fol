@@ -3,7 +3,7 @@ use std: pkg = {"std"};
 // Terminal and clock hooks. Everything here is deterministic off a terminal:
 // `cols`/`rows` fall back to 80x24, `raw_mode` forwards the requested state,
 // and a 15ms sleep always advances the millisecond clock.
-fun[] main(): int = {
+pro[] main(): int = {
     var cols: int = std::term::cols();
     var rows: int = std::term::rows();
     var start: int = std::time::now_ms();

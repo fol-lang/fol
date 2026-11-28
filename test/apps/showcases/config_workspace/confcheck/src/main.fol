@@ -18,7 +18,7 @@ use render: loc = {"render"};
 // workspace member. Reaching into `src` is the only spelling that links.
 
 // Walk one document, print every complaint, and fold the counters.
-fun check_document(document: str): confkit::verdict::Tally = {
+pro check_document(document: str): confkit::verdict::Tally = {
     var result: confkit::verdict::Tally = confkit::verdict::empty_tally();
     var lines: int = confkit::line_count(document);
     var i: int = 0;
@@ -49,7 +49,7 @@ fun check_document(document: str): confkit::verdict::Tally = {
     return confkit::verdict::with_settings(result, confkit::setting_count(document));
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     std::io::echo_str("confcheck 0.1.0");
     std::io::echo_str("");
 

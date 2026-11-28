@@ -120,6 +120,7 @@ dependencies = [
  "fol-frontend",
  "fol-intrinsics",
  "fol-lexer",
+ "fol-logic",
  "fol-package",
  "fol-parser",
  "fol-resolver",
@@ -146,6 +147,7 @@ dependencies = [
  "fol-build",
  "fol-intrinsics",
  "fol-lexer",
+ "fol-logic",
  "fol-lower",
  "fol-package",
  "fol-parser",
@@ -186,8 +188,10 @@ dependencies = [
  "fol-diagnostics",
  "fol-intrinsics",
  "fol-lexer",
+ "fol-lower",
  "fol-package",
  "fol-parser",
+ "fol-proof",
  "fol-resolver",
  "fol-stream",
  "fol-testkit",
@@ -212,6 +216,7 @@ dependencies = [
  "fol-lower",
  "fol-package",
  "fol-parser",
+ "fol-proof",
  "fol-resolver",
  "fol-stream",
  "fol-testkit",
@@ -238,12 +243,20 @@ name = "fol-intrinsics"
 version = "0.2.6"
 
 [[package]]
+name = "fol-kernel"
+version = "0.2.6"
+
+[[package]]
 name = "fol-lexer"
 version = "0.2.6"
 dependencies = [
  "fol-stream",
  "fol-types",
 ]
+
+[[package]]
+name = "fol-logic"
+version = "0.2.6"
 
 [[package]]
 name = "fol-lower"
@@ -253,6 +266,7 @@ dependencies = [
  "fol-diagnostics",
  "fol-intrinsics",
  "fol-lexer",
+ "fol-logic",
  "fol-package",
  "fol-parser",
  "fol-resolver",
@@ -288,6 +302,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "fol-proof"
+version = "0.2.6"
+dependencies = [
+ "fol-backend",
+ "fol-diagnostics",
+ "fol-intrinsics",
+ "fol-kernel",
+ "fol-lexer",
+ "fol-logic",
+ "fol-lower",
+ "fol-package",
+ "fol-parser",
+ "fol-resolver",
+ "fol-stream",
+ "fol-testkit",
+ "fol-typecheck",
+ "fol-types",
+]
+
+[[package]]
 name = "fol-resolver"
 version = "0.2.6"
 dependencies = [
@@ -306,6 +340,9 @@ dependencies = [
 [[package]]
 name = "fol-runtime"
 version = "0.2.6"
+dependencies = [
+ "fol-logic",
+]
 
 [[package]]
 name = "fol-self"
@@ -333,6 +370,7 @@ dependencies = [
  "fol-diagnostics",
  "fol-intrinsics",
  "fol-lexer",
+ "fol-logic",
  "fol-parser",
  "fol-resolver",
  "fol-stream",

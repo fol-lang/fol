@@ -11,7 +11,7 @@ use slug: loc = {"../slug"};
 use toc: loc = {"../toc"};
 use doc: loc = {"../doc"};
 
-fun[exp] expect_int(label: str, actual: int, expected: int): int = {
+pro[exp] expect_int(label: str, actual: int, expected: int): int = {
     if (actual == expected) {
         std::io::echo_str("  ok    " + label);
         return 0;
@@ -22,7 +22,7 @@ fun[exp] expect_int(label: str, actual: int, expected: int): int = {
     return 1;
 };
 
-fun[exp] expect_str(label: str, actual: str, expected: str): int = {
+pro[exp] expect_str(label: str, actual: str, expected: str): int = {
     if (actual == expected) {
         std::io::echo_str("  ok    " + label);
         return 0;
@@ -32,7 +32,7 @@ fun[exp] expect_str(label: str, actual: str, expected: str): int = {
 };
 
 // The scanner has to reject four look-alikes and accept both real forms.
-fun structure(): int = {
+pro structure(): int = {
     var text: str = doc::sample();
     ~var bad: int = 0;
     bad = bad + expect_int("eight headings survive the decoys", scan::count(text), 8);
@@ -48,7 +48,7 @@ fun structure(): int = {
     return bad;
 };
 
-fun anchors(): int = {
+pro anchors(): int = {
     ~var bad: int = 0;
     bad = bad + expect_str("punctuation collapses once", slug::slugify("Notes & Caveats"), "notes-caveats");
     bad = bad + expect_str("case folds, comma drops", slug::slugify("Hello, World"), "hello-world");
@@ -62,7 +62,7 @@ fun anchors(): int = {
 
 // Three headings named "Setup" must end up with three distinct anchors, in
 // document order.
-fun duplicates(): int = {
+pro duplicates(): int = {
     var text: str = doc::sample();
     var plain: toc::Recipe = toc::recipe("plain", toc::anchoring(""), toc::any_level());
     ~var bad: int = 0;
@@ -75,7 +75,7 @@ fun duplicates(): int = {
 
 // A filtered recipe must not burn a numeric suffix on a heading that never
 // reaches the contents list.
-fun filtered_duplicates(): int = {
+pro filtered_duplicates(): int = {
     var text: str = doc::sample();
     var deep: toc::Recipe = toc::recipe("deep-only", toc::anchoring(""), toc::upto(1));
     ~var bad: int = 0;
@@ -84,7 +84,7 @@ fun filtered_duplicates(): int = {
     return bad;
 };
 
-fun pipeline(): int = {
+pro pipeline(): int = {
     var text: str = doc::sample();
     var cut: model::Step = toc::chain(toc::anchoring(""), toc::capping(5));
     var capped: toc::Recipe = toc::recipe("capped", cut, toc::any_level());
@@ -120,7 +120,7 @@ fun pipeline(): int = {
 
 // Indentation is relative to the shallowest heading that survives the filter,
 // so a document that never uses `#` still starts flush left.
-fun rendering(): int = {
+pro rendering(): int = {
     var text: str = doc::shallow();
     var plain: toc::Recipe = toc::recipe("plain", toc::anchoring(""), toc::any_level());
     var expected: str = "- [Alpha](#alpha)\n  - [Beta](#beta)\n  - [Beta](#beta-1)\n";
@@ -130,7 +130,7 @@ fun rendering(): int = {
     return bad;
 };
 
-fun[exp] run_all(): int = {
+pro[exp] run_all(): int = {
     ~var bad: int = 0;
     bad = bad + structure();
     bad = bad + anchors();

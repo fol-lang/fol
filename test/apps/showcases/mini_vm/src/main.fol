@@ -2,7 +2,7 @@ use std: pkg = {"std"};
 use listing: loc = {"../listing"};
 
 // Runs one program and prints its disassembly, its trace, and its outcome.
-fun[] demo(title: str, program: seq[isa::Instr]): int = {
+pro[] demo(title: str, program: seq[isa::Instr]): int = {
     std::io::echo_str("");
     std::io::echo_str(listing::banner(title));
     std::io::echo_str("  code: " + asm::disassemble(program));
@@ -21,7 +21,7 @@ fun[] demo(title: str, program: seq[isa::Instr]): int = {
     return 0;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var[mut] faults: int = 0;
     faults = faults + demo("arithmetic", program::arithmetic());
     faults = faults + demo("square", program::square());

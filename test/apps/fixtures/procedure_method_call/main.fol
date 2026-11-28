@@ -6,7 +6,7 @@ pro (Counter)reset(): non = {
     return;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var c: Counter = {
         total = 42,
     };

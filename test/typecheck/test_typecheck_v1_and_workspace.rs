@@ -507,9 +507,6 @@ fn v1_boundary_rejects_generic_routine_constraints_in_all_supported_header_kinds
          };\n\
          pro apply(T: Bound)(value: T): T = {\n\
              return value;\n\
-         };\n\
-         log verify(T: Bound)(value: T): bol = {\n\
-             return true;\n\
          };\n",
     )]);
 
@@ -524,7 +521,7 @@ fn v1_boundary_rejects_generic_routine_constraints_in_all_supported_header_kinds
         .count();
 
     assert!(
-        generic_routine_errors >= 3,
+        generic_routine_errors >= 2,
         "Expected non-standard generic constraints to be rejected across headers, got: {errors:?}"
     );
 }
@@ -826,6 +823,7 @@ fn workspace_typechecking_imports_mounted_value_and_routine_types_from_foreign_p
             return_type: Some(entry.builtin_types().int),
             error_type: None,
             env_lifetime: false,
+            procedure: false,
         }))
     );
 }

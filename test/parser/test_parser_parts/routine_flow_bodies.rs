@@ -53,32 +53,6 @@ fn test_procedure_declaration_supports_flow_body() {
 }
 
 #[test]
-fn test_logical_declaration_supports_flow_body() {
-    let mut file_stream = FileStream::from_file("test/parser/simple_log_flow_body.fol")
-        .expect("Should read logical flow-body fixture");
-
-    let mut lexer = Elements::init(&mut file_stream);
-    let mut parser = AstParser::new();
-    let ast = parser
-        .parse(&mut lexer)
-        .expect("Parser should parse logical declarations with flow bodies");
-
-    match ast {
-        AstNode::Program { declarations } => {
-            assert!(declarations.iter().any(|node| matches!(
-                node,
-                AstNode::LogDecl { name, params, return_type: Some(FolType::Bool), body, inquiries, .. }
-                if name == "ready"
-                    && params.is_empty()
-                    && inquiries.is_empty()
-                    && !body.is_empty()
-            )));
-        }
-        _ => panic!("Expected program node"),
-    }
-}
-
-#[test]
 fn test_function_declaration_supports_parameterized_flow_body() {
     let mut file_stream = FileStream::from_file("test/parser/simple_fun_flow_body_params.fol")
         .expect("Should read parameterized function flow-body fixture");
@@ -133,33 +107,6 @@ fn test_procedure_declaration_supports_parameterized_flow_body() {
 }
 
 #[test]
-fn test_logical_declaration_supports_parameterized_flow_body() {
-    let mut file_stream = FileStream::from_file("test/parser/simple_log_flow_body_params.fol")
-        .expect("Should read parameterized logical flow-body fixture");
-
-    let mut lexer = Elements::init(&mut file_stream);
-    let mut parser = AstParser::new();
-    let ast = parser
-        .parse(&mut lexer)
-        .expect("Parser should parse parameterized logical flow bodies");
-
-    match ast {
-        AstNode::Program { declarations } => {
-            assert!(declarations.iter().any(|node| matches!(
-                node,
-                AstNode::LogDecl { name, params, return_type: Some(FolType::Bool), body, .. }
-                if name == "ready"
-                    && params.len() == 2
-                    && params[0].name == "left"
-                    && params[1].name == "right"
-                    && !body.is_empty()
-            )));
-        }
-        _ => panic!("Expected program node"),
-    }
-}
-
-#[test]
 fn test_function_declaration_supports_flow_body_inquiries() {
     let mut file_stream = FileStream::from_file("test/parser/simple_fun_flow_body_inquiry.fol")
         .expect("Should read function flow-body inquiry fixture");
@@ -203,31 +150,6 @@ fn test_procedure_declaration_supports_flow_body_inquiries() {
                 if name == "main"
                     && inquiries.len() == 1
                     && matches!(&inquiries[0], AstNode::Inquiry { target, body } if inquiry_target_is(target, "this") && !body.is_empty())
-            )));
-        }
-        _ => panic!("Expected program node"),
-    }
-}
-
-#[test]
-fn test_logical_declaration_supports_flow_body_inquiries() {
-    let mut file_stream = FileStream::from_file("test/parser/simple_log_flow_body_inquiry.fol")
-        .expect("Should read logical flow-body inquiry fixture");
-
-    let mut lexer = Elements::init(&mut file_stream);
-    let mut parser = AstParser::new();
-    let ast = parser
-        .parse(&mut lexer)
-        .expect("Parser should preserve inquiries on logical flow bodies");
-
-    match ast {
-        AstNode::Program { declarations } => {
-            assert!(declarations.iter().any(|node| matches!(
-                node,
-                AstNode::LogDecl { name, inquiries, .. }
-                if name == "ready"
-                    && inquiries.len() == 1
-                    && matches!(&inquiries[0], AstNode::Inquiry { target, body } if inquiry_target_is(target, "self") && !body.is_empty())
             )));
         }
         _ => panic!("Expected program node"),

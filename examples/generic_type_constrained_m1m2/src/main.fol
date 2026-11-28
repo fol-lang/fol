@@ -20,7 +20,7 @@ fun[] unpack(value: Box[Rect]): int = {
     return value.item.area();
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var rect: Rect = { width = 2 };
     var container: Box[Rect] = { item = rect };
     return std::io::echo_int(unpack(container));

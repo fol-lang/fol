@@ -11,18 +11,18 @@ use counts: loc = {"counts"};
 // `root` defaults to the current directory, `max-depth` bounds the recursion
 // and `show-depth` bounds how much of the tree is echoed before the totals.
 
-fun[] arg_or(index: int, fallback: str): str = {
+pro[] arg_or(index: int, fallback: str): str = {
     if (std::os::arg_count() > index) {
         return std::os::arg(index);
     };
     return fallback;
 };
 
-fun[] arg_int(index: int, fallback: int): int = {
+pro[] arg_int(index: int, fallback: int): int = {
     return std::strn::to_int(arg_or(index, ""), fallback);
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var root: str = arg_or(0, ".");
     var max_depth: int = arg_int(1, 3);
     var show_depth: int = arg_int(2, 1);

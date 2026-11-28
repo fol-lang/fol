@@ -225,7 +225,7 @@ facility but are still gated this way today.
 With that build contract, this is valid:
 
 ```fol
-fun[] main(flag: bol): bol = {
+pro[] main(flag: bol): bol = {
     return .echo(flag);
 };
 ```
@@ -729,7 +729,7 @@ writes a message naming the position and the expected type to standard error
 and exits with status `2`. Nothing silently becomes `0` or `""`.
 
 ```fol
-fun[] main(count: int, label: str): int = {
+pro[] main(count: int, label: str): int = {
     return .echo(count);
 };
 ```

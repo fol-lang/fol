@@ -17,11 +17,11 @@ program joins all outstanding tasks before its entry point exits.
 ```fol
 use std: pkg = {"std"};
 
-fun[] worker(): int = {
+pro[] worker(): int = {
     return std::io::echo_int(17);
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     [>]worker();
     return 0;
 };
@@ -163,7 +163,7 @@ The mutex is the first-class managed type `mux[T]`. The direct handle surface
 locks and unlocks through the handle itself:
 
 ```fol
-fun[] update(value: mux[Counter]): int = {
+pro[] update(value: mux[Counter]): int = {
     value.lock();
     value.total = value.total + 1;
     var result: int = value.total;
@@ -212,7 +212,7 @@ bound with `var[mut, bor]`. Field access goes through the guard while the lock
 is held:
 
 ```fol
-fun[] bump(state: mux[Counter]): int = {
+pro[] bump(state: mux[Counter]): int = {
     var[mut, bor] guard: Counter = ([bor]state).lock();
     guard.value = guard.value + 1;
     var snapshot: int = guard.value;

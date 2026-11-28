@@ -32,7 +32,7 @@ fun[exp] cell_width(): int = {
 // cell is never queued twice. That is required for the breadth-first order to
 // stay linear, and for the depth-first order it means the recorded chain is the
 // first branch that touched the cell rather than the deepest one.
-fun[exp] traverse(maze: grid::Maze, start: int, goal: int, breadth: bol): Trace = {
+pro[exp] traverse(maze: grid::Maze, start: int, goal: int, breadth: bol): Trace = {
     var total: int = [bor]maze.cell_count();
     ~var seen: str = codec::fill("0", total);
     ~var chain: str = codec::fill("999", total);

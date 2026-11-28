@@ -412,6 +412,9 @@ pub(crate) fn lower_loop_statement(
     match condition {
         LoopCondition::Condition(condition) => {
             let header_block = cursor.create_block();
+            if let Some(syntax_id) = syntax_id {
+                cursor.routine.loop_headers.push((syntax_id, header_block));
+            }
             let body_block = cursor.create_block();
             let exit_block = cursor.create_block();
 
@@ -560,6 +563,9 @@ pub(crate) fn lower_loop_statement(
                 .insert(binder_symbol_id, binder_local);
 
             let header_block = cursor.create_block();
+            if let Some(syntax_id) = syntax_id {
+                cursor.routine.loop_headers.push((syntax_id, header_block));
+            }
             let body_block = cursor.create_block();
             let exit_block = cursor.create_block();
 

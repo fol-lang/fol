@@ -11,7 +11,7 @@ use core: loc = {"../common"};
 
 // Positional argument with a fallback, so the tool is still usable by hand.
 // Indices are 0-based over the user arguments; the program name is excluded.
-fun[] arg_or(index: int, fallback: str): str = {
+pro[] arg_or(index: int, fallback: str): str = {
     when(.gt(std::os::arg_count(), index)) {
         case(true) { return std::os::arg(index); }
         * { return fallback; }
@@ -34,7 +34,7 @@ fun[] failed(faults: int): int = {
     }
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var manifest_path: str = arg_or(0, "config/manifest.txt");
     var policy_path: str = arg_or(1, "config/policy.txt");
 

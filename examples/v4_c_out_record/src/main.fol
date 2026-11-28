@@ -18,7 +18,7 @@
 use std: pkg = {"std"};
 use gm: pkg = {"geom"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var p: gm::Point = { x = 0, y = 0 };
     gm::scale(4, [mut, bor]p);
     var q: gm::geom_point = { x = 0, y = 0 };

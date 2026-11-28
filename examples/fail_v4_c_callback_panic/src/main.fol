@@ -13,7 +13,7 @@
 use std: pkg = {"std"};
 use tal: pkg = {"tally"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var total: int[32] = tal::tally_range(4, fun(a: int[32], v: int[32]): int[32] = {
         // A fault raised while C is on the stack between this frame and
         // `main`. Nothing here returns: the trampoline is what the fault

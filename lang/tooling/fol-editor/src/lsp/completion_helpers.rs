@@ -36,6 +36,10 @@ pub(crate) enum CompletionContext {
     DotTrigger {
         receiver: Option<String>,
     },
+    /// Inside a `prf { }` block: a tactic name, or a tactic's arguments.
+    ProofTactic {
+        name_position: bool,
+    },
 }
 
 pub(crate) fn completion_context(
@@ -135,6 +139,10 @@ pub(crate) fn completion_context(
         }
     }
 
+    if let Some(name_position) = proof_tactic_position(prefix) {
+        return CompletionContext::ProofTactic { name_position };
+    }
+
     if line_prefix
         .rsplit_once(':')
         .map(|(_, tail)| tail.trim())
@@ -147,6 +155,50 @@ pub(crate) fn completion_context(
     }
 
     CompletionContext::Plain
+}
+
+/// For a masked code prefix that ends inside a `prf { }` block (or a tactic
+/// arm block nested in one): `Some(true)` when the cursor is on a tactic
+/// name, `Some(false)` when it is in a tactic's arguments.
+fn proof_tactic_position(prefix: &str) -> Option<bool> {
+    let mut braces: Vec<bool> = Vec::new();
+    let mut tactic_start = 0;
+    for (index, ch) in prefix.char_indices() {
+        match ch {
+            '{' => {
+                let before = prefix[..index].trim_end();
+                let opens_proof = before.strip_suffix("prf").is_some_and(|head| {
+                    !head
+                        .chars()
+                        .next_back()
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+                });
+                braces.push(opens_proof || braces.last().copied().unwrap_or(false));
+                tactic_start = index + 1;
+            }
+            '}' => {
+                braces.pop();
+                tactic_start = index + 1;
+            }
+            ';' => tactic_start = index + 1,
+            _ => {}
+        }
+    }
+    if !braces.last().copied().unwrap_or(false) {
+        return None;
+    }
+    let mut current = prefix[tactic_start..].trim_start();
+    if current.starts_with("is ") {
+        match current.split_once("->") {
+            Some((_, body)) => current = body.trim_start(),
+            None => return Some(false),
+        }
+    }
+    Some(
+        current
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || ch == '_'),
+    )
 }
 
 fn trailing_dot_receiver(line_prefix: &str) -> Option<String> {
@@ -379,6 +431,33 @@ pub(super) fn fallback_decl_name(line: &str, prefixes: &[&str]) -> Option<String
     None
 }
 
+/// The prover's tactic names, for the tactic-name position of a proof.
+pub(super) fn tactic_name_completion_items() -> Vec<EditorCompletionItem> {
+    fol_proof::REGISTRY
+        .iter()
+        .map(|(name, _)| EditorCompletionItem {
+            label: (*name).to_string(),
+            kind: 14,
+            detail: Some("tactic".to_string()),
+            insert_text: None,
+        })
+        .collect()
+}
+
+/// Theorems declared in `text`, found by scanning lines that start with `thm`.
+pub(super) fn fallback_theorem_items(text: &str) -> Vec<EditorCompletionItem> {
+    crate::source_scan::mask_non_code(text)
+        .lines()
+        .filter_map(|line| fallback_decl_name(line.trim(), &["thm[", "thm "]))
+        .map(|name| EditorCompletionItem {
+            label: name,
+            kind: completion_symbol_kind(fol_resolver::SymbolKind::Theorem),
+            detail: Some(completion_symbol_detail(fol_resolver::SymbolKind::Theorem).to_string()),
+            insert_text: None,
+        })
+        .collect()
+}
+
 pub(super) fn current_routine_name(text: &str, position: LspPosition) -> Option<String> {
     let offset = position_to_offset(text, position).unwrap_or(text.len());
     let masked = crate::source_scan::mask_non_code(&text[..offset]);
@@ -470,7 +549,9 @@ pub(super) fn render_symbol_kind(kind: fol_resolver::SymbolKind) -> &'static str
 
 pub(super) fn symbol_kind_code(kind: fol_resolver::SymbolKind) -> u8 {
     match kind {
-        fol_resolver::SymbolKind::Routine | fol_resolver::SymbolKind::Definition => 12,
+        fol_resolver::SymbolKind::Routine
+        | fol_resolver::SymbolKind::Definition
+        | fol_resolver::SymbolKind::Theorem => 12,
         fol_resolver::SymbolKind::Type | fol_resolver::SymbolKind::Alias => 5,
         fol_resolver::SymbolKind::ImportAlias => 3,
         fol_resolver::SymbolKind::ValueBinding
@@ -483,6 +564,7 @@ pub(super) fn symbol_kind_code(kind: fol_resolver::SymbolKind) -> u8 {
         | fol_resolver::SymbolKind::RollingBinder => 13,
         fol_resolver::SymbolKind::Segment => 2,
         fol_resolver::SymbolKind::Standard => 6,
+        fol_resolver::SymbolKind::ClauseLabel => 9,
     }
 }
 
@@ -588,6 +670,7 @@ pub(super) fn completion_symbol_detail(kind: fol_resolver::SymbolKind) -> &'stat
         fol_resolver::SymbolKind::Type => "type",
         fol_resolver::SymbolKind::Alias => "type alias",
         fol_resolver::SymbolKind::Routine => "routine",
+        fol_resolver::SymbolKind::Theorem => "theorem",
         fol_resolver::SymbolKind::Definition => "definition",
         fol_resolver::SymbolKind::ValueBinding
         | fol_resolver::SymbolKind::LabelBinding
@@ -601,16 +684,18 @@ pub(super) fn completion_symbol_detail(kind: fol_resolver::SymbolKind) -> &'stat
         fol_resolver::SymbolKind::ImportAlias => "namespace",
         fol_resolver::SymbolKind::Segment => "namespace segment",
         fol_resolver::SymbolKind::Standard => "standard",
+        fol_resolver::SymbolKind::ClauseLabel => "clause",
     }
 }
 
 pub(super) fn completion_symbol_kind(kind: fol_resolver::SymbolKind) -> u8 {
     match kind {
-        fol_resolver::SymbolKind::Routine => 3,
+        fol_resolver::SymbolKind::Routine | fol_resolver::SymbolKind::Theorem => 3,
         fol_resolver::SymbolKind::Definition => 12,
         fol_resolver::SymbolKind::Type | fol_resolver::SymbolKind::Alias => 22,
         fol_resolver::SymbolKind::ImportAlias | fol_resolver::SymbolKind::Segment => 9,
         fol_resolver::SymbolKind::Standard => 12,
+        fol_resolver::SymbolKind::ClauseLabel => 4,
         fol_resolver::SymbolKind::ValueBinding
         | fol_resolver::SymbolKind::LabelBinding
         | fol_resolver::SymbolKind::DestructureBinding
@@ -684,12 +769,41 @@ pub(super) fn completion_namespace_item(label: String) -> EditorCompletionItem {
 mod tests {
     use super::{
         completion_context, completion_context_with_lsp, dedupe_completion_items,
-        fallback_decl_name, mark_fallback_completion_items, CompletionContext,
-        EditorCompletionItem, FALLBACK_ALIAS_PREFIXES, FALLBACK_ROUTINE_PREFIXES,
-        FALLBACK_TYPE_PREFIXES,
+        fallback_decl_name, mark_fallback_completion_items, proof_tactic_position,
+        CompletionContext, EditorCompletionItem, FALLBACK_ALIAS_PREFIXES,
+        FALLBACK_ROUTINE_PREFIXES, FALLBACK_TYPE_PREFIXES,
     };
     use crate::{EditorDocument, EditorDocumentUri, LspCompletionContext, LspPosition};
     use std::path::PathBuf;
+
+    #[test]
+    fn proof_tactic_position_tells_tactic_names_from_arguments() {
+        let head = "thm t(p: prp): p -> p = prf {\n    ";
+        assert_eq!(proof_tactic_position(head), Some(true));
+        assert_eq!(proof_tactic_position(&format!("{head}fi")), Some(true));
+        assert_eq!(proof_tactic_position(&format!("{head}qed le")), Some(false));
+        assert_eq!(
+            proof_tactic_position(&format!("{head}hav h: p")),
+            Some(false)
+        );
+        assert_eq!(
+            proof_tactic_position(&format!("{head}ind n {{ is zero -> rf")),
+            Some(true)
+        );
+        assert_eq!(
+            proof_tactic_position(&format!("{head}ind n {{ is succ(k, ih) -> {{ rew ih, ")),
+            Some(false)
+        );
+        assert_eq!(proof_tactic_position(&format!("{head}fix h; }};\n")), None);
+        assert_eq!(
+            proof_tactic_position("fun[] main(): int = {\n    ret"),
+            None
+        );
+        assert_eq!(
+            proof_tactic_position("fun[] main(): int = {\n    reprf {"),
+            None
+        );
+    }
 
     #[test]
     fn dedupe_completion_items_keeps_higher_priority_symbol_for_same_label() {

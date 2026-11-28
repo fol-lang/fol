@@ -21,7 +21,7 @@ pro[] consume(taken: Pair): non = {
     return;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var pair: Pair = { left = { descriptor = 1 }, right = { descriptor = 2 }, tag = 9 };
     consume([mov]pair);
     var held: Pair = { left = { descriptor = 3 }, right = { descriptor = 4 }, tag = 8 };

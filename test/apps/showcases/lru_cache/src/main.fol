@@ -15,7 +15,7 @@ fun[] load(label: str): int = {
     return .len(label) * 100 + std::strn::byte_at(label, 0);
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     ~var book: store::Store = store::fresh();
     var stream: vec[str] = {
         "alpha", "beta", "gamma", "delta",

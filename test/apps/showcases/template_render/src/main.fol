@@ -11,14 +11,14 @@ use tmpl: loc = {"tmpl"};
 // With no arguments it renders the sample under `assets/`, so `code run`
 // inside the package does something useful on its own.
 
-fun[] arg_or(index: int, fallback: str): str = {
+pro[] arg_or(index: int, fallback: str): str = {
     if (std::os::arg_count() > index) {
         return std::os::arg(index);
     };
     return fallback;
 };
 
-fun[] report_missing(template: str, source: str): int = {
+pro[] report_missing(template: str, source: str): int = {
     var wanted: str = tmpl::placeholders(template);
     var total: int = text::line_count(wanted);
     var index: int = 0;
@@ -36,7 +36,7 @@ fun[] report_missing(template: str, source: str): int = {
     return absent;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var template_path: str = arg_or(0, "assets/greeting.tmpl");
     var vars_path: str = arg_or(1, "assets/greeting.vars");
     var out_path: str = arg_or(2, "out/greeting.txt");

@@ -111,6 +111,7 @@ pub(crate) fn hydrate_c_import_symbol_types(
                         // C has neither, and inventing one would let a caller
                         // omit an argument the provider requires.
                         symbol.param_defaults = vec![None; routine.call_parameters().len()];
+                        symbol.is_procedure = true;
                     }
                 }
                 Err(error) => errors.push(error),
@@ -269,6 +270,7 @@ fn routine_type_for(
         return_type,
         error_type,
         env_lifetime: false,
+        procedure: true,
     })
 }
 
@@ -393,6 +395,7 @@ fn checked_type_for(
             // takes only the return value.
             error_type: None,
             env_lifetime: false,
+            procedure: true,
         };
         return Ok(typed
             .type_table_mut()

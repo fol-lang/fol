@@ -21,7 +21,7 @@ pro[] show_path(net: web::Web, from: str, target: str): non = {
     return;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var net: web::Web = web::sample();
     std::io::echo_str("tasks: " + std::fmt::int_to_str(web::size(net)));
 

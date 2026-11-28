@@ -16,8 +16,8 @@
 use std: pkg = {"std"};
 use lb: pkg = {"label"};
 
-fun[] main(): int = {
-    var seen: int[32] = lb::label_each(fun(name: str): int[32] = {
+pro[] main(): int = {
+    var seen: int[32] = lb::label_each(pro(name: str): int[32] = {
         std::io::echo_str(name);
         return 1;
     });

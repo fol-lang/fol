@@ -40,6 +40,8 @@ enum ResultShape {
     /// Every key, as `vec[K]`; or every value, as `vec[V]`.
     KeyVector,
     ValueVector,
+    /// The number of distinct tuples, as `int`.
+    Length,
 }
 
 /// Methods this module owns, per container family. On a container receiver they
@@ -63,7 +65,20 @@ fn vector_method(method: &str) -> Option<(&'static [ArgShape], ResultShape)> {
 // Methods that only read. They still route through the container path because
 // they address the binding.s own local, but they must not demand a mutable one.
 fn reads_only(method: &str) -> bool {
-    matches!(method, "get" | "contains" | "keys" | "values")
+    matches!(
+        method,
+        "get" | "contains" | "keys" | "values" | "has" | "len"
+    )
+}
+
+/// `rel[...]` methods. Each column-taking method takes one value per column.
+fn relation_method(method: &str) -> Option<ResultShape> {
+    match method {
+        "add" | "remove" => Some(ResultShape::None),
+        "has" => Some(ResultShape::Bool),
+        "len" => Some(ResultShape::Length),
+        _ => None,
+    }
 }
 
 fn map_method(method: &str) -> Option<(&'static [ArgShape], ResultShape)> {
@@ -96,15 +111,51 @@ fn receiver_names_container(
     context: TypeContext,
     receiver: &AstNode,
 ) -> bool {
+    receiver_container_type(typed, resolved, context, receiver).is_some_and(|container_type| {
+        matches!(
+            typed.type_table().get(container_type),
+            Some(
+                CheckedType::Vector { .. }
+                    | CheckedType::Array { .. }
+                    | CheckedType::Sequence { .. }
+                    | CheckedType::Map { .. }
+                    | CheckedType::Set { .. }
+            )
+        )
+    })
+}
+
+fn receiver_names_relation(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    receiver: &AstNode,
+) -> bool {
+    receiver_container_type(typed, resolved, context, receiver).is_some_and(|container_type| {
+        matches!(
+            typed.type_table().get(container_type),
+            Some(CheckedType::Relation { .. })
+        )
+    })
+}
+
+/// The apparent type of the binding, or binding field, a method receiver
+/// names.
+fn receiver_container_type(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    receiver: &AstNode,
+) -> Option<crate::CheckedTypeId> {
     let (binding_name, field) = match strip_comments(receiver) {
         AstNode::Identifier { name, .. } => (name.clone(), None),
         AstNode::QualifiedIdentifier { path } => (path.joined(), None),
         AstNode::FieldAccess { object, field } => match strip_comments(object) {
             AstNode::Identifier { name, .. } => (name.clone(), Some(field.clone())),
             AstNode::QualifiedIdentifier { path } => (path.joined(), Some(field.clone())),
-            _ => return false,
+            _ => return None,
         },
-        _ => return false,
+        _ => return None,
     };
     let declared = [SymbolKind::ValueBinding, SymbolKind::Parameter]
         .into_iter()
@@ -119,35 +170,137 @@ fn receiver_names_container(
         })
         .and_then(|symbol| typed.typed_symbol(symbol))
         .and_then(|symbol| symbol.declared_type);
-    let Some(binding_type) = declared.and_then(|type_id| apparent_type_id(typed, type_id).ok())
-    else {
-        return false;
-    };
-    let container_type = match field {
-        None => binding_type,
+    let binding_type = declared.and_then(|type_id| apparent_type_id(typed, type_id).ok())?;
+    match field {
+        None => Some(binding_type),
         Some(field) => {
             let Some(CheckedType::Record { fields }) = typed.type_table().get(binding_type) else {
-                return false;
+                return None;
             };
-            let Some(field_type) = fields.get(&field).copied() else {
-                return false;
-            };
-            match apparent_type_id(typed, field_type) {
-                Ok(type_id) => type_id,
-                Err(_) => return false,
-            }
+            let field_type = fields.get(&field).copied()?;
+            apparent_type_id(typed, field_type).ok()
         }
+    }
+}
+
+/// Whether a method receiver names a binding declared at file scope.
+fn receiver_is_file_scope(
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    receiver: &AstNode,
+) -> bool {
+    let name = match strip_comments(receiver) {
+        AstNode::Identifier { name, .. } => name,
+        AstNode::FieldAccess { object, .. } => match strip_comments(object) {
+            AstNode::Identifier { name, .. } => name,
+            _ => return false,
+        },
+        _ => return false,
     };
-    matches!(
-        typed.type_table().get(container_type),
-        Some(
-            CheckedType::Vector { .. }
-                | CheckedType::Array { .. }
-                | CheckedType::Sequence { .. }
-                | CheckedType::Map { .. }
-                | CheckedType::Set { .. }
-        )
+    find_symbol_in_scope_chain(
+        resolved,
+        context.source_unit_id,
+        context.scope_id,
+        name,
+        SymbolKind::ValueBinding,
     )
+    .and_then(|symbol| resolved.symbol(symbol))
+    .and_then(|symbol| resolved.scope(symbol.scope))
+    .is_some_and(|scope| {
+        matches!(
+            scope.kind,
+            fol_resolver::ScopeKind::ProgramRoot { .. }
+                | fol_resolver::ScopeKind::NamespaceRoot { .. }
+                | fol_resolver::ScopeKind::SourceUnitRoot { .. }
+        )
+    })
+}
+
+/// `edges.add(1, 2)`, `.remove(..)`, `.has(..)`, and `.len()` on a `rel[...]`.
+#[allow(clippy::too_many_arguments)]
+fn type_relation_method_call(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    node: &AstNode,
+    object: &AstNode,
+    method: &str,
+    args: &[AstNode],
+    result: ResultShape,
+) -> Result<TypedExpr, TypecheckError> {
+    let receiver = resolve_container_method_receiver(
+        typed,
+        resolved,
+        context.source_unit_id,
+        context.scope_id,
+        object,
+        method,
+        reads_only(method),
+    )?;
+    let ContainerFamily::Relation { columns } = receiver.family else {
+        return Err(TypecheckError::new(
+            TypecheckErrorKind::Internal,
+            "relation method receiver lost its relation type",
+        ));
+    };
+    if reads_only(method) {
+        // A read may load the receiver as a value, so it is typed as one.
+        super::type_node(typed, resolved, context, object)?;
+    } else if receiver_is_file_scope(resolved, context, object) {
+        let message = format!(
+            "'.{method}' changes a relation in place, and '{}' is declared at file scope; build the relation in a routine and pass it where it is read",
+            receiver.binding_name
+        );
+        return Err(match node_origin(resolved, node) {
+            Some(origin) => {
+                TypecheckError::with_origin(TypecheckErrorKind::Unsupported, message, origin)
+            }
+            None => TypecheckError::new(TypecheckErrorKind::Unsupported, message),
+        });
+    }
+    let expected: &[crate::CheckedTypeId] = if method == "len" { &[] } else { &columns };
+    if args.len() != expected.len() {
+        let message = format!(
+            "'.{method}' on '{}' takes {} argument(s), one per column, and got {}",
+            receiver.binding_name,
+            expected.len(),
+            args.len()
+        );
+        return Err(match node_origin(resolved, node) {
+            Some(origin) => {
+                TypecheckError::with_origin(TypecheckErrorKind::LogicArity, message, origin)
+            }
+            None => TypecheckError::new(TypecheckErrorKind::LogicArity, message),
+        });
+    }
+    for (column, arg) in expected.iter().zip(args) {
+        let origin = node_origin(resolved, arg).or_else(|| node_origin(resolved, node));
+        let actual = type_node_with_expectation(typed, resolved, context, arg, Some(*column))?;
+        let actual = plain_value_expr(
+            typed,
+            context,
+            actual,
+            origin.clone(),
+            format!("'.{method}' on '{}'", receiver.binding_name),
+        )?
+        .required_value(format!("'.{method}' argument does not have a type"))?;
+        super::helpers::ensure_assignable(
+            typed,
+            *column,
+            apparent_type_id(typed, actual)?,
+            format!("'.{method}' on '{}'", receiver.binding_name),
+            origin,
+        )?;
+    }
+    let result_type = match result {
+        ResultShape::Bool => typed.builtin_types().bool_,
+        ResultShape::Length => typed.builtin_types().int,
+        _ => return Ok(TypedExpr::none()),
+    };
+    if let Some(syntax_id) = node.syntax_id() {
+        typed.record_node_type(syntax_id, context.source_unit_id, result_type)?;
+    }
+    Ok(TypedExpr::value(result_type))
 }
 
 /// Type `receiver.<method>(args)` when the receiver is a growable container.
@@ -162,6 +315,14 @@ pub(crate) fn type_container_method_call(
     method: &str,
     args: &[AstNode],
 ) -> Result<Option<TypedExpr>, TypecheckError> {
+    if let Some(result) = relation_method(method) {
+        if receiver_names_relation(typed, resolved, context, object) {
+            return type_relation_method_call(
+                typed, resolved, context, node, object, method, args, result,
+            )
+            .map(Some);
+        }
+    }
     if !is_container_method(method) || !receiver_names_container(typed, resolved, context, object) {
         return Ok(None);
     }
@@ -186,7 +347,13 @@ pub(crate) fn type_container_method_call(
     // The receiver's family decides which method table applies, so `.push` on a
     // map and `.insert` on a vector are both named as wrong-family mistakes
     // rather than unknown methods.
-    let (shapes, result) = match receiver.family {
+    let (shapes, result) = match &receiver.family {
+        ContainerFamily::Relation { .. } => {
+            return Err(TypecheckError::new(
+                TypecheckErrorKind::InvalidInput,
+                format!("'rel[...]' has no '.{method}'; its methods are add, remove, has, and len"),
+            ))
+        }
         ContainerFamily::Vector { .. } => vector_method(method).ok_or_else(|| {
             TypecheckError::new(
                 TypecheckErrorKind::InvalidInput,
@@ -214,6 +381,7 @@ pub(crate) fn type_container_method_call(
     let (element_type, key_type, value_type) = match receiver.family {
         ContainerFamily::Vector { element } => (element, int_type, element),
         ContainerFamily::Map { key, value } => (value, key, value),
+        ContainerFamily::Relation { .. } => (int_type, int_type, int_type),
     };
     for (shape, arg) in shapes.iter().zip(args) {
         let expected = match shape {
@@ -259,6 +427,7 @@ pub(crate) fn type_container_method_call(
         ResultShape::ValueVector => typed.type_table_mut().intern(CheckedType::Vector {
             element_type: value_type,
         }),
+        ResultShape::Length => typed.builtin_types().int,
     };
     if let Some(syntax_id) = node.syntax_id() {
         typed.record_node_type(syntax_id, context.source_unit_id, result_type)?;
@@ -269,5 +438,5 @@ pub(crate) fn type_container_method_call(
 /// Whether a container method mutates its receiver, so a read-only loan rules
 /// it out. `get`/`contains`/`keys`/`values` only observe.
 pub(crate) fn mutating_container_method(method: &str) -> bool {
-    is_container_method(method) && !reads_only(method)
+    (is_container_method(method) || relation_method(method).is_some()) && !reads_only(method)
 }

@@ -1,0 +1,405 @@
+//! `fol tool proof show`: a reflected definition printed in FOL-like syntax.
+//! The printer reads the kernel terms back through the model's combinators,
+//! so what it prints is the definition the kernel checks.
+
+use fol_kernel::{ExprId, ExprKind};
+
+use super::ReflectedFn;
+use crate::engine::Engine;
+use crate::names::fol_path;
+
+struct Printer<'e> {
+    e: &'e Engine,
+    names: Vec<String>,
+}
+
+const INDENT: &str = "    ";
+
+impl Printer<'_> {
+    fn head(&self, x: ExprId) -> (Option<String>, Vec<ExprId>) {
+        let (f, args) = self.e.k.store.app_args(x);
+        let n = self
+            .e
+            .k
+            .store
+            .const_name(f)
+            .map(|c| self.e.k.store.render_name(c));
+        (n, args)
+    }
+
+    fn fresh(&self, base: &str) -> String {
+        let base = if base.is_empty() || base == "[anonymous]" {
+            "x"
+        } else {
+            base
+        };
+        let mut n = base.to_string();
+        let mut k = 1;
+        while self.names.contains(&n) && !base.starts_with('_') {
+            n = format!("{base}{k}");
+            k += 1;
+        }
+        n
+    }
+
+    /// Opens `fun x.. => body` (up to `n` binders); returns the names.
+    fn open(&mut self, mut x: ExprId, n: usize) -> (Vec<String>, ExprId) {
+        let mut out = Vec::new();
+        for _ in 0..n {
+            match self.e.k.store.kind(x) {
+                ExprKind::Lam(bn, _, _, b) => {
+                    let base = self.e.k.store.name_last_str(bn).unwrap_or("x").to_string();
+                    let nm = self.fresh(&base);
+                    self.names.push(nm.clone());
+                    out.push(nm);
+                    x = b;
+                }
+                _ => break,
+            }
+        }
+        (out, x)
+    }
+
+    fn close(&mut self, k: usize) {
+        let n = self.names.len().saturating_sub(k);
+        self.names.truncate(n);
+    }
+
+    fn stmt(&mut self, x: ExprId, ind: usize, out: &mut String) {
+        let pad = INDENT.repeat(ind);
+        let (h, a) = self.head(x);
+        match (h.as_deref(), a.len()) {
+            (Some("Int64.chk"), 4) => {
+                let v = self.expr(a[2]);
+                out.push_str(&format!("{pad}check {v} fits int;\n"));
+                self.cont(a[3], 2, ind, out);
+            }
+            (Some("Int64.nz"), 4) => {
+                let b = self.expr(a[2]);
+                out.push_str(&format!("{pad}check {b} != 0;\n"));
+                self.cont(a[3], 1, ind, out);
+            }
+            (Some("Int64.nov"), 5) => {
+                let (p, q) = (self.expr(a[2]), self.expr(a[3]));
+                out.push_str(&format!(
+                    "{pad}check not ({p} == -9223372036854775808 and {q} == -1);\n"
+                ));
+                self.stmt(a[4], ind, out);
+            }
+            (Some("out.then"), 6)
+            | (Some("out.catch"), 6)
+            | (Some("res.bind"), 6)
+            | (Some("res.bind_err"), 6) => {
+                let what = match h.as_deref() {
+                    Some("out.catch") => "recover ",
+                    Some("res.bind") => "unwrap ",
+                    Some("res.bind_err") => "error of ",
+                    _ => "",
+                };
+                let o = self.expr(a[4]);
+                self.bind(&format!("{what}{o}"), a[5], ind, out);
+            }
+            (Some("opt.bind"), 5) => {
+                let o = self.expr(a[3]);
+                self.bind(&format!("{o}!"), a[4], ind, out);
+            }
+            (Some("Decidable.rec"), 5) => {
+                let p = self.prop(a[0]);
+                self.ite(&p, a[3], a[2], 1, ind, out);
+            }
+            (Some("Bool.rec"), 4) => {
+                let c = self.expr(a[3]);
+                self.ite(&c, a[2], a[1], 0, ind, out);
+            }
+            (Some("out.ret"), 3) => {
+                let v = self.expr(a[2]);
+                out.push_str(&format!("{pad}return {v};\n"));
+            }
+            (Some("out.rpt"), 3) => {
+                let v = self.expr(a[2]);
+                out.push_str(&format!("{pad}report {v};\n"));
+            }
+            (Some("out.brk"), 2) => out.push_str(&format!("{pad}break!;\n")),
+            _ => {
+                let v = self.expr(x);
+                out.push_str(&format!("{pad}tail {v};\n"));
+            }
+        }
+    }
+
+    fn bind(&mut self, what: &str, k: ExprId, ind: usize, out: &mut String) {
+        let pad = INDENT.repeat(ind);
+        let (ns, body) = self.open(k, 1);
+        let n = ns.first().cloned().unwrap_or_else(|| "_".to_string());
+        out.push_str(&format!("{pad}var {n} = {what};\n"));
+        self.stmt(body, ind, out);
+        self.close(ns.len());
+    }
+
+    fn cont(&mut self, k: ExprId, n: usize, ind: usize, out: &mut String) {
+        let (ns, body) = self.open(k, n);
+        self.stmt(body, ind, out);
+        self.close(ns.len());
+    }
+
+    fn ite(&mut self, c: &str, t: ExprId, f: ExprId, binders: usize, ind: usize, out: &mut String) {
+        let pad = INDENT.repeat(ind);
+        out.push_str(&format!("{pad}if ({c}) {{\n"));
+        self.cont(t, binders, ind + 1, out);
+        out.push_str(&format!("{pad}}} else {{\n"));
+        self.cont(f, binders, ind + 1, out);
+        out.push_str(&format!("{pad}}};\n"));
+    }
+
+    fn bin(&mut self, op: &str, a: ExprId, b: ExprId) -> String {
+        format!("({} {op} {})", self.expr(a), self.expr(b))
+    }
+
+    fn prop(&mut self, p: ExprId) -> String {
+        let (h, a) = self.head(p);
+        match (h.as_deref(), a.len()) {
+            (Some("Int.lt"), 2) => format!("{} < {}", self.expr(a[0]), self.expr(a[1])),
+            (Some("Int.le"), 2) => format!("{} <= {}", self.expr(a[0]), self.expr(a[1])),
+            (Some("Nat.lt"), 2) => format!("{} < {}", self.expr(a[0]), self.expr(a[1])),
+            (Some("Nat.le"), 2) => format!("{} <= {}", self.expr(a[0]), self.expr(a[1])),
+            (Some("Eq"), 3) => format!("{} == {}", self.expr(a[1]), self.expr(a[2])),
+            (Some("Not"), 1) => match self.head(a[0]) {
+                (Some(n), b) if n == "Eq" && b.len() == 3 => {
+                    format!("{} != {}", self.expr(b[1]), self.expr(b[2]))
+                }
+                _ => format!("not ({})", self.prop(a[0])),
+            },
+            (Some("And"), 2) => format!("({}) and ({})", self.prop(a[0]), self.prop(a[1])),
+            (Some("Or"), 2) => format!("({}) or ({})", self.prop(a[0]), self.prop(a[1])),
+            _ => self.expr(p),
+        }
+    }
+
+    fn expr(&mut self, x: ExprId) -> String {
+        match self.e.k.store.kind(x) {
+            ExprKind::BVar(i) => {
+                let i = i as usize;
+                if i < self.names.len() {
+                    return self.names[self.names.len() - 1 - i].clone();
+                }
+                return format!("#{i}");
+            }
+            ExprKind::FVar(_) => return self.e.local_name(x),
+            ExprKind::NatLit(n) => return self.e.k.store.nat(n).to_string(),
+            ExprKind::Proj(s, i, b) => {
+                let sn = self.e.k.store.render_name(s);
+                if sn == "Int64" && i == 0 {
+                    return self.expr(b);
+                }
+                if let Some(crate::engine::GlobalKind::Type {
+                    fields,
+                    structure: true,
+                    ..
+                }) = self.e.globals.info.get(&s)
+                {
+                    if let Some(f) = fields.first().and_then(|fs| fs.get(i as usize)) {
+                        return format!("{}.{f}", self.expr(b));
+                    }
+                }
+                return format!("{}.{i}", self.expr(b));
+            }
+            ExprKind::Lam(..) => {
+                let (ns, body) = self.open(x, usize::MAX);
+                let b = self.expr(body);
+                self.close(ns.len());
+                return format!("fun({}) => {b}", ns.join(", "));
+            }
+            _ => {}
+        }
+        let (h, a) = self.head(x);
+        match (h.as_deref(), a.len()) {
+            (Some("Int64.mk"), 3) => self.expr(a[0]),
+            (Some("Int.add"), 2) => self.bin("+", a[0], a[1]),
+            (Some("Int.sub"), 2) => self.bin("-", a[0], a[1]),
+            (Some("Int.mul"), 2) => self.bin("*", a[0], a[1]),
+            (Some("Int.tdiv"), 2) => self.bin("/", a[0], a[1]),
+            (Some("Int.tmod"), 2) => self.bin("%", a[0], a[1]),
+            (Some("Int.neg"), 1) => format!("-{}", self.expr(a[0])),
+            (Some("Int.ofNat"), 1) => match self.head(a[0]) {
+                (Some(n), b) if n == "Int.nat_abs" && b.len() == 1 => {
+                    format!(".abs({})", self.expr(b[0]))
+                }
+                (Some(n), b) if n == "List.len" && b.len() == 2 => {
+                    format!(".len({})", self.expr(b[1]))
+                }
+                _ => self.expr(a[0]),
+            },
+            (Some("Int.nat_abs"), 1) => format!(".nat_abs({})", self.expr(a[0])),
+            (Some("Int64.min"), 2) => format!(".min({}, {})", self.expr(a[0]), self.expr(a[1])),
+            (Some("Int64.max"), 2) => format!(".max({}, {})", self.expr(a[0]), self.expr(a[1])),
+            (Some("Decidable.decide"), 2) => self.prop(a[0]),
+            (Some("Bool.true"), 0) => "true".into(),
+            (Some("Bool.false"), 0) => "false".into(),
+            (Some("Bool.and"), 2) => self.bin("and", a[0], a[1]),
+            (Some("Bool.or"), 2) => self.bin("or", a[0], a[1]),
+            (Some("Bool.xor"), 2) => self.bin("xor", a[0], a[1]),
+            (Some("Bool.not"), 1) => format!("not {}", self.expr(a[0])),
+            (Some("Prod.mk"), 4) => format!("({}, {})", self.expr(a[2]), self.expr(a[3])),
+            (Some("opt.som"), 2) => self.expr(a[1]),
+            (Some("opt.non"), 1) => "nil".into(),
+            (Some("opt.is_som"), 2) => format!(".has({})", self.expr(a[1])),
+            (Some("res.is_err"), 3) => format!("check({})", self.expr(a[2])),
+            (Some("List.nil"), 1) => "{}".into(),
+            (Some("List.cons"), 3) => {
+                let mut items = vec![self.expr(a[1])];
+                let mut rest = a[2];
+                loop {
+                    let (hh, aa) = self.head(rest);
+                    match (hh.as_deref(), aa.len()) {
+                        (Some("List.cons"), 3) => {
+                            items.push(self.expr(aa[1]));
+                            rest = aa[2];
+                        }
+                        (Some("List.nil"), 1) => break,
+                        _ => {
+                            items.push(format!("..{}", self.expr(rest)));
+                            break;
+                        }
+                    }
+                }
+                format!("{{{}}}", items.join(", "))
+            }
+            (Some(n), _) => {
+                let shown: Vec<String> = a.iter().map(|&y| self.expr(y)).collect();
+                let path = fol_path(n);
+                if shown.is_empty() {
+                    path
+                } else {
+                    format!("{path}({})", shown.join(", "))
+                }
+            }
+            (None, _) => self.e.show_raw(x),
+        }
+    }
+}
+
+/// The routine and each of its loops, read back from their equation lemmas.
+pub fn show_reflected(e: &mut Engine, f: &ReflectedFn) -> String {
+    let eq_def = e.k.store.name_append(f.kernel, "eq_def");
+    let eq_loops: Vec<fol_kernel::NameId> = f
+        .loops
+        .iter()
+        .map(|l| e.k.store.name_append(l.kernel, "eq_unfold"))
+        .collect();
+    let e: &Engine = e;
+    let mut out = String::new();
+    let params: Vec<String> = f.params.iter().map(|p| p.0.clone()).collect();
+    let ty = e.find(f.kernel).map(|i| i.ty);
+    let ret = ty
+        .map(|t| result_of(e, t, params.len()))
+        .unwrap_or_default();
+    out.push_str(&format!(
+        "fun {}({}): {ret} = {{\n",
+        f.fol_name,
+        signature(e, f.kernel, &params)
+    ));
+    out.push_str(&body_of(e, eq_def, params.len()));
+    out.push_str("};\n");
+    for (l, &eq) in f.loops.iter().zip(eq_loops.iter()) {
+        out.push_str(&format!(
+            "\nfun {}({}): {ret} = {{\n",
+            l.fol_name,
+            signature(e, l.kernel, &l.params)
+        ));
+        out.push_str(&body_of(e, eq, l.params.len()));
+        out.push_str("};\n");
+    }
+    out
+}
+
+fn signature(e: &Engine, k: fol_kernel::NameId, names: &[String]) -> String {
+    let mut t = match e.find(k) {
+        Some(i) => i.ty,
+        None => return names.join(", "),
+    };
+    let mut parts = Vec::new();
+    for n in names {
+        match e.k.store.kind(t) {
+            ExprKind::Pi(_, _, d, b) => {
+                parts.push(format!("{n}: {}", type_name(e, d)));
+                t = b;
+            }
+            _ => parts.push(n.clone()),
+        }
+    }
+    parts.join(", ")
+}
+
+fn type_name(e: &Engine, t: ExprId) -> String {
+    let (f, args) = e.k.store.app_args(t);
+    let n = match e.k.store.const_name(f) {
+        Some(c) => e.k.store.render_name(c),
+        None => return e.show_raw(t),
+    };
+    let base = match n.as_str() {
+        "Int64" => "int".to_string(),
+        "Bool" => "bol".to_string(),
+        "Int" => "big".to_string(),
+        "Nat" => "nat".to_string(),
+        "unt" => "non".to_string(),
+        "List" => "vec".to_string(),
+        "Prod" => "par".to_string(),
+        other => fol_path(other),
+    };
+    if args.is_empty() {
+        base
+    } else {
+        let inner: Vec<String> = args.iter().map(|&a| type_name(e, a)).collect();
+        format!("{base}[{}]", inner.join(", "))
+    }
+}
+
+fn result_of(e: &Engine, mut t: ExprId, n: usize) -> String {
+    for _ in 0..n {
+        if let ExprKind::Pi(_, _, _, b) = e.k.store.kind(t) {
+            t = b;
+        }
+    }
+    let (_, args) = e.k.store.app_args(t);
+    match args.as_slice() {
+        [r, err] => {
+            let en = type_name(e, *err);
+            if en == "nvr" {
+                type_name(e, *r)
+            } else {
+                format!("{} / {en}", type_name(e, *r))
+            }
+        }
+        _ => type_name(e, t),
+    }
+}
+
+fn body_of(e: &Engine, eq: fol_kernel::NameId, n: usize) -> String {
+    let ty = match e.find(eq) {
+        Some(i) => i.ty,
+        None => return "    <no equation>\n".to_string(),
+    };
+    let mut p = Printer {
+        e,
+        names: Vec::new(),
+    };
+    let mut t = ty;
+    for _ in 0..n {
+        match e.k.store.kind(t) {
+            ExprKind::Pi(bn, _, _, b) => {
+                let base = e.k.store.name_last_str(bn).unwrap_or("x").to_string();
+                let nm = p.fresh(&base);
+                p.names.push(nm);
+                t = b;
+            }
+            _ => break,
+        }
+    }
+    let (_, args) = e.k.store.app_args(t);
+    let mut out = String::new();
+    match args.as_slice() {
+        [_, _, rhs] => p.stmt(*rhs, 1, &mut out),
+        _ => out.push_str("    <malformed equation>\n"),
+    }
+    out
+}

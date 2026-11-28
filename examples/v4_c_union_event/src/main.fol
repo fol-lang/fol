@@ -14,7 +14,7 @@
 use std: pkg = {"std"};
 use ev: pkg = {"ev"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var user: u32 = 9;
     var sent: ev::ev_event_t = { type = user };
     var pushed: i32 = ev::ev_push([bor]sent);

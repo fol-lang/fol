@@ -38,7 +38,11 @@ pub(crate) fn lower_routine_bodies(
             continue;
         }
         let source_unit_id = SourceUnitId(source_unit_index);
-        for item in &source_unit.items {
+        for item in source_unit
+            .items
+            .iter()
+            .filter(|item| !item.node.is_erased_declaration())
+        {
             // Collect routine bodies to lower. Most come from top-level
             // routine decls, but standard default bodies are nested inside
             // `std` decls and need the same treatment so method resolution
@@ -61,12 +65,6 @@ pub(crate) fn lower_routine_bodies(
                         syntax_id,
                         body,
                         ..
-                    }
-                    | AstNode::LogDecl {
-                        name,
-                        syntax_id,
-                        body,
-                        ..
                     } => (name.as_str(), *syntax_id, body.as_slice()),
                     AstNode::Commented { node, .. } => match node.as_ref() {
                         AstNode::FunDecl {
@@ -76,12 +74,6 @@ pub(crate) fn lower_routine_bodies(
                             ..
                         }
                         | AstNode::ProDecl {
-                            name,
-                            syntax_id,
-                            body,
-                            ..
-                        }
-                        | AstNode::LogDecl {
                             name,
                             syntax_id,
                             body,
@@ -1163,6 +1155,8 @@ pub(crate) fn lower_body_node(
             syntax_id,
             condition,
             body,
+            // The measure is proof-only and erased here.
+            decreases: _,
         } => {
             lower_loop_statement(
                 typed_package,

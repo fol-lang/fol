@@ -131,12 +131,12 @@ fun must_succeed(path: str): int = {
 V3 ships two exact processor pipe stages:
 
 ```fol
-fun[] load_async(path: str): int = {
+pro[] load_async(path: str): int = {
     var pending = read_code(path) | async;
     return (pending | await) || 0;
 };
 
-fun[] async_failed(path: str): bol = {
+pro[] async_failed(path: str): bol = {
     var pending = read_code(path) | async;
     return check(pending | await);
 };

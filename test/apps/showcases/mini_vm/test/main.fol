@@ -1,7 +1,7 @@
 use std: pkg = {"std"};
 use vm: loc = {"../src"};
 
-fun[] expect(label: str, got: int, want: int): int = {
+pro[] expect(label: str, got: int, want: int): int = {
     when(got == want) {
         case(true) {
             std::io::echo_str("ok   " + label);
@@ -16,7 +16,7 @@ fun[] expect(label: str, got: int, want: int): int = {
     }
 };
 
-fun[] expect_str(label: str, got: str, want: str): int = {
+pro[] expect_str(label: str, got: str, want: str): int = {
     when(got == want) {
         case(true) {
             std::io::echo_str("ok   " + label);
@@ -30,12 +30,12 @@ fun[] expect_str(label: str, got: str, want: str): int = {
 };
 
 // Runs a program with tracing off and reports the value left on top.
-fun[] result_of(program: seq[vm::isa::Instr]): int = {
+pro[] result_of(program: seq[vm::isa::Instr]): int = {
     var outcome: vm::machine::Step = vm::machine::run(program, false);
     return vm::stack::top(outcome.machine.stack) || -1;
 };
 
-fun[] fault_of(program: seq[vm::isa::Instr]): str = {
+pro[] fault_of(program: seq[vm::isa::Instr]): str = {
     var outcome: vm::machine::Step = vm::machine::run(program, false);
     when(outcome.fault) {
         on(why) { return why; }
@@ -43,7 +43,7 @@ fun[] fault_of(program: seq[vm::isa::Instr]): str = {
     }
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var[mut] bad: int = 0;
 
     bad = bad + expect("arithmetic result", result_of(vm::program::arithmetic()), 30);

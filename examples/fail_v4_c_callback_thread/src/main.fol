@@ -18,7 +18,7 @@
 use std: pkg = {"std"};
 use tal: pkg = {"tally"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var total: int[32] = tal::tally_range(4, fun(a: int[32], v: int[32]): int[32] = {
         return a + v;
     });

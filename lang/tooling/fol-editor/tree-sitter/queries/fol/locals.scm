@@ -5,7 +5,8 @@
 (method_decl) @local.scope
 (anonymous_fun_expr) @local.scope
 (anonymous_pro_expr) @local.scope
-(anonymous_log_expr) @local.scope
+(thm_decl) @local.scope
+(quantified_expr) @local.scope
 (select_arm) @local.scope
 (block) @local.scope
 (for_stmt) @local.scope
@@ -16,7 +17,8 @@
 (pro_decl declaration: (plain_pro_decl name: (identifier) @local.definition.function))
 (pro_decl declaration: (method_decl name: (identifier) @local.definition.method))
 (log_decl declaration: (plain_log_decl name: (identifier) @local.definition.function))
-(log_decl declaration: (method_decl name: (identifier) @local.definition.method))
+(thm_decl name: (identifier) @local.definition.function)
+(binder_group name: (identifier) @local.definition)
 (typ_decl name: (identifier) @local.definition.type)
 (ali_decl name: (identifier) @local.definition.type)
 (param name: (identifier) @local.definition)
@@ -25,5 +27,6 @@
 (lab_decl (typed_binding name: (identifier) @local.definition))
 (select_arm binding: (identifier) @local.definition)
 (iteration_header binding: (identifier) @local.definition)
+(tactic_binding name: (identifier) @local.definition)
 
 (identifier) @local.reference

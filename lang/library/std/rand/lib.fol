@@ -52,7 +52,7 @@ fun[exp] seeded(seed: int): Rng = {
     return { state = seed };
 };
 
-fun[exp] from_os(): Rng = {
+pro[exp] from_os(): Rng = {
     return seeded(.random_int(1, MASK63));
 };
 

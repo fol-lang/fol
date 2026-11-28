@@ -156,7 +156,7 @@ handle_role = "consumes"
 
 const PROGRAM: &[u8] = b"use std: pkg = {\"std\"};\n\
     use js: pkg = {\"js\"};\n\n\
-    fun[] main(): int = {\n\
+    pro[] main(): int = {\n\
     \x20   var node: js::json_t = js::json_integer(42);\n\
     \x20   var got: int[64] = js::json_integer_value([bor]node);\n\
     \x20   var want: int[64] = 42;\n\

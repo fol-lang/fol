@@ -13,12 +13,30 @@ pub enum TypecheckErrorKind {
     TypeImportFailed,
     SymbolTableCorrupted,
     UnsupportedSyntax,
+    /// A `fun` body performs an effect, which only a `pro` may.
+    Effect,
     Ownership,
     OwnerBorrowed,
     BorrowConflict,
     BorrowMutability,
     BorrowReturned,
     Uninitialized,
+    /// Q1001: a clause variable no positive goal binds.
+    LogicUnsafeVariable,
+    /// Q1002: negation inside a recursive component.
+    LogicNegationCycle,
+    /// Q1003: a computed value reaches a recursive head or goal.
+    LogicValueInvention,
+    /// Q1004: a relation parameter changes inside a recursive component.
+    LogicParamChanged,
+    /// Q1005: a goal or query passes the wrong number of arguments.
+    LogicArity,
+    /// Q1006: a relation column type is not an ordered scalar.
+    LogicUnorderedColumn,
+    /// Q1007: a construct outside the Datalog subset of an exec `log`.
+    LogicOutsideDatalog,
+    /// Exec code names a ghost or proof declaration.
+    GhostInExec,
 }
 
 impl TypecheckErrorKind {
@@ -32,6 +50,15 @@ impl TypecheckErrorKind {
             Self::TypeImportFailed => DiagnosticCode::new("T1005"),
             Self::SymbolTableCorrupted => DiagnosticCode::new("T1006"),
             Self::UnsupportedSyntax => DiagnosticCode::new("T1007"),
+            Self::Effect => DiagnosticCode::new("T1008"),
+            Self::LogicUnsafeVariable => DiagnosticCode::new("Q1001"),
+            Self::LogicNegationCycle => DiagnosticCode::new("Q1002"),
+            Self::LogicValueInvention => DiagnosticCode::new("Q1003"),
+            Self::LogicParamChanged => DiagnosticCode::new("Q1004"),
+            Self::LogicArity => DiagnosticCode::new("Q1005"),
+            Self::LogicUnorderedColumn => DiagnosticCode::new("Q1006"),
+            Self::LogicOutsideDatalog => DiagnosticCode::new("Q1007"),
+            Self::GhostInExec => DiagnosticCode::new("V1001"),
             Self::Ownership => DiagnosticCode::new("O1001"),
             Self::OwnerBorrowed => DiagnosticCode::new("O2001"),
             Self::BorrowConflict => DiagnosticCode::new("O2002"),

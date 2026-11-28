@@ -8,7 +8,7 @@ use std: pkg = {"std"};
 use math: pkg = {"c_math"};
 
 // `add_one` is annotated infallible, so it returns its value directly.
-fun[] describe_add_one(value: int[32]): str = {
+pro[] describe_add_one(value: int[32]): str = {
     // The C `int` is measured as 32 bits on this target, so the comparison
     // operand is bound at that width rather than at FOL's default `int`.
     var expected: int[32] = 42;
@@ -26,11 +26,11 @@ fun[] describe_add_one(value: int[32]): str = {
 // The fallback is what a caller sees when the provider reports failure; it is
 // reachable only through the failure channel, so a caller cannot accidentally
 // read the out value the provider never wrote.
-fun[] quotient_or(lhs: int[32], rhs: int[32], fallback: int[32]): int[32] = {
+pro[] quotient_or(lhs: int[32], rhs: int[32], fallback: int[32]): int[32] = {
     return math::checked_div(lhs, rhs) || fallback;
 };
 
-fun[] describe_div(lhs: int[32], rhs: int[32]): str = {
+pro[] describe_div(lhs: int[32], rhs: int[32]): str = {
     var sentinel: int[32] = 99;
     var quotient: int[32] = quotient_or(lhs, rhs, sentinel);
     var six: int[32] = 6;
@@ -42,7 +42,7 @@ fun[] describe_div(lhs: int[32], rhs: int[32]): str = {
 
 // Dividing by zero makes the provider return status 1, which the annotation
 // maps to the failure channel -- so the fallback is what comes back.
-fun[] describe_div_by_zero(lhs: int[32]): str = {
+pro[] describe_div_by_zero(lhs: int[32]): str = {
     var zero: int[32] = 0;
     var sentinel: int[32] = 99;
     var quotient: int[32] = quotient_or(lhs, zero, sentinel);
@@ -52,7 +52,7 @@ fun[] describe_div_by_zero(lhs: int[32]): str = {
     }
 };
 
-fun[] main(): non = {
+pro[] main(): non = {
     std::io::echo_str(describe_add_one(41));
     var lhs: int[32] = 42;
     var rhs: int[32] = 7;

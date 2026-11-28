@@ -326,6 +326,7 @@ pub fn emit_generated_crate_skeleton_for_config(
     }
     files.extend(emit_package_module_shells(session));
     files.extend(emit_namespace_module_shells_for_config(session, config)?);
+    files.extend(crate::logic::emit_logic_modules(session.workspace())?);
     // A namespace that owns child namespaces emits its own code at
     // `<dir>/mod.rs` while the shell pass emits child `pub mod ...;`
     // declarations at the same path — merge them (declarations first)

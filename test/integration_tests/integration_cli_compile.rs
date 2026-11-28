@@ -1270,7 +1270,7 @@ fn test_cli_dump_lowered_succeeds_for_intrinsic_echo_calls() {
     fs::write(
         &fixture,
         concat!(
-            "fun[] main(flag: bol): bol = {\n",
+            "pro[] main(flag: bol): bol = {\n",
             "    return .echo(flag);\n",
             "};\n",
         ),
@@ -1891,7 +1891,7 @@ fn test_hardening_round_fixes_build_end_to_end() {
     fs::write(
         temp_root.join("src/main.fol"),
         concat!(
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var values: arr[int, 3] = {1, 2, 3};\n",
             "    .echo(.len(values));\n",
             "    when(true) {\n",
@@ -2260,7 +2260,7 @@ fn test_records_with_container_fields_build_and_run() {
             "    labels: map[str, int]\n",
             "};\n",
             "\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var bag: Bag = { items = {1, 2, 3}, labels = {{\"a\", 1}} };\n",
             "    return std::io::echo_int(.len(bag.items));\n",
             "};\n",
@@ -2312,7 +2312,7 @@ fn test_generic_variadic_routine_call_builds_end_to_end() {
         concat!(
             "use std: pkg = {\"std\"};\n",
             "fun collect(T)(head: T, extras: ... T): T = { return head; };\n",
-            "fun[] main(): int = { return std::io::echo_int(collect(1, 2, 3)); };\n",
+            "pro[] main(): int = { return std::io::echo_int(collect(1, 2, 3)); };\n",
         ),
     )
     .expect("Should write generic variadic source");
@@ -2473,7 +2473,7 @@ fn test_loops_and_fallbacks_compute_correct_runtime_values() {
             "    }\n",
             "};\n",
             "\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var xs: seq[int] = {1, 2, 4};\n",
             "    var total: int = 0;\n",
             "    for (x in xs) {\n",
@@ -2551,7 +2551,7 @@ fn test_statement_position_qualified_calls_resolve_and_run() {
         concat!(
             "use std: pkg = {\"std\"};\n",
             "\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    std::io::echo_int(7);\n",
             "    var shown: int = std::io::echo_int(8);\n",
             "    return 0;\n",
@@ -2653,7 +2653,7 @@ fn test_hardening_round6_generics_and_loops_compute_correct_runtime_values() {
             "    return v;\n",
             "};\n",
             "\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var xs: seq[int] = {1, 2, 4};\n",
             "    var total: int = 0;\n",
             "    for (x in xs) {\n",
@@ -2734,7 +2734,7 @@ fn test_record_defaults_and_positional_init_compute_correct_runtime_values() {
             "    step: int = 2\n",
             "};\n",
             "\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var named: Counter = { total = 3 };\n",
             "    var shown: int = std::io::echo_int(named.total + named.step);\n",
             "    var positional: Counter = { 3, 4 };\n",
@@ -2814,7 +2814,7 @@ fn test_chained_fallbacks_compute_correct_runtime_values() {
             "    }\n",
             "};\n",
             "\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var a: int = parse(1, true) || parse(2, true) || 9;\n",
             "    std::io::echo_int(a);\n",
             "    var b: int = parse(7, false) || parse(2, true) || 9;\n",
@@ -2880,7 +2880,7 @@ fn test_code_run_forwards_program_output() {
         concat!(
             "use std: pkg = {\"std\"};\n",
             "\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var shown: int = std::io::echo_int(987654);\n",
             "    return 0;\n",
             "};\n",
@@ -2938,7 +2938,7 @@ fn test_direct_route_matches_the_workspace_route_on_output_and_std() {
         concat!(
             "use std: pkg = {\"std\"};\n",
             "\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var shown: int = std::io::echo_int(424242);\n",
             "    return 0;\n",
             "};\n",
@@ -3062,7 +3062,7 @@ fn test_default_arguments_survive_package_imports() {
             "    return a + b;\n",
             "};\n",
             "\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    std::io::echo_int(addup(5));\n",
             "    std::io::echo_int(addup(5, 20));\n",
             "    return 0;\n",

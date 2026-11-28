@@ -57,11 +57,11 @@ fun[exp] is_odd(value: int): bol = {
 };
 
 // Euclid's algorithm on absolute values, so a negative operand still yields a
-// non-negative divisor.
+// non-negative divisor. `|b|` falls every round, which is the loop's measure.
 fun[exp] gcd(left: int, right: int): int = {
     var[mut] a: int = .abs(left);
     var[mut] b: int = .abs(right);
-    loop (b != 0) {
+    loop[dec = big::nat_abs(b)](b != 0) {
         var hold: int = b;
         b = a % b;
         a = hold;

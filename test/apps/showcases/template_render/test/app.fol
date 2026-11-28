@@ -7,7 +7,7 @@ use tmpl: loc = {"../src/tmpl"};
 // current surface, so each check reports itself and the exit status is the
 // number of failures.
 
-fun[] expect_int(label: str, actual: int, wanted: int): int = {
+pro[] expect_int(label: str, actual: int, wanted: int): int = {
     if (actual == wanted) {
         std::io::echo_str("ok    " + label);
         return 0;
@@ -18,7 +18,7 @@ fun[] expect_int(label: str, actual: int, wanted: int): int = {
     return 1;
 };
 
-fun[] expect_str(label: str, actual: str, wanted: str): int = {
+pro[] expect_str(label: str, actual: str, wanted: str): int = {
     if (actual == wanted) {
         std::io::echo_str("ok    " + label);
         return 0;
@@ -27,7 +27,7 @@ fun[] expect_str(label: str, actual: str, wanted: str): int = {
     return 1;
 };
 
-fun[] expect_bol(label: str, actual: bol, wanted: bol): int = {
+pro[] expect_bol(label: str, actual: bol, wanted: bol): int = {
     if (actual == wanted) {
         std::io::echo_str("ok    " + label);
         return 0;
@@ -40,7 +40,7 @@ fun[] sample_vars(): str = {
     return "# a comment\nname = Ada\n\n  spaced  =  padded  \nname = Lin\nbroken line\n";
 };
 
-fun[] check_text(): int = {
+pro[] check_text(): int = {
     var bad: int = 0;
     bad = bad + expect_str("trim both ends", text::trim("  hi \t"), "hi");
     bad = bad + expect_str("trim nothing", text::trim("hi"), "hi");
@@ -54,7 +54,7 @@ fun[] check_text(): int = {
     return bad;
 };
 
-fun[] check_vars(): int = {
+pro[] check_vars(): int = {
     var bad: int = 0;
     var source: str = sample_vars();
     bad = bad + expect_str("record_key trims", vars::record_key("  a  = 1"), "a");
@@ -78,7 +78,7 @@ fun[] check_vars(): int = {
     return bad;
 };
 
-fun[] check_render(): int = {
+pro[] check_render(): int = {
     var bad: int = 0;
     var source: str = sample_vars();
 
@@ -112,7 +112,7 @@ fun[] check_render(): int = {
     return bad;
 };
 
-fun[] check_roundtrip(): int = {
+pro[] check_roundtrip(): int = {
     var bad: int = 0;
     // Written beside the suite root: `std::fs` can create a file but not a
     // directory, so a test cannot make its own output folder.
@@ -125,7 +125,7 @@ fun[] check_roundtrip(): int = {
     return bad;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var bad: int = 0;
     bad = bad + check_text();
     bad = bad + check_vars();

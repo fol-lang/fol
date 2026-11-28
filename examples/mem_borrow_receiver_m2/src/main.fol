@@ -14,7 +14,7 @@ fun (Point[bor])total(): int = {
     return self.x + self.y;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var origin: Point = { x = 3, y = 4 };
     var sum: int = origin.total();
     return std::io::echo_int(sum + origin.x);

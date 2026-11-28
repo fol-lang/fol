@@ -31,7 +31,7 @@ typ[exp] Receipt: rec = {
     accepted: bol,
 };
 
-fun[exp] receive(ticket: str, card: catalog::Card, units: int, gross_g: int, tare_g: int): ptr[Pallet] = {
+pro[exp] receive(ticket: str, card: catalog::Card, units: int, gross_g: int, tare_g: int): ptr[Pallet] = {
     var body: Pallet = {
         ticket = ticket,
         card = card,
@@ -64,7 +64,7 @@ fun[exp] ticket(crate[bor]: ptr[Pallet]): str = {
 // `corrected` is a named binding rather than a literal written straight into
 // the assignment: a record literal on the right of a deref-assign has no
 // expected type in lowering and is rejected.
-fun[exp] reweigh(crate: ptr[Pallet], gross_g: int): ptr[Pallet] = {
+pro[exp] reweigh(crate: ptr[Pallet], gross_g: int): ptr[Pallet] = {
     var[mut] owned: ptr[Pallet] = [mov]crate;
     var was: Pallet = [drf]owned;
     var corrected: Pallet = {

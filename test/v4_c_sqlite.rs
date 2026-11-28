@@ -234,7 +234,7 @@ fn a_failed_open_reaches_fol_as_a_failure() {
         "use std: pkg = {\"std\"};\n\
          use sq: pkg = {\"sq\"};\n\
          \n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
          \x20   var bad: str = \"/fol-nonexistent-dir/db.sqlite\";\n\
          \x20   var failed: bol = check(sq::sqlite3_open([bor]bad));\n\
          \x20   when(failed) {\n\

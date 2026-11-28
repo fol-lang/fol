@@ -114,6 +114,8 @@ const CORPUS_V3_CLOSURES: &str = include_str!("../tree-sitter/test/corpus/v3_clo
 const CORPUS_V4_LINEAR: &str = include_str!("../tree-sitter/test/corpus/v4_linear.txt");
 const CORPUS_V4_C_IMPORT: &str = include_str!("../tree-sitter/test/corpus/v4_c_import.txt");
 const CORPUS_V4_C_BUILD: &str = include_str!("../tree-sitter/test/corpus/v4_c_build.txt");
+const CORPUS_V5_LOGIC_PROOF: &str = include_str!("../tree-sitter/test/corpus/v5_logic_proof.txt");
+const CORPUS_V5_LAWFUL: &str = include_str!("../tree-sitter/test/corpus/v5_lawful.txt");
 const SHOWCASE_FIXTURE: &str =
     include_str!("../../../../test/apps/showcases/full_v1_showcase/app/main.fol");
 static GENERATED_HIGHLIGHTS_QUERY: OnceLock<String> = OnceLock::new();
@@ -202,6 +204,14 @@ pub fn fol_tree_sitter_corpus() -> &'static [TreeSitterCorpusCase] {
         TreeSitterCorpusCase {
             name: "v4_c_build",
             source: CORPUS_V4_C_BUILD,
+        },
+        TreeSitterCorpusCase {
+            name: "v5_logic_proof",
+            source: CORPUS_V5_LOGIC_PROOF,
+        },
+        TreeSitterCorpusCase {
+            name: "v5_lawful",
+            source: CORPUS_V5_LAWFUL,
         },
     ]
 }
@@ -710,7 +720,6 @@ mod tests {
             "range_expr",
             "anonymous_fun_expr",
             "anonymous_pro_expr",
-            "anonymous_log_expr",
             "routine_capture_list",
             "container_type",
             "shell_type",
@@ -907,7 +916,7 @@ mod tests {
 
         assert_eq!(
             all_keywords.len(),
-            52,
+            56,
             "compiler keyword inventory changed; update editor summary coverage"
         );
 
@@ -1002,10 +1011,9 @@ mod tests {
             "(pro_decl declaration: (plain_pro_decl name: (identifier) @function))",
             "(fun_decl declaration: (method_decl name: (identifier) @function.method))",
             "(log_decl declaration: (plain_log_decl name: (identifier) @function))",
-            "(log_decl declaration: (method_decl name: (identifier) @function.method))",
+            "(thm_decl name: (identifier) @function)",
             "(anonymous_fun_expr \"fun\" @keyword.function)",
             "(anonymous_pro_expr \"pro\" @keyword.function)",
-            "(anonymous_log_expr \"log\" @keyword.function)",
             "(typed_binding \":\" @punctuation.delimiter)",
             "(param \":\" @punctuation.delimiter)",
             "(return_type \":\" @punctuation.delimiter)",
@@ -1061,14 +1069,15 @@ mod tests {
         let rules = grammar_rules(&grammar);
         // The highlight query matches on these field and rule names, so the
         // grammar has to keep offering them.
-        for (decl, plain) in [
-            ("fun_decl", "plain_fun_decl"),
-            ("log_decl", "plain_log_decl"),
+        for (decl, plain, method) in [
+            ("fun_decl", "plain_fun_decl", true),
+            ("log_decl", "plain_log_decl", false),
         ] {
             let rule = &rules[decl];
             assert!(payloads(rule, "FIELD", "name").contains("declaration"));
             let referenced = payloads(rule, "SYMBOL", "name");
-            assert!(referenced.contains(plain) && referenced.contains("method_decl"));
+            assert!(referenced.contains(plain));
+            assert_eq!(referenced.contains("method_decl"), method);
         }
         let var_decl = &rules["var_decl"];
         assert!(payloads(var_decl, "STRING", "value").contains("var"));
@@ -1086,7 +1095,6 @@ mod tests {
             "(fun_decl declaration: (plain_fun_decl",
             "(fun_decl declaration: (method_decl",
             "(log_decl declaration: (plain_log_decl",
-            "(log_decl declaration: (method_decl",
             "(params \"(\" @punctuation.bracket \")\" @punctuation.bracket)",
             "(block \"{\" @punctuation.bracket \"}\" @punctuation.bracket)",
             "(type_block \"{\" @punctuation.bracket \"}\" @punctuation.bracket)",
@@ -1131,7 +1139,7 @@ mod tests {
             "(pro_decl declaration: (plain_pro_decl name: (identifier) @local.definition.function))",
             "(pro_decl declaration: (method_decl name: (identifier) @local.definition.method))",
             "(log_decl declaration: (plain_log_decl name: (identifier) @local.definition.function))",
-            "(log_decl declaration: (method_decl name: (identifier) @local.definition.method))",
+            "(thm_decl name: (identifier) @local.definition.function)",
             "(typ_decl name: (identifier) @local.definition.type)",
             "(ali_decl name: (identifier) @local.definition.type)",
             "(con_decl (typed_binding name: (identifier) @local.definition))",
@@ -1176,7 +1184,7 @@ mod tests {
             "(pro_decl declaration: (plain_pro_decl name: (identifier) @symbol.function))",
             "(pro_decl declaration: (method_decl name: (identifier) @symbol.method))",
             "(log_decl declaration: (plain_log_decl name: (identifier) @symbol.function))",
-            "(log_decl declaration: (method_decl name: (identifier) @symbol.method))",
+            "(thm_decl name: (identifier) @symbol.function)",
             "(typ_decl name: (identifier) @symbol.type)",
             "(ali_decl name: (identifier) @symbol.type)",
             "(var_decl (typed_binding name: (identifier) @symbol.variable))",
@@ -1301,7 +1309,7 @@ mod tests {
     #[test]
     fn corpus_smoke_cases_cover_real_language_surfaces() {
         let corpus = fol_tree_sitter_corpus();
-        assert_eq!(corpus.len(), 14);
+        assert_eq!(corpus.len(), 16);
         for case in corpus {
             assert!(
                 case.source.contains("\n---\n"),
@@ -1757,7 +1765,8 @@ mod tests {
             "method_decl",
             "anonymous_fun_expr",
             "anonymous_pro_expr",
-            "anonymous_log_expr",
+            "thm_decl",
+            "quantified_expr",
             "select_arm",
         ] {
             let expected = format!("({node}) @local.scope");

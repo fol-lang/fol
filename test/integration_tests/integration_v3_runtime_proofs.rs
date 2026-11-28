@@ -208,7 +208,7 @@ fn unawaited_eventual_is_joined_at_process_exit() {
         "fun[] fail_after_main(): int = {\n\
              \x20   panic(\"unawaited eventual joined\");\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var pending = fail_after_main() | async;\n\
              \x20   return 0;\n\
              };\n",
@@ -235,7 +235,7 @@ fn blocking_select_completes_when_every_channel_is_closed() {
     let root = write_hosted_app(
         "v3_select_all_closed",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var closed: chn[int];\n\
              \x20   var[mut] observed: int = 42;\n\
              \x20   select {\n\
@@ -253,7 +253,7 @@ fn simultaneously_ready_select_arms_prefer_source_order() {
     let root = write_hosted_app(
         "v3_select_source_order",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var first: chn[int];\n\
              \x20   var second: chn[int];\n\
              \x20   var sent_first: err[int] = 19 | first[tx];\n\
@@ -275,7 +275,7 @@ fn move_only_pointer_payload_crosses_a_channel() {
     let root = write_hosted_app(
         "v3_channel_move_only_payload",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var seed: int = 42;\n\
              \x20   var pointer: ptr[int] = [ref]seed;\n\
              \x20   var channel: chn[ptr[int]];\n\
@@ -293,12 +293,12 @@ fn move_only_pointer_result_crosses_an_eventual() {
     let root = write_hosted_app(
         "v3_eventual_move_only_result",
         "use std: pkg = {\"std\"};\n\
-             fun[] make_pointer(value: int): ptr[int] = {\n\
+             pro[] make_pointer(value: int): ptr[int] = {\n\
              \x20   var copy: int = value;\n\
              \x20   var pointer: ptr[int] = [ref]copy;\n\
              \x20   return [mov]pointer;\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var pending = make_pointer(42) | async;\n\
              \x20   var received: ptr[int] = pending | await;\n\
              \x20   return std::io::echo_int([drf]received);\n\
@@ -319,7 +319,7 @@ fn global_constants_read_their_declared_initializers() {
              typ Counter: rec = { total: int };\n\
              con LIMIT: int = 4;\n\
              con BASE: Counter = { total = 9 };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   std::io::echo_int(LIMIT);\n\
              \x20   return std::io::echo_int([cpy]BASE.total);\n\
              };\n",
@@ -335,7 +335,7 @@ fn destructuring_binds_positional_elements() {
     let root = write_hosted_app(
         "v3_destructuring",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var first, second = { 7, 8 };\n\
              \x20   std::io::echo_int(first * 10 + second);\n\
              \x20   var xs: vec[int] = { 5, 6, 7 };\n\
@@ -360,7 +360,7 @@ fn entry_members_resolve_through_dot_access() {
              \x20   con RED: int = 2,\n\
              \x20   con BLUE: int = 5,\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   std::io::echo_int(Color.RED);\n\
              \x20   var red: int = Color.RED;\n\
              \x20   var blue: int = Color.BLUE;\n\
@@ -380,7 +380,7 @@ fn whole_reassignment_restores_a_partially_moved_binding() {
         "v3_partial_move_restore",
         "use std: pkg = {\"std\"};\n\
              typ Pair: rec = { a: str, b: int };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var pair: Pair = { a = \"x\", b = 1 };\n\
              \x20   var taken: str = [mov]pair.a;\n\
              \x20   std::io::echo_int(pair.b);\n\
@@ -404,7 +404,7 @@ fn if_statements_branch_on_the_condition_value() {
     let root = write_hosted_app(
         "v3_if_branching",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var x: int = 1;\n\
              \x20   if (x > 3) {\n\
              \x20       std::io::echo_int(99);\n\
@@ -439,11 +439,11 @@ fn move_capture_carries_an_owned_pointer_into_a_spawned_task() {
     let root = write_hosted_app(
         "v3_spawn_move_capture",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var seed: int = 7;\n\
              \x20   var pointer: ptr[int] = [ref]seed;\n\
              \x20   var channel: chn[int];\n\
-             \x20   [>]fun()[pointer[mov], channel[tx]] = {\n\
+             \x20   [>]pro()[pointer[mov], channel[tx]] = {\n\
              \x20       var sent: err[int] = [drf]pointer | channel[tx];\n\
              \x20   };\n\
              \x20   var received: opt[int] = channel[rx];\n\
@@ -463,10 +463,10 @@ fn copy_capture_duplicates_a_value_into_a_task_and_keeps_the_source_live() {
     let root = write_hosted_app(
         "v3_spawn_copy_capture",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var amount: int = 9;\n\
              \x20   var channel: chn[int];\n\
-             \x20   [>]fun()[amount[cpy], channel[tx]] = {\n\
+             \x20   [>]pro()[amount[cpy], channel[tx]] = {\n\
              \x20       var sent: err[int] = amount | channel[tx];\n\
              \x20   };\n\
              \x20   var received: opt[int] = channel[rx];\n\
@@ -491,10 +491,10 @@ fn clone_capture_duplicates_a_clonable_record_and_keeps_the_source_live() {
              \x20   value: int,\n\
              \x20   tag: str\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var item: Item = { value = 9, tag = \"hi\" };\n\
              \x20   var channel: chn[int];\n\
-             \x20   [>]fun()[item[cln], channel[tx]] = {\n\
+             \x20   [>]pro()[item[cln], channel[tx]] = {\n\
              \x20       var sent: err[int] = item.value | channel[tx];\n\
              \x20   };\n\
              \x20   var received: opt[int] = channel[rx];\n\
@@ -516,17 +516,17 @@ fn mux_wrap_transfers_the_owner_into_one_mutex() {
         "v3_mux_wrap_transfer",
         "use std: pkg = {\"std\"};\n\
              typ Counter: rec = { value: int };\n\
-             fun[] coordinate(counter: mux[Counter]): int = {\n\
+             pro[] coordinate(counter: mux[Counter]): int = {\n\
              \x20   [>]bump(counter);\n\
              \x20   [>]bump(counter);\n\
              \x20   return 0;\n\
              };\n\
-             fun[] bump(counter: mux[Counter]): int = {\n\
+             pro[] bump(counter: mux[Counter]): int = {\n\
              \x20   counter.lock();\n\
              \x20   counter.value = counter.value + 1;\n\
              \x20   return std::io::echo_int(counter.value);\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var counter: Counter = { value = 0 };\n\
              \x20   coordinate([mov]counter);\n\
              \x20   return 0;\n\
@@ -547,7 +547,7 @@ fn captured_closures_are_callable_inside_closure_bodies() {
     let root = write_hosted_app(
         "v3_closure_captures_closure",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var base: int = 3;\n\
              \x20   var inner: {fun (): int} = fun()[base[cpy]]: int = { return base; };\n\
              \x20   var outer: {fun (): int} = fun()[inner[mov]]: int = { return inner() + 1; };\n\
@@ -579,7 +579,7 @@ fn else_less_if_guards_fall_through_and_terminate() {
              \x20   }\n\
              \x20   return 8;\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   std::io::echo_int(pick(1));\n\
              \x20   std::io::echo_int(pick(0));\n\
              \x20   std::io::echo_int(risky(1) || 3);\n\
@@ -598,7 +598,7 @@ fn integer_division_faults_present_as_fol_runtime_faults() {
     let root = write_hosted_app(
         "v3_div_zero_fault",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var a: int = 10;\n\
              \x20   var b: int = 0;\n\
              \x20   return std::io::echo_int(a / b);\n\
@@ -631,10 +631,10 @@ fn lifetime_spelled_eventuals_flow_through_signatures_and_await() {
              fun forward(L: lif)(pending: evt[L, int]): evt[L, int] = {\n\
              \x20   return [mov]pending;\n\
              };\n\
-             fun consume(L: lif)(pending: evt[L, int]): int = {\n\
+             pro consume(L: lif)(pending: evt[L, int]): int = {\n\
              \x20   return pending | await;\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var pending: evt[int] = work(40) | async;\n\
              \x20   var routed: evt[int] = forward([mov]pending);\n\
              \x20   return std::io::echo_int(consume([mov]routed) + 1);\n\
@@ -652,7 +652,7 @@ fn terminal_primitives_write_convert_and_keep_time() {
     let root = write_hosted_app(
         "v3_terminal_primitives",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var left: str = std::io::write(\"4\");\n\
              \x20   var right: str = std::io::write(\"2\\n\");\n\
              \x20   var rendered: str = std::fmt::int_to_str(-137);\n\
@@ -677,7 +677,7 @@ fn string_primitives_slice_index_and_absorb_chars() {
     let root = write_hosted_app(
         "v3_string_primitives",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var text: str = \"hello world\";\n\
              \x20   var head: str = std::strn::sub(text, 0, 5);\n\
              \x20   var echoed: str = std::io::echo_str(head + \"!\");\n\
@@ -701,7 +701,7 @@ fn env_and_shell_hooks_read_the_host() {
     let root = write_hosted_app(
         "v3_env_shell",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var missing: str = std::os::env(\"FOL_DEFINITELY_UNSET_VAR\");\n\
              \x20   std::io::echo_int(.len(missing));\n\
              \x20   var home: str = std::os::env(\"HOME\");\n\
@@ -728,7 +728,7 @@ fn filesystem_hooks_list_and_read() {
         "v3_fs_hooks",
         &("use std: pkg = {\"std\"};\n".to_string()
             + &format!(
-                "fun[] main(): int = {{\n\
+                "pro[] main(): int = {{\n\
              \x20   var entries: str = std::fs::dir_list(\"{dir}\");\n\
              \x20   var shown: str = std::io::echo_str(entries);\n\
              \x20   var source: str = std::fs::read_file(\"{dir}/note.txt\");\n\
@@ -756,7 +756,7 @@ fn cli_run_hands_the_terminal_to_the_program_it_launches() {
         "v3_run_stdin_forwarding",
         "use std: pkg = {\"std\"};\n\
          \n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
          \x20   var key: int = std::io::read_key();\n\
          \x20   std::io::echo_int(key);\n\
          \x20   return 0;\n\
@@ -809,7 +809,7 @@ fn string_number_and_write_hooks_back_real_cli_work() {
         "v3_cli_hooks",
         &("use std: pkg = {\"std\"};\n".to_string()
             + &format!(
-                "fun[] main(): int = {{\n\
+                "pro[] main(): int = {{\n\
              \x20   std::io::echo_int(std::strn::find(\"hello world\", \"world\"));\n\
              \x20   std::io::echo_int(std::strn::find(\"hello\", \"absent\"));\n\
              \x20   std::io::echo_str(std::strn::replace(\"a-b-c\", \"-\", \"+\"));\n\
@@ -837,7 +837,7 @@ fn command_line_arguments_reach_the_program() {
         "v3_argv_hooks",
         "use std: pkg = {\"std\"};\n\
          \n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
          \x20   std::io::echo_int(std::os::arg_count());\n\
          \x20   std::io::echo_str(std::os::arg(0));\n\
          \x20   std::io::echo_str(std::os::arg(1));\n\
@@ -866,7 +866,7 @@ fn standard_error_stays_separate_from_standard_output() {
         "v3_stderr_hook",
         "use std: pkg = {\"std\"};\n\
          \n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
          \x20   std::io::echo_str(\"out\");\n\
          \x20   std::io::write_err(\"err\");\n\
          \x20   return 0;\n\
@@ -923,7 +923,7 @@ fn deferred_blocks_run_inside_when_and_select_arms() {
          \x20   return;\n\
          };\n\
          \n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
          \x20   guarded(true);\n\
          \x20   std::io::echo_str(\"--\");\n\
          \x20   guarded(false);\n\
@@ -947,21 +947,21 @@ fn mux_guard_binding_reads_a_non_record_payload_through_the_lock() {
         "v3_mux_guard_scalar_payload",
         "use std: pkg = {\"std\"};\n\
              typ Counter: rec = { n: int };\n\
-             fun[] peek_int(state: mux[int]): int = {\n\
+             pro[] peek_int(state: mux[int]): int = {\n\
              \x20   var[mut, bor] guard: int = ([bor]state).lock();\n\
              \x20   return std::io::echo_int(guard + guard);\n\
              };\n\
-             fun[] peek_str(state: mux[str]): int = {\n\
+             pro[] peek_str(state: mux[str]): int = {\n\
              \x20   var[bor] guard: str = ([bor]state).lock();\n\
              \x20   std::io::echo_str(guard + \"!\");\n\
              \x20   return 0;\n\
              };\n\
-             fun[] peek_rec(state: mux[Counter]): int = {\n\
+             pro[] peek_rec(state: mux[Counter]): int = {\n\
              \x20   var[mut, bor] guard: Counter = ([bor]state).lock();\n\
              \x20   guard.n = guard.n + 1;\n\
              \x20   return std::io::echo_int(guard.n);\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var v: int = 41;\n\
              \x20   var s: str = \"guarded\";\n\
              \x20   var c: Counter = { n = 7 };\n\
@@ -993,7 +993,7 @@ fn borrowed_scalars_read_by_value_at_operators() {
              fun[] shout(text: str[bor]): str = {\n\
              \x20   return text + \"!\";\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var v: int = 41;\n\
              \x20   var t: str = \"hi\";\n\
              \x20   std::io::echo_int(bump([bor]v));\n\
@@ -1017,7 +1017,7 @@ fn aggregates_holding_routine_values_build_and_run() {
         "v3_routine_value_aggregates",
         "use std: pkg = {\"std\"};\n\
              typ Boxx: rec = { tag: str, f: {fun (n: int): int} };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var hooks: vec[{fun (n: int): int}];\n\
              \x20   var pending: seq[{fun (n: int): int}];\n\
              \x20   var b: Boxx = { tag = \"hi\", f = fun(n: int)[]: int = { return n + 1; } };\n\
@@ -1053,7 +1053,7 @@ fn higher_order_generic_routines_can_be_called() {
          \x20   return f();\n\
          };\n\
          \n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
          \x20   var g: {fun (): int} = [mov]seven;\n\
          \x20   std::io::echo_int(apply([mov]g));\n\
          \x20   return 0;\n\
@@ -1070,7 +1070,7 @@ fn json_mode_keeps_stdout_parseable_when_the_program_prints() {
         "v3_json_run_stream",
         "use std: pkg = {\"std\"};\n\
          \n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
          \x20   std::io::echo_int(41);\n\
          \x20   return 0;\n\
          };\n",
@@ -1121,7 +1121,7 @@ fn fin_values_held_in_record_fields_are_finalized_through_their_owner() {
          \x20   return;\n\
          };\n\
          \n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
          \x20   var pair: Pair = { left = { descriptor = 1 }, right = { descriptor = 2 }, tag = 9 };\n\
          \x20   consume([mov]pair);\n\
          \x20   var held: Pair = { left = { descriptor = 3 }, right = { descriptor = 4 }, tag = 8 };\n\
@@ -1152,7 +1152,7 @@ fn fin_values_held_in_containers_are_finalized_at_scope_exit() {
          \n\
          typ Bag: rec = { files: vec[File] };\n\
          \n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
          \x20   var pool: vec[File] = { { descriptor = 1 }, { descriptor = 2 } };\n\
          \x20   var lookup: map[int, File] = {{7, { descriptor = 3 }}};\n\
          \x20   var bag: Bag = { files = { { descriptor = 4 } } };\n\
@@ -1175,12 +1175,12 @@ fn and_or_do_not_evaluate_the_operand_they_do_not_need() {
         "v3_short_circuit",
         "use std: pkg = {\"std\"};\n\
          \n\
-         fun[] loud(tag: int, answer: bol): bol = {\n\
+         pro[] loud(tag: int, answer: bol): bol = {\n\
          \x20   std::io::echo_int(tag);\n\
          \x20   return answer;\n\
          };\n\
          \n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
          \x20   std::io::echo_bool(false and true);\n\
          \x20   std::io::echo_bool(true and false);\n\
          \x20   std::io::echo_bool(false or true);\n\
@@ -1226,7 +1226,7 @@ fn constrained_generic_dispatch_reaches_each_conformer_not_a_structural_twin() {
          \x20   return part.size();\n\
          };\n\
          \n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
          \x20   var a: Alpha = { w = 1 };\n\
          \x20   var b: Beta = { w = 2 };\n\
          \x20   std::io::echo_int(show([mov]a));\n\
@@ -1252,7 +1252,7 @@ fn global_constants_accept_a_negated_number() {
          con SCALE: flt = -1.5;\n\
          con PRESENT: int = 7;\n\
          \n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
          \x20   std::io::echo_int(MISSING);\n\
          \x20   std::io::echo_int(DEEPER);\n\
          \x20   std::io::echo_int(PRESENT);\n\
@@ -1276,7 +1276,7 @@ fn a_literal_argument_is_shaped_by_the_parameter_it_fills() {
         "v3_literal_argument_shape",
         "use std: pkg = {\"std\"};\n\
          \n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
          \x20   std::io::echo_str(.str_upper(\"a\"));\n\
          \x20   std::io::echo_int(.str_find(\"banana\", \"n\"));\n\
          \x20   std::io::echo_str(.str_from_bytes({104, 105}));\n\
@@ -1296,7 +1296,7 @@ fn a_literal_operand_is_shaped_by_the_other_side_of_the_comparison() {
         "v3_literal_operand_shape",
         "use std: pkg = {\"std\"};\n\
          \n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
          \x20   var text: str = \"a\";\n\
          \x20   var letter: chr = 'a';\n\
          \x20   std::io::echo_bool(text == \"a\");\n\
@@ -1319,7 +1319,7 @@ fn index_faults_present_as_branded_fol_runtime_faults() {
     let root = write_hosted_app(
         "v3_index_fault",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var xs: vec[int] = { 1, 2, 3 };\n\
              \x20   var n: int = 5;\n\
              \x20   return std::io::echo_int(xs[n]);\n\
@@ -1349,7 +1349,7 @@ fn negative_literals_reach_the_backend_at_their_declared_width() {
     let root = write_hosted_app(
         "v3_negative_width_literals",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var a: int[32] = -1;\n\
              \x20   var b: int[16] = -300;\n\
              \x20   var c: int[64] = -70000;\n\
@@ -1384,7 +1384,7 @@ fn float_literals_reach_the_backend_at_their_declared_width() {
     let root = write_hosted_app(
         "v3_narrow_float_literals",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var narrow: flt[32] = 1.5;\n\
              \x20   var below: flt[32] = -2.5;\n\
              \x20   var zero32: flt[32] = 0.0;\n\
@@ -1425,7 +1425,7 @@ fn a_declared_type_inside_a_closure_body_is_honoured() {
     let root = write_hosted_app(
         "v3_closure_declared_types",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var outer = fun(a: int[32]): int[32] = {\n\
              \x20       var here: int[32] = 3;\n\
              \x20       var inner = fun(b: int[32]): int[32] = {\n\

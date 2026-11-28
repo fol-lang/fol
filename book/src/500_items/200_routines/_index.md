@@ -4,11 +4,12 @@ Routines are callable declarations.
 
 FOL has three routine families:
 - `pro`:
-  procedures, used for effectful work
+  procedures, the only routines that may perform effects
 - `fun`:
-  functions, intended for ordinary value-producing computation
+  functions: pure value-producing computation, checked by the compiler (see
+  [Functions](./200_functions.md#purity-is-checked))
 - `log`:
-  logical routines and relation-like callable forms
+  logicals: relations, pure like `fun` (see [Logicals](./400_logicals.md))
 
 Routine declarations support a shared structural pattern:
 

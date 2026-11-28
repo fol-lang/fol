@@ -13,13 +13,13 @@ use checks: loc = {"checks"};
 
 con CONTEXT: int = 2;
 
-fun banner(title: str): non = {
+pro banner(title: str): non = {
     std::io::echo_str("");
     std::io::echo_str(title);
     return;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     std::io::echo_str("text_diff :: release notes, 12 lines -> 16 lines");
 
     // The readers consume their documents, so each stage asks for a fresh one.

@@ -4,9 +4,9 @@
 
 use std: pkg = {"std"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var state: int = 41;
-    [>]fun()[state[bor]] = {
+    [>]pro()[state[bor]] = {
         std::io::echo_int(state + 1);
     };
     var observed: int = state + 0;

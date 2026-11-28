@@ -137,7 +137,7 @@ fun[exp] runnable_procs(text: str): int = {
 
 // One pass over /proc. A missing or unreadable file degrades to zeroes rather
 // than aborting the dashboard.
-fun[exp] sample(): reading = {
+pro[exp] sample(): reading = {
     var loadavg: str = std::fs::read_file("/proc/loadavg");
     var meminfo: str = std::fs::read_file("/proc/meminfo");
     var total: int = kb_field(meminfo, "MemTotal:");
@@ -340,7 +340,7 @@ fun[exp] absorb(state: view, now: reading, width: int): view = {
 
 // Runs `budget` frames, or fewer if the user quits. Returns the number of
 // frames actually painted so the caller can report it.
-fun[exp] run(budget: int, interval: int, cols: int): int = {
+pro[exp] run(budget: int, interval: int, cols: int): int = {
     var width: int = spark_width(cols);
     var started: int = std::time::now_ms();
     var[mut] state: view = fresh(interval);
@@ -374,7 +374,7 @@ fun[exp] run(budget: int, interval: int, cols: int): int = {
 // While input is open the tick is a key poll, so a keystroke is picked up at
 // once; once the stream has closed there is nothing to poll and the tick is a
 // plain sleep. That keeps a piped run interactive and a redirected run cheap.
-fun wait(listening: bol, interval: int): int = {
+pro wait(listening: bol, interval: int): int = {
     when (listening) {
         case (true) { return input::poll(interval); }
         * {

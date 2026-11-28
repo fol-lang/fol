@@ -10,7 +10,7 @@ var five: rut[(x: int): int][opt sd s] = { <expression> }
 ~var[exp] six,six2, six3, six4: seq[][one two] = <expression>
 var[] seven , seven2, seven3: vec[exp,imu], int
 !var[] eight, eight2: bol[exp,imu] , rut[(x: int): int]
-+var nine: axi;-var[] ten ,ten2 , ten3 :rec   ,   vec
++var nine: rel[int];-var[] ten ,ten2 , ten3 :rec   ,   vec
 var eleven = <expression>; +var twelve :int; var thirteen;
 var t1, t2, t3, t4, t5, t6: int, str
 
@@ -44,7 +44,7 @@ def 'str': def[] = 'str[new,mut,nor]'
 fun one(): int = { <expression> }
 fun one(two: int): int = { <expression> }
 !fun[hid, exp, three] one(two: int): int = { <expression> }
-~log[] one(two: int): int = { <expression> }
+~log[] one(two: int) = { <expression> }
 /* fun[obj] `!=`(one, two: int): bol = { <expression> } */
 ~pro[obj] one(two: int): int = { <expression> }
 /* ~pro[obj] `$`(): str = { <expression> } *1/ */

@@ -593,13 +593,29 @@ fn compile_file(
                 prepared,
                 resolver_config.clone(),
             ) {
-                Ok(resolved) => match Typechecker::with_config(fol_typecheck::TypecheckConfig {
-                    capability_model: crate::compile::typecheck_capability_model(fol_model),
-                })
-                .check_resolved_workspace(resolved)
-                {
-                    Ok(typed) => match Lowerer::new().lower_typed_workspace(typed) {
-                        Ok(lowered) => Ok(lowered),
+                Ok(resolved) => match (
+                    fol_proof::front::collect(&resolved),
+                    Typechecker::with_config(fol_typecheck::TypecheckConfig {
+                        capability_model: crate::compile::typecheck_capability_model(fol_model),
+                    })
+                    .check_resolved_workspace(resolved),
+                ) {
+                    (proofs, Ok(typed)) => match Lowerer::new().lower_typed_workspace(typed) {
+                        Ok(lowered) => {
+                            let outcome = fol_proof::front::check(
+                                &proofs,
+                                Some(&lowered),
+                                &fol_proof::front::ProofOptions::default(),
+                            );
+                            if outcome.is_ok() {
+                                Ok(lowered)
+                            } else {
+                                for d in &outcome.diagnostics {
+                                    diagnostics.add_from(d);
+                                }
+                                Err(())
+                            }
+                        }
                         Err(errors) => {
                             for error in errors {
                                 diagnostics.add_from(&error);
@@ -607,7 +623,7 @@ fn compile_file(
                             Err(())
                         }
                     },
-                    Err(errors) => {
+                    (_, Err(errors)) => {
                         for error in errors {
                             diagnostics.add_from(&error);
                         }

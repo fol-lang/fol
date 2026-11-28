@@ -60,6 +60,7 @@ fn test_top_level_while_loop_parsing() {
             syntax_id,
             condition,
             body,
+            decreases: None,
         } => {
             assert!(
                 syntax_id.is_some(),

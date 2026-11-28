@@ -106,6 +106,16 @@ impl LoweringSession {
         let decl_index = exprs::WorkspaceDeclIndex::from_workspace(&self.typed, &packages);
 
         for package in self.typed.packages() {
+            let Some(logic) = package.program.logic() else {
+                continue;
+            };
+            let lowered_logic = lower_logic(package, logic, &decl_index)?;
+            if let Some(lowered) = packages.get_mut(&package.identity) {
+                lowered.logic = Some(lowered_logic);
+            }
+        }
+
+        for package in self.typed.packages() {
             let Some(lowered) = packages.get_mut(&package.identity) else {
                 continue;
             };
@@ -155,6 +165,58 @@ impl LoweringSession {
         verify::verify_workspace(&workspace)?;
         Ok(workspace)
     }
+}
+
+/// The relation table of one package: its checked rule IR, one stratum per
+/// component with the clause plans to emit, and the routine behind each
+/// clause-callable `fun`.
+fn lower_logic(
+    package: &fol_typecheck::TypedPackage,
+    logic: &fol_typecheck::TypedLogic,
+    decl_index: &exprs::WorkspaceDeclIndex,
+) -> LoweringResult<crate::LoweredLogic> {
+    let checked = logic.checked().clone();
+    let strata = (0..checked.components().len())
+        .map(|component| crate::LoweredLogicStratum::new(&checked, component))
+        .collect();
+    let mut functions = Vec::new();
+    for symbol in logic.function_symbols() {
+        let resolved = package.program.resolved().symbol(*symbol);
+        let (identity, owning) = exprs::canonical_symbol_key(
+            &package.identity,
+            resolved.and_then(|symbol| symbol.mounted_from.as_ref()),
+            *symbol,
+        );
+        let routine = decl_index
+            .routine_id_for_symbol(&identity, owning)
+            .ok_or_else(|| {
+                vec![LoweringError::with_kind(
+                    LoweringErrorKind::InvalidInput,
+                    format!(
+                        "clause function '{}' has no lowered routine",
+                        resolved.map(|symbol| symbol.name.as_str()).unwrap_or("?")
+                    ),
+                )]
+            })?;
+        functions.push(routine);
+    }
+    let resolved = package.program.resolved();
+    let namespaces = (0..checked.program().relations.len())
+        .map(|index| {
+            logic
+                .symbol_of(fol_logic::RelId(index as u32))
+                .and_then(|symbol| resolved.symbol(symbol))
+                .and_then(|symbol| resolved.source_unit(symbol.source_unit))
+                .map(|unit| unit.namespace.clone())
+                .unwrap_or_default()
+        })
+        .collect();
+    Ok(crate::LoweredLogic {
+        program: checked,
+        strata,
+        functions,
+        namespaces,
+    })
 }
 
 fn build_workspace_source_map(
@@ -321,6 +383,8 @@ fn translate_checked_type(
                                     fol_resolver::SymbolKind::Capture => "capture",
                                     fol_resolver::SymbolKind::LoopBinder => "loop-binder",
                                     fol_resolver::SymbolKind::RollingBinder => "rolling-binder",
+                                    fol_resolver::SymbolKind::Theorem => "theorem",
+                                    fol_resolver::SymbolKind::ClauseLabel => "clause-label",
                                 },
                                 resolved_symbol.name,
                                 resolved_symbol.scope.0
@@ -535,6 +599,15 @@ fn translate_checked_type(
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             lowered_types.intern(LoweredType::Set { member_types })
+        }
+        CheckedType::Relation { columns } => {
+            let columns = columns
+                .into_iter()
+                .map(|column| {
+                    translate_checked_type(lowered_types, cache, package_identity, program, column)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            lowered_types.intern(LoweredType::Relation { columns })
         }
         CheckedType::Map {
             key_type,

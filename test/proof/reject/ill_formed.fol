@@ -1,0 +1,6 @@
+// expect: V1007
+// The statement compares a `nat` with a `bol`, which does not elaborate.
+
+thm[exp] mixed(n: nat): n == true = prf {
+    rfl;
+};

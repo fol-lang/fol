@@ -15,14 +15,14 @@ fun[exp] near(left: flt, right: flt): bol = {
     return .flt_abs(left - right) < 0.001;
 };
 
-fun[exp] expect(name: str, ok: bol): int = {
+pro[exp] expect(name: str, ok: bol): int = {
     when(ok) {
         case(true) { std::io::echo_str("  ok   " + name); return 0; }
         * { std::io::echo_str("  FAIL " + name); return 1; }
     }
 };
 
-fun[exp] run_all(): int = {
+pro[exp] run_all(): int = {
     var bad: int = 0;
 
     // 300x200 rectangle through the constrained generic entry point

@@ -16,7 +16,7 @@
 use std: pkg = {"std"};
 use rl: pkg = {"relay"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var relay: rl::relay = rl::relay_open();
     var base: int[32] = 100;
     rl::relay_on([bor]relay, fun(v: int[32])[base[cpy]]: int[32] = {

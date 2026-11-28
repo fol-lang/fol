@@ -1,0 +1,14 @@
+// expect: Q1007
+// `all` belongs to ghost logicals and theorems; an executable `log` is
+// Datalog and cannot quantify universally.
+
+con parent: rel[str, str] = { { "albert", "bob" } };
+
+log parent_of_everyone(a: str) = {
+    all c: str, parent(a, c);
+};
+
+pro[] main(): int = {
+    var yes: bol = parent_of_everyone("albert");
+    return 0;
+};

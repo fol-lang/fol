@@ -107,7 +107,7 @@ const SOURCE: &[u8] = b"#include \"wave.h\"\ndouble wave(double x){ return cos(x
 const OVERLAY: &[u8] = b"version = 1\n\n[routine.wave]\nerror = \"infallible\"\n";
 const PROGRAM: &[u8] = b"use std: pkg = {\"std\"};\n\
     use wave: pkg = {\"wave\"};\n\n\
-    fun[] main(): int = {\n\
+    pro[] main(): int = {\n\
     \x20   var got: f64 = wave::wave(0.0);\n\
     \x20   var want: f64 = 1.0;\n\
     \x20   when(.eq(got, want)) {\n\

@@ -8,7 +8,7 @@ typ Counter: rec = {
 // local with target-directed construction (V3_MEM §8.3), not only as a
 // parameter. `.lock()` acquires the guard; the guard auto-unlocks at scope end
 // (here released early with `.unlock()`).
-fun[] main(): int = {
+pro[] main(): int = {
     var state: mux[Counter] = { value = 40 };
     state.lock();
     state.value = state.value + 2;

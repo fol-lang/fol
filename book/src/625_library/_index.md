@@ -28,7 +28,7 @@ use std: pkg = {"std"};
 Then reach routines through their module:
 
 ```fol
-fun[] main(): int = {
+pro[] main(): int = {
     std::io::write("total " + std::fmt::int_to_str(6 * 7) + "\n");
     return 0;
 };

@@ -103,6 +103,10 @@ pub enum LoweredType {
         key_type: LoweredTypeId,
         value_type: LoweredTypeId,
     },
+    /// `rel[...]`: a `fol_runtime::logic::Relation` of column tuples.
+    Relation {
+        columns: Vec<LoweredTypeId>,
+    },
     Optional {
         inner: LoweredTypeId,
     },
@@ -271,6 +275,7 @@ impl LoweredTypeTable {
                 None => format!("evt[{}]", nested(*value_type)),
             },
             Some(LoweredType::Set { member_types }) => format!("set[{}]", join(member_types)),
+            Some(LoweredType::Relation { columns }) => format!("rel[{}]", join(columns)),
             Some(LoweredType::Map {
                 key_type,
                 value_type,
@@ -398,7 +403,8 @@ impl LoweredTypeTable {
                 Some(LoweredType::Error { inner }) => {
                     inner.is_some_and(|inner| moves(table, inner, visiting))
                 }
-                Some(LoweredType::Set { member_types }) => member_types
+                Some(LoweredType::Set { member_types })
+                | Some(LoweredType::Relation { columns: member_types }) => member_types
                     .iter()
                     .any(|member| moves(table, *member, visiting)),
                 Some(LoweredType::Map {
@@ -498,7 +504,10 @@ impl LoweredTypeTable {
                         || error_type
                             .is_some_and(|error| contains(table, error, predicate, visiting))
                 }
-                Some(LoweredType::Set { member_types }) => member_types
+                Some(LoweredType::Set { member_types })
+                | Some(LoweredType::Relation {
+                    columns: member_types,
+                }) => member_types
                     .iter()
                     .any(|member| contains(table, *member, predicate, visiting)),
                 Some(LoweredType::Map {
@@ -574,7 +583,10 @@ impl LoweredTypeTable {
                     || error_type
                         .is_some_and(|error_type| self.contains_generic_parameter(error_type))
             }
-            LoweredType::Set { member_types } => member_types
+            LoweredType::Set { member_types }
+            | LoweredType::Relation {
+                columns: member_types,
+            } => member_types
                 .iter()
                 .any(|member_type| self.contains_generic_parameter(*member_type)),
             LoweredType::Map {
@@ -655,7 +667,10 @@ impl LoweredTypeTable {
                     || error_type
                         .is_some_and(|error_type| self.contains_generic_structural_type(error_type))
             }
-            LoweredType::Set { member_types } => member_types
+            LoweredType::Set { member_types }
+            | LoweredType::Relation {
+                columns: member_types,
+            } => member_types
                 .iter()
                 .any(|member_type| self.contains_generic_structural_type(*member_type)),
             LoweredType::Map {
@@ -735,7 +750,10 @@ impl LoweredTypeTable {
                     self.collect_generic_parameter_names(*error_type, out);
                 }
             }
-            LoweredType::Set { member_types } => {
+            LoweredType::Set { member_types }
+            | LoweredType::Relation {
+                columns: member_types,
+            } => {
                 for member_type in member_types {
                     self.collect_generic_parameter_names(*member_type, out);
                 }

@@ -11,7 +11,7 @@ fun (Tally[bor])peek(): int = { return self.value; };
 fun (Tally[bor])plus(amount: int): int = { return self.value + amount; };
 pro (Tally[mut, bor])double(): non = { self.value = self.plus(self.peek()); return; };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var[mut] tally: Tally = { value = 21 };
     [mut, bor]tally.double();
     std::io::echo_int([bor]tally.peek());

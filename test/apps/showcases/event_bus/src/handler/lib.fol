@@ -1,6 +1,6 @@
 // Handlers.
 //
-// Every handler has the shape `{fun (payload: int): int}` and answers with a
+// Every handler has the shape `{pro (payload: int): int}` and answers with a
 // status: 0 means "handled quietly", 1 means "raised an alert". Handlers know
 // nothing about the bus -- the bus only stores the routine value and calls it
 // later.
@@ -11,7 +11,7 @@
 use std: pkg = {"std"};
 
 // A named routine used directly as a subscriber value.
-fun[exp] trace(payload: int): int = {
+pro[exp] trace(payload: int): int = {
     std::io::echo_str("      trace reading=" + std::fmt::int_to_str(payload));
     return 0;
 };
@@ -24,8 +24,8 @@ fun[exp] count_only(payload: int): int = {
 // `[cpy]` duplicates `limit` into the routine value's environment, so the
 // caller's binding stays live after the factory returns and the closure can be
 // invoked any number of times.
-fun[exp] threshold_alarm(limit: int): {fun (payload: int): int} = {
-    return fun(payload: int)[limit[cpy]]: int = {
+fun[exp] threshold_alarm(limit: int): {pro (payload: int): int} = {
+    return pro(payload: int)[limit[cpy]]: int = {
         if (payload > limit) {
             std::io::echo_str("      ALERT reading=" + std::fmt::int_to_str(payload)
                 + " limit=" + std::fmt::int_to_str(limit));
@@ -37,8 +37,8 @@ fun[exp] threshold_alarm(limit: int): {fun (payload: int): int} = {
 
 // `[cln]` clones a heap value into the environment. The prefix is fixed when
 // the handler is built, not when it runs.
-fun[exp] prefixed_logger(prefix: str): {fun (payload: int): int} = {
-    return fun(payload: int)[prefix[cln]]: int = {
+fun[exp] prefixed_logger(prefix: str): {pro (payload: int): int} = {
+    return pro(payload: int)[prefix[cln]]: int = {
         std::io::echo_str("      " + prefix + std::fmt::int_to_str(payload));
         return 0;
     };
@@ -47,8 +47,8 @@ fun[exp] prefixed_logger(prefix: str): {fun (payload: int): int} = {
 // `[mov]` transfers a clone-safe value into the environment and invalidates the
 // outer binding, which suits a label built once and never read again by the
 // builder.
-fun[exp] moved_logger(label: str): {fun (payload: int): int} = {
-    return fun(payload: int)[label[mov]]: int = {
+fun[exp] moved_logger(label: str): {pro (payload: int): int} = {
+    return pro(payload: int)[label[mov]]: int = {
         std::io::echo_str("      " + label + " -> " + std::fmt::int_to_str(payload));
         return 0;
     };

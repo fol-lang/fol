@@ -11,7 +11,7 @@ use topic: loc = {"../topic"};
 typ[exp] Sub: rec = {
     pattern: str,
     label: str,
-    handle: {fun (payload: int): int}
+    handle: {pro (payload: int): int}
 };
 
 typ[exp] Bus: rec = {
@@ -22,7 +22,7 @@ typ[exp] Bus: rec = {
     unrouted: int
 };
 
-fun[exp] new_sub(pattern: str, label: str, handle: {fun (payload: int): int}): Sub = {
+fun[exp] new_sub(pattern: str, label: str, handle: {pro (payload: int): int}): Sub = {
     return { pattern = pattern, label = label, handle = handle };
 };
 
@@ -48,7 +48,7 @@ pro[exp] (Bus[mut, bor])publish(subject: str, payload: int): non = {
             // `sub.handle(payload)` is rejected -- the parser reads it as a
             // method call on `Sub` -- so the stored routine is bound to a local
             // and invoked from there. `(sub.handle)(payload)` also works.
-            var handle: {fun (payload: int): int} = sub.handle;
+            var handle: {pro (payload: int): int} = sub.handle;
             var status: int = handle(payload);
             self.delivered = self.delivered + 1;
             hits = hits + 1;

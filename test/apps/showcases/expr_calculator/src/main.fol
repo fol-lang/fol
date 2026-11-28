@@ -8,7 +8,7 @@ use token: loc = {"token"};
 use lexer: loc = {"lexer"};
 use eval: loc = {"eval"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     std::io::echo_str("== tokens of '12 + 3 * (40 - 1) % 7' ==");
     show_tokens("12 + 3 * (40 - 1) % 7", 0);
 

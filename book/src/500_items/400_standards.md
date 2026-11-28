@@ -151,3 +151,11 @@ receiver-qualified routine call, not an object-owned virtual method.
 
 For the current full `V2` target, broader dispatch and inference semantics stay
 outside the shipped contract.
+
+## Laws
+
+A standard may also state laws: `thm` members about its required routines and
+the conforming type, which a law calls `self`. Each law is a proof obligation of
+every type that claims the standard, proven with `thm (T)law` or by the law's
+default proof, and `fol code check` refuses a type that leaves one unproven
+(V1008). The Proofs chapter has the details and a worked example.

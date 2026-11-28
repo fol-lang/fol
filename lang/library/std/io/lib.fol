@@ -1,31 +1,31 @@
-fun[exp] echo_int(value: int): int = {
+pro[exp] echo_int(value: int): int = {
     return .echo(value);
 };
 
-fun[exp] echo_str(value: str): str = {
+pro[exp] echo_str(value: str): str = {
     return .echo(value);
 };
 
-fun[exp] echo_bool(value: bol): bol = {
+pro[exp] echo_bool(value: bol): bol = {
     return .echo(value);
 };
 
-fun[exp] echo_chr(value: chr): chr = {
+pro[exp] echo_chr(value: chr): chr = {
     return .echo(value);
 };
 
-fun[exp] write(value: str): str = {
+pro[exp] write(value: str): str = {
     return .write(value);
 };
 
-fun[exp] read_key(): int = {
+pro[exp] read_key(): int = {
     return .read_key();
 };
 
-fun[exp] read_key_ms(timeout: int): int = {
+pro[exp] read_key_ms(timeout: int): int = {
     return .read_key_ms(timeout);
 };
 
-fun[exp] write_err(value: str): str = {
+pro[exp] write_err(value: str): str = {
     return .write_err(value);
 };

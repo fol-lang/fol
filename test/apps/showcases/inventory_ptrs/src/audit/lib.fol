@@ -23,7 +23,7 @@ fun[exp] gone(): str = {
 // handle is a real strong owner for as long as the arm runs, which is why it
 // is not returned: handing it out would keep alive the very allocation the
 // caller is trying to observe.
-fun[exp] witness(observer: ptr[weak, zones::Zone]): str = {
+pro[exp] witness(observer: ptr[weak, zones::Zone]): str = {
     var revived: opt[ptr[shared, zones::Zone]] = [upg]observer;
     when(revived) {
         on(live) { return zones::zone_name(live); }
@@ -31,7 +31,7 @@ fun[exp] witness(observer: ptr[weak, zones::Zone]): str = {
     }
 };
 
-fun[exp] alive(observer: ptr[weak, zones::Zone]): bol = {
+pro[exp] alive(observer: ptr[weak, zones::Zone]): bol = {
     return witness(observer) != gone();
 };
 
@@ -43,7 +43,7 @@ fun[exp] alive(observer: ptr[weak, zones::Zone]): bol = {
 // instead of `ptr[weak, Zone]`, dock and tree would keep each other alive and
 // this routine would leak the entire layout — and the caller would still see
 // "alive" for both observers. The check in `main` is what tells the two apart.
-fun[exp] detached(bolt: catalog::Card, nut: catalog::Card, belt: catalog::Card): Trace = {
+pro[exp] detached(bolt: catalog::Card, nut: catalog::Card, belt: catalog::Card): Trace = {
     var yard: zones::Yard = zones::sample(bolt, nut, belt);
     var dock_cell: ptr[shared, zones::Zone] = yard.dock;
     var aisle: ptr[shared, zones::Zone] = zones::kid_at(yard.root, 0);
@@ -90,7 +90,7 @@ fun[exp] indent(depth: int): str = {
 
 // The self-checks return a failure count so `main` can sum them and pick its
 // exit status from the total rather than from the last check.
-fun[exp] check_int(label: str, got: int, want: int): int = {
+pro[exp] check_int(label: str, got: int, want: int): int = {
     when(got == want) {
         * {
             std::io::echo_str("ok   " + label + " = " + std::fmt::int_to_str(got));
@@ -102,7 +102,7 @@ fun[exp] check_int(label: str, got: int, want: int): int = {
     return 1;
 };
 
-fun[exp] check_str(label: str, got: str, want: str): int = {
+pro[exp] check_str(label: str, got: str, want: str): int = {
     when(got == want) {
         * {
             std::io::echo_str("ok   " + label + " = " + got);
@@ -113,7 +113,7 @@ fun[exp] check_str(label: str, got: str, want: str): int = {
     return 1;
 };
 
-fun[exp] check_bol(label: str, got: bol, want: bol): int = {
+pro[exp] check_bol(label: str, got: bol, want: bol): int = {
     when(got == want) {
         * {
             std::io::echo_str("ok   " + label + " = " + render_bol(got));

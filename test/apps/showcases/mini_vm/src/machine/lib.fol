@@ -41,7 +41,7 @@ fun[exp] broken(m: Machine, why: str): Step = {
 };
 
 // Executes one instruction and returns the machine that follows it.
-fun[exp] exec(m: Machine, ins: isa::Instr): Step = {
+pro[exp] exec(m: Machine, ins: isa::Instr): Step = {
     var s: stack::Stack = m.stack;
 
     // Guard the operand count once, so the individual cases below can assume
@@ -113,7 +113,7 @@ fun[exp] exec(m: Machine, ins: isa::Instr): Step = {
 
 // Runs a whole program, tracing each step. Stops at HALT, at the end of the
 // program, or at the first faulting instruction.
-fun[exp] run(program: seq[isa::Instr], trace: bol): Step = {
+pro[exp] run(program: seq[isa::Instr], trace: bol): Step = {
     var[mut] m: Machine = boot();
     loop (m.halted == false and m.pc < .len(program)) {
         var ins: isa::Instr = program[m.pc];

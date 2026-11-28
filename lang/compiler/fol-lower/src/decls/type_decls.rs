@@ -27,7 +27,11 @@ pub fn lower_alias_declarations(
             continue;
         }
         let source_unit_id = SourceUnitId(source_unit_index);
-        for item in &source_unit.items {
+        for item in source_unit
+            .items
+            .iter()
+            .filter(|item| !item.node.is_erased_declaration())
+        {
             let AstNode::AliasDecl { name, .. } = &item.node else {
                 continue;
             };
@@ -178,7 +182,11 @@ pub fn lower_record_declarations(
             continue;
         }
         let source_unit_id = SourceUnitId(source_unit_index);
-        for item in &source_unit.items {
+        for item in source_unit
+            .items
+            .iter()
+            .filter(|item| !item.node.is_erased_declaration())
+        {
             let AstNode::TypeDecl {
                 name,
                 type_def: TypeDefinition::Record { .. },
@@ -244,7 +252,11 @@ pub fn lower_entry_declarations(
             continue;
         }
         let source_unit_id = SourceUnitId(source_unit_index);
-        for item in &source_unit.items {
+        for item in source_unit
+            .items
+            .iter()
+            .filter(|item| !item.node.is_erased_declaration())
+        {
             let AstNode::TypeDecl {
                 name,
                 type_def: TypeDefinition::Entry { .. },
@@ -390,7 +402,11 @@ pub fn lower_global_declarations(
             continue;
         }
         let source_unit_id = SourceUnitId(source_unit_index);
-        for item in &source_unit.items {
+        for item in source_unit
+            .items
+            .iter()
+            .filter(|item| !item.node.is_erased_declaration())
+        {
             let (name, kind, mutable, value) = match &item.node {
                 // `con` parses to a VarDecl carrying the Immutable option; a
                 // constant global must not classify (and render) as mutable.
@@ -719,7 +735,9 @@ fn checked_type_contains_generic_parameter(
                 ..
             } => true,
             // An opaque handle has no generic parameter inside it.
-            CheckedType::ForeignHandle { .. } | CheckedType::Builtin(_) => false,
+            CheckedType::ForeignHandle { .. }
+            | CheckedType::Relation { .. }
+            | CheckedType::Builtin(_) => false,
             // A generic INSTANTIATION (`Box[int]`, args non-empty) is generic iff
             // one of its concrete type arguments is — checking the declaration's
             // template (which always mentions `T`) would wrongly skip every
@@ -1061,6 +1079,55 @@ pub(super) fn lower_global_decl(
             Some(crate::model::LoweredGlobalInit::Record {
                 fields: lowered_fields,
             })
+        }
+        Some(AstNode::ContainerLiteral { elements, .. }) => {
+            let columns = match typed_package.program.type_table().get(checked_type) {
+                Some(fol_typecheck::CheckedType::Relation { columns }) => columns.clone(),
+                _ => return Err(unsupported_initializer()),
+            };
+            let is_str = |column: fol_typecheck::CheckedTypeId| {
+                matches!(
+                    typed_package.program.type_table().get(column),
+                    Some(fol_typecheck::CheckedType::Builtin(
+                        fol_typecheck::BuiltinType::Str
+                    ))
+                )
+            };
+            let mut tuples = Vec::new();
+            for element in crate::exprs::containers::container_elements(elements) {
+                let values = match element {
+                    AstNode::ContainerLiteral { elements, .. } if columns.len() != 1 => {
+                        crate::exprs::containers::container_elements(elements)
+                    }
+                    value if columns.len() == 1 => vec![value],
+                    _ => return Err(unsupported_initializer()),
+                };
+                let mut tuple = Vec::with_capacity(values.len());
+                for (value, column) in values.into_iter().zip(&columns) {
+                    let (literal, negate) = match value {
+                        AstNode::Literal(literal) => (literal, false),
+                        AstNode::UnaryOp {
+                            op: fol_parser::ast::UnaryOperator::Neg,
+                            operand,
+                        } => match operand.as_ref() {
+                            AstNode::Literal(literal) => (literal, true),
+                            _ => return Err(unsupported_initializer()),
+                        },
+                        _ => return Err(unsupported_initializer()),
+                    };
+                    let operand = match literal {
+                        fol_parser::ast::Literal::Character(value) if is_str(*column) => {
+                            crate::control::LoweredOperand::Str(value.to_string())
+                        }
+                        literal => {
+                            literal_operand_by_shape(literal).ok_or_else(unsupported_initializer)?
+                        }
+                    };
+                    tuple.push(if negate { operand.negated() } else { operand });
+                }
+                tuples.push(tuple);
+            }
+            Some(crate::model::LoweredGlobalInit::Relation { tuples })
         }
         Some(reference @ (AstNode::Identifier { .. } | AstNode::QualifiedIdentifier { .. })) => {
             let syntax_id = match reference {

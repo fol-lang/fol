@@ -102,8 +102,8 @@ fn test_v2_m1_parser_accepts_generic_routine_headers_for_fun_pro_and_log() {
          pro apply(T)(value: T): T = {\n\
              return value;\n\
          };\n\
-         log check(T)(value: T): bol = {\n\
-             return true;\n\
+         log check(T)(value: T) = {\n\
+             value == value;\n\
          };\n",
     );
     let declarations = ast

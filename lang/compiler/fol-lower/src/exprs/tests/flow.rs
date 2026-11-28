@@ -168,7 +168,7 @@ fn return_lowering_emits_explicit_return_terminators_and_skips_trailing_body_nod
 #[test]
 fn dfr_lowering_runs_registered_bodies_before_return_in_reverse_order() {
     let lowered = lower_fixture_workspace(concat!(
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    dfr { var first: int = .echo(1); };\n",
         "    dfr { var second: int = .echo(2); };\n",
         "    return 7;\n",
@@ -203,7 +203,7 @@ fn dfr_lowering_runs_registered_bodies_before_return_in_reverse_order() {
 #[test]
 fn dfr_lowering_keeps_local_bindings_inside_deferred_blocks() {
     let lowered = lower_fixture_workspace(concat!(
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    dfr {\n",
         "        var done: int = 1;\n",
         "        var shown: int = .echo(done);\n",
@@ -229,7 +229,7 @@ fn dfr_lowering_keeps_local_bindings_inside_deferred_blocks() {
 #[test]
 fn dfr_lowering_runs_inner_scope_cleanup_before_outer_scope_cleanup() {
     let lowered = lower_fixture_workspace(concat!(
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    dfr { var outer: int = .echo(1); };\n",
         "    {\n",
         "        dfr { var inner: int = .echo(2); };\n",
@@ -256,7 +256,7 @@ fn dfr_lowering_runs_inner_scope_cleanup_before_outer_scope_cleanup() {
 #[test]
 fn dfr_lowering_runs_loop_cleanup_before_break_and_outer_cleanup_before_return() {
     let lowered = lower_fixture_workspace(concat!(
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    dfr { var outer: int = .echo(1); };\n",
         "    loop(true) {\n",
         "        dfr { var inner: int = .echo(2); };\n",
@@ -284,7 +284,7 @@ fn dfr_lowering_runs_loop_cleanup_before_break_and_outer_cleanup_before_return()
 #[test]
 fn dfr_lowering_runs_cleanup_before_report_terminators() {
     let lowered = lower_fixture_workspace(concat!(
-        "fun[] main(): int / str = {\n",
+        "pro[] main(): int / str = {\n",
         "    dfr { var cleanup: int = .echo(1); };\n",
         "    report \"bad\";\n",
         "    return 7;\n",
@@ -319,7 +319,7 @@ fn dfr_lowering_runs_cleanup_before_report_terminators() {
 #[test]
 fn dfr_lowering_runs_cleanup_before_panic_terminators() {
     let lowered = lower_fixture_workspace(concat!(
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    dfr { var cleanup: int = .echo(1); };\n",
         "    panic \"boom\";\n",
         "};\n",
@@ -467,7 +467,7 @@ fn when_statement_lowering_emits_branch_blocks_and_falls_through_afterward() {
 fn when_statement_lowering_accepts_void_call_arms() {
     let lowered = lower_fixture_workspace(concat!(
         "pro[] touch(): non = { return; };\n",
-        "fun[] main(flag: bol): int = {\n",
+        "pro[] main(flag: bol): int = {\n",
         "    when(flag) {\n",
         "        case(true) { touch(); }\n",
         "        * { touch(); }\n",

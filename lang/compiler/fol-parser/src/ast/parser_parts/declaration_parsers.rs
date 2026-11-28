@@ -567,6 +567,13 @@ impl AstParser {
                 "non" => TypeOption::Nothing,
                 "ext" => TypeOption::Extension,
                 "ali" => TypeOption::Alias,
+                "gho" if !self.is_inside_routine() => TypeOption::Ghost,
+                "gho" => {
+                    return Err(ParseError::from_token(
+                        &token,
+                        "Ghost declarations are only allowed at file scope".to_string(),
+                    ))
+                }
                 _ => {
                     return Err(ParseError::from_token(
                         &token,

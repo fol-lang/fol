@@ -136,6 +136,17 @@ fn collect_symbols_from_top_level(
                 origin,
             )?;
         }
+        AstNode::ThmDecl { name, .. } => {
+            insert_symbol(
+                program,
+                source_unit_id,
+                scope_id,
+                name,
+                SymbolKind::Theorem,
+                item,
+                origin,
+            )?;
+        }
         AstNode::TypeDecl { name, .. } => {
             insert_symbol(
                 program,
@@ -387,9 +398,10 @@ fn reserved_declaration_name(name: &str, node: &AstNode) -> Option<&'static str>
     // which the keyword cannot shadow -- only a receiver-less routine, which is
     // called by bare name, is at risk.
     let receiver = match node {
-        AstNode::FunDecl { receiver_type, .. }
-        | AstNode::ProDecl { receiver_type, .. }
-        | AstNode::LogDecl { receiver_type, .. } => receiver_type,
+        AstNode::FunDecl { receiver_type, .. } | AstNode::ProDecl { receiver_type, .. } => {
+            receiver_type.as_ref()
+        }
+        AstNode::LogDecl { .. } => None,
         _ => return None,
     };
     if receiver.is_some() {
@@ -424,11 +436,6 @@ pub(crate) fn top_level_duplicate_key(node: &AstNode, canonical_name: &str) -> S
             receiver_type,
             params,
             ..
-        }
-        | AstNode::LogDecl {
-            receiver_type,
-            params,
-            ..
         } => {
             let receiver = receiver_type
                 .as_ref()
@@ -441,6 +448,18 @@ pub(crate) fn top_level_duplicate_key(node: &AstNode, canonical_name: &str) -> S
                 .join(",");
             format!("routine#{}#{}#{}", canonical_name, receiver, params)
         }
+        AstNode::LogDecl { params, .. } => {
+            let params = params
+                .iter()
+                .map(|param| fol_type_key(&param.param_type))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("routine#{}#_#{}", canonical_name, params)
+        }
+        AstNode::ThmDecl {
+            receiver_type: Some(receiver),
+            ..
+        } => format!("law#{}#{}", canonical_name, fol_type_key(receiver)),
         _ => format!("symbol#{}", canonical_name),
     }
 }

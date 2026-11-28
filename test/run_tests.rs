@@ -23,6 +23,9 @@ mod v4_boundary_freeze;
 #[path = "repo_guards.rs"]
 mod repo_guards;
 
+#[path = "v5_acceptance.rs"]
+mod v5_acceptance;
+
 mod stream {
     include!("stream/test_stream.rs");
 }
@@ -533,6 +536,10 @@ mod integration_tests {
     #[cfg(test)]
     #[path = "integration_v4_characterization.rs"]
     mod v4_characterization;
+
+    #[cfg(test)]
+    #[path = "integration_v5_surface.rs"]
+    mod v5_surface;
 
     #[cfg(test)]
     mod language_facts {

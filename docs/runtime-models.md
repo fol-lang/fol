@@ -153,6 +153,7 @@ Forbidden surface:
 - `seq[...]`
 - `set[...]`
 - `map[...]`
+- `rel[...]` relations and the `log` rule sets that read them
 - `.echo(...)`
 - processor and other hosted language APIs
 
@@ -194,6 +195,7 @@ Adds:
 - `seq[...]`
 - `set[...]`
 - `map[...]`
+- `rel[...]` relations and the `log` rule sets that read them
 - `@var` / `var[new]` owned heap allocation
 - unique/shared pointer construction with `&value`
 - dynamic/string `.len(...)`
@@ -223,7 +225,7 @@ fun[] label(prefix: str, extras: ... str): str = {
 Forbidden example (a `memo` artifact with no bundled std dependency):
 
 ```fol
-fun[] main(): int = {
+pro[] main(): int = {
     .echo("memo-nope");
     return 0;
 };

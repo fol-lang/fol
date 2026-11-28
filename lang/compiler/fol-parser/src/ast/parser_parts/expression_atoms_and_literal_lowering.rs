@@ -122,6 +122,17 @@ impl AstParser {
         Ok(())
     }
 
+    /// Keywords the lexer reserves for proofs, which no statement accepts yet.
+    pub(super) fn is_reserved_keyword(key: &KEYWORD) -> bool {
+        matches!(
+            key,
+            KEYWORD::Keyword(BUILDIN::Thm)
+                | KEYWORD::Keyword(BUILDIN::Prf)
+                | KEYWORD::Keyword(BUILDIN::All)
+                | KEYWORD::Keyword(BUILDIN::Exi)
+        )
+    }
+
     pub(super) fn token_can_be_logical_name(key: &KEYWORD) -> bool {
         key.is_ident()
             || matches!(

@@ -39,7 +39,14 @@ impl AstParser {
 
         let _ = tokens.bump();
         self.skip_ignorable(tokens)?;
-        let options = self.parse_routine_options(tokens)?;
+        let options = self.parse_routine_options_for(tokens, RoutineOptionSurface::Function)?;
+        let ghost = fun_options_are_ghost(&options);
+        if ghost && self.is_inside_routine() {
+            return Err(ParseError::from_token(
+                &fun_token,
+                "Ghost declarations are only allowed at file scope".to_string(),
+            ));
+        }
         self.skip_ignorable(tokens)?;
 
         // Guard: if skip_ignorable jumped past the declaration into a
@@ -64,23 +71,30 @@ impl AstParser {
             "Incomplete function declaration",
         )?;
 
-        let alt_generics = if self.lookahead_parenthesized_generic_header_before_colon(tokens) {
-            let open = tokens.curr(false)?;
-            if !matches!(open.key(), KEYWORD::Symbol(SYMBOL::RoundO)) {
-                Vec::new()
+        let alt_generics =
+            if !ghost && self.lookahead_parenthesized_generic_header_before_colon(tokens) {
+                let open = tokens.curr(false)?;
+                if !matches!(open.key(), KEYWORD::Symbol(SYMBOL::RoundO)) {
+                    Vec::new()
+                } else {
+                    let _ = tokens.bump();
+                    self.parse_generic_list(tokens)?
+                }
             } else {
-                let _ = tokens.bump();
-                self.parse_generic_list(tokens)?
-            }
-        } else {
-            Vec::new()
-        };
+                Vec::new()
+            };
 
         self.skip_ignorable(tokens)?;
         if matches!(
             tokens.curr(false).map(|token| token.key().clone()),
             Ok(KEYWORD::Symbol(SYMBOL::Colon))
         ) {
+            if ghost {
+                return Err(ParseError::from_token(
+                    &tokens.curr(false)?,
+                    "Expected '(' after ghost function name".to_string(),
+                ));
+            }
             let _ = tokens.bump();
             self.skip_ignorable(tokens)?;
             let return_type = Some(self.parse_type_reference_tokens(tokens)?);
@@ -173,186 +187,27 @@ impl AstParser {
         }
         if matches!(assign.key(), KEYWORD::Symbol(SYMBOL::Equal)) {
             let _ = tokens.bump();
-        }
-
-        let (body, inquiries) = self.parse_named_routine_body(
-            tokens,
-            "Expected '{' or '=>' to start function body",
-            "Expected '}' to close function body",
-        )?;
-
-        Ok(AstNode::FunDecl {
-            syntax_id: self.record_syntax_origin(&name_token),
-            options,
-            generics,
-            name,
-            receiver_type,
-            captures,
-            params,
-            return_type,
-            error_type,
-            body,
-            inquiries,
-        })
-    }
-
-    pub(super) fn parse_log_decl(
-        &self,
-        tokens: &mut fol_lexer::lexer::stage3::Elements,
-    ) -> Result<AstNode, ParseError> {
-        let log_token = tokens.curr(false)?;
-        if !matches!(log_token.key(), KEYWORD::Keyword(BUILDIN::Log)) {
-            return Err(ParseError::from_token(
-                &log_token,
-                "Expected 'log' declaration".to_string(),
-            ));
-        }
-
-        let decl_line = log_token.loc().row();
-
-        let _ = tokens.bump();
-        self.skip_ignorable(tokens)?;
-        let options = self.parse_routine_options(tokens)?;
-        self.skip_ignorable(tokens)?;
-
-        self.guard_decl_boundary(
-            &log_token,
-            tokens,
-            decl_line,
-            "Incomplete logical declaration",
-        )?;
-
-        let (receiver_type, name, name_token) = self.parse_routine_name_with_optional_receiver(
-            tokens,
-            "Expected logical name after 'log'",
-        )?;
-
-        self.skip_ignorable(tokens)?;
-        self.guard_decl_boundary(
-            &log_token,
-            tokens,
-            decl_line,
-            "Incomplete logical declaration",
-        )?;
-
-        let alt_generics = if self.lookahead_parenthesized_generic_header_before_colon(tokens) {
-            let open = tokens.curr(false)?;
-            if !matches!(open.key(), KEYWORD::Symbol(SYMBOL::RoundO)) {
-                Vec::new()
-            } else {
-                let _ = tokens.bump();
-                self.parse_generic_list(tokens)?
-            }
-        } else {
-            Vec::new()
-        };
-
-        self.skip_ignorable(tokens)?;
-        if matches!(
-            tokens.curr(false).map(|token| token.key().clone()),
-            Ok(KEYWORD::Symbol(SYMBOL::Colon))
-        ) {
-            let _ = tokens.bump();
-            self.skip_ignorable(tokens)?;
-            let return_type = Some(self.parse_type_reference_tokens(tokens)?);
-            let error_type = self.parse_optional_error_type_after_return_type(tokens)?;
-
-            self.skip_ignorable(tokens)?;
-            let assign = tokens.curr(false)?;
-            if !matches!(
-                assign.key(),
-                KEYWORD::Symbol(SYMBOL::Equal) | KEYWORD::Operator(OPERATOR::Flow)
-            ) {
-                return Err(ParseError::from_token(
-                    &assign,
-                    "Expected '=' or '=>' before logical body".to_string(),
-                ));
-            }
-            if matches!(assign.key(), KEYWORD::Symbol(SYMBOL::Equal)) {
-                let _ = tokens.bump();
-            }
-
-            self.skip_ignorable(tokens)?;
-            let mut params = Vec::new();
-            if matches!(tokens.curr(false)?.key(), KEYWORD::Symbol(SYMBOL::RoundO)) {
-                let _ = tokens.bump();
-                let (parsed_params, first_untyped) = self.parse_routine_header_list(tokens)?;
-                if let Some(token) = first_untyped {
-                    return Err(ParseError::from_token(
-                        &token,
-                        "Expected ':' after function parameter name".to_string(),
-                    ));
-                }
-                self.ensure_unique_parameter_names(&parsed_params, "parameter", tokens)?;
-                params = parsed_params;
-            }
-
-            self.skip_ignorable(tokens)?;
-            let captures = self.parse_optional_routine_capture_list(tokens)?;
-            self.ensure_unique_capture_names(&captures, tokens)?;
-
-            let (body, inquiries) = self.parse_named_routine_body(
-                tokens,
-                "Expected '{' or '=>' to start logical body",
-                "Expected '}' to close logical body",
-            )?;
-
-            return Ok(AstNode::LogDecl {
-                syntax_id: self.record_syntax_origin(&name_token),
-                options,
-                generics: alt_generics,
-                name,
-                receiver_type,
-                captures,
-                params,
-                return_type,
-                error_type,
-                body,
-                inquiries,
-            });
-        }
-
-        let (generics, params) =
-            self.parse_routine_generics_and_params(tokens, "Expected '(' after logical name")?;
-        self.skip_ignorable(tokens)?;
-        let captures = self.parse_optional_routine_capture_list(tokens)?;
-        self.ensure_unique_capture_names(&captures, tokens)?;
-
-        self.skip_ignorable(tokens)?;
-        let mut return_type = None;
-        let mut error_type = None;
-        if let Ok(token) = tokens.curr(false) {
-            if matches!(token.key(), KEYWORD::Symbol(SYMBOL::Colon)) {
-                let _ = tokens.bump();
-                self.skip_ignorable(tokens)?;
-                return_type = Some(self.parse_type_reference_tokens(tokens)?);
-
-                error_type = self.parse_optional_error_type_after_return_type(tokens)?;
-            }
-        }
-
-        self.skip_ignorable(tokens)?;
-        let assign = tokens.curr(false)?;
-        if !matches!(
-            assign.key(),
-            KEYWORD::Symbol(SYMBOL::Equal) | KEYWORD::Operator(OPERATOR::Flow)
-        ) {
+        } else if ghost {
             return Err(ParseError::from_token(
                 &assign,
-                "Expected '=' or '=>' before logical body".to_string(),
+                "Expected '=' before ghost function body".to_string(),
             ));
         }
-        if matches!(assign.key(), KEYWORD::Symbol(SYMBOL::Equal)) {
-            let _ = tokens.bump();
-        }
 
-        let (body, inquiries) = self.parse_named_routine_body(
-            tokens,
-            "Expected '{' or '=>' to start logical body",
-            "Expected '}' to close logical body",
-        )?;
+        let (body, inquiries) = if ghost {
+            // A ghost function body is one expression.
+            self.skip_ignorable(tokens)?;
+            let _ghost_context = self.enter_ghost_context(tokens)?;
+            (vec![self.parse_proposition(tokens)?], Vec::new())
+        } else {
+            self.parse_named_routine_body(
+                tokens,
+                "Expected '{' or '=>' to start function body",
+                "Expected '}' to close function body",
+            )?
+        };
 
-        Ok(AstNode::LogDecl {
+        Ok(AstNode::FunDecl {
             syntax_id: self.record_syntax_origin(&name_token),
             options,
             generics,

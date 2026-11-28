@@ -1113,7 +1113,7 @@ fn execute_workspace_build_route_emits_std_runtime_module_imports() {
         root.join("src/main.fol"),
         concat!(
             "use std: pkg = {\"std\"};\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var shown: str = std::io::echo_str(\"ok\");\n",
             "    return .len(shown) - .len(shown);\n",
             "};\n",
@@ -1303,7 +1303,7 @@ fn execute_workspace_build_route_runs_step_specific_artifacts_in_mixed_routes() 
     .unwrap();
     fs::write(
         root.join("host/src/main.fol"),
-        "use std: pkg = {\"std\"};\nfun[] main(): int = {\n    var shown: str = std::io::echo_str(\"ok\");\n    return .len(shown) - .len(shown);\n};\n",
+        "use std: pkg = {\"std\"};\npro[] main(): int = {\n    var shown: str = std::io::echo_str(\"ok\");\n    return .len(shown) - .len(shown);\n};\n",
     )
     .unwrap();
     fs::write(
@@ -1322,7 +1322,7 @@ fn execute_workspace_build_route_runs_step_specific_artifacts_in_mixed_routes() 
     .unwrap();
     fs::write(
         root.join("blink/src/main.fol"),
-        "fun[] main(): int = {\n    return 0;\n};\n",
+        "pro[] main(): int = {\n    return 0;\n};\n",
     )
     .unwrap();
     let workspace = FrontendWorkspace {
@@ -1468,7 +1468,7 @@ fn execute_workspace_build_route_run_selection_stays_std_with_same_root_core_tes
     .unwrap();
     fs::write(
         root.join("app/main.fol"),
-        "use std: pkg = {\"std\"};\nfun[] main(): int = {\n    var shown: str = std::io::echo_str(\"ok\");\n    return .len(shown) - .len(shown);\n};\n",
+        "use std: pkg = {\"std\"};\npro[] main(): int = {\n    var shown: str = std::io::echo_str(\"ok\");\n    return .len(shown) - .len(shown);\n};\n",
     )
     .unwrap();
     fs::write(

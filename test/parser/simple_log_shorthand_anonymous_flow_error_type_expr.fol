@@ -1,3 +1,0 @@
-log outer(): any = {
-    return (): int / Failure => return value;
-};

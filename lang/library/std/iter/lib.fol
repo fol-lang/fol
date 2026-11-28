@@ -58,7 +58,7 @@ fun[exp] any(T: clone)(values: vec[T], test: {fun (value: T): bol}): bol = {
     return false;
 };
 
-fun[exp] all(T: clone)(values: vec[T], test: {fun (value: T): bol}): bol = {
+fun[exp] every(T: clone)(values: vec[T], test: {fun (value: T): bol}): bol = {
     var[mut] i: int = 0;
     loop (i < .len(values)) {
         if (test([cln]values[i])) {

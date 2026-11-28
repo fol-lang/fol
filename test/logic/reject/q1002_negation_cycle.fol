@@ -1,0 +1,18 @@
+// expect: Q1002
+// `odd` and `even` negate each other inside one recursive component, so the
+// rules have no stratification.
+
+con people: rel[str] = { "ann", "ben" };
+
+log odd(a: str) = {
+    people(a) and not even(a);
+};
+
+log even(a: str) = {
+    people(a) and not odd(a);
+};
+
+pro[] main(): int = {
+    var yes: bol = odd("ann");
+    return 0;
+};

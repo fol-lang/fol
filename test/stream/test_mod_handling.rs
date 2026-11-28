@@ -173,7 +173,7 @@ mod mod_handling_tests {
             ),
             (
                 temp_root.join("nested/deeper/gamma.fol"),
-                "log gamma(flag: bool): bool => flag\n",
+                "log gamma(flag: bol) = { flag; }\n",
             ),
         ];
 
@@ -213,7 +213,7 @@ mod mod_handling_tests {
             drained.contains("fun main() => 10")
                 && drained.contains("var[imu] alpha = 11")
                 && drained.contains("fun beta()")
-                && drained.contains("log gamma(flag: bool): bool => flag"),
+                && drained.contains("log gamma(flag: bol) = { flag; }"),
             "The drained stream should still contain content from every eagerly loaded file"
         );
     }

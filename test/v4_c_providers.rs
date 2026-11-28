@@ -16,7 +16,7 @@ const FOREIGN_SOURCE: &[u8] = b"int prov_triple(int v){ return v * 3; }\n";
 const OVERLAY: &[u8] = b"version = 1\n\n[routine.prov_triple]\nerror = \"infallible\"\n";
 const PROGRAM: &[u8] = b"use std: pkg = {\"std\"};\n\
     use prov: pkg = {\"prov\"};\n\n\
-    fun[] main(): int = {\n\
+    pro[] main(): int = {\n\
     \x20   var got: int[32] = prov::prov_triple(14);\n\
     \x20   var want: int[32] = 42;\n\
     \x20   when(.eq(got, want)) {\n\

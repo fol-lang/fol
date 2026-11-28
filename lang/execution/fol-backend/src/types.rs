@@ -191,6 +191,10 @@ pub fn render_rust_type_in_workspace(
             render_rust_type_in_workspace(workspace, type_table, *key_type)?,
             render_rust_type_in_workspace(workspace, type_table, *value_type)?
         )),
+        LoweredType::Relation { columns } => Ok(format!(
+            "fol_runtime::logic::Relation<{}>",
+            render_relation_tuple_type(workspace, type_table, columns)?
+        )),
         LoweredType::Optional { inner } => Ok(format!(
             "rt::FolOption<{}>",
             render_rust_type_in_workspace(workspace, type_table, *inner)?
@@ -232,6 +236,23 @@ pub fn render_rust_type_in_workspace(
             ))
         }
     }
+}
+
+/// The Rust tuple a relation stores: `()` without columns, the column type for
+/// one, a tuple for several.
+pub fn render_relation_tuple_type(
+    workspace: Option<&LoweredWorkspace>,
+    type_table: &LoweredTypeTable,
+    columns: &[LoweredTypeId],
+) -> BackendResult<String> {
+    let rendered = columns
+        .iter()
+        .map(|column| render_rust_type_in_workspace(workspace, type_table, *column))
+        .collect::<BackendResult<Vec<_>>>()?;
+    Ok(match rendered.as_slice() {
+        [single] => single.clone(),
+        _ => format!("({})", rendered.join(", ")),
+    })
 }
 
 /// Whether a value of `type_id` transitively matches `matches`, resolving
@@ -279,7 +300,10 @@ fn type_transitively_contains(
         | LoweredType::ChannelReceiver {
             element_type: inner,
         } => type_transitively_contains(workspace, type_table, *inner, matches, visited),
-        LoweredType::Set { member_types } => member_types.iter().any(|member| {
+        LoweredType::Set { member_types }
+        | LoweredType::Relation {
+            columns: member_types,
+        } => member_types.iter().any(|member| {
             type_transitively_contains(workspace, type_table, *member, matches, visited)
         }),
         LoweredType::Map {

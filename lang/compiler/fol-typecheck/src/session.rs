@@ -280,6 +280,13 @@ impl TypecheckSession {
                     ),
                 )
             })?;
+        if foreign_package
+            .program
+            .is_erased_symbol(provenance.foreign_symbol)
+        {
+            typed.mark_erased_symbol(local_symbol_id);
+            return Ok(());
+        }
         let foreign_type = foreign_package
             .program
             .typed_symbol(provenance.foreign_symbol)
@@ -347,6 +354,7 @@ impl TypecheckSession {
         typed_symbol.generic_constraints = foreign_type.generic_constraints.clone();
         typed_symbol.is_channel_sender_capture = foreign_type.is_channel_sender_capture;
         typed_symbol.channel_receiver_params = foreign_type.channel_receiver_params.clone();
+        typed_symbol.is_procedure = foreign_type.is_procedure;
         Ok(())
     }
 
@@ -624,6 +632,24 @@ impl TypecheckSession {
                     .type_table_mut()
                     .intern(CheckedType::Set { member_types })
             }
+            CheckedType::Relation { columns } => {
+                let columns = columns
+                    .into_iter()
+                    .map(|column| {
+                        self.import_type_id(
+                            target_program,
+                            source_identity,
+                            source_program,
+                            column,
+                            mounted_symbol_map,
+                            imported_cache,
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                target_program
+                    .type_table_mut()
+                    .intern(CheckedType::Relation { columns })
+            }
             CheckedType::Map {
                 key_type,
                 value_type,
@@ -832,6 +858,7 @@ impl TypecheckSession {
                         return_type,
                         error_type,
                         env_lifetime: false,
+                        procedure: signature.procedure,
                     },
                 ));
                 // The capability bounds must cross with the parameters. The

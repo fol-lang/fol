@@ -68,7 +68,10 @@ fn collect_generic_params_from_type(
                 collect_generic_params_from_type(type_table, *error_type, params);
             }
         }
-        LoweredType::Set { member_types } => {
+        LoweredType::Set { member_types }
+        | LoweredType::Relation {
+            columns: member_types,
+        } => {
             for member in member_types {
                 collect_generic_params_from_type(type_table, *member, params);
             }

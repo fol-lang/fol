@@ -8,7 +8,7 @@
 use jobs: loc = {"../jobs"};
 use queue: loc = {"../queue"};
 
-fun[exp] estimate(L: lif)(batch: arr[jobs::Job, 6]): evt[L, int] = {
+pro[exp] estimate(L: lif)(batch: arr[jobs::Job, 6]): evt[L, int] = {
     return queue::total_weight(batch) | async;
 };
 
@@ -22,6 +22,6 @@ fun[exp] rank_signature(batch: arr[jobs::Job, 6]): int = {
     return sum;
 };
 
-fun[exp] audit_order(L: lif)(batch: arr[jobs::Job, 6]): evt[L, int] = {
+pro[exp] audit_order(L: lif)(batch: arr[jobs::Job, 6]): evt[L, int] = {
     return rank_signature(batch) | async;
 };

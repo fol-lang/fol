@@ -29,7 +29,7 @@ pro[] banner(title: str): non = {
 };
 
 // Returns 1 when the check fails, so main can just add them up.
-fun[] check_int(label: str, got: int, want: int): int = {
+pro[] check_int(label: str, got: int, want: int): int = {
     show(render::verdict(label, got, want));
     if(.eq(got, want)) {
         return 0;
@@ -37,7 +37,7 @@ fun[] check_int(label: str, got: int, want: int): int = {
     return 1;
 };
 
-fun[] check_text(label: str, got: str, want: str): int = {
+pro[] check_text(label: str, got: str, want: str): int = {
     show(render::verdict_text(label, got, want));
     if(.eq(got, want)) {
         return 0;
@@ -45,7 +45,7 @@ fun[] check_text(label: str, got: str, want: str): int = {
     return 1;
 };
 
-fun[] check_flag(label: str, got: bol, want: bol): int = {
+pro[] check_flag(label: str, got: bol, want: bol): int = {
     if(.eq(got, want)) {
         return check_int(label, 1, 1);
     }
@@ -74,7 +74,7 @@ pro[] print_sheet(title: str, legs: vec[model::Posting]): non = {
 // Counts the deferred blocks that actually ran, which is the one part of the
 // cleanup story a program can assert on itself: the finalizer trace is printed,
 // but a `dfr` body can write to a mutable loan of a local the caller still owns.
-fun[] scoped_cleanups(rounds: int): int = {
+pro[] scoped_cleanups(rounds: int): int = {
     var[mut] ran: int = 0;
     var[mut] round: int = 0;
     loop(.lt(round, rounds)) {
@@ -89,7 +89,7 @@ fun[] scoped_cleanups(rounds: int): int = {
     return ran;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     show("bank_ledger_fin  ::  daily close on the settlement journal");
     show("device offers " + std::fmt::int_to_str(slot::capacity())
         + " write slots, split across " + slot::device_of(0) + " and " + slot::device_of(3));

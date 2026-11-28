@@ -14,7 +14,7 @@ fn test_resolver_collects_top_level_named_declarations_across_multiple_files() {
     .expect("Should write value fixture");
     fs::write(
         temp_root.join("01_routines.fol"),
-        "fun run(a: int): int = { return a; };\npro apply(a: int): int = { return a; };\nlog ready(a: int): bol = { return true; };\n",
+        "fun run(a: int): int = { return a; };\npro apply(a: int): int = { return a; };\nlog ready(a: int) = { a == 1; };\n",
     )
     .expect("Should write routine fixture");
     fs::write(

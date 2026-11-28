@@ -1,0 +1,21 @@
+// expect: check
+// Calculation chains: each step justified automatically, or by the arm that
+// names its number, composed by transitivity into the goal.
+
+thm le_chain(a, b, c, d: nat): a <= b -> b <= c -> c < d -> a < d = prf {
+    fix hab, hbc, hcd;
+    clc a <= b, b <= c, c < d;
+};
+
+thm int_chain(x, y: int): x <= y -> x < y + 2 = prf {
+    fix h;
+    clc x <= y, y < y + 2;
+};
+
+thm by_steps(a, b, c: nat): a == b -> b <= c -> a <= c = prf {
+    fix hab, hbc;
+    clc a == b, b <= c {
+        is 1 -> qed hab;
+        is 2 -> { qed hbc; };
+    };
+};

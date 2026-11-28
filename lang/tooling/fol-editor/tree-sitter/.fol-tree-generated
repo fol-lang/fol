@@ -21,5 +21,7 @@ test/corpus/v3_when_arms.txt
 test/corpus/v4_c_build.txt
 test/corpus/v4_c_import.txt
 test/corpus/v4_linear.txt
+test/corpus/v5_lawful.txt
+test/corpus/v5_logic_proof.txt
 test/fixtures/showcase.fol
 tree-sitter.json

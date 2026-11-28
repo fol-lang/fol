@@ -1,0 +1,22 @@
+// expect: exit 0
+// Stratified negation: `lonely` negates `likes`, which does not depend on it.
+
+log lonely(people: rel[str]; likes: rel[str, str]; a: str) = {
+    people(a) and not likes(a, _);
+};
+
+pro[] main(): int = {
+    var people: rel[str] = { "ann", "ben", "cid" };
+    var likes: rel[str, str] = { { "ann", "ben" } };
+    var[mut] failures: int = 0;
+    if (lonely(people, likes, "ann")) {
+        failures = failures + 1;
+    } else {
+    };
+    var alone: set[str] = lonely(people, likes, _);
+    if (.len(alone) == 2) {
+    } else {
+        failures = failures + 1;
+    };
+    return failures;
+};

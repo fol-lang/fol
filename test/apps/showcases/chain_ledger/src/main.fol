@@ -104,7 +104,7 @@ fun[] tick(step: int): int = {
 
 // Mines `count` blocks of canned data onto a booted chain, the way repeated
 // POST /mineBlock calls would.
-fun[] mined(count: int): chain::Chain = {
+pro[] mined(count: int): chain::Chain = {
     var[mut] c: chain::Chain = chain::booted();
     var payloads: seq[str] = {
         "first payment", "second payment", "third payment",
@@ -142,7 +142,7 @@ fun[] verdict(c: chain::Chain): str = {
     return "INVALID at index " + std::fmt::int_to_str(bad) + ": " + chain::reason_at(c, bad);
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var[mut] failures: int = 0;
 
     show("chain_ledger  ::  naivechain, in FOL");

@@ -16,7 +16,7 @@ typ[exp] Command: rec = {
     var problem: str;
 };
 
-fun[exp] default_path(): str = {
+pro[exp] default_path(): str = {
     var chosen: str = std::os::env("TASKBOOK_FILE");
     when(.len(chosen) == 0) {
         case(true) { return "taskbook.tasks"; }
@@ -24,7 +24,7 @@ fun[exp] default_path(): str = {
     }
 };
 
-fun blank(): Command = {
+pro blank(): Command = {
     return {
         verb = "",
         id = 0,
@@ -65,7 +65,7 @@ fun needs_value(flag: str): bol = {
     return (flag == "--file") or ((flag == "--tag") or ((flag == "--prio") or (flag == "--state")));
 };
 
-fun[exp] parse(): Command = {
+pro[exp] parse(): Command = {
     var count: int = std::os::arg_count();
     var[mut] out: Command = blank();
     var[mut] index: int = 0;

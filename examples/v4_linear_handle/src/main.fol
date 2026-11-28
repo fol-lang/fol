@@ -35,7 +35,7 @@ fun (Handle)close(): int / int = {
     return self.descriptor;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var handle: Handle = { descriptor = 3 };
     // The release failure lands in `code` as an ordinary recoverable error --
     // readable, and routable anywhere a caller can act on it. That is the

@@ -244,17 +244,17 @@ fn stage(fixture: &Path, library: &Path, include: &Path) -> (PathBuf, Vec<PathBu
         format!(
             "use std: pkg = {{\"std\"}};\n\
              use xp: pkg = {{\"xp\"}};\n\n\
-             fun[] main(): int = {{\n\
+             pro[] main(): int = {{\n\
              \x20   var parser: xp::XML_Parser = xp::XML_ParserCreate();\n\
-             \x20   xp::XML_SetCommentHandler([bor]parser, fun(text: str) = {{\n\
+             \x20   xp::XML_SetCommentHandler([bor]parser, pro(text: str) = {{\n\
              \x20       std::io::echo_str(text);\n\
              \x20       return;\n\
              \x20   }});\n\
-             \x20   xp::XML_SetElementHandler([bor]parser, fun(name: str, atts: vec[str]) = {{\n\
+             \x20   xp::XML_SetElementHandler([bor]parser, pro(name: str, atts: vec[str]) = {{\n\
              \x20       std::io::echo_str(name);\n\
              \x20       std::io::echo_int(.len(atts));\n\
              \x20       return;\n\
-             \x20   }}, fun(name: str) = {{\n\
+             \x20   }}, pro(name: str) = {{\n\
              \x20       std::io::echo_str(name);\n\
              \x20       std::io::echo_int(9);\n\
              \x20       return;\n\

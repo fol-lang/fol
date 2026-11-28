@@ -7,7 +7,7 @@ fun[] first(): opt[int] = {
     return 3;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var origin: int = 4;
     var handle: ptr[shared, int] = [ref]origin;
     var maybe: opt[int] = first();

@@ -1,0 +1,36 @@
+typ[gho] lst(T): ent = {
+    con nil;
+    con cons(head: T, tail: lst[T]);
+};
+
+fun[gho] len(T)(xs: lst[T]): nat = when(xs) {
+    is nil -> 0;
+    is cons(_, tail) -> len(tail) + 1;
+};
+
+fun[gho, dec = n] down(n: nat): nat = when(n) {
+    is zero -> 0;
+    is succ(k) -> down(k);
+};
+
+fun[exp] half_sum(a, b: int): int = { return (a + b) / 2; };
+
+thm half_sum_breaks: .brk(half_sum(9223372036854775807, 1)) = prf { evl; };
+
+thm half_sum_returns(a: int): .ret(half_sum(a, 0)) = prf { evl; };
+
+thm half_sum_reports(a: int): not .rpt(half_sum(a, 0), a) = prf { evl; };
+
+thm half_sum_le(a, b: int): 0 <= a and a <= b and b <= 1000000 -> half_sum(a, b) <= b = prf {
+    fix h;
+    unf half_sum;
+    lia;
+};
+
+pro[] count(n: int): int = {
+    var[mut] i: int = 0;
+    loop[dec = n - i](i < n) {
+        i = i + 1;
+    };
+    return i;
+};

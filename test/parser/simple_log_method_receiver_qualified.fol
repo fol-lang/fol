@@ -1,3 +1,0 @@
-log (pkg::Parser)ready(code: int): bol = {
-    return true;
-};

@@ -1,6 +1,6 @@
 use super::calls::{resolve_reference_symbol, resolve_reference_type_id};
 use super::cursor::{canonical_symbol_key, LoweredValue, RoutineCursor, WorkspaceDeclIndex};
-use super::expressions::lower_expression_expected;
+use super::expressions::{lower_expression, lower_expression_expected};
 use crate::{control::LoweredInstrKind, ids::LoweredTypeId, LoweringError, LoweringErrorKind};
 use fol_parser::ast::{AstNode, Literal};
 use fol_resolver::{PackageIdentity, ReferenceKind, ScopeId, SourceUnitId};
@@ -215,7 +215,6 @@ pub(crate) fn lower_unwrap_expression(
     scope_id: ScopeId,
     operand: &AstNode,
 ) -> Result<LoweredValue, LoweringError> {
-    use super::expressions::lower_expression;
     let operand = lower_expression(
         typed_package,
         type_table,
@@ -566,7 +565,45 @@ fn is_container_method_name(method: &str) -> bool {
             | "contains"
             | "keys"
             | "values"
+            | "add"
+            | "has"
+            | "len"
     )
+}
+
+fn relation_op(method: &str) -> Option<crate::control::RelationOp> {
+    use crate::control::RelationOp;
+    match method {
+        "add" => Some(RelationOp::Add),
+        "remove" => Some(RelationOp::Remove),
+        "has" => Some(RelationOp::Has),
+        "len" => Some(RelationOp::Len),
+        _ => None,
+    }
+}
+
+/// Whether `node` is an identifier naming a `rel[...]` binding.
+fn names_relation_binding(typed_package: &fol_typecheck::TypedPackage, node: &AstNode) -> bool {
+    let AstNode::Identifier {
+        syntax_id: Some(syntax_id),
+        ..
+    } = node
+    else {
+        return false;
+    };
+    let program = &typed_package.program;
+    program
+        .resolved()
+        .reference_at(*syntax_id, ReferenceKind::Identifier)
+        .and_then(|reference| reference.resolved)
+        .and_then(|symbol| program.typed_symbol(symbol))
+        .and_then(|symbol| symbol.declared_type)
+        .is_some_and(|type_id| {
+            matches!(
+                program.type_table().get(type_id),
+                Some(fol_typecheck::CheckedType::Relation { .. })
+            )
+        })
 }
 
 /// Lower a growable-container method (`values.push(x)`) into a
@@ -600,6 +637,29 @@ pub(crate) fn lower_container_method_call(
     };
     let Some(base) =
         super::expressions::direct_local_identifier_value(typed_package, cursor, base_node)
+            .or_else(|| {
+                // `.has` and `.len` on a file-scope relation read a loaded copy.
+                let reads = matches!(
+                    relation_op(method),
+                    Some(crate::control::RelationOp::Has | crate::control::RelationOp::Len)
+                );
+                (reads && field.is_none() && names_relation_binding(typed_package, object))
+                    .then_some(())
+                    .and_then(|()| {
+                        lower_expression(
+                            typed_package,
+                            type_table,
+                            checked_type_map,
+                            current_identity,
+                            decl_index,
+                            cursor,
+                            source_unit_id,
+                            scope_id,
+                            object,
+                        )
+                        .ok()
+                    })
+            })
     else {
         return Ok(ContainerCallOutcome::NotContainer);
     };
@@ -616,6 +676,54 @@ pub(crate) fn lower_container_method_call(
     let Some(container) = type_table.get(container_type) else {
         return Ok(ContainerCallOutcome::NotContainer);
     };
+    if let (crate::types::LoweredType::Relation { columns }, Some(op)) =
+        (container, relation_op(method))
+    {
+        let columns = columns.clone();
+        let mut values = Vec::with_capacity(args.len());
+        for (arg, column) in args.iter().zip(columns) {
+            let lowered = lower_expression_expected(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                Some(column),
+                arg,
+            )?;
+            values.push(lowered.local_id);
+        }
+        let kind = LoweredInstrKind::RelationOp {
+            base: base.local_id,
+            field,
+            op,
+            values,
+        };
+        let result_type = match op {
+            crate::control::RelationOp::Add | crate::control::RelationOp::Remove => {
+                cursor.push_instr(None, kind)?;
+                return Ok(ContainerCallOutcome::Statement);
+            }
+            crate::control::RelationOp::Has => typed_package.program.builtin_types().bool_,
+            crate::control::RelationOp::Len => typed_package.program.builtin_types().int,
+        };
+        let result_type = checked_type_map.get(&result_type).copied().ok_or_else(|| {
+            LoweringError::with_kind(
+                LoweringErrorKind::InvalidInput,
+                format!("'.{method}' did not retain a lowered result type"),
+            )
+        })?;
+        let result_local = cursor.allocate_local(result_type, None);
+        cursor.push_instr(Some(result_local), kind)?;
+        return Ok(ContainerCallOutcome::Value(LoweredValue {
+            local_id: result_local,
+            type_id: result_type,
+            recoverable_error_type: None,
+        }));
+    }
     let Some(op) = container_mutate_op(method, container) else {
         return Ok(ContainerCallOutcome::NotContainer);
     };

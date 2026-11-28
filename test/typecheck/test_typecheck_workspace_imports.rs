@@ -10,14 +10,14 @@ fn imported_channel_receiver_effect_reaches_local_spawn_wrappers() {
         &[
             (
                 "shared/lib.fol",
-                "fun[exp] consume(channel: chn[int]): int = { return channel[rx][]; };\n",
+                "pro[exp] consume(channel: chn[int]): int = { return channel[rx][]; };\n",
             ),
             (
                 "app/main.fol",
                 concat!(
                     "use shared: loc = {\"../shared\"};\n",
-                    "fun[] wrapper(channel: chn[int]): int = { return consume(channel); };\n",
-                    "fun[] main(): int = {\n",
+                    "pro[] wrapper(channel: chn[int]): int = { return consume(channel); };\n",
+                    "pro[] main(): int = {\n",
                     "    var channel: chn[int];\n",
                     "    [>]wrapper(channel);\n",
                     "    return 0;\n",
@@ -51,7 +51,7 @@ fn imported_sender_only_channel_routine_stays_spawnable() {
             (
                 "shared/lib.fol",
                 concat!(
-                    "fun[exp] produce(channel: chn[int]): int = {\n",
+                    "pro[exp] produce(channel: chn[int]): int = {\n",
                     "    var sent: err[int] = 42 | channel[tx];\n",
                     "    return 42;\n",
                     "};\n",
@@ -61,8 +61,8 @@ fn imported_sender_only_channel_routine_stays_spawnable() {
                 "app/main.fol",
                 concat!(
                     "use shared: loc = {\"../shared\"};\n",
-                    "fun[] wrapper(channel: chn[int]): int = { return produce(channel); };\n",
-                    "fun[] main(): int = {\n",
+                    "pro[] wrapper(channel: chn[int]): int = { return produce(channel); };\n",
+                    "pro[] main(): int = {\n",
                     "    var channel: chn[int];\n",
                     "    [>]wrapper(channel);\n",
                     "    return channel[rx][];\n",
@@ -94,7 +94,7 @@ fn imported_mux_signature_allows_mux_handle_forwarding() {
                 "shared/lib.fol",
                 concat!(
                     "typ[exp] Counter: rec = { value: int };\n",
-                    "fun[exp] read(counter: mux[Counter]): int = {\n",
+                    "pro[exp] read(counter: mux[Counter]): int = {\n",
                     "    counter.lock();\n",
                     "    return counter.value;\n",
                     "};\n",
@@ -104,8 +104,8 @@ fn imported_mux_signature_allows_mux_handle_forwarding() {
                 "app/main.fol",
                 concat!(
                     "use shared: loc = {\"../shared\"};\n",
-                    "fun[] forward(counter: mux[Counter]): int = { return read(counter); };\n",
-                    "fun[] main(): int = {\n",
+                    "pro[] forward(counter: mux[Counter]): int = { return read(counter); };\n",
+                    "pro[] main(): int = {\n",
                     "    var counter: Counter = { value = 42 };\n",
                     "    return forward([mov]counter);\n",
                     "};\n",
@@ -174,7 +174,7 @@ fn qualified_imported_spawns_keep_receiver_and_rc_boundaries() {
                 "shared/lib.fol",
                 concat!(
                     "typ[exp] Shared: rec = { value: ptr[shared, int] };\n",
-                    "fun[exp] consume_channel(channel: chn[int]): int = { return channel[rx][]; };\n",
+                    "pro[exp] consume_channel(channel: chn[int]): int = { return channel[rx][]; };\n",
                     "fun[exp] consume_shared(value: Shared): int = { return 0; };\n",
                 ),
             ),
@@ -182,12 +182,12 @@ fn qualified_imported_spawns_keep_receiver_and_rc_boundaries() {
                 "app/main.fol",
                 concat!(
                     "use shared: loc = {\"../shared\"};\n",
-                    "fun[] bad_channel(): int = {\n",
+                    "pro[] bad_channel(): int = {\n",
                     "    var channel: chn[int];\n",
                     "    [>]shared::consume_channel(channel);\n",
                     "    return 0;\n",
                     "};\n",
-                    "fun[] bad_shared(): int = {\n",
+                    "pro[] bad_shared(): int = {\n",
                     "    var value: int = 1;\n",
                     "    var shared_value: shared::Shared = { value = [ref]value };\n",
                     "    [>]shared::consume_shared(shared_value);\n",
@@ -233,7 +233,7 @@ fn qualified_imported_spawn_is_accepted_before_lowering() {
                 "app/main.fol",
                 concat!(
                     "use shared: loc = {\"../shared\"};\n",
-                    "fun[] main(): int = {\n",
+                    "pro[] main(): int = {\n",
                     "    [>]shared::work(42);\n",
                     "    return 0;\n",
                     "};\n",
@@ -268,7 +268,7 @@ fn qualified_imported_async_is_accepted_before_lowering() {
                 "app/main.fol",
                 concat!(
                     "use shared: loc = {\"../shared\"};\n",
-                    "fun[] main(): int = {\n",
+                    "pro[] main(): int = {\n",
                     "    var pending = shared::work(42) | async;\n",
                     "    return 0;\n",
                     "};\n",

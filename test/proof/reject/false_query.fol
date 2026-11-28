@@ -1,0 +1,11 @@
+// expect: V1004
+// A false ground query: the engine finds no derivation, and `evl` cannot
+// prove a tuple the closed world leaves out.
+
+con parent: rel[str, str] = { { "albert", "bob" }, { "bob", "carl" } };
+
+log grandparent(g, c: str) = {
+    via => exi p: str, parent(g, p) and parent(p, c);
+};
+
+thm reverse: grandparent("carl", "albert") = prf { evl; };

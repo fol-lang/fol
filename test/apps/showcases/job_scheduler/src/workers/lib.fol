@@ -15,7 +15,7 @@ typ[exp] Tally: rec = {
     weight_sum: int,
 };
 
-fun[exp] run(slot: int, job: jobs::Job, audit: chn[int], results: chn[jobs::Outcome], tally: mux[Tally]): int = {
+pro[exp] run(slot: int, job: jobs::Job, audit: chn[int], results: chn[jobs::Outcome], tally: mux[Tally]): int = {
     var checksum: int = jobs::expected_checksum(job);
 
     // Fold into the shared tally under the lock, then release it before the
@@ -42,21 +42,21 @@ fun[exp] run(slot: int, job: jobs::Job, audit: chn[int], results: chn[jobs::Outc
 // own accessor. They also have to live behind a `mux[Tally]` *parameter*:
 // locking a mux held in a local binding makes the backend emit Rust that the
 // borrow checker rejects as soon as the same routine contains a later loop.
-fun[exp] count(tally: mux[Tally]): int = {
+pro[exp] count(tally: mux[Tally]): int = {
     tally.lock();
     var value: int = tally.dispatched;
     tally.unlock();
     return value;
 };
 
-fun[exp] checksum(tally: mux[Tally]): int = {
+pro[exp] checksum(tally: mux[Tally]): int = {
     tally.lock();
     var value: int = tally.checksum_sum;
     tally.unlock();
     return value;
 };
 
-fun[exp] weight(tally: mux[Tally]): int = {
+pro[exp] weight(tally: mux[Tally]): int = {
     tally.lock();
     var value: int = tally.weight_sum;
     tally.unlock();

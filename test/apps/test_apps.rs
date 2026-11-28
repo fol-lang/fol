@@ -425,7 +425,7 @@ fn v3_container_observations_compile_and_reuse_move_only_locals() {
         temp_root.join("main.fol"),
         concat!(
             "fun[] read(pointer: ptr[int]): int = { return [drf]pointer; };\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var stored_value: int = 7;\n",
             "    var query_value: int = 7;\n",
             "    var stored: ptr[int] = [ref]stored_value;\n",
@@ -483,7 +483,7 @@ fn v3_moved_records_reinitialize_from_record_literals() {
         concat!(
             "typ Holder: rec = { link: ptr[int], count: int };\n",
             "fun[] consume(holder: Holder): int = { return holder.count; };\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var first: int = 1;\n",
             "    var second: int = 2;\n",
             "    var[mut] holder: Holder = { link = [ref]first, count = 10 };\n",
@@ -515,7 +515,7 @@ fn void_anonymous_invokes_execute_as_statements() {
         temp_root.join("main.fol"),
         concat!(
             "fun[] factory(): {fun (ignored: int): non} = {\n",
-            "    return pro[] (ignored: int) = { return; };\n",
+            "    return fun[] (ignored: int) = { return; };\n",
             "};\n",
             "fun[] main(): int = {\n",
             "    (factory())(0);\n",
@@ -1706,7 +1706,10 @@ fn std_library_checks_run_every_section_they_define() {
 
     let defined: Vec<String> = source
         .lines()
-        .filter_map(|line| line.strip_prefix("fun[] "))
+        .filter_map(|line| {
+            line.strip_prefix("fun[] ")
+                .or_else(|| line.strip_prefix("pro[] "))
+        })
         .filter_map(|rest| rest.split("():").next())
         .filter(|name| !name.contains('(') && *name != "main")
         .map(str::to_string)
@@ -1719,7 +1722,7 @@ fn std_library_checks_run_every_section_they_define() {
     // Bounded at main.s closing brace: sections are appended AFTER main, so an
     // unbounded tail would match each section.s own definition and never fail.
     let after_main = source
-        .split("fun[] main(): int = {")
+        .split("pro[] main(): int = {")
         .nth(1)
         .expect("the fixture should declare main");
     let main_body = after_main

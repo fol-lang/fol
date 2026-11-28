@@ -8,7 +8,7 @@
 use std: pkg = {"std"};
 use dg: pkg = {"digest"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var out: vec[u8] = {0, 0, 0, 0};
     var status: i32 = dg::digest_final(10, [mut, bor]out);
     var shown: int = std::io::echo_int(0);

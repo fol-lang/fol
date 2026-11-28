@@ -1536,7 +1536,7 @@ fn rustc_and_cargo_drivers_keep_recoverable_entry_behavior_in_sync() {
 #[test]
 fn rustc_and_cargo_drivers_keep_runtime_helper_behavior_in_sync() {
     let source = concat!(
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    var values: seq[int] = {1, 2, 3};\n",
         "    return .echo(.len(values));\n",
         "};\n",
@@ -1553,7 +1553,7 @@ fn rustc_and_cargo_drivers_keep_runtime_helper_behavior_in_sync() {
 #[test]
 fn rustc_backend_build_mode_runs_runtime_helper_programs() {
     let output = build_and_run_fixture(concat!(
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    var values: seq[int] = {1, 2, 3};\n",
         "    return .echo(.len(values));\n",
         "};\n",
@@ -1907,7 +1907,7 @@ fn executable_backend_handles_explicit_recoverable_report_between_zero_arg_routi
 #[test]
 fn executable_backend_runs_container_length_programs() {
     let output = build_and_run_fixture(concat!(
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    var values: seq[int] = {1, 2, 3};\n",
         "    return .echo(.len(values));\n",
         "};\n",
@@ -1919,7 +1919,7 @@ fn executable_backend_runs_container_length_programs() {
 
 #[test]
 fn executable_backend_runs_echo_programs() {
-    let output = build_and_run_fixture("fun[] main(): int = {\n    return .echo(0);\n};\n");
+    let output = build_and_run_fixture("pro[] main(): int = {\n    return .echo(0);\n};\n");
 
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("0"));
@@ -1930,7 +1930,7 @@ fn bare_generic_forwarding_moves_unknowns_but_clones_copy_safe_callers() {
     let source = concat!(
         "fun forward(T)(value: T): T = { return value; };\n",
         "typ Item: rec = { value: int };\n",
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    @var owned: Item = { value = 7 };\n",
         "    @var forwarded_owned: Item = forward([mov]owned);\n",
         "    var seed: int = 11;\n",
@@ -2031,20 +2031,20 @@ fn bare_generic_forwarding_moves_unknowns_but_clones_copy_safe_callers() {
 fn executable_backend_preserves_move_only_mux_identity_when_forwarded() {
     let output = build_and_run_fixture(concat!(
         "typ Counter: rec = { marker: ptr[int], value: int };\n",
-        "fun[] update(counter: mux[Counter]): int = {\n",
+        "pro[] update(counter: mux[Counter]): int = {\n",
         "    counter.lock();\n",
         "    counter.value = 42;\n",
         "    counter.unlock();\n",
         "    return 0;\n",
         "};\n",
-        "fun[] forward(counter: mux[Counter]): int = {\n",
+        "pro[] forward(counter: mux[Counter]): int = {\n",
         "    update(counter);\n",
         "    counter.lock();\n",
         "    var value: int = counter.value;\n",
         "    counter.unlock();\n",
         "    return value;\n",
         "};\n",
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    var seed: int = 7;\n",
         "    var marker: ptr[int] = [ref]seed;\n",
         "    var counter: Counter = { marker = [mov]marker, value = 1 };\n",
@@ -2065,7 +2065,7 @@ fn executable_backend_preserves_move_only_mux_identity_when_forwarded() {
 fn executable_backend_reinitializes_move_only_aggregates_in_loops() {
     let output = build_and_run_fixture(concat!(
         "typ Holder: rec = { pointer: ptr[int] };\n",
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    var[mut] total: int = 0;\n",
         "    for (value in {1, 2}) {\n",
         "        var pointer: ptr[int] = [ref]value;\n",
@@ -2091,7 +2091,7 @@ fn executable_backend_std_tier_main_runs_hosted_entry_after_runtime_move() {
     let fixture = write_fixture(
         &fixture_root,
         concat!(
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var shown: str = .echo(\"std-hosted\");\n",
             "    return 0;\n",
             "};\n",

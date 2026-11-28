@@ -126,7 +126,7 @@ use engine: loc = {"engine"};
 use compile: loc = {"compile"};
 use vectors: loc = {"vectors"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     std::io::echo_str("== compiled node arrays ==");
     dump("\\d\\d?:\\d\\d?");
     dump("^[Hh]ello [Ww]orld\\s*[!]?$");
@@ -195,7 +195,7 @@ pro probe(pattern: str, text: str): non = {
 
 // The C driver's loop: a NOK row is only checked for the refusal, an OK row for
 // both the hit and the length.
-fun sweep(): int = {
+pro sweep(): int = {
     var rows: seq[vectors::Case] = vectors::table();
     ~var index: int = 0;
     ~var failures: int = 0;

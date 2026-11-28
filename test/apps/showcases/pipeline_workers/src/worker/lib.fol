@@ -19,7 +19,7 @@ fun[exp] process(job: queue::Job, slot: int): Report = {
 // Hand one report to the coordinator. A send yields a must-handle `err[T]`
 // whose present branch owns the payload nobody will ever receive, so a `false`
 // result means the coordinator has already gone away.
-fun[exp] deliver(results: chn[tx, Report], report: Report): bol = {
+pro[exp] deliver(results: chn[tx, Report], report: Report): bol = {
     var[mut] accepted: bol = true;
     var sent: err[Report] = report | results;
     when (sent) {
@@ -34,7 +34,7 @@ fun[exp] deliver(results: chn[tx, Report], report: Report): bol = {
 };
 
 // Raise an alert for an expensive job, and report whether one was sent.
-fun[exp] raise_alert(alerts: chn[tx, int], id: int, cost: int): int = {
+pro[exp] raise_alert(alerts: chn[tx, int], id: int, cost: int): int = {
     var[mut] raised: int = 0;
     when (cost > queue::alert_threshold()) {
         * {
@@ -52,7 +52,7 @@ fun[exp] raise_alert(alerts: chn[tx, int], id: int, cost: int): int = {
 //
 // Returns the number of alerts this shard raised. A bare spawn discards that
 // value; it exists so the shard is still meaningful when called synchronously.
-fun[exp] run_shard(
+pro[exp] run_shard(
     results: chn[tx, Report],
     alerts: chn[tx, int],
     progress: mux[queue::Progress],

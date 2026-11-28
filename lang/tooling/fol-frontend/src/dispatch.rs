@@ -113,6 +113,20 @@ pub fn dispatch_cli(
                 cli::AbiSubcommand::Check(command) => crate::abi_check_command(command, config),
                 cli::AbiSubcommand::Package(command) => crate::abi_package_command(command, config),
             },
+            ToolSubcommand::Proof(command) => {
+                let start = match &command.command {
+                    cli::ProofSubcommand::Goals { file, .. } => {
+                        let file = config.working_directory.join(file);
+                        file.parent()
+                            .map(std::path::Path::to_path_buf)
+                            .unwrap_or_else(|| config.working_directory.clone())
+                    }
+                    _ => config.working_directory.clone(),
+                };
+                let discovered = crate::require_discovered_root(&start)?;
+                let workspace = crate::load_frontend_workspace(&discovered, config)?;
+                crate::proof::proof_tool_command(command, &workspace, config)
+            }
             ToolSubcommand::Clean(_) => {
                 let discovered = discovered_root_for_command(cmd, &config.working_directory)?;
                 let workspace = crate::load_frontend_workspace(&discovered, config)?;
@@ -297,7 +311,8 @@ pub fn dispatch_workspace_command(
             | ToolSubcommand::SemanticTokens(_)
             | ToolSubcommand::Tree(_)
             | ToolSubcommand::Bind(_)
-            | ToolSubcommand::Abi(_) => Err(FrontendError::new(
+            | ToolSubcommand::Abi(_)
+            | ToolSubcommand::Proof(_) => Err(FrontendError::new(
                 FrontendErrorKind::Internal,
                 "unexpected editor command reached workspace dispatcher",
             )),

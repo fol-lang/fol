@@ -41,7 +41,7 @@ fun[exp] judge_bol(actual: bol, expected: bol): str = {
 };
 
 // The generic core: passes when the judge has nothing to complain about.
-fun[exp] holds(T)(label: str, actual: T, expected: T,
+pro[exp] holds(T)(label: str, actual: T, expected: T,
     judge: {fun (left: T, right: T): str}): bol = {
     var complaint: str = judge(actual, expected);
     if (complaint == "") {
@@ -54,7 +54,7 @@ fun[exp] holds(T)(label: str, actual: T, expected: T,
 
 // The mirror image: passes when the judge does complain. The harness uses it to
 // prove its own failure path fires without failing the run.
-fun[exp] rejects(T)(label: str, actual: T, expected: T,
+pro[exp] rejects(T)(label: str, actual: T, expected: T,
     judge: {fun (left: T, right: T): str}): bol = {
     var complaint: str = judge(actual, expected);
     if (complaint == "") {
@@ -65,26 +65,26 @@ fun[exp] rejects(T)(label: str, actual: T, expected: T,
     return true;
 };
 
-fun[exp] int_holds(label: str, actual: int, expected: int): bol = {
+pro[exp] int_holds(label: str, actual: int, expected: int): bol = {
     return holds(label, actual, expected, judge_int);
 };
 
-fun[exp] str_holds(label: str, actual: str, expected: str): bol = {
+pro[exp] str_holds(label: str, actual: str, expected: str): bol = {
     return holds(label, actual, expected, judge_str);
 };
 
-fun[exp] bol_holds(label: str, actual: bol, expected: bol): bol = {
+pro[exp] bol_holds(label: str, actual: bol, expected: bol): bol = {
     return holds(label, actual, expected, judge_bol);
 };
 
-fun[exp] int_rejects(label: str, actual: int, expected: int): bol = {
+pro[exp] int_rejects(label: str, actual: int, expected: int): bol = {
     return rejects(label, actual, expected, judge_int);
 };
 
 // A tolerant judge built on the fly: the tolerance is copied into the routine
 // value's environment and the result is handed to the same generic assertion.
 // Different notion of equal, same machinery.
-fun[exp] near(label: str, actual: int, expected: int, tolerance: int): bol = {
+pro[exp] near(label: str, actual: int, expected: int, tolerance: int): bol = {
     var close: {fun (left: int, right: int): str} =
     fun(left: int, right: int)[tolerance[cpy]]: str = {
         var gap: int = left - right;

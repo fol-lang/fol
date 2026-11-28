@@ -13,6 +13,7 @@ impl AstParser {
             routine_depth: Cell::new(0),
             loop_depth: Cell::new(0),
             nesting_depth: Cell::new(0),
+            ghost_depth: Cell::new(0),
             syntax_index: std::cell::RefCell::new(None),
         }
     }
@@ -437,6 +438,30 @@ impl AstParser {
                     token.con().to_string(),
                 );
                 match self.parse_log_decl(tokens) {
+                    Ok(node) => {
+                        self.consume_required_semicolon(tokens)
+                            .map_err(|e| vec![e])?;
+                        self.push_top_level_entry(&mut entries, &token, node);
+                        self.bump_if_no_progress(tokens, before);
+                    }
+                    Err(error) => {
+                        errors.push(error);
+                        self.sync_to_next_declaration(tokens);
+                    }
+                }
+                if tokens.curr(false).is_err() {
+                    break;
+                }
+                continue;
+            }
+
+            if matches!(key, KEYWORD::Keyword(BUILDIN::Thm)) {
+                let before = (
+                    token.loc().row(),
+                    token.loc().col(),
+                    token.con().to_string(),
+                );
+                match self.parse_thm_decl(tokens) {
                     Ok(node) => {
                         self.consume_required_semicolon(tokens)
                             .map_err(|e| vec![e])?;
@@ -1024,6 +1049,12 @@ impl AstParser {
                 );
             } else if key.is_ident() && token.con().trim() == "nil" {
                 self.push_top_level_entry(&mut entries, &token, AstNode::Literal(Literal::Nil));
+            } else if AstParser::is_reserved_keyword(&key) {
+                errors.push(ParseError::from_token_with_kind(
+                    &token,
+                    ParseErrorKind::Unsupported,
+                    format!("Unsupported expression token '{}'", token.con()),
+                ));
             } else if AstParser::token_can_be_logical_name(&key) {
                 self.push_top_level_entry(
                     &mut entries,

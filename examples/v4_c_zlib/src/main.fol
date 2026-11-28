@@ -14,7 +14,7 @@
 use std: pkg = {"std"};
 use zz: pkg = {"z"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     // "hello".
     var data: vec[u8] = {104, 101, 108, 108, 111};
 

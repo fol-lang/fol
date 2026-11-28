@@ -17,7 +17,7 @@
 use std: pkg = {"std"};
 use tal: pkg = {"tally"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     // C loops 1..4 and calls back once per step. 1+2+3+4 is 10, and 10 can
     // only come from C having actually invoked the closure four times with the
     // accumulator it was handed back each time.

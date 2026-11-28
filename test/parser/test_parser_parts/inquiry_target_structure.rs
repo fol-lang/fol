@@ -334,10 +334,6 @@ fn test_flow_bodied_routines_keep_structural_inquiry_targets() {
             "test/parser/simple_pro_flow_body_inquiry.fol",
             InquiryTarget::ThisValue,
         ),
-        (
-            "test/parser/simple_log_flow_body_inquiry.fol",
-            InquiryTarget::SelfValue,
-        ),
     ] {
         let mut file_stream =
             FileStream::from_file(path).expect("Should read flow inquiry fixture");
@@ -350,9 +346,9 @@ fn test_flow_bodied_routines_keep_structural_inquiry_targets() {
         match ast {
             AstNode::Program { declarations } => {
                 let inquiry_target = declarations.iter().find_map(|node| match node {
-                    AstNode::FunDecl { inquiries, .. }
-                    | AstNode::LogDecl { inquiries, .. }
-                    | AstNode::ProDecl { inquiries, .. } => inquiries.first(),
+                    AstNode::FunDecl { inquiries, .. } | AstNode::ProDecl { inquiries, .. } => {
+                        inquiries.first()
+                    }
                     _ => None,
                 });
 
@@ -381,10 +377,6 @@ fn test_alternative_headers_keep_structural_inquiry_targets() {
             "test/parser/simple_pro_alt_header_flow_inquiry.fol",
             InquiryTarget::ThisValue,
         ),
-        (
-            "test/parser/simple_log_alt_header_flow_inquiry.fol",
-            InquiryTarget::SelfValue,
-        ),
     ] {
         let mut file_stream =
             FileStream::from_file(path).expect("Should read alt-header inquiry fixture");
@@ -397,9 +389,9 @@ fn test_alternative_headers_keep_structural_inquiry_targets() {
         match ast {
             AstNode::Program { declarations } => {
                 let inquiry_target = declarations.iter().find_map(|node| match node {
-                    AstNode::FunDecl { inquiries, .. }
-                    | AstNode::LogDecl { inquiries, .. }
-                    | AstNode::ProDecl { inquiries, .. } => inquiries.first(),
+                    AstNode::FunDecl { inquiries, .. } | AstNode::ProDecl { inquiries, .. } => {
+                        inquiries.first()
+                    }
                     _ => None,
                 });
 
@@ -439,7 +431,6 @@ fn test_anonymous_and_shorthand_routines_keep_structural_inquiry_targets() {
                             value: Some(value), ..
                         } => match value.as_ref() {
                             AstNode::AnonymousFun { inquiries, .. }
-                            | AstNode::AnonymousLog { inquiries, .. }
                             | AstNode::AnonymousPro { inquiries, .. } => inquiries.first(),
                             _ => None,
                         },

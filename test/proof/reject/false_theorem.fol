@@ -1,0 +1,6 @@
+// expect: V1004
+// A false theorem: no tactic proves `n + 1 == n`, so the one given fails.
+
+thm[exp] off_by_one(n: nat): n + 1 == n = prf {
+    rfl;
+};

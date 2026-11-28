@@ -37,7 +37,7 @@ fun[exp] dep_at(handle: Handle, index: int): Handle = {
 
 // Upgrades a weak observer. `nil` means the observed allocation is already
 // gone, which is the whole point of a weak edge.
-fun[exp] revive_name(observer: ptr[weak, Task]): str = {
+pro[exp] revive_name(observer: ptr[weak, Task]): str = {
     var revived: opt[ptr[shared, Task]] = [upg]observer;
     when(revived) {
         on(alive) { return ([drf]alive).name; }
@@ -45,7 +45,7 @@ fun[exp] revive_name(observer: ptr[weak, Task]): str = {
     }
 };
 
-fun[exp] base_name(handle: Handle): str = {
+pro[exp] base_name(handle: Handle): str = {
     var slot: opt ptr[weak, Task] = ([drf](handle.cell)).base;
     when(slot) {
         on(observer) { return revive_name(observer); }

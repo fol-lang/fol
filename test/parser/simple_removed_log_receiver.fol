@@ -1,0 +1,3 @@
+log (pkg::Parser)ready(code: int) = {
+    code == 1;
+};

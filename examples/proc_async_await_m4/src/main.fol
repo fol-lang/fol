@@ -4,7 +4,7 @@ fun[] work(value: int): int = {
     return value + 1;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var pending = std::vecs::sum_int({work(20), 21}) | async;
     var transferred = pending;
     var value: int = transferred | await;

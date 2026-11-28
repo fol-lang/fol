@@ -1,0 +1,6 @@
+fun[gho] twice(n: nat): nat = n + n;
+
+pro[] main(): int = {
+    var doubled: int = twice(2);
+    return doubled;
+};

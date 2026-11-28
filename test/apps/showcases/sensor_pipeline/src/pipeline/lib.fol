@@ -17,7 +17,7 @@ use sampler: loc = {"../sampler"};
 // fields are copied out, `merge` runs on the copy, and the result is written
 // back before `[end]guard` releases the lock. Copying through a local is what
 // keeps the fold logic in `window` instead of duplicating it here.
-fun[exp] absorb(state: mux[window::Aggregate], reading: sensors::Reading): int = {
+pro[exp] absorb(state: mux[window::Aggregate], reading: sensors::Reading): int = {
     var[mut, bor] guard: window::Aggregate = ([bor]state).lock();
     var current: window::Aggregate = {
         count = guard.count,
@@ -44,7 +44,7 @@ fun[exp] absorb(state: mux[window::Aggregate], reading: sensors::Reading): int =
 };
 
 // Read the finished aggregate back out through the guard-VALUE surface.
-fun[exp] snapshot(state: mux[window::Aggregate]): window::Aggregate = {
+pro[exp] snapshot(state: mux[window::Aggregate]): window::Aggregate = {
     var[mut, bor] guard: window::Aggregate = ([bor]state).lock();
     var copy: window::Aggregate = {
         count = guard.count,
@@ -68,7 +68,7 @@ fun[exp] snapshot(state: mux[window::Aggregate]): window::Aggregate = {
 // channel binding carries a sender, so an unbounded `for (r in inbox[rx])`
 // would wait forever for a sender that never drops. The sample count is a pure
 // function of the sensor table, so counting is the honest termination rule.
-fun[exp] collect(
+pro[exp] collect(
     inbox: chn[rx, sensors::Reading],
     expected: int,
     state: mux[window::Aggregate],
@@ -91,14 +91,14 @@ fun[exp] collect(
     return seen;
 };
 
-fun[exp] run(): window::Aggregate = {
+pro[exp] run(): window::Aggregate = {
     var blank: window::Aggregate = window::empty();
     return execute([mov]blank);
 };
 
 // The aggregate arrives as a `mux[Aggregate]` handle so the same guarded value
 // can be reached from the collector and from the final snapshot.
-fun[exp] execute(state: mux[window::Aggregate]): window::Aggregate = {
+pro[exp] execute(state: mux[window::Aggregate]): window::Aggregate = {
     var readings: chn[sensors::Reading];
     var faults: chn[int];
     var beats: chn[int];
@@ -171,7 +171,7 @@ fun[exp] compose(
 
 // The one-shot result of the run. The eventual crosses a routine signature, so
 // its parent-scope lifetime `L` is spelled on both sides.
-fun[exp] describe(L: lif)(
+pro[exp] describe(L: lif)(
     count: int,
     centre: int,
     spread: int,

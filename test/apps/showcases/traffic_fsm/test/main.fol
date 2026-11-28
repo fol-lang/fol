@@ -2,7 +2,7 @@ use std: pkg = {"std"};
 use fsm: loc = {"../src"};
 
 // Checks a handful of transition-table facts and the fault path.
-fun[] expect(label: str, got: int, want: int): int = {
+pro[] expect(label: str, got: int, want: int): int = {
     when(got == want) {
         case(true) {
             std::io::echo_str("ok   " + label);
@@ -17,7 +17,7 @@ fun[] expect(label: str, got: int, want: int): int = {
     }
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var[mut] bad: int = 0;
 
     bad = bad + expect("red holds 3 ticks", fsm::table::hold_time(0), 3);

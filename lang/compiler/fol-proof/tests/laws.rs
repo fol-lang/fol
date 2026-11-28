@@ -1,0 +1,143 @@
+//! P6: lawful standards. Laws in `std` bodies become proof obligations of
+//! each conforming type, checked against the law instantiated at that type;
+//! the built-in `ord` and `eq` standards carry their laws for every built-in
+//! ordered type.
+
+mod common;
+mod rsupport;
+
+use fol_proof::front::{check, ProofOptions, ProofOutcome};
+
+fn run(rel: &str) -> ProofOutcome {
+    let path = rsupport::repo_root().join(rel);
+    let (input, lowered) = rsupport::front_path(&path).unwrap_or_else(|e| panic!("{rel}: {e}"));
+    let lowered = lowered.unwrap_or_else(|e| panic!("{rel} lowers: {e}"));
+    check(&input, Some(&lowered), &ProofOptions::default())
+}
+
+fn messages(out: &ProofOutcome) -> Vec<String> {
+    out.diagnostics
+        .iter()
+        .map(|d| format!("{}:{}: {}", d.line, d.column, d.error))
+        .collect()
+}
+
+#[test]
+fn every_law_is_certified_at_the_conforming_type() {
+    let out = run("test/proof/accept/lawful.fol");
+    assert!(out.is_ok(), "{:#?}", messages(&out));
+    for law in ["refl", "trans", "total"] {
+        let cert = format!("::Score::ord_like::{law}");
+        let v = out
+            .verdicts
+            .iter()
+            .find(|v| v.path.ends_with(&cert))
+            .unwrap_or_else(|| panic!("no obligation `{cert}`"));
+        assert!(v.accepted && v.theorem, "{v:?}");
+    }
+    assert!(
+        out.reflected.iter().any(|r| r.ends_with("::Score::le")),
+        "the receiver routine is reflected: {:?}",
+        out.reflected
+    );
+    let s = out.session.expect("a session");
+    s.recheck_fresh()
+        .expect("certificates re-check in a fresh kernel");
+}
+
+#[test]
+fn an_unproven_law_is_v1008_at_the_claim() {
+    let out = run("test/proof/reject/law_missing.fol");
+    let msgs = messages(&out);
+    assert_eq!(out.diagnostics.len(), 1, "{msgs:#?}");
+    let d = &out.diagnostics[0];
+    assert_eq!(d.error.code(), "V1008", "{msgs:#?}");
+    assert_eq!((d.line, d.column), (10, 5), "{msgs:#?}");
+    assert!(d.error.message().contains("thm (Cell)nonneg"), "{msgs:#?}");
+}
+
+#[test]
+fn a_proof_of_another_statement_is_refused_by_the_kernel() {
+    let out = run("test/proof/reject/law_mismatch.fol");
+    let msgs = messages(&out);
+    assert_eq!(out.diagnostics.len(), 1, "{msgs:#?}");
+    let e = &out.diagnostics[0].error;
+    assert_eq!(e.code(), "V1008", "{msgs:#?}");
+    assert!(e.message().contains("r0 <= 1"), "{msgs:#?}");
+    assert!(
+        out.verdicts
+            .iter()
+            .any(|v| v.path.ends_with("::Cell::pos::nonneg") && !v.accepted),
+        "{:?}",
+        out.verdicts
+    );
+}
+
+#[test]
+fn a_false_law_fails_with_its_goal() {
+    let out = run("test/proof/reject/law_false.fol");
+    let msgs = messages(&out);
+    assert_eq!(out.diagnostics.len(), 1, "{msgs:#?}");
+    let e = &out.diagnostics[0].error;
+    assert_eq!(e.code(), "V1004", "{msgs:#?}");
+    assert!(e.message().contains("|- "), "{msgs:#?}");
+}
+
+/// The four `ord` laws and the three `eq` laws at each built-in type,
+/// through the standards' own projections.
+#[test]
+fn the_builtin_standards_carry_their_laws() {
+    let mut text = String::from("(namespace builtin)\n");
+    for t in ["nat", "big", "int", "bol", "chr", "str"] {
+        text.push_str(&format!(
+            "(thm refl_{t} () ((a {t})) (<= a a) (qed (ord::refl a)))
+(thm antisymm_{t} () ((a {t}) (b {t})) (-> (<= a b) (<= b a) (== a b))
+  (fix h1 h2) (rew (ord::antisymm a b h1 h2)))
+(thm trans_{t} () ((a {t}) (b {t}) (c {t})) (-> (<= a b) (<= b c) (<= a c))
+  (fix h1 h2) (qed (ord::trans a b c h1 h2)))
+(thm total_{t} () ((a {t}) (b {t})) (or (<= a b) (<= b a)) (qed (ord::total a b)))
+"
+        ));
+    }
+    for t in ["nat", "big", "int", "bol", "chr", "str"] {
+        text.push_str(&format!(
+            "(thm beq_refl_{t} () ((a {t})) (== (eqs::beq a a) true) (qed (eqs::refl a)))
+(thm beq_symm_{t} () ((a {t}) (b {t})) (-> (== (eqs::beq a b) true) (== (eqs::beq b a) true))
+  (fix h) (qed (eqs::symm a b h)))
+(thm beq_trans_{t} () ((a {t}) (b {t}) (c {t}))
+  (-> (== (eqs::beq a b) true) (== (eqs::beq b c) true) (== (eqs::beq a c) true))
+  (fix h1 h2) (qed (eqs::trans a b c h1 h2)))
+"
+        ));
+    }
+    text.push_str(
+        "(thm generic_antisymm ((T ord)) ((a T) (b T)) (-> (<= a b) (<= b a) (== a b))
+  (fix h1 h2) (qed (ord::antisymm a b h1 h2)))
+(thm generic_total ((T ord)) ((a T) (b T)) (or (<= a b) (<= b a)) (qed (ord::total a b)))
+",
+    );
+    let (s, r) = common::check_text("builtin_laws", &text);
+    common::assert_ok(&r);
+    s.recheck_fresh().expect("fresh kernel re-check");
+}
+
+/// `<=` on `bol`, `chr`, and `str` is the instance's order: closed facts are
+/// decided by evaluation, and false ones are refused.
+#[test]
+fn builtin_orders_decide_closed_facts() {
+    let (_, r) = common::check_text(
+        "builtin_closed",
+        r#"(thm bol_lt () () (<= false true) rfl)
+(thm str_lex () () (<= "ab" "b") rfl)
+(thm str_prefix () () (<= "ab" "abc") rfl)"#,
+    );
+    common::assert_ok(&r);
+    let (_, bad) = common::check_text(
+        "builtin_false",
+        r#"(thm bad ((T ord)) ((a T) (b T)) (<= a b) (qed (ord::refl a)))
+(thm bad_bol () () (<= true false) (qed (ord::refl true)))
+(thm bad_str () () (<= "b" "ab") rfl)"#,
+    );
+    assert!(bad.accepted.is_empty(), "{:?}", bad.accepted);
+    assert_eq!(bad.errors.len(), 3);
+}

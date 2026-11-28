@@ -1,6 +1,6 @@
 use std: pkg = {"std"};
 
-fun[] probe(fail: bol): int / int = {
+pro[] probe(fail: bol): int / int = {
     edf {
         std::io::echo_int(2);
     };
@@ -13,7 +13,7 @@ fun[] probe(fail: bol): int / int = {
     }
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var success: int = probe(false) || 9;
     var failure: int = probe(true) || 9;
     return success + failure - 9;

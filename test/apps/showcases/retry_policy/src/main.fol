@@ -157,7 +157,7 @@ pro[] print_chain(names: vec[str], pol: policy::Policy): non = {
     return;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var normal: policy::Policy = standard();
     var squeezed: policy::Policy = tight();
     var noisy: policy::Policy = jittery();
@@ -309,7 +309,7 @@ fun[] main(): int = {
     show(report::verdict("first attempt waits nothing", no_first_wait));
     show(report::verdict("worst case matches the curve", worst));
 
-    var all: bol = warm_ok and warm_cost and dead_spent and dead_cost
+    var passed: bol = warm_ok and warm_cost and dead_spent and dead_cost
     and sealed_fatal and sealed_free and garbled_fatal
     and cool_ok and cool_floor and cold_free
     and budget_stop and budget_cost and budget_edge
@@ -319,7 +319,7 @@ fun[] main(): int = {
     and policy_rejected and policy_accepted and invalid_run
     and capped and no_first_wait and worst;
 
-    when(all) {
+    when(passed) {
         case(true) {
             show("\nall checks passed\n");
             return 0;

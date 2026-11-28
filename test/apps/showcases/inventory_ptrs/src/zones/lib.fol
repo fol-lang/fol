@@ -66,7 +66,7 @@ fun[exp] bin_at(cell: ptr[shared, Zone], index: int): Bin = {
 // dock" (only the dock itself) or "the dock allocation is already gone", and
 // the two are deliberately not distinguished by the caller: both mean the
 // zone cannot route a putaway.
-fun[exp] dock_name(cell: ptr[shared, Zone]): str = {
+pro[exp] dock_name(cell: ptr[shared, Zone]): str = {
     var slot: opt ptr[weak, Zone] = ([drf]cell).dock;
     when(slot) {
         on(observer) { return revive_name(observer); }
@@ -76,7 +76,7 @@ fun[exp] dock_name(cell: ptr[shared, Zone]): str = {
 
 // Upgrading is the only way to read through a weak handle, and it is fallible
 // by construction: `<collected>` means the dock allocation is already gone.
-fun[exp] revive_name(observer: ptr[weak, Zone]): str = {
+pro[exp] revive_name(observer: ptr[weak, Zone]): str = {
     var revived: opt[ptr[shared, Zone]] = [upg]observer;
     when(revived) {
         on(alive) { return ([drf]alive).name; }
@@ -191,7 +191,7 @@ fun[exp] zone_count(cell: ptr[shared, Zone], fuel: int): int = {
 
 // Builds the sample yard. Every `[ref]` here is one allocation; the order is
 // dock, then leaves, then racks, then aisles, then root.
-fun[exp] sample(bolt: catalog::Card, nut: catalog::Card, belt: catalog::Card): Yard = {
+pro[exp] sample(bolt: catalog::Card, nut: catalog::Card, belt: catalog::Card): Yard = {
     var dock_body: Zone = {
         name = "dock",
         bins = {},

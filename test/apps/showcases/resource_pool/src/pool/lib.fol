@@ -159,7 +159,7 @@ pro[exp] release_now(item: handle::Handle): non = {
 
 // `edf` fires only on a recoverable `report`, `dfr` on every exit. The audit
 // reports when the ledger is over its own limit.
-fun[exp] audit(used: int, limit: int): int / int = {
+pro[exp] audit(used: int, limit: int): int / int = {
     edf {
         std::io::echo_str("  audit: error path cleanup");
     };

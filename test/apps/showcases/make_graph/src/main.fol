@@ -106,7 +106,7 @@ fun[] contains(text: str, needle: str): bol = {
 
 // main.c: set the command-line macros, read the makefile, look for cycles,
 // then make the goal.
-fun[] drive(text: str, goal: str, domake: bol): table::Make = {
+pro[] drive(text: str, goal: str, domake: bol): table::Make = {
     var[mut] mk: table::Make = table::empty();
     // setmacro("$", "$") is what makes `$$` expand to a single dollar.
     [mut, bor]mk.set_macro("$", "$");
@@ -248,7 +248,7 @@ fun[] topological(mk: table::Make): bol = {
     return true;
 };
 
-fun[] expect(label: str, ok: bol): int = {
+pro[] expect(label: str, ok: bol): int = {
     when(ok) {
         case(true) {
             std::io::echo_str("  ok   " + label);
@@ -261,7 +261,7 @@ fun[] expect(label: str, ok: bol): int = {
     }
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var dir: str = work_dir();
     var wiped: int = std::os::shell("rm -rf " + dir + " && mkdir -p " + dir);
     var seeded: int = std::fs::write_file(dir + "/a.txt", "one\n");

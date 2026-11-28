@@ -10,14 +10,14 @@ an example of a wrapper doing real work.
 
 <!-- fol: fragment -->
 ```fol
-fun[exp] write(value: str): str
-fun[exp] write_err(value: str): str
-fun[exp] read_key(): int
-fun[exp] read_key_ms(timeout: int): int
-fun[exp] echo_int(value: int): int
-fun[exp] echo_str(value: str): str
-fun[exp] echo_bool(value: bol): bol
-fun[exp] echo_chr(value: chr): chr
+pro[exp] write(value: str): str
+pro[exp] write_err(value: str): str
+pro[exp] read_key(): int
+pro[exp] read_key_ms(timeout: int): int
+pro[exp] echo_int(value: int): int
+pro[exp] echo_str(value: str): str
+pro[exp] echo_bool(value: bol): bol
+pro[exp] echo_chr(value: chr): chr
 ```
 
 `write` adds no newline and flushes, and returns its argument unchanged so it
@@ -34,9 +34,9 @@ Whole-file access:
 
 <!-- fol: fragment -->
 ```fol
-fun[exp] read_file(path: str): str
-fun[exp] write_file(path: str, contents: str): int
-fun[exp] dir_list(path: str): str
+pro[exp] read_file(path: str): str
+pro[exp] write_file(path: str, contents: str): int
+pro[exp] dir_list(path: str): str
 ```
 
 `read_file` returns `""` for a missing file, an empty file, **and** a file that
@@ -60,17 +60,17 @@ con[exp] FROM_START: int = 0;
 con[exp] FROM_HERE: int = 1;
 con[exp] FROM_END: int = 2;
 
-fun[exp] open_read(path: str): int
-fun[exp] open_write(path: str): int
-fun[exp] open_append(path: str): int
-fun[exp] open_update(path: str): int
-fun[exp] read_chunk(handle: int, count: int): vec[int]
-fun[exp] write_chunk(handle: int, bytes: vec[int]): int
-fun[exp] write_text(handle: int, text: str): int
-fun[exp] seek(handle: int, offset: int, whence: int): int
-fun[exp] rewind(handle: int): int
-fun[exp] flush(handle: int): int
-fun[exp] close(handle: int): int
+pro[exp] open_read(path: str): int
+pro[exp] open_write(path: str): int
+pro[exp] open_append(path: str): int
+pro[exp] open_update(path: str): int
+pro[exp] read_chunk(handle: int, count: int): vec[int]
+pro[exp] write_chunk(handle: int, bytes: vec[int]): int
+pro[exp] write_text(handle: int, text: str): int
+pro[exp] seek(handle: int, offset: int, whence: int): int
+pro[exp] rewind(handle: int): int
+pro[exp] flush(handle: int): int
+pro[exp] close(handle: int): int
 ```
 
 A handle is an integer. The `open_*` routines exist because the underlying
@@ -99,7 +99,7 @@ typ[exp] Decoder: rec = { carry: vec[int], text: str };
 
 fun[exp] decoder(): Decoder
 fun[exp] feed(state: Decoder, chunk: vec[int]): Decoder
-fun[exp] read_streamed(path: str, chunk: int): str
+pro[exp] read_streamed(path: str, chunk: int): str
 ```
 
 `feed` returns the new state, whose `text` is what became decodable from that
@@ -116,14 +116,14 @@ Use it in preference to hand-rolling the loop.
 
 <!-- fol: fragment -->
 ```fol
-fun[exp] resolve(path: str): str
-fun[exp] temp_path(prefix: str): str
-fun[exp] write_atomic(path: str, contents: str): int
-fun[exp] make_link(target: str, link: str): int
-fun[exp] lock_exclusive(handle: int): int
-fun[exp] try_lock_exclusive(handle: int): int
-fun[exp] lock_shared(handle: int): int
-fun[exp] unlock(handle: int): int
+pro[exp] resolve(path: str): str
+pro[exp] temp_path(prefix: str): str
+pro[exp] write_atomic(path: str, contents: str): int
+pro[exp] make_link(target: str, link: str): int
+pro[exp] lock_exclusive(handle: int): int
+pro[exp] try_lock_exclusive(handle: int): int
+pro[exp] lock_shared(handle: int): int
+pro[exp] unlock(handle: int): int
 ```
 
 `resolve` asks the filesystem, so symlinks and `..` come out resolved as they
@@ -168,11 +168,11 @@ These read the reason afterwards:
 
 <!-- fol: fragment -->
 ```fol
-fun[exp] error(): str
-fun[exp] error_kind(): int
-fun[exp] failed(): bol
-fun[exp] not_found(): bol
-fun[exp] denied(): bol
+pro[exp] error(): str
+pro[exp] error_kind(): int
+pro[exp] failed(): bol
+pro[exp] not_found(): bol
+pro[exp] denied(): bol
 ```
 
 ```fol
@@ -197,13 +197,13 @@ text — the message is the operating system's wording, not a contract.
 
 <!-- fol: fragment -->
 ```fol
-fun[exp] arg_count(): int
-fun[exp] arg(index: int): str
-fun[exp] program(): str
-fun[exp] env(name: str): str
-fun[exp] set_env(name: str, value: str): int
-fun[exp] unset_env(name: str): int
-fun[exp] shell(command: str): int
+pro[exp] arg_count(): int
+pro[exp] arg(index: int): str
+pro[exp] program(): str
+pro[exp] env(name: str): str
+pro[exp] set_env(name: str, value: str): int
+pro[exp] unset_env(name: str): int
+pro[exp] shell(command: str): int
 ```
 
 `arg` excludes the program name, and an index past the end reads as `""`.
@@ -220,12 +220,12 @@ con[exp] SIGNAL_KILL: int = 0;
 con[exp] SIGNAL_TERM: int = 15;
 
 fun[exp] still_running(): int          // the -2 sentinel
-fun[exp] spawn(program: str, args: vec[str]): int
-fun[exp] child_id(handle: int): int
-fun[exp] child_status(handle: int): int
-fun[exp] child_running(handle: int): bol
-fun[exp] await_child(handle: int): int
-fun[exp] signal_child(handle: int, signum: int): int
+pro[exp] spawn(program: str, args: vec[str]): int
+pro[exp] child_id(handle: int): int
+pro[exp] child_status(handle: int): int
+pro[exp] child_running(handle: int): bol
+pro[exp] await_child(handle: int): int
+pro[exp] signal_child(handle: int, signum: int): int
 ```
 
 `shell` and the `run_*` intrinsics block until the child finishes. These do not,
@@ -290,9 +290,9 @@ without it.
 
 <!-- fol: fragment -->
 ```fol
-fun[exp] raw_mode(enable: bol): bol
-fun[exp] cols(): int
-fun[exp] rows(): int
+pro[exp] raw_mode(enable: bol): bol
+pro[exp] cols(): int
+pro[exp] rows(): int
 ```
 
 `cols` and `rows` report 80×24 when the size cannot be determined, so a
@@ -305,10 +305,10 @@ Column counts are **not** string lengths: pad with `.str_width(...)`, since
 
 <!-- fol: fragment -->
 ```fol
-fun[exp] now_ms(): int
-fun[exp] sleep_ms(ms: int): int
-fun[exp] local_offset(epoch_secs: int): int
-fun[exp] local_parts(epoch_secs: int): vec[int]
+pro[exp] now_ms(): int
+pro[exp] sleep_ms(ms: int): int
+pro[exp] local_offset(epoch_secs: int): int
+pro[exp] local_parts(epoch_secs: int): vec[int]
 ```
 
 `now_ms` is wall-clock, so it can jump backwards when the system clock is
@@ -331,17 +331,17 @@ force at that moment decides which.
 ```fol
 typ[exp] Counter: rec = { handle: int };
 
-fun[exp] counter(initial: int): Counter
-fun[exp] read(slot: Counter): int
-fun[exp] write(slot: Counter, value: int): int
-fun[exp] add(slot: Counter, delta: int): int
-fun[exp] next(slot: Counter): int
-fun[exp] compare_swap(slot: Counter, expected: int, desired: int): int
-fun[exp] swapped(slot: Counter, expected: int, desired: int): bol
-fun[exp] add_saturating(slot: Counter, delta: int, ceiling: int): int
-fun[exp] cores(): int
-fun[exp] this_thread(): int
-fun[exp] relax(): int
+pro[exp] counter(initial: int): Counter
+pro[exp] read(slot: Counter): int
+pro[exp] write(slot: Counter, value: int): int
+pro[exp] add(slot: Counter, delta: int): int
+pro[exp] next(slot: Counter): int
+pro[exp] compare_swap(slot: Counter, expected: int, desired: int): int
+pro[exp] swapped(slot: Counter, expected: int, desired: int): bol
+pro[exp] add_saturating(slot: Counter, delta: int, ceiling: int): int
+pro[exp] cores(): int
+pro[exp] this_thread(): int
+pro[exp] relax(): int
 ```
 
 A `Counter` is a **handle**, so copying it shares the count rather than

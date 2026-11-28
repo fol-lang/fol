@@ -13,7 +13,7 @@ fun[exp] empty(): Chain = {
 };
 
 // `var blockchain = [getGenesisBlock()];`
-fun[exp] booted(): Chain = {
+pro[exp] booted(): Chain = {
     var[mut] c: Chain = empty();
     var seated: bol = c.append(block::genesis());
     return c;

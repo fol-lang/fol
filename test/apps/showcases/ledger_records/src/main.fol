@@ -121,7 +121,7 @@ pro[] review(line: str): non = {
     return;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     show("ledger-records  ::  first month of trading");
     show("");
     print_journal();

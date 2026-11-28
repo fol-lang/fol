@@ -1,0 +1,14 @@
+// expect: Q1001
+// The head column `c` is bound by no positive goal, so its answers are not
+// drawn from any fact base.
+
+con parent: rel[str, str] = { { "albert", "bob" } };
+
+log unsafe_child(p, c: str) = {
+    parent(p, _);
+};
+
+pro[] main(): int = {
+    var yes: bol = unsafe_child("albert", "bob");
+    return 0;
+};

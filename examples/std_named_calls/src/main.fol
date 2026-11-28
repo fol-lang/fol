@@ -4,7 +4,7 @@ fun[] banner(prefix: str = "std", extras: ... str): str = {
     return prefix + extras[0] + extras[1];
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var parts: seq[str] = {"-ok", "-ready"};
     var text: str = banner(prefix = "host", ...parts);
     var shown: str = std::io::echo_str(text);

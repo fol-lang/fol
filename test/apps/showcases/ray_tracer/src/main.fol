@@ -130,7 +130,7 @@ fun[] near(left: flt, right: flt, tolerance: flt): bol = {
     return .flt_abs(left - right) < tolerance;
 };
 
-fun[] verdict(name: str, passed: bol): int = {
+pro[] verdict(name: str, passed: bol): int = {
     when(passed) {
         case(true) {
             std::io::write_err("  ok   " + name + "\n");
@@ -145,7 +145,7 @@ fun[] verdict(name: str, passed: bol): int = {
 
 // nums::root underpins every hit test and the gamma curve, so it is checked
 // against values known independently of this program.
-fun[] check_root(): int = {
+pro[] check_root(): int = {
     var failures: int = 0;
     failures = failures + verdict("root(2) == 1.4142135623730951",
         near(nums::root(2.0), 1.4142135623730951, 0.000000000001));
@@ -161,7 +161,7 @@ fun[] check_root(): int = {
 
 // The two conversions FOL does not have. MINSTD's opening sequence is published
 // and does not depend on anything here.
-fun[] check_numerics(): int = {
+pro[] check_numerics(): int = {
     var failures: int = 0;
     failures = failures + verdict("to_flt(2147483647) exact",
         nums::to_flt(2147483647) == 2147483647.0);
@@ -184,7 +184,7 @@ fun[] check_numerics(): int = {
 // sphere::hit on the axis, where the intersection is exact by hand: the ray
 // (0,0,0)->(0,0,-1) meets the front of the small ball at t = 0.5 with an
 // outward normal of (0,0,1), and the discriminant of the ground ball is 9999.
-fun[] check_geometry(): int = {
+pro[] check_geometry(): int = {
     var failures: int = 0;
     var world: vec[geom::Sphere] = scene();
     var forward: geom::Ray = {
@@ -222,7 +222,7 @@ fun[] check_geometry(): int = {
 // The sky gradient is closed form: a ray with unit y = 0 blends the two book
 // colours half and half, giving (0.75, 0.85, 1.0), which gamma and the byte
 // scale turn into 221 236 255.
-fun[] check_sky(): int = {
+pro[] check_sky(): int = {
     var failures: int = 0;
     var level: geom::Ray = { orig = geom::zero(), dir = geom::v3(0.0, 0.0, -1.0) };
     var color: geom::V3 = camera::sky(level);
@@ -240,7 +240,7 @@ fun[] check_sky(): int = {
 };
 
 // Depth zero gathers no light, and a black pixel writes as three zero bytes.
-fun[] check_depth_limit(): int = {
+pro[] check_depth_limit(): int = {
     var world: vec[geom::Sphere] = scene();
     var forward: geom::Ray = { orig = geom::zero(), dir = geom::v3(0.0, 0.0, -1.0) };
     var traced: camera::Traced = camera::ray_color(forward, 0, world, 12345);
@@ -251,7 +251,7 @@ fun[] check_depth_limit(): int = {
 // Rendered pixels. Per-pixel seeding makes these stable, so three of them are
 // pinned: sky at the top-left corner, the ball at the centre, and the ground
 // near the bottom.
-fun[] check_pixels(): int = {
+pro[] check_pixels(): int = {
     var failures: int = 0;
     var cam: camera::Camera = configured();
     var world: vec[geom::Sphere] = scene();
@@ -277,7 +277,7 @@ fun[] check_pixels(): int = {
     return failures;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var cam: camera::Camera = configured();
     camera::render(cam, scene());
 

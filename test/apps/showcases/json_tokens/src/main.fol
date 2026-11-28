@@ -140,7 +140,7 @@ fun visible(text: str): str = {
     return std::strn::replace(no_cr, std::strn::from_byte(10), "\\n");
 };
 
-fun expect_int(name: str, actual: int, expected: int): int = {
+pro expect_int(name: str, actual: int, expected: int): int = {
     when(actual == expected) {
         case(true) { return 0; }
         * {
@@ -152,7 +152,7 @@ fun expect_int(name: str, actual: int, expected: int): int = {
     }
 };
 
-fun expect_str(name: str, actual: str, expected: str): int = {
+pro expect_str(name: str, actual: str, expected: str): int = {
     when(actual == expected) {
         case(true) { return 0; }
         * {
@@ -174,7 +174,7 @@ fun verdict_of(result: int): str = {
 
 // One fixture: parse it, print what came out, then hold every observable the C
 // driver printed against the number it printed.
-fun exercise(item: suite::Case): int = {
+pro exercise(item: suite::Case): int = {
     var[mut] session: parser::Parser = parser::fresh(item.cap, item.dry);
     var length: int = .len(item.json);
     var result: int = session.run(item.json, length);
@@ -225,7 +225,7 @@ fun exercise(item: suite::Case): int = {
 
 // jsmn's documented two-call idiom: size the document with a null token array,
 // then parse for real into an array of exactly that many slots.
-fun sizing_demo(json: str): int = {
+pro sizing_demo(json: str): int = {
     var length: int = .len(json);
     var[mut] measure: parser::Parser = parser::fresh(0, true);
     var needed: int = measure.run(json, length);
@@ -248,7 +248,7 @@ fun sizing_demo(json: str): int = {
     return bad;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     std::io::echo_str("jsmn in FOL -- strict mode, parent links");
     std::io::echo_str("");
 

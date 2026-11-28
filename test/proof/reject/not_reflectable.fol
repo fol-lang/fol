@@ -1,0 +1,13 @@
+// expect: V1003
+// A theorem about a loop without a `[dec = m]` measure: reflection cannot
+// define the loop, so the theorem cannot mention the routine.
+
+fun[exp] count(n: int): int = {
+    var[mut] i: int = 0;
+    loop(i < n) {
+        i = i + 1;
+    };
+    return i;
+};
+
+thm count_zero: count(0) == 0 = prf { evl; };

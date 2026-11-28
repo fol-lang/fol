@@ -19,7 +19,7 @@ $(info Project: $(PROJECT_NAME))
 $(info Version: $(CURRENT_VERSION))
 $(info ------------------------------------------)
 
-.PHONY: build b compile c fmt f fmt-changed fmt-check lint run r test t test-network print-version tree tree-test tree-check book-check interop-check interop-locked test-interop test-build-actions test-native abi-check test-v4-c test-v4-c-import test-v4-c-handle test-v4-c-callback test-v4-c-out-record test-v4-c-versioned test-v4-c-jansson test-v4-c-math test-v4-c-buffer test-v4-doc-matrix test-v4-c-shapes test-v4-c-zlib test-v4-c-sqlite test-v4-c-lua test-v4-c-expat test-v4-linear test-v4-sanitize test-v4-sanitize-export test-v4-sanitize-import test-v4-c-platform test-v4-c-roundtrip test-v4-c-release verify verify-all help h clean docs release
+.PHONY: build b compile c fmt f fmt-changed fmt-check lint run r test t test-network test-kernel-corpus print-version tree tree-test tree-check book-check interop-check interop-locked test-interop test-build-actions test-native abi-check test-v4-c test-v4-c-import test-v4-c-handle test-v4-c-callback test-v4-c-out-record test-v4-c-versioned test-v4-c-jansson test-v4-c-math test-v4-c-buffer test-v4-doc-matrix test-v4-c-shapes test-v4-c-zlib test-v4-c-sqlite test-v4-c-lua test-v4-c-expat test-v4-linear test-v4-sanitize test-v4-sanitize-export test-v4-sanitize-import test-v4-c-platform test-v4-c-roundtrip test-v4-c-release test-logic test-kernel test-proof verify verify-all help h clean docs release
 
 # Resolved rather than hard-coded: NixOS has no /bin/bash, and the dev shell's
 # bash is the one every recipe expects.
@@ -158,6 +158,32 @@ test-v4-c:
 test-v4-c-import:
 	@cargo test -p fol --test v4_c_import -- --nocapture
 
+# The logicals gate: the 60,000-case differential suite (semi-naive against the
+# naive reference), the runtime cross-checks, and the end-to-end suite --
+# generated rule sets compiled by folc and answered against the reference --
+# with the compiled 10,000-edge transitive-closure budget, all in release. The
+# acceptance programs under test/logic run with `make test`.
+test-logic:
+	@set -eu; \
+		FOL_LOGIC_CASES=10000 cargo test --release -p fol-logic; \
+		cargo test --release -p fol-runtime --test logic -- --nocapture; \
+		FOL_LOGIC_E2E_CASES=40 cargo test --release -p fol --test v5_logic -- --nocapture
+
+# The proof-kernel gate: the core export accepted, one rejection per kernel
+# rule, fuzzed export text that never panics, and a dependency-free crate.
+test-kernel:
+	@cargo test -p fol-kernel
+
+# The prover gate: the core-tactic corpus, the same statements re-proved with
+# automation, the lia corpus with its false goals, and the negative corpus,
+# each accepted theorem re-checked in a fresh kernel; then the end-to-end
+# lane: proofs in `fol code check` and `build`, the acceptance and rejection
+# programs, `fol tool proof`, the erasure gate over every example, and the
+# Proofs chapter.
+test-proof:
+	@cargo test -p fol-proof
+	@cargo test --test integration -- v5_surface v5_acceptance the_proofs_chapter
+
 # The ASan/UBSan boundary lane, both directions, with leak detection on. Each
 # half has deliberate-violation controls and fails when it ran fewer tests than
 # it owns, so neither can pass by not running. Skips with a message when no
@@ -281,14 +307,20 @@ abi-check:
 test-network:
 	@cargo test -p fol --test integration -- $(TEST_ARGS) --ignored
 
+# The kernel's network corpus: Lean 4.29.1's core library (`Init`), exported by
+# lean4export, accepted end to end, and every Lean Kernel Arena export checked
+# with each bad one rejected. Downloads into FOL_KERNEL_LEAN_CACHE.
+test-kernel-corpus:
+	@cargo test --release -p fol-kernel --test lean_core -- --ignored --nocapture --test-threads 1
+
 print-version:
 	@echo $(CURRENT_VERSION)
 
 t: test
 
-verify: fmt-check lint test test-build-actions test-native abi-check test-v4-c test-v4-c-import test-v4-c-handle test-v4-c-callback test-v4-c-out-record test-v4-c-versioned test-v4-c-jansson test-v4-c-math test-v4-c-buffer test-v4-doc-matrix test-v4-c-shapes test-v4-c-zlib test-v4-c-sqlite test-v4-c-lua test-v4-c-expat test-v4-linear test-v4-sanitize test-v4-c-platform test-v4-c-roundtrip test-v4-c-release interop-check test-interop tree-check book-check
+verify: fmt-check lint test test-build-actions test-native abi-check test-v4-c test-v4-c-import test-v4-c-handle test-v4-c-callback test-v4-c-out-record test-v4-c-versioned test-v4-c-jansson test-v4-c-math test-v4-c-buffer test-v4-doc-matrix test-v4-c-shapes test-v4-c-zlib test-v4-c-sqlite test-v4-c-lua test-v4-c-expat test-v4-linear test-v4-sanitize test-v4-c-platform test-v4-c-roundtrip test-v4-c-release test-logic test-kernel test-proof interop-check test-interop tree-check book-check
 
-verify-all: verify test-network
+verify-all: verify test-network test-kernel-corpus
 
 help:
 	@echo
@@ -314,8 +346,12 @@ help:
 	@echo "  interop-check Verify the sibling lock and compile the H7 integration"
 	@echo "  interop-locked Require exact clean sibling revisions and remotes"
 	@echo "  test-interop Run the required Linux/GCC H7 link-and-run smoke"
+	@echo "  test-logic   Run the logicals differential, end-to-end, and closure-budget suites"
+	@echo "  test-kernel  Run the proof-kernel corpus, negative, and fuzz gate"
+	@echo "  test-proof   Run the prover's core, automation, lia, and negative corpora"
 	@echo "  test         Run tests"
 	@echo "  test-network Run the network-dependent ignored tests"
+	@echo "  test-kernel-corpus Check Lean's whole core export and the kernel arena (network)"
 	@echo "  verify       Run the complete non-mutating repository gate"
 	@echo "  verify-all   Run verify plus the network-dependent tests"
 	@echo "  docs         Build documentation in target/book (TYPE=mdbook|rustdoc)"

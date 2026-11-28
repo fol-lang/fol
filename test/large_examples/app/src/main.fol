@@ -12,7 +12,7 @@ use pipeline: pkg = {"pipeline"};
 // Collections integration
 // ---------------------------------------------------------------------------
 
-fun[] test_stack_operations(): int = {
+pro[] test_stack_operations(): int = {
     var s: collections::src::Stack = collections::src::stack_new("test-stack", 5);
     var s2: collections::src::Stack = collections::src::stack_push_safe(s, 10);
     var s3: collections::src::Stack = collections::src::stack_push_safe(s2, 20);
@@ -28,7 +28,7 @@ fun[] test_stack_operations(): int = {
     }
 };
 
-fun[] test_queue_operations(): int = {
+pro[] test_queue_operations(): int = {
     var q: collections::src::Queue = collections::src::queue_with_priority("urgent-tasks", 10, 8);
     var q2: collections::src::Queue = collections::src::queue_enqueue_safe(q, "deploy");
     var q3: collections::src::Queue = collections::src::queue_enqueue_safe(q2, "rollback");
@@ -43,7 +43,7 @@ fun[] test_queue_operations(): int = {
     }
 };
 
-fun[] test_registry_operations(): int = {
+pro[] test_registry_operations(): int = {
     var r: collections::src::Registry = collections::src::registry_new("settings", 50);
     var r2: collections::src::Registry = collections::src::registry_put_safe(r, "timeout", 30);
     var r3: collections::src::Registry = collections::src::registry_put_safe(r2, "retries", 5);
@@ -59,7 +59,7 @@ fun[] test_registry_operations(): int = {
     }
 };
 
-fun[] test_bucket_operations(): int = {
+pro[] test_bucket_operations(): int = {
     var b: collections::src::Bucket = collections::src::bucket_new("alerts", collections::src::PRIORITY_CRITICAL, 20);
     var b2: collections::src::Bucket = collections::src::bucket_add_safe(b, "disk-full");
     var b3: collections::src::Bucket = collections::src::bucket_add_safe(b2, "memory-high");
@@ -77,7 +77,7 @@ fun[] test_bucket_operations(): int = {
     }
 };
 
-fun[] test_scored_operations(): int = {
+pro[] test_scored_operations(): int = {
     var s1: collections::src::Scored = collections::src::scored_new("alpha", 95);
     var s2: collections::src::Scored = collections::src::scored_new("beta", 45);
     var s3: collections::src::Scored = collections::src::scored_invalidate(s2);
@@ -94,7 +94,7 @@ fun[] test_scored_operations(): int = {
     }
 };
 
-fun[] test_batch_operations(): int = {
+pro[] test_batch_operations(): int = {
     var b: collections::src::Batch = collections::src::batch_new(42, 3);
     var b2: collections::src::Batch = collections::src::batch_add_item(b, "data-chunk-1");
     var b3: collections::src::Batch = collections::src::batch_mark_done(b2);
@@ -111,7 +111,7 @@ fun[] test_batch_operations(): int = {
     }
 };
 
-fun[] test_span_operations(): int = {
+pro[] test_span_operations(): int = {
     var s1: collections::src::Span = collections::src::span_new(0, 100, "header");
     var s2: collections::src::Span = collections::src::span_new(50, 150, "body");
     var s3: collections::src::Span = collections::src::span_new(200, 200, "empty");
@@ -132,7 +132,7 @@ fun[] test_span_operations(): int = {
 // Validation integration
 // ---------------------------------------------------------------------------
 
-fun[] test_user_validation(): int = {
+pro[] test_user_validation(): int = {
     var good: validation::src::UserInput = validation::src::user_input("alice", "alice@example.com", 30, true);
     var bad_empty: validation::src::UserInput = validation::src::user_input("", "", 5, false);
     var bad_age: validation::src::UserInput = validation::src::user_input("bob", "bob@test.com", 200, true);
@@ -159,7 +159,7 @@ fun[] test_user_validation(): int = {
     }
 };
 
-fun[] test_config_validation(): int = {
+pro[] test_config_validation(): int = {
     var good: validation::src::ConfigInput = validation::src::config_input("localhost", 8080, 30, 100, false, "prod");
     var bad: validation::src::ConfigInput = validation::src::config_input("", 0, 0, 0, true, "");
 
@@ -175,7 +175,7 @@ fun[] test_config_validation(): int = {
     }
 };
 
-fun[] test_validators(): int = {
+pro[] test_validators(): int = {
     var v1: validation::src::Validator = validation::src::validator_new("test");
     var v2: validation::src::Validator = validation::src::validator_strict("strict");
     var v3: validation::src::Validator = validation::src::validator_disabled("off");
@@ -192,7 +192,7 @@ fun[] test_validators(): int = {
     }
 };
 
-fun[] test_field_errors(): int = {
+pro[] test_field_errors(): int = {
     var e1: validation::src::FieldError = validation::src::field_error_required("name");
     var e2: validation::src::FieldError = validation::src::field_error_warning("note", "unusual value");
     var e3: validation::src::FieldError = validation::src::field_error_critical("password", "exposed in logs");
@@ -213,7 +213,7 @@ fun[] test_field_errors(): int = {
 // Logger integration
 // ---------------------------------------------------------------------------
 
-fun[] test_logger_levels(): int = {
+pro[] test_logger_levels(): int = {
     var l1: logger::src::Logger = logger::src::logger_new("app");
     var l2: logger::src::Logger = logger::src::logger_debug("dev");
     var l3: logger::src::Logger = logger::src::logger_production("prod");
@@ -235,7 +235,7 @@ fun[] test_logger_levels(): int = {
     }
 };
 
-fun[] test_logger_output(): int = {
+pro[] test_logger_output(): int = {
     var l: logger::src::Logger = logger::src::logger_verbose("test");
     var info_len: int = logger::src::logger_info(l, "application started successfully");
     var warn_len: int = logger::src::logger_warn(l, "disk space running low");
@@ -253,7 +253,7 @@ fun[] test_logger_output(): int = {
     }
 };
 
-fun[] test_log_entries(): int = {
+pro[] test_log_entries(): int = {
     var e1: logger::src::LogEntry = logger::src::entry_new(logger::src::INFO, "startup", "main");
     var e2: logger::src::LogEntry = logger::src::entry_with_category(logger::src::ERROR, "timeout", "db", "network");
     var e3: logger::src::LogEntry = logger::src::entry_with_sequence(logger::src::WARN, "retry", "http", 7);
@@ -270,7 +270,7 @@ fun[] test_log_entries(): int = {
     }
 };
 
-fun[] test_log_filters(): int = {
+pro[] test_log_filters(): int = {
     var f1: logger::src::LogFilter = logger::src::filter_new(logger::src::INFO);
     var f2: logger::src::LogFilter = logger::src::filter_by_source(logger::src::WARN, "db");
     var f3: logger::src::LogFilter = logger::src::filter_all();
@@ -291,7 +291,7 @@ fun[] test_log_filters(): int = {
     }
 };
 
-fun[] test_log_sinks(): int = {
+pro[] test_log_sinks(): int = {
     var s1: logger::src::Sink = logger::src::sink_console("stdout");
     var s2: logger::src::Sink = logger::src::sink_file("app.log", logger::src::WARN);
     var s3: logger::src::Sink = logger::src::sink_buffer("test");
@@ -308,7 +308,7 @@ fun[] test_log_sinks(): int = {
     }
 };
 
-fun[] test_log_formatters(): int = {
+pro[] test_log_formatters(): int = {
     var f1: logger::src::Formatter = logger::src::formatter_plain();
     var f2: logger::src::Formatter = logger::src::formatter_json();
     var f3: logger::src::Formatter = logger::src::formatter_compact();
@@ -331,7 +331,7 @@ fun[] test_log_formatters(): int = {
 // Auth integration
 // ---------------------------------------------------------------------------
 
-fun[] test_auth_users(): int = {
+pro[] test_auth_users(): int = {
     var alice: auth::src::User = auth::src::user_new("alice", "alice@example.com", "Alice");
     var bob: auth::src::User = auth::src::user_guest("bob");
     var carol: auth::src::User = auth::src::user_admin("carol", "carol@example.com");
@@ -356,7 +356,7 @@ fun[] test_auth_users(): int = {
     }
 };
 
-fun[] test_auth_roles(): int = {
+pro[] test_auth_roles(): int = {
     var guest: auth::src::Role = auth::src::role_guest();
     var user: auth::src::Role = auth::src::role_user();
     var admin: auth::src::Role = auth::src::role_admin();
@@ -374,7 +374,7 @@ fun[] test_auth_roles(): int = {
     }
 };
 
-fun[] test_auth_sessions(): int = {
+pro[] test_auth_sessions(): int = {
     var s1: auth::src::Session = auth::src::session_new("sess-001", "alice", 1000, 2000, "10.0.0.1");
     var s2: auth::src::Session = auth::src::session_expire(s1);
     var s3: auth::src::Session = auth::src::session_revoke(s1);
@@ -392,7 +392,7 @@ fun[] test_auth_sessions(): int = {
     }
 };
 
-fun[] test_auth_tokens(): int = {
+pro[] test_auth_tokens(): int = {
     var t1: auth::src::Token = auth::src::token_access("abc123", 1000, 2000);
     var t2: auth::src::Token = auth::src::token_api("api789", 1000, "read:all");
     var t3: auth::src::Token = auth::src::token_revoke(t1);
@@ -409,7 +409,7 @@ fun[] test_auth_tokens(): int = {
     }
 };
 
-fun[] test_auth_access(): int = {
+pro[] test_auth_access(): int = {
     var admin: auth::src::User = auth::src::user_admin("admin", "admin@example.com");
     var guest: auth::src::User = auth::src::user_guest("visitor");
 
@@ -432,7 +432,7 @@ fun[] test_auth_access(): int = {
     }
 };
 
-fun[] test_auth_policies(): int = {
+pro[] test_auth_policies(): int = {
     var p1: auth::src::Policy = auth::src::policy_public("home", "/");
     var p2: auth::src::Policy = auth::src::policy_authenticated("dashboard", "/dashboard");
     var p3: auth::src::Policy = auth::src::policy_admin_only("admin", "/admin");
@@ -457,7 +457,7 @@ fun[] test_auth_policies(): int = {
 // Pipeline integration
 // ---------------------------------------------------------------------------
 
-fun[] test_pipeline_stages(): int = {
+pro[] test_pipeline_stages(): int = {
     var s1: pipeline::src::Stage = pipeline::src::stage_new("parse", pipeline::src::KIND_TRANSFORM);
     var s2: pipeline::src::Stage = pipeline::src::stage_critical("validate", pipeline::src::KIND_VALIDATE);
 
@@ -476,7 +476,7 @@ fun[] test_pipeline_stages(): int = {
     }
 };
 
-fun[] test_pipeline_orchestration(): int = {
+pro[] test_pipeline_orchestration(): int = {
     var p: pipeline::src::Pipeline = pipeline::src::pipeline_new("etl", 3);
     var started: pipeline::src::Pipeline = pipeline::src::pipeline_start(p);
     var stopped: pipeline::src::Pipeline = pipeline::src::pipeline_stop(started);
@@ -495,7 +495,7 @@ fun[] test_pipeline_orchestration(): int = {
     }
 };
 
-fun[] test_pipeline_transforms(): int = {
+pro[] test_pipeline_transforms(): int = {
     var t1: pipeline::src::Transform = pipeline::src::transform_map("normalize", "raw", "clean");
     var t2: pipeline::src::Transform = pipeline::src::transform_filter("remove-nulls", "value");
     var t3: pipeline::src::Transform = pipeline::src::transform_sort("order", "score");
@@ -513,7 +513,7 @@ fun[] test_pipeline_transforms(): int = {
     }
 };
 
-fun[] test_pipeline_jobs(): int = {
+pro[] test_pipeline_jobs(): int = {
     var j1: pipeline::src::Job = pipeline::src::job_new("j-001", "process", pipeline::src::JOB_NORMAL, 5000);
     var j2: pipeline::src::Job = pipeline::src::job_urgent("j-002", "alert", 100);
 
@@ -533,7 +533,7 @@ fun[] test_pipeline_jobs(): int = {
     }
 };
 
-fun[] test_pipeline_workers(): int = {
+pro[] test_pipeline_workers(): int = {
     var w1: pipeline::src::Worker = pipeline::src::worker_new("w-001", "alpha");
     var w2: pipeline::src::Worker = pipeline::src::worker_concurrent("w-002", "beta", 4);
     var assigned: pipeline::src::Worker = pipeline::src::worker_assign(w1, "job-1");
@@ -555,7 +555,7 @@ fun[] test_pipeline_workers(): int = {
 // Cross-library integration
 // ---------------------------------------------------------------------------
 
-fun[] test_validated_auth(): int = {
+pro[] test_validated_auth(): int = {
     var input: validation::src::UserInput = validation::src::user_input("admin", "admin@example.com", 35, true);
     var result: validation::src::ValidationResult = validation::src::validate_user_input(input);
 
@@ -573,7 +573,7 @@ fun[] test_validated_auth(): int = {
     }
 };
 
-fun[] test_logged_pipeline(): int = {
+pro[] test_logged_pipeline(): int = {
     var l: logger::src::Logger = logger::src::logger_new("pipeline");
 
     var stage: pipeline::src::Stage = pipeline::src::stage_new("process", pipeline::src::KIND_TRANSFORM);
@@ -592,7 +592,7 @@ fun[] test_logged_pipeline(): int = {
     }
 };
 
-fun[] test_monitored_registry(): int = {
+pro[] test_monitored_registry(): int = {
     var l: logger::src::Logger = logger::src::logger_debug("monitor");
     var reg: collections::src::Registry = collections::src::registry_new("config", 100);
 
@@ -615,7 +615,7 @@ fun[] test_monitored_registry(): int = {
 // Main — run all tests
 // ---------------------------------------------------------------------------
 
-fun[] main(): int = {
+pro[] main(): int = {
     // Collections tests
     var c1: int = test_stack_operations();
     var c2: int = test_queue_operations();

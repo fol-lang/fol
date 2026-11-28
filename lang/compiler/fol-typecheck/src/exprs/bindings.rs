@@ -87,9 +87,7 @@ pub(crate) fn type_binding_initializer(
         .is_some_and(|node| {
             matches!(
                 node,
-                AstNode::AnonymousFun { .. }
-                    | AstNode::AnonymousPro { .. }
-                    | AstNode::AnonymousLog { .. }
+                AstNode::AnonymousFun { .. } | AstNode::AnonymousPro { .. }
             )
         });
     let initializer_context = TypeContext {
@@ -130,8 +128,7 @@ pub(crate) fn type_binding_initializer(
                 .map(super::helpers::strip_comments)
                 .is_some_and(|node| match node {
                     AstNode::AnonymousFun { captures, .. }
-                    | AstNode::AnonymousPro { captures, .. }
-                    | AstNode::AnonymousLog { captures, .. } => captures.iter().any(|capture| {
+                    | AstNode::AnonymousPro { captures, .. } => captures.iter().any(|capture| {
                         capture.operation == Some(fol_parser::ast::OwnershipOption::Borrow)
                     }),
                     _ => false,
@@ -571,7 +568,10 @@ pub(crate) fn type_contains_eventual(typed: &TypedProgram, type_id: crate::Check
                 Some(CheckedType::Error { inner }) => {
                     inner.is_some_and(|inner| contains(typed, inner, visiting))
                 }
-                Some(CheckedType::Set { member_types }) => member_types
+                Some(CheckedType::Set { member_types })
+                | Some(CheckedType::Relation {
+                    columns: member_types,
+                }) => member_types
                     .iter()
                     .any(|member| contains(typed, *member, visiting)),
                 Some(CheckedType::Map {
@@ -1211,7 +1211,10 @@ fn ownership_moves_on_transfer_inner(
             | Some(CheckedType::Error { inner: Some(inner) }) => {
                 ownership_moves_on_transfer_inner(typed, *inner, visiting)
             }
-            Some(CheckedType::Set { member_types }) => member_types
+            Some(CheckedType::Set { member_types })
+            | Some(CheckedType::Relation {
+                columns: member_types,
+            }) => member_types
                 .iter()
                 .any(|member| ownership_moves_on_transfer_inner(typed, *member, visiting)),
             Some(CheckedType::Map {

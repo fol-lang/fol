@@ -12,7 +12,7 @@
 use std: pkg = {"std"};
 use sh: pkg = {"shape"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var square: sh::square_t = { side = 0 };
     sh::square_init([mut, bor]square, 5);
     var area: i32 = sh::shape_area([bor]square);

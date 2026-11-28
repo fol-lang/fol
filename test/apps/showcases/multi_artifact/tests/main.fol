@@ -5,7 +5,7 @@ use money: loc = {"../lib"};
 // routine: returning 0 passes, any nonzero value fails the run, so each check
 // bumps a failure counter and the entry returns it.
 
-fun[hid] expect_int(label: str, actual: int, expected: int): int = {
+pro[hid] expect_int(label: str, actual: int, expected: int): int = {
     when(.eq(actual, expected)) {
         case(true) { return 0; }
         * {
@@ -16,7 +16,7 @@ fun[hid] expect_int(label: str, actual: int, expected: int): int = {
     }
 };
 
-fun[hid] expect_str(label: str, actual: str, expected: str): int = {
+pro[hid] expect_str(label: str, actual: str, expected: str): int = {
     when(.eq(actual, expected)) {
         case(true) { return 0; }
         * {
@@ -26,7 +26,7 @@ fun[hid] expect_str(label: str, actual: str, expected: str): int = {
     }
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var failures: int = 0;
 
     failures = failures + expect_int("parse whole", money::parse_amount("1500.00"), 150000);

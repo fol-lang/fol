@@ -240,6 +240,8 @@ pub(crate) fn symbol_kind_label(kind: SymbolKind) -> &'static str {
         SymbolKind::Capture => "capture",
         SymbolKind::LoopBinder => "loop binder",
         SymbolKind::RollingBinder => "rolling binder",
+        SymbolKind::Theorem => "theorem",
+        SymbolKind::ClauseLabel => "clause label",
     }
 }
 

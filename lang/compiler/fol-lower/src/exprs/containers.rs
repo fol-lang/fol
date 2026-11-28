@@ -463,6 +463,52 @@ pub(crate) fn lower_container_literal(
                 elements,
             );
         }
+        if let Some(crate::LoweredType::Relation { columns }) = type_table.get(type_id) {
+            let columns = columns.clone();
+            let mut tuples = Vec::new();
+            for element in container_elements(elements) {
+                let values = if columns.len() == 1 {
+                    vec![element]
+                } else {
+                    match element {
+                        AstNode::ContainerLiteral { elements, .. } => container_elements(elements),
+                        _ => {
+                            return Err(LoweringError::with_kind(
+                                LoweringErrorKind::InvalidInput,
+                                "a relation tuple did not keep its tuple literal",
+                            ))
+                        }
+                    }
+                };
+                let mut tuple = Vec::with_capacity(values.len());
+                for (value, column) in values.into_iter().zip(&columns) {
+                    let lowered = lower_expression_expected(
+                        typed_package,
+                        type_table,
+                        checked_type_map,
+                        current_identity,
+                        decl_index,
+                        cursor,
+                        source_unit_id,
+                        scope_id,
+                        Some(*column),
+                        value,
+                    )?;
+                    tuple.push(lowered.local_id);
+                }
+                tuples.push(tuple);
+            }
+            let result_local = cursor.allocate_local(type_id, None);
+            cursor.push_instr(
+                Some(result_local),
+                LoweredInstrKind::ConstructRelation { type_id, tuples },
+            )?;
+            return Ok(LoweredValue {
+                local_id: result_local,
+                type_id,
+                recoverable_error_type: None,
+            });
+        }
     }
 
     let container_kind =

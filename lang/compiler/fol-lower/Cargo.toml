@@ -11,6 +11,7 @@ path = "src/lib.rs"
 [dependencies]
 fol-diagnostics = { path = "../fol-diagnostics" }
 fol-intrinsics = { path = "../fol-intrinsics" }
+fol-logic = { path = "../fol-logic" }
 fol-parser = { path = "../fol-parser" }
 fol-abi = { path = "../fol-abi" }
 fol-types = { path = "../fol-types" }

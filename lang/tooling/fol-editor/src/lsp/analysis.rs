@@ -125,6 +125,7 @@ pub(super) fn analyze_document_semantics(
             resolved_workspace: None,
             typed_workspace: None,
             c_imports: Vec::new(),
+            proof_input: None,
         });
     }
 
@@ -157,6 +158,7 @@ pub(super) fn analyze_document_semantics(
                 resolved_workspace: None,
                 typed_workspace: None,
                 c_imports: Vec::new(),
+                proof_input: None,
             });
         }
         if !parser_diags.is_empty() {
@@ -184,6 +186,7 @@ pub(super) fn analyze_document_semantics(
                     resolved_workspace: None,
                     typed_workspace: None,
                     c_imports: Vec::new(),
+                    proof_input: None,
                 });
             }
         }
@@ -225,6 +228,7 @@ pub(super) fn analyze_document_semantics(
                     resolved_workspace: None,
                     typed_workspace: None,
                     c_imports: Vec::new(),
+                    proof_input: None,
                 });
             }
         };
@@ -276,6 +280,7 @@ pub(super) fn analyze_document_semantics(
                     resolved_workspace: None,
                     typed_workspace: None,
                     c_imports: Vec::new(),
+                    proof_input: None,
                 });
             }
         };
@@ -290,6 +295,7 @@ pub(super) fn analyze_document_semantics(
         .with_c_imports(c_imports.clone());
         #[cfg(test)]
         TYPECHECK_WORKSPACE_CALLS.with(|cell| cell.set(cell.get() + 1));
+        let proof_input = super::proofs::collect_proof_input(&resolved);
         match typechecker.check_resolved_workspace(resolved.clone()) {
             Ok(typed_workspace) => Ok(SemanticSnapshot {
                 source_analysis_root: mapping.analysis_root.clone(),
@@ -306,6 +312,7 @@ pub(super) fn analyze_document_semantics(
                 resolved_workspace: Some(resolved),
                 typed_workspace: Some(typed_workspace),
                 c_imports,
+                proof_input,
             }),
             Err(errors) => {
                 let diagnostics = errors
@@ -335,6 +342,7 @@ pub(super) fn analyze_document_semantics(
                     resolved_workspace: Some(resolved),
                     typed_workspace: None,
                     c_imports,
+                    proof_input,
                 })
             }
         }
@@ -359,6 +367,7 @@ pub(super) fn analyze_document_semantics(
             resolved_workspace: None,
             typed_workspace: None,
             c_imports: Vec::new(),
+            proof_input: None,
         })
     }
 }

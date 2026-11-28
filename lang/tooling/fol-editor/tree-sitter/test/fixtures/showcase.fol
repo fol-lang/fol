@@ -63,7 +63,7 @@ fun[] loop_probe(flag: bol): int = {
     return 7;
 };
 
-fun[] final_score(flag: bol): int = {
+pro[] final_score(flag: bol): int = {
     var left: int = compare_intrinsics(safe_score(false));
     var right: int = branch_status(flag);
     var shell_value: int = shell_paths();
@@ -95,6 +95,6 @@ fun[] final_score(flag: bol): int = {
     }
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     return final_score(false);
 };

@@ -6,7 +6,7 @@ use token: loc = {"../token"};
 use lexer: loc = {"../lexer"};
 use eval: loc = {"../eval"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var failed = 0;
 
     failed = expect_value(failed, 1, "1 + 1", 2);
@@ -45,7 +45,7 @@ fun[] main(): int = {
     return failed;
 };
 
-fun expect_value(failed: int, number: int, text: str, want: int): int = {
+pro expect_value(failed: int, number: int, text: str, want: int): int = {
     var step = eval::run(text);
     when(step.fault != eval::fault_none()) {
         case(true) { return note(failed, number, text, "unexpected fault"); }
@@ -57,7 +57,7 @@ fun expect_value(failed: int, number: int, text: str, want: int): int = {
     }
 };
 
-fun expect_fault(failed: int, number: int, text: str, want: int): int = {
+pro expect_fault(failed: int, number: int, text: str, want: int): int = {
     var step = eval::run(text);
     when(step.fault == want) {
         case(true) { return failed; }
@@ -65,7 +65,7 @@ fun expect_fault(failed: int, number: int, text: str, want: int): int = {
     }
 };
 
-fun expect_int(failed: int, number: int, got: int, want: int): int = {
+pro expect_int(failed: int, number: int, got: int, want: int): int = {
     when(got == want) {
         case(true) { return failed; }
         * { return note(failed, number, "scanner", std::fmt::int_to_str(got)); }
@@ -73,7 +73,7 @@ fun expect_int(failed: int, number: int, got: int, want: int): int = {
 };
 
 // Report the mismatch and keep the number of the first failing case.
-fun note(failed: int, number: int, text: str, got: str): int = {
+pro note(failed: int, number: int, text: str, got: str): int = {
     complain(number, text, got);
     when(failed == 0) {
         case(true) { return number; }

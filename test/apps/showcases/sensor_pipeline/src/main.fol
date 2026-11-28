@@ -17,7 +17,7 @@ use sensors: loc = {"sensors"};
 use window: loc = {"window"};
 use pipeline: loc = {"pipeline"};
 
-fun[] expect(label: str, actual: int, wanted: int): int = {
+pro[] expect(label: str, actual: int, wanted: int): int = {
     if (actual == wanted) {
         std::io::echo_str("ok    " + label + " = " + std::fmt::int_to_str(actual));
         return 0;
@@ -28,7 +28,7 @@ fun[] expect(label: str, actual: int, wanted: int): int = {
 };
 
 // The sensor table, printed before the run so the numbers below have context.
-fun[] show_table(): non = {
+pro[] show_table(): non = {
     var[mut] index: int = 0;
     loop (index < sensors::sensor_count()) {
         var spec: sensors::Spec = sensors::spec_at(index);
@@ -43,7 +43,7 @@ fun[] show_table(): non = {
     return;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     std::io::echo_str("sensors:");
     show_table();
 

@@ -12,7 +12,7 @@ fun (IntIter)next(): int = {
     return 42;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var iter: IntIter = { seed = 0 };
     return std::io::echo_int(iter.next());
 };

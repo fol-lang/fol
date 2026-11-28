@@ -7,7 +7,7 @@ use kit: loc = {"../src"};
 // check reports its own name and adds one to the failure count. The entry
 // returns that count.
 
-fun check_int(name: str, actual: int, expected: int): int = {
+pro check_int(name: str, actual: int, expected: int): int = {
     when(actual == expected) {
         case(true) { return 0; }
         * {
@@ -19,7 +19,7 @@ fun check_int(name: str, actual: int, expected: int): int = {
     }
 };
 
-fun check_str(name: str, actual: str, expected: str): int = {
+pro check_str(name: str, actual: str, expected: str): int = {
     when(actual == expected) {
         case(true) { return 0; }
         * {
@@ -29,7 +29,7 @@ fun check_str(name: str, actual: str, expected: str): int = {
     }
 };
 
-fun check_bool(name: str, actual: bol, expected: bol): int = {
+pro check_bool(name: str, actual: bol, expected: bol): int = {
     when(actual == expected) {
         case(true) { return 0; }
         * {
@@ -40,7 +40,7 @@ fun check_bool(name: str, actual: bol, expected: bol): int = {
 };
 
 // Line splitting: a trailing newline must not open an empty final line.
-fun test_lines(): int = {
+pro test_lines(): int = {
     var failures: int = 0;
     failures = failures + check_int("line_count/no-trailing", kit::line_count("a\nb"), 2);
     failures = failures + check_int("line_count/trailing", kit::line_count("a\nb\n"), 2);
@@ -52,7 +52,7 @@ fun test_lines(): int = {
 };
 
 // Key and value extraction, including the surrounding whitespace.
-fun test_split(): int = {
+pro test_split(): int = {
     var failures: int = 0;
     failures = failures + check_str("key_of/spaced", kit::key_of("  port  =  80 "), "port");
     failures = failures + check_str("value_of/spaced", kit::value_of("  port  =  80 "), "80");
@@ -62,7 +62,7 @@ fun test_split(): int = {
 };
 
 // The rules themselves, checked through the finding each one produces.
-fun test_rules(): int = {
+pro test_rules(): int = {
     var failures: int = 0;
     var document: str = "host = h\nport = eighty\nnope = 1\nhost = again\nbare\n";
 
@@ -78,7 +78,7 @@ fun test_rules(): int = {
     return failures;
 };
 
-fun test_document_rules(): int = {
+pro test_document_rules(): int = {
     var failures: int = 0;
     var complete: str = "host = h\nport = 80\n";
     var partial: str = "host = h\n";
@@ -95,7 +95,7 @@ fun test_document_rules(): int = {
     return failures;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var failures: int = 0;
     failures = failures + test_lines();
     failures = failures + test_split();

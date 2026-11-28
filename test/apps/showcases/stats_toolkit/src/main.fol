@@ -91,7 +91,7 @@ pro[] show_thresholds(): non = {
     return;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     std::io::echo_str("== stats_toolkit ==");
     show_raw();
     show_sorted();

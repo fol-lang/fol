@@ -1639,12 +1639,12 @@ fn lsp_server_completes_only_mutex_methods_after_mutex_receivers() {
         &uri,
         concat!(
             "typ Counter: rec = { value: int };\n",
-            "fun[] update(counter: mux[Counter]): int = {\n",
+            "pro[] update(counter: mux[Counter]): int = {\n",
             "    counter.<|>lock();\n",
             "    counter.unlock();\n",
             "    return 0;\n",
             "};\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var counter: Counter = { value = 0 };\n",
             "    return update([mov]counter);\n",
             "};\n",
@@ -1838,7 +1838,7 @@ fn lsp_server_tracks_channel_receiver_completion_lifecycle() {
         &root,
         &uri,
         concat!(
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var channel: chn[int];\n",
             "    var sent: err[int] = 4 | channel[tx];\n",
             "    var first: opt[int] = channel[rx];\n",
@@ -1857,7 +1857,7 @@ fn lsp_server_tracks_channel_lifecycle_by_resolved_binding() {
         &root,
         &uri,
         concat!(
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var channel: chn[int];\n",
             "    var outer_value: opt[int] = channel[rx];\n",
             "    {\n",

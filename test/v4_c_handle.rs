@@ -424,7 +424,7 @@ const ADDRESS_OVERLAY: &str = "version = 1\n\n\
     [routine.widget_live]\nerror = \"infallible\"\n";
 const ADDRESS_PROGRAM: &str = "use std: pkg = {\"std\"};\n\
     use wid: pkg = {\"widget\"};\n\n\
-    fun[] main(): int = {\n\
+    pro[] main(): int = {\n\
     \x20   var alg: wid::algorithm = wid::default_algorithm();\n\
     \x20   var item: wid::widget = wid::widget_make([bor]alg, 21);\n\
     \x20   var value: int[32] = wid::widget_value([bor]item);\n\

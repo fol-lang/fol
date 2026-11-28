@@ -20,7 +20,7 @@ fun drive(T: Holder[int])(box: T): int = {
     return box.fetch();
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var cell: Cell = { value = 7 };
     return std::io::echo_int(drive(cell));
 };

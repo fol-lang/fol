@@ -1,0 +1,16 @@
+// expect: V1008
+// `Cell` claims `pos`, whose law `nonneg` has no default proof, and proves
+// nothing: the obligation is unproven.
+
+std pos: pro = {
+    fun size(): int;
+    thm nonneg: self.size() >= 0;
+};
+
+typ Cell()(pos): rec = {
+    var v: int;
+};
+
+fun (Cell)size(): int = {
+    return 0;
+};

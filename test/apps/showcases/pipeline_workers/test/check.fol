@@ -6,7 +6,7 @@
 use std: pkg = {"std"};
 use coordinator: loc = {"../src/coordinator"};
 
-fun[] expect(label: str, actual: int, wanted: int): int = {
+pro[] expect(label: str, actual: int, wanted: int): int = {
     var[mut] failures: int = 0;
     when (actual == wanted) {
         * {
@@ -28,7 +28,7 @@ fun[] expect(label: str, actual: int, wanted: int): int = {
     return failures;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var totals: coordinator::Tally = coordinator::run_batch(3);
     var[mut] failures: int = 0;
     failures = failures + expect("workers started", totals.started, 3);

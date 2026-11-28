@@ -33,7 +33,7 @@ typ Exit: ent = {
     var REFUSED: int = 6;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var command: args::Command = args::parse();
     when(args::failed(command)) {
         case(true) { return complain("taskbook: " + command.problem + "\n" + args::usage(), Exit.USAGE); }
@@ -58,15 +58,15 @@ fun[] main(): int = {
 
 // A missing store is an empty book, not a failure: `taskbook add` on a fresh
 // machine has to work. Only a write that fails is an I/O error.
-fun load(path: str): str = {
+pro load(path: str): str = {
     return std::fs::read_file(path);
 };
 
-fun save(path: str, doc: str): int = {
+pro save(path: str, doc: str): int = {
     return std::fs::write_file(path, doc);
 };
 
-fun complain(message: str, status: int): int = {
+pro complain(message: str, status: int): int = {
     std::io::write_err(message);
     return status;
 };
@@ -82,7 +82,7 @@ fun status_for(verdict: int): int = {
     }
 };
 
-fun commit(command: args::Command, change: kit::Change, verb: str): int = {
+pro commit(command: args::Command, change: kit::Change, verb: str): int = {
     when(change.verdict == kit::Verdict.OK) {
         case(true) { }
         * { return complain("taskbook: " + change.detail + "\n", status_for(change.verdict)); }
@@ -95,12 +95,12 @@ fun commit(command: args::Command, change: kit::Change, verb: str): int = {
     return Exit.OK;
 };
 
-fun add(command: args::Command): int = {
+pro add(command: args::Command): int = {
     var doc: str = load(command.path);
     return commit(command, kit::add(doc, command.title, command.tags, command.priority), "added");
 };
 
-fun remove(command: args::Command): int = {
+pro remove(command: args::Command): int = {
     var doc: str = load(command.path);
     var gone: kit::entry::Task = kit::book::find(doc, command.id);
     var change: kit::Change = kit::drop(doc, command.id);
@@ -116,7 +116,7 @@ fun remove(command: args::Command): int = {
     return Exit.OK;
 };
 
-fun reprioritise(command: args::Command): int = {
+pro reprioritise(command: args::Command): int = {
     var doc: str = load(command.path);
     return commit(command, kit::set_priority(doc, command.id, command.priority), "reprioritised");
 };
@@ -129,14 +129,14 @@ fun target_state(verb: str): int = {
     }
 };
 
-fun transition(command: args::Command): int = {
+pro transition(command: args::Command): int = {
     var doc: str = load(command.path);
     return commit(command, kit::move_to(doc, command.id, target_state(command.verb)), command.verb + "ed");
 };
 
 // An empty listing is reported through the status, the way `grep` does it, so
 // `taskbook list --tag urgent || echo clear` works.
-fun list(command: args::Command): int = {
+pro list(command: args::Command): int = {
     var doc: str = load(command.path);
     var shown: str = kit::view(doc, command.state, command.tags);
     when(kit::book::count(shown) == 0) {
@@ -150,13 +150,13 @@ fun list(command: args::Command): int = {
     return Exit.OK;
 };
 
-fun stats(command: args::Command): int = {
+pro stats(command: args::Command): int = {
     var doc: str = load(command.path);
     std::io::write(view::summary(kit::book::survey(doc)));
     return Exit.OK;
 };
 
-fun judge(name: str, ok: bol): int = {
+pro judge(name: str, ok: bol): int = {
     when(ok) {
         case(true) {
             std::io::write("  ok    " + name + "\n");
@@ -169,7 +169,7 @@ fun judge(name: str, ok: bol): int = {
     }
 };
 
-fun demo_path(): str = {
+pro demo_path(): str = {
     var root: str = std::os::env("TMPDIR");
     when(.len(root) == 0) {
         case(true) { return "/tmp/taskbook-demo.tasks"; }
@@ -179,7 +179,7 @@ fun demo_path(): str = {
 
 // The library's own behaviour suite. Pure: it never touches a file, so a
 // failure here is a workflow bug and never an environment one.
-fun selfcheck(): int = {
+pro selfcheck(): int = {
     var failures: int = checks::run_all();
     when(failures == 0) {
         case(true) { return Exit.OK; }
@@ -191,7 +191,7 @@ fun selfcheck(): int = {
 // checking every answer against the value the workflow is supposed to produce.
 // `check` proves the logic; `demo` proves the logic survives a round trip
 // through a real file.
-fun demo(): int = {
+pro demo(): int = {
     var suite: int = selfcheck();
     when(suite != Exit.OK) {
         case(true) { return suite; }

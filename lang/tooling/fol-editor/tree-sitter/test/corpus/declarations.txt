@@ -18,8 +18,8 @@ fun load(path: str): str / str = {
 pro apply(path: str): str = {
     return path;
 };
-log ready(): bol = {
-    return true;
+log ready(flag: bol) = {
+    flag;
 };
 fun (Rect)area(): int = {
     return self.width;
@@ -130,16 +130,16 @@ fun (Box[T])unwrap(T)(fallback: T): T = {
   (log_decl
     (plain_log_decl
       (identifier)
-      (params)
-      (return_type
-        (type_expr
-          (identifier)))
-      (block
-        (stmt
-          (return_stmt
-            (expr
-              (expr_atom
-                (boolean_literal))))))))
+      (params
+        (param
+          (identifier)
+          (type_expr
+            (identifier))))
+      (log_body
+        (log_clause
+          (expr
+            (expr_atom
+              (identifier)))))))
   (fun_decl
     (method_decl
       (receiver

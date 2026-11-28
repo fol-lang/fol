@@ -25,7 +25,7 @@ fun[] bracket(): shape::Tri = {
     return { base = 120.0, leg = 100.0 };
 };
 
-fun[] banner(title: str): non = {
+pro[] banner(title: str): non = {
     std::io::echo_str("");
     std::io::echo_str(title);
     return;
@@ -55,7 +55,7 @@ fun[] produced(): collection::Trio[shape::Metrics] = {
     };
 };
 
-fun[] show_trio(trio: collection::Trio[shape::Metrics]): non = {
+pro[] show_trio(trio: collection::Trio[shape::Metrics]): non = {
     // A routine value turns each measurement into its printed row; `map_trio`
     // applies it slot by slot and hands back a `Trio[str]`.
     var as_row: {fun (item: shape::Metrics): str} = fun(item: shape::Metrics)[]: str = {
@@ -69,7 +69,7 @@ fun[] show_trio(trio: collection::Trio[shape::Metrics]): non = {
 };
 
 // `cutsheet check` runs the self-checks instead of printing the sheet.
-fun[] wants_check(): bol = {
+pro[] wants_check(): bol = {
     var index: int = 0;
     var count: int = std::os::arg_count();
     loop (index < count) {
@@ -82,7 +82,7 @@ fun[] wants_check(): bol = {
     return false;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     when(wants_check()) {
         case(true) { return checks::run_all(); }
         * { }

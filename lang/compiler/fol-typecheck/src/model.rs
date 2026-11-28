@@ -56,6 +56,9 @@ pub struct TypedSymbol {
     /// Parameter positions that perform a receive through `c[rx]`. Direct
     /// spawn rejects these routines so the owning receiver stays single.
     pub channel_receiver_params: BTreeSet<usize>,
+    /// A routine that may perform effects: a `pro`, or a C import. Calling one
+    /// from a `fun` is an effect.
+    pub is_procedure: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -293,6 +296,7 @@ pub struct TypedProgram {
     /// including parameters filled by omitted defaults.
     call_signatures: BTreeMap<SyntaxNodeId, RoutineType>,
     constraint_call_sites: std::collections::BTreeSet<SyntaxNodeId>,
+    procedure_invokes: std::collections::BTreeSet<SyntaxNodeId>,
     record_layouts: BTreeMap<CheckedTypeId, Vec<RecordFieldLayout>>,
     entry_layouts: BTreeMap<CheckedTypeId, Vec<EntryVariantLayout>>,
     /// Generic instantiations whose structural shape is currently being
@@ -314,6 +318,8 @@ pub struct TypedProgram {
     deferred_binding_uses: BTreeMap<SymbolId, Vec<DeferredBindingUse>>,
     task_borrowed_bindings: BTreeMap<SymbolId, Vec<TaskBorrow>>,
     bor_env_closures: BTreeSet<SymbolId>,
+    /// Symbols of ghost and proof declarations, which exec typechecking skips.
+    erased_symbols: BTreeSet<SymbolId>,
     /// Bindings whose ownership was transferred into a `dfr`/`edf` environment
     /// by a `[mov]` capture. The delayed block runs in-frame at scope exit, so
     /// the value never leaves the routine: its finalizer still runs here, after
@@ -337,6 +343,12 @@ pub struct TypedProgram {
     /// `fin_types` because the two are opposites -- `fin` is consumed at most
     /// once and implicitly, `lin` exactly once and explicitly.
     lin_types: std::collections::BTreeSet<CheckedTypeId>,
+    /// The header of every exec `log`, by its routine symbol.
+    log_signatures: BTreeMap<SymbolId, crate::logic::LogSignature>,
+    /// Relation queries from ordinary code, by call syntax.
+    logic_queries: BTreeMap<SyntaxNodeId, crate::logic::TypedLogicQuery>,
+    /// The package's rule sets as checked rule IR, once every clause checked.
+    logic: Option<crate::logic::TypedLogic>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -421,6 +433,11 @@ impl TypedWorkspace {
 
     pub fn package_count(&self) -> usize {
         self.packages.len()
+    }
+
+    /// The checked rule IR of one package's exec `log` declarations.
+    pub fn logic(&self, identity: &PackageIdentity) -> Option<&crate::logic::TypedLogic> {
+        self.packages.get(identity)?.program.logic()
     }
 }
 
@@ -722,6 +739,17 @@ impl TypedProgram {
         self.bor_env_closures.contains(&symbol)
     }
 
+    /// Mark `symbol` as declared by a ghost or proof declaration.
+    pub(crate) fn mark_erased_symbol(&mut self, symbol: SymbolId) {
+        self.erased_symbols.insert(symbol);
+    }
+
+    /// Whether `symbol` was declared by a ghost or proof declaration, which
+    /// carries no exec type.
+    pub fn is_erased_symbol(&self, symbol: SymbolId) -> bool {
+        self.erased_symbols.contains(&symbol)
+    }
+
     /// Record that a `[mov]` capture handed `symbol` to a `dfr`/`edf`
     /// environment. The block replays in-frame, so lowering keeps the
     /// scope-exit finalizer for the binding instead of treating the move as a
@@ -866,7 +894,10 @@ impl TypedProgram {
                     | crate::CheckedType::Sequence { element_type },
                 ) => resolve(program, *element_type, depth + 1),
                 Some(crate::CheckedType::Optional { inner }) => resolve(program, *inner, depth + 1),
-                Some(crate::CheckedType::Set { member_types }) => member_types
+                Some(crate::CheckedType::Set { member_types })
+                | Some(crate::CheckedType::Relation {
+                    columns: member_types,
+                }) => member_types
                     .iter()
                     .any(|member| resolve(program, *member, depth + 1)),
                 Some(crate::CheckedType::Map {
@@ -1157,6 +1188,7 @@ impl TypedProgram {
                         is_mutex_guard: false,
                         is_channel_sender_capture: false,
                         channel_receiver_params: BTreeSet::new(),
+                        is_procedure: false,
                     },
                 )
             })
@@ -1211,6 +1243,7 @@ impl TypedProgram {
             method_call_targets: BTreeMap::new(),
             call_signatures: BTreeMap::new(),
             constraint_call_sites: std::collections::BTreeSet::new(),
+            procedure_invokes: std::collections::BTreeSet::new(),
             record_layouts: BTreeMap::new(),
             entry_layouts: BTreeMap::new(),
             moved_bindings: BTreeMap::new(),
@@ -1227,13 +1260,59 @@ impl TypedProgram {
             deferred_binding_uses: BTreeMap::new(),
             task_borrowed_bindings: BTreeMap::new(),
             bor_env_closures: BTreeSet::new(),
+            erased_symbols: BTreeSet::new(),
             deferred_owned_bindings: BTreeSet::new(),
             deferred_transfer_conflict: None,
             capability_claims: BTreeMap::new(),
             generic_capability_constraints: BTreeMap::new(),
             fin_types: std::collections::BTreeSet::new(),
             lin_types: std::collections::BTreeSet::new(),
+            log_signatures: BTreeMap::new(),
+            logic_queries: BTreeMap::new(),
+            logic: None,
         }
+    }
+
+    pub(crate) fn record_log_signature(
+        &mut self,
+        symbol: SymbolId,
+        signature: crate::logic::LogSignature,
+    ) {
+        self.log_signatures.insert(symbol, signature);
+    }
+
+    /// The header of the exec `log` declared as `symbol`.
+    pub fn log_signature(&self, symbol: SymbolId) -> Option<&crate::logic::LogSignature> {
+        self.log_signatures.get(&symbol)
+    }
+
+    pub fn log_signatures(&self) -> impl Iterator<Item = (SymbolId, &crate::logic::LogSignature)> {
+        self.log_signatures
+            .iter()
+            .map(|(symbol, signature)| (*symbol, signature))
+    }
+
+    pub(crate) fn record_logic_query(
+        &mut self,
+        syntax_id: SyntaxNodeId,
+        query: crate::logic::TypedLogicQuery,
+    ) {
+        self.logic_queries.insert(syntax_id, query);
+    }
+
+    /// The relation query at a call site, when the call is one.
+    pub fn logic_query(&self, syntax_id: SyntaxNodeId) -> Option<&crate::logic::TypedLogicQuery> {
+        self.logic_queries.get(&syntax_id)
+    }
+
+    pub(crate) fn set_logic(&mut self, logic: crate::logic::TypedLogic) {
+        self.logic = Some(logic);
+    }
+
+    /// The package's rule sets as the checked rule IR (`fol_logic`), or
+    /// `None` when the package declares no exec `log`.
+    pub fn logic(&self) -> Option<&crate::logic::TypedLogic> {
+        self.logic.as_ref()
     }
 
     /// Store the ordered field layout (with defaults) for a record type. Keyed
@@ -1299,6 +1378,15 @@ impl TypedProgram {
     /// after monomorphization.
     pub fn is_constraint_call_site(&self, syntax_id: SyntaxNodeId) -> bool {
         self.constraint_call_sites.contains(&syntax_id)
+    }
+
+    /// Record an invocation of a `{pro ...}` value, keyed by its callee anchor.
+    pub(crate) fn record_procedure_invoke(&mut self, callee: SyntaxNodeId) {
+        self.procedure_invokes.insert(callee);
+    }
+
+    pub(crate) fn is_procedure_invoke(&self, callee: SyntaxNodeId) -> bool {
+        self.procedure_invokes.contains(&callee)
     }
 
     pub fn method_call_targets(&self) -> impl Iterator<Item = (SyntaxNodeId, SymbolId)> + '_ {

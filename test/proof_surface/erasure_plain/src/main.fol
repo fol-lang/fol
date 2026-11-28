@@ -1,0 +1,21 @@
+typ point: rec = {
+    var x: int;
+    var y: int;
+};
+
+fun[exp] half_sum(a, b: int): int = {
+    return (a + b) / 2;
+};
+
+fun[exp] norm(p: point): int = {
+    return p.x + p.y;
+};
+
+pro[] main(): int = {
+    var[mut] i: int = 0;
+    loop(i < 4) {
+        i = i + 1;
+    };
+    var p: point = { x = i, y = 1 };
+    return half_sum(norm(p), 1) - 3;
+};

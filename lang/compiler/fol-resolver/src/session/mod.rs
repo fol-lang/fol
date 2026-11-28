@@ -51,6 +51,9 @@ pub struct ResolverSession {
     package_session: PackageSession,
     loaded_packages: BTreeMap<PackageIdentity, LoadedPackage>,
     pub(crate) loading_stack: Vec<PackageIdentity>,
+    /// Nesting depth of ghost and proof declarations being traversed; the
+    /// ghost-only built-in type names resolve only inside them.
+    pub(crate) ghost_depth: usize,
 }
 
 impl ResolverSession {
@@ -68,6 +71,7 @@ impl ResolverSession {
             config,
             loaded_packages: BTreeMap::new(),
             loading_stack: Vec::new(),
+            ghost_depth: 0,
         }
     }
 

@@ -1025,7 +1025,10 @@ fn parse_build_command(
         // `--` is not swallowed here: `code build` runs nothing, so there is no
         // program to forward the tail to. It reaches parse_build_flag and is
         // rejected there, exactly as `code check` already rejects it.
-        if is_flag(token) {
+        if token == "--recheck" {
+            cursor.advance();
+            cmd.recheck = true;
+        } else if is_flag(token) {
             let token = cursor.advance().unwrap().to_string();
             parse_build_flag(
                 &mut cmd.output,
@@ -1172,7 +1175,10 @@ fn parse_check_command(
         if token == "-h" || token == "--help" {
             return Err(ParseError::help(code_subcommand_usage("check")));
         }
-        if is_flag(token) {
+        if token == "--recheck" {
+            cursor.advance();
+            cmd.recheck = true;
+        } else if is_flag(token) {
             let token = cursor.advance().unwrap().to_string();
             parse_build_flag(
                 &mut cmd.output,
@@ -1348,6 +1354,7 @@ fn parse_tool_command(cursor: &mut ArgCursor) -> Result<FrontendCommand, ParseEr
         "tree" => ToolSubcommand::Tree(parse_tree_command(cursor)?),
         "bind" => ToolSubcommand::Bind(Box::new(parse_bind_command(cursor, output.clone())?)),
         "abi" => ToolSubcommand::Abi(parse_abi_command(cursor, output.clone())?),
+        "proof" => ToolSubcommand::Proof(parse_proof_command(cursor, output.clone())?),
         "clean" | "cl" | "purge" => ToolSubcommand::Clean(UnitCommand),
         "completion" | "completions" | "comp" => {
             ToolSubcommand::Completion(parse_completion_command(cursor)?)
@@ -1546,6 +1553,56 @@ fn parse_abi_command(
         }
     };
     Ok(AbiCommand { output, command })
+}
+
+fn parse_proof_command(
+    cursor: &mut ArgCursor,
+    output: FrontendOutputArgs,
+) -> Result<ProofCommand, ParseError> {
+    let sub = cursor
+        .advance()
+        .ok_or_else(|| ParseError::help(proof_usage()))?
+        .to_string();
+    if matches!(sub.as_str(), "-h" | "--help") || matches!(cursor.peek(), Some("-h" | "--help")) {
+        return Err(ParseError::help(proof_usage()));
+    }
+    let arg = cursor
+        .advance()
+        .ok_or_else(|| ParseError::missing(format!("`fol tool proof {sub}` takes one argument")))?
+        .to_string();
+    let command = match sub.as_str() {
+        "axioms" => ProofSubcommand::Axioms { path: arg },
+        "show" => ProofSubcommand::Show { path: arg },
+        "goals" => {
+            let mut parts = arg.rsplitn(3, ':');
+            let column = parts.next().and_then(|c| c.parse().ok());
+            let line = parts.next().and_then(|l| l.parse().ok());
+            let file = parts.next().map(str::to_string);
+            match (file, line, column) {
+                (Some(file), Some(line), Some(column)) => {
+                    ProofSubcommand::Goals { file, line, column }
+                }
+                _ => {
+                    return Err(ParseError::missing(
+                        "`fol tool proof goals` takes <FILE>:<LINE>:<COLUMN>",
+                    ))
+                }
+            }
+        }
+        _ => {
+            return Err(ParseError::invalid_subcommand(format!(
+                "unknown proof subcommand: {sub}"
+            )))
+        }
+    };
+    Ok(ProofCommand { output, command })
+}
+
+fn proof_usage() -> String {
+    "Usage: fol tool proof axioms <THEOREM>\n\
+     \x20      fol tool proof show <ROUTINE>\n\
+     \x20      fol tool proof goals <FILE>:<LINE>:<COLUMN>"
+        .to_string()
 }
 
 fn abi_usage() -> String {

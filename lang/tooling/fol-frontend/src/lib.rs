@@ -24,6 +24,7 @@ mod interop;
 mod output;
 mod pretty;
 mod process;
+mod proof;
 mod result;
 mod roots;
 mod scaffold;
@@ -227,6 +228,7 @@ pub(crate) fn frontend_config_from_cli(
         Some(FrontendCommand::Code(command)) => match &command.command {
             CodeSubcommand::Build(command) => {
                 config.locked_fetch = command.locked;
+                config.proof_recheck = command.recheck;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
             }
@@ -242,6 +244,7 @@ pub(crate) fn frontend_config_from_cli(
             }
             CodeSubcommand::Check(command) => {
                 config.locked_fetch = command.locked;
+                config.proof_recheck = command.recheck;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
             }

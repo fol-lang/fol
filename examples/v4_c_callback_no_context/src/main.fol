@@ -24,7 +24,7 @@
 use std: pkg = {"std"};
 use fld: pkg = {"fold"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     // C loops 1..4 and calls back with each value. Doubling gives
     // 2+4+6+8 = 20, which no arrangement of a *missing* callback produces.
     var total: int[32] = fld::fold_range(4, fun(v: int[32]): int[32] = {

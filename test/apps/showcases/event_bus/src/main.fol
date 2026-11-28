@@ -3,7 +3,7 @@
 // The point of the program is that a subscriber is just a routine value. Some
 // rows hold a named routine, some hold a closure built by a factory with a
 // captured environment; the bus treats them identically because they share the
-// type `{fun (payload: int): int}`.
+// type `{pro (payload: int): int}`.
 
 use std: pkg = {"std"};
 use topic: loc = {"topic"};
@@ -12,18 +12,18 @@ use bus: loc = {"bus"};
 
 // A routine value can also travel as an ordinary argument before it is ever
 // stored, which is how the alarm below gets attached.
-fun[] attach(pattern: str, label: str, handle: {fun (payload: int): int}): bus::Sub = {
+fun[] attach(pattern: str, label: str, handle: {pro (payload: int): int}): bus::Sub = {
     return bus::new_sub(pattern, label, handle);
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var ceiling: int = 30;
-    var alarm: {fun (payload: int): int} = handler::threshold_alarm(ceiling);
+    var alarm: {pro (payload: int): int} = handler::threshold_alarm(ceiling);
     // `[cpy]` left the source alive, so `ceiling` is still readable here.
     std::io::echo_str("alarm ceiling=" + std::fmt::int_to_str(ceiling));
 
     var banner: str = "moved-label";
-    var moved: {fun (payload: int): int} = handler::moved_logger(banner);
+    var moved: {pro (payload: int): int} = handler::moved_logger(banner);
 
     var wired: bus::Bus = bus::new_bus({
         attach(topic::temperature(), "temp-trace", handler::trace),

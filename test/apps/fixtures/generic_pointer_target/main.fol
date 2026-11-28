@@ -7,7 +7,7 @@ fun[] read_through(T)(pointer: ptr[T]): T = {
     return [drf]pointer;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var seed: int = 7;
     var pointer: ptr[int] = [ref]seed;
     return read_through([mov]pointer);

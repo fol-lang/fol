@@ -566,6 +566,15 @@ impl AstParser {
         let _ = tokens.bump();
         self.skip_ignorable(tokens)?;
 
+        let decreases = if matches!(loop_token.key(), KEYWORD::Keyword(BUILDIN::Loop))
+            && matches!(tokens.curr(false)?.key(), KEYWORD::Symbol(SYMBOL::SquarO))
+        {
+            Some(Box::new(self.parse_loop_measure(tokens)?))
+        } else {
+            None
+        };
+        self.skip_ignorable(tokens)?;
+
         let open_cond = tokens.curr(false)?;
         if !matches!(open_cond.key(), KEYWORD::Symbol(SYMBOL::RoundO)) {
             return Err(ParseError::from_token(
@@ -610,7 +619,46 @@ impl AstParser {
             syntax_id,
             condition: Box::new(condition),
             body,
+            decreases,
         })
+    }
+
+    /// `[dec = measure]` after `loop`.
+    fn parse_loop_measure(
+        &self,
+        tokens: &mut fol_lexer::lexer::stage3::Elements,
+    ) -> Result<AstNode, ParseError> {
+        let _ = tokens.bump();
+        self.skip_ignorable(tokens)?;
+        let option = tokens.curr(false)?;
+        if option.con().trim() != "dec" {
+            return Err(ParseError::from_token(
+                &option,
+                "Unknown loop option".to_string(),
+            ));
+        }
+        let _ = tokens.bump();
+        self.skip_ignorable(tokens)?;
+        let equal = tokens.curr(false)?;
+        if !matches!(equal.key(), KEYWORD::Symbol(SYMBOL::Equal)) {
+            return Err(ParseError::from_token(
+                &equal,
+                "Expected '=' after loop option 'dec'".to_string(),
+            ));
+        }
+        let _ = tokens.bump();
+        self.skip_ignorable(tokens)?;
+        let measure = self.parse_logical_expression(tokens)?;
+        self.skip_ignorable(tokens)?;
+        let close = tokens.curr(false)?;
+        if !matches!(close.key(), KEYWORD::Symbol(SYMBOL::SquarC)) {
+            return Err(ParseError::from_token(
+                &close,
+                "Expected ']' after loop measure".to_string(),
+            ));
+        }
+        let _ = tokens.bump();
+        Ok(measure)
     }
 
     pub(super) fn parse_loop_condition(

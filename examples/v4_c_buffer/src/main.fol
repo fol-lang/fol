@@ -23,7 +23,7 @@
 use std: pkg = {"std"};
 use dig: pkg = {"digest"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var bytes: vec[u8] = {1, 2, 3, 4};
 
     // 1+2+3+4 is 10, and 10 can only come from C having read exactly four

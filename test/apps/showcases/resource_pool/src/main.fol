@@ -5,7 +5,7 @@ use handle: loc = {"handle"};
 use pool: loc = {"pool"};
 use graph: loc = {"graph"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     std::io::echo_str("== admission ==");
     var[mut] book: pool::Ledger = pool::ledger("descriptors", 2);
     var first: bol = [mut, bor]book.admit();

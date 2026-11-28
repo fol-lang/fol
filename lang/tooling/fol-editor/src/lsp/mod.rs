@@ -1,6 +1,7 @@
 pub(crate) mod analysis;
 pub(crate) mod completion_helpers;
 mod foreign;
+mod proofs;
 mod semantic;
 mod transport;
 mod types;
@@ -14,9 +15,10 @@ pub use types::{
     LspCompletionContext, LspCompletionItem, LspCompletionList, LspCompletionOptions,
     LspCompletionParams, LspDefinitionParams, LspDidChangeTextDocumentParams,
     LspDidCloseTextDocumentParams, LspDidOpenTextDocumentParams, LspDocumentFormattingParams,
-    LspDocumentHighlight, LspDocumentSymbol, LspDocumentSymbolParams, LspFoldingRange,
-    LspFoldingRangeParams, LspHover, LspHoverParams, LspInitializeParams, LspInitializeResult,
-    LspInlayHint, LspInlayHintParams, LspParameterInformation, LspPrepareRenameResult,
+    LspDocumentHighlight, LspDocumentSymbol, LspDocumentSymbolParams, LspExperimentalCapabilities,
+    LspFoldingRange, LspFoldingRangeParams, LspHover, LspHoverParams, LspInitializeParams,
+    LspInitializeResult, LspInlayHint, LspInlayHintParams, LspParameterInformation,
+    LspPrepareRenameResult, LspProofGoal, LspProofGoals, LspProofGoalsParams, LspProofHypothesis,
     LspPublishDiagnosticsParams, LspReferenceContext, LspReferenceParams, LspRenameOptions,
     LspRenameParams, LspSelectionRange, LspSelectionRangeParams, LspSemanticTokens,
     LspSemanticTokensLegend, LspSemanticTokensOptions, LspSemanticTokensParams,
@@ -400,6 +402,7 @@ impl EditorLspServer {
                             folding_range_provider: Some(true),
                             selection_range_provider: Some(true),
                             inlay_hint_provider: Some(true),
+                            experimental: Some(LspExperimentalCapabilities { fol_goals: true }),
                         },
                         server_info: LspServerInfo {
                             name: "fol-editor".to_string(),
@@ -637,6 +640,19 @@ impl EditorLspServer {
                 let result = self.selection_ranges(
                     &EditorDocumentUri::parse(&params.text_document.uri)?,
                     &params.positions,
+                )?;
+                Ok(Some(JsonRpcResponse {
+                    jsonrpc: "2.0".to_string(),
+                    id: request.id,
+                    result: Some(serialize_result(&result)?),
+                    error: None,
+                }))
+            }
+            "fol/goals" => {
+                let params: LspProofGoalsParams = from_params(request.params)?;
+                let result = self.proof_goals(
+                    &EditorDocumentUri::parse(&params.text_document.uri)?,
+                    params.position,
                 )?;
                 Ok(Some(JsonRpcResponse {
                     jsonrpc: "2.0".to_string(),
@@ -1028,6 +1044,19 @@ impl EditorLspServer {
             location_to_utf16(&self.session, location);
         }
         Ok(location)
+    }
+
+    /// `fol/goals`: the goals before the tactic at `position`, or `None`
+    /// outside every theorem of the document.
+    pub fn proof_goals(
+        &mut self,
+        uri: &EditorDocumentUri,
+        position: LspPosition,
+    ) -> EditorResult<Option<LspProofGoals>> {
+        let document = self.open_document(uri)?.clone();
+        let position = scalar_position_for_document(&document, position)?;
+        let snapshot = self.semantic_snapshot(uri, &document)?;
+        Ok(snapshot.proof_goals_at(position))
     }
 
     pub fn signature_help(

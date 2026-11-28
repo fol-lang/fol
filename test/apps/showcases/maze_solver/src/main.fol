@@ -12,7 +12,7 @@ use solve: loc = {"solve"};
 // Checks report by returning their failure count rather than by mutating a
 // tally. Module-level bindings are immutable (O1001), and threading a counter
 // through every routine would be worse than summing at the call site.
-fun[] expect_int(name: str, actual: int, expected: int): int = {
+pro[] expect_int(name: str, actual: int, expected: int): int = {
     var got: str = std::fmt::int_to_str(actual);
     var want: str = std::fmt::int_to_str(expected);
     when(.eq(actual, expected)) {
@@ -27,7 +27,7 @@ fun[] expect_int(name: str, actual: int, expected: int): int = {
     }
 };
 
-fun[] claim(name: str, holds: bol): int = {
+pro[] claim(name: str, holds: bol): int = {
     when(holds) {
         case(true) {
             std::io::echo_str("  ok   " + name);
@@ -51,7 +51,7 @@ pro[] draw(maze: grid::Maze, marks: str): non = {
 
 // Prints one traversal and hands back the reconstructed route so the caller can
 // compare the two orders.
-fun[] announce(maze: grid::Maze, trace: solve::Trace, start: int, goal: int): solve::Route = {
+pro[] announce(maze: grid::Maze, trace: solve::Trace, start: int, goal: int): solve::Route = {
     var found: solve::Route = solve::route(maze, trace, start, goal);
     var cost: str = std::fmt::int_to_str(trace.expanded);
     var peak: str = std::fmt::int_to_str(trace.peak);
@@ -72,7 +72,7 @@ fun[] announce(maze: grid::Maze, trace: solve::Trace, start: int, goal: int): so
 // Solves one maze both ways, prints both, and returns how many checks failed.
 // Both expected move counts are pinned: the traversals are deterministic, so a
 // change in either one is a real change in behaviour rather than noise.
-fun[] solve_both(maze: grid::Maze, want_wide: int, want_deep: int, want_routes: int): int = {
+pro[] solve_both(maze: grid::Maze, want_wide: int, want_deep: int, want_routes: int): int = {
     var start: int = [bor]maze.locate(grid::start_byte());
     var goal: int = [bor]maze.locate(grid::goal_byte());
     var open: int = open_tally(maze);
@@ -127,7 +127,7 @@ fun[] open_tally(maze: grid::Maze): int = {
     return total;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var tiles: map[int, str] = grid::legend();
     var moves: map[int, str] = grid::step_names();
     var glyphs: str = "legend: '#' " + tiles[35] + ", '.' " + tiles[46] + ", 'S' " + tiles[83];

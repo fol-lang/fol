@@ -32,7 +32,7 @@ fun[exp] rejected(reason: str): Options = {
     return { mode = "", pattern = "", path = "", out = "", limit = 0, problem = reason };
 };
 
-fun[exp] parse(): Options = {
+pro[exp] parse(): Options = {
     var count: int = std::os::arg_count();
     when(count < 1) {
         * { return rejected("no subcommand given"); }

@@ -1,0 +1,55 @@
+typ[gho] lst(T): ent = {
+    con nil;
+    con cons(head: T, tail: lst[T]);
+};
+
+typ point: rec = {
+    var x: int;
+    var y: int;
+};
+
+fun[gho] len(T)(xs: lst[T]): nat = when(xs) {
+    is nil -> 0;
+    is cons(_, tail) -> len(tail) + 1;
+};
+
+fun[exp] half_sum(a, b: int): int = {
+    return (a + b) / 2;
+};
+
+log[gho] even(n: nat) = {
+    zero => n == 0;
+    step => exi k: nat, n == k + 2 and even(k);
+};
+
+thm[exp] even_four: even(4) = prf {
+    app even::step;
+    app even::step;
+    app even::zero;
+};
+
+fun[exp] norm(p: point): int = {
+    return p.x + p.y;
+};
+
+thm half_sum_le(a, b: int): 0 <= a and a <= b and b <= 1000000 -> half_sum(a, b) <= b = prf {
+    fix h;
+    unf half_sum;
+    lia;
+};
+
+thm[axm] excluded_middle: all p: prp, p or not p;
+
+fun[gho, dec = n] down(n: nat): nat = when(n) {
+    is zero -> 0;
+    is succ(k) -> down(k);
+};
+
+pro[] main(): int = {
+    var[mut] i: int = 0;
+    loop[dec = 4 - i](i < 4) {
+        i = i + 1;
+    };
+    var p: point = { x = i, y = 1 };
+    return half_sum(norm(p), 1) - 3;
+};

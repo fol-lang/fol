@@ -38,7 +38,7 @@ pro[exp] (Slot)finalize(): non = {
     return;
 };
 
-fun[exp] acquire(id: int, account: str): Slot = {
+pro[exp] acquire(id: int, account: str): Slot = {
     std::io::echo_str("      [acq] slot " + std::fmt::int_to_str(id)
         + " <- " + device_of(id) + "  (for " + account + ")");
     return { id = id, device = device_of(id), account = account };
@@ -63,7 +63,7 @@ pro[exp] archive(filed: Ticket): non = {
 // Reserve the whole device in one go. The vector owns the slots, and a
 // container hands its elements out one by one at scope exit, so the caller
 // gets the same exactly-once guarantee separate bindings would give.
-fun[exp] reserve_device(account: str): vec[Slot] = {
+pro[exp] reserve_device(account: str): vec[Slot] = {
     return {
         acquire(0, account),
         acquire(1, account),

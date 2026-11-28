@@ -88,7 +88,7 @@ fun[exp] hunk_count(script: str, context: int): int = {
 // Prints the diff and hands back the number of hunks it emitted. Both documents
 // are consumed: the text of a line is read straight out of the vector, which is
 // only legal on a value this routine owns.
-fun[exp] render(script: str, was: vec[doc::Line], now: vec[doc::Line], context: int): int = {
+pro[exp] render(script: str, was: vec[doc::Line], now: vec[doc::Line], context: int): int = {
     var marks: str = mask(script, context);
     var total: int = .len(marks);
     var hunks: int = 0;

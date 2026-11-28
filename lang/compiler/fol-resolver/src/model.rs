@@ -69,6 +69,9 @@ pub enum SymbolKind {
     Capture,
     LoopBinder,
     RollingBinder,
+    Theorem,
+    /// `label =>` naming one clause of a `log`.
+    ClauseLabel,
 }
 
 impl SymbolKind {
@@ -87,6 +90,8 @@ impl SymbolKind {
             Self::Standard => "standard",
             Self::GenericParameter => "parameter",
             Self::LoopBinder | Self::RollingBinder => "binding",
+            Self::Theorem => "theorem",
+            Self::ClauseLabel => "clause",
         }
     }
 }

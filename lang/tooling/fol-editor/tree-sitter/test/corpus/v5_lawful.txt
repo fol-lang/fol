@@ -1,0 +1,106 @@
+==================
+V5 Lawful Standards
+==================
+
+std ord_like(T): pro = {
+    fun le(other: T): bol;
+    thm refl: self.le(self);
+    thm[lim = 9] total(b: T): self.le(b) or b.le(self) = prf {
+        lia;
+    };
+};
+
+thm (Num)refl: self.le(self) = prf {
+    unf le;
+};
+
+---
+
+(source_file
+  (std_decl
+    (identifier)
+    (generic_params
+      (generic_param
+        (identifier)))
+    (standard_block
+      (standard_requirement
+        (identifier)
+        (params
+          (param
+            (identifier)
+            (type_expr
+              (identifier))))
+        (return_type
+          (type_expr
+            (identifier))))
+      (thm_decl
+        (identifier)
+        (expr
+          (expr_atom
+            (call_expr
+              (field_access
+                (self_expr)
+                (identifier))
+              (call_arg
+                (expr
+                  (expr_atom
+                    (self_expr))))))))
+      (thm_decl
+        (decl_modifiers
+          (modifier_list
+            (modifier_value
+              (identifier)
+              (expr
+                (expr_atom
+                  (integer_literal))))))
+        (identifier)
+        (params
+          (param
+            (identifier)
+            (type_expr
+              (identifier))))
+        (expr
+          (binary_expr
+            (expr_atom
+              (call_expr
+                (field_access
+                  (self_expr)
+                  (identifier))
+                (call_arg
+                  (expr
+                    (expr_atom
+                      (identifier))))))
+            (expr
+              (expr_atom
+                (call_expr
+                  (field_access
+                    (identifier)
+                    (identifier))
+                  (call_arg
+                    (expr
+                      (expr_atom
+                        (self_expr)))))))))
+        (proof_block
+          (tactic
+            (identifier))))))
+  (thm_decl
+    (receiver
+      (type_expr
+        (identifier)))
+    (identifier)
+    (expr
+      (expr_atom
+        (call_expr
+          (field_access
+            (self_expr)
+            (identifier))
+          (call_arg
+            (expr
+              (expr_atom
+                (self_expr)))))))
+    (proof_block
+      (tactic
+        (identifier)
+        (expr
+          (expr_atom
+            (identifier)))))))

@@ -5,6 +5,7 @@ pub mod containers;
 pub mod controlflow;
 pub mod helpers;
 pub mod literals;
+pub(crate) mod logic;
 pub mod operators;
 pub mod references;
 
@@ -158,6 +159,9 @@ pub fn type_program(typed: &mut TypedProgram) -> TypecheckResult<()> {
             direct_binding_anonymous: false,
         };
         for item in &source_unit.items {
+            if item.node.is_erased_declaration() {
+                continue;
+            }
             if let Err(error) = type_node(typed, &resolved, context, &item.node) {
                 errors.push(crate::decls::locate_at_item(&resolved, item, error));
             }
@@ -174,6 +178,14 @@ pub fn type_program(typed: &mut TypedProgram) -> TypecheckResult<()> {
         if let Err(error) = crate::linear_analysis::validate_linear_resources(typed) {
             errors.push(error);
         }
+    }
+
+    if errors.is_empty() {
+        errors.extend(crate::effect_analysis::validate_routine_purity(typed));
+    }
+
+    if errors.is_empty() {
+        errors.extend(crate::logic_analysis::check_logicals(typed));
     }
 
     if errors.is_empty() {
@@ -607,16 +619,12 @@ fn reject_unsupported_spawn_task_surface(
             ..
         }
         | AstNode::QualifiedFunctionCall { .. } => Ok(()),
-        AstNode::AnonymousFun { params, .. }
-        | AstNode::AnonymousPro { params, .. }
-        | AstNode::AnonymousLog { params, .. }
+        AstNode::AnonymousFun { params, .. } | AstNode::AnonymousPro { params, .. }
             if params.is_empty() =>
         {
             Ok(())
         }
-        AstNode::AnonymousFun { .. }
-        | AstNode::AnonymousPro { .. }
-        | AstNode::AnonymousLog { .. } => Err(unsupported_node_surface(
+        AstNode::AnonymousFun { .. } | AstNode::AnonymousPro { .. } => Err(unsupported_node_surface(
             resolved,
             task,
             "a directly spawned anonymous routine cannot declare call parameters",
@@ -802,7 +810,6 @@ fn type_node_with_expectation_inner(
                         helpers::strip_comments(task),
                         AstNode::AnonymousFun { .. }
                             | AstNode::AnonymousPro { .. }
-                            | AstNode::AnonymousLog { .. }
                     ),
                     ..context
                 },
@@ -816,7 +823,6 @@ fn type_node_with_expectation_inner(
                 helpers::strip_comments(task),
                 AstNode::AnonymousFun { .. }
                     | AstNode::AnonymousPro { .. }
-                    | AstNode::AnonymousLog { .. }
             ) && observed
                 .value_type
                 .and_then(|type_id| typed.type_table().get(type_id))
@@ -851,16 +857,6 @@ fn type_node_with_expectation_inner(
             ..
         }
         | AstNode::ProDecl {
-            name,
-            syntax_id,
-            params,
-            return_type,
-            error_type,
-            body,
-            inquiries,
-            ..
-        }
-        | AstNode::LogDecl {
             name,
             syntax_id,
             params,
@@ -957,6 +953,11 @@ fn type_node_with_expectation_inner(
             }
             Ok(body_type)
         }
+        AstNode::LogDecl { .. } => logic::type_log_decl(typed, resolved, context, node),
+        AstNode::ThmDecl { .. } => Err(internal_error(
+            "a theorem reached exec typechecking; proof declarations are erased before it",
+            node_origin(resolved, node),
+        )),
         AstNode::AnonymousFun {
             syntax_id,
             captures,
@@ -968,16 +969,6 @@ fn type_node_with_expectation_inner(
             ..
         }
         | AstNode::AnonymousPro {
-            syntax_id,
-            captures,
-            params,
-            return_type,
-            error_type,
-            body,
-            inquiries,
-            ..
-        }
-        | AstNode::AnonymousLog {
             syntax_id,
             captures,
             params,
@@ -1492,6 +1483,7 @@ fn type_node_with_expectation_inner(
                         return_type: expected_return_type,
                         error_type: expected_error_type,
                         env_lifetime: false,
+                        procedure: matches!(node, AstNode::AnonymousPro { .. }),
                     }));
             Ok(TypedExpr::value(routine_type_id))
         }
@@ -1519,6 +1511,8 @@ fn type_node_with_expectation_inner(
             syntax_id,
             condition,
             body,
+            // The measure is proof-only and erased here.
+            decreases: _,
         } => controlflow::type_loop(typed, resolved, context, *syntax_id, condition, body),
         AstNode::Assignment { target, value } => {
             ensure_assignable_target(
@@ -1751,6 +1745,19 @@ fn type_node_with_expectation_inner(
                 calls::type_keyword_intrinsic_call(
                     typed, resolved, context, entry, args, *syntax_id,
                 )
+            } else if let (Some(target), Some(call_id)) = (
+                logic::relation_call_target(typed, resolved, *syntax_id),
+                *syntax_id,
+            ) {
+                if !type_args.is_empty() {
+                    return Err(with_node_origin(
+                        resolved,
+                        node,
+                        TypecheckErrorKind::InvalidInput,
+                        format!("relation query '{name}' takes no type arguments"),
+                    ));
+                }
+                logic::type_query(typed, resolved, context, target, args, call_id)
             } else {
                 calls::type_function_call(
                     typed, resolved, context, name, type_args, args, *syntax_id,
@@ -1923,6 +1930,11 @@ fn type_node_with_expectation_inner(
                     ));
                 }
             };
+            if signature.procedure {
+                if let Some(anchor) = crate::effect_analysis::callee_anchor(callee) {
+                    typed.record_procedure_invoke(anchor);
+                }
+            }
             let (signature, arg_effect) = calls::check_call_arguments(
                 typed,
                 resolved,
@@ -2104,14 +2116,28 @@ fn type_node_with_expectation_inner(
         | AstNode::SegDecl { .. }
         | AstNode::NamedArgument { .. }
         | AstNode::Unpack { .. }
-        | AstNode::PatternWildcard
-        | AstNode::PatternCapture { .. }
         | AstNode::Inquiry { .. } => {
             for child in node.children() {
                 let _ = type_node(typed, resolved, context, child)?;
             }
             Ok(TypedExpr::none())
         }
+        AstNode::Wildcard { .. } => Err(with_node_origin(
+            resolved,
+            node,
+            TypecheckErrorKind::InvalidInput,
+            "'_' marks a column only as a relation query argument or a goal argument",
+        )),
+        AstNode::Quantified { .. } | AstNode::Connective { .. } => Err(unsupported_node_surface(
+            resolved,
+            node,
+            "propositions ('all', 'exi', '->', '<->') belong to theorems, ghost declarations, and logical clauses",
+        )),
+        AstNode::Pattern(_) => Err(unsupported_node_surface(
+            resolved,
+            node,
+            "constructor patterns belong to ghost declarations",
+        )),
     }
 }
 
@@ -2142,7 +2168,6 @@ fn reject_immutable_capture_mutations(
             | AstNode::LogDecl { .. }
             | AstNode::AnonymousFun { .. }
             | AstNode::AnonymousPro { .. }
-            | AstNode::AnonymousLog { .. }
             | AstNode::Dfr { .. }
             | AstNode::Edf { .. } => Ok(()),
             stripped => {
@@ -2249,7 +2274,7 @@ fn node_contains_panic(node: &AstNode) -> bool {
         | AstNode::LogDecl { .. }
         | AstNode::AnonymousFun { .. }
         | AstNode::AnonymousPro { .. }
-        | AstNode::AnonymousLog { .. } => false,
+        | AstNode::ThmDecl { .. } => false,
         _ => node
             .children()
             .iter()
@@ -2291,7 +2316,7 @@ fn node_contains_break(node: &AstNode) -> bool {
         | AstNode::LogDecl { .. }
         | AstNode::AnonymousFun { .. }
         | AstNode::AnonymousPro { .. }
-        | AstNode::AnonymousLog { .. } => false,
+        | AstNode::ThmDecl { .. } => false,
         _ => node
             .children()
             .iter()
@@ -2307,7 +2332,7 @@ fn node_contains_return(node: &AstNode) -> bool {
         | AstNode::LogDecl { .. }
         | AstNode::AnonymousFun { .. }
         | AstNode::AnonymousPro { .. }
-        | AstNode::AnonymousLog { .. } => false,
+        | AstNode::ThmDecl { .. } => false,
         _ => node
             .children()
             .iter()
@@ -2328,7 +2353,7 @@ fn node_contains_report(node: &AstNode) -> bool {
         | AstNode::LogDecl { .. }
         | AstNode::AnonymousFun { .. }
         | AstNode::AnonymousPro { .. }
-        | AstNode::AnonymousLog { .. } => false,
+        | AstNode::ThmDecl { .. } => false,
         _ => node
             .children()
             .iter()

@@ -141,6 +141,9 @@ pub enum FolType {
     Mutex {
         inner: Box<FolType>,
     }, // mux[T] — a first-class managed mutex over its guarded value (V3_MEM §8.3)
+    Relation {
+        columns: Vec<FolType>,
+    }, // rel[T1, ..., Tn] — a finite relation with positional typed columns
 
     // Complex types
     Record {
@@ -194,10 +197,12 @@ pub enum FolType {
 
     // Function types. `env_lifetime` carries the `[bor=L]` environment
     // lifetime of an escaping-closure routine type (V3_MEM section 5.3).
+    // `procedure` is true for `{pro (...): T}`, whose values may perform effects.
     Function {
         params: Vec<FolType>,
         return_type: Box<FolType>,
         env_lifetime: Option<String>,
+        procedure: bool,
     },
 
     // Generic and module types
@@ -327,6 +332,173 @@ pub struct EntryVariantMeta {
     /// is fine inside FOL and refused at the C boundary: inserting a variant
     /// would renumber every later one.
     pub tag: Option<i64>,
+    /// Constructor fields written as `con cons(head: T, tail: lst[T])`, in
+    /// declaration order. Empty for a plain or payload-typed variant.
+    pub fields: Vec<Parameter>,
+}
+
+/// Binder keyword of a quantified proposition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Quantifier {
+    /// `all x: T, P`
+    All,
+    /// `exi x: T, P`
+    Exi,
+}
+
+impl Quantifier {
+    pub fn keyword(self) -> &'static str {
+        match self {
+            Self::All => "all",
+            Self::Exi => "exi",
+        }
+    }
+}
+
+/// Propositional connective above the expression ladder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Connective {
+    /// `P -> Q`, right-associative.
+    Implies,
+    /// `P <-> Q`, non-associative.
+    Iff,
+}
+
+impl Connective {
+    pub fn symbol(self) -> &'static str {
+        match self {
+            Self::Implies => "->",
+            Self::Iff => "<->",
+        }
+    }
+}
+
+/// One clause of a `log` body: `label => proposition` or a bare proposition.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LogClause {
+    pub label: Option<String>,
+    /// The label token, or the clause's first token when it has no label.
+    pub syntax_id: Option<SyntaxNodeId>,
+    pub body: AstNode,
+}
+
+/// A constructor pattern in a ghost `when` arm or a tactic arm.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Pattern {
+    /// `_`
+    Wildcard,
+    /// A bare name: a binder, or a constructor without fields. The elaborator
+    /// decides which by looking the name up among the scrutinee's constructors.
+    Name {
+        name: String,
+        syntax_id: Option<SyntaxNodeId>,
+    },
+    /// `ctor(p, ...)`, possibly path-qualified.
+    Constructor {
+        path: QualifiedPath,
+        fields: Vec<Pattern>,
+    },
+    /// A decimal literal: a `clc` step number.
+    Number {
+        value: String,
+        syntax_id: Option<SyntaxNodeId>,
+    },
+}
+
+impl Pattern {
+    /// Every bare name in the pattern, in source order.
+    pub fn names(&self) -> Vec<(&str, Option<SyntaxNodeId>)> {
+        let mut out = Vec::new();
+        self.collect_names(&mut out);
+        out
+    }
+
+    fn collect_names<'a>(&'a self, out: &mut Vec<(&'a str, Option<SyntaxNodeId>)>) {
+        match self {
+            Self::Wildcard | Self::Number { .. } => {}
+            Self::Name { name, syntax_id } => out.push((name.as_str(), *syntax_id)),
+            Self::Constructor { fields, .. } => {
+                for field in fields {
+                    field.collect_names(out);
+                }
+            }
+        }
+    }
+}
+
+/// `thm` declaration options.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ThmOption {
+    Export,
+    Hidden,
+    /// `[axm]`: assumed without proof.
+    Axiom,
+    /// `[smp]`: joins the `smp` rewrite set.
+    Simp,
+    /// `[lim = N]`: the theorem's fuel limit.
+    Limit(u64),
+}
+
+/// A bracketed tactic option: `rev` in `rew[rev] h;`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TacticOption {
+    pub name: String,
+    pub value: Option<AstNode>,
+}
+
+/// One tactic statement. The name is a tactic-registry name, not a keyword.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Tactic {
+    pub syntax_id: Option<SyntaxNodeId>,
+    pub name: String,
+    pub options: Vec<TacticOption>,
+    pub args: Vec<TacticArg>,
+    pub arms: Vec<TacticArm>,
+}
+
+/// A tactic argument: a proposition or term, or a named binding.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::large_enum_variant)]
+pub enum TacticArg {
+    /// `h`, `nat::add_succ`, `a + b`, `p and q`.
+    Term(AstNode),
+    /// `h: P = t`, `h: P`, or `x = e` (`hav`, `gen`).
+    Binding {
+        name: String,
+        syntax_id: Option<SyntaxNodeId>,
+        statement: Option<Box<AstNode>>,
+        value: Option<Box<AstNode>>,
+    },
+}
+
+impl TacticArg {
+    /// The AST nodes the argument holds, in source order.
+    pub fn nodes(&self) -> Vec<&AstNode> {
+        match self {
+            Self::Term(node) => vec![node],
+            Self::Binding {
+                statement, value, ..
+            } => statement
+                .iter()
+                .chain(value.iter())
+                .map(Box::as_ref)
+                .collect(),
+        }
+    }
+}
+
+/// `is pattern -> tactic` or `is pattern -> { tactic* };`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TacticArm {
+    pub pattern: Pattern,
+    pub body: Vec<Tactic>,
+}
+
+/// `prf { tactic* }`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ProofBlock {
+    pub syntax_id: Option<SyntaxNodeId>,
+    pub tactics: Vec<Tactic>,
 }
 
 /// Type definitions for structs/records/entries

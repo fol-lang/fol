@@ -131,7 +131,7 @@ fun[exp] validate_batch(legs: vec[model::Posting]): err[str] = {
 // block, so it is finalized the moment that account's first leg is written --
 // the engine never holds two slots for the same account and never carries a
 // slot past the leg that needed it.
-fun[exp] settle(batch: int, legs: vec[model::Posting]): model::Receipt / str = {
+pro[exp] settle(batch: int, legs: vec[model::Posting]): model::Receipt / str = {
     edf[batch[cpy]] {
         std::io::echo_str("    [edf] batch " + std::fmt::int_to_str(batch) + " rolled back, nothing posted");
     };
@@ -190,7 +190,7 @@ fun[exp] settle(batch: int, legs: vec[model::Posting]): model::Receipt / str = {
 // finalizes exactly once -- a `[fin]` inside a branch that then leaves the
 // routine releases twice, and a `[fin]` reached by only some paths lets the
 // others leak. Neither miscompilation is visible without a printing finalizer.
-fun[exp] write_correction(leg: model::Posting, device_ready: bol): int / str = {
+pro[exp] write_correction(leg: model::Posting, device_ready: bol): int / str = {
     edf[leg[bor]] {
         std::io::echo_str("    [edf] correction " + std::fmt::int_to_str(leg.seq) + " reversed");
     };

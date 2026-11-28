@@ -6,7 +6,7 @@
 use std: pkg = {"std"};
 
 pro[] watch(T: clone)(state: T): non = {
-    [>]fun()[state[bor]] = {
+    [>]pro()[state[bor]] = {
         var seen: T = [cln]state;
     };
     return;

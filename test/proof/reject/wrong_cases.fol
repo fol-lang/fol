@@ -1,0 +1,13 @@
+// expect: V1004
+// A wrong case proof over a logical: the constructor `duo` needs
+// `likes(b, a)` first, so `qed ab` does not fit the goal it meets.
+
+log dating(likes: rel[str, str]; a, b: str) = {
+    duo => likes(a, b) and likes(b, a);
+};
+
+thm dating_sym(likes: rel[str, str]; a, b: str):
+    dating(likes, a, b) -> dating(likes, b, a) = prf {
+    fix h;
+    cas h { is duo(ab, ba) -> { ctr; qed ab; qed ba; }; };
+};

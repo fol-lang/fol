@@ -725,7 +725,7 @@ fn test_when_flow_routine_bodies_parsing() {
                             WhenCase::Is { body, .. },
                             WhenCase::Has { body: second_body, .. }
                         ]
-                        if matches!(body.as_slice(), [AstNode::LogDecl { .. }])
+                        if matches!(body.as_slice(), [AstNode::ProDecl { .. }])
                             && matches!(second_body.as_slice(), [AstNode::FunDecl { .. }])
                     )
                 ))

@@ -1,0 +1,126 @@
+// Proven lemmas about `std::nums`: `fol code check` reflects `clamp_int`,
+// `sign_int`, and `gcd` from the lowered code the backend compiles, and the
+// kernel checks every theorem below. Exec `int` arithmetic is checked, so a
+// call that overflows breaks rather than returning, and the statements say
+// which inputs return. The last section is a lawful standard whose laws its
+// conforming type proves.
+
+use std: pkg = {"std"};
+
+// clamp_int: the result lies between the bounds, in either order.
+
+thm clamp_in_range(v, lo, hi: int):
+    lo <= hi -> lo <= std::nums::clamp_int(v, lo, hi) and std::nums::clamp_int(v, lo, hi) <= hi = prf {
+    fix h;
+    unf std::nums::clamp_int;
+    lia;
+};
+
+thm clamp_id(v, lo, hi: int): lo <= v and v <= hi -> std::nums::clamp_int(v, lo, hi) == v = prf {
+    fix h;
+    unf std::nums::clamp_int;
+    lia;
+};
+
+thm clamp_swap(v, lo, hi: int): std::nums::clamp_int(v, lo, hi) == std::nums::clamp_int(v, hi, lo) = prf {
+    unf std::nums::clamp_int;
+    lia;
+};
+
+thm clamp_returns(v, lo, hi: int): .ret(std::nums::clamp_int(v, lo, hi)) = prf {
+    unf std::nums::clamp_int;
+};
+
+// sign_int: one of -1, 0, 1, matching the sign.
+
+thm sign_pos(v: int): v > 0 -> std::nums::sign_int(v) == 1 = prf {
+    fix h;
+    unf std::nums::sign_int;
+    lia;
+};
+
+thm sign_neg(v: int): v < 0 -> std::nums::sign_int(v) == -1 = prf {
+    fix h;
+    unf std::nums::sign_int;
+    lia;
+};
+
+thm sign_zero: std::nums::sign_int(0) == 0 = prf { evl; };
+
+thm sign_range(v: int): -1 <= std::nums::sign_int(v) and std::nums::sign_int(v) <= 1 = prf {
+    unf std::nums::sign_int;
+    lia;
+};
+
+// gcd: Euclid's loop, measured by `|b|`. Closed values are decided by
+// evaluation; non-negativity holds for every input whose `.abs` fits, by
+// induction over the loop.
+
+thm gcd_84_36: std::nums::gcd(84, 36) == 12 = prf { evl; };
+
+thm gcd_negative: std::nums::gcd(-48, 18) == 6 = prf { evl; };
+
+thm gcd_min_breaks: .brk(std::nums::gcd(-9223372036854775808, 1)) = prf { evl; };
+
+thm gcd_loop_nonneg(n: nat):
+    all a, b: int, big::nat_abs(b) < n -> 0 <= a -> 0 <= b -> 0 <= std::nums::gcd::loop0(a, b) = prf {
+    ind n {
+        is zero -> { fix a, b, h1, h2, h3; exf; lia; };
+        is succ(k, ih) -> { fix a, b, h1, h2, h3; unf std::nums::gcd::loop0; lia; };
+    };
+};
+
+thm gcd_loop_nonneg_all(a, b: int): 0 <= a -> 0 <= b -> 0 <= std::nums::gcd::loop0(a, b) = prf {
+    fix h2, h3;
+    hav l = gcd_loop_nonneg(nat::succ(big::nat_abs(b)));
+    lia;
+};
+
+thm gcd_nonneg(x, y: int):
+    x != -9223372036854775808 -> y != -9223372036854775808 -> 0 <= std::nums::gcd(x, y) = prf {
+    fix h1, h2;
+    hav l = gcd_loop_nonneg_all;
+    unf std::nums::gcd;
+    lia;
+};
+
+// A lawful standard: `ranked` requires `rank` and states, as laws, that a
+// rank lies in `0..=3` and does not grow past a higher one's. `Medal` claims
+// it, so each law is an obligation at `Medal`; the kernel checks each proof
+// against the law instantiated there. `bounded` uses the law's default proof.
+
+std ranked(T): pro = {
+    fun rank(): int;
+    thm bounded: 0 <= self.rank() and self.rank() <= 3 = prf {
+        unf rank;
+        unf std::nums::clamp_int;
+        lia;
+    };
+    thm monotone(b: T): self.rank() <= b.rank() or b.rank() <= self.rank();
+};
+
+typ Medal()(ranked[Medal]): rec = {
+    var place: int;
+};
+
+fun (Medal)rank(): int = {
+    return std::nums::clamp_int(self.place, 0, 3);
+};
+
+thm (Medal)monotone(b: Medal): self.rank() <= b.rank() or b.rank() <= self.rank() = prf {
+    unf rank;
+    unf std::nums::clamp_int;
+    lia;
+};
+
+pro[] main(): int = {
+    var g: int = std::nums::gcd(84, 36);
+    var s: int = std::nums::sign_int(0 - 5);
+    var c: int = std::nums::clamp_int(15, 0, 10);
+    var m: Medal = { place = 5 };
+    .echo(g);
+    .echo(s);
+    .echo(c);
+    .echo(m.rank());
+    return 0;
+};

@@ -351,7 +351,11 @@ impl<'a> WorkspaceDeclIndex<'a> {
                 continue;
             }
             let source_unit_id = SourceUnitId(source_unit_index);
-            for item in &source_unit.items {
+            for item in source_unit
+                .items
+                .iter()
+                .filter(|item| !item.node.is_erased_declaration())
+            {
                 let AstNode::TypeDecl {
                     name,
                     type_def: fol_parser::ast::TypeDefinition::Entry { variant_meta, .. },

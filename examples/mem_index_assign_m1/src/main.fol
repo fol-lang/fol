@@ -20,7 +20,7 @@ pro[exp] (Tape[mut, bor]) poke(slot: int, value: int): non = {
     return;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var[mut] tape: Tape = { cells = { 0, 0, 0, 0, 0, 0 }, writes = 0 };
     var[mut] slot: int = 0;
     loop (slot < 6) {

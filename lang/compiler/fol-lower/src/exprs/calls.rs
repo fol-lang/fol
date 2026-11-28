@@ -1018,6 +1018,21 @@ pub(crate) fn lower_function_call(
     args: &[AstNode],
 ) -> Result<LoweredValue, LoweringError> {
     let resolved_symbol = resolve_reference_symbol(typed_package, syntax_id, kind, display_name)?;
+    if let Some(query) = syntax_id.and_then(|id| typed_package.program.logic_query(id)) {
+        return lower_query(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            resolved_symbol,
+            query,
+            args,
+        );
+    }
     let (owning_identity, owning_symbol_id) = canonical_symbol_key(
         current_identity,
         resolved_symbol.mounted_from.as_ref(),
@@ -1303,15 +1318,6 @@ pub(crate) fn lower_spawn_call(
         ..
     }
     | AstNode::AnonymousPro {
-        syntax_id,
-        captures,
-        params,
-        return_type,
-        error_type,
-        body,
-        ..
-    }
-    | AstNode::AnonymousLog {
         syntax_id,
         captures,
         params,
@@ -2335,6 +2341,125 @@ pub(crate) fn try_resolve_receiver_method(
     } else {
         None
     }
+}
+
+/// A relation query: the relation, its relation arguments, and its bound
+/// column values, answered by the backend through the relation table.
+#[allow(clippy::too_many_arguments)]
+fn lower_query(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    resolved_symbol: &fol_resolver::ResolvedSymbol,
+    query: &fol_typecheck::TypedLogicQuery,
+    args: &[AstNode],
+) -> Result<LoweredValue, LoweringError> {
+    let lowered = |checked: fol_typecheck::CheckedTypeId| {
+        checked_type_map.get(&checked).copied().ok_or_else(|| {
+            LoweringError::with_kind(
+                LoweringErrorKind::InvalidInput,
+                format!("query '{}' lost a lowered type", resolved_symbol.name),
+            )
+        })
+    };
+    let program = &typed_package.program;
+    let (relation, param_types) = match query.target {
+        fol_typecheck::LogicTarget::Rules(symbol) => {
+            let relation = program
+                .logic()
+                .and_then(|logic| logic.relation_of(symbol))
+                .ok_or_else(|| {
+                    LoweringError::with_kind(
+                        LoweringErrorKind::InvalidInput,
+                        format!("'{}' has no relation in the table", resolved_symbol.name),
+                    )
+                })?;
+            let types = program
+                .log_signature(symbol)
+                .map(|signature| {
+                    signature
+                        .params
+                        .iter()
+                        .map(|param| param.type_id())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            (
+                crate::LoweredQueryRelation::Rules {
+                    package: current_identity.clone(),
+                    relation,
+                },
+                types,
+            )
+        }
+        fol_typecheck::LogicTarget::Value(symbol) => {
+            let declared = program
+                .typed_symbol(symbol)
+                .and_then(|symbol| symbol.declared_type)
+                .ok_or_else(|| {
+                    LoweringError::with_kind(
+                        LoweringErrorKind::InvalidInput,
+                        format!("relation '{}' lost its type", resolved_symbol.name),
+                    )
+                })?;
+            let columns = match program.type_table().get(declared) {
+                Some(fol_typecheck::CheckedType::Relation { columns }) => columns.clone(),
+                _ => Vec::new(),
+            };
+            let value = cursor.lower_identifier_reference(
+                current_identity,
+                decl_index,
+                type_table,
+                resolved_symbol,
+                lowered(declared)?,
+            )?;
+            (crate::LoweredQueryRelation::Value(value.local_id), columns)
+        }
+    };
+    let mut rel_args = Vec::new();
+    let mut bound = Vec::new();
+    for ((role, arg), checked) in query.args.iter().zip(args).zip(param_types) {
+        if matches!(role, fol_typecheck::QueryArg::Free) {
+            continue;
+        }
+        let value = lower_expression_expected(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            Some(lowered(checked)?),
+            arg,
+        )?;
+        match role {
+            fol_typecheck::QueryArg::Relation => rel_args.push(value.local_id),
+            _ => bound.push(value.local_id),
+        }
+    }
+    let result_type = lowered(query.result_type)?;
+    let result_local = cursor.allocate_local(result_type, None);
+    cursor.push_instr(
+        Some(result_local),
+        LoweredInstrKind::Query {
+            relation,
+            rel_args,
+            args: bound,
+            free_mask: query.free_mask(),
+        },
+    )?;
+    Ok(LoweredValue {
+        local_id: result_local,
+        type_id: result_type,
+        recoverable_error_type: None,
+    })
 }
 
 pub(crate) fn resolve_reference_symbol<'a>(

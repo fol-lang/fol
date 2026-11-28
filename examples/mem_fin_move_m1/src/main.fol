@@ -16,7 +16,7 @@ fun[] consume(sink: File): int = {
     return sink.descriptor;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var handle: File = { descriptor = 5 };
     var got: int = consume([mov]handle);
     return std::io::echo_int(got);

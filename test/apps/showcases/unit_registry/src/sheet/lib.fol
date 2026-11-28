@@ -61,7 +61,7 @@ fun[exp] card(U: scale::unit + copy)(item: U): str = {
 
 // Walks a fixed number of steps in the source unit and prints the destination
 // reading for each. Both units stay generic all the way through.
-fun[exp] ladder(A: scale::unit + copy, B: scale::unit + copy)(from: A, into: B, start: flt, step: flt, count: int): non = {
+pro[exp] ladder(A: scale::unit + copy, B: scale::unit + copy)(from: A, into: B, start: flt, step: flt, count: int): non = {
     var[mut] taken: int = 0;
     var[mut] value: flt = start;
     loop (taken < count) {

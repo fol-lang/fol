@@ -15,7 +15,7 @@ fun[] slots(): int = {
     return 3;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var totals: coordinator::Tally = coordinator::run_batch(slots());
 
     // The summary line is composed on its own OS thread and awaited once.

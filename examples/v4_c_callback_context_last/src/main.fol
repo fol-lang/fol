@@ -13,10 +13,10 @@
 use std: pkg = {"std"};
 use tal: pkg = {"tally"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     // C loops 1..4 and calls back once per step with a label. 1+4+9+16 is 30,
     // which needs every value delivered in its own position.
-    var total: int[32] = tal::tally_range(4, fun(label: str, a: int[32], v: int[32]): int[32] = {
+    var total: int[32] = tal::tally_range(4, pro(label: str, a: int[32], v: int[32]): int[32] = {
         std::io::echo_str(label);
         return a + v * v;
     });

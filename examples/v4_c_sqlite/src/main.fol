@@ -33,7 +33,7 @@
 use std: pkg = {"std"};
 use sq: pkg = {"sq"};
 
-fun[] main(): int / str = {
+pro[] main(): int / str = {
     var path: str = ":memory:";
     // `||` is required, not stylistic: the call is on the recoverable channel,
     // and a handle has no fallback value, so the only way past it is to stop.
@@ -53,7 +53,7 @@ fun[] main(): int / str = {
     // machine instruction. The overlay names the connection as the keeper, so
     // the closure lives until `sqlite3_close` and is found through the
     // context SQLite hands back -- there is no call window to fall out of.
-    sq::sqlite3_progress_handler([bor]db, 1, fun(): int[32] = {
+    sq::sqlite3_progress_handler([bor]db, 1, pro(): int[32] = {
         std::io::echo_int(9);
         return 0;
     });
@@ -90,7 +90,7 @@ fun[] main(): int / str = {
 // resource this routine owes a release for. `-1` is SQLite's "read to the
 // terminating NUL". Reporting at the prepare is allowed: the connection is
 // only borrowed, and `st` does not exist yet.
-fun[] six_times_seven(db: sq::sqlite3[bor]): int[32] / str = {
+pro[] six_times_seven(db: sq::sqlite3[bor]): int[32] / str = {
     var sql: str = "SELECT 6*7";
     var st: sq::sqlite3_stmt =
         sq::sqlite3_prepare_v2([bor]db, [bor]sql, -1) || report "sqlite3_prepare_v2 failed";

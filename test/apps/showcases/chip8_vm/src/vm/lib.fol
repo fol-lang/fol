@@ -26,7 +26,7 @@ typ[exp] Chip8: rec = {
 
 // init() in the original: PC at 0x200, everything else cleared, then the font
 // copied into the low 80 bytes.
-fun[exp] boot(): Chip8 = {
+pro[exp] boot(): Chip8 = {
     var[mut] machine: Chip8 = {
         ram = std::vecs::fill(4096, 0),
         gfx = std::vecs::fill(2048, 0),

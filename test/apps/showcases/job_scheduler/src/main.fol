@@ -15,7 +15,7 @@ use workers: loc = {"workers"};
 use plan: loc = {"plan"};
 use report: loc = {"report"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var batch: arr[jobs::Job, 6] = {
         { id = 1, priority = 5, weight = 2 },
         { id = 2, priority = 9, weight = 3 },

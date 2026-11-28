@@ -1,0 +1,8 @@
+// expect: V1004
+// A `clc` step nothing justifies: `b <= c` follows from no hypothesis, so
+// `rfl`, `asm`, `lia`, and `smp` all fail on it and the step's goal is shown.
+
+thm gap(a, b, c: nat): a <= b -> a <= c = prf {
+    fix hab;
+    clc a <= b, b <= c;
+};

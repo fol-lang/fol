@@ -89,6 +89,9 @@ fn strip_type_syntax_ids(typ: ast::FolType) -> ast::FolType {
         ast::FolType::Mutex { inner } => ast::FolType::Mutex {
             inner: Box::new(strip_type_syntax_ids(*inner)),
         },
+        ast::FolType::Relation { columns } => ast::FolType::Relation {
+            columns: columns.into_iter().map(strip_type_syntax_ids).collect(),
+        },
         ast::FolType::Record { fields } => ast::FolType::Record {
             fields: fields
                 .into_iter()
@@ -146,10 +149,12 @@ fn strip_type_syntax_ids(typ: ast::FolType) -> ast::FolType {
             params,
             return_type,
             env_lifetime,
+            procedure,
         } => ast::FolType::Function {
             params: params.into_iter().map(strip_type_syntax_ids).collect(),
             return_type: Box::new(strip_type_syntax_ids(*return_type)),
             env_lifetime,
+            procedure,
         },
         ast::FolType::Generic { name, constraints } => ast::FolType::Generic {
             name,
@@ -170,7 +175,7 @@ fn strip_type_syntax_ids(typ: ast::FolType) -> ast::FolType {
 pub const SOURCE_KIND_NAMES: &[&str] = &["loc", "pkg"];
 
 /// Container type names used by syntax and tree-sitter.
-pub const CONTAINER_TYPE_NAMES: &[&str] = &["arr", "vec", "seq", "set", "map"];
+pub const CONTAINER_TYPE_NAMES: &[&str] = &["arr", "vec", "seq", "set", "map", "rel"];
 
 /// Shell type names used by syntax and tree-sitter.
 pub const SHELL_TYPE_NAMES: &[&str] = &["opt", "err"];

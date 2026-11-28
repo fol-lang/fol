@@ -20,6 +20,60 @@ Current boundary:
 - nested and anonymous routine bodies cannot implicitly capture an outer local
   in the shipped compiler; pass the value through a declared parameter instead
 
+## Purity is checked
+
+The compiler enforces purity: a `fun` (named or anonymous) whose body performs
+an effect is error `T1008`, which names the effect and asks for `pro`. The
+effects are:
+
+- hosted intrinsics that touch the terminal, the clock, the environment, child
+  processes, signals, the filesystem, the network, randomness, atomics, the last
+  host error, or the call stack: `.echo`, `.write`, `.read_file`, `.now_ms`,
+  `.random_int`, and the rest of that family. Pure hooks such as `.len`,
+  `.str_find`, `.parse_int`, and the arithmetic and conversion intrinsics are
+  not effects, and neither are `panic`, `assert`, and `report`;
+- a call to a `pro` or to a C import, directly, through a namespace, or as a
+  method. Hosted `std` routines built on effectful intrinsics, such as
+  `std::io::echo_int` and `std::fs::read_file`, are `pro`;
+- spawning (`[>]`, `[spn]`), `| async`, and `| await`;
+- channels: `c[tx]`, `c[rx]`, a send through a sender value, and `select`;
+- `.lock()` and `.unlock()` on a mutex;
+- pointers: `[ref]`, `[weak]`, `[upg]`, and writing through `[drf]p = v`;
+- writes to a global binding: assignment, a mutating container method such as
+  `.push`, or a `[mut, bor]` loan of it. Reading a global is not an effect.
+
+```fol
+fun[] add(a, b: int): int = {
+    return a + b;
+};
+
+pro[] main(): int = {
+    return .echo(add(2, 3));
+};
+```
+
+Declaring `main` as `fun` here is rejected, because `.echo` is terminal output.
+A `log` is checked the same way.
+
+Routine values carry the same split. A `{fun (...): T}` value is pure, so a
+`fun` may call one. A `{pro (...): T}` value may perform effects, so calling it
+is itself an effect. A `fun` value fits a `{pro ...}` slot, and a `pro` value
+never fits a `{fun ...}` slot:
+
+```fol
+pro[] run(step: {pro (n: int): int}): int = {
+    return step(1);
+};
+
+pro[] main(): int = {
+    var loud: {pro (n: int): int} = pro(n: int): int = { return .echo(n); };
+    return run(loud);
+};
+```
+
+A C import's callback parameter is a `{pro ...}` slot, so either kind of
+closure may be handed to C.
+
 When a function has a custom recoverable error type, use `/` after the result type:
 
 ```
@@ -79,13 +133,13 @@ It is also possible to call a anonymous function without assigning it to a varia
 ```
 `version 1`
 fun[] (a, b: int) = {                                                   `define anonymous function`
-    .echo(a + b)
+    return a + b
 }(5, 6)                                                                 `calling anonymous function`
 
 
 `version 2`
 (a, b: int){                                                            `define anonymous function`
-    .echo(a + b)
+    return a + b
 }(5, 6)                                                                 `calling anonymous function`
 ```
 

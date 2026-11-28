@@ -77,6 +77,22 @@ ASSIGNMENT KEYWORDS - AK:
 ```
 
 
+## PK (proof keywords)
+
+```
+
+PK_THM             `thm`
+PK_PRF             `prf`
+PK_ALL             `all`
+PK_EXI             `exi`
+
+```
+
+These are reserved for theorems, proof blocks, and the `all` / `exi` binders
+(see [Proofs](../925_proofs/_index.md)). No grammar accepts them yet, so a
+program cannot use them at all, not even as names.
+
+
 
 ## TK (type keywords)
 

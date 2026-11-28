@@ -8,7 +8,7 @@ use std: pkg = {"std"};
 use scan: loc = {"../src/scan"};
 use report: loc = {"../src/report"};
 
-fun[] expect(name: str, actual: int, wanted: int): int = {
+pro[] expect(name: str, actual: int, wanted: int): int = {
     when(actual == wanted) {
         * {
             std::io::write("ok    " + name + "\n");
@@ -21,7 +21,7 @@ fun[] expect(name: str, actual: int, wanted: int): int = {
     return 1;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var text: str = "alpha beta\ngamma alpha\n\ndelta\n";
     var counts: scan::Tally = scan::tally(text);
     var[mut] bad: int = 0;

@@ -203,7 +203,7 @@ fn owned_bindings_drop_at_lexical_exit_after_defers_and_moves() {
 fn maybe_moved_bindings_still_drop_reinitialized_branch_values() {
     let lowered = lower_fixture_workspace(
         "fun[] consume(pointer: ptr[int]): int = { return [drf]pointer; };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              var choose: bol = true;\n\
              {\n\
                  var first: int = 1;\n\
@@ -243,7 +243,7 @@ fn maybe_moved_bindings_still_drop_reinitialized_branch_values() {
 fn aggregates_and_moved_sources_drop_at_lexical_exit() {
     let lowered = lower_fixture_workspace(
         "typ Holder: rec = { pointer: ptr[int] };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              {\n\
                  var seed: int = 1;\n\
                  var pointer: ptr[int] = [ref]seed;\n\
@@ -1275,7 +1275,7 @@ fn slice_access_lowering_emits_explicit_slice_instructions() {
 #[test]
 fn procedure_style_free_call_lowering_emits_void_call_instruction() {
     let workspace = lower_fixture_workspace(
-        "pro greet(): non = {\n    return;\n};\nfun[] main(): int = {\n    greet();\n    return 0;\n};",
+        "pro greet(): non = {\n    return;\n};\npro[] main(): int = {\n    greet();\n    return 0;\n};",
     );
 
     let routine = workspace
@@ -1305,7 +1305,7 @@ fn procedure_style_free_call_lowering_emits_void_call_instruction() {
 #[test]
 fn procedure_style_method_call_lowering_emits_void_call_instruction() {
     let workspace = lower_fixture_workspace(
-        "typ Box: rec = { value: int };\npro (Box)reset(): non = {\n    return;\n};\nfun[] main(b: Box): int = {\n    b.reset();\n    return 0;\n};",
+        "typ Box: rec = { value: int };\npro (Box)reset(): non = {\n    return;\n};\npro[] main(b: Box): int = {\n    b.reset();\n    return 0;\n};",
     );
 
     let routine = workspace
@@ -1338,7 +1338,7 @@ fn ordinary_lock_and_unlock_methods_lower_as_calls() {
         "typ Gate: rec = { value: int };\n\
          pro (Gate)lock(): non = { return; };\n\
          fun (Gate)unlock(): int = { return self.value; };\n\
-         fun[] main(gate: Gate): int = {\n\
+         pro[] main(gate: Gate): int = {\n\
              gate.lock();\n\
              return gate.unlock();\n\
          };",

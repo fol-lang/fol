@@ -1,4 +1,4 @@
-fun[] main(): int = {
+pro[] main(): int = {
     var parts: seq[int] = {7, 8};
 
     when(.not(false)) {

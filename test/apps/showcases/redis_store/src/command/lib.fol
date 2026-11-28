@@ -245,7 +245,7 @@ fun parse_set(seed: Command): Command = {
 
 // The `apply` half of each command struct. `now` stands in for `Instant::now()`
 // so the whole run is reproducible.
-fun[exp] apply(cmd: Command, state: mux[store::Store], now: int): resp::Frame = {
+pro[exp] apply(cmd: Command, state: mux[store::Store], now: int): resp::Frame = {
     when (.len(cmd.fault) > 0) {
         case(true) { return resp::error(cmd.fault); }
         * { }
@@ -317,7 +317,7 @@ fun[exp] apply(cmd: Command, state: mux[store::Store], now: int): resp::Frame = 
 // One request in, one reply out -- `Handler::run`'s body without the socket.
 // A decode fault answers with an error frame instead of dropping the
 // connection, which is what a client driving this store gets to observe.
-fun[exp] serve(wire: str, state: mux[store::Store], now: int): str = {
+pro[exp] serve(wire: str, state: mux[store::Store], now: int): str = {
     var seen: resp::Decoded = resp::decode(wire);
     when (seen.ok == false) {
         case(true) { return resp::encode(resp::error("ERR " + seen.fault)); }

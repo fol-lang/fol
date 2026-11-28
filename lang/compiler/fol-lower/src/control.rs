@@ -3,7 +3,7 @@ use crate::ids::{
     LoweredTypeId,
 };
 use fol_intrinsics::IntrinsicId;
-use fol_resolver::{SourceUnitId, SymbolId};
+use fol_resolver::{PackageIdentity, SourceUnitId, SymbolId};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,6 +78,31 @@ pub enum LoweredBinaryOp {
 pub enum LoweredUnaryOp {
     Neg,
     Not,
+}
+
+/// A `rel[...]` method reached through method syntax.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelationOp {
+    /// `.add(v0, ...)`: insert a tuple.
+    Add,
+    /// `.remove(v0, ...)`: delete a tuple.
+    Remove,
+    /// `.has(v0, ...)`: membership, as `bol`.
+    Has,
+    /// `.len()`: distinct tuples, as `int`.
+    Len,
+}
+
+/// What a relation query reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoweredQueryRelation {
+    /// A `log` rule set, by its relation in the package's relation table.
+    Rules {
+        package: PackageIdentity,
+        relation: fol_logic::RelId,
+    },
+    /// A `rel[...]` value held in a local.
+    Value(LoweredLocalId),
 }
 
 /// How a container yields the `fin` values it owns.
@@ -445,6 +470,28 @@ pub enum LoweredInstrKind {
         type_id: LoweredTypeId,
         entries: Vec<(LoweredLocalId, LoweredLocalId)>,
     },
+    /// A `rel[...]` literal: one value per column for each tuple.
+    ConstructRelation {
+        type_id: LoweredTypeId,
+        tuples: Vec<Vec<LoweredLocalId>>,
+    },
+    /// `.add`, `.remove`, `.has`, or `.len` on a relation binding's own local
+    /// (or a field of it), like `ContainerMutate`.
+    RelationOp {
+        base: LoweredLocalId,
+        field: Option<String>,
+        op: RelationOp,
+        values: Vec<LoweredLocalId>,
+    },
+    /// A relation query, `r(args)`. `args` holds the bound column values in
+    /// column order; bit `c` of `free_mask` marks column `c` as `_`. Fully
+    /// bound it yields `bol`, one free column `set[T]`, several `rel[...]`.
+    Query {
+        relation: LoweredQueryRelation,
+        rel_args: Vec<LoweredLocalId>,
+        args: Vec<LoweredLocalId>,
+        free_mask: u64,
+    },
     ConstructOptional {
         type_id: LoweredTypeId,
         value: Option<LoweredLocalId>,
@@ -620,6 +667,8 @@ pub struct LoweredRoutine {
     pub instructions: IdTable<LoweredInstrId, LoweredInstr>,
     pub entry_block: LoweredBlockId,
     pub body_result: Option<LoweredLocalId>,
+    /// The header block of each source `loop`, keyed by the loop's syntax node.
+    pub loop_headers: Vec<(fol_parser::ast::SyntaxNodeId, LoweredBlockId)>,
     /// Capability bounds declared on this routine's generic parameters, keyed by
     /// the parameter name the backend renders. Only capabilities with a Rust
     /// equivalent become emitted trait bounds; the rest stay FOL-side
@@ -665,6 +714,7 @@ impl LoweredRoutine {
             instructions: IdTable::new(),
             entry_block,
             body_result: None,
+            loop_headers: Vec::new(),
             generic_bounds: BTreeMap::new(),
             recoverable_locals: RecoverableLocals::default(),
         }

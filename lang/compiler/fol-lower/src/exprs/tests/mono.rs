@@ -249,7 +249,7 @@ fn processor_calls_to_generic_templates_are_rewritten() {
          fun reveal(T)(value: Box[T]): T = {\n\
              return value.value;\n\
          };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              var first: Box[int] = { value = 1 };\n\
              var second: Box[int] = { value = 2 };\n\
              [>]consume(first);\n\

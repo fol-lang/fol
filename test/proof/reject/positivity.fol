@@ -1,0 +1,6 @@
+// expect: V1006
+// The type being defined appears to the left of an arrow in its own field.
+
+typ[gho] bad: ent = {
+    con mk(f: {fun (x: bad): nat});
+};

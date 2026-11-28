@@ -53,10 +53,16 @@ impl AstParser {
                     self.skip_ignorable(tokens)?;
 
                     let member_token = tokens.curr(false)?;
-                    let member = Self::expect_named_label(
-                        &member_token,
-                        "Expected field or method name after '.'",
-                    )?;
+                    // `has` is an operator keyword, and also the `rel[...]`
+                    // membership method.
+                    let member = if matches!(member_token.key(), KEYWORD::Keyword(BUILDIN::Has)) {
+                        "has".to_string()
+                    } else {
+                        Self::expect_named_label(
+                            &member_token,
+                            "Expected field or method name after '.'",
+                        )?
+                    };
                     let _ = tokens.bump();
                     self.skip_ignorable(tokens)?;
 

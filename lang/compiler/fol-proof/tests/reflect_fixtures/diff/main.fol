@@ -1,0 +1,103 @@
+use std: pkg = {"std"};
+
+fun[exp] half_sum(a, b: int): int = {
+    return (a + b) / 2;
+};
+
+fun[exp] quot(a, b: int): int = {
+    return a / b;
+};
+
+fun[exp] rem(a, b: int): int = {
+    return a % b;
+};
+
+fun[exp] mul(a, b: int): int = {
+    return a * b;
+};
+
+fun[exp] negate(a: int): int = {
+    return 0 - a;
+};
+
+fun[exp] safe_div(a, b: int): int / int = {
+    if (b == 0) {
+        report 7;
+    } else {
+    };
+    return a / b;
+};
+
+fun[exp] safe_div_or(a, b: int): int = {
+    return safe_div(a, b) || 0 - 7777;
+};
+
+fun[exp] in_window(a, b: int): bol = {
+    return a < b and b < 100;
+};
+
+fun[exp] sum_to(n: int): int = {
+    var[mut] i: int = 0;
+    var[mut] s: int = 0;
+    loop (i < n) {
+        i = i + 1;
+        s = s + i;
+    };
+    return s;
+};
+
+typ Pt: rec = {
+    var x: int;
+    var y: int;
+};
+
+fun (Pt)sum(): int = {
+    return self.x + self.y;
+};
+
+fun (Pt)le(other: Pt): bol = {
+    return self.x < other.x or (self.x == other.x and self.y <= other.y);
+};
+
+fun (Pt)scaled(k: int): Pt = {
+    return { x = self.x * k, y = self.y - k };
+};
+
+fun[exp] dot(p, q: Pt): int = {
+    return p.x * q.x + p.y * q.y;
+};
+
+pro[] main(sel: int, a: int, b: int, c: int): int = {
+    var p: Pt = { x = a, y = b };
+    var q: Pt = { x = b, y = c };
+    if (sel == 16) { .echo(p.sum()); return 0; } else {};
+    if (sel == 17) { .echo(p.le(q)); return 0; } else {};
+    if (sel == 18) {
+        var r: Pt = p.scaled(c);
+        .echo(r.x);
+        .echo(r.y);
+        return 0;
+    } else {};
+    if (sel == 19) { .echo(dot(p, q)); return 0; } else {};
+    if (sel == 0) { .echo(half_sum(a, b)); return 0; } else {};
+    if (sel == 1) { .echo(quot(a, b)); return 0; } else {};
+    if (sel == 2) { .echo(rem(a, b)); return 0; } else {};
+    if (sel == 3) { .echo(mul(a, b)); return 0; } else {};
+    if (sel == 4) { .echo(negate(a)); return 0; } else {};
+    if (sel == 5) {
+        if (check(safe_div(a, b))) { .echo("rpt"); return 0; } else {};
+        .echo(safe_div(a, b) || 0);
+        return 0;
+    } else {};
+    if (sel == 6) { .echo(in_window(a, b)); return 0; } else {};
+    if (sel == 7) { .echo(sum_to(a)); return 0; } else {};
+    if (sel == 8) { .echo(std::nums::clamp_int(a, b, c)); return 0; } else {};
+    if (sel == 9) { .echo(std::nums::sign_int(a)); return 0; } else {};
+    if (sel == 10) { .echo(std::nums::is_even(a)); return 0; } else {};
+    if (sel == 11) { .echo(std::nums::is_odd(a)); return 0; } else {};
+    if (sel == 12) { .echo(std::nums::gcd(a, b)); return 0; } else {};
+    if (sel == 13) { .echo(std::nums::pow_int(a, b)); return 0; } else {};
+    if (sel == 14) { .echo(std::nums::lcm(a, b)); return 0; } else {};
+    if (sel == 15) { .echo(safe_div_or(a, b)); return 0; } else {};
+    return 0;
+};

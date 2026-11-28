@@ -146,7 +146,7 @@ Using the bundled `std.io` bootstrap surface:
 ```
 use std: pkg = {"std"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var shown: str = std::io::echo_str("hello");
     return 7;
 };

@@ -174,6 +174,10 @@ pub(crate) fn type_container_literal(
                 typed, resolved, context, elements, expected, apparent,
             );
         }
+        if let Some(CheckedType::Relation { columns }) = typed.type_table().get(apparent) {
+            let columns = columns.clone();
+            return type_relation_literal(typed, resolved, context, elements, apparent, &columns);
+        }
     }
 
     let expected_container = expected_type
@@ -217,6 +221,72 @@ pub(crate) fn type_container_literal(
             )?))
         }
     }
+}
+
+/// A relation literal: `{ t0, t1, ... }`, each tuple `{ v0, v1, ... }` with one
+/// value per column, or a bare value for a one-column relation.
+fn type_relation_literal(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    elements: &[AstNode],
+    relation_type: CheckedTypeId,
+    columns: &[CheckedTypeId],
+) -> Result<TypedExpr, TypecheckError> {
+    for element in container_elements(elements) {
+        let values: Vec<&AstNode> = if columns.len() == 1 {
+            vec![element]
+        } else {
+            match strip_comments(element) {
+                AstNode::ContainerLiteral { elements, .. } => container_elements(elements),
+                _ => {
+                    let message = format!(
+                        "a 'rel[...]' with {} columns takes tuples written '{{ v0, v1, ... }}'",
+                        columns.len()
+                    );
+                    return Err(match node_origin(resolved, element) {
+                        Some(origin) => TypecheckError::with_origin(
+                            TypecheckErrorKind::IncompatibleType,
+                            message,
+                            origin,
+                        ),
+                        None => TypecheckError::new(TypecheckErrorKind::IncompatibleType, message),
+                    });
+                }
+            }
+        };
+        if values.len() != columns.len() {
+            let message = format!(
+                "this tuple has {} values, and the relation has {} columns",
+                values.len(),
+                columns.len()
+            );
+            return Err(match node_origin(resolved, element) {
+                Some(origin) => TypecheckError::with_origin(
+                    TypecheckErrorKind::IncompatibleType,
+                    message,
+                    origin,
+                ),
+                None => TypecheckError::new(TypecheckErrorKind::IncompatibleType, message),
+            });
+        }
+        for (value, column) in values.into_iter().zip(columns) {
+            let origin = node_origin(resolved, value);
+            let actual =
+                type_node_with_expectation(typed, resolved, context, value, Some(*column))?;
+            let actual =
+                plain_value_expr(typed, context, actual, origin.clone(), "relation tuple")?
+                    .required_value("relation tuple value does not have a type")?;
+            ensure_assignable(
+                typed,
+                *column,
+                apparent_type_id(typed, actual)?,
+                "relation tuple value".to_string(),
+                origin,
+            )?;
+        }
+    }
+    Ok(TypedExpr::value(relation_type))
 }
 
 /// Positional (ordered) record initialization: `{ v0, v1, ... }` where the

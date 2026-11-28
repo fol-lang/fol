@@ -21,50 +21,11 @@ impl AstParser {
         tokens: &mut fol_lexer::lexer::stage3::Elements,
     ) -> Result<AstNode, ParseError> {
         self.skip_ignorable(tokens)?;
-
-        let pattern = if matches!(
-            tokens.curr(false).map(|token| token.key()),
-            Ok(KEYWORD::Symbol(SYMBOL::Star))
-        ) {
-            let _ = tokens.bump();
-            AstNode::PatternWildcard
-        } else {
-            self.parse_logical_expression(tokens)?
-        };
-
-        self.skip_ignorable(tokens)?;
-        let token = match tokens.curr(false) {
-            Ok(token) => token,
-            Err(_) => return Ok(pattern),
-        };
-
-        if !matches!(token.key(), KEYWORD::Operator(OPERATOR::Flow)) {
-            return Ok(pattern);
-        }
-
-        let _ = tokens.bump();
-        self.skip_ignorable(tokens)?;
-
-        let binding_token = tokens.curr(false)?;
-        let binding = Self::expect_named_label(
-            &binding_token,
-            "Expected binding name after '=>' in access pattern",
-        )?;
-        let _ = tokens.bump();
-
-        Ok(AstNode::PatternCapture {
-            pattern: Box::new(pattern),
-            binding,
-        })
+        self.parse_logical_expression(tokens)
     }
 
     fn pattern_access_from_patterns(&self, node: AstNode, mut patterns: Vec<AstNode>) -> AstNode {
-        if patterns.len() == 1
-            && !matches!(
-                patterns.first(),
-                Some(AstNode::PatternWildcard | AstNode::PatternCapture { .. })
-            )
-        {
+        if patterns.len() == 1 {
             if let Some(endpoint) =
                 self.channel_endpoint_from_pattern(patterns.first().expect("single pattern exists"))
             {

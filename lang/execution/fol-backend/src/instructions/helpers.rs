@@ -115,6 +115,25 @@ pub fn render_global_init_expr(
 ) -> BackendResult<String> {
     match &global.initializer {
         Some(fol_lower::LoweredGlobalInit::Operand(operand)) => render_operand(operand),
+        Some(fol_lower::LoweredGlobalInit::Relation { tuples }) => {
+            let tuples = tuples
+                .iter()
+                .map(|tuple| {
+                    let values = tuple
+                        .iter()
+                        .map(render_operand)
+                        .collect::<BackendResult<Vec<_>>>()?;
+                    Ok(match values.as_slice() {
+                        [single] => single.clone(),
+                        _ => format!("({})", values.join(", ")),
+                    })
+                })
+                .collect::<BackendResult<Vec<_>>>()?;
+            Ok(format!(
+                "fol_runtime::logic::Relation::from_iter([{}])",
+                tuples.join(", ")
+            ))
+        }
         Some(fol_lower::LoweredGlobalInit::GlobalRef { package, symbol }) => {
             let Some(workspace_ref) = workspace else {
                 return Err(BackendError::new(
@@ -414,6 +433,7 @@ pub fn render_type_default_expr_in_workspace(
         LoweredType::ChannelReceiver { .. } => Ok("rt::FolReceiver::default()".to_string()),
         LoweredType::Eventual { .. } => Ok("rt::FolEventual::default()".to_string()),
         LoweredType::Set { .. } => Ok("rt_model::FolSet::from_items(vec![])".to_string()),
+        LoweredType::Relation { .. } => Ok("fol_runtime::logic::Relation::new()".to_string()),
         LoweredType::Map { .. } => Ok("rt_model::FolMap::from_pairs(vec![])".to_string()),
         LoweredType::Optional { .. } => Ok("rt::FolOption::nil()".to_string()),
         // A nil-able `err[T]` defaults to `nil` (no stored error).

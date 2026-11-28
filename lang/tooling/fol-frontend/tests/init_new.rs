@@ -19,7 +19,7 @@ fn init_root_scaffolds_binary_packages_through_public_api() {
         concat!(
             "use std: pkg = {\"std\"};\n",
             "\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    std::io::echo_str(\"hello from fol\");\n",
             "    return 0;\n",
             "};\n",

@@ -10,7 +10,7 @@ use cli: loc = {"cli"};
 use scan: loc = {"scan"};
 use report: loc = {"report"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var options: cli::Options = cli::parse();
     when(cli::failed(options)) {
         * { return complain("wordcount-tool: " + options.problem + "\n" + cli::usage(), 2); }
@@ -42,7 +42,7 @@ fun[] main(): int = {
     }
 };
 
-fun[] write_report(options: cli::Options, text: str): int = {
+pro[] write_report(options: cli::Options, text: str): int = {
     var body: str = report::full(options.path, options.pattern, text);
     var written: int = std::fs::write_file(options.out, body);
     when(written != 0) {
@@ -54,7 +54,7 @@ fun[] write_report(options: cli::Options, text: str): int = {
 
 // Usage and I/O failures share one shape: say what went wrong on stderr, then
 // hand the status straight back to the caller's `return`.
-fun[] complain(message: str, status: int): int = {
+pro[] complain(message: str, status: int): int = {
     std::io::write_err(message);
     return status;
 };

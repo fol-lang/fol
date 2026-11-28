@@ -22,10 +22,10 @@
 use std: pkg = {"std"};
 use lu: pkg = {"lu"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var vm: lu::lua_State = lu::luaL_newstate();
 
-    lu::lua_pushcclosure([bor]vm, fun(L: lu::lua_State[bor]): int[32] = {
+    lu::lua_pushcclosure([bor]vm, pro(L: lu::lua_State[bor]): int[32] = {
         var v: int[64] = lu::lua_tointegerx(L, 1);
         var two: int[64] = 2;
         lu::lua_pushinteger(L, v * two);

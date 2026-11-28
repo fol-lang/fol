@@ -13,7 +13,7 @@
 use std: pkg = {"std"};
 use wg: pkg = {"widget"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var widget: wg::widget_t = wg::widget_new(5);
     var sides: i32 = wg::widget_t_sides([bor]widget);
     var area: f64 = wg::widget_t_area([bor]widget);

@@ -9,13 +9,13 @@ typ Counter: rec = {
     value: int,
 };
 
-fun[] bump(state: mux[Counter]): int = {
+pro[] bump(state: mux[Counter]): int = {
     var[mut, bor] guard: Counter = ([bor]state).lock();
     guard.value = guard.value + 1;
     return std::io::echo_int(guard.value);
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var counter: Counter = { value = 41 };
     return bump([mov]counter);
 };

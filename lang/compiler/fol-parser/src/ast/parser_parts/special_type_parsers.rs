@@ -305,6 +305,17 @@ impl AstParser {
                 }
                 Ok(Some(FolType::Set { types: args }))
             }
+            "rel" => {
+                let columns = self.parse_type_argument_list(tokens)?;
+                if columns.is_empty() {
+                    let token = tokens.curr(false)?;
+                    return Err(ParseError::from_token(
+                        &token,
+                        "Expected at least one column type for rel[...]".to_string(),
+                    ));
+                }
+                Ok(Some(FolType::Relation { columns }))
+            }
             "map" => {
                 let args = self.parse_type_argument_list(tokens)?;
                 if args.len() != 2 {

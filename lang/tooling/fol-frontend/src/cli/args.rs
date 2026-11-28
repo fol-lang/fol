@@ -106,6 +106,8 @@ pub struct BuildCommand {
     pub step: BuildStepArgs,
     pub locked: bool,
     pub keep_build_dir: bool,
+    /// `--recheck`: ignore cached proof verdicts.
+    pub recheck: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -140,6 +142,8 @@ pub struct CheckCommand {
     pub options: BuildOptionArgs,
     pub step: BuildStepArgs,
     pub locked: bool,
+    /// `--recheck`: ignore cached proof verdicts.
+    pub recheck: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -272,6 +276,29 @@ pub enum ToolSubcommand {
     Completion(CompletionCommand),
     Bind(Box<BindCommand>),
     Abi(AbiCommand),
+    Proof(ProofCommand),
+}
+
+/// `fol tool proof axioms|show|goals`: queries over the checked proofs of the
+/// workspace at the working directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofCommand {
+    pub output: FrontendOutputArgs,
+    pub command: ProofSubcommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProofSubcommand {
+    /// Every axiom the theorems named `path` depend on.
+    Axioms { path: String },
+    /// The reflected definition of the exec routine named `path`.
+    Show { path: String },
+    /// The goals before the tactic at a source position.
+    Goals {
+        file: String,
+        line: usize,
+        column: usize,
+    },
 }
 
 /// `fol tool bind c` and any future language lane.

@@ -16,7 +16,7 @@ use bridge: loc = {"bridge"};
 use sheet: loc = {"sheet"};
 use checks: loc = {"checks"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var metre: scale::Meter = { places = 3 };
     var foot: scale::Foot = { places = 3 };
     var inch: scale::Inch = { places = 2 };

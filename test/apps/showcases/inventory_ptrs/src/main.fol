@@ -23,7 +23,7 @@ fun[] fuel(): int = {
     return 8;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var bolt: catalog::Card = catalog::publish("BOLT-M8", 12);
     var nut: catalog::Card = catalog::publish("NUT-M8", 3);
     var belt: catalog::Card = catalog::publish("BELT-A", 250);

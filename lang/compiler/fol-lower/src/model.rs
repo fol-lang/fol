@@ -187,6 +187,74 @@ pub enum LoweredGlobalInit {
         package: fol_resolver::PackageIdentity,
         symbol: SymbolId,
     },
+    /// A relation literal of scalar literals, one operand per column.
+    Relation {
+        tuples: Vec<Vec<crate::control::LoweredOperand>>,
+    },
+}
+
+/// A package's relation table: the checked rule IR, its components in
+/// evaluation order, and the clause plans the backend emits Rust for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoweredLogic {
+    pub program: fol_logic::CheckedProgram,
+    pub strata: Vec<LoweredLogicStratum>,
+    /// The routine each clause-callable function (`FunId`) lowers to.
+    pub functions: Vec<LoweredRoutineId>,
+    /// The namespace each relation (`RelId`) is declared in, `::`-separated.
+    pub namespaces: Vec<String>,
+}
+
+/// One component of rule sets, evaluated to a fixpoint as a unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoweredLogicStratum {
+    /// Index into `CheckedProgram::components`.
+    pub component: usize,
+    pub stratum: usize,
+    pub relations: Vec<fol_logic::RelId>,
+    pub recursive: bool,
+    /// No member takes relation parameters, so the component is computed once
+    /// per process.
+    pub cached: bool,
+    /// The full plan of every clause without a recursive goal, then one delta
+    /// plan per recursive goal of every other clause.
+    pub plans: Vec<fol_logic::plan::ClausePlan>,
+}
+
+impl LoweredLogicStratum {
+    pub fn new(checked: &fol_logic::CheckedProgram, component: usize) -> Self {
+        let members = &checked.components()[component];
+        let mut plans = Vec::new();
+        for relation in &members.relations {
+            let clauses = checked
+                .program()
+                .relation(*relation)
+                .rules()
+                .map_or(0, |rules| rules.clauses.len());
+            for clause in 0..clauses {
+                let recursive = checked.recursive_goals(*relation, clause);
+                if recursive.is_empty() {
+                    plans.push(checked.plan(*relation, clause, None));
+                } else {
+                    for delta in recursive {
+                        plans.push(checked.plan(*relation, clause, Some(delta)));
+                    }
+                }
+            }
+        }
+        let cached = members
+            .relations
+            .iter()
+            .all(|relation| checked.program().relation(*relation).params().is_empty());
+        Self {
+            component,
+            stratum: members.stratum,
+            relations: members.relations.clone(),
+            recursive: members.recursive,
+            cached,
+            plans,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -245,6 +313,8 @@ pub struct LoweredPackage {
     pub type_decls: BTreeMap<SymbolId, LoweredTypeDecl>,
     pub global_decls: BTreeMap<LoweredGlobalId, LoweredGlobal>,
     pub routine_decls: BTreeMap<LoweredRoutineId, crate::LoweredRoutine>,
+    /// The relation table, when the package declares an exec `log`.
+    pub logic: Option<LoweredLogic>,
 }
 
 impl LoweredPackage {
@@ -265,6 +335,7 @@ impl LoweredPackage {
             type_decls: BTreeMap::new(),
             global_decls: BTreeMap::new(),
             routine_decls: BTreeMap::new(),
+            logic: None,
         }
     }
 }

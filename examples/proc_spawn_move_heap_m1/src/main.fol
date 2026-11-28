@@ -1,10 +1,10 @@
 use std: pkg = {"std"};
 
-fun[] consume(value: int): int = {
+pro[] consume(value: int): int = {
     return std::io::echo_int(value);
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     @var owned: int = 29;
     [>]consume([mov]owned);
     return 0;

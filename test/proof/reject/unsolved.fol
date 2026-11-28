@@ -1,0 +1,8 @@
+// expect: V1002
+// The proof stops with the second conjunct still open.
+
+thm[exp] both(p, q: prp): p -> q -> p and q = prf {
+    fix hp, hq;
+    ctr;
+    qed hp;
+};

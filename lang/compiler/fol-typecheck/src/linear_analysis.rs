@@ -73,7 +73,11 @@ pub(crate) fn validate_linear_resources(typed: &TypedProgram) -> Result<(), Type
         }
         let source_unit = SourceUnitId(source_index);
         let mut routines = Vec::new();
-        for item in &unit.items {
+        for item in unit
+            .items
+            .iter()
+            .filter(|item| !item.node.is_erased_declaration())
+        {
             collect_routines(resolved, source_unit, &item.node, &mut routines);
         }
         for routine in &routines {
@@ -99,13 +103,6 @@ fn collect_routines(
             ..
         }
         | AstNode::ProDecl {
-            syntax_id,
-            name,
-            params,
-            body,
-            ..
-        }
-        | AstNode::LogDecl {
             syntax_id,
             name,
             params,
@@ -814,9 +811,8 @@ fn collect_identifier_symbols(
     if let Some(symbol) = identifier_symbol(resolved, node) {
         found.insert(symbol);
     }
-    if let AstNode::AnonymousFun { captures, .. }
-    | AstNode::AnonymousPro { captures, .. }
-    | AstNode::AnonymousLog { captures, .. } = strip_comments(node)
+    if let AstNode::AnonymousFun { captures, .. } | AstNode::AnonymousPro { captures, .. } =
+        strip_comments(node)
     {
         for capture in captures {
             if let Some(symbol) = capture
@@ -838,10 +834,10 @@ fn is_capturing_node(node: &AstNode) -> bool {
         AstNode::Spawn { .. }
             | AstNode::AnonymousFun { .. }
             | AstNode::AnonymousPro { .. }
-            | AstNode::AnonymousLog { .. }
             | AstNode::FunDecl { .. }
             | AstNode::ProDecl { .. }
             | AstNode::LogDecl { .. }
+            | AstNode::ThmDecl { .. }
     )
 }
 

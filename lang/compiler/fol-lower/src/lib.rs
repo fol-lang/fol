@@ -19,7 +19,7 @@ pub use boundaries::{v1_lowering_boundaries, UnsupportedLoweringSurface};
 pub use control::{
     ContainerMutateOp, FinalizeEachForm, ForeignCallbacks, LoweredBinaryOp, LoweredBlock,
     LoweredInstr, LoweredInstrKind, LoweredLinearKind, LoweredLocal, LoweredOperand,
-    LoweredRoutine, LoweredTerminator, LoweredUnaryOp,
+    LoweredQueryRelation, LoweredRoutine, LoweredTerminator, LoweredUnaryOp, RelationOp,
 };
 pub use errors::{LoweringError, LoweringErrorKind};
 pub use ids::{
@@ -28,10 +28,10 @@ pub use ids::{
 };
 pub use model::{
     LoweredConformance, LoweredEntryCandidate, LoweredExportMount, LoweredFieldLayout,
-    LoweredGlobal, LoweredGlobalInit, LoweredPackage, LoweredRecoverableAbi, LoweredSourceMap,
-    LoweredSourceMapEntry, LoweredSourceSymbol, LoweredSourceUnit, LoweredStandard,
-    LoweredStandardRoutine, LoweredSymbolOwnership, LoweredTypeDecl, LoweredTypeDeclKind,
-    LoweredVariantLayout, LoweredWorkspace,
+    LoweredGlobal, LoweredGlobalInit, LoweredLogic, LoweredLogicStratum, LoweredPackage,
+    LoweredRecoverableAbi, LoweredSourceMap, LoweredSourceMapEntry, LoweredSourceSymbol,
+    LoweredSourceUnit, LoweredStandard, LoweredStandardRoutine, LoweredSymbolOwnership,
+    LoweredTypeDecl, LoweredTypeDeclKind, LoweredVariantLayout, LoweredWorkspace,
 };
 pub use render::render_lowered_workspace;
 pub use session::LoweringSession;

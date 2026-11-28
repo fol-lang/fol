@@ -69,7 +69,7 @@ pro[exp] (Tally[mut, bor])add(m: shape::Metrics): non = {
     return;
 };
 
-fun[exp] summarize(items: vec[shape::Metrics]): Tally = {
+pro[exp] summarize(items: vec[shape::Metrics]): Tally = {
     var[mut] total: Tally = { parts = 0, area = 0.0, perim = 0.0, widest = 0.0 };
     for (item in items) {
         total.add(item);

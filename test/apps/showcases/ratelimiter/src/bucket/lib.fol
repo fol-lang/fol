@@ -30,7 +30,7 @@ typ[exp] Bucket: rec = {
 // One admission decision. Returns 1 when a token was handed out, 0 otherwise.
 // The read, the decision, and the counter update are one critical section --
 // that atomicity is what makes `granted + rejected` trustworthy.
-fun[exp] try_acquire(limiter: mux[Bucket]): int = {
+pro[exp] try_acquire(limiter: mux[Bucket]): int = {
     var[mut, bor] guard: Bucket = ([bor]limiter).lock();
     var[mut] outcome: int = 0;
     when (guard.tokens > 0) {
@@ -54,7 +54,7 @@ fun[exp] try_acquire(limiter: mux[Bucket]): int = {
 // Add `amount` tokens, clamped at the capacity, and return the new level. The
 // clamp is self-checking: any moment the bucket is observed above capacity
 // bumps `over_capacity`, which the report asserts stays at zero.
-fun[exp] refill(limiter: mux[Bucket], amount: int): int = {
+pro[exp] refill(limiter: mux[Bucket], amount: int): int = {
     var[mut, bor] guard: Bucket = ([bor]limiter).lock();
     var raised: int = guard.tokens + amount;
     when (raised > guard.capacity) {
@@ -72,35 +72,35 @@ fun[exp] refill(limiter: mux[Bucket], amount: int): int = {
 
 // Read-back accessors. A guarded `T` cannot be returned as a whole value, so
 // each counter needs its own accessor.
-fun[exp] tokens(limiter: mux[Bucket]): int = {
+pro[exp] tokens(limiter: mux[Bucket]): int = {
     var[mut, bor] guard: Bucket = ([bor]limiter).lock();
     var value: int = guard.tokens;
     [end]guard;
     return value;
 };
 
-fun[exp] granted(limiter: mux[Bucket]): int = {
+pro[exp] granted(limiter: mux[Bucket]): int = {
     var[mut, bor] guard: Bucket = ([bor]limiter).lock();
     var value: int = guard.granted;
     [end]guard;
     return value;
 };
 
-fun[exp] rejected(limiter: mux[Bucket]): int = {
+pro[exp] rejected(limiter: mux[Bucket]): int = {
     var[mut, bor] guard: Bucket = ([bor]limiter).lock();
     var value: int = guard.rejected;
     [end]guard;
     return value;
 };
 
-fun[exp] low_water(limiter: mux[Bucket]): int = {
+pro[exp] low_water(limiter: mux[Bucket]): int = {
     var[mut, bor] guard: Bucket = ([bor]limiter).lock();
     var value: int = guard.low_water;
     [end]guard;
     return value;
 };
 
-fun[exp] over_capacity(limiter: mux[Bucket]): int = {
+pro[exp] over_capacity(limiter: mux[Bucket]): int = {
     var[mut, bor] guard: Bucket = ([bor]limiter).lock();
     var value: int = guard.over_capacity;
     [end]guard;

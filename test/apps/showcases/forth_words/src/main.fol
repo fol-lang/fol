@@ -91,7 +91,7 @@ use words: loc = {"words"};
 use forth: loc = {"forth"};
 use boot: loc = {"boot"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     std::io::echo_str("forth_words -- jonesforth translated into FOL");
     std::io::echo_str("");
 

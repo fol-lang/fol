@@ -140,6 +140,14 @@ impl Element {
         let mut content = String::new();
         content.push_str(el.curr()?.con());
         content.push_str(el.peek(0)?.con());
+        if content == "<-" && el.peek(1)?.con() == ">" {
+            self.set_key(Operator(OPERATOR::Iff));
+            for _ in 0..2 {
+                self.append(&el.peek(0)?.into());
+                self.bump(el);
+            }
+            return Ok(());
+        }
         match content.as_str() {
             ":=" => self.set_key(Operator(OPERATOR::Assign)),
             "::" => self.set_key(Operator(OPERATOR::Path)),

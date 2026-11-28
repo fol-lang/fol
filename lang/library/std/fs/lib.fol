@@ -2,15 +2,15 @@
 
 use vecs: loc = {"../vecs"};
 
-fun[exp] dir_list(path: str): str = {
+pro[exp] dir_list(path: str): str = {
     return .dir_list(path);
 };
 
-fun[exp] read_file(path: str): str = {
+pro[exp] read_file(path: str): str = {
     return .read_file(path);
 };
 
-fun[exp] write_file(path: str, contents: str): int = {
+pro[exp] write_file(path: str, contents: str): int = {
     return .write_file(path, contents);
 };
 
@@ -33,47 +33,47 @@ con[exp] FROM_START: int = 0;
 con[exp] FROM_HERE: int = 1;
 con[exp] FROM_END: int = 2;
 
-fun[exp] open_read(path: str): int = {
+pro[exp] open_read(path: str): int = {
     return .file_open(path, MODE_READ);
 };
 
-fun[exp] open_write(path: str): int = {
+pro[exp] open_write(path: str): int = {
     return .file_open(path, MODE_WRITE);
 };
 
-fun[exp] open_append(path: str): int = {
+pro[exp] open_append(path: str): int = {
     return .file_open(path, MODE_APPEND);
 };
 
-fun[exp] open_update(path: str): int = {
+pro[exp] open_update(path: str): int = {
     return .file_open(path, MODE_UPDATE);
 };
 
-fun[exp] read_chunk(handle: int, count: int): vec[int] = {
+pro[exp] read_chunk(handle: int, count: int): vec[int] = {
     return .file_read(handle, count);
 };
 
-fun[exp] write_chunk(handle: int, bytes: vec[int]): int = {
+pro[exp] write_chunk(handle: int, bytes: vec[int]): int = {
     return .file_write(handle, bytes);
 };
 
-fun[exp] write_text(handle: int, text: str): int = {
+pro[exp] write_text(handle: int, text: str): int = {
     return .file_write(handle, .str_bytes(text));
 };
 
-fun[exp] seek(handle: int, offset: int, whence: int): int = {
+pro[exp] seek(handle: int, offset: int, whence: int): int = {
     return .file_seek(handle, offset, whence);
 };
 
-fun[exp] rewind(handle: int): int = {
+pro[exp] rewind(handle: int): int = {
     return .file_seek(handle, 0, FROM_START);
 };
 
-fun[exp] flush(handle: int): int = {
+pro[exp] flush(handle: int): int = {
     return .file_flush(handle);
 };
 
-fun[exp] close(handle: int): int = {
+pro[exp] close(handle: int): int = {
     return .file_close(handle);
 };
 
@@ -108,7 +108,7 @@ fun[exp] feed(state: Decoder, chunk: vec[int]): Decoder = {
 
 // Reads a whole file through a fixed-size window, never holding more than one
 // chunk plus a partial character.
-fun[exp] read_streamed(path: str, chunk: int): str = {
+pro[exp] read_streamed(path: str, chunk: int): str = {
     var handle: int = open_read(path);
     if (handle < 0) {
         return "";
@@ -136,14 +136,14 @@ fun[exp] read_streamed(path: str, chunk: int): str = {
 // whenever a symlink is involved — so it cannot decide whether a path stays
 // inside an allowed directory. This asks the filesystem, so the path must
 // already exist. Empty string on failure, with the reason in `std::os::error`.
-fun[exp] resolve(path: str): str = {
+pro[exp] resolve(path: str): str = {
     return .realpath(path);
 };
 
 // Creates a uniquely named empty file in the temp directory and returns its
 // path. The create is the point: choosing a name and then opening it would
 // race, because another process could take the name in between.
-fun[exp] temp_path(prefix: str): str = {
+pro[exp] temp_path(prefix: str): str = {
     return .temp_file(prefix);
 };
 
@@ -151,7 +151,7 @@ fun[exp] temp_path(prefix: str): str = {
 // then rename it over the target. Rename is atomic within a filesystem, which
 // is why the temp file has to be made in the same directory as the target
 // rather than in the temp directory.
-fun[exp] write_atomic(path: str, contents: str): int = {
+pro[exp] write_atomic(path: str, contents: str): int = {
     var scratch: str = .temp_file("fol-atomic-");
     if (.len(scratch) == 0) {
         return 0 - 1;
@@ -165,7 +165,7 @@ fun[exp] write_atomic(path: str, contents: str): int = {
     return .rename_file(scratch, path);
 };
 
-fun[exp] make_link(target: str, link: str): int = {
+pro[exp] make_link(target: str, link: str): int = {
     return .make_symlink(target, link);
 };
 
@@ -174,20 +174,20 @@ fun[exp] make_link(target: str, link: str): int = {
 //
 // Advisory means it only binds processes that also ask; it does not stop an
 // unrelated writer.
-fun[exp] lock_exclusive(handle: int): int = {
+pro[exp] lock_exclusive(handle: int): int = {
     return .file_lock(handle, true, true);
 };
 
 // Returns -1 immediately instead of blocking, so a caller can report "already
 // running" rather than hang.
-fun[exp] try_lock_exclusive(handle: int): int = {
+pro[exp] try_lock_exclusive(handle: int): int = {
     return .file_lock(handle, true, false);
 };
 
-fun[exp] lock_shared(handle: int): int = {
+pro[exp] lock_shared(handle: int): int = {
     return .file_lock(handle, false, true);
 };
 
-fun[exp] unlock(handle: int): int = {
+pro[exp] unlock(handle: int): int = {
     return .file_unlock(handle);
 };

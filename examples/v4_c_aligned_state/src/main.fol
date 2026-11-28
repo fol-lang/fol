@@ -13,7 +13,7 @@
 use std: pkg = {"std"};
 use dg: pkg = {"digest"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var state: dg::digest_state = {};
     var started: i32 = dg::digest_init([mut, bor]state);
     var first: vec[u8] = {1, 2, 3};

@@ -21,9 +21,51 @@
 - Share git downloads across projects and toolchains in `$FOL_HOME/pkg` when `FOL_HOME` is set
 - `fol self update` replaces the manager with a verified release
 - Read-only system toolchains in `/usr/lib/fol/toolchains` (or `FOL_SYSTEM_TOOLCHAINS`)
+- A checked rule IR for logicals (`fol-logic`): safety, stratified negation, value invention, and relation-parameter checks, a semi-naive engine with derivations, and a naive reference evaluator it is differential-tested against (`make test-logic`)
+- `fol_runtime::logic` relations, indexes, and semi-naive fixpoint helpers for generated logicals code
+- A dependency-free proof kernel (`fol-kernel`) implementing Lean 4's type theory, with a checked-in core corpus, one negative case per kernel rule, and an export-format fuzz test (`make test-kernel`)
+- `fol-kernel` reads `lean4export`'s NDJSON and 2.0.0 formats and compares every exported recursor, constructor, inductive, and quotient record with the one it generates
+- The kernel accepts Lean 4.29.1's real core library, validating its `Nat.div`/`mod`/`gcd`/`bitwise`/`land`/`lor`/`xor`, `String.ofList`, and `Char.ofNat` before accelerating them (`make test-kernel-corpus`)
+- An untrusted prover (`fol-proof`) over the kernel: elaboration with metavariables and pattern unification, ghost inductives, records, structural ghost functions, logicals as inductive predicates, the 22 core tactics, goal rendering, and a fingerprinted verdict cache (`make test-proof`)
+- Proof automation: `lia` decides linear `nat` arithmetic through a kernel-checked reflective certificate, `evl` decides closed propositions by kernel evaluation, plus `smp` and `clc`
+- `fun` and `log` are checked pure: a body that prints, touches files, the clock, or the environment, spawns, uses channels or mutexes, builds pointers, or calls a `pro` or a C import is error T1008, naming the effect; the effectful hosted std routines (`std::io`, `std::fs`, `std::os`, `std::time`, `std::term`, `std::sync`, `std::rand::from_os`) are `pro`
+- Routine types state their kind: `{pro (...): T}` holds effectful closures, and a `fun` value fits wherever a `pro` value does
+- `thm`, `prf`, `all`, and `exi` are reserved for the prover
+- Parse theorems: `thm` with `prf { ... }` tactic blocks, `[axm]`, `[smp]`, `[lim = N]`, and propositions with `all`/`exi`, `->`, and `<->`
+- Parse ghost declarations — `typ[gho]` with constructor fields, expression-bodied `fun[gho]` with constructor patterns and `[dec = m]`, `log[gho]`, `loop[dec = m]` — and erase them before typecheck and lowering
+- Executable logicals: `rel[...]` relations with literals, `.add`/`.remove`/`.has`/`.len`, and `each`; `log` rule sets with `exi`, `_`, `not`, comparisons, arithmetic, and pure `fun` calls; and queries that answer `bol`, `set[T]`, or `rel[...]`. The backend compiles rule sets to typed semi-naive Rust, caching components without relation parameters
+- Q-family diagnostics Q1001–Q1007 (unsafe variable, negation cycle, value invention, changed relation parameter, arity, unordered column, outside Datalog), each with a `fol code explain` entry
+- Editor: hover on a `log` or `rel` shows arity, columns, and stratum; clause labels and `exi` binders support definition and rename
+- `make test-logic` compiles generated rule sets and checks their answers against the reference evaluator, and enforces a 5× budget for a compiled 10,000-edge transitive closure
+- Render ∀ ∃ → ↔ ¬ ∧ ∨ ℕ ℤ through tree-sitter conceal captures
+- `lia` decides linear `big` and `int` goals, with `int` ranges, truncating `/` and `%`, and `nat` `-`/`/`/`%` facts
+- Reflection of exec `fun`s from lowered IR (`fol_proof::reflect`): the three-outcome model, checked arithmetic, loops by well-founded recursion, `.ret`/`.brk`/`.rpt`, `show`, and a differential harness against the compiled binary
+- `fun[gho]` `[dec = m]` well-founded recursion with `eq_unfold` lemmas
+- `fol code check` and `fol code build` check every `thm` of a package and its dependencies after lowering; a failing proof fails with a V-family error that prints the goal
+- Theorems can name exec `fun`s, which are reflected from lowered code; `loop[dec = m]` gives a loop its measure (`std::nums::gcd` has one)
+- Proof verdicts are cached in `.fol/build/proof/`; `--recheck` ignores the cache
+- `fol tool proof axioms|show|goals`; the LSP adds `fol/goals`, theorem hover, and lemma completion
+- Tactic arguments can bind names: `hav h: P = t`, `hav h: P`, `gen x = e`
+- V1001–V1007 and V9001 have `fol code explain` entries; exec use of a ghost is V1001 (was T1002)
+- New showcase `test/apps/showcases/proven_nums` proves `std::nums` lemmas, and the book audit checks the Proofs chapter's theorems
+- Standards take laws: `thm` members of a `std` body state propositions about its routines and the conforming type (`self`); each conforming type proves them with `thm (T)law` or the law's default proof, the kernel checks each proof against the law instantiated at that type, and an unproven law is V1008
+- The prover reflects receiver routines and records: `x.m(args)` in a proposition calls the receiver routine `T::m`, and theorems name record types directly
+- The built-in `ord` and `eq` standards carry their laws (`ord::refl`, `ord::antisymm`, `ord::trans`, `ord::total`, `eqs::refl`, `eqs::symm`, `eqs::trans`), proven for `nat`, `big`, `int`, `bol`, `chr`, and `str`; `<=` on `bol`, `chr`, and `str` works in propositions
+- The logicals bridge: a checked rule program mounts as inductive predicates (one block per component, one constructor per clause) and `con` relations as decidable list membership; `evl` decides ground queries in both directions from engine derivations and closed-world inductions the kernel checks
+- Theorems over exec logicals check in `fol code check`: every package's rule program is mounted in the prover, `evl` decides ground queries in both directions, and rule properties hold for every fact base
+- A clause calling an exec `fun` is modelled in proofs from the routine's reflected definition, and the logicals engine evaluates the same definition
+- `clc a <= b, b <= c, c < d;` chains steps as tactic arguments, each justified by `rfl`, `asm`, `lia`, or `smp` or by a numbered arm `is k -> ...`; steps compose over `nat`, `big`, and `int`
+- New showcase `test/apps/showcases/proven_logic` proves ground queries, negation, `dating_sym`, and transitivity of reachability by `ind`
+- Breaking: anonymous, statement-bodied, return-typed, receiver-qualified, nested, and `std`/type-member `log`, and the `values[p => Y]` / `values[*]` access patterns, are removed
+- The logicals chapter describes the implemented Datalog `log`, and a new Proofs chapter describes the prover
+- Breaking: `std::iter::all` is now `std::iter::every`, an effectful `fun` no longer compiles (declare it `pro`), and `fol work init --bin` scaffolds `pro[] main()`
 
 ### <!-- 1 -->🐛 Bug Fixes
 
+- A `con` relation no rule reads can be passed as a relation argument
+- `rel[...]` parameter types and one-character string literals work in theorems
+- The proof kernel no longer accepts data projections out of propositions whose sort is `Prop` only up to level normalization, or whose type's sort does not reduce (two proofs of `False` from the Lean Kernel Arena)
+- The proof kernel compares universe levels under every assignment, and lazy δ reduces projections fully, so valid Lean core declarations no longer fail on `imax` levels or exhaust fuel
 - Write the lowest value of a signed width (`var x: int[8] = -128;`) as one constant
 - Refuse `.widen` from `u128` to `i128`, which loses every value above `i128::MAX`
 - Read back a callback type from an ABI manifest, so callback exports can be baselined

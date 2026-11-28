@@ -19,10 +19,10 @@ use super::completion_helpers::{
     completion_builtin_type_item, completion_intrinsic_item, completion_item_from_symbol,
     completion_namespace_item, completion_symbol_is_plain_top_level_candidate,
     completion_symbol_is_root_visible, current_routine_name, dedupe_completion_items,
-    fallback_decl_name, fallback_items_from_package_dir, mark_fallback_completion_items,
-    position_to_offset, render_checked_type, render_symbol_kind, symbol_kind_code,
-    symbol_visibility_matches_namespace_root, CompletionContext, FALLBACK_ALIAS_PREFIXES,
-    FALLBACK_ROUTINE_PREFIXES, FALLBACK_TYPE_PREFIXES,
+    fallback_decl_name, fallback_items_from_package_dir, fallback_theorem_items,
+    mark_fallback_completion_items, position_to_offset, render_checked_type, render_symbol_kind,
+    symbol_kind_code, symbol_visibility_matches_namespace_root, tactic_name_completion_items,
+    CompletionContext, FALLBACK_ALIAS_PREFIXES, FALLBACK_ROUTINE_PREFIXES, FALLBACK_TYPE_PREFIXES,
 };
 use super::types::{
     EditorCompletionItem, LspDocumentHighlight, LspDocumentSymbol, LspFoldingRange, LspHover,
@@ -53,6 +53,9 @@ pub(crate) struct SemanticSnapshot {
     pub(super) typed_workspace: Option<fol_typecheck::TypedWorkspace>,
     /// The checked C-import interfaces the workspace was resolved against.
     pub(super) c_imports: Vec<fol_abi::ImportedInterface>,
+    /// The proof input of the analyzed package, when it declares erased
+    /// declarations; collected during analysis.
+    pub(super) proof_input: Option<fol_proof::front::ProofInput>,
 }
 
 impl SemanticSnapshot {
@@ -573,6 +576,18 @@ impl SemanticSnapshot {
                 }
                 return self.dot_intrinsic_fallback_completion_items();
             }
+            CompletionContext::ProofTactic {
+                name_position: true,
+            } => return tactic_name_completion_items(),
+            CompletionContext::ProofTactic {
+                name_position: false,
+            } => {
+                let mut items = self.local_completion_items(position);
+                items.extend(self.current_package_top_level_completion_items());
+                items.extend(self.current_package_theorem_completion_items());
+                items.extend(self.import_alias_completion_items(position));
+                return dedupe_completion_items(items);
+            }
         }
         let mut items = self.local_completion_items(position);
         items.extend(self.current_package_top_level_completion_items());
@@ -713,6 +728,18 @@ impl SemanticSnapshot {
                 dedupe_completion_items(items)
             }
             CompletionContext::HeapBinding => self.heap_binding_completion_items(),
+            CompletionContext::ProofTactic {
+                name_position: true,
+            } => tactic_name_completion_items(),
+            CompletionContext::ProofTactic {
+                name_position: false,
+            } => {
+                let mut items = self.fallback_local_scope_items(document, position);
+                items.extend(self.fallback_current_package_top_level_items(document, position));
+                items.extend(fallback_theorem_items(&document.text));
+                items.extend(self.fallback_import_alias_items(document));
+                dedupe_completion_items(items)
+            }
             CompletionContext::Plain
             | CompletionContext::PipeStage
             | CompletionContext::BracketAccess { .. } => {
@@ -1139,42 +1166,43 @@ impl SemanticSnapshot {
 
     // COMPILER-BACKED: reads from resolved program namespace/source-unit scopes
     fn current_package_top_level_completion_items(&self) -> Vec<EditorCompletionItem> {
+        self.current_namespace_completion_items(completion_symbol_is_plain_top_level_candidate)
+    }
+
+    /// The theorems of the current namespace, which only proofs may name.
+    fn current_package_theorem_completion_items(&self) -> Vec<EditorCompletionItem> {
+        self.current_namespace_completion_items(|program, symbol| {
+            symbol.kind == fol_resolver::SymbolKind::Theorem
+                && completion_symbol_is_root_visible(program, symbol)
+        })
+    }
+
+    fn current_namespace_completion_items(
+        &self,
+        keep: impl Fn(&fol_resolver::ResolvedProgram, &fol_resolver::ResolvedSymbol) -> bool,
+    ) -> Vec<EditorCompletionItem> {
         let Some(program) = self.current_program() else {
             return Vec::new();
         };
         let Some(namespace) = self.current_namespace() else {
             return Vec::new();
         };
-        let mut items = Vec::new();
-        if let Some(scope_id) = program.namespace_scope(namespace.as_str()) {
-            items.extend(
-                program
-                    .symbols_in_scope(scope_id)
-                    .into_iter()
-                    .filter(|symbol| symbol.mounted_from.is_none())
-                    .filter(|symbol| {
-                        completion_symbol_is_plain_top_level_candidate(program, symbol)
-                    })
-                    .map(completion_item_from_symbol),
-            );
-        }
-        for source_unit in program
-            .source_units
-            .iter()
-            .filter(|unit| unit.namespace == namespace)
-        {
-            items.extend(
-                program
-                    .symbols_in_scope(source_unit.scope_id)
-                    .into_iter()
-                    .filter(|symbol| symbol.mounted_from.is_none())
-                    .filter(|symbol| {
-                        completion_symbol_is_plain_top_level_candidate(program, symbol)
-                    })
-                    .map(completion_item_from_symbol),
-            );
-        }
-        items
+        let mut scopes = Vec::new();
+        scopes.extend(program.namespace_scope(namespace.as_str()));
+        scopes.extend(
+            program
+                .source_units
+                .iter()
+                .filter(|unit| unit.namespace == namespace)
+                .map(|unit| unit.scope_id),
+        );
+        scopes
+            .into_iter()
+            .flat_map(|scope_id| program.symbols_in_scope(scope_id))
+            .filter(|symbol| symbol.mounted_from.is_none())
+            .filter(|symbol| keep(program, symbol))
+            .map(completion_item_from_symbol)
+            .collect()
     }
 
     // COMPILER-BACKED: reads from resolver scope chain
@@ -1769,17 +1797,33 @@ impl SemanticSnapshot {
                 })
             })
             .unwrap_or_default();
+        let logic_summary = typed_package
+            .and_then(|typed_package| relation_hover_summary(&typed_package.program, symbol_id))
+            .unwrap_or_default();
+        let kind_label = if typed_package
+            .is_some_and(|typed_package| typed_package.program.log_signature(symbol_id).is_some())
+        {
+            "log"
+        } else {
+            render_symbol_kind(symbol.kind)
+        };
+        let theorem = (symbol.kind == fol_resolver::SymbolKind::Theorem)
+            .then(|| self.hover_for_theorem(symbol))
+            .flatten();
         Some(LspHover {
-            contents: format!(
-                "{} {}: {}{}{}{}{}",
-                render_symbol_kind(symbol.kind),
-                symbol.name,
-                type_summary,
-                ownership_summary,
-                borrow_summary,
-                pointer_summary,
-                foreign_summary
-            ),
+            contents: theorem.unwrap_or_else(|| {
+                format!(
+                    "{} {}: {}{}{}{}{}{}",
+                    kind_label,
+                    symbol.name,
+                    type_summary,
+                    ownership_summary,
+                    borrow_summary,
+                    pointer_summary,
+                    foreign_summary,
+                    logic_summary
+                )
+            }),
             range: origin.map(|origin| {
                 location_to_range(&fol_diagnostics::DiagnosticLocation {
                     file: origin
@@ -2221,12 +2265,14 @@ impl SemanticSnapshot {
                 | fol_resolver::SymbolKind::DestructureBinding
                 | fol_resolver::SymbolKind::Parameter
                 | fol_resolver::SymbolKind::Routine
+                | fol_resolver::SymbolKind::Theorem
                 | fol_resolver::SymbolKind::Type
                 | fol_resolver::SymbolKind::Alias
                 | fol_resolver::SymbolKind::Definition
                 | fol_resolver::SymbolKind::Capture
                 | fol_resolver::SymbolKind::LoopBinder
                 | fol_resolver::SymbolKind::RollingBinder
+                | fol_resolver::SymbolKind::ClauseLabel
         ) {
             return Err(EditorError::new(
                     EditorErrorKind::InvalidInput,
@@ -2782,6 +2828,7 @@ mod tests {
             resolved_workspace: None,
             typed_workspace: None,
             c_imports: Vec::new(),
+            proof_input: None,
         }
     }
 
@@ -3743,6 +3790,47 @@ fn keyword_category(keyword: &str) -> Option<&'static str> {
     }
 }
 
+/// Arity, column types, relation parameters, and stratum of a `log` or of a
+/// `rel[...]` binding, for hover.
+fn relation_hover_summary(
+    program: &fol_typecheck::TypedProgram,
+    symbol_id: fol_resolver::SymbolId,
+) -> Option<String> {
+    let table = program.type_table();
+    let declared = program.typed_symbol(symbol_id)?.declared_type?;
+    let fol_typecheck::CheckedType::Relation { columns } = table.get(declared)? else {
+        return None;
+    };
+    let rendered = columns
+        .iter()
+        .map(|column| render_checked_type(table, *column))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut summary = format!(
+        " (relation of arity {}, columns ({rendered})",
+        columns.len()
+    );
+    if let Some(signature) = program.log_signature(symbol_id) {
+        let params = signature
+            .relation_params()
+            .map(|param| param.name().to_string())
+            .collect::<Vec<_>>();
+        if !params.is_empty() {
+            summary.push_str(&format!(", relation parameters {}", params.join(", ")));
+        }
+    }
+    let stratum = program
+        .logic()
+        .and_then(|logic| logic.relation_of(symbol_id))
+        .zip(program.logic())
+        .map(|(relation, logic)| logic.checked().stratum(relation));
+    if let Some(stratum) = stratum {
+        summary.push_str(&format!(", stratum {stratum}"));
+    }
+    summary.push(')');
+    Some(summary)
+}
+
 fn pointer_type_info(
     program: &fol_typecheck::TypedProgram,
     mut type_id: fol_typecheck::CheckedTypeId,
@@ -4015,7 +4103,7 @@ fn semantic_token_type_for_symbol_kind(kind: fol_resolver::SymbolKind) -> Option
     match kind {
         fol_resolver::SymbolKind::ImportAlias => Some(0),
         fol_resolver::SymbolKind::Type | fol_resolver::SymbolKind::Alias => Some(1),
-        fol_resolver::SymbolKind::Routine => Some(2),
+        fol_resolver::SymbolKind::Routine | fol_resolver::SymbolKind::Theorem => Some(2),
         fol_resolver::SymbolKind::Parameter | fol_resolver::SymbolKind::GenericParameter => Some(3),
         fol_resolver::SymbolKind::ValueBinding
         | fol_resolver::SymbolKind::LabelBinding
@@ -4024,7 +4112,9 @@ fn semantic_token_type_for_symbol_kind(kind: fol_resolver::SymbolKind) -> Option
         | fol_resolver::SymbolKind::LoopBinder
         | fol_resolver::SymbolKind::RollingBinder
         | fol_resolver::SymbolKind::Definition => Some(4),
-        fol_resolver::SymbolKind::Segment | fol_resolver::SymbolKind::Standard => None,
+        fol_resolver::SymbolKind::Segment
+        | fol_resolver::SymbolKind::Standard
+        | fol_resolver::SymbolKind::ClauseLabel => None,
     }
 }
 
@@ -4074,6 +4164,9 @@ fn syntax_document_symbol_for_node(
             name, syntax_id, ..
         }
         | AstNode::LogDecl {
+            name, syntax_id, ..
+        }
+        | AstNode::ThmDecl {
             name, syntax_id, ..
         } => (name.clone(), 12, (*syntax_id)?),
         _ => return None,

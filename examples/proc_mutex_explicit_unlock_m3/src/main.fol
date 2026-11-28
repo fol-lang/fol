@@ -4,7 +4,7 @@ typ Counter: rec = {
     value: int,
 };
 
-fun[] update(counter: mux[Counter]): int = {
+pro[] update(counter: mux[Counter]): int = {
     counter.lock();
     counter.value = 42;
     var result: int = counter.value;
@@ -12,7 +12,7 @@ fun[] update(counter: mux[Counter]): int = {
     return std::io::echo_int(result);
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var counter: Counter = { value = 0 };
     return update([mov]counter);
 };
