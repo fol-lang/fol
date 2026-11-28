@@ -102,7 +102,10 @@ fn fixture_dirs(dir: &Path) -> Vec<PathBuf> {
 
 fn copy_dir(from: &Path, to: &Path) {
     std::fs::create_dir_all(to).expect("a copy target should be creatable");
-    for entry in std::fs::read_dir(from).expect("a fixture directory reads").flatten() {
+    for entry in std::fs::read_dir(from)
+        .expect("a fixture directory reads")
+        .flatten()
+    {
         let path = entry.path();
         let target = to.join(entry.file_name());
         if path.is_dir() {

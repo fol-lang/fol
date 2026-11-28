@@ -86,7 +86,8 @@ pub(crate) fn relation_call<'n>(
         ),
         _ => return None,
     };
-    relation_reference_target(typed, resolved, syntax_id, kind).map(|target| (target, syntax_id, args))
+    relation_reference_target(typed, resolved, syntax_id, kind)
+        .map(|target| (target, syntax_id, args))
 }
 
 /// Where a call starts: the path of a qualified call, else the node.

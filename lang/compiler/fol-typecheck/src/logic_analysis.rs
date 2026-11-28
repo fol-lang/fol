@@ -25,7 +25,9 @@ use fol_resolver::{ReferenceKind, ResolvedProgram, SourceUnitId, SymbolId, Symbo
 
 use crate::exprs::helpers::{apparent_type_id, node_origin, strip_comments};
 use crate::exprs::logic::{call_origin, located, relation_call, relation_name};
-use crate::logic::{column_type, ImportedRelation, LogParam, LogSignature, LogicTarget, TypedLogic};
+use crate::logic::{
+    column_type, ImportedRelation, LogParam, LogSignature, LogicTarget, TypedLogic,
+};
 use crate::{CheckedType, TypecheckError, TypecheckErrorKind, TypedProgram};
 
 /// The most alternatives one surface clause may expand into.

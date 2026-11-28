@@ -115,7 +115,10 @@ impl InstanceGraph {
             let columns = rel.column_types();
             for tuple in tuples {
                 let fits = tuple.len() == columns.len()
-                    && columns.iter().zip(tuple).all(|(ty, value)| ty.admits(value));
+                    && columns
+                        .iter()
+                        .zip(tuple)
+                        .all(|(ty, value)| ty.admits(value));
                 if !fits {
                     return Err(EvalError::BadInput(format!(
                         "the imported relation `{}` holds {tuple:?}, outside its columns {columns:?}",

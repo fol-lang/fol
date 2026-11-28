@@ -61,10 +61,9 @@ fn dependency_order(ws: &LoweredWorkspace) -> Vec<&LoweredPackage> {
     while !pending.is_empty() {
         let ready = pending.iter().position(|pkg| {
             pkg.logic.as_ref().is_some_and(|logic| {
-                logic
-                    .imports
-                    .values()
-                    .all(|import| import.package == pkg.identity || placed.contains(&import.package))
+                logic.imports.values().all(|import| {
+                    import.package == pkg.identity || placed.contains(&import.package)
+                })
             })
         });
         let next = pending.remove(ready.unwrap_or(0));

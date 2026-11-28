@@ -213,7 +213,6 @@ thm unrelated(n: nat): 0 + n == n = prf { lia; };
         "{shown}"
     );
     assert_eq!(out.diagnostics.len(), 1, "{:#?}", messages(&out));
-
 }
 
 #[test]

@@ -560,11 +560,10 @@ impl<'a> ComponentEmitter<'a> {
             Source::Param(slot) => format!("p{slot}"),
             Source::Facts(relation) => format!("facts_{}()", relation.0),
             Source::Import(relation) => {
-                let import = self
-                    .logic
-                    .imports
-                    .get(relation)
-                    .ok_or_else(|| invalid("an imported relation names no dependency relation"))?;
+                let import =
+                    self.logic.imports.get(relation).ok_or_else(|| {
+                        invalid("an imported relation names no dependency relation")
+                    })?;
                 format!(
                     "{}::{}_{}()",
                     logic_module_path(&import.package),

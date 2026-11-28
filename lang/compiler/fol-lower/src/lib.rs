@@ -29,10 +29,10 @@ pub use ids::{
 pub use model::{
     LoweredConformance, LoweredEntryCandidate, LoweredExportMount, LoweredFieldLayout,
     LoweredGlobal, LoweredGlobalInit, LoweredLogic, LoweredLogicImport, LoweredLogicStratum,
-    LoweredPackage,
-    LoweredRecoverableAbi, LoweredSourceMap, LoweredSourceMapEntry, LoweredSourceSymbol,
-    LoweredSourceUnit, LoweredStandard, LoweredStandardRoutine, LoweredSymbolOwnership,
-    LoweredTypeDecl, LoweredTypeDeclKind, LoweredVariantLayout, LoweredWorkspace,
+    LoweredPackage, LoweredRecoverableAbi, LoweredSourceMap, LoweredSourceMapEntry,
+    LoweredSourceSymbol, LoweredSourceUnit, LoweredStandard, LoweredStandardRoutine,
+    LoweredSymbolOwnership, LoweredTypeDecl, LoweredTypeDeclKind, LoweredVariantLayout,
+    LoweredWorkspace,
 };
 pub use render::render_lowered_workspace;
 pub use session::LoweringSession;

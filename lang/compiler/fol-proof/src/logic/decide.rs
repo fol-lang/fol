@@ -181,9 +181,14 @@ impl Engine {
             return Ok(known.clone());
         }
         let data = self.logic.mounts[mount].data.clone();
-        let tuples = match (&data.rels[rel.index()], &data.checked.program().relation(rel).kind) {
+        let tuples = match (
+            &data.rels[rel.index()],
+            &data.checked.program().relation(rel).kind,
+        ) {
             (_, RelationKind::Facts(tuples)) => tuples.iter().cloned().collect(),
-            (RelNames::Import { mount, rel, .. }, _) => (*self.import_extension(*mount, *rel)?).clone(),
+            (RelNames::Import { mount, rel, .. }, _) => {
+                (*self.import_extension(*mount, *rel)?).clone()
+            }
             _ => {
                 let target = Target::rel(rel);
                 self.with_prover(mount, std::slice::from_ref(&target), |_, pv| {
