@@ -17,7 +17,6 @@ AGENTS.md
 # plan/ is working scratch except the notes checked in deliberately.
 /plan/*
 !/plan/FINISHED/
-!/plan/V5_GAPS.md
 
 # Generated from lang/tooling/fol-editor/tree-sitter/src/grammar.json at build
 # time; only the grammar itself is tracked.
