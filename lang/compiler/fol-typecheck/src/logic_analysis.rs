@@ -5,7 +5,9 @@
 //! clause per disjunct, `not` is pushed through `and`/`or` onto goals and
 //! comparisons, `not` of a comparison becomes the complementary comparison,
 //! an expression goal argument becomes a fresh variable plus `==`, and `con`
-//! relations become fact bases evaluated here, at compile time.
+//! relations become fact bases evaluated here, at compile time. The
+//! alternatives of a labelled clause that `or` splits are labelled
+//! `<label>_1`, `<label>_2`, ... in source order.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -306,11 +308,13 @@ impl<'a> Lowering<'a> {
 
     fn lower_log(&mut self, log: &LogItem<'a>) -> Result<(), TypecheckError> {
         let owner = self.relation_of[&log.symbol];
+        let mut labels = BTreeMap::new();
         for clause in log.clauses {
             let clause_origin = clause
                 .syntax_id
                 .and_then(|id| self.resolved.syntax_index().origin(id).cloned());
             let alternatives = self.disjuncts(log, &clause.body, true)?;
+            let split = alternatives.len() > 1;
             let mentioned = alternatives
                 .iter()
                 .flat_map(|alternative| {
@@ -322,12 +326,29 @@ impl<'a> Lowering<'a> {
                 .collect::<BTreeSet<_>>();
             for (index, alternative) in alternatives.iter().enumerate() {
                 let keep_unused = index == 0;
+                let label = clause.label.as_ref().map(|label| {
+                    if split {
+                        format!("{label}_{}", index + 1)
+                    } else {
+                        label.clone()
+                    }
+                });
+                if let Some(label) = &label {
+                    if let Some(first) = labels.insert(label.clone(), clause.label.clone()) {
+                        return Err(label_clash(
+                            label,
+                            first.as_deref(),
+                            clause.label.as_deref(),
+                            clause_origin.clone(),
+                        ));
+                    }
+                }
                 let (lowered, source) = self.lower_alternative(
                     log,
                     alternative,
                     &mentioned,
                     keep_unused,
-                    clause.label.clone(),
+                    label,
                     clause_origin.clone(),
                 )?;
                 let RelationKind::Rules(rules) = &mut self.program.relations[owner.index()].kind
@@ -1015,6 +1036,31 @@ impl<'a> Lowering<'a> {
         self.function_of.insert(symbol, id);
         Ok(id)
     }
+}
+
+/// Two clauses of one `log` that end up with the same label once `or`-split
+/// alternatives are numbered.
+fn label_clash(
+    label: &str,
+    first: Option<&str>,
+    second: Option<&str>,
+    origin: Option<SyntaxOrigin>,
+) -> TypecheckError {
+    let from = |source: Option<&str>| match source {
+        Some(source) if source != label => {
+            format!("an alternative of the 'or'-split clause '{source}'")
+        }
+        _ => format!("the clause '{label}'"),
+    };
+    located(
+        TypecheckErrorKind::InvalidInput,
+        format!(
+            "'{label}' labels both {} and {}; the alternatives of an 'or'-split clause are labelled '<label>_1', '<label>_2', ..., so rename one of them",
+            from(first),
+            from(second)
+        ),
+        origin,
+    )
 }
 
 fn collect_identifier_symbols(resolved: &ResolvedProgram, node: &AstNode, out: &mut Vec<SymbolId>) {

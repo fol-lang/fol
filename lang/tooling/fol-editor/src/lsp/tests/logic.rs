@@ -172,6 +172,35 @@ fn clause_labels_are_symbols_definition_and_rename_find() {
 }
 
 #[test]
+fn an_or_split_clause_keeps_one_label_symbol() {
+    let program = concat!(
+        "con edge: rel[int, int] = { { 1, 2 } };\n",
+        "log hop(a, b: int) = {\n",
+        "    near => edge(a, b) or edge(b, a);\n",
+        "};\n",
+    );
+    let (root, uri) = sample_package_root("logic_split_label");
+    fs::write(root.join("src/main.fol"), program).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    let diagnostics = open_document(&mut server, uri.clone(), program);
+    assert!(
+        diagnostics[0].diagnostics.is_empty(),
+        "{:?}",
+        diagnostics[0].diagnostics
+    );
+    let label = LspPosition {
+        line: 2,
+        character: 5,
+    };
+    let target = definition(&mut server, &uri, label);
+    assert_eq!(target.range.start.line, 2);
+    assert_eq!(target.range.start.character, 4);
+    let edits = rename(&mut server, &uri, label, "close");
+    assert_eq!(edits.len(), 1, "{edits:?}");
+    assert_eq!(edits[0].new_text, "close");
+}
+
+#[test]
 fn formatting_the_logic_programs_is_idempotent_and_keeps_them_checking() {
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
     let mut programs: Vec<_> = fs::read_dir(repo.join("test/logic/accept"))
