@@ -317,6 +317,20 @@ per refutation.
 changing a callee makes `fol code check` report the caller's theorem as
 proved, not cached.
 
+**Record (2026-11-28): done.** G10: inside a ghost or proof declaration the
+resolver records every reference that resolves and leaves the rest to the
+elaborator (`ghost_lenient` in `fol-resolver/src/traverse/node/mod.rs`), so a
+`fun[gho]` or `log[gho]` body names prelude declarations by path, as a theorem
+statement already could. A path that nothing declares is V1007, and exec
+bodies resolve strictly. `test/proof/accept/ghost_prelude_paths.fol` uses
+`big::nat_abs` and the lemma `nat::add_comm`, which the resolver refused
+before; `test/proof/reject/ghost_unknown_path.fol` is V1007. G11: the
+reflector records each routine's callees, and `Reflector::fingerprint` folds
+their fingerprints into the routine's own, transitively, memoized, and
+cycle-safe; a routine first reflected as a callee now gets a fingerprint too.
+An integration test changes only `bump` under `twice`, and `fol code check`
+then reports the theorem about `twice` as proved, not from the verdict cache.
+
 ## T8 — Reflection coverage (G12)
 
 - The differential harness compares reported values, not only outcomes.
@@ -327,6 +341,28 @@ proved, not cached.
 **Gate:** the harness green with the new routines; a routine with 16
 sequential `if`s reflects to a term whose size grows linearly as `if`s are
 added, measured in a test.
+
+**Record (2026-11-28): done.** The differential harness compares outcomes by
+value, reading the binary's output back at the routine's result type. Reports
+are compared through `reflect_fixtures/report`, whose recoverable entry is the
+reflected routine, because a dispatching `main` cannot read a callee's
+reported value. The harness covers `opt`, `vec`, `arr`, `chr`, and `str`
+routines: 30 routines and 5,413 calls (4,270 returns, 179 reports, 964
+breaks), with no mismatch, against 20 and 3,570 before. Values of those types
+already reflected; `chr` order comparisons, `.chr_to_int`, and `.len` on `str`
+(`String.utf8_len`, the UTF-8 byte count the runtime uses) were V1003 and now
+reflect. `test/proof/accept/reflect_{opt,vec,arr,chr,str}.fol` prove theorems
+for each. A join outside every loop is translated once and bound at its
+nearest dominator as `(fun j => rest) (fun params => body)`, and a jump to it
+is `j args`; the redex form is used because `lia`'s normalizer β-reduces but
+does not ζ-reduce (`reflect_joins.fol`). Sequential `if`s reflect to 539,
+1,079, and 2,159 nodes at 4, 8, and 16; before, 2,802, 73,410, and 1,617,858
+at 4, 8, and 12. **Boundaries:** a join inside a loop body is still copied at
+every jump; a reported value is compared only for a routine that is itself a
+recoverable entry; `.int_to_chr`, `.chr_to_str`, string concatenation and
+indexing, `err`, `set`, `map`, entries, and widths other than 64 stay V1003;
+a one-character string literal compared with `==` against a `chr` call
+elaborates as `str` (V1007).
 
 ## T9 — Lawful standards (G13–G18)
 

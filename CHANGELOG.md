@@ -65,6 +65,11 @@
 - `cas` and `ind` take apart a member of a mutual block through the block's recursor; `ind` takes each reached member's motive by name, `ind h, odd = fun(n: big): prp => ...`, an arm names another member's clause by path, `is odd::step(...)`, and a missing motive is V1004 naming the block
 - A relation literal passed for a relation parameter in a proof is an anonymous fact table, and `evl` decides queries over it in both directions
 - An anonymous `fun(..): T => e` is a ghost lambda in propositions and tactic arguments
+- Ghost `fun` and `log` bodies name prelude declarations by path, as theorem statements do; an unknown path is V1007
+- A reflected routine's verdict fingerprint folds in its callees', so changing a callee proves its callers' theorems again instead of replaying them
+- The reflection differential harness compares returned and reported values and covers `opt`, `vec`, `arr`, `chr`, and `str` routines (30 routines, 5,413 calls)
+- Reflection handles `chr` order comparisons, `.chr_to_int`, and `.len` on `str`
+- A join block outside loops is reflected once and shared, so a reflected term grows linearly with the routine's CFG
 
 ### <!-- 1 -->🐛 Bug Fixes
 
