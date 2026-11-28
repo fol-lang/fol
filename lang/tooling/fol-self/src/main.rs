@@ -23,8 +23,11 @@ use std::time::{SystemTime, UNIX_EPOCH};
 const DISPATCH_DEPTH_ENV: &str = "FOL_DISPATCH_DEPTH";
 const MAX_DISPATCH_DEPTH: u32 = 4;
 const TOOLCHAIN_ENV: &str = "FOL_TOOLCHAIN";
+const SYSTEM_TOOLCHAINS_ENV: &str = "FOL_SYSTEM_TOOLCHAINS";
+const SYSTEM_TOOLCHAINS_DEFAULT: &str = "/usr/lib/fol/toolchains";
 const STD_ROOT_ENV: &str = "FOL_STD_ROOT";
 const RELEASE_URL_BASE: &str = "https://github.com/fol-lang/fol/releases/download";
+const RELEASE_LATEST_URL: &str = "https://github.com/fol-lang/fol/releases/latest";
 const MAX_SPEC_LEN: usize = 64;
 const MAX_COPY_DEPTH: u32 = 64;
 
@@ -159,6 +162,11 @@ fn print_self_help() {
         "  {}  Print the folc binary this directory resolves to",
         bold_pad("which", 7)
     );
+    println!(
+        "  {}  Replace this manager with the newest release, or {}",
+        bold_pad("update", 7),
+        dim("<version>")
+    );
     println!("  {}  Print the manager version", bold_pad("version", 7));
     println!();
     println!("{}", section("Options:"));
@@ -219,6 +227,20 @@ fn ensure_home_layout(home: &Path) -> Result<(), String> {
             .map_err(|error| format!("cannot create {}: {error}", dir.display()))?;
     }
     Ok(())
+}
+
+/// The read-only toolchains a distribution ships: `/usr/lib/fol/toolchains`,
+/// or the absolute directory `FOL_SYSTEM_TOOLCHAINS` names. Only version
+/// directories count there, and the manager never writes or removes them.
+fn system_toolchains_root() -> Option<PathBuf> {
+    let root = env::var_os(SYSTEM_TOOLCHAINS_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(SYSTEM_TOOLCHAINS_DEFAULT));
+    if !root.is_absolute() {
+        return None;
+    }
+    root.canonicalize().ok()
 }
 
 /// Canonical toolchains root, so containment checks compare real paths and
@@ -577,6 +599,8 @@ struct ResolvedToolchain {
     /// checkout-backed toolchain can point at a std tree outside the repo.
     std_explicit: bool,
     linked: bool,
+    /// Found in the system toolchains root rather than FOL_HOME.
+    system: bool,
 }
 
 fn parse_link_manifest(content: &str) -> Vec<(String, String)> {
@@ -654,6 +678,7 @@ fn resolve_linked(home: &Path, spec: &Spec) -> Result<Option<ResolvedToolchain>,
         std_root,
         std_explicit,
         linked: true,
+        system: false,
     }))
 }
 
@@ -672,6 +697,26 @@ fn resolve_installed(home: &Path, spec: &Spec) -> Option<ResolvedToolchain> {
         std_root: dir.join("std"),
         std_explicit: false,
         linked: false,
+        system: false,
+    })
+}
+
+/// A version from the system toolchains root, laid out like an installed one.
+fn resolve_system(spec: &Spec) -> Option<ResolvedToolchain> {
+    if !spec.is_version() {
+        return None;
+    }
+    let root = system_toolchains_root()?;
+    let dir = root.join(spec.dir_name());
+    contained_in(&root, &dir).ok()?;
+    let bin = dir.join("folc");
+    bin.is_file().then(|| ResolvedToolchain {
+        spec: spec.clone(),
+        bin,
+        std_root: dir.join("std"),
+        std_explicit: false,
+        linked: false,
+        system: true,
     })
 }
 
@@ -685,6 +730,9 @@ fn resolve_toolchain(
     }
     if let Some(installed) = resolve_installed(home, spec) {
         return Ok(installed);
+    }
+    if let Some(system) = resolve_system(spec) {
+        return Ok(system);
     }
     if spec.is_version() && allow_fetch {
         eprintln!("toolchain {spec} not installed, fetching...");
@@ -700,12 +748,58 @@ fn resolve_toolchain(
 struct Toolchain {
     spec: Spec,
     linked: bool,
+    system: bool,
 }
 
 /// Only real toolchains: a version directory holding `folc`, or a `<name>.toml`
 /// link whose stem is a valid name. Dotfiles and the manager's own staging and
-/// download bookkeeping are skipped.
+/// download bookkeeping are skipped. System versions follow, except where
+/// FOL_HOME already holds the same version, which wins.
 fn installed_toolchains(home: &Path) -> Vec<Toolchain> {
+    let mut toolchains = home_toolchains(home);
+    for spec in system_versions() {
+        if !toolchains
+            .iter()
+            .any(|toolchain| toolchain.spec.matches(&spec.raw))
+        {
+            toolchains.push(Toolchain {
+                spec,
+                linked: false,
+                system: true,
+            });
+        }
+    }
+    sort_toolchains(&mut toolchains);
+    toolchains
+}
+
+/// The version directories of the system toolchains root.
+fn system_versions() -> Vec<Spec> {
+    let Some(root) = system_toolchains_root() else {
+        return Vec::new();
+    };
+    let Ok(entries) = fs::read_dir(&root) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry.file_name().to_string_lossy().to_string();
+            let spec = validated_spec(&name).ok()?;
+            (spec.is_version() && entry.path().join("folc").is_file()).then_some(spec)
+        })
+        .collect()
+}
+
+fn sort_toolchains(toolchains: &mut [Toolchain]) {
+    toolchains.sort_by(|left, right| {
+        let left_key = (left.spec.kind, version_sort_key(left.spec.bare()));
+        let right_key = (right.spec.kind, version_sort_key(right.spec.bare()));
+        left_key.cmp(&right_key)
+    });
+}
+
+fn home_toolchains(home: &Path) -> Vec<Toolchain> {
     let mut toolchains = Vec::new();
     let Ok(entries) = fs::read_dir(toolchains_root(home)) else {
         return toolchains;
@@ -724,6 +818,7 @@ fn installed_toolchains(home: &Path) -> Vec<Toolchain> {
                 toolchains.push(Toolchain {
                     spec,
                     linked: false,
+                    system: false,
                 });
             }
             continue;
@@ -732,14 +827,13 @@ fn installed_toolchains(home: &Path) -> Vec<Toolchain> {
             let Ok(spec) = validated_name(stem) else {
                 continue;
             };
-            toolchains.push(Toolchain { spec, linked: true });
+            toolchains.push(Toolchain {
+                spec,
+                linked: true,
+                system: false,
+            });
         }
     }
-    toolchains.sort_by(|left, right| {
-        let left_key = (left.spec.kind, version_sort_key(left.spec.bare()));
-        let right_key = (right.spec.kind, version_sort_key(right.spec.bare()));
-        left_key.cmp(&right_key)
-    });
     toolchains
 }
 
@@ -859,10 +953,22 @@ fn run_self(override_spec: Option<&str>, args: &[String]) -> i32 {
         }
         Some(subcommand) => subcommand,
     };
-    if override_spec.is_some() && matches!(subcommand, "install" | "link" | "default" | "remove") {
+    if override_spec.is_some()
+        && matches!(
+            subcommand,
+            "install" | "link" | "default" | "remove" | "update"
+        )
+    {
         return fail(&format!(
             "+<toolchain> is not accepted by 'fol self {subcommand}'"
         ));
+    }
+    // The manager replaces itself; no FOL_HOME is involved.
+    if subcommand == "update" {
+        return match self_update(&args[1..]) {
+            Ok(()) => 0,
+            Err(message) => fail(&message),
+        };
     }
     let home = match fol_home() {
         Ok(home) => home,
@@ -1173,6 +1279,118 @@ fn fetch(url: &str, output: &Path) -> Result<(), String> {
     }
 }
 
+// ------------------------------------------------------------ self update
+
+/// Files written beside the manager while it updates, removed on every exit.
+struct UpdateScratch {
+    paths: Vec<PathBuf>,
+}
+
+impl Drop for UpdateScratch {
+    fn drop(&mut self) {
+        for path in &self.paths {
+            let _ = fs::remove_file(path);
+        }
+    }
+}
+
+/// The newest published version, read from where GitHub's `releases/latest`
+/// redirects (`…/releases/tag/vX.Y.Z`).
+fn latest_release_version() -> Result<String, String> {
+    let output = Command::new("curl")
+        .args([
+            "-fsSL",
+            "--proto",
+            "=https",
+            "--tlsv1.2",
+            "--connect-timeout",
+            "10",
+            "--max-time",
+            "60",
+            "-o",
+            "/dev/null",
+            "-w",
+            "%{url_effective}",
+            RELEASE_LATEST_URL,
+        ])
+        .output()
+        .map_err(|_| {
+            "finding the newest release needs curl\n  name a version instead: fol self update <version>"
+                .to_string()
+        })?;
+    if !output.status.success() {
+        return Err(format!(
+            "cannot reach {RELEASE_LATEST_URL}\n  name a version instead: fol self update <version>"
+        ));
+    }
+    let url = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    url.rsplit('/')
+        .next()
+        .and_then(|tag| tag.strip_prefix('v'))
+        .filter(|version| is_version_shape(version))
+        .map(str::to_string)
+        .ok_or_else(|| format!("the newest release resolved to '{url}', which names no version"))
+}
+
+/// Replaces this manager with a published release's binary: the newest, or the
+/// version named. It is checked against the release's checksums and swapped in
+/// with one rename beside the old one, so a failed update leaves it working.
+fn self_update(args: &[String]) -> Result<(), String> {
+    const USAGE: &str = "fol self update [<version>]";
+    let spec = match args {
+        [] => validated_version(&latest_release_version()?)?,
+        [raw] => validated_version(raw)?,
+        _ => return Err(format!("usage: {USAGE}")),
+    };
+    let current = env!("CARGO_PKG_VERSION");
+    let version = spec.bare().to_string();
+    if version == current {
+        println!("fol {current} is already installed");
+        return Ok(());
+    }
+
+    let exe = env::current_exe()
+        .and_then(|path| path.canonicalize())
+        .map_err(|error| format!("cannot locate this manager binary: {error}"))?;
+    let dir = exe
+        .parent()
+        .ok_or_else(|| format!("{} has no parent directory", exe.display()))?;
+    let stamp = unique_suffix();
+    let staged = dir.join(format!(".fol-update-{stamp}"));
+    let sums = dir.join(format!(".fol-update-{stamp}.sums"));
+    let _scratch = UpdateScratch {
+        paths: vec![staged.clone(), sums.clone()],
+    };
+    fs::write(&staged, b"").map_err(|error| {
+        format!(
+            "cannot write beside {}: {error}\n  \
+             this fol was probably installed by a package manager; update it there",
+            exe.display()
+        )
+    })?;
+
+    let target = release_target();
+    let asset = format!("fol-v{version}-{target}");
+    let asset_url = format!("{RELEASE_URL_BASE}/v{version}/{asset}");
+    let sums_name = format!("SHA256SUMS-{target}");
+    let sums_url = format!("{RELEASE_URL_BASE}/v{version}/{sums_name}");
+    fetch(&asset_url, &staged)
+        .map_err(|error| format!("cannot fetch fol {version} from {asset_url}\n  {error}"))?;
+    fetch(&sums_url, &sums).map_err(|error| {
+        format!(
+            "cannot fetch the checksums for fol {version} from {sums_url}\n  {error}\n  \
+             a release without {sums_name} cannot be verified and will not be installed"
+        )
+    })?;
+    verify_download(&staged, &sums, &asset)?;
+    fs::set_permissions(&staged, fs::Permissions::from_mode(0o755))
+        .map_err(|error| format!("cannot mark {} executable: {error}", staged.display()))?;
+    fs::rename(&staged, &exe)
+        .map_err(|error| format!("cannot replace {}: {error}", exe.display()))?;
+    println!("updated fol {current} -> {version} ({})", exe.display());
+    Ok(())
+}
+
 // ---------------------------------------------------------------- checksums
 
 fn first_hex64(text: &str) -> Option<String> {
@@ -1418,6 +1636,11 @@ fn self_list(home: &Path, args: &[String]) -> Result<(), String> {
                 _ => line.push_str(" (broken link)"),
             }
         }
+        if toolchain.system {
+            if let Some(root) = system_toolchains_root() {
+                line.push_str(&format!(" (system, read-only: {})", root.display()));
+            }
+        }
         if is_default {
             line.push_str("   [default]");
         }
@@ -1453,6 +1676,12 @@ fn self_remove(home: &Path, args: &[String]) -> Result<(), String> {
             return clear_default_if_removed(home, was_default);
         }
     }
+    if let Some(system) = resolve_system(&spec) {
+        return Err(format!(
+            "toolchain '{spec}' is a system toolchain ({}); remove it with the package manager that installed it",
+            system.bin.parent().unwrap_or(&system.bin).display()
+        ));
+    }
     Err(format!("toolchain '{spec}' is not installed"))
 }
 
@@ -1474,6 +1703,8 @@ fn self_which(home: &Path, override_spec: Option<&str>, args: &[String]) -> Resu
     let toolchain = resolve_toolchain(home, &spec, false)?;
     let kind = if toolchain.linked {
         "linked"
+    } else if toolchain.system {
+        "system"
     } else {
         "installed"
     };

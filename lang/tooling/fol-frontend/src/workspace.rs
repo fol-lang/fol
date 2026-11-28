@@ -70,7 +70,7 @@ impl FrontendWorkspace {
                 .git_cache_root_override
                 .as_ref()
                 .map(|path| absolute_member_root(&root.root, path))
-                .unwrap_or_else(|| default_git_cache_root(&root.root)),
+                .unwrap_or_else(|| git_cache_root_default(&root.root)),
             install_prefix: config
                 .install_prefix_override
                 .as_ref()
@@ -154,7 +154,7 @@ pub fn load_frontend_workspace(
             git_cache_root: config
                 .git_cache_root_override
                 .clone()
-                .unwrap_or_else(|| default_git_cache_root(&root.root)),
+                .unwrap_or_else(|| git_cache_root_default(&root.root)),
             install_prefix: config
                 .install_prefix_override
                 .clone()
@@ -315,6 +315,13 @@ fn default_cache_root(workspace_root: &Path) -> PathBuf {
 
 fn default_git_cache_root(workspace_root: &Path) -> PathBuf {
     default_cache_root(workspace_root).join("git")
+}
+
+/// The bare-mirror cache a fetch clones into: FOL_HOME's shared cache when a
+/// home exists, so every project and toolchain downloads a repository once;
+/// otherwise the project's own.
+fn git_cache_root_default(workspace_root: &Path) -> PathBuf {
+    fol_package::home_git_cache_root().unwrap_or_else(|| default_git_cache_root(workspace_root))
 }
 
 fn default_install_prefix(workspace_root: &Path) -> PathBuf {

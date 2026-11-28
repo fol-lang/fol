@@ -175,6 +175,7 @@ fol self default 0.2.1              # set the default
 fol self list                       # what's installed, default marked
 fol self which                      # which folc this directory resolves to
 fol self remove 0.2.1               # delete a toolchain or link
+fol self update                     # replace fol itself with the newest release
 ```
 
 Full details — dispatch mechanics, per-project versions, the release asset

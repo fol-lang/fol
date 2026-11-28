@@ -94,6 +94,7 @@ impl PackageGitSourceSession {
         }
 
         let cache_root = git_cache_path(&self.cache_base_root, locator);
+        let _lock = RepositoryLock::acquire(&cache_root, locator)?;
         if cache_root.is_dir() {
             if !options.offline {
                 run_git(
@@ -133,16 +134,19 @@ impl PackageGitSourceSession {
                 .expect("git locator was checked above")
                 .repository
                 .clone();
+            let staging = staging_path(&cache_root);
+            remove_stale_staging(&staging, locator)?;
             run_git(
                 None,
                 &[
                     "clone",
                     repository.as_str(),
-                    cache_root.to_string_lossy().as_ref(),
+                    staging.to_string_lossy().as_ref(),
                 ],
                 locator,
                 "clone into source cache",
             )?;
+            publish(&staging, &cache_root, locator, "publish source cache")?;
         }
         Ok(cache_root)
     }
@@ -228,6 +232,10 @@ impl PackageGitSourceSession {
         if materialization.store_root.is_dir() {
             return Ok(materialization);
         }
+        let _lock = RepositoryLock::acquire(&cache_root, locator)?;
+        if materialization.store_root.is_dir() {
+            return Ok(materialization);
+        }
 
         if let Some(parent) = materialization.store_root.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
@@ -239,22 +247,30 @@ impl PackageGitSourceSession {
             })?;
         }
 
+        let staging = staging_path(&materialization.store_root);
+        remove_stale_staging(&staging, locator)?;
         run_git(
             None,
             &[
                 "clone",
                 "--no-checkout",
                 cache_root.to_string_lossy().as_ref(),
-                materialization.store_root.to_string_lossy().as_ref(),
+                staging.to_string_lossy().as_ref(),
             ],
             locator,
             "clone pinned materialization",
         )?;
         run_git(
-            Some(&materialization.store_root),
+            Some(&staging),
             &["checkout", "--force", selected_revision.as_str()],
             locator,
             "check out pinned revision",
+        )?;
+        publish(
+            &staging,
+            &materialization.store_root,
+            locator,
+            "publish pinned revision",
         )?;
 
         Ok(materialization)
@@ -291,6 +307,76 @@ pub fn wrap_git_failure(
             detail.into()
         ),
     )
+}
+
+/// An exclusive lock on one repository's cache, held while it is cloned,
+/// fetched, or cut into a revision, so fetches in different processes that
+/// share a cache take turns. The kernel releases it if the holder dies.
+struct RepositoryLock {
+    _file: std::fs::File,
+}
+
+impl RepositoryLock {
+    fn acquire(cache_root: &Path, locator: &PackageLocator) -> Result<Self, PackageError> {
+        let mut path = cache_root.as_os_str().to_os_string();
+        path.push(".lock");
+        let path = PathBuf::from(path);
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                wrap_git_failure(
+                    "create git cache parent directories",
+                    locator,
+                    error.to_string(),
+                )
+            })?;
+        }
+        let file = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&path)
+            .map_err(|error| {
+                wrap_git_failure("open the repository lock", locator, error.to_string())
+            })?;
+        file.lock().map_err(|error| {
+            wrap_git_failure("take the repository lock", locator, error.to_string())
+        })?;
+        Ok(Self { _file: file })
+    }
+}
+
+/// Where a cache or a revision is assembled before it is published.
+fn staging_path(target: &Path) -> PathBuf {
+    let mut path = target.as_os_str().to_os_string();
+    path.push(".partial");
+    PathBuf::from(path)
+}
+
+/// Removes what a fetch that died mid-way left behind. Only called under the
+/// repository lock, so no live fetch is writing it.
+fn remove_stale_staging(staging: &Path, locator: &PackageLocator) -> Result<(), PackageError> {
+    if staging.exists() {
+        std::fs::remove_dir_all(staging).map_err(|error| {
+            wrap_git_failure(
+                "remove an interrupted fetch's leftovers",
+                locator,
+                error.to_string(),
+            )
+        })?;
+    }
+    Ok(())
+}
+
+/// Moves a finished staging directory into place with one rename, so a reader
+/// finds the whole cache or revision or nothing.
+fn publish(
+    staging: &Path,
+    target: &Path,
+    locator: &PackageLocator,
+    action: &str,
+) -> Result<(), PackageError> {
+    std::fs::rename(staging, target)
+        .map_err(|error| wrap_git_failure(action, locator, error.to_string()))
 }
 
 fn run_git(
@@ -356,7 +442,10 @@ fn git_output_detail(stderr: &[u8], stdout: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::{wrap_git_failure, PackageGitFetchOptions, PackageGitSourceSession};
+    use super::{
+        wrap_git_failure, PackageGitFetchOptions, PackageGitMaterialization,
+        PackageGitSourceSession,
+    };
     use crate::{parse_package_locator, PackageGitSelector, PackageGitTransport, PackageLocator};
     use std::path::{Path, PathBuf};
     use std::process::Command;
@@ -443,6 +532,83 @@ mod tests {
         assert!(!materialization.selected_revision.trim().is_empty());
 
         std::fs::remove_dir_all(temp_root).ok();
+    }
+
+    /// A fetch killed mid-checkout leaves a staging directory, never a
+    /// half-written revision; the next fetch clears it and publishes whole.
+    #[test]
+    fn an_interrupted_fetch_leaves_no_partial_revision() {
+        let temp_root = temp_root("interrupted");
+        let remote = temp_root.join("remote");
+        create_package_repo(&remote, "0.1.0");
+        let session =
+            PackageGitSourceSession::new(temp_root.join("cache"), temp_root.join("store"));
+        let locator = PackageLocator::git(
+            format!("git+file://{}", remote.display()),
+            PackageGitTransport::Git,
+            format!("file://{}", remote.display()),
+            PackageGitSelector::default(),
+        );
+        let revision = git_output(&remote, &["rev-parse", "HEAD"]);
+        let planned = PackageGitMaterialization::new(
+            &temp_root.join("cache"),
+            &temp_root.join("store"),
+            locator.clone(),
+            revision.trim(),
+        );
+        let leftover = super::staging_path(&planned.store_root);
+        std::fs::create_dir_all(leftover.join("half")).expect("leftover staging");
+
+        let materialization = session
+            .materialize_revision_with_options(
+                &locator,
+                revision.trim(),
+                PackageGitFetchOptions::default(),
+            )
+            .expect("materialization should succeed");
+
+        assert!(materialization.store_root.join("build.fol").is_file());
+        assert!(!leftover.exists(), "the dead fetch's staging is cleared");
+        assert!(!materialization.store_root.join("half").exists());
+    }
+
+    /// Two fetches of one revision into one shared cache and store, at once:
+    /// both succeed and the revision is published exactly once.
+    #[test]
+    fn concurrent_fetches_into_a_shared_store_take_turns() {
+        let temp_root = temp_root("concurrent");
+        let remote = temp_root.join("remote");
+        create_package_repo(&remote, "0.1.0");
+        let cache = temp_root.join("cache");
+        let store = temp_root.join("store");
+        let locator = PackageLocator::git(
+            format!("git+file://{}", remote.display()),
+            PackageGitTransport::Git,
+            format!("file://{}", remote.display()),
+            PackageGitSelector::default(),
+        );
+
+        let fetchers: Vec<_> = (0..4)
+            .map(|_| {
+                let session = PackageGitSourceSession::new(cache.clone(), store.clone());
+                let locator = locator.clone();
+                std::thread::spawn(move || session.materialize_selected_revision(&locator))
+            })
+            .collect();
+        let roots: Vec<_> = fetchers
+            .into_iter()
+            .map(|fetcher| {
+                fetcher
+                    .join()
+                    .expect("fetcher thread")
+                    .expect("every concurrent fetch should succeed")
+                    .store_root
+            })
+            .collect();
+
+        assert!(roots.windows(2).all(|pair| pair[0] == pair[1]));
+        assert!(roots[0].join("build.fol").is_file());
+        assert!(!super::staging_path(&roots[0]).exists());
     }
 
     #[test]

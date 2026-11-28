@@ -40,6 +40,8 @@ $FOL_HOME/
 │   │   └── runtime/       ← the runtime crate sources folc compiles against
 │   └── dev.toml           ← a *linked* toolchain (see below)
 ├── pkg/                   ← third-party packages, shared by all versions
+│   ├── cache/git/         ← one clone per git repository
+│   └── git/               ← one checkout per repository and revision
 └── config                 ← the default toolchain (`default = 0.2.1`)
 ```
 
@@ -67,8 +69,19 @@ remaining candidates are skipped unless they actually contain packages — an
 empty `$FOL_HOME/pkg` must never shadow the toolchain's own store.
 
 A **write** — where `fol pack fetch` materializes packages — stops at step 3:
-explicit, then declared, then `<project>/.fol/pkg`. A fetch can therefore never
-write into the shared home store or into an installed toolchain.
+explicit, then declared, then `<project>/.fol/pkg`. The package a project
+resolves under its alias therefore never lands in a shared store or an
+installed toolchain.
+
+The download behind it is shared. With `FOL_HOME` set, `fol pack fetch` clones a
+git dependency once into `$FOL_HOME/pkg/cache/git` and checks each revision out
+once into `$FOL_HOME/pkg/git`, keyed by repository and revision rather than by
+any project's alias. Every project that needs that revision, under any
+toolchain version, reuses it and copies it into its own `.fol/pkg/<alias>`.
+Concurrent fetches take turns on a per-repository lock, and a revision appears
+in the shared store whole or not at all, so a fetch that dies half-way leaves
+nothing behind for the next one to trust. Without `FOL_HOME`, or with an
+explicit or declared store, the download stays in the project.
 
 ## Pinning a version
 
@@ -117,6 +130,25 @@ Releases carry exactly two kinds of assets per target
   `folc` + `std/` + `runtime/`, unpacked verbatim into
   `$FOL_HOME/toolchains/v<version>/`
 - `fol-v<version>-<target>` — the `fol` binary itself, ready to drop on `PATH`
+
+## Updating the manager
+
+`fol self update` replaces the `fol` binary you ran with the newest release's;
+`fol self update <version>` picks a specific one. The download is checked
+against the release's `SHA256SUMS-<target>` and swapped in with a single
+rename next to the old binary, so a failed or interrupted update leaves the old
+manager working. A `fol` installed by a package manager, in a directory you
+cannot write, is refused with a pointer to that package manager.
+
+## System toolchains
+
+A distribution can ship complete toolchains read-only in
+`/usr/lib/fol/toolchains/` (or the absolute directory `FOL_SYSTEM_TOOLCHAINS`
+names), laid out exactly like `$FOL_HOME/toolchains/` — `v<version>/folc`,
+`std/`, `runtime/`. `fol self list` shows them as `(system, read-only)`, they
+take part in selection and can be the default, and `fol self remove` refuses
+them. A version installed in `FOL_HOME` takes precedence over the system copy
+of the same version.
 
 ## The `fol self` commands
 

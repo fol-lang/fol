@@ -60,8 +60,16 @@ fn fake_repo(root: &Path) -> PathBuf {
     repo
 }
 
+/// The manager under test. A system toolchains root that does not exist keeps
+/// a machine's real `/usr/lib/fol/toolchains` out of every test that does not
+/// set its own.
 fn manager() -> Command {
-    Command::new(env!("CARGO_BIN_EXE_fol"))
+    let mut command = Command::new(env!("CARGO_BIN_EXE_fol"));
+    command.env(
+        "FOL_SYSTEM_TOOLCHAINS",
+        "/nonexistent/fol-test-system-toolchains",
+    );
+    command
 }
 
 fn fol(home: &Path, cwd: &Path, args: &[&str]) -> Output {
@@ -475,8 +483,10 @@ fn shims(root: &Path) -> Shims {
              esac\n\
              done\n\
              case \"$url\" in\n\
+             *releases/latest) [ -f {fixtures}/latest ] || exit 22; cat {fixtures}/latest; exit 0 ;;\n\
              *SHA256SUMS*) src={fixtures}/sums ;;\n\
              *.tar.gz) src={fixtures}/archive.tar.gz ;;\n\
+             */fol-v*) src={fixtures}/manager ;;\n\
              *) exit 22 ;;\n\
              esac\n\
              [ -f \"$src\" ] || exit 22\n\
@@ -1224,4 +1234,339 @@ fn without_a_home_or_a_project_the_manager_explains_itself() {
     );
 
     fs::remove_dir_all(&root).ok();
+}
+
+// ------------------------------------------------------ system toolchains
+
+/// A distribution's read-only toolchains root holding one version.
+fn system_root(root: &Path, version: &str) -> PathBuf {
+    let system = root.join("system");
+    write_executable(
+        &system.join(format!("v{version}/folc")),
+        "#!/bin/sh\necho \"system folc: $*\"\n",
+    );
+    write(&system.join(format!("v{version}/std/lib.fol")), "// std\n");
+    system
+}
+
+fn fol_with_system(home: &Path, system: &Path, cwd: &Path, args: &[&str]) -> Output {
+    manager()
+        .args(args)
+        .env("FOL_HOME", home)
+        .env("FOL_SYSTEM_TOOLCHAINS", system)
+        .env_remove("FOL_TOOLCHAIN")
+        .env_remove("FOL_STD_ROOT")
+        .env_remove("FOL_DISPATCH_DEPTH")
+        .current_dir(cwd)
+        .output()
+        .expect("the fol manager should run")
+}
+
+#[test]
+fn a_system_toolchain_is_listed_resolved_and_never_removed() {
+    let root = temp_root("system");
+    let home = root.join("home");
+    let system = system_root(&root, "0.7.0");
+
+    let listed = fol_with_system(&home, &system, &root, &["self", "list"]);
+    assert_succeeded(&listed, "listing with a system toolchain");
+    assert!(
+        stdout_of(&listed).contains("v0.7.0 (system, read-only:"),
+        "the system toolchain should be listed as such: {}",
+        stdout_of(&listed)
+    );
+
+    let ran = fol_with_system(&home, &system, &root, &["+0.7.0", "code", "build"]);
+    assert_succeeded(&ran, "dispatching to a system toolchain");
+    assert!(stdout_of(&ran).contains("system folc: code build"));
+
+    let which = fol_with_system(&home, &system, &root, &["+0.7.0", "self", "which"]);
+    assert!(stdout_of(&which).contains("system toolchain '0.7.0'"));
+
+    let default = fol_with_system(&home, &system, &root, &["self", "default", "0.7.0"]);
+    assert_succeeded(&default, "making a system toolchain the default");
+
+    let removed = fol_with_system(&home, &system, &root, &["self", "remove", "0.7.0"]);
+    assert_failed(&removed, "removing a system toolchain");
+    assert!(
+        stderr_of(&removed).contains("is a system toolchain"),
+        "the refusal should say why: {}",
+        stderr_of(&removed)
+    );
+    assert!(
+        system.join("v0.7.0/folc").is_file(),
+        "the system toolchain must be left alone"
+    );
+}
+
+#[test]
+fn a_toolchain_in_fol_home_wins_over_the_system_one() {
+    let root = temp_root("system_shadow");
+    let home = root.join("home");
+    let system = system_root(&root, "0.2.0");
+    let repo = fake_repo(&root);
+    assert_succeeded(
+        &install_from(&home, &root, "0.2.0", &repo),
+        "installing the home copy",
+    );
+
+    let ran = fol_with_system(&home, &system, &root, &["+0.2.0", "code", "build"]);
+    assert_succeeded(&ran, "dispatching to the shadowed version");
+    assert!(
+        stdout_of(&ran).contains("args: code build") && !stdout_of(&ran).contains("system folc"),
+        "FOL_HOME's toolchain should run: {}",
+        stdout_of(&ran)
+    );
+
+    let listed = fol_with_system(&home, &system, &root, &["self", "list"]);
+    assert_eq!(
+        stdout_of(&listed).matches("v0.2.0").count(),
+        1,
+        "a shadowed system version is listed once: {}",
+        stdout_of(&listed)
+    );
+    assert!(!stdout_of(&listed).contains("(system"));
+}
+
+// ------------------------------------------------------------- self update
+
+/// A copy of the manager in a directory of its own, so an update replaces the
+/// copy rather than the binary under test.
+fn manager_copy(root: &Path) -> PathBuf {
+    let bin = root.join("bin/fol");
+    fs::create_dir_all(bin.parent().expect("bin dir")).expect("bin dir should be creatable");
+    fs::copy(env!("CARGO_BIN_EXE_fol"), &bin).expect("the manager should be copyable");
+    bin
+}
+
+fn update_scratch(bin: &Path) -> Vec<String> {
+    fs::read_dir(bin.parent().expect("bin dir"))
+        .expect("bin dir should be readable")
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().to_string())
+        .filter(|name| name.starts_with(".fol-update-"))
+        .collect()
+}
+
+impl Shims {
+    /// Publish a manager binary for `version` with checksums naming it.
+    fn publish_manager(&self, version: &str, contents: &str, corrupt_digest: bool) {
+        let binary = self.fixtures.join("manager");
+        write_executable(&binary, contents);
+        let digest = if corrupt_digest {
+            "0".repeat(64)
+        } else {
+            let output = Command::new(real_tool("sha256sum"))
+                .arg(&binary)
+                .output()
+                .expect("sha256sum should run");
+            String::from_utf8_lossy(&output.stdout)
+                .split_whitespace()
+                .next()
+                .expect("sha256sum should print a digest")
+                .to_string()
+        };
+        let target = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+        write(
+            &self.fixtures.join("sums"),
+            &format!("{digest}  fol-v{version}-{target}\n"),
+        );
+    }
+
+    fn update(&self, bin: &Path, cwd: &Path, args: &[&str]) -> Output {
+        let mut command = Command::new(bin);
+        command
+            .args(["self", "update"])
+            .args(args)
+            .env("PATH", self.path_value())
+            .env(
+                "FOL_SYSTEM_TOOLCHAINS",
+                "/nonexistent/fol-test-system-toolchains",
+            )
+            .env_remove("FOL_HOME")
+            .env_remove("FOL_TOOLCHAIN")
+            .current_dir(cwd);
+        // Run the copy, retrying for up to five seconds while exec reports it busy.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        loop {
+            match command.output() {
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::ExecutableFileBusy
+                        && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                }
+                result => return result.expect("the manager copy should run"),
+            }
+        }
+    }
+}
+
+const NEW_MANAGER: &str = "#!/bin/sh\necho new-manager\n";
+
+#[test]
+fn self_update_replaces_the_manager_with_a_verified_release() {
+    let root = temp_root("update_ok");
+    let shims = shims(&root);
+    let bin = manager_copy(&root);
+    shims.publish_manager("9.9.9", NEW_MANAGER, false);
+
+    let output = shims.update(&bin, &root, &["9.9.9"]);
+
+    assert_succeeded(&output, "a verified self update");
+    assert!(stdout_of(&output).contains("-> 9.9.9"));
+    assert_eq!(fs::read_to_string(&bin).unwrap(), NEW_MANAGER);
+    assert_eq!(
+        update_scratch(&bin),
+        Vec::<String>::new(),
+        "no scratch may remain"
+    );
+}
+
+#[test]
+fn self_update_refuses_a_mismatched_binary_and_keeps_the_old_one() {
+    let root = temp_root("update_mismatch");
+    let shims = shims(&root);
+    let bin = manager_copy(&root);
+    let before = fs::read(&bin).unwrap();
+    shims.publish_manager("9.9.9", NEW_MANAGER, true);
+
+    let output = shims.update(&bin, &root, &["9.9.9"]);
+
+    assert_failed(&output, "an update whose checksum does not match");
+    assert!(stderr_of(&output).contains("checksum mismatch"));
+    assert_eq!(fs::read(&bin).unwrap(), before, "the old manager must stay");
+    assert_eq!(
+        update_scratch(&bin),
+        Vec::<String>::new(),
+        "no scratch may remain"
+    );
+}
+
+#[test]
+fn self_update_without_a_version_takes_the_newest_release() {
+    let root = temp_root("update_latest");
+    let shims = shims(&root);
+    let bin = manager_copy(&root);
+    write(
+        &shims.fixtures.join("latest"),
+        "https://github.com/fol-lang/fol/releases/tag/v9.9.9",
+    );
+    shims.publish_manager("9.9.9", NEW_MANAGER, false);
+
+    let output = shims.update(&bin, &root, &[]);
+
+    assert_succeeded(&output, "updating to the newest release");
+    assert!(stdout_of(&output).contains("-> 9.9.9"));
+    assert_eq!(fs::read_to_string(&bin).unwrap(), NEW_MANAGER);
+}
+
+#[test]
+fn self_update_to_the_running_version_downloads_nothing() {
+    let root = temp_root("update_current");
+    let shims = shims(&root);
+    let bin = manager_copy(&root);
+    let before = fs::read(&bin).unwrap();
+
+    let output = shims.update(&bin, &root, &[env!("CARGO_PKG_VERSION")]);
+
+    assert_succeeded(&output, "updating to the running version");
+    assert!(stdout_of(&output).contains("is already installed"));
+    assert!(!shims.curl_log.exists(), "nothing should be downloaded");
+    assert_eq!(fs::read(&bin).unwrap(), before);
+}
+
+#[test]
+fn self_update_refuses_a_location_it_cannot_write() {
+    let root = temp_root("update_readonly");
+    let shims = shims(&root);
+    let bin = manager_copy(&root);
+    shims.publish_manager("9.9.9", NEW_MANAGER, false);
+    let uid = Command::new("id")
+        .arg("-u")
+        .output()
+        .expect("id should run");
+    if String::from_utf8_lossy(&uid.stdout).trim() == "0" {
+        // Root writes through directory permissions, so the refusal cannot occur.
+        return;
+    }
+    let dir = bin.parent().expect("bin dir").to_path_buf();
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let output = shims.update(&bin, &root, &["9.9.9"]);
+    fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+
+    assert_failed(&output, "updating a manager in a read-only directory");
+    assert!(stderr_of(&output).contains("installed by a package manager"));
+    assert!(!shims.curl_log.exists(), "nothing should be downloaded");
+}
+
+// ------------------------------------------ the real toolchain, end to end
+
+/// The workspace this crate sits in, whose built `folc` the round trip installs.
+fn workspace_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../..")
+        .canonicalize()
+        .expect("the workspace root should resolve")
+}
+
+fn copy_tree(from: &Path, to: &Path) {
+    fs::create_dir_all(to).expect("destination should be creatable");
+    for entry in fs::read_dir(from)
+        .expect("source should be readable")
+        .flatten()
+    {
+        let target = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_tree(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), &target).expect("file should be copyable");
+        }
+    }
+}
+
+/// The plan's own proof, automated: install this workspace's built `folc` into
+/// a fresh FOL_HOME with `--from`, then build a real project through the
+/// manager from inside it. The project's `std` dependency resolves from the
+/// `std/` installed beside that `folc`, not from the source tree.
+#[test]
+fn a_real_toolchain_installs_from_source_and_builds_a_project() {
+    let repo = workspace_root();
+    if !repo.join("target/debug/folc").is_file() && !repo.join("target/release/folc").is_file() {
+        fol_testkit::skip("no built folc in the workspace; build it with `cargo build --bin folc`");
+        return;
+    }
+    let root = temp_root("real_round_trip");
+    let home = root.join("home");
+    let version = env!("CARGO_PKG_VERSION");
+
+    assert_succeeded(
+        &install_from(&home, &root, version, &repo),
+        "installing the workspace's folc",
+    );
+    let installed = toolchain_dir(&home, version);
+    assert!(installed.join("std").is_dir() && installed.join("runtime/src/lib.rs").is_file());
+
+    let project = root.join("project");
+    copy_tree(&repo.join("test/large_examples/collections"), &project);
+    assert_succeeded(
+        &fol(&home, &project, &["self", "default", version]),
+        "making it the default",
+    );
+
+    let which = fol(&home, &project, &["self", "which"]);
+    assert!(
+        stdout_of(&which).contains(&installed.join("folc").display().to_string()),
+        "the project should resolve to the installed toolchain: {}",
+        stdout_of(&which)
+    );
+
+    let built = fol(&home, &project, &["code", "build"]);
+    assert_succeeded(&built, "building a project through the installed toolchain");
+    assert!(
+        project.join(".fol/install/lib/libcollections.a").is_file(),
+        "the build should install its library: {}",
+        stdout_of(&built)
+    );
 }

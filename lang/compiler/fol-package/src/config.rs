@@ -37,6 +37,24 @@ pub fn home_store_root() -> Option<PathBuf> {
     home_root().map(|home| home.join(STORE_DIR_NAME))
 }
 
+/// Inside a store, the checked-out revisions of git packages.
+pub const GIT_STORE_DIR_NAME: &str = "git";
+/// Inside FOL_HOME's store, the bare mirrors those revisions are cut from.
+pub const SHARED_CACHE_DIR_NAME: &str = "cache";
+
+/// The shared bare-mirror cache, `$FOL_HOME/pkg/cache/git`. It is keyed by
+/// repository, so every project and every toolchain version can share it.
+pub fn home_git_cache_root() -> Option<PathBuf> {
+    home_store_root().map(|root| root.join(SHARED_CACHE_DIR_NAME).join("git"))
+}
+
+/// The shared revision store, `$FOL_HOME/pkg/git`. It is keyed by repository
+/// and revision, never by a project's alias, and a revision is published there
+/// whole or not at all, so one project's fetch cannot change another's package.
+pub fn home_git_store_root() -> Option<PathBuf> {
+    home_store_root().map(|root| root.join(GIT_STORE_DIR_NAME))
+}
+
 /// An installed toolchain ships its payloads next to the running binary
 /// (`$FOL_HOME/toolchains/vX.X.X/{folc, std/, runtime/}`), so the binary's own
 /// copy wins over the source-tree path compiled into dev builds. `marker` is a
@@ -62,9 +80,18 @@ pub fn available_bundled_std_root() -> Option<PathBuf> {
 /// directory must never shadow a populated one — `fol self` creates
 /// `$FOL_HOME/pkg` eagerly, and gating on mere existence would break
 /// `use std: pkg = {"std"}` for everyone who has ever installed a toolchain.
+///
+/// The download cache (`git/`, `cache/`) is not a package: a store holding only
+/// it would otherwise shadow the bundled store for every project without
+/// fetched dependencies.
 fn store_has_entries(root: &Path) -> bool {
     std::fs::read_dir(root)
-        .map(|mut entries| entries.next().is_some())
+        .map(|entries| {
+            entries.flatten().any(|entry| {
+                let name = entry.file_name();
+                name != GIT_STORE_DIR_NAME && name != SHARED_CACHE_DIR_NAME
+            })
+        })
         .unwrap_or(false)
 }
 
@@ -396,6 +423,14 @@ mod tests {
         assert!(!store_has_entries(&scratch.join("missing")));
         assert!(!store_has_entries(&empty));
         assert!(store_has_entries(&populate(&scratch.join("full"))));
+
+        let cache_only = scratch.join("cache_only");
+        std::fs::create_dir_all(cache_only.join("git/github.com/o/r/rev_1")).unwrap();
+        std::fs::create_dir_all(cache_only.join("cache/git")).unwrap();
+        assert!(
+            !store_has_entries(&cache_only),
+            "a store holding only the download cache holds no packages"
+        );
         std::fs::remove_dir_all(&scratch).ok();
     }
 

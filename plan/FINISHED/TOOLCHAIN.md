@@ -4,6 +4,9 @@ Status: design LOCKED with owner (2026-07-21). IMPLEMENTED same day:
 `fol-self` crate (manager binary `fol`), root binary renamed `folc`,
 binary-relative std in fol-package, end-to-end gates green (sandbox FOL_HOME,
 install --from, pin dispatch, toolchain-std marker proof, +dev override).
+The follow-ups were finished on 2026-11-27: the shared fetch cache in
+`$FOL_HOME/pkg`, `fol self update`, the system toolchain directory, and an
+automated install-and-build round trip. Nothing in this plan is open.
 
 ## Locked decisions
 
@@ -47,6 +50,8 @@ $FOL_HOME/
 │   ├── v0.4.0/…
 │   └── dev.toml            ← linked source checkout (manifest, see below)
 ├── pkg/                    ← third-party packages, shared by all versions
+│   ├── cache/git/          ← one clone per git repository
+│   └── git/                ← one checkout per repository and revision
 └── config                  ← default toolchain (`default = dev`)
 /usr/bin/fol                ← manager (distro or self-managed)
 ```
@@ -60,9 +65,11 @@ repo = "/home/bresilla/data/code/bresilla/fol"
 # std = "<repo>/lang/library/std"
 ```
 
-Optional (nice-to-have): manager also scans a read-only system location
-(`/usr/lib/fol/toolchains/`) so a distro may ship a full offline toolchain;
-`fol self list` shows it as installed + non-removable.
+The manager also scans a read-only system location (`/usr/lib/fol/toolchains/`,
+or the absolute directory `FOL_SYSTEM_TOOLCHAINS` names) so a distro may ship a
+full offline toolchain; `fol self list` shows it as `(system, read-only)` and
+`fol self remove` refuses it. A version in FOL_HOME takes precedence over the
+system copy, and resolution order is linked → installed → system → fetch.
 
 ## Dispatch (manager behavior on any non-`self` command)
 
@@ -111,7 +118,14 @@ fol self default <ver|name>         # write $FOL_HOME/config
 fol self list                       # installed toolchains, default marked
 fol self remove <ver|name>
 fol self which                      # resolved folc path for cwd (debugging)
+fol self update [<ver>]             # replace this manager with a release's
 ```
+
+`fol self update` reads the newest version from where
+`https://github.com/fol-lang/fol/releases/latest` redirects, downloads the
+release's `fol-v<ver>-<target>` and `SHA256SUMS-<target>`, verifies the
+binary, and renames it over the running manager from beside it, so a failure
+leaves the old binary in place; a directory it cannot write is refused.
 
 Download: shell out to `curl -fL` (fallback `wget`) — keeps the manager
 zero-dep. URL template, as the code builds it:
@@ -141,10 +155,25 @@ with target from `uname -m` + OS, verified against the release's `SHA256SUMS`.
    into a temp FOL_HOME → `fol code build` an example project from a foreign
    cwd, judged by explicit exit code (background-gate discipline).
 
-## Deferred / follow-ups
+## Follow-ups (all done)
 
-- Wire package FETCH destination to `$FOL_HOME/pkg` (today fetched packages
-  land per-project; store-chain rework is separate from the manager).
-- `fol self update` (self-update of the manager) — not built; release infra now exists (`release.yml`), so it is unblocked.
+- Package fetch shares `$FOL_HOME/pkg` — done. With FOL_HOME set, a git
+  dependency is cloned once into `$FOL_HOME/pkg/cache/git` and each revision
+  checked out once into `$FOL_HOME/pkg/git`, keyed by repository and revision,
+  never by a project's alias; each project still gets its own copy under its
+  alias in `.fol/pkg`, so no project can change another's package. A
+  per-repository file lock serializes concurrent fetches, and revisions are
+  built in a staging directory and renamed into place, so an interrupted fetch
+  leaves nothing half-written. A store holding only that cache does not count
+  as a package store, so it never shadows the bundled `std`. Tested by
+  `test_fetches_share_one_download_through_fol_home`,
+  `an_interrupted_fetch_leaves_no_partial_revision`, and
+  `concurrent_fetches_into_a_shared_store_take_turns`.
+- `fol self update` — done (section above); five tests in
+  `lang/tooling/fol-self/tests/manager.rs`.
 - Release CI producing toolchain tarballs — done (`.github/workflows/release.yml`).
-- System toolchain dir scan (`/usr/lib/fol/toolchains/`).
+- System toolchain dir scan (`/usr/lib/fol/toolchains/`) — done; two tests.
+- The integration proof in step 5 above is automated:
+  `a_real_toolchain_installs_from_source_and_builds_a_project` installs the
+  workspace's built `folc` with `--from` and builds a real project through the
+  manager.

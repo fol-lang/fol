@@ -18,6 +18,9 @@
 - Build with `--sanitize address,undefined` (or `FOL_SANITIZE`), and sweep importing examples and run-time negatives under ASan with leak detection on
 - Bind zlib's `compress`/`uncompress`: a written buffer's count can carry the room in, under a status convention
 - Hover a foreign handle, C record, or handle routine in the editor, which now sees checked C imports
+- Share git downloads across projects and toolchains in `$FOL_HOME/pkg` when `FOL_HOME` is set
+- `fol self update` replaces the manager with a verified release
+- Read-only system toolchains in `/usr/lib/fol/toolchains` (or `FOL_SYSTEM_TOOLCHAINS`)
 
 ### <!-- 1 -->🐛 Bug Fixes
 
@@ -28,6 +31,7 @@
 - Refuse a second destroy, a use after destroy, or a forged pointer of an exported handle instead of freeing twice
 - Release a provider's buffer before faulting on a length larger than its capacity
 - Parse `|| report`, `|| return`, and `|| panic` in tree-sitter as the statements they are, not as identifiers
+- Publish a fetched git revision whole, so an interrupted fetch can no longer leave a half-checked-out package that the next fetch trusts
 - Refuse a `break` in a `select` arm inside `dfr`/`edf`, as everywhere else in a deferred block
 - Locate every checker refusal, including those for nodes without their own source span
 - Read a provider archive's architecture past its symbol index, so a wrong-architecture archive is refused before linking

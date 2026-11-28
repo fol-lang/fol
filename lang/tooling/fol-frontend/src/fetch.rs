@@ -57,8 +57,22 @@ pub fn select_package_store_root(
     crate::roots::package_store_write_root(config, workspace)
 }
 
-fn select_git_store_root(config: &FrontendConfig, workspace: &FrontendWorkspace) -> PathBuf {
-    select_package_store_root(config, workspace).join("git")
+/// Where fetched git revisions are checked out. An explicit or declared store
+/// keeps everything; otherwise FOL_HOME's shared revision store, keyed by
+/// repository and revision, so a revision is downloaded once for every
+/// project. The project still gets its own copy under its alias.
+pub(crate) fn select_git_store_root(
+    config: &FrontendConfig,
+    workspace: &FrontendWorkspace,
+) -> PathBuf {
+    let explicit_store = config.package_store_root_override.is_some()
+        || workspace.package_store_root_override.is_some();
+    if !explicit_store {
+        if let Some(shared) = fol_package::home_git_store_root() {
+            return shared;
+        }
+    }
+    select_package_store_root(config, workspace).join(fol_package::GIT_STORE_DIR_NAME)
 }
 
 /// Replace `path` with `contents` so a reader sees the old file or the new

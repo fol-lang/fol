@@ -5252,6 +5252,111 @@ fn test_std_logtiny_git_example_builds_against_local_git_remote() {
     );
 }
 
+/// With FOL_HOME set, a git dependency is cloned and checked out once into the
+/// shared `$FOL_HOME/pkg`, keyed by repository and revision, and every project
+/// that fetches it gets only its own copy under its alias.
+#[test]
+fn test_fetches_share_one_download_through_fol_home() {
+    let home = unique_temp_root("shared_fetch_home");
+    let remote_root = unique_temp_root("shared_fetch_remote").join("logtiny-remote");
+    create_git_remote_from_logtiny_fixture(&remote_root);
+    let selected_revision = git_output(&remote_root, &["rev-parse", "HEAD"]);
+    let short_hash = &selected_revision[..12];
+
+    let in_home = |dir: &std::path::Path, args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_folc"))
+            .args(args)
+            .env("FOL_HOME", &home)
+            .current_dir(dir)
+            .output()
+            .expect("folc should run")
+    };
+    let mut projects = Vec::new();
+    for _ in 0..2 {
+        let example_root = temp_example_root("examples/std_logtiny_git");
+        let build_path = example_root.join("build.fol");
+        let build_source =
+            std::fs::read_to_string(&build_path).expect("git example build file should load");
+        std::fs::write(
+            &build_path,
+            build_source
+                .replace(
+                    "target = \"git+https://github.com/bresilla/logtiny.git\",",
+                    &format!("target = \"git+file://{}\",", remote_root.display()),
+                )
+                .replace("version = \"tag:v0.1.3\",", "version = \"tag:v0.1.0\",")
+                .replace(
+                    "hash = \"b242d319644a\",",
+                    &format!("hash = \"{short_hash}\","),
+                ),
+        )
+        .expect("git example build file should rewrite");
+
+        let fetch = in_home(&example_root, &["pack", "fetch"]);
+        assert!(
+            fetch.status.success(),
+            "the fetch should succeed: stdout=\n{}\nstderr=\n{}",
+            String::from_utf8_lossy(&fetch.stdout),
+            String::from_utf8_lossy(&fetch.stderr)
+        );
+        projects.push(example_root);
+    }
+
+    let revisions = walk_dirs(&home.join("pkg/git"))
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("rev_"))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        revisions.len(),
+        1,
+        "both projects should share one checked-out revision: {revisions:?}"
+    );
+    assert!(revisions[0].join("build.fol").is_file());
+    assert!(
+        walk_dirs(&home.join("pkg/cache/git"))
+            .iter()
+            .any(|path| path.to_string_lossy().ends_with("logtiny-remote.git")),
+        "the repository should be cloned once into the shared cache"
+    );
+
+    for project in &projects {
+        assert!(
+            project.join(".fol/pkg/logtiny/build.fol").is_file(),
+            "the project keeps its own copy under its alias"
+        );
+        assert!(!project.join(".fol/pkg/git").exists());
+        assert!(!project.join(".fol/cache/git").exists());
+        let build = in_home(project, &["code", "build"]);
+        assert!(
+            build.status.success(),
+            "a project fetched through the shared store should build: stdout=\n{}\nstderr=\n{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+    }
+}
+
+fn walk_dirs(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.push(path.clone());
+                pending.push(path);
+            }
+        }
+    }
+    found
+}
+
 #[test]
 fn test_std_logtiny_git_example_supports_branch_tag_commit_and_hash_fields() {
     let remote_root = unique_temp_root("logtiny_selector_remote");
