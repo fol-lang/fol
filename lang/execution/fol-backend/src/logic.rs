@@ -1076,6 +1076,7 @@ pub fn render_query(relation: &str, arity: usize, bound: &[String], free_mask: u
 mod tests {
     use super::{render_query, tuple_type};
     use fol_logic::ColumnType;
+    use std::collections::BTreeMap;
 
     #[test]
     fn tuples_match_the_relation_element_shape() {
