@@ -61,7 +61,7 @@
 - Breaking: `std::iter::all` is now `std::iter::every`, an effectful `fun` no longer compiles (declare it `pro`), and `fol work init --bin` scaffolds `pro[] main()`
 - `each` over a relation is linear: it walks the storage in order instead of indexing it
 - `lia` tightens constraints by the gcd of their coefficients with kernel-checked cut steps, so parity goals such as `n + n != 1` and `3 * x == 6 -> x == 2` close over `nat`, `big`, and `int`
-- `make test-logic` checks clause calls that break against the reference evaluator in debug and release, and holds `each` to 2.5× per doubling
+- `make test-logic` checks clause calls that break against the reference evaluator in debug and release, and holds `each` to linear growth
 - `cas` and `ind` take apart a member of a mutual block through the block's recursor; `ind` takes each reached member's motive by name, `ind h, odd = fun(n: big): prp => ...`, an arm names another member's clause by path, `is odd::step(...)`, and a missing motive is V1004 naming the block
 - A relation literal passed for a relation parameter in a proof is an anonymous fact table, and `evl` decides queries over it in both directions
 - An anonymous `fun(..): T => e` is a ghost lambda in propositions and tactic arguments
@@ -70,6 +70,10 @@
 - The reflection differential harness compares returned and reported values and covers `opt`, `vec`, `arr`, `chr`, and `str` routines (30 routines, 5,413 calls)
 - Reflection handles `chr` order comparisons, `.chr_to_int`, and `.len` on `str`
 - A join block outside loops is reflected once and shared, so a reflected term grows linearly with the routine's CFG
+- A rule reads the `log` and `con` relations a dependency exports through its namespace (`dep::r(..)`), and ordinary code queries them; each package's rules evaluate once, in dependency order, and `evl` decides theorems over such rules
+- A package whose only logicals are `con` relations has a rule program, so its relations are readable from dependents and decidable by `evl`
+- A clause may compare against a call of a `fun` returning `opt[T]`: the call compares at `T`, and `nil` makes the comparison false, in compiled code, the engines, and the prover alike
+- The alternatives of an `or`-split labelled clause are labelled `<label>_1`, `<label>_2`, ... in source order, so `cas` names each one
 
 ### <!-- 1 -->🐛 Bug Fixes
 

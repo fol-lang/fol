@@ -170,8 +170,9 @@ A `con` relation's tuples are emitted once and shared by the logic module and
 the global.
 
 **Gate:**
-- the G2 fixture at 16,000 and 64,000 tuples, with each doubling costing at
-  most 2.5 times as much, enforced in `make test-logic`;
+- the G2 fixture at 16,000 and 64,000 tuples, with four times the tuples
+  costing at most 8 times as much (linear is 4, quadratic 16), enforced in
+  `make test-logic`;
 - a backend test that the emitted Rust holds a `con` relation's tuples once.
 
 **Record (2026-11-28): done.** `each` over a relation reads position `i`
@@ -180,8 +181,11 @@ routine's locals. A walk reads the storage 64 tuples at a time and resumes the
 ordered iterator after the batch's last tuple, so a loop is linear;
 `Relation::at` is deleted. In release, the G2 shape takes 0.001, 0.001, and
 0.002 s at 4,000, 8,000, and 16,000 tuples (0.03, 0.11, and 0.43 s before),
-and `make test-logic` holds each doubling from 16,000 to 64,000 tuples to at
-most 2.5×. A `con` relation's `facts_<R>()` builds its tuples in the global's
+and `make test-logic` holds the loop over 64,000 tuples to at most 8 times
+the loop over 16,000, the best of nine runs each. A first budget of 2.5× per
+doubling over millisecond runs tripped once at a load average of 40–54, so the
+gate now compares the two ends, which still tells linear (4×) from quadratic
+(16×). A `con` relation's `facts_<R>()` builds its tuples in the global's
 own cell, and every load of the global reads `facts_<R>()`, so the tuples are
 emitted once and exist once at run time; a backend test counts them in the
 emitted crate. **Boundaries:** `each` over a `set` or a `map` still indexes by
@@ -270,6 +274,48 @@ column types makes `evl` fail, never prove; goals show a literal as
 
 **Gate:** one accept fixture per item under `test/logic/accept`, and a
 cross-package theorem under `test/proof/accept` that `evl` decides.
+
+**Record (2026-11-28): done.** G4: a rule reads the `log` and `con` relations
+a dependency exports through its namespace (`graph::reach(a, 4)`,
+`not graph::edge(a, 4)`, `links(graph::edge, a)`), and ordinary code queries
+them the same way.
+
+- A qualified call may name a value binding. Typecheck imports a mounted
+  `log`'s signature and records which dependency relation each mounted
+  relation stands for.
+- In the dependent's rule IR that relation is `RelationKind::Import`, an input
+  fact base whose tuples come in `Inputs::imports`. Both engines read it,
+  derivations justify its tuples as `Justification::Import`, and the
+  derivation and closed-world checkers validate it. Strata stay per package,
+  in dependency order.
+- The backend reads the dependency's `facts_<R>()` or cached `relation_<R>()`,
+  so the dependency's own compiled rules evaluate it once.
+- Every package with a file-scope relation has a table, so a dependency of
+  `con` relations alone is readable, and such relations no longer need an
+  exec `log` to be decided by `evl`.
+- The prover mounts packages dependencies first. An imported relation is the
+  dependency's own predicate, `evl` takes its extension, derivations, and
+  closed world from a prover over the dependency's mount, and the dependent's
+  fingerprint folds in its dependencies'.
+
+G5 (D2): a clause comparison against a `fun` returning `opt[T]` compares at
+`T`. `FunctionSig::optional` records it, and the compiled call reads `nil` as
+`None`, as a break. `f::dom` excludes `nil`, and `f::col` reads the value out
+of the `opt`. The differential suite adds an `opt` function, and its 170 `nil`
+calls agree with the reference. G6 (D3): the alternatives of an `or`-split
+labelled clause are `<label>_1`, `<label>_2`, ... in source order, so `cas`
+names them, and a clash with an explicit label is T1001. Fixtures:
+`test/logic/accept/split_labels.fol`, `opt_call.fol`, and
+`imported_relations/` (a program over two packages, one of them `con`
+relations only), and `test/proof/accept/imported_rule.fol` with its package
+`imported_family/`. **Boundaries:**
+
+- a dependency's `log` with relation parameters is queried from ordinary code
+  only, never read by another package's clause;
+- a clause cannot call a dependency's `fun` (`dep::f(x)` is Q1007);
+- an `opt` call is read at `T` only as a comparison side, goal argument, or
+  `bol` condition; in arithmetic or as another call's argument it stays T1003;
+- renaming a label does not rewrite `cas` arm names.
 
 ## T6 — Integer tightening in `lia` (G9)
 
