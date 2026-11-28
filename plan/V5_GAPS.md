@@ -1,7 +1,8 @@
 # V5 Gaps — Logicals and Prover Closure Plan
 
-> **Status: in progress.** Section 4.1 records the decisions taken; every later
-> section is written against them.
+> **Status: implemented (2026-11-28).** Section 4.1 records the decisions
+> taken; every later section is written against them. T1–T9 are done (see each
+> task's record), within the boundaries the records list.
 
 > **HARD RULE — NO LEGACY, NO COMPATIBILITY LAYER.** The rule in
 > `plan/FINISHED/V3_MEM.md` applies unchanged.
@@ -431,7 +432,7 @@ elaborates as `str` (V1007).
 **Gate:** one accept fixture per item under `test/proof/accept`; V1008 still
 fires on `test/proof/reject/law_missing.fol` with the tried tactics named.
 
-**Record (2026-11-28): done, except generic conforming types (G17).**
+**Record (2026-11-28): G13–G16 and G18 done, and law generics (G17).**
 
 - **G13.** Every integer width is one template, `prelude/width.sexp`, loaded
   per width by `fol-proof::widths` at the bounds the typechecker stores
@@ -477,10 +478,8 @@ width with the same faults, `i128` and `u128` echo, and
 
 **Boundaries:**
 
-- A generic conforming type is V1003 at its claim. It needs the typechecker
-  first: `typ Box(T)(sized)` with `fun (Box[T])size(T)(): int` is refused in
-  plain exec code as T1003 "missing required routine". After that it needs a
-  name per monomorphized instance and a model of `Box[int]` in propositions.
+- A generic conforming type was V1003 at its claim: the next record closes
+  it.
 - `.narrow` from `i128`, `u64`, `u128`, or `uarch` is V1003, because the
   backend reports that value wrapped to `int`.
 - Clause `fun`s at widths other than 64 stay unmounted in the logic bridge.
@@ -488,6 +487,48 @@ width with the same faults, `i128` and `u128` echo, and
   at an abstract type, cannot be a bound.
 - A theorem placed before the receiver theorems it depends on finds no
   instance.
+
+**Record (2026-11-28): G17 done; generic conforming types.** A generic type
+conforms through generic receiver routines. The typechecker accepts
+`fun (Box[U])m(U)` for `typ Box(T)(S)` when its receiver binds its generics
+one to one to the type's, and reads its signature at that binding. A routine
+of one instance, `fun (Box[int])m()`, stays T1003 "missing required
+routine", and an instance claims a generic standard `holder[T]` at its own
+arguments.
+
+Lowering names each instance after its declaration and keeps its type
+arguments beside the type table. Before, `Box[int]` and a same-shaped
+`Cup[int]` lowered to one type, and a call through a bound ran `Box`'s routine
+for a `Cup[int]`; `.type_name` now reports `Box[int]`. Constraint calls
+resolve to generic receiver routines, and the lowered package keeps the
+generic record declarations and the generic routines monomorphization
+replaces.
+
+The prover models a generic record as one structure over its generics, so
+`Box[int]` is `ns::Box` at `int`. A generic receiver routine is reflected
+once, at `ns::Box::m`, for every `T`. Each instance is reflected from the code
+the binary runs, at `ns::Box[int]::m`, and the kernel checks
+`ns::Box[int]::m.generic` (the instance is `ns::Box::m` at `int`) by `rfl`, so
+reflected callers read the instance as the generic routine. A lawful claim is
+proved once for every `T`, by `thm (Box[T])law(T)(..)` (the type's generics
+before the law's own), by the default proof, or automatically. That yields
+`Box::S::law` and `Box::S::inst` over every `T`, and each instance the
+workspace uses gets `Box[int]::S::law` and `Box[int]::S::inst` built from its
+own routines. The V1003 refusal is deleted.
+
+`test/proof/accept/law_generic_type.fol`, `reflect_generic.fol`, and
+`law_generic_bound.fol` check; `test/proof/reject/law_generic_false.fol` is
+V1004 with its goal; `fol tool proof axioms` reports no axioms. The
+differential harness adds `diff::Tally[int]::score`: 38 routines, 6,607
+calls, no mismatch. `examples/generic_standard_conform_m1m2` dispatches
+`Box[int]`, `Box[str]`, and `Cup[int]` through a bound. **Boundaries:**
+
+- a generic routine whose body needs an operation of its generic type (a
+  bound's routine) is reflected per instance only, and a proposition that
+  calls it is V1003;
+- a generic parameter no field mentions does not separate instances in
+  lowering, so they share one reflected instance;
+- free generic routines are still not reflected.
 
 ---
 
@@ -538,3 +579,13 @@ recommended answers are taken (2026-11-28):
 3. Each closed gap has a record in this plan's task, and the matching
    boundary sentence in the book is updated.
 4. `make verify` passes, and `CHANGELOG.md` has a line per closed gap.
+
+**Record (2026-11-28): the definition of done holds.** Every gate in section
+3 holds, with its fixtures under `test/logic/` and `test/proof/` (G4's
+multi-package fixtures under `test/logic/accept/imported_relations/` and
+`test/proof/accept/imported_family/`). G1 is closed in compiled code, the
+engines, and the prover alike, and the Proofs chapter's caveat is gone. Each
+task has its record, and both chapters state the remaining boundaries.
+`make -k verify` passes on the merged tree: 5,729 tests, 0 failures. The work
+also fixed two defects outside the plan: sized-width `/` and `%`, which failed
+to compile, and same-shaped generic instances, which lowered to one type.

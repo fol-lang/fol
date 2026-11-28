@@ -80,12 +80,16 @@
 - `thm (T)S::law` proves a law qualified by its standard; two claimed standards that share a law name require it
 - Laws take generics of their own
 - A law with no proof is tried with `smp` and `lia` before it is V1008, and V1008 names what was tried
+- A generic type conforms to a standard through generic receiver routines (`fun (Box[T])size(T)()`), and an instance claims a generic standard (`holder[T]`) at its own arguments
+- Generic records and generic receiver routines reflect once for every `T`; `Box[int]` is a type in theorems, and each instance is reflected from the code the binary runs and kernel-checked against the generic routine
+- A generic type proves its lawful standards' laws once for every `T` with `thm (Box[T])law(T)(..)`; each instance the program uses gets `Box[int]::S::law` and `Box[int]::S::inst`, and a theorem bounded by `X: S` applies at any instance
 
 ### <!-- 1 -->🐛 Bug Fixes
 
 - A clause call of a `fun` that breaks makes its comparison false in compiled code, as in the prover, instead of panicking the query
 - A `con` relation read by rules is emitted and stored once, shared by the relation table and the global
 - `/` and `%` compile at every integer width, not only `int`, with the same zero-divisor and overflow faults, and `i128`/`u128` values echo
+- Two generic types with the same fields stay two types after lowering, so a call through a bound reaches each one's own routine; `.type_name` reports `Box[int]`
 - A `con` relation no rule reads can be passed as a relation argument
 - `rel[...]` parameter types and one-character string literals work in theorems
 - The proof kernel no longer accepts data projections out of propositions whose sort is `Prop` only up to level normalization, or whose type's sort does not reduce (two proofs of `False` from the Lean Kernel Arena)
