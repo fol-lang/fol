@@ -189,11 +189,16 @@ pub fn render_global_load(
     global: &LoweredGlobal,
 ) -> BackendResult<String> {
     validate_global_storage_type(type_table, global.type_id)?;
-    let global_name = format!(
-        "{}::{}",
-        render_namespace_module_path(workspace, global_identity, global.source_unit_id)?,
-        mangle_global_name(global_identity, global.id, &global.name)
-    );
+    if let Some(relation) = workspace
+        .and_then(|workspace| crate::logic::global_facts(workspace, global_identity, global))
+    {
+        return Ok(format!(
+            "{}::facts_{}().clone()",
+            crate::logic::logic_module_path(global_identity),
+            relation.0
+        ));
+    }
+    let global_name = render_global_path(workspace, global_identity, global)?;
     let init_expr = render_global_init_expr(workspace, type_table, global)?;
     if global.mutable {
         Ok(format!(
@@ -203,6 +208,19 @@ pub fn render_global_load(
     } else {
         Ok(format!("{global_name}.get_or_init(|| {init_expr}).clone()"))
     }
+}
+
+/// The path of a global's `static` cell.
+pub fn render_global_path(
+    workspace: Option<&LoweredWorkspace>,
+    global_identity: &PackageIdentity,
+    global: &LoweredGlobal,
+) -> BackendResult<String> {
+    Ok(format!(
+        "{}::{}",
+        render_namespace_module_path(workspace, global_identity, global.source_unit_id)?,
+        mangle_global_name(global_identity, global.id, &global.name)
+    ))
 }
 
 pub(crate) fn validate_global_storage_type(

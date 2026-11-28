@@ -1,0 +1,62 @@
+// expect: exit 0
+// A clause call that breaks makes its comparison false. `double` overflows on
+// the largest size and `share` divides by zero on 2, so neither binding derives
+// a tuple, and every query still returns.
+
+fun[] double(n: int): int = {
+    return n * 2;
+};
+
+fun[] share(n: int): int = {
+    return 12 / (n - 2);
+};
+
+fun[] twice_share(n: int): int = {
+    return double(share(n));
+};
+
+con sizes: rel[int] = { 1, 2, 3, 4611686018427387904 };
+
+log doubled(n, m: int) = {
+    sizes(n) and m == double(n);
+};
+
+log shared(n, m: int) = {
+    sizes(n) and m == twice_share(n);
+};
+
+log small(n: int) = {
+    sizes(n) and double(n) < 10;
+};
+
+pro[] main(): int = {
+    var[mut] failures: int = 0;
+    var twins: rel[int, int] = doubled(_, _);
+    if (twins.len() == 3) {
+    } else {
+        failures = failures + 1;
+    };
+    if (doubled(1, 2) and doubled(3, 6)) {
+    } else {
+        failures = failures + 1;
+    };
+    if (doubled(4611686018427387904, 0)) {
+        failures = failures + 1;
+    } else {
+    };
+    var shares: rel[int, int] = shared(_, _);
+    if (shares.len() == 3) {
+    } else {
+        failures = failures + 1;
+    };
+    if (shared(1, -24) and shared(3, 24) and shared(4611686018427387904, 0)) {
+    } else {
+        failures = failures + 1;
+    };
+    var smalls: set[int] = small(_);
+    if (.len(smalls) == 3) {
+    } else {
+        failures = failures + 1;
+    };
+    return failures;
+};

@@ -23,6 +23,34 @@ pub fn render_core_instruction(
     render_core_instruction_in_workspace(None, package_identity, type_table, routine, instruction)
 }
 
+/// The `fol_runtime::logic::Walk` a read of a relation position goes through.
+pub(crate) fn relation_walk_name(instruction: &LoweredInstr) -> String {
+    format!("__fol_walk_{}", instruction.id.0)
+}
+
+/// Whether `instruction` reads a position of a relation, the read an `each`
+/// loop over a relation makes.
+pub(crate) fn reads_relation_position(
+    type_table: &LoweredTypeTable,
+    routine: &LoweredRoutine,
+    instruction: &LoweredInstr,
+) -> bool {
+    let LoweredInstrKind::IndexAccess { container, .. } = &instruction.kind else {
+        return false;
+    };
+    routine
+        .locals
+        .get(*container)
+        .and_then(|local| local.type_id)
+        .is_some_and(|type_id| {
+            let (runtime_type, _) = observed_storage_reference(type_table, type_id, "");
+            matches!(
+                type_table.get(runtime_type),
+                Some(LoweredType::Relation { .. })
+            )
+        })
+}
+
 fn observed_storage_reference(
     type_table: &LoweredTypeTable,
     mut type_id: LoweredTypeId,
@@ -2048,7 +2076,8 @@ pub fn render_core_instruction_in_workspace(
                 // One column is the element itself; wider tuples become the
                 // positional record `{ c0, c1, ... }` the loop binder holds.
                 Some(LoweredType::Relation { columns }) if columns.len() == 1 => format!(
-                    "rt::require(({container_ref}).at({index_name}.clone())).clone()"
+                    "rt::require({}.at({container_ref}, {index_name}.clone()))",
+                    relation_walk_name(instruction)
                 ),
                 Some(LoweredType::Relation { columns }) => {
                     let record = crate::types::render_rust_type_in_workspace(
@@ -2061,7 +2090,8 @@ pub fn render_core_instruction_in_workspace(
                         .collect::<Vec<_>>()
                         .join(", ");
                     format!(
-                        "{{ let row = rt::require(({container_ref}).at({index_name}.clone())).clone(); {record} {{ {fields} }} }}"
+                        "{{ let row = rt::require({}.at({container_ref}, {index_name}.clone())); {record} {{ {fields} }} }}",
+                        relation_walk_name(instruction)
                     )
                 }
                 Some(LoweredType::Map { .. }) => format!(

@@ -13,6 +13,10 @@
 //!   `if !index.contains_key(&key)`
 //! - head: `out.add(tuple)` for a non-recursive relation, `rec.insert(tuple)`
 //!   inside a recursive component
+//! - clause call of a `fun`: `attempt(|| f(args))`, `None` when it breaks
+//!
+//! An `each` loop over a relation reads position `i` as `walk.at(&rel, i)`,
+//! one [`Walk`] per loop.
 //!
 //! A recursive component keeps one [`Recursive`] per member and one
 //! [`RecursiveIndex`] per probed mask, and loops
@@ -22,6 +26,7 @@
 
 use std::cell::RefCell;
 use std::collections::{btree_set, BTreeMap, BTreeSet};
+use std::ops::Bound::{Excluded, Unbounded};
 
 use crate::builtins::FolLength;
 use crate::error::{RuntimeError, RuntimeErrorKind};
@@ -105,20 +110,82 @@ impl<T: Ord + Clone> Relation<T> {
         FolSet::new(self.tuples)
     }
 
-    /// The tuple at position `index` in iteration order, for `each` loops.
-    pub fn at(&self, index: FolInt) -> Result<&T, RuntimeError> {
-        usize::try_from(index)
-            .ok()
-            .and_then(|position| self.tuples.iter().nth(position))
-            .ok_or_else(|| {
-                RuntimeError::new(
-                    RuntimeErrorKind::InvalidInput,
-                    format!(
-                        "index out of bounds: the relation holds {} tuples but the index is {index}",
-                        self.tuples.len()
-                    ),
-                )
-            })
+    fn out_of_bounds(&self, index: FolInt) -> RuntimeError {
+        RuntimeError::new(
+            RuntimeErrorKind::InvalidInput,
+            format!(
+                "index out of bounds: the relation holds {} tuples but the index is {index}",
+                self.tuples.len()
+            ),
+        )
+    }
+}
+
+/// How many tuples a [`Walk`] reads from the storage at once.
+const WALK_AHEAD: usize = 64;
+
+/// An `each` loop's place in a relation. It reads the storage in order, a
+/// batch at a time: the next position comes from the batch, a finished batch
+/// resumes the storage iterator after its last tuple, and any other position
+/// starts a new batch there.
+#[derive(Debug, Clone)]
+pub struct Walk<T> {
+    /// The position the next tuple of `ahead` sits at.
+    next: FolInt,
+    /// The rest of the batch, the next tuple last.
+    ahead: Vec<T>,
+    /// The batch's last tuple.
+    resume: Option<T>,
+}
+
+impl<T: Ord + Clone> Default for Walk<T> {
+    fn default() -> Self {
+        Self {
+            next: 0,
+            ahead: Vec::new(),
+            resume: None,
+        }
+    }
+}
+
+impl<T: Ord + Clone> Walk<T> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The tuple at position `index` of `relation`.
+    pub fn at(&mut self, relation: &Relation<T>, index: FolInt) -> Result<T, RuntimeError> {
+        if index != self.next || self.ahead.is_empty() {
+            let batch: Vec<T> = match &self.resume {
+                Some(last) if index == self.next => relation
+                    .tuples
+                    .range((Excluded(last), Unbounded))
+                    .take(WALK_AHEAD)
+                    .cloned()
+                    .collect(),
+                _ => {
+                    let position =
+                        usize::try_from(index).map_err(|_| relation.out_of_bounds(index))?;
+                    relation
+                        .tuples
+                        .iter()
+                        .skip(position)
+                        .take(WALK_AHEAD)
+                        .cloned()
+                        .collect()
+                }
+            };
+            self.resume = batch.last().cloned();
+            self.ahead = batch;
+            self.ahead.reverse();
+            self.next = index;
+        }
+        let tuple = self
+            .ahead
+            .pop()
+            .ok_or_else(|| relation.out_of_bounds(index))?;
+        self.next = index.saturating_add(1);
+        Ok(tuple)
     }
 }
 
@@ -156,6 +223,31 @@ pub mod arith {
     pub fn neg<T: Into<i128> + TryFrom<i128>>(operand: T) -> Option<T> {
         fit(operand.into().checked_neg())
     }
+}
+
+thread_local! {
+    /// Clause calls running on this thread.
+    static CLAUSE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// A clause's call of an exec `fun`: `Some` of the value it returns, `None`
+/// when it breaks, so the comparison holding it does not hold, exactly as in
+/// `fol_logic`'s evaluators. Every break of compiled FOL code is a panic, which
+/// this catches; the panic hook stays silent while a clause call runs.
+pub fn attempt<T>(call: impl FnOnce() -> T) -> Option<T> {
+    static QUIET: std::sync::Once = std::sync::Once::new();
+    QUIET.call_once(|| {
+        let report = std::panic::take_hook();
+        std::panic::set_hook(Box::new(move |info| {
+            if CLAUSE_CALLS.try_with(std::cell::Cell::get).unwrap_or(0) == 0 {
+                report(info);
+            }
+        }));
+    });
+    CLAUSE_CALLS.with(|calls| calls.set(calls.get() + 1));
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(call));
+    CLAUSE_CALLS.with(|calls| calls.set(calls.get() - 1));
+    outcome.ok()
 }
 
 impl<T: Ord + Clone> FromIterator<T> for Relation<T> {
@@ -405,7 +497,7 @@ pub fn module_name() -> &'static str {
 
 #[cfg(test)]
 mod tests {
-    use super::{Index, Recursive, RecursiveIndex, Relation};
+    use super::{Index, Recursive, RecursiveIndex, Relation, Walk};
     use crate::builtins::len;
     use crate::memo::{FolSet, FolStr};
 
@@ -436,12 +528,26 @@ mod tests {
     }
 
     #[test]
-    fn positions_follow_iteration_order() {
+    fn walks_follow_iteration_order() {
         let edges: Relation<(i64, i64)> = [(2, 3), (1, 2)].into_iter().collect();
-        assert_eq!(edges.at(0).ok(), Some(&(1, 2)));
-        assert_eq!(edges.at(1).ok(), Some(&(2, 3)));
-        assert!(edges.at(2).is_err());
-        assert!(edges.at(-1).is_err());
+        let mut walk = Walk::new();
+        assert_eq!(walk.at(&edges, 0).ok(), Some((1, 2)));
+        assert_eq!(walk.at(&edges, 1).ok(), Some((2, 3)));
+        assert!(walk.at(&edges, 2).is_err());
+        assert!(walk.at(&edges, -1).is_err());
+        assert_eq!(walk.at(&edges, 1).ok(), Some((2, 3)));
+        assert_eq!(walk.at(&edges, 0).ok(), Some((1, 2)));
+
+        let many: Relation<i64> = (0..1000).rev().collect();
+        let mut walk = Walk::new();
+        let walked: Vec<i64> = (0..1000)
+            .map(|index| walk.at(&many, index).expect("in bounds"))
+            .collect();
+        assert_eq!(walked, (0..1000).collect::<Vec<_>>());
+        assert!(walk.at(&many, 1000).is_err());
+        assert_eq!(walk.at(&many, 0).ok(), Some(0));
+        assert_eq!(walk.at(&many, 700).ok(), Some(700));
+        assert_eq!(walk.at(&many, 701).ok(), Some(701));
     }
 
     #[test]
@@ -457,6 +563,21 @@ mod tests {
         assert_eq!(arith::rem(-7i64, 2), Some(-1));
         assert_eq!(arith::neg(i64::MIN), None);
         assert_eq!(arith::neg(5u32), None);
+    }
+
+    #[test]
+    fn clause_calls_that_break_are_undefined() {
+        use super::attempt;
+        fn double(n: i64) -> i64 {
+            n.checked_mul(2).expect("attempt to multiply with overflow")
+        }
+        assert_eq!(attempt(|| double(21)), Some(42));
+        assert_eq!(attempt(|| double(i64::MAX)), None);
+        assert_eq!(
+            attempt(|| attempt(|| double(i64::MIN)).unwrap_or(7)),
+            Some(7)
+        );
+        assert_eq!(attempt(|| double(3)), Some(6));
     }
 
     #[test]

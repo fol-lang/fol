@@ -193,7 +193,8 @@ since it fires a finite number of times.
 
 Arithmetic that overflows its column type, divides by zero, or takes a
 remainder by zero is undefined, and the comparison that holds it does not hold:
-answers never depend on the order goals run in.
+answers never depend on the order goals run in. A call to a `fun` that breaks
+is undefined the same way, so a query never breaks because a clause call did.
 
 ## Queries
 

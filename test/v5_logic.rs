@@ -1,6 +1,6 @@
 //! V5 logicals end to end: generated FOL rule sets compiled by `folc`, run,
 //! and answered against `fol_logic::reference`, plus the transitive-closure
-//! performance budget.
+//! and `each` performance budgets.
 //!
 //! Each generated program is a random stratified rule set over random fact
 //! bases, built as rule IR first. The IR is rendered to FOL source, so the
@@ -15,6 +15,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use fol_logic::{
@@ -57,6 +58,38 @@ fn mix(value: i128) -> i128 {
     (value * 3 + 1) % 5
 }
 
+/// `2^62`, the factor `big` overflows by.
+const BIG: i128 = 1 << 62;
+
+/// The FOL source of every program's clause-callable functions. `brk` breaks
+/// on `2` (division by zero) and `big` on every `n` outside `-2..=1`
+/// (overflow).
+const FUNCTIONS_FOL: &str = "fun[] mix(n: int): int = {\n    return (n * 3 + 1) % 5;\n};\n\nfun[] brk(n: int): int = {\n    return 4 / (n - 2);\n};\n\nfun[] big(n: int): int = {\n    return (n * 4611686018427387904) / 4611686018427387904;\n};\n\n";
+
+/// Calls of `brk` and `big` the reference evaluated that broke.
+static BROKEN: AtomicUsize = AtomicUsize::new(0);
+
+fn broke<T>(result: Option<T>) -> Option<T> {
+    if result.is_none() {
+        BROKEN.fetch_add(1, Ordering::Relaxed);
+    }
+    result
+}
+
+/// `brk(n) = 4 / (n - 2)`; `None` where it breaks.
+fn brk(value: i128) -> Option<i128> {
+    broke((value != 2).then(|| 4 / (value - 2)))
+}
+
+/// `big(n) = (n * 2^62) / 2^62`; `None` where `n * 2^62` overflows `int`.
+fn big(value: i128) -> Option<i128> {
+    broke(
+        i64::try_from(value * BIG)
+            .ok()
+            .map(|product| i128::from(product) / BIG),
+    )
+}
+
 fn value(rng: &mut Rng, ty: ColumnType) -> Value {
     match ty {
         ColumnType::Str => Value::str(STRINGS[rng.below(STRINGS.len())]),
@@ -81,6 +114,8 @@ fn generate(seed: u64) -> (Program, Vec<RelId>) {
         STRINGS.iter().map(|v| vec![Value::str(v)]),
     );
     let mix_fn = b.function("mix", &[INT], INT);
+    let brk_fn = b.function("brk", &[INT], INT);
+    let big_fn = b.function("big", &[INT], INT);
     let mut facts = Vec::new();
     for index in 0..2 + rng.below(2) {
         let arity = 1 + rng.below(2);
@@ -220,9 +255,11 @@ fn generate(seed: u64) -> (Program, Vec<RelId>) {
                 let lhs = ints[rng.below(ints.len())];
                 let rhs = ints[rng.below(ints.len())];
                 let op = [CmpOp::Lt, CmpOp::Ne, CmpOp::Le][rng.below(3)];
-                let rhs = match rng.below(3) {
+                let rhs = match rng.below(5) {
                     0 => Expr::var(rhs),
                     1 => Expr::call(mix_fn, vec![Expr::var(rhs)]),
+                    2 => Expr::call(brk_fn, vec![Expr::var(rhs)]),
+                    3 => Expr::call(big_fn, vec![Expr::var(rhs)]),
                     _ => Expr::arith(
                         ArithOp::Add,
                         fol_logic::IntType::I64,
@@ -236,16 +273,17 @@ fn generate(seed: u64) -> (Program, Vec<RelId>) {
                 let source = ints[rng.below(ints.len())];
                 let computed = clause.exi(&format!("x{exi}"), INT);
                 exi += 1;
-                clause.compare(
-                    CmpOp::Eq,
-                    Expr::var(computed),
-                    Expr::arith(
+                let value = match rng.below(3) {
+                    0 => Expr::arith(
                         ArithOp::Div,
                         fol_logic::IntType::I64,
                         Expr::var(source),
                         Expr::int(2),
                     ),
-                );
+                    1 => Expr::call(brk_fn, vec![Expr::var(source)]),
+                    _ => Expr::call(big_fn, vec![Expr::var(source)]),
+                };
+                clause.compare(CmpOp::Eq, Expr::var(computed), value);
                 clause.goal(dom_int, [computed]);
             }
             // Occasional hazards the checker must reject: a variable only a
@@ -357,7 +395,7 @@ fn rel_type(columns: &[ColumnType]) -> String {
 type Query = (Target, Vec<Option<Value>>);
 
 fn render_program(program: &Program, rules: &[RelId], rng: &mut Rng) -> (String, Vec<Query>) {
-    let mut out = String::from("fun[] mix(n: int): int = {\n    return (n * 3 + 1) % 5;\n};\n\n");
+    let mut out = String::from(FUNCTIONS_FOL);
     for relation in &program.relations {
         let RelationKind::Facts(tuples) = &relation.kind else {
             continue;
@@ -554,6 +592,8 @@ fn reference_answers(
     let checked = check(program)?;
     let mut functions = Functions::new();
     functions.push(|args: &[Value]| args[0].as_int().map(|value| Value::Int(mix(value))));
+    functions.push(|args: &[Value]| args[0].as_int().and_then(brk).map(Value::Int));
+    functions.push(|args: &[Value]| args[0].as_int().and_then(big).map(Value::Int));
     let roots: Vec<Target> = queries.iter().map(|(target, _)| target.clone()).collect();
     let database = reference::evaluate(&checked, &Inputs::new(), &functions, &roots)
         .expect("the reference evaluates a checked program");
@@ -663,7 +703,12 @@ fn compiled_rule_sets_agree_with_the_reference_evaluator() {
             }
             Ok(expected) => {
                 accepted += 1;
-                let (ok, text) = compile(&root, &source, &["build"]);
+                let build: &[&str] = if seed % 4 == 3 {
+                    &["build", "--release"]
+                } else {
+                    &["build"]
+                };
+                let (ok, text) = compile(&root, &source, build);
                 assert!(ok, "seed {seed}: should build:\n{source}\n{text}");
                 let binary = root.join(".fol/install/bin/logic_e2e");
                 let run = Command::new(&binary)
@@ -671,7 +716,13 @@ fn compiled_rule_sets_agree_with_the_reference_evaluator() {
                     .expect("the program should run");
                 assert!(
                     run.status.success(),
-                    "seed {seed}: the program failed:\n{source}"
+                    "seed {seed}: the program failed:\n{source}\n{}",
+                    String::from_utf8_lossy(&run.stderr)
+                );
+                assert!(
+                    run.stderr.is_empty(),
+                    "seed {seed}: a clause call wrote to stderr:\n{source}\n{}",
+                    String::from_utf8_lossy(&run.stderr)
                 );
                 let stdout = String::from_utf8_lossy(&run.stdout);
                 let found = binary_answers(&stdout, &queries);
@@ -683,12 +734,17 @@ fn compiled_rule_sets_agree_with_the_reference_evaluator() {
             }
         }
     }
+    let broken = BROKEN.load(Ordering::Relaxed);
     eprintln!(
-        "logic e2e: {accepted} programs compiled and answered like the reference ({tuples} answer rows), {rejected} rejected with the checker's Q-codes"
+        "logic e2e: {accepted} programs compiled and answered like the reference ({tuples} answer rows, {broken} breaking clause calls), {rejected} rejected with the checker's Q-codes"
     );
     assert!(
         accepted >= cases / 2,
         "too few generated programs were accepted to mean anything"
+    );
+    assert!(
+        broken > 0,
+        "no generated clause call broke, so breaking calls went untested"
     );
 }
 
@@ -781,3 +837,59 @@ fn transitive_closure_stays_within_its_budget() {
 /// The compiled closure may take at most this many times the hand-written
 /// loop's time.
 const BUDGET_RATIO: f64 = 5.0;
+
+/// `tuples` two-column tuples added one at a time, then one `each` over them
+/// that checks every tuple it visits.
+fn each_fol(tuples: usize) -> String {
+    format!(
+        "pro[] main(): int = {{\n    var[mut] items: rel[int, int] = {{}};\n    var[mut] i: int = 0;\n    loop (i < {tuples}) {{\n        items.add(i, i + 1);\n        i = i + 1;\n    }};\n    var[mut] total: int = 0;\n    var[mut] seen: int = 0;\n    each (t in items) {{\n        if (t.c0 == seen) {{\n            total = total + t.c1 - t.c0;\n        }};\n        seen = seen + 1;\n    }};\n    if (total == {tuples}) {{\n        return 0;\n    }};\n    return 1;\n}};\n"
+    )
+}
+
+/// The G2 budget: each doubling of the tuples an `each` loop walks may cost at
+/// most `EACH_DOUBLING` times as much, from 16,000 to 64,000 tuples. Release
+/// only, like the closure budget.
+#[test]
+fn each_over_a_relation_stays_linear() {
+    if cfg!(debug_assertions) {
+        eprintln!("each budget: skipped in a debug build; `make test-logic` runs it in release");
+        return;
+    }
+    let fixture = fol_testkit::TempFixture::new("fol_v5_logic_each");
+    let mut timings = Vec::new();
+    for tuples in [16_000usize, 32_000, 64_000] {
+        let root = fixture.path().join(format!("each{tuples}"));
+        let (ok, text) = compile(&root, &each_fol(tuples), &["build", "--release"]);
+        assert!(
+            ok,
+            "the each program over {tuples} tuples should build:\n{text}"
+        );
+        let binary = root.join(".fol/install/bin/logic_e2e");
+        let mut best = Duration::MAX;
+        for _ in 0..5 {
+            let started = Instant::now();
+            let run = Command::new(&binary)
+                .output()
+                .expect("the each program should run");
+            best = best.min(started.elapsed());
+            assert!(
+                run.status.success(),
+                "the each loop over {tuples} tuples visited the wrong tuples"
+            );
+        }
+        timings.push((tuples, best));
+    }
+    eprintln!("each over a relation (whole process): {timings:?}");
+    for pair in timings.windows(2) {
+        let ratio = pair[1].1.as_secs_f64() / pair[0].1.as_secs_f64();
+        assert!(
+            ratio <= EACH_DOUBLING,
+            "going from {} to {} tuples cost {ratio:.2}x, over the {EACH_DOUBLING}x budget",
+            pair[0].0,
+            pair[1].0
+        );
+    }
+}
+
+/// How much one doubling of an `each` loop's tuples may cost.
+const EACH_DOUBLING: f64 = 2.5;

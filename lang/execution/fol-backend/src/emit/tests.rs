@@ -386,6 +386,58 @@ fn recoverable_main_emission_uses_capability_neutral_process_adapter() {
     let _ = fs::remove_dir_all(&fixture_root);
 }
 
+/// A `con` relation read by a rule and loaded as a global, a clause call that
+/// breaks on one tuple, and an `each` over the loaded relation.
+const CON_RELATION_FOL: &str = "fun[] double(n: int): int = {\n    return n * 2;\n};\n\ncon sizes: rel[int, int] = { { 9137, 1 }, { 9138, 2 }, { 4611686018427387904, 3 } };\n\nlog doubled(n, m: int) = {\n    exi k: int, sizes(n, k) and m == double(n);\n};\n\npro[] main(): int = {\n    var rows: rel[int, int] = sizes;\n    var[mut] total: int = 0;\n    each (t in rows) {\n        total = total + t.c1;\n    };\n    var twins: rel[int, int] = doubled(_, _);\n    return total + twins.len();\n};\n";
+
+#[test]
+fn con_relation_tuples_are_emitted_once_for_the_rules_and_the_global() {
+    let fixture_root = temp_root("con_relation_once");
+    let fixture = write_fixture(&fixture_root, CON_RELATION_FOL);
+    let session = BackendSession::new(lowered_workspace_from_entry_path(&fixture));
+    let BackendArtifact::RustSourceCrate { files, .. } =
+        emit_generated_crate_skeleton(&session).expect("generated crate")
+    else {
+        panic!("expected a Rust source crate");
+    };
+    let emitted = files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        emitted.matches("9137").count(),
+        1,
+        "the tuples of `sizes` are emitted more than once:\n{emitted}"
+    );
+    let facts = emitted
+        .split("/// `sizes`, a fact base.\npub(crate) fn ")
+        .nth(1)
+        .and_then(|rest| rest.split('(').next())
+        .expect("`sizes` is a fact base");
+    let global_load = format!("::fol_logic::{facts}().clone()");
+    for expected in [
+        global_load.as_str(),
+        "fol_runtime::logic::attempt(||",
+        "fol_runtime::logic::Walk::new()",
+    ] {
+        assert!(
+            emitted.contains(expected),
+            "missing `{expected}` in:\n{emitted}"
+        );
+    }
+    let _ = fs::remove_dir_all(&fixture_root);
+
+    let output = build_and_run_fixture(CON_RELATION_FOL);
+    assert_eq!(
+        output.status.code(),
+        Some(8),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty());
+}
+
 #[test]
 fn main_rs_emission_parses_bool_entry_params_from_cli_args() {
     let fixture_root = temp_root("bool_entry_signature");

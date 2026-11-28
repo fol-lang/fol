@@ -403,9 +403,10 @@ hypothesis for each recursive premise.
 
 A clause may call an exec `fun`. The prover reflects it from the lowered code,
 as for any theorem that names it, and models the call as the value it returns
-where it returns; where it breaks, the comparison is false. The engine
-evaluates the same reflected definition, and the kernel re-checks every
-answer:
+where it returns; where it breaks, the comparison is false. The compiled query
+reads the call the same way, in every build profile, so a theorem about the
+relation holds of every run. The engine evaluates the same reflected
+definition, and the kernel re-checks every answer:
 
 ```fol
 fun[exp] triple(n: int): int = {
@@ -430,10 +431,7 @@ What the bridge does not cover:
   clause cannot call a `fun` that is not reflectable; each is V1003 with the
   reason;
 - `cas` and `ind` do not take apart a member of a mutually recursive block,
-  though `evl` decides its ground queries;
-- a compiled query whose clause calls a `fun` that breaks breaks with it,
-  while the rule program, and so the prover, read that call as a false
-  comparison, so a theorem speaks of every run that returns an answer.
+  though `evl` decides its ground queries.
 
 The showcase `test/apps/showcases/proven_logic` proves ground queries over a
 family tree, a negated rule, reachability with transitivity for every edge

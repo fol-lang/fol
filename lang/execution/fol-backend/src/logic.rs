@@ -1,13 +1,16 @@
 //! Typed Rust for a package's relation table, emitted as
 //! `crate::packages::<pkg>::fol_logic`.
 //!
-//! - `facts_<R>()`: a `con` relation's tuples, built once.
+//! - `facts_<R>()`: a `con` relation's tuples, built once in the cell of the
+//!   `con` global, which every load of the global reads too.
 //! - `component_<C>(params)`: one function per component of rule sets. It
 //!   evaluates every clause plan of the component as nested loops over
 //!   `fol_runtime::logic` (scan, indexed join, filter, assignment, antijoin)
 //!   and, for a recursive component, a semi-naive loop over `Recursive`
 //!   relations. A component without relation parameters is cached in a
-//!   `OnceLock`; one with parameters runs per call.
+//!   `OnceLock`; one with parameters runs per call. A clause call of a `fun`
+//!   runs under `fol_runtime::logic::attempt`, so a call that breaks is
+//!   undefined, like overflowing clause arithmetic.
 //! - `relation_<R>(params)`: one rule set's answers, what a query reads.
 
 use std::collections::BTreeMap;
@@ -18,7 +21,9 @@ use fol_logic::{
     ArithOp, CheckedProgram, Clause, CmpOp, ColumnType, Compare, Expr, Goal, IntType, Literal,
     RelId, RelationKind, Term, Value,
 };
-use fol_lower::{LoweredLogic, LoweredLogicStratum, LoweredWorkspace};
+use fol_lower::{
+    LoweredGlobal, LoweredGlobalInit, LoweredLogic, LoweredLogicStratum, LoweredWorkspace,
+};
 use fol_resolver::PackageIdentity;
 
 use crate::{mangle_package_module_name, BackendError, BackendErrorKind, BackendResult};
@@ -28,6 +33,8 @@ pub const LOGIC_MODULE: &str = "fol_logic";
 
 const STR: &str = "fol_runtime::memo::FolStr";
 const REL: &str = "fol_runtime::logic::Relation";
+/// Runs a clause call; `None` when the call breaks.
+const ATTEMPT: &str = "fol_runtime::logic::attempt";
 
 fn invalid(message: impl Into<String>) -> BackendError {
     BackendError::new(BackendErrorKind::InvalidInput, message)
@@ -39,6 +46,43 @@ pub fn logic_module_path(package: &PackageIdentity) -> String {
         "crate::packages::{}::{LOGIC_MODULE}",
         mangle_package_module_name(package)
     )
+}
+
+/// The `con` global a fact base is declared as: the immutable relation global
+/// with the fact base's name, in its namespace.
+fn facts_global<'w>(
+    workspace: &'w LoweredWorkspace,
+    package: &PackageIdentity,
+    logic: &LoweredLogic,
+    relation: RelId,
+) -> Option<&'w LoweredGlobal> {
+    let lowered = workspace.package(package)?;
+    let name = &logic.program.program().relation(relation).name;
+    let namespace = logic.namespaces.get(relation.index())?;
+    lowered.global_decls.values().find(|global| {
+        !global.mutable
+            && global.name == *name
+            && matches!(global.initializer, Some(LoweredGlobalInit::Relation { .. }))
+            && lowered.source_units.iter().any(|unit| {
+                unit.source_unit_id == global.source_unit_id && unit.namespace == *namespace
+            })
+    })
+}
+
+/// The fact base of its package's relation table that a `con` global holds,
+/// whose `facts_<R>()` is then the global's one copy.
+pub fn global_facts(
+    workspace: &LoweredWorkspace,
+    package: &PackageIdentity,
+    global: &LoweredGlobal,
+) -> Option<RelId> {
+    let logic = workspace.package(package)?.logic.as_ref()?;
+    let program = logic.program.program();
+    program.ids().find(|relation| {
+        matches!(program.relation(*relation).kind, RelationKind::Facts(_))
+            && facts_global(workspace, package, logic, *relation)
+                .is_some_and(|found| found.id == global.id)
+    })
 }
 
 /// The stratum computing `relation`.
@@ -184,6 +228,19 @@ pub fn render_logic_module(
         };
         let columns = relation.column_types();
         let ty = relation_type(&columns);
+        let (cell, declaration) = match facts_global(workspace, package, logic, RelId(index as u32))
+        {
+            Some(global) => (
+                crate::instructions::render_global_path(Some(workspace), package, global)?,
+                String::new(),
+            ),
+            None => (
+                "CELL".to_string(),
+                format!(
+                    "    static CELL: std::sync::OnceLock<{ty}> = std::sync::OnceLock::new();\n"
+                ),
+            ),
+        };
         let rendered = tuples
             .iter()
             .map(|tuple| {
@@ -199,7 +256,7 @@ pub fn render_logic_module(
             .join(", ");
         let _ = writeln!(
             out,
-            "/// `{}`, a fact base.\npub(crate) fn facts_{index}() -> &'static {ty} {{\n    static CELL: std::sync::OnceLock<{ty}> = std::sync::OnceLock::new();\n    CELL.get_or_init(|| Relation::from_iter([{rendered}]))\n}}\n",
+            "/// `{}`, a fact base.\npub(crate) fn facts_{index}() -> &'static {ty} {{\n{declaration}    {cell}.get_or_init(|| Relation::from_iter([{rendered}]))\n}}\n",
             relation.name
         );
     }
@@ -411,11 +468,10 @@ struct ComponentEmitter<'a> {
     strings: BTreeMap<String, String>,
 }
 
-/// A rendered clause expression: a reference `&T`, an owned `T`, or an
-/// `Option<T>` that is `None` when the expression is undefined.
+/// A rendered clause expression: a reference `&T`, or an `Option<T>` that is
+/// `None` when the expression is undefined.
 enum Emitted {
     Ref(String),
-    Owned(String),
     Opt(String),
 }
 
@@ -427,21 +483,20 @@ impl Emitted {
     fn owned(&self) -> String {
         match self {
             Self::Ref(text) => format!("Clone::clone({text})"),
-            Self::Owned(text) | Self::Opt(text) => text.clone(),
+            Self::Opt(text) => text.clone(),
         }
     }
 
     fn reference(&self) -> String {
         match self {
             Self::Ref(text) => text.clone(),
-            Self::Owned(text) | Self::Opt(text) => format!("&({text})"),
+            Self::Opt(text) => format!("&({text})"),
         }
     }
 
     fn optional(&self) -> String {
         match self {
             Self::Ref(text) => format!("Some(Clone::clone({text}))"),
-            Self::Owned(text) => format!("Some({text})"),
             Self::Opt(text) => text.clone(),
         }
     }
@@ -644,15 +699,6 @@ impl<'a> ComponentEmitter<'a> {
                     match value {
                         Emitted::Ref(text) => {
                             let _ = writeln!(code, "{}let {name} = {text};", indent(depth));
-                        }
-                        Emitted::Owned(text) => {
-                            let _ = writeln!(
-                                code,
-                                "{}let {name}_own: {} = {text};\n{}let {name} = &{name}_own;",
-                                indent(depth),
-                                column_type(ty),
-                                indent(depth)
-                            );
                         }
                         Emitted::Opt(text) => {
                             let _ = writeln!(
@@ -893,7 +939,7 @@ impl<'a> ComponentEmitter<'a> {
                         .map(|index| format!("a{index}"))
                         .collect::<Vec<_>>();
                     Emitted::Opt(format!(
-                        "(match ({}) {{ ({}) => Some({path}({})), _ => None }})",
+                        "(match ({}) {{ ({}) => {ATTEMPT}(|| {path}({})), _ => None }})",
                         emitted
                             .iter()
                             .map(|arg| format!("{},", arg.optional()))
@@ -905,8 +951,8 @@ impl<'a> ComponentEmitter<'a> {
                         names.join(", ")
                     ))
                 } else {
-                    Emitted::Owned(format!(
-                        "{path}({})",
+                    Emitted::Opt(format!(
+                        "{ATTEMPT}(|| {path}({}))",
                         emitted
                             .iter()
                             .map(Emitted::owned)

@@ -1,5 +1,8 @@
 use crate::{
-    instructions::{render_mutex_guard_name, validate_global_storage_type},
+    instructions::{
+        reads_relation_position, relation_walk_name, render_mutex_guard_name,
+        validate_global_storage_type,
+    },
     mangle_global_name, mangle_local_name, mangle_routine_name,
     render_core_instruction_in_workspace, render_rust_type_in_workspace, render_terminator,
     BackendError, BackendErrorKind, BackendResult,
@@ -380,6 +383,20 @@ pub fn render_routine_definition(
         })
         .collect::<BackendResult<Vec<_>>>()?
         .join("\n");
+    let walk_decls = routine
+        .blocks
+        .iter_with_ids()
+        .flat_map(|(_, block)| block.instructions.iter())
+        .filter_map(|instruction_id| routine.instructions.get(*instruction_id))
+        .filter(|instruction| reads_relation_position(type_table, routine, instruction))
+        .map(|instruction| {
+            format!(
+                "    let mut {} = fol_runtime::logic::Walk::new();",
+                relation_walk_name(instruction)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
     let rendered_blocks = routine
         .blocks
         .iter_with_ids()
@@ -396,7 +413,7 @@ pub fn render_routine_definition(
         .collect::<BackendResult<Vec<_>>>()?
         .join("\n");
 
-    let local_section = [local_decls, mutex_guard_decls]
+    let local_section = [local_decls, mutex_guard_decls, walk_decls]
         .into_iter()
         .filter(|section| !section.is_empty())
         .collect::<Vec<_>>()
