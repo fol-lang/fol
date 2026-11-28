@@ -101,7 +101,9 @@ thm[exp] and_swap(p, q: prp): p and q -> q and p = prf {
 
 In `ind` arms the hypothesis comes after the constructor fields. An argument
 can also bind a name: `hav h: P = t` adds the proof `t` of `P` as `h`, `hav h: P`
-opens `P` as a new goal first, and `gen x = e` names a term.
+opens `P` as a new goal first, `gen x = e` names a term, and
+`ind h, odd = fun(n: big): prp => ...` gives the motive of another member of a
+mutual block (see Logicals in proofs).
 
 ```fol
 thm[exp] modus(p, q: prp): p -> (p -> q) -> q = prf {
@@ -401,6 +403,57 @@ thm not_four_one: not reach(edge, 4, 1) = prf { evl; };
 In the `ind` arms each constructor's fields come first, then the induction
 hypothesis for each recursive premise.
 
+A relation literal can stand for a relation argument. It is an anonymous fact
+table, built as a `con` relation is, so `evl` decides queries over it in both
+directions. Its tuples are constants; a tuple that names a variable is V1007.
+
+```fol
+thm lit_reach: reach({ { 1, 2 }, { 2, 3 } }, 1, 3) = prf { evl; };
+
+thm lit_not_reach: not reach({ { 1, 2 } }, 2, 1) = prf { evl; };
+```
+
+Rule sets that name each other form one mutual block. `cas` takes a member
+apart clause by clause, as it does any `log`. `ind` on a member also proves a
+property of every member the induction reaches, so it takes a motive for each
+of them by name, a predicate over that member's columns, and has an arm for
+every clause of each. A bare constructor name is the major premise's own;
+another member's constructor is named by its path. A member the motives leave
+out is V1004, with the block and the motive it needs.
+
+```fol
+con rung: rel[int, int] = { { 0, 1 }, { 1, 2 }, { 2, 3 } };
+con ground: rel[int] = { 0 };
+
+log climb(n: int) = {
+    base => ground(n);
+    up => exi m: int, rung(m, n) and climb(m);
+};
+
+log even_rung(n: int) = {
+    base => ground(n);
+    up => exi m: int, rung(m, n) and odd_rung(m);
+};
+
+log odd_rung(n: int) = {
+    up => exi m: int, rung(m, n) and even_rung(m);
+};
+
+thm odd_steps(n: big): odd_rung(n) -> exi m: big, rung(m, n) = prf {
+    fix h;
+    cas h { is up(k, m, r, e) -> { wit m; }; };
+};
+
+thm even_climbs(n: big): even_rung(n) -> climb(n) = prf {
+    fix h;
+    ind h, odd_rung = fun(k: big): prp => climb(k) {
+        is base(k, g) -> { qed climb::base(k, g); };
+        is up(k, m, r, o, ih) -> { qed climb::up(k, m, r, ih); };
+        is odd_rung::up(k, m, r, e, ih) -> { qed climb::up(k, m, r, ih); };
+    };
+};
+```
+
 A clause may call an exec `fun`. The prover reflects it from the lowered code,
 as for any theorem that names it, and models the call as the value it returns
 where it returns; where it breaks, the comparison is false. The compiled query
@@ -430,8 +483,10 @@ What the bridge does not cover:
   `log`, or one whose value is not a relation literal of constants, and a
   clause cannot call a `fun` that is not reflectable; each is V1003 with the
   reason;
-- `cas` and `ind` do not take apart a member of a mutually recursive block,
-  though `evl` decides its ground queries.
+- `ind` on a member of a mutual block does not infer the motives of the
+  members it reaches, and each is given by name;
+- the engine reads a relation literal at the column types of the parameter it
+  is passed to, so a value outside them makes `evl` fail.
 
 The showcase `test/apps/showcases/proven_logic` proves ground queries over a
 family tree, a negated rule, reachability with transitivity for every edge
