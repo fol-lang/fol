@@ -248,10 +248,29 @@ without a measure) is error V1003 when a theorem names it. A receiver routine
 is reflected like any other, with the receiver as its first parameter, so
 `x.m(y)` in a proposition is the routine `T::m` of `x`'s type `T`.
 
-Reflected values are `bol`, `int`, `chr`, `str`, records, `opt`, and `vec`,
-`arr`, and `seq`, which are lists. A `chr` compares by its code point, which
-`.chr_to_int` reads, and `.len` of a `str` counts its UTF-8 bytes, as the
-compiled program does. A block that several branches reach outside every loop
+Reflected values are `bol`, every integer width, `chr`, `str`, records, `opt`,
+and `vec`, `arr`, and `seq`, which are lists. A width's value is a `big` with
+the width's range as hypotheses, and its arithmetic breaks outside that range:
+`i8` from `-128` to `127`, `u64` from `0` to `18446744073709551615`, and
+`int[arch]` and `int[uarch]` at the 64 bits of every certified target.
+`.widen` reflects, and so does `.narrow` from a width `int` holds, which
+reports the value as an `int`. In a proposition, arithmetic on every width is
+exact.
+
+```fol
+fun[exp] add_bytes(a, b: i8): i8 = {
+    return a + b;
+};
+
+thm add_bytes_fits: add_bytes(100, 27) == 127 = prf { evl; };
+
+thm add_bytes_breaks: .brk(add_bytes(100, 28)) = prf { evl; };
+
+thm byte_range(a: u8): a <= 255 = prf { lia; };
+```
+
+A `chr` compares by its code point, which `.chr_to_int` reads, and `.len` of a
+`str` counts its UTF-8 bytes, as the compiled program does. A block that several branches reach outside every loop
 is reflected once and shared, so a reflected routine grows with its code, not
 with its paths.
 
@@ -305,18 +324,102 @@ Each obligation ends as the kernel theorem `Money::ordered::total`, whose type
 is the law at `Money` and whose value is the proof, so the kernel itself checks
 that the proof states the law. Inside `thm (Money)...`, and in a default
 proof, the names of `Money`'s receiver routines resolve directly, which is why
-`unf le` works. A missing proof, or a proof of a different statement, is
-V1008 at the type's claim; a law that is false for the type fails its proof
-with the goal, like any theorem.
+`unf le` works. A law that is false for the type fails its proof with the
+goal, like any theorem.
+
+A law with neither a receiver theorem nor a default proof is tried
+automatically: first `smp` over the type's routines the law names, then `lia`
+with those routines unfolded. When neither closes it, the claim is V1008, and
+the message names the tactics that were tried; a proof of a different
+statement is V1008 as well.
+
+```fol
+std tallied: pro = {
+    fun tally(): int;
+    thm capped: self.tally() <= 9;
+};
+
+typ Vote()(tallied): rec = {
+    var yes: int;
+};
+
+fun (Vote)tally(): int = {
+    return 2;
+};
+```
+
+A required routine may come with a default body in the standard. A type that
+writes no routine of its own takes the default, and the prover reflects the
+default body as that type's routine, `T::m`, with the type's value as its first
+parameter, so laws and theorems read `x.m()` the same way for either.
+
+When two standards a type claims state laws of the same name, `thm (T)law`
+would be ambiguous, so each is proved by its qualified name `thm (T)S::law`.
+The qualified name is accepted without a clash too.
+
+```fol
+std short: pro = {
+    fun width(): int;
+    thm fits: self.width() <= 10;
+};
+
+std rounded: pro = {
+    fun twice(): int;
+    thm fits: self.twice() % 2 == 0;
+};
+
+typ Label()(short, rounded): rec = {
+    var text: str;
+};
+
+fun (Label)width(): int = {
+    return 4;
+};
+
+fun (Label)twice(): int = {
+    return 8;
+};
+
+thm (Label)short::fits: self.width() <= 10 = prf {
+    unf width;
+    lia;
+};
+
+thm (Label)rounded::fits: self.twice() % 2 == 0 = prf {
+    unf twice;
+    evl;
+};
+```
+
+A law may take generics of its own, `thm order(U: ord)(a, b: U): ...`, and
+the receiver theorem that proves it declares the same generics.
+
+A lawful standard bounds a theorem's generic parameter like `ord` does.
+`T: S` brings `S`'s required routines and laws into the theorem: `x.m(..)` on
+a value of `T` is `S`'s routine, and the law `S::law` is a hypothesis about
+`T`. A type whose every law is certified gets an instance of `S`, so the
+theorem applies to it. A standard whose parameter is the conforming type
+itself, as `ordered(T)` is when `Money` claims `ordered[Money]`, bounds as
+`X: ordered[X]`.
+
+```fol
+thm le_self(X: ordered[X])(a: X): a.le(a) = prf {
+    qed ordered::refl(a);
+};
+
+thm money_le_self(m: Money): m.le(m) = prf {
+    qed le_self(m);
+};
+```
 
 The built-in `ord` and `eq` are lawful. A `T: ord` bound carries the proofs
 that `<=` is reflexive (`ord::refl`), antisymmetric (`ord::antisymm`),
 transitive (`ord::trans`), and total (`ord::total`); a `T: eq` bound carries
 the proofs that its boolean equality `eqs::beq` is reflexive, symmetric, and
 transitive (`eqs::refl`, `eqs::symm`, `eqs::trans`). The laws are proven once,
-for `nat`, `big`, `int`, `bol`, `chr`, and `str`, and `<=` on `bol` (false
-below true), `chr` (by code point), and `str` (lexicographic by code point)
-uses them.
+for `nat`, `big`, every integer width, `bol`, `chr`, and `str`, and `<=` on
+`bol` (false below true), `chr` (by code point), and `str` (lexicographic by
+code point) uses them.
 
 ```fol
 thm le_both(T: ord)(a, b: T): a <= b -> b <= a -> a == b = prf {
@@ -332,7 +435,15 @@ thm str_trans(a, b, c: str): a <= b -> b <= c -> a <= c = prf {
     fix h1, h2;
     qed ord::trans(a, b, c, h1, h2);
 };
+
+thm u16_total(a, b: u16): a <= b or b <= a = prf {
+    qed ord::total(a, b);
+};
 ```
+
+A generic type that claims a lawful standard, `typ Box(T)(S)`, is V1003 at
+the claim: the prover reflects concrete types only, so its laws are not
+checked.
 
 ## Checking
 
