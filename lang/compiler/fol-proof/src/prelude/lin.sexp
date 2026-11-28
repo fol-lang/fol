@@ -1,6 +1,7 @@
 ; Linear arithmetic over `nat` by reflection. `lia` reifies hypotheses as
 ; `cnstr` lists over an atom environment and finds multipliers; `sound` turns
-; a certificate the kernel evaluates with `check` into a proof of `false`.
+; a certificate the kernel evaluates with `check` into a proof of `false`, and
+; `run_sound` does the same for one that first derives constraints by cuts.
 (namespace lin)
 
 (typ expr () ent
@@ -9,7 +10,8 @@
   (con add (a expr) (b expr))
   (con mul (k nat) (a expr))
   (con mulr (a expr) (k nat))
-  (con suc (a expr)))
+  (con suc (a expr))
+  (con vec (p (lst nat))))
 
 (typ cnstr () ent
   (con le (a expr) (b expr)))
@@ -23,6 +25,9 @@
 
 (fun tl () ((env (lst nat))) (lst nat) (when env (is nil nil) (is (cons h t) t)))
 
+(fun vden () ((env (lst nat)) (p (lst nat))) nat
+  (when p (is nil 0) (is (cons a t) (+ (* a (hd env)) (vden (tl env) t)))))
+
 (fun den () ((env (lst nat)) (e expr)) nat
   (when e
     (is (lit n) n)
@@ -30,7 +35,8 @@
     (is (add a b) (+ (den env a) (den env b)))
     (is (mul k a) (* k (den env a)))
     (is (mulr a k) (* (den env a) k))
-    (is (suc a) (nat::succ (den env a)))))
+    (is (suc a) (nat::succ (den env a)))
+    (is (vec p) (vden env p))))
 
 (fun unit () ((i nat)) (lst nat)
   (when i (is zero (seq 1)) (is (succ j) (cons 0 (unit j)))))
@@ -43,9 +49,6 @@
 (fun scale () ((k nat) (p (lst nat))) (lst nat)
   (when p (is nil nil) (is (cons a t) (cons (* k a) (scale k t)))))
 
-(fun vden () ((env (lst nat)) (p (lst nat))) nat
-  (when p (is nil 0) (is (cons a t) (+ (* a (hd env)) (vden (tl env) t)))))
-
 (fun cst () ((e expr)) nat
   (when e
     (is (lit n) n)
@@ -53,7 +56,8 @@
     (is (add a b) (+ (cst a) (cst b)))
     (is (mul k a) (* k (cst a)))
     (is (mulr a k) (* k (cst a)))
-    (is (suc a) (+ (cst a) 1))))
+    (is (suc a) (+ (cst a) 1))
+    (is (vec p) 0)))
 
 (fun coe () ((e expr)) (lst nat)
   (when e
@@ -62,7 +66,8 @@
     (is (add a b) (padd (coe a) (coe b)))
     (is (mul k a) (scale k (coe a)))
     (is (mulr a k) (scale k (coe a)))
-    (is (suc a) (coe a))))
+    (is (suc a) (coe a))
+    (is (vec p) p)))
 
 (fun ple () ((p (lst nat)) (q (lst nat))) bol
   (when p
@@ -132,7 +137,8 @@
     (is (add a b iha ihb) (unf den cst coe) (rew iha ihb vden_padd nat::add_add_add_comm))
     (is (mul k a ih) (unf den cst coe) (rew ih vden_scale nat::mul_add))
     (is (mulr a k ih) (unf den cst coe) (rew ih vden_scale nat::mul_comm nat::mul_add))
-    (is (suc a ih) (unf den cst coe) (rew ih nat::add_right_comm))))
+    (is (suc a ih) (unf den cst coe) (rew ih nat::add_right_comm))
+    (is (vec p) (unf den cst coe) (rew nat::zero_add))))
 
 (thm vden_mono () ((p (lst nat)) (q (lst nat)) (env (lst nat)))
   (-> (== (ple p q) true) (<= (vden env p) (vden env q)))
@@ -184,3 +190,72 @@
       (app comb_le) (qed hh)
       (app vden_mono) (qed h1)
       (app nat::le_of_ble_eq_true) (qed h2))))
+
+; ------------------------------------------------------------------ cuts
+
+(thm cut_arith () ((ca nat) (va nat) (cb nat) (vb nat) (g nat) (x nat) (y nat) (u nat) (v nat))
+  (-> (<= (+ ca va) (+ cb vb))
+      (<= (+ vb (* g u)) (+ va (* g v)))
+      (<= (+ (+ cb (* g x)) 1) (+ (+ (* g y) g) ca))
+      (<= (+ x u) (+ y v)))
+  (fix h1 h2 h3)
+  (app nat::le_by_contra)
+  (fix h4)
+  (hav (:= h5 (<= (+ (+ (* g y) (* g v)) g) (+ (* g x) (* g u)))))
+  (rew :rev (nat::mul_add g y v) (nat::mul_add g x u) (nat::mul_succ g (+ y v)))
+  (app nat::mul_le_mul_left) (qed h4)
+  lia)
+
+(fun cut_ok () ((cs (lst cnstr)) (ls (lst nat)) (g nat) (c cnstr) (z expr)) bol
+  (and (ple (padd (coe (sumr ls cs z)) (scale g (coe (lhs c))))
+            (padd (coe (suml ls cs z)) (scale g (coe (rhs c)))))
+       (nat::ble (+ (+ (cst (sumr ls cs z)) (* g (cst (lhs c)))) 1)
+                 (+ (+ (* g (cst (rhs c))) g) (cst (suml ls cs z))))))
+
+(thm cut_sound () ((env (lst nat)) (cs (lst cnstr)) (ls (lst nat)) (g nat) (c cnstr) (z expr))
+  (-> (== (cut_ok cs ls g c z) true) (holds env cs) (holds env (cons c cs)))
+  (cas c
+    (is (le a b)
+      (fix hc hh)
+      (cas (and_true (ple (padd (coe (sumr ls cs z)) (scale g (coe a)))
+                          (padd (coe (suml ls cs z)) (scale g (coe b))))
+                     (nat::ble (+ (+ (cst (sumr ls cs z)) (* g (cst a))) 1)
+                               (+ (+ (* g (cst b)) g) (cst (suml ls cs z))))
+                     hc)
+        (is (intro h1 h2)
+          (hav (:= hab (<= (den env a) (den env b))))
+          (rew (den_norm env a) (den_norm env b))
+          (app (cut_arith (cst (suml ls cs z)) (vden env (coe (suml ls cs z)))
+                          (cst (sumr ls cs z)) (vden env (coe (sumr ls cs z)))
+                          g (cst a) (cst b) (vden env (coe a)) (vden env (coe b))))
+          (rew :rev (den_norm env (suml ls cs z)) (den_norm env (sumr ls cs z)))
+          (app comb_le) (qed hh)
+          (rew :rev (vden_scale g (coe a) env) (vden_scale g (coe b) env)
+                    (vden_padd (coe (sumr ls cs z)) (scale g (coe a)) env)
+                    (vden_padd (coe (suml ls cs z)) (scale g (coe b)) env))
+          (app vden_mono) (qed h1)
+          (app nat::le_of_ble_eq_true) (qed h2)
+          ctr (qed hab) (qed hh))))))
+
+(typ step () ent
+  (con cut (ls (lst nat)) (g nat) (c cnstr)))
+
+(fun run () ((cs (lst cnstr)) (st (lst step)) (ls (lst nat)) (z expr)) bol
+  (when st
+    (is nil (check cs ls z))
+    (is (cons s t)
+      (when s (is (cut ks g c) (and (cut_ok cs ks g c z) (run (cons c cs) t ls z)))))))
+
+(thm run_sound () ((env (lst nat)) (st (lst step)) (cs (lst cnstr)) (ls (lst nat)) (z expr))
+  (-> (== (run cs st ls z) true) (holds env cs) false)
+  (rvt cs)
+  (ind st
+    (is nil (fix cs hr hh) (qed (sound env cs ls z hr hh)))
+    (is (cons s t ih)
+      (fix cs)
+      (cas s
+        (is (cut ks g c)
+          (fix hr hh)
+          (cas (and_true (cut_ok cs ks g c z) (run (cons c cs) t ls z) hr)
+            (is (intro h1 h2)
+              (qed (ih (cons c cs) h2 (cut_sound env cs ks g c z h1 hh))))))))))

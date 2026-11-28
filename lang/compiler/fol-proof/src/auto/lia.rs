@@ -6,6 +6,13 @@
 //! `lin::sound env cs ls z rfl holds`: the kernel evaluates `lin::check` on the
 //! reified constraints and the multipliers, so a wrong certificate is rejected,
 //! never trusted.
+//!
+//! When the rational search fails, it runs again with integer tightening: a
+//! constraint `c.x + k <= 0` whose coefficients share a gcd `g` that does not
+//! divide `k` becomes the cut `(c/g).x + ceil(k/g) <= 0`, both for the input
+//! facts and for every combined row. Each cut is a step of the certificate,
+//! `lin::run_sound env st cs ls z rfl holds`, and the kernel checks it with
+//! `lin::cut_ok` before the final combination.
 
 use fol_kernel::{BinderInfo, ExprId, ExprKind, Nat};
 
@@ -34,8 +41,29 @@ struct Row {
     m: Vec<i128>,
 }
 
+/// The fact `c.x + k <= 0` cut from the combination `m` of earlier facts by `g`.
+#[derive(Clone, Debug)]
+struct Cut {
+    m: Vec<i128>,
+    g: i128,
+    c: Vec<i128>,
+    k: i128,
+}
+
+/// Cuts in derivation order, then multipliers over the input facts and the
+/// cuts whose combination is `0 >= k > 0`.
+#[derive(Clone, Debug)]
+struct Cert {
+    cuts: Vec<Cut>,
+    m: Vec<i128>,
+}
+
+/// A fact as the kernel reads it: `lk + lc.x <= rk + rc.x`.
+type Sides = (Vec<i128>, i128, Vec<i128>, i128);
+
 const MAX_ROWS: usize = 4000;
 const MAX_SPLITS: usize = 4;
+const MAX_CUTS: usize = 64;
 
 fn gcd(a: i128, b: i128) -> i128 {
     let (mut a, mut b) = (a.abs(), b.abs());
@@ -61,6 +89,10 @@ fn normalize(r: &mut Row) {
     }
 }
 
+fn at(v: &[i128], i: usize) -> i128 {
+    v.get(i).copied().unwrap_or(0)
+}
+
 fn combine(p: &Row, n: &Row, j: usize) -> Option<Row> {
     let a = -n.c[j];
     let b = p.c[j];
@@ -68,9 +100,14 @@ fn combine(p: &Row, n: &Row, j: usize) -> Option<Row> {
     for (x, y) in p.c.iter().zip(n.c.iter()) {
         c.push(x.checked_mul(a)?.checked_add(y.checked_mul(b)?)?);
     }
-    let mut m = Vec::with_capacity(p.m.len());
-    for (x, y) in p.m.iter().zip(n.m.iter()) {
-        m.push(x.checked_mul(a)?.checked_add(y.checked_mul(b)?)?);
+    let len = p.m.len().max(n.m.len());
+    let mut m = Vec::with_capacity(len);
+    for i in 0..len {
+        m.push(
+            at(&p.m, i)
+                .checked_mul(a)?
+                .checked_add(at(&n.m, i).checked_mul(b)?)?,
+        );
     }
     let k = p.k.checked_mul(a)?.checked_add(n.k.checked_mul(b)?)?;
     let mut r = Row { c, k, m };
@@ -78,9 +115,134 @@ fn combine(p: &Row, n: &Row, j: usize) -> Option<Row> {
     Some(r)
 }
 
-/// Multipliers over the facts whose combination is `0 >= k > 0`, if any.
-fn fourier_motzkin(sides: &[Linear], natoms: usize, fuel: &mut u64) -> Option<Vec<i128>> {
+/// Replaces `r` by its cut when the gcd of its coefficients does not divide
+/// its constant, recording the cut as a new fact.
+fn tighten(r: Row, nf: usize, cuts: &mut Vec<Cut>) -> Row {
+    let g = r.c.iter().fold(0, |g, &x| gcd(g, x));
+    if g <= 1 || r.k.rem_euclid(g) == 0 || cuts.len() >= MAX_CUTS {
+        return r;
+    }
+    let c: Vec<i128> = r.c.iter().map(|&x| x / g).collect();
+    let k = r.k.div_euclid(g) + 1;
+    let idx = nf + cuts.len();
+    let mut m = vec![0; idx + 1];
+    m[idx] = 1;
+    cuts.push(Cut {
+        m: r.m,
+        g,
+        c: c.clone(),
+        k,
+    });
+    Row { c, k, m }
+}
+
+/// The certificate without the cuts its final combination never reaches.
+fn prune(cert: Cert, nf: usize) -> Cert {
+    let mut used = vec![false; cert.cuts.len()];
+    for (t, u) in used.iter_mut().enumerate() {
+        *u = at(&cert.m, nf + t) != 0;
+    }
+    for t in (0..cert.cuts.len()).rev() {
+        if used[t] {
+            let m = &cert.cuts[t].m;
+            for (s, u) in used.iter_mut().enumerate().take(t) {
+                *u |= at(m, nf + s) != 0;
+            }
+        }
+    }
+    let keep: Vec<usize> = (0..cert.cuts.len()).filter(|&t| used[t]).collect();
+    let remap = |m: &[i128]| -> Vec<i128> {
+        let mut out: Vec<i128> = (0..nf).map(|i| at(m, i)).collect();
+        out.extend(keep.iter().map(|&t| at(m, nf + t)));
+        out
+    };
+    let cuts = keep
+        .iter()
+        .map(|&t| Cut {
+            m: remap(&cert.cuts[t].m),
+            ..cert.cuts[t].clone()
+        })
+        .collect();
+    Cert {
+        cuts,
+        m: remap(&cert.m),
+    }
+}
+
+/// `m` in the order of the kernel's list after `t` cuts: the newest cut first,
+/// the input facts last.
+fn cut_order(m: &[i128], nf: usize, t: usize) -> Vec<i128> {
+    (0..t)
+        .rev()
+        .map(|s| at(m, nf + s))
+        .chain((0..nf).map(|i| at(m, i)))
+        .collect()
+}
+
+/// The sides of the cut `c.x + k <= 0`.
+fn cut_sides(cut: &Cut) -> Sides {
+    let pos = cut.c.iter().map(|&x| x.max(0)).collect();
+    let neg = cut.c.iter().map(|&x| (-x).max(0)).collect();
+    (pos, cut.k.max(0), neg, (-cut.k).max(0))
+}
+
+/// `m` applied to `facts`, as `lin::suml` and `lin::sumr` build it.
+fn comb(facts: &[Sides], m: &[i128], natoms: usize) -> Option<Sides> {
+    if m.iter().any(|&k| k < 0) || m.iter().skip(facts.len()).any(|&k| k != 0) {
+        return None;
+    }
+    let mut s: Sides = (vec![0; natoms], 0, vec![0; natoms], 0);
+    for (f, &k) in facts.iter().zip(m) {
+        for j in 0..natoms {
+            s.0[j] = s.0[j].checked_add(k.checked_mul(at(&f.0, j))?)?;
+            s.2[j] = s.2[j].checked_add(k.checked_mul(at(&f.2, j))?)?;
+        }
+        s.1 = s.1.checked_add(k.checked_mul(f.1)?)?;
+        s.3 = s.3.checked_add(k.checked_mul(f.3)?)?;
+    }
+    Some(s)
+}
+
+/// Evaluates `lin::run` on the certificate, as the kernel will.
+fn cert_holds(sides: &[Linear], natoms: usize, cert: &Cert) -> Option<()> {
+    let mut facts: Vec<Sides> = sides
+        .chunks(2)
+        .map(|p| {
+            (
+                p[0].coeffs.clone(),
+                p[0].constant,
+                p[1].coeffs.clone(),
+                p[1].constant,
+            )
+        })
+        .collect();
+    for cut in &cert.cuts {
+        let (a, ak, b, bk) = comb(&facts, &cut.m, natoms)?;
+        let d = cut_sides(cut);
+        for j in 0..natoms {
+            let lhs = b[j].checked_add(cut.g.checked_mul(at(&d.0, j))?)?;
+            let rhs = a[j].checked_add(cut.g.checked_mul(at(&d.2, j))?)?;
+            (lhs <= rhs).then_some(())?;
+        }
+        let lhs = bk.checked_add(cut.g.checked_mul(d.1)?)?.checked_add(1)?;
+        let rhs = cut
+            .g
+            .checked_mul(d.3)?
+            .checked_add(cut.g)?
+            .checked_add(ak)?;
+        (lhs <= rhs).then_some(())?;
+        facts.push(d);
+    }
+    let (a, ak, b, bk) = comb(&facts, &cert.m, natoms)?;
+    ((0..natoms).all(|j| b[j] <= a[j]) && bk.checked_add(1)? <= ak).then_some(())
+}
+
+/// Multipliers over the input facts whose combination is `0 >= k > 0`, if
+/// any. With `cut`, constraints are tightened as they are derived, and an atom
+/// whose upper or lower bounds all have coefficient 1 is eliminated first.
+fn fourier_motzkin(sides: &[Linear], natoms: usize, fuel: &mut u64, cut: bool) -> Option<Cert> {
     let nf = sides.len() / 2;
+    let mut cuts = Vec::new();
     let mut rows = Vec::new();
     for i in 0..nf {
         let (l, r) = (&sides[2 * i], &sides[2 * i + 1]);
@@ -90,10 +252,15 @@ fn fourier_motzkin(sides: &[Linear], natoms: usize, fuel: &mut u64) -> Option<Ve
         }
         let mut m = vec![0i128; nf];
         m[i] = 1;
-        rows.push(Row {
+        let row = Row {
             c,
             k: l.constant - r.constant,
             m,
+        };
+        rows.push(if cut {
+            tighten(row, nf, &mut cuts)
+        } else {
+            row
         });
     }
     for j in 0..natoms {
@@ -114,7 +281,7 @@ fn fourier_motzkin(sides: &[Linear], natoms: usize, fuel: &mut u64) -> Option<Ve
         for r in rows {
             if r.c.iter().all(|&x| x == 0) {
                 if r.k > 0 && r.m.iter().any(|&x| x != 0) {
-                    return Some(r.m);
+                    return Some(Cert { cuts, m: r.m });
                 }
             } else if !live.contains(&r) {
                 live.push(r);
@@ -124,14 +291,15 @@ fn fourier_motzkin(sides: &[Linear], natoms: usize, fuel: &mut u64) -> Option<Ve
         if rows.is_empty() {
             return None;
         }
-        let mut best: Option<(usize, usize)> = None;
+        let mut best: Option<(usize, (bool, usize))> = None;
         for j in 0..natoms {
             let pos = rows.iter().filter(|r| r.c[j] > 0).count();
             let neg = rows.iter().filter(|r| r.c[j] < 0).count();
             if pos + neg == 0 {
                 continue;
             }
-            let cost = pos * neg;
+            let exact = rows.iter().all(|r| r.c[j] <= 1) || rows.iter().all(|r| r.c[j] >= -1);
+            let cost = (cut && !exact, pos * neg);
             if best.is_none_or(|(_, bc)| cost < bc) {
                 best = Some((j, cost));
             }
@@ -142,7 +310,8 @@ fn fourier_motzkin(sides: &[Linear], natoms: usize, fuel: &mut u64) -> Option<Ve
         let neg: Vec<&Row> = rows.iter().filter(|r| r.c[j] < 0).collect();
         for p in &pos {
             for n in &neg {
-                next.push(combine(p, n, j)?);
+                let r = combine(p, n, j)?;
+                next.push(if cut { tighten(r, nf, &mut cuts) } else { r });
                 if next.len() > MAX_ROWS {
                     return None;
                 }
@@ -403,31 +572,14 @@ impl Engine {
             sides.push(lb);
         }
         let natoms = atoms.len();
+        let nf = facts.len();
         let mut fuel = 20_000u64;
-        let mult = match fourier_motzkin(&sides, natoms, &mut fuel) {
-            Some(m) => m,
-            None => return Ok(None),
+        let found = fourier_motzkin(&sides, natoms, &mut fuel, false)
+            .or_else(|| fourier_motzkin(&sides, natoms, &mut fuel, true));
+        let cert = match found.map(|c| prune(c, nf)) {
+            Some(c) if cert_holds(&sides, natoms, &c).is_some() => c,
+            _ => return Ok(None),
         };
-        let mut lsum = vec![0i128; natoms];
-        let mut rsum = vec![0i128; natoms];
-        let (mut lc, mut rc) = (0i128, 0i128);
-        for (i, &k) in mult.iter().enumerate() {
-            if k < 0 {
-                return Ok(None);
-            }
-            let (l, r) = (&sides[2 * i], &sides[2 * i + 1]);
-            for j in 0..natoms {
-                lsum[j] =
-                    lsum[j].saturating_add(k.saturating_mul(l.coeffs.get(j).copied().unwrap_or(0)));
-                rsum[j] =
-                    rsum[j].saturating_add(k.saturating_mul(r.coeffs.get(j).copied().unwrap_or(0)));
-            }
-            lc = lc.saturating_add(k.saturating_mul(l.constant));
-            rc = rc.saturating_add(k.saturating_mul(r.constant));
-        }
-        if (0..natoms).any(|j| rsum[j] > lsum[j]) || rc.saturating_add(1) > lc {
-            return Ok(None);
-        }
         let nat = self.nat_ty();
         let zero = self.k.store.level_zero();
         let cnstr_ty = self.lin_const("Lin.cnstr");
@@ -447,11 +599,7 @@ impl Engine {
             tails.push(cs);
         }
         tails.reverse();
-        let mut ls = self.app(nil, &[nat]);
-        for &k in mult.iter().rev() {
-            let lit = self.big_nat_lit(k);
-            ls = self.app(cons, &[nat, lit, ls]);
-        }
+        let ls = self.nat_list(&cut_order(&cert.m, nf, cert.cuts.len()));
         let z = if natoms > 0 {
             let mul = self.lin_const("Lin.expr.mul");
             let var = self.lin_const("Lin.expr.var");
@@ -476,8 +624,55 @@ impl Engine {
         let bt = self.bool_ty();
         let t = self.cnst(self.n.bool_true, &[]);
         let refl = self.mk_refl(bt, t)?;
-        let sound = self.lin_const("Lin.sound");
-        Ok(Some(self.app(sound, &[env, cs, ls, z, refl, hp])))
+        if cert.cuts.is_empty() {
+            let sound = self.lin_const("Lin.sound");
+            return Ok(Some(self.app(sound, &[env, cs, ls, z, refl, hp])));
+        }
+        let step_ty = self.lin_const("Lin.step");
+        let step_cut = self.lin_const("Lin.step.cut");
+        let mut st = self.app(nil, &[step_ty]);
+        for (t, cut) in cert.cuts.iter().enumerate().rev() {
+            let ks = self.nat_list(&cut_order(&cut.m, nf, t));
+            let g = self.big_nat_lit(cut.g);
+            let c = self.cut_cnstr(cut);
+            let s = self.app(step_cut, &[ks, g, c]);
+            st = self.app(cons, &[step_ty, s, st]);
+        }
+        let sound = self.lin_const("Lin.run_sound");
+        Ok(Some(self.app(sound, &[env, st, cs, ls, z, refl, hp])))
+    }
+
+    /// A `lst nat` literal.
+    fn nat_list(&mut self, xs: &[i128]) -> ExprId {
+        let nat = self.nat_ty();
+        let zero = self.k.store.level_zero();
+        let nil = self.cnst(self.n.list_nil, &[zero]);
+        let cons = self.cnst(self.n.list_cons, &[zero]);
+        let mut l = self.app(nil, &[nat]);
+        for &x in xs.iter().rev() {
+            let lit = self.big_nat_lit(x);
+            l = self.app(cons, &[nat, lit, l]);
+        }
+        l
+    }
+
+    /// The cut as `lin::cnstr`: `le (add (lit a) (vec p)) (add (lit b) (vec q))`.
+    fn cut_cnstr(&mut self, cut: &Cut) -> ExprId {
+        let (p, a, q, b) = cut_sides(cut);
+        let lit = self.lin_const("Lin.expr.lit");
+        let vec = self.lin_const("Lin.expr.vec");
+        let add = self.lin_const("Lin.expr.add");
+        let side = |e: &mut Engine, k: i128, v: &[i128]| {
+            let kl = e.big_nat_lit(k);
+            let l = e.app(lit, &[kl]);
+            let vl = e.nat_list(v);
+            let vv = e.app(vec, &[vl]);
+            e.app(add, &[l, vv])
+        };
+        let lhs = side(self, a, &p);
+        let rhs = side(self, b, &q);
+        let le = self.lin_const("Lin.cnstr.le");
+        self.app(le, &[lhs, rhs])
     }
 
     /// Proves `a <= b` by refuting `b < a`.

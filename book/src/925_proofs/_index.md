@@ -119,6 +119,23 @@ The set is three-letter throughout: `fix` (intro), `qed` (exact), `app`
 (linear arithmetic over `nat`, `big`, and `int`), `evl` (decide), and `clc`
 (calc).
 
+`lia` reasons over the integers, not only over the rationals. Before and during
+its elimination it divides each constraint by the gcd of its coefficients and
+rounds the constant toward feasibility, so an equality whose constant the gcd
+does not divide is refuted at once, and parity and divisibility facts are in
+reach:
+
+```fol
+thm no_half(n: nat): n + n != 1 = prf { lia; };
+
+thm third(x: int): 3 * x == 6 -> x == 2 = prf { lia; };
+```
+
+It does not split on the values a variable can take, as the Omega test's dark
+and grey shadows do. A system with no integer solution that only such a split
+shows is out of reach: `27 <= 11 * x + 13 * y`, `11 * x + 13 * y <= 45`,
+`9 * y <= 7 * x + 10`, and `7 * x <= 9 * y + 4` over `nat`.
+
 ### Calculation chains
 
 `clc` proves a goal from a chain of steps `a R1 b, b R2 c, ..., y Rn z`, each
