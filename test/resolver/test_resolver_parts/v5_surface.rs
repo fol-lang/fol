@@ -94,6 +94,39 @@ fn test_resolver_scopes_binders_and_parameters_over_clauses_and_statements() {
 }
 
 #[test]
+fn test_resolver_leaves_prelude_paths_in_ghost_bodies_to_the_elaborator() {
+    let resolved = resolve_source(
+        "v5_ghost_prelude_paths",
+        concat!(
+            "fun[gho] mag(x: big): nat = big::nat_abs(x);\n",
+            "fun[gho] comm(a, b: nat): prp = nat::add_comm(a, b) == nat::add_comm(a, b);\n",
+            "log[gho] small(x: big) = { under => big::nat_abs(x) < 10; };\n",
+        ),
+    );
+    assert!(references_resolve_to(&resolved, "x", SymbolKind::Parameter) >= 2);
+    assert!(references_resolve_to(&resolved, "a", SymbolKind::Parameter) >= 2);
+}
+
+#[test]
+fn test_resolver_keeps_unknown_paths_in_exec_bodies_an_error() {
+    let temp_root = unique_temp_root("v5_exec_prelude_path");
+    fs::create_dir_all(&temp_root).expect("Should create a temporary resolver fixture directory");
+    fs::write(
+        temp_root.join("main.fol"),
+        "fun[] magnitude(x: int): int = { return big::nat_abs(x); };\n",
+    )
+    .expect("Should write the exec prelude-path fixture");
+
+    let errors = try_resolve_package_from_folder(
+        temp_root
+            .to_str()
+            .expect("Temporary resolver fixture path should be valid UTF-8"),
+    )
+    .expect_err("exec code resolves strictly");
+    assert!(!errors.is_empty());
+}
+
+#[test]
 fn test_resolver_keeps_ghost_type_names_out_of_exec_code() {
     let temp_root = unique_temp_root("v5_exec_nat");
     fs::create_dir_all(&temp_root).expect("Should create a temporary resolver fixture directory");

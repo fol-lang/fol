@@ -1,0 +1,22 @@
+// expect: check
+// Ghost bodies name prelude declarations by path, as theorem statements do:
+// the function `big::nat_abs` and the lemma `nat::add_comm`.
+
+fun[gho] mag(x: big): nat = big::nat_abs(x);
+
+thm mag_neg: mag(-3) == 3 = prf { evl; };
+
+log[gho] small(x: big) = {
+    under => big::nat_abs(x) < 10;
+};
+
+thm small_neg: small(-3) = prf {
+    app small::under;
+    evl;
+};
+
+fun[gho] comm_proof(a, b: nat): prp = nat::add_comm(a, b) == nat::add_comm(a, b);
+
+thm comm_proofs_agree(a, b: nat): comm_proof(a, b) = prf {
+    unf comm_proof;
+};

@@ -271,19 +271,23 @@ fn traverse_node_inner(
         }
         AstNode::Comment { .. } | AstNode::Commented { .. } => {}
         AstNode::Identifier { name, syntax_id } => {
-            record_identifier_reference(
+            let origin = syntax_id
+                .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
+                .cloned();
+            let found = record_identifier_reference(
                 program,
                 source_unit_id,
                 scope_id,
                 name,
                 *syntax_id,
-                syntax_id
-                    .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
-                    .cloned(),
-            )?;
+                origin,
+            );
+            ghost_lenient(session, found)?;
         }
         AstNode::QualifiedIdentifier { path } => {
-            record_qualified_identifier_reference(program, source_unit_id, scope_id, path)?;
+            let found =
+                record_qualified_identifier_reference(program, source_unit_id, scope_id, path);
+            ghost_lenient(session, found)?;
         }
         AstNode::BinaryOp { left, right, .. } => {
             traverse_node(
@@ -351,16 +355,18 @@ fn traverse_node_inner(
             ..
         } => {
             if !is_builtin_diagnostic_call(name) {
-                record_function_call_reference(
+                let origin = syntax_id
+                    .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
+                    .cloned();
+                let found = record_function_call_reference(
                     program,
                     source_unit_id,
                     scope_id,
                     name,
                     *syntax_id,
-                    syntax_id
-                        .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
-                        .cloned(),
-                )?;
+                    origin,
+                );
+                ghost_lenient(session, found)?;
             }
             for arg in args {
                 traverse_node(
@@ -375,7 +381,9 @@ fn traverse_node_inner(
             }
         }
         AstNode::QualifiedFunctionCall { path, args } => {
-            record_qualified_function_call_reference(program, source_unit_id, scope_id, path)?;
+            let found =
+                record_qualified_function_call_reference(program, source_unit_id, scope_id, path);
+            ghost_lenient(session, found)?;
             for arg in args {
                 traverse_node(
                     session,
@@ -1135,6 +1143,19 @@ fn traverse_node_inner(
     }
 
     Ok(())
+}
+
+/// Keeps a reference failure, except inside ghost or proof code, where a name
+/// that does not resolve (a prelude lemma, a constructor path) is left for the
+/// elaborator, which reports it as V1007 when it is unknown there too.
+fn ghost_lenient<T>(
+    session: &ResolverSession,
+    found: Result<T, ResolverError>,
+) -> Result<(), ResolverError> {
+    match found {
+        Err(_) if session.ghost_depth > 0 => Ok(()),
+        other => other.map(|_| ()),
+    }
 }
 
 /// Runs `traverse` with the session marked as inside a ghost or proof
