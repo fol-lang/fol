@@ -44,6 +44,9 @@ fn the_logicals_acceptance_programs_and_showcase_check() {
         "test/proof/accept/mutual_cases.fol",
         "test/proof/accept/mutual_ind.fol",
         "test/proof/accept/literal_reach.fol",
+        "test/proof/accept/imported_rule.fol",
+        "test/logic/accept/opt_call.fol",
+        "test/logic/accept/split_labels.fol",
         "test/apps/showcases/proven_logic/src",
     ] {
         let out = run_path(&rsupport::repo_root().join(rel), &ProofOptions::default());
@@ -211,18 +214,20 @@ thm unrelated(n: nat): 0 + n == n = prf { lia; };
     );
     assert_eq!(out.diagnostics.len(), 1, "{:#?}", messages(&out));
 
+}
+
+#[test]
+fn a_package_of_relation_constants_alone_is_mounted() {
     let out = run_source(
         "fol_p5_no_rules",
         r#"
 con alone: rel[str] = { "x" };
 thm x: alone("x") = prf { evl; };
+thm not_y: not alone("y") = prf { evl; };
 "#,
     );
-    let shown = refused(&out, "x");
-    assert!(
-        shown.starts_with("V1003") && shown.contains("declares no exec `log`"),
-        "{shown}"
-    );
+    assert!(out.is_ok(), "{:#?}", messages(&out));
+    assert_eq!(out.theorems().filter(|v| v.accepted).count(), 2);
 }
 
 #[test]
@@ -287,6 +292,69 @@ thm wrong: fam::grandparent("bart", "abe") = prf { evl; };
     );
     let shown = refused(&out, "wrong");
     assert!(shown.contains("is false"), "{shown}");
+}
+
+const FAMILY: &str = r#"
+con[exp] parent: rel[str, str] = { { "abe", "homer" }, { "homer", "bart" } };
+
+log[exp] ancestor(a, d: str) = {
+    direct => parent(a, d);
+    step => exi m: str, parent(a, m) and ancestor(m, d);
+};
+"#;
+
+#[test]
+fn a_rule_over_a_dependency_is_decided_and_rechecked_when_it_changes() {
+    let temp = fol_testkit::TempFixture::new("fol_p5_imported_rule");
+    let (app, fam) = (temp.join("app"), temp.join("fam"));
+    std::fs::create_dir_all(&app).expect("scratch");
+    std::fs::create_dir_all(&fam).expect("scratch");
+    std::fs::write(fam.join("lib.fol"), FAMILY).expect("writes");
+    std::fs::write(
+        app.join("main.fol"),
+        r#"
+use fam: loc = {"../fam"};
+
+log elder(a: str) = {
+    exi d: str, fam::ancestor(a, d) and not fam::parent(a, d);
+};
+
+thm abe: elder("abe") = prf { evl; };
+thm not_homer: not elder("homer") = prf { evl; };
+thm wrong: elder("homer") = prf { evl; };
+thm starts(a: str): elder(a) -> exi d: str, fam::ancestor(a, d) = prf {
+    fix h;
+    cas h { is c0(d, an, np) -> { wit d; }; };
+};
+"#,
+    )
+    .expect("writes");
+    let opts = ProofOptions {
+        cache_path: Some(temp.join("verdicts")),
+        ..ProofOptions::default()
+    };
+    let out = run_path(&app.join("main.fol"), &opts);
+    for decl in ["abe", "not_homer", "starts"] {
+        assert!(
+            out.theorems().any(|v| v.path.ends_with(decl) && v.accepted),
+            "`{decl}`: {:#?}",
+            messages(&out)
+        );
+    }
+    assert!(refused(&out, "wrong").contains("is false"));
+
+    let changed = FAMILY.replace(r#"{ "homer", "bart" }"#, r#"{ "bart", "homer" }"#);
+    assert_ne!(FAMILY, changed);
+    std::fs::write(fam.join("lib.fol"), changed).expect("writes");
+    let after = run_path(&app.join("main.fol"), &opts);
+    assert!(
+        after
+            .theorems()
+            .all(|v| !(v.path.ends_with("abe") && v.cached)),
+        "{:#?}",
+        messages(&after)
+    );
+    assert!(refused(&after, "abe").contains("is false"));
 }
 
 #[test]

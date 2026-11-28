@@ -1,0 +1,58 @@
+// expect: exit 0
+// A rule reads the `log` and `con` relations a dependency exports, through the
+// dependency's namespace. `graph::reach` is evaluated by `graph`'s own rules,
+// `graph::edge` and `towns::town` are fact bases of their packages, and
+// `towns` declares no `log` at all.
+
+use graph: loc = {"../../graph"};
+use towns: loc = {"../../towns"};
+
+log far(a: int) = {
+    graph::reach(a, 4) and not graph::edge(a, 4);
+};
+
+log hub(a: int) = {
+    towns::town(a) and graph::edge(a, _) and graph::edge(_, a);
+};
+
+log links(edges: rel[int, int]; a: int) = {
+    edges(a, _);
+};
+
+log linked(a: int) = {
+    towns::town(a) and links(graph::edge, a);
+};
+
+thm far_from_four: far(1) and far(2) and not far(3) = prf { evl; };
+
+thm hubs: hub(2) and hub(3) and not hub(1) = prf { evl; };
+
+pro[] main(): int = {
+    var[mut] failures: int = 0;
+    var fars: set[int] = far(_);
+    if (.len(fars) == 2 and far(1) and far(2)) {
+    } else {
+        failures = failures + 1;
+    };
+    var hubs: set[int] = hub(_);
+    if (.len(hubs) == 2 and hub(2) and hub(3)) {
+    } else {
+        failures = failures + 1;
+    };
+    var starts: set[int] = linked(_);
+    if (.len(starts) == 3 and not linked(4)) {
+    } else {
+        failures = failures + 1;
+    };
+    var pairs: rel[int, int] = graph::reach(_, _);
+    if (pairs.len() == 6 and graph::reach(1, 4) and not graph::reach(4, 1)) {
+    } else {
+        failures = failures + 1;
+    };
+    var places: set[int] = towns::town(_);
+    if (.len(places) == 4) {
+    } else {
+        failures = failures + 1;
+    };
+    return failures;
+};

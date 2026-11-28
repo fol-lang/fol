@@ -367,15 +367,17 @@ the `fol/goals` request.
 ## Logicals in proofs
 
 `fol code check` mounts the checked rule program of every package in the
-prover, so a theorem names a `log` or a `con` relation by its path, an
-imported package's included, though exec code queries only its own. A `con`
+prover, dependencies first, so a theorem names a `log` or a `con` relation by
+its path, an imported package's included. A rule that reads a dependency's
+relation names the dependency's own predicate, and `evl` takes that
+relation's tuples and closed world from the dependency's program. A `con`
 relation is decidable membership in its tuples. An executable `log` is an
 inductive predicate: each clause is a constructor, named by its label or, when
 it has none, `c0`, `c1`, ... in order; the alternatives of a labelled clause
 that `or` splits are `<label>_1`, `<label>_2`, ... in source order. Its `exi`
-variables and one proof per conjunct are the constructor's arguments. Integer columns are `big` in the
-prover, `str` columns are strings, and `bol` and `chr` columns are booleans and
-characters.
+variables and one proof per conjunct are the constructor's arguments. Integer
+columns are `big` in the prover, `str` columns are strings, and `bol` and
+`chr` columns are booleans and characters.
 
 `evl` decides a ground query in both directions. The logicals engine answers
 it, and the answer becomes a term the kernel checks: a derivation becomes
@@ -552,9 +554,7 @@ thm four_none: not thirds(4, 1) and not thirds(4, 0) = prf { evl; };
 
 What the bridge does not cover:
 
-- a theorem cannot name a `con` relation of a package that declares no exec
-  `log`, or one whose value is not a relation literal of constants, and a
-  clause cannot call a `fun` that is not reflectable; each is V1003 with the
+- a clause cannot call a `fun` that is not reflectable; it is V1003 with the
   reason;
 - `ind` on a member of a mutual block does not infer the motives of the
   members it reaches, and each is given by name;

@@ -24,21 +24,22 @@ use fol_parser::ast::{
 use fol_resolver::{ReferenceKind, ResolvedProgram, SourceUnitId, SymbolId, SymbolKind};
 
 use crate::exprs::helpers::{apparent_type_id, node_origin, strip_comments};
-use crate::exprs::logic::{located, relation_call_target};
-use crate::logic::{column_type, LogParam, LogSignature, LogicTarget, TypedLogic};
+use crate::exprs::logic::{call_origin, located, relation_call, relation_name};
+use crate::logic::{column_type, ImportedRelation, LogParam, LogSignature, LogicTarget, TypedLogic};
 use crate::{CheckedType, TypecheckError, TypecheckErrorKind, TypedProgram};
 
 /// The most alternatives one surface clause may expand into.
 const MAX_ALTERNATIVES: usize = 1024;
 
-/// Lowers every exec `log` of the program, checks the rule IR, and stores it.
+/// Lowers every exec `log` and file-scope relation constant of the program,
+/// checks the rule IR, and stores it.
 pub(crate) fn check_logicals(typed: &mut TypedProgram) -> Vec<TypecheckError> {
     let resolved = typed.shared_resolved();
     let logs = collect_logs(typed, &resolved);
-    if logs.is_empty() {
+    let mut lowering = Lowering::new(typed, &resolved);
+    if logs.is_empty() && lowering.unread_relation_constants().is_empty() {
         return Vec::new();
     }
-    let mut lowering = Lowering::new(typed, &resolved);
     let mut errors = Vec::new();
     for log in &logs {
         lowering.declare(log);
@@ -60,11 +61,20 @@ pub(crate) fn check_logicals(typed: &mut TypedProgram) -> Vec<TypecheckError> {
         relation_symbols,
         functions,
         sources,
+        imports,
         ..
     } = lowering;
+    if program.relations.is_empty() {
+        return Vec::new();
+    }
     match fol_logic::check(&program) {
         Ok(checked) => {
-            typed.set_logic(TypedLogic::new(checked, relation_symbols, functions));
+            typed.set_logic(TypedLogic::new(
+                checked,
+                relation_symbols,
+                functions,
+                imports,
+            ));
             Vec::new()
         }
         Err(found) => found
@@ -140,6 +150,7 @@ struct Lowering<'a> {
     function_of: BTreeMap<SymbolId, FunId>,
     globals: BTreeMap<SymbolId, &'a AstNode>,
     sources: BTreeMap<(RelId, usize), ClauseSource>,
+    imports: BTreeMap<RelId, ImportedRelation>,
 }
 
 /// One alternative of a clause after `or` is distributed: its `exi` binders
@@ -217,14 +228,13 @@ impl<'a> Lowering<'a> {
             function_of: BTreeMap::new(),
             globals,
             sources: BTreeMap::new(),
+            imports: BTreeMap::new(),
         }
     }
 
-    /// Every file-scope relation of constants no clause reads, as a fact base
-    /// the table holds for queries and theorems that pass it as an argument.
-    fn declare_fact_bases(&mut self) {
-        let unread: Vec<(SymbolId, &'a AstNode)> = self
-            .globals
+    /// Every file-scope relation no clause reads yet.
+    fn unread_relation_constants(&self) -> Vec<(SymbolId, &'a AstNode)> {
+        self.globals
             .iter()
             .filter(|(symbol, _)| !self.relation_of.contains_key(symbol))
             .filter(|(symbol, _)| {
@@ -235,8 +245,13 @@ impl<'a> Lowering<'a> {
                     .is_some()
             })
             .map(|(symbol, value)| (*symbol, *value))
-            .collect();
-        for (symbol, value) in unread {
+            .collect()
+    }
+
+    /// Every file-scope relation of constants no clause reads, as a fact base
+    /// the table holds for queries, theorems, and dependent packages.
+    fn declare_fact_bases(&mut self) {
+        for (symbol, value) in self.unread_relation_constants() {
             let _ = self.facts(symbol, value);
         }
     }
@@ -566,16 +581,13 @@ impl<'a> Lowering<'a> {
         body: &mut Vec<Literal>,
         origins: &mut Vec<Option<SyntaxOrigin>>,
     ) -> Result<(), TypecheckError> {
-        let origin = node_origin(self.resolved, node);
+        let origin = call_origin(self.resolved, node);
         match node {
-            AstNode::FunctionCall {
-                surface: CallSurface::Plain,
-                syntax_id,
-                args,
-                ..
-            } if relation_call_target(self.typed, self.resolved, *syntax_id).is_some() => {
-                let target = relation_call_target(self.typed, self.resolved, *syntax_id)
-                    .expect("checked by the guard");
+            AstNode::FunctionCall { .. } | AstNode::QualifiedFunctionCall { .. }
+                if relation_call(self.typed, self.resolved, node).is_some() =>
+            {
+                let (target, _, args) =
+                    relation_call(self.typed, self.resolved, node).expect("checked by the guard");
                 let (relation, shape) = self.goal_relation(log, target, node)?;
                 let mut rel_args = Vec::new();
                 let mut terms = Vec::new();
@@ -667,13 +679,17 @@ impl<'a> Lowering<'a> {
                         LogParam::Column { type_id, .. } => (false, self.column_of(*type_id)),
                     })
                     .collect();
-                let relation = *self.relation_of.get(&symbol).ok_or_else(|| {
-                    located(
-                        TypecheckErrorKind::Internal,
-                        "logical has no rule-IR relation",
-                        node_origin(self.resolved, node),
-                    )
-                })?;
+                let relation = match self.relation_of.get(&symbol) {
+                    Some(relation) => *relation,
+                    None if self.is_mounted(symbol) => self.import(symbol, node)?,
+                    None => {
+                        return Err(located(
+                            TypecheckErrorKind::Internal,
+                            "logical has no rule-IR relation",
+                            node_origin(self.resolved, node),
+                        ))
+                    }
+                };
                 Ok((relation, shape))
             }
             LogicTarget::Value(symbol) => {
@@ -703,13 +719,77 @@ impl<'a> Lowering<'a> {
                 .any(|param| param.symbol() == symbol)
                 || matches!(
                     self.program.relations[relation.index()].kind,
-                    RelationKind::Facts(_)
+                    RelationKind::Facts(_) | RelationKind::Import
                 )
             {
                 return Ok(*relation);
             }
         }
+        if self.is_mounted(symbol) {
+            return self.import(symbol, node);
+        }
         self.facts(symbol, node)
+    }
+
+    fn is_mounted(&self, symbol: SymbolId) -> bool {
+        self.resolved
+            .symbol(symbol)
+            .is_some_and(|symbol| symbol.mounted_from.is_some())
+    }
+
+    /// A relation of a dependency, read as an input fact base: the
+    /// dependency's table holds it, and its tuples come from there.
+    fn import(&mut self, symbol: SymbolId, node: &AstNode) -> Result<RelId, TypecheckError> {
+        if let Some(relation) = self.relation_of.get(&symbol) {
+            return Ok(*relation);
+        }
+        let name = self
+            .resolved
+            .symbol(symbol)
+            .map(|symbol| symbol.name.clone())
+            .unwrap_or_default();
+        let origin = call_origin(self.resolved, node);
+        let imported = self.typed.imported_relation(symbol).cloned().ok_or_else(|| {
+            located(
+                TypecheckErrorKind::InvalidInput,
+                format!(
+                    "a rule reads '{name}' of another package, whose rule program does not hold it; a dependency's relation is a 'log' or a 'con' relation literal of constants"
+                ),
+                origin.clone(),
+            )
+        })?;
+        if imported.params > 0 {
+            return Err(located(
+                TypecheckErrorKind::InvalidInput,
+                format!(
+                    "'{name}' takes relation parameters, so a rule of another package cannot read it; query it from ordinary code instead"
+                ),
+                origin,
+            ));
+        }
+        let columns = self
+            .typed
+            .typed_symbol(symbol)
+            .and_then(|symbol| symbol.declared_type)
+            .and_then(|type_id| crate::exprs::logic::relation_columns(self.typed, type_id))
+            .ok_or_else(|| {
+                located(
+                    TypecheckErrorKind::Internal,
+                    format!("'{name}' is not a relation"),
+                    origin,
+                )
+            })?;
+        let columns = self.positional_columns(&columns);
+        let relation = self.push_relation(
+            symbol,
+            Relation {
+                name,
+                columns,
+                kind: RelationKind::Import,
+            },
+        );
+        self.imports.insert(relation, imported);
+        Ok(relation)
     }
 
     fn facts(&mut self, symbol: SymbolId, node: &AstNode) -> Result<RelId, TypecheckError> {
@@ -760,24 +840,20 @@ impl<'a> Lowering<'a> {
 
     /// A relation argument inside a clause.
     fn relation_argument(&mut self, log: &LogItem, arg: &AstNode) -> Result<RelId, TypecheckError> {
-        let symbol = match strip_comments(arg) {
-            AstNode::Identifier {
-                syntax_id: Some(syntax_id),
-                ..
-            } => self
-                .resolved
-                .reference_at(*syntax_id, ReferenceKind::Identifier)
-                .and_then(|reference| reference.resolved),
-            _ => None,
-        }
-        .ok_or_else(|| {
-            located(
-                TypecheckErrorKind::LogicOutsideDatalog,
-                "a relation argument inside a clause names a relation",
-                node_origin(self.resolved, arg),
-            )
-        })?;
+        let symbol = relation_name(arg)
+            .and_then(|(syntax_id, _, kind)| self.resolved.reference_at(syntax_id, kind))
+            .and_then(|reference| reference.resolved)
+            .ok_or_else(|| {
+                located(
+                    TypecheckErrorKind::LogicOutsideDatalog,
+                    "a relation argument inside a clause names a relation",
+                    node_origin(self.resolved, arg),
+                )
+            })?;
         if self.typed.log_signature(symbol).is_some() {
+            if !self.relation_of.contains_key(&symbol) && self.is_mounted(symbol) {
+                return self.import(symbol, arg);
+            }
             return self.relation_of.get(&symbol).copied().ok_or_else(|| {
                 located(
                     TypecheckErrorKind::Internal,

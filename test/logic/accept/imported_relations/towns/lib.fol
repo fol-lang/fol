@@ -1,0 +1,1 @@
+con[exp] town: rel[int] = { 1, 2, 3, 4 };

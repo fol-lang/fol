@@ -2370,15 +2370,21 @@ fn lower_query(
     let program = &typed_package.program;
     let (relation, param_types) = match query.target {
         fol_typecheck::LogicTarget::Rules(symbol) => {
-            let relation = program
-                .logic()
-                .and_then(|logic| logic.relation_of(symbol))
-                .ok_or_else(|| {
-                    LoweringError::with_kind(
-                        LoweringErrorKind::InvalidInput,
-                        format!("'{}' has no relation in the table", resolved_symbol.name),
-                    )
-                })?;
+            let (package, relation) = match program.imported_relation(symbol) {
+                Some(imported) => (imported.package.clone(), imported.relation),
+                None => (
+                    current_identity.clone(),
+                    program
+                        .logic()
+                        .and_then(|logic| logic.relation_of(symbol))
+                        .ok_or_else(|| {
+                            LoweringError::with_kind(
+                                LoweringErrorKind::InvalidInput,
+                                format!("'{}' has no relation in the table", resolved_symbol.name),
+                            )
+                        })?,
+                ),
+            };
             let types = program
                 .log_signature(symbol)
                 .map(|signature| {
@@ -2390,10 +2396,7 @@ fn lower_query(
                 })
                 .unwrap_or_default();
             (
-                crate::LoweredQueryRelation::Rules {
-                    package: current_identity.clone(),
-                    relation,
-                },
+                crate::LoweredQueryRelation::Rules { package, relation },
                 types,
             )
         }

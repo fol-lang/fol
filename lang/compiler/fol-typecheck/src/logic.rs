@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use fol_logic::{CheckedProgram, ColumnType, FunId, IntType, RelId};
-use fol_resolver::SymbolId;
+use fol_resolver::{PackageIdentity, SymbolId};
 
 use crate::{BuiltinType, CheckedType, CheckedTypeId, TypeTable};
 
@@ -116,6 +116,18 @@ impl TypedLogicQuery {
     }
 }
 
+/// A relation of a dependency that a mounted symbol stands for: the
+/// dependency, and the relation in the dependency's table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportedRelation {
+    pub package: PackageIdentity,
+    pub relation: RelId,
+    /// The relation is a rule set (`log`), not a fact base.
+    pub rules: bool,
+    /// The rule set's relation parameters.
+    pub params: usize,
+}
+
 /// A package's rule sets as the checked rule IR, plus the way back from IR ids
 /// to source symbols. This is what the runtime lowering and the proof bridge
 /// read; neither re-derives rules from the AST.
@@ -125,6 +137,7 @@ pub struct TypedLogic {
     relations: BTreeMap<SymbolId, RelId>,
     relation_symbols: Vec<SymbolId>,
     functions: Vec<SymbolId>,
+    imports: BTreeMap<RelId, ImportedRelation>,
 }
 
 impl TypedLogic {
@@ -132,6 +145,7 @@ impl TypedLogic {
         checked: CheckedProgram,
         relation_symbols: Vec<SymbolId>,
         functions: Vec<SymbolId>,
+        imports: BTreeMap<RelId, ImportedRelation>,
     ) -> Self {
         let relations = relation_symbols
             .iter()
@@ -143,7 +157,14 @@ impl TypedLogic {
             relations,
             relation_symbols,
             functions,
+            imports,
         }
+    }
+
+    /// The dependency relation each [`fol_logic::RelationKind::Import`]
+    /// relation reads.
+    pub fn imports(&self) -> &BTreeMap<RelId, ImportedRelation> {
+        &self.imports
     }
 
     /// The checked rule IR: relations, clauses, components, and strata.

@@ -51,11 +51,18 @@ pub struct InputRelation {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Inputs {
     pub relations: Vec<InputRelation>,
+    /// The tuples of each [`RelationKind::Import`] relation.
+    pub imports: BTreeMap<RelId, BTreeSet<Tuple>>,
 }
 
 impl Inputs {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Supplies the tuples of the imported relation `relation`.
+    pub fn import(&mut self, relation: RelId, tuples: impl IntoIterator<Item = Tuple>) {
+        self.imports.insert(relation, tuples.into_iter().collect());
     }
 
     /// Adds an input relation and returns the target that names it.
@@ -301,7 +308,13 @@ pub(crate) fn target_columns(
                         rel.name
                     )))
                 }
-                RelationKind::Facts(_) | RelationKind::Rules(_) => {}
+                RelationKind::Import if !inputs.imports.contains_key(relation) => {
+                    return Err(EvalError::BadInput(format!(
+                        "no tuples were supplied for the imported relation `{}`",
+                        rel.name
+                    )))
+                }
+                RelationKind::Facts(_) | RelationKind::Rules(_) | RelationKind::Import => {}
             }
             let slots = rel.params();
             if params.len() != slots.len() {

@@ -15,7 +15,9 @@
 //! the kernel predicates passed for its relation parameters (which
 //! proposition); they differ only where `goal_rel_args` passes the empty
 //! relation to a parameter that is never read. An input target is a
-//! relation literal's table, read like a `con` relation.
+//! relation literal's table, read like a `con` relation. A relation of a
+//! dependency takes its proofs and its closed world from the dependency's
+//! mount, evaluated by a prover of its own.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -185,8 +187,34 @@ impl Engine {
                 let sound = self.cnst(w.sound, &[]);
                 Ok((w.fin, Some(sound)))
             }
+            RelNames::Import { mount, rel, .. } => self.import_fin(*mount, *rel),
             RelNames::Param => Err(Fail::msg("a relation parameter is not a relation")),
         }
+    }
+
+    /// [`Self::fin_of`] for relation `rel` of mount `mount`, a dependency.
+    fn import_fin(&mut self, mount: usize, rel: RelId) -> FR<(Arc<FinList>, Option<ExprId>)> {
+        let data = self.logic.mounts[mount].data.clone();
+        match &data.rels[rel.index()] {
+            RelNames::Facts { fin, .. } => Ok((fin.clone(), None)),
+            RelNames::Rules { .. } => {
+                let target = Target::rel(rel);
+                self.with_prover(mount, std::slice::from_ref(&target), |me, pv| {
+                    me.fin_of(pv, &target, &[])
+                })
+            }
+            RelNames::Import { mount, rel, .. } => self.import_fin(*mount, *rel),
+            RelNames::Param => Err(Fail::msg("a relation parameter is not a relation")),
+        }
+    }
+
+    /// A proof of `R(tuple..)` for relation `rel` of mount `mount`, a
+    /// dependency.
+    fn import_proof(&mut self, mount: usize, rel: RelId, tuple: &Tuple) -> FR<ExprId> {
+        let target = Target::rel(rel);
+        self.with_prover(mount, std::slice::from_ref(&target), |me, pv| {
+            me.positive_proof(pv, &target, &[], tuple)
+        })
     }
 
     fn extension_of<'t>(&self, pv: &'t Prover, target: &Target) -> FR<Vec<&'t Tuple>> {
@@ -218,13 +246,17 @@ impl Engine {
             return Ok(self.mem_at(&t.fin, i));
         }
         let rel = target_rel(target)?;
-        if let RelNames::Facts { fin, .. } = &pv.data.rels[rel.index()] {
-            let i = fin
-                .tuples
-                .iter()
-                .position(|t| t == tuple)
-                .ok_or_else(|| Fail::msg("a fact is not in its fact base"))?;
-            return Ok(self.mem_at(fin, i));
+        match &pv.data.rels[rel.index()] {
+            RelNames::Facts { fin, .. } => {
+                let i = fin
+                    .tuples
+                    .iter()
+                    .position(|t| t == tuple)
+                    .ok_or_else(|| Fail::msg("a fact is not in its fact base"))?;
+                return Ok(self.mem_at(fin, i));
+            }
+            RelNames::Import { mount, rel, .. } => return self.import_proof(*mount, *rel, tuple),
+            _ => {}
         }
         let d = pv
             .eval
@@ -276,6 +308,15 @@ impl Engine {
                     .ok_or_else(|| Fail::msg("an input node of a relation"))?;
                 let i = table_index(t, &node.tuple)?;
                 self.mem_at(&t.fin, i)
+            }
+            Justification::Import => {
+                let rel = target_rel(&node.target)?;
+                match &pv.data.rels[rel.index()] {
+                    RelNames::Import { mount, rel, .. } => {
+                        self.import_proof(*mount, *rel, &node.tuple)?
+                    }
+                    _ => return Err(Fail::msg("an import node of a local relation")),
+                }
             }
             Justification::Clause {
                 clause,

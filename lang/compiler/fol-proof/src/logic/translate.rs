@@ -219,7 +219,9 @@ impl Engine {
         let mut rels = Vec::new();
         for (i, rel) in program.relations.iter().enumerate() {
             let pred = self.k.store.name(&path(i, &rel.name));
-            if !matches!(rel.kind, RelationKind::Param { .. }) && self.k.env.contains(pred) {
+            if !matches!(rel.kind, RelationKind::Param { .. } | RelationKind::Import)
+                && self.k.env.contains(pred)
+            {
                 return Err(message(
                     &rel.name,
                     format!("`{}` is already declared", rel.name),
@@ -227,6 +229,27 @@ impl Engine {
             }
             rels.push(match &rel.kind {
                 RelationKind::Param { .. } => RelNames::Param,
+                RelationKind::Import => {
+                    let shown = crate::names::fol_path(&self.render_name(pred));
+                    let &(mount, dep) = self.logic.by_const.get(&pred).ok_or_else(|| {
+                        message(
+                            &rel.name,
+                            format!("the imported relation `{shown}` is not mounted"),
+                        )
+                    })?;
+                    let mounted = self.logic.mounts[mount].data.checked.program();
+                    if !mounted.relation(dep).params().is_empty() {
+                        return Err(message(
+                            &rel.name,
+                            format!("the imported relation `{shown}` takes relation parameters"),
+                        ));
+                    }
+                    RelNames::Import {
+                        pred,
+                        mount,
+                        rel: dep,
+                    }
+                }
                 RelationKind::Facts(tuples) => {
                     let facts = self.k.store.name_append(pred, "facts");
                     let dec = self.k.store.name_append(pred, "dec");
@@ -305,10 +328,21 @@ impl Engine {
                 fp = crate::cache::fnv1a(&model.to_le_bytes(), fp);
             }
         }
+        for r in &data.rels {
+            if let RelNames::Import { pred, .. } = r {
+                let fol = crate::names::fol_path(&self.render_name(*pred));
+                if let Some(dep) = self.globals.fingerprints.get(&fol) {
+                    fp = crate::cache::fnv1a(&dep.to_le_bytes(), fp);
+                }
+            }
+        }
         for (i, r) in data.rels.iter().enumerate() {
             let Some(p) = r.pred() else {
                 continue;
             };
+            if matches!(r, RelNames::Import { .. }) {
+                continue;
+            }
             self.logic.by_const.insert(p, (index, RelId(i as u32)));
             let fol = crate::names::fol_path(&self.render_name(p));
             self.globals.fingerprints.insert(fol.clone(), fp);
@@ -324,6 +358,7 @@ impl Engine {
         self.logic.mounts.push(Mount {
             data: Arc::new(data),
             worlds: BTreeMap::new(),
+            extensions: BTreeMap::new(),
         });
         let declarations = self.emitted[start..]
             .iter()

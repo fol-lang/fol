@@ -1765,7 +1765,12 @@ fn type_node_with_expectation_inner(
             }
         }
         AstNode::QualifiedFunctionCall { path, args } => {
-            calls::type_qualified_function_call(typed, resolved, context, path, args)
+            match logic::relation_call(typed, resolved, node) {
+                Some((target, call_id, _)) => {
+                    logic::type_query(typed, resolved, context, target, args, call_id)
+                }
+                None => calls::type_qualified_function_call(typed, resolved, context, path, args),
+            }
         }
         AstNode::MethodCall {
             object,

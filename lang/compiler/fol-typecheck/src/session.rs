@@ -355,6 +355,87 @@ impl TypecheckSession {
         typed_symbol.is_channel_sender_capture = foreign_type.is_channel_sender_capture;
         typed_symbol.channel_receiver_params = foreign_type.channel_receiver_params.clone();
         typed_symbol.is_procedure = foreign_type.is_procedure;
+        self.import_mounted_relation(
+            typed,
+            foreign_package,
+            mounted_symbol_map,
+            imported_cache,
+            local_symbol_id,
+            provenance.foreign_symbol,
+        )
+    }
+
+    /// A mounted `log` keeps its signature, and a mounted `log` or `con`
+    /// relation records the relation of the dependency's table it stands for.
+    fn import_mounted_relation(
+        &mut self,
+        typed: &mut TypedProgram,
+        foreign_package: &TypedPackage,
+        mounted_symbol_map: &BTreeMap<(PackageIdentity, SymbolId), SymbolId>,
+        imported_cache: &mut BTreeMap<(PackageIdentity, CheckedTypeId), CheckedTypeId>,
+        local_symbol_id: SymbolId,
+        foreign_symbol: SymbolId,
+    ) -> Result<(), TypecheckError> {
+        let foreign = &foreign_package.program;
+        let signature = foreign.log_signature(foreign_symbol).cloned();
+        if let Some(signature) = &signature {
+            let mut params = Vec::with_capacity(signature.params.len());
+            for param in &signature.params {
+                let type_id = self.import_type_id(
+                    typed,
+                    &foreign_package.identity,
+                    foreign,
+                    param.type_id(),
+                    mounted_symbol_map,
+                    imported_cache,
+                )?;
+                let name = param.name().to_string();
+                params.push(match param {
+                    crate::logic::LogParam::Relation { .. } => crate::logic::LogParam::Relation {
+                        symbol: local_symbol_id,
+                        name,
+                        type_id,
+                    },
+                    crate::logic::LogParam::Column { .. } => crate::logic::LogParam::Column {
+                        symbol: local_symbol_id,
+                        name,
+                        type_id,
+                    },
+                });
+            }
+            let relation_type = self.import_type_id(
+                typed,
+                &foreign_package.identity,
+                foreign,
+                signature.relation_type,
+                mounted_symbol_map,
+                imported_cache,
+            )?;
+            typed.record_log_signature(
+                local_symbol_id,
+                crate::logic::LogSignature {
+                    name: signature.name.clone(),
+                    params,
+                    relation_type,
+                },
+            );
+        }
+        if let Some(relation) = foreign
+            .logic()
+            .and_then(|logic| logic.relation_of(foreign_symbol))
+        {
+            typed.record_imported_relation(
+                local_symbol_id,
+                crate::logic::ImportedRelation {
+                    package: foreign_package.identity.clone(),
+                    relation,
+                    rules: signature.is_some(),
+                    params: signature
+                        .as_ref()
+                        .map_or(0, |signature| signature.relation_params().count()),
+                },
+            );
+        }
         Ok(())
     }
 

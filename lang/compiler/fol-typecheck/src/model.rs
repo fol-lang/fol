@@ -345,6 +345,9 @@ pub struct TypedProgram {
     lin_types: std::collections::BTreeSet<CheckedTypeId>,
     /// The header of every exec `log`, by its routine symbol.
     log_signatures: BTreeMap<SymbolId, crate::logic::LogSignature>,
+    /// The dependency relation each mounted `log` or `con` relation stands
+    /// for, by its mounted symbol.
+    imported_relations: BTreeMap<SymbolId, crate::logic::ImportedRelation>,
     /// Relation queries from ordinary code, by call syntax.
     logic_queries: BTreeMap<SyntaxNodeId, crate::logic::TypedLogicQuery>,
     /// The package's rule sets as checked rule IR, once every clause checked.
@@ -1268,9 +1271,23 @@ impl TypedProgram {
             fin_types: std::collections::BTreeSet::new(),
             lin_types: std::collections::BTreeSet::new(),
             log_signatures: BTreeMap::new(),
+            imported_relations: BTreeMap::new(),
             logic_queries: BTreeMap::new(),
             logic: None,
         }
+    }
+
+    pub(crate) fn record_imported_relation(
+        &mut self,
+        symbol: SymbolId,
+        relation: crate::logic::ImportedRelation,
+    ) {
+        self.imported_relations.insert(symbol, relation);
+    }
+
+    /// The dependency relation a mounted `log` or `con` relation stands for.
+    pub fn imported_relation(&self, symbol: SymbolId) -> Option<&crate::logic::ImportedRelation> {
+        self.imported_relations.get(&symbol)
     }
 
     pub(crate) fn record_log_signature(
@@ -1309,8 +1326,8 @@ impl TypedProgram {
         self.logic = Some(logic);
     }
 
-    /// The package's rule sets as the checked rule IR (`fol_logic`), or
-    /// `None` when the package declares no exec `log`.
+    /// The package's rule sets and relation constants as the checked rule IR
+    /// (`fol_logic`), or `None` when the package declares neither.
     pub fn logic(&self) -> Option<&crate::logic::TypedLogic> {
         self.logic.as_ref()
     }

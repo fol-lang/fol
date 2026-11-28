@@ -127,7 +127,7 @@ pub fn record_qualified_function_call_reference(
         program,
         scope_id,
         path,
-        &[SymbolKind::Routine],
+        &[SymbolKind::Routine, SymbolKind::ValueBinding],
         "qualified callable routine",
         qualified_path_origin(program, path),
     )?;

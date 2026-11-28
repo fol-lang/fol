@@ -269,10 +269,44 @@ it as an inductive parameter, so a theorem about `reach` holds for every edge
 relation. Inside a clause, a relation argument names a relation parameter, a
 `con` relation, or a `log` without relation parameters.
 
+## Relations of other packages
+
+A rule reads the `log` and `con` relations a dependency exports through the
+dependency's namespace, and ordinary code queries them the same way:
+
+```text
+// graph/lib.fol
+con[exp] edge: rel[int, int] = { { 1, 2 }, { 2, 3 }, { 3, 4 } };
+
+log[exp] reach(a, b: int) = {
+    edge(a, b);
+    exi m: int, edge(a, m) and reach(m, b);
+};
+
+// app/src/main.fol
+use graph: loc = {"../../graph"};
+
+log far(a: int) = {
+    graph::reach(a, 4) and not graph::edge(a, 4);
+};
+
+pro[] main(): int = {
+    var pairs: rel[int, int] = graph::reach(_, _);
+    return pairs.len() - 6;
+};
+```
+
+A dependency never reads its dependents, so each package's strata are
+computed on their own, in dependency order. To the dependent's rules, a
+dependency's relation is an input fact base: a `con` relation's tuples, or the
+answers of the dependency's own compiled rules. A dependency's `log` that takes
+relation parameters is not read by a rule of another package; ordinary code
+queries it with its relation arguments.
+
 ## Evaluation
 
-- The checker lowers every exec `log` of a package into one checked rule IR,
-  the same IR the prover reads.
+- The checker lowers every exec `log` and every file-scope relation of a
+  package into one checked rule IR, the same IR the prover reads.
 - The backend emits typed Rust for each component of rule sets: one nested
   loop per clause plan, scanning or probing an index keyed by the bound
   columns, filtering, assigning, and antijoining for `not`.

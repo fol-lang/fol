@@ -460,6 +460,80 @@ fn negation_across_strata_reads_finished_relations() {
     assert_eq!(answer, rows(&[&[i(4)], &[i(5)]]));
 }
 
+#[test]
+fn an_imported_relation_is_an_input_fact_base_for_both_engines() {
+    let mut b = ProgramBuilder::new();
+    let edge = b.import("edge", &[("a", INT), ("b", INT)]);
+    let node = b.import("node", &[("n", INT)]);
+    let reach = b.rules("reach", &[("a", INT), ("b", INT)]);
+    let mut c = b.clause(reach);
+    let [x, y] = c.heads();
+    c.goal(edge, [x, y]);
+    b.add(c);
+    let mut c = b.clause(reach);
+    let [x, y] = c.heads();
+    let m = c.exi("m", INT);
+    c.goal(edge, [x, m]);
+    c.goal(reach, [m, y]);
+    b.add(c);
+    let sink = b.rules("sink", &[("n", INT)]);
+    let mut c = b.clause(sink);
+    let [n] = c.heads();
+    c.goal(node, [n]);
+    c.absent(edge, [Term::Var(n), Term::Wildcard]);
+    b.add(c);
+    let checked = check(&b.finish()).unwrap();
+    let functions = Functions::new();
+    let mut inputs = Inputs::new();
+    inputs.import(edge, [vec![i(1), i(2)], vec![i(2), i(3)]]);
+    inputs.import(node, (1..=3).map(|n| vec![i(n)]));
+    let roots = [Target::rel(reach), Target::rel(sink)];
+    let eval = evaluate(&checked, &inputs, &functions, &roots, provenance()).unwrap();
+    let database = reference::evaluate(&checked, &inputs, &functions, &roots).unwrap();
+    for root in &roots {
+        assert_eq!(eval.extension(root).unwrap(), &database[root]);
+    }
+    assert_eq!(eval.extension(&roots[0]).unwrap().len(), 3);
+    assert_eq!(
+        eval.extension(&roots[1]).unwrap(),
+        &BTreeSet::from([vec![i(3)]])
+    );
+
+    let Explanation::Holds {
+        derivation,
+        closed_world,
+    } = eval.explain(&roots[0], &[i(1), i(3)]).unwrap()
+    else {
+        panic!("1 reaches 3");
+    };
+    derivation
+        .verify(&checked, &inputs, &functions, &closed_world)
+        .expect("derivation verifies");
+    assert!(derivation
+        .nodes
+        .iter()
+        .any(|node| node.justification == Justification::Import));
+    let Explanation::Absent { closed_world } = eval.explain(&roots[1], &[i(1)]).unwrap() else {
+        panic!("1 has an outgoing edge");
+    };
+    closed_world
+        .verify_closed(&checked, &inputs, &functions)
+        .expect("the closed world holds the imported tuples");
+
+    let mut missing = Inputs::new();
+    missing.import(edge, [vec![i(1), i(2)]]);
+    assert!(matches!(
+        evaluate(&checked, &missing, &functions, &roots, provenance()),
+        Err(EvalError::BadInput(_))
+    ));
+    let mut misplaced = inputs.clone();
+    misplaced.import(reach, [vec![i(1), i(1)]]);
+    assert!(matches!(
+        evaluate(&checked, &misplaced, &functions, &roots, provenance()),
+        Err(EvalError::BadInput(_))
+    ));
+}
+
 fn edges_facts(b: &mut ProgramBuilder) -> RelId {
     b.facts(
         "edges",

@@ -211,11 +211,26 @@ fn lower_logic(
                 .unwrap_or_default()
         })
         .collect();
+    let imports = logic
+        .imports()
+        .iter()
+        .map(|(relation, imported)| {
+            (
+                *relation,
+                crate::LoweredLogicImport {
+                    package: imported.package.clone(),
+                    relation: imported.relation,
+                    rules: imported.rules,
+                },
+            )
+        })
+        .collect();
     Ok(crate::LoweredLogic {
         program: checked,
         strata,
         functions,
         namespaces,
+        imports,
     })
 }
 

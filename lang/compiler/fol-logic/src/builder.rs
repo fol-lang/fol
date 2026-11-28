@@ -64,6 +64,15 @@ impl ProgramBuilder {
         })
     }
 
+    /// Declares a relation of another package, read as an input fact base.
+    pub fn import(&mut self, name: &str, cols: &[(&str, ColumnType)]) -> RelId {
+        self.push(Relation {
+            name: name.to_string(),
+            columns: columns(cols),
+            kind: RelationKind::Import,
+        })
+    }
+
     /// Declares a rule set with no clauses yet.
     pub fn rules(&mut self, name: &str, cols: &[(&str, ColumnType)]) -> RelId {
         self.push(Relation {

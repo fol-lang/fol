@@ -203,6 +203,18 @@ pub struct LoweredLogic {
     pub functions: Vec<LoweredRoutineId>,
     /// The namespace each relation (`RelId`) is declared in, `::`-separated.
     pub namespaces: Vec<String>,
+    /// The dependency relation each imported relation reads.
+    pub imports: BTreeMap<fol_logic::RelId, LoweredLogicImport>,
+}
+
+/// A relation of a dependency that a rule reads: the dependency, and the
+/// relation in its table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoweredLogicImport {
+    pub package: PackageIdentity,
+    pub relation: fol_logic::RelId,
+    /// The relation is a rule set, not a fact base.
+    pub rules: bool,
 }
 
 /// One component of rule sets, evaluated to a fixpoint as a unit.

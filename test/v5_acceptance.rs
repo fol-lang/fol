@@ -12,7 +12,9 @@
 //! and its `main`, which checks every answer it queries, exits with the named
 //! status; each logic reject program reports its Q-code and no other code. Each
 //! proof accept program checks, and each proof reject program fails with its
-//! V-code.
+//! V-code. A subdirectory of `test/logic/accept` is one program over packages:
+//! its `main.fol` and one `loc` package per subdirectory of its own. A
+//! subdirectory of `test/proof/accept` is a package a proof program imports.
 
 use std::path::{Path, PathBuf};
 
@@ -86,15 +88,45 @@ fn diagnostic_codes(path: &Path) -> Vec<String> {
 
 const BUILD_FOL: &str = "pro[] build(): non = {\n    var build = .build();\n    build.meta({ name = \"acceptance\", version = \"0.1.0\" });\n    var graph = build.graph();\n    var app = graph.add_exe({ name = \"acceptance\", root = \"src/main.fol\", fol_model = \"memo\" });\n    graph.install(app);\n    graph.add_run(app);\n    return;\n};\n";
 
+/// Every subdirectory of `dir`.
+fn fixture_dirs(dir: &Path) -> Vec<PathBuf> {
+    let mut found: Vec<PathBuf> = std::fs::read_dir(dir)
+        .unwrap_or_else(|error| panic!("{} should be readable: {error}", dir.display()))
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    found.sort();
+    found
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).expect("a copy target should be creatable");
+    for entry in std::fs::read_dir(from).expect("a fixture directory reads").flatten() {
+        let path = entry.path();
+        let target = to.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir(&path, &target);
+        } else {
+            std::fs::copy(&path, &target).expect("a fixture file copies");
+        }
+    }
+}
+
 /// Builds `program` as the root of a fresh memo package and runs it, returning
-/// its exit status.
-fn build_and_run(program: &Path) -> i32 {
+/// its exit status. Each directory in `packages` is copied beside the package
+/// root, where a `loc` import of `../../<name>` finds it.
+fn build_and_run(program: &Path, packages: &[PathBuf]) -> i32 {
     let fixture = fol_testkit::TempFixture::new("fol_v5_logic_accept");
     let root = fixture.path().join("acceptance");
     std::fs::create_dir_all(root.join("src")).expect("package root should be creatable");
     std::fs::create_dir_all(root.join(".git")).expect("workspace marker should be creatable");
     std::fs::write(root.join("build.fol"), BUILD_FOL).expect("build.fol should write");
     std::fs::copy(program, root.join("src/main.fol")).expect("program should copy");
+    for package in packages {
+        let name = package.file_name().expect("a package directory has a name");
+        copy_dir(package, &fixture.path().join(name));
+    }
     let build = std::process::Command::new(env!("CARGO_BIN_EXE_folc"))
         .args(["code", "build"])
         .current_dir(&root)
@@ -132,10 +164,38 @@ fn logic_acceptance_programs_answer_their_queries() {
             path.display()
         );
         assert_eq!(
-            build_and_run(&path),
+            build_and_run(&path, &[]),
             status,
             "{} exits with the number of wrong answers; expected {status}",
             path.display()
+        );
+    }
+}
+
+/// A directory under `test/logic/accept` is a program over packages: its
+/// `main.fol` names its outcome and imports each subdirectory as a `loc`
+/// package. It checks and runs as part of building.
+#[test]
+fn logic_acceptance_programs_over_packages_answer_their_queries() {
+    let found = fixture_dirs(&repo_root().join("test/logic/accept"));
+    assert!(
+        !found.is_empty(),
+        "test/logic/accept holds a program over packages"
+    );
+    for dir in found {
+        let main = dir.join("main.fol");
+        let source = std::fs::read_to_string(&main)
+            .unwrap_or_else(|error| panic!("{} should be readable: {error}", main.display()));
+        let Some(Expect::Exit(status)) = expectation(&source) else {
+            panic!("{} must open with `// expect: exit N`", main.display());
+        };
+        let packages = fixture_dirs(&dir);
+        assert!(!packages.is_empty(), "{} imports no package", dir.display());
+        assert_eq!(
+            build_and_run(&main, &packages),
+            status,
+            "{} exits with the number of wrong answers; expected {status}",
+            main.display()
         );
     }
 }

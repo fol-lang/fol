@@ -62,9 +62,51 @@ pub(crate) fn relation_call_target(
     resolved: &ResolvedProgram,
     syntax_id: Option<SyntaxNodeId>,
 ) -> Option<LogicTarget> {
-    let symbol = resolved
-        .reference_at(syntax_id?, ReferenceKind::FunctionCall)?
-        .resolved?;
+    relation_reference_target(typed, resolved, syntax_id?, ReferenceKind::FunctionCall)
+}
+
+/// The relation a plain or qualified call names, with the call's syntax id
+/// and arguments.
+pub(crate) fn relation_call<'n>(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    node: &'n AstNode,
+) -> Option<(LogicTarget, SyntaxNodeId, &'n [AstNode])> {
+    let (syntax_id, kind, args) = match strip_comments(node) {
+        AstNode::FunctionCall {
+            surface: CallSurface::Plain,
+            syntax_id: Some(syntax_id),
+            args,
+            ..
+        } => (*syntax_id, ReferenceKind::FunctionCall, args.as_slice()),
+        AstNode::QualifiedFunctionCall { path, args } => (
+            path.syntax_id()?,
+            ReferenceKind::QualifiedFunctionCall,
+            args.as_slice(),
+        ),
+        _ => return None,
+    };
+    relation_reference_target(typed, resolved, syntax_id, kind).map(|target| (target, syntax_id, args))
+}
+
+/// Where a call starts: the path of a qualified call, else the node.
+pub(crate) fn call_origin(resolved: &ResolvedProgram, node: &AstNode) -> Option<SyntaxOrigin> {
+    match strip_comments(node) {
+        AstNode::QualifiedFunctionCall { path, .. } => path
+            .syntax_id()
+            .and_then(|id| origin_for(resolved, id))
+            .or_else(|| node_origin(resolved, node)),
+        other => node_origin(resolved, other),
+    }
+}
+
+fn relation_reference_target(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    syntax_id: SyntaxNodeId,
+    kind: ReferenceKind,
+) -> Option<LogicTarget> {
+    let symbol = resolved.reference_at(syntax_id, kind)?.resolved?;
     if typed.log_signature(symbol).is_some() {
         return Some(LogicTarget::Rules(symbol));
     }
@@ -218,10 +260,9 @@ fn clause_operand_type(
         strip_comments(arg),
         AstNode::FunctionCall {
             surface: CallSurface::Plain,
-            syntax_id,
             ..
-        } if relation_call_target(typed, resolved, *syntax_id).is_none()
-    );
+        }
+    ) && relation_call(typed, resolved, arg).is_none();
     match typed.type_table().get(actual) {
         Some(CheckedType::Optional { inner }) if calls_fun => apparent_type_id(typed, *inner),
         _ => Ok(actual),
@@ -446,15 +487,12 @@ fn type_formula(
                 }
             ),
         )),
-        AstNode::FunctionCall {
-            surface: CallSurface::Plain,
-            syntax_id,
-            args,
-            ..
-        } if relation_call_target(typed, resolved, *syntax_id).is_some() => {
-            let target = relation_call_target(typed, resolved, *syntax_id)
-                .expect("checked by the guard");
-            type_goal(typed, resolved, context, target, args, *syntax_id, node)
+        AstNode::FunctionCall { .. } | AstNode::QualifiedFunctionCall { .. }
+            if relation_call(typed, resolved, node).is_some() =>
+        {
+            let (target, syntax_id, args) =
+                relation_call(typed, resolved, node).expect("checked by the guard");
+            type_goal(typed, resolved, context, target, args, Some(syntax_id), node)
         }
         AstNode::BinaryOp {
             op:
@@ -574,7 +612,7 @@ fn type_goal(
     syntax_id: Option<SyntaxNodeId>,
     node: &AstNode,
 ) -> Result<(), TypecheckError> {
-    let origin = node_origin(resolved, node);
+    let origin = call_origin(resolved, node);
     if let LogicTarget::Value(symbol) = target {
         check_goal_value(resolved, symbol, origin.clone())?;
     }
@@ -605,8 +643,9 @@ fn type_goal(
     Ok(())
 }
 
-/// A relation goal reads a relation parameter or an immutable global; a
-/// mutable relation reaches a rule only as an argument.
+/// A relation goal reads a relation parameter or an immutable global, of
+/// this package or a dependency; a mutable relation reaches a rule only as an
+/// argument.
 fn check_goal_value(
     resolved: &ResolvedProgram,
     symbol: SymbolId,
@@ -615,22 +654,31 @@ fn check_goal_value(
     let Some(resolved_symbol) = resolved.symbol(symbol) else {
         return Ok(());
     };
-    if resolved_symbol.kind == SymbolKind::ValueBinding
-        && (resolved_symbol.is_mutable || resolved_symbol.mounted_from.is_some())
-    {
+    if resolved_symbol.kind == SymbolKind::ValueBinding && resolved_symbol.is_mutable {
         let name = &resolved_symbol.name;
-        let reason = if resolved_symbol.is_mutable {
-            format!("'{name}' is mutable, and a rule never reads ambient mutable state")
-        } else {
-            format!("'{name}' belongs to another package")
-        };
         return Err(located(
             TypecheckErrorKind::InvalidInput,
-            format!("{reason}; pass it to the 'log' as a relation parameter instead"),
+            format!("'{name}' is mutable, and a rule never reads ambient mutable state; pass it to the 'log' as a relation parameter instead"),
             origin,
         ));
     }
     Ok(())
+}
+
+/// The syntax id, spelling, and reference kind of a plain or qualified name.
+pub(crate) fn relation_name(node: &AstNode) -> Option<(SyntaxNodeId, String, ReferenceKind)> {
+    match strip_comments(node) {
+        AstNode::Identifier {
+            syntax_id: Some(syntax_id),
+            name,
+        } => Some((*syntax_id, name.clone(), ReferenceKind::Identifier)),
+        AstNode::QualifiedIdentifier { path } => Some((
+            path.syntax_id()?,
+            path.joined(),
+            ReferenceKind::QualifiedIdentifier,
+        )),
+        _ => None,
+    }
 }
 
 /// A relation argument inside a clause names a relation parameter, an
@@ -644,11 +692,7 @@ fn type_relation_argument(
     expected: CheckedTypeId,
 ) -> Result<(), TypecheckError> {
     let origin = node_origin(resolved, arg);
-    let AstNode::Identifier {
-        syntax_id: Some(syntax_id),
-        name,
-    } = strip_comments(arg)
-    else {
+    let Some((syntax_id, name, kind)) = relation_name(arg) else {
         return Err(outside_datalog(
             resolved,
             arg,
@@ -656,7 +700,7 @@ fn type_relation_argument(
         ));
     };
     let symbol = resolved
-        .reference_at(*syntax_id, ReferenceKind::Identifier)
+        .reference_at(syntax_id, kind)
         .and_then(|reference| reference.resolved)
         .ok_or_else(|| {
             located(
@@ -697,6 +741,6 @@ fn type_relation_argument(
         format!("relation argument '{name}' of '{callee}'"),
         origin,
     )?;
-    typed.record_node_type(*syntax_id, context.source_unit_id, actual)?;
+    typed.record_node_type(syntax_id, context.source_unit_id, actual)?;
     Ok(())
 }

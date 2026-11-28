@@ -188,6 +188,13 @@ pub fn program(program: &Program) -> String {
                 ));
             }
             RelationKind::Param { .. } => {}
+            RelationKind::Import => {
+                out.push_str(&format!(
+                    "con {}: rel[{}] = <imported>;\n",
+                    relation.name,
+                    columns.join(", ")
+                ));
+            }
             RelationKind::Rules(rules) => {
                 let params: Vec<String> = rules
                     .params

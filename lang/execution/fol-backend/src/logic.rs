@@ -13,6 +13,9 @@
 //!   undefined, like overflowing clause arithmetic, and so is a `nil` of a
 //!   `fun` returning `opt[T]`.
 //! - `relation_<R>(params)`: one rule set's answers, what a query reads.
+//!
+//! A relation of a dependency reads the dependency's `facts_<R>()` or
+//! `relation_<R>()`.
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -445,6 +448,8 @@ enum Source {
     /// Relation parameter `slot` of the component.
     Param(usize),
     Facts(RelId),
+    /// A relation of a dependency, from the dependency's table.
+    Import(RelId),
     /// A rule set without relation parameters, from its cached component.
     Cached(RelId),
     /// A rule set in another component, instantiated with these sources.
@@ -527,6 +532,7 @@ impl<'a> ComponentEmitter<'a> {
         }
         match &program.relation(relation).kind {
             RelationKind::Facts(_) => Ok(Source::Facts(relation)),
+            RelationKind::Import => Ok(Source::Import(relation)),
             RelationKind::Param { .. } => program
                 .relation(owner)
                 .params()
@@ -553,6 +559,19 @@ impl<'a> ComponentEmitter<'a> {
         let expr = match source {
             Source::Param(slot) => format!("p{slot}"),
             Source::Facts(relation) => format!("facts_{}()", relation.0),
+            Source::Import(relation) => {
+                let import = self
+                    .logic
+                    .imports
+                    .get(relation)
+                    .ok_or_else(|| invalid("an imported relation names no dependency relation"))?;
+                format!(
+                    "{}::{}_{}()",
+                    logic_module_path(&import.package),
+                    if import.rules { "relation" } else { "facts" },
+                    import.relation.0
+                )
+            }
             Source::Cached(relation) => format!("relation_{}()", relation.0),
             Source::Instance(relation, args) => {
                 let component = self
@@ -1122,6 +1141,7 @@ mod tests {
             namespaces: vec![String::new(); checked.program().relations.len()],
             program: checked,
             functions: Vec::new(),
+            imports: BTreeMap::new(),
         }
     }
 

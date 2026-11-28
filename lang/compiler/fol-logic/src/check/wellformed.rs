@@ -58,6 +58,7 @@ pub(crate) fn check(program: &Program) -> Vec<CheckError> {
         }
         match &relation.kind {
             RelationKind::Facts(tuples) => check_facts(&mut sink, id, relation, tuples),
+            RelationKind::Import => {}
             RelationKind::Param { owner } => check_param(&mut sink, id, *owner),
             RelationKind::Rules(rules) => {
                 check_params(&mut sink, id, rules);

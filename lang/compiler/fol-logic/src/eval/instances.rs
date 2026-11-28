@@ -99,6 +99,31 @@ impl InstanceGraph {
                 }
             }
         }
+        for (relation, tuples) in &inputs.imports {
+            let Some(rel) = program.relations.get(relation.index()) else {
+                return Err(EvalError::BadInput(format!(
+                    "tuples were supplied for unknown relation {}",
+                    relation.0
+                )));
+            };
+            if rel.kind != RelationKind::Import {
+                return Err(EvalError::BadInput(format!(
+                    "tuples were supplied for `{}`, which is not imported",
+                    rel.name
+                )));
+            }
+            let columns = rel.column_types();
+            for tuple in tuples {
+                let fits = tuple.len() == columns.len()
+                    && columns.iter().zip(tuple).all(|(ty, value)| ty.admits(value));
+                if !fits {
+                    return Err(EvalError::BadInput(format!(
+                        "the imported relation `{}` holds {tuple:?}, outside its columns {columns:?}",
+                        rel.name
+                    )));
+                }
+            }
+        }
         let mut graph = Self {
             nodes: Vec::new(),
             index: BTreeMap::new(),
@@ -135,6 +160,17 @@ impl InstanceGraph {
             }
             cursor += 1;
         }
+        for target in &graph.nodes {
+            if let Target::Rel { relation, .. } = target {
+                let rel = program.relation(*relation);
+                if rel.kind == RelationKind::Import && !inputs.imports.contains_key(relation) {
+                    return Err(EvalError::BadInput(format!(
+                        "no tuples were supplied for the imported relation `{}`",
+                        rel.name
+                    )));
+                }
+            }
+        }
         Ok(graph)
     }
 
@@ -150,12 +186,14 @@ impl InstanceGraph {
         node
     }
 
-    /// The literal extension of an input or fact base; empty for rule sets.
+    /// The literal extension of an input, a fact base, or an imported
+    /// relation; empty for rule sets.
     pub fn base(&self, program: &Program, inputs: &Inputs, node: usize) -> BTreeSet<Tuple> {
         match &self.nodes[node] {
             Target::Input(index) => inputs.relations[*index].tuples.clone(),
             Target::Rel { relation, .. } => match &program.relation(*relation).kind {
                 RelationKind::Facts(tuples) => tuples.iter().cloned().collect(),
+                RelationKind::Import => inputs.imports.get(relation).cloned().unwrap_or_default(),
                 _ => BTreeSet::new(),
             },
         }

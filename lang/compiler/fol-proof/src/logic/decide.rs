@@ -1,13 +1,20 @@
 //! `evl` on ground queries of mounted rule sets: the engine answers, and the
 //! answer comes back as a `Decidable` instance whose proof the kernel checks.
 //! A relation literal passed to a relation parameter reaches the engine as
-//! the input relation of its table's index.
+//! the input relation of its table's index, and a relation of a dependency
+//! as an imported relation, its extension evaluated in the dependency's
+//! mount.
+
+use std::collections::BTreeSet;
+use std::sync::Arc;
 
 use fol_kernel::ExprId;
-use fol_logic::{ColumnType, EvalOptions, Evaluation, Inputs, Target, Value};
+use fol_logic::{
+    ColumnType, EvalOptions, Evaluation, Inputs, RelId, RelationKind, Target, Tuple, Value,
+};
 
 use super::proof::Prover;
-use super::MountData;
+use super::{MountData, RelNames};
 use crate::engine::{Engine, Fail, FR};
 
 /// The most tuples one `evl` call lets the engine derive.
@@ -109,6 +116,7 @@ impl Engine {
                 None => inputs.add(t.fin.cols.clone(), std::iter::empty()),
             };
         }
+        self.supply_imports(&data, &mut inputs)?;
         let options = EvalOptions {
             provenance: true,
             fuel: Some(self.fuel.left.min(ENGINE_FUEL)),
@@ -153,5 +161,70 @@ impl Engine {
         let n = self.k.store.name_append(decidable, "isFalse");
         let c = self.cnst(n, &[]);
         Ok(Some(self.app(c, &[p, proof])))
+    }
+
+    /// Supplies the extension of every relation of a dependency that `data`
+    /// imports.
+    fn supply_imports(&mut self, data: &MountData, inputs: &mut Inputs) -> FR<()> {
+        for (i, names) in data.rels.iter().enumerate() {
+            if let RelNames::Import { mount, rel, .. } = names {
+                let tuples = self.import_extension(*mount, *rel)?;
+                inputs.import(RelId(i as u32), tuples.iter().cloned());
+            }
+        }
+        Ok(())
+    }
+
+    /// The extension of relation `rel` of mount `mount`.
+    fn import_extension(&mut self, mount: usize, rel: RelId) -> FR<Arc<BTreeSet<Tuple>>> {
+        if let Some(known) = self.logic.mounts[mount].extensions.get(&rel) {
+            return Ok(known.clone());
+        }
+        let data = self.logic.mounts[mount].data.clone();
+        let tuples = match (&data.rels[rel.index()], &data.checked.program().relation(rel).kind) {
+            (_, RelationKind::Facts(tuples)) => tuples.iter().cloned().collect(),
+            (RelNames::Import { mount, rel, .. }, _) => (*self.import_extension(*mount, *rel)?).clone(),
+            _ => {
+                let target = Target::rel(rel);
+                self.with_prover(mount, std::slice::from_ref(&target), |_, pv| {
+                    pv.eval
+                        .extension(&target)
+                        .cloned()
+                        .map_err(|e| Fail::msg(format!("the logic engine failed: {e}")))
+                })?
+            }
+        };
+        let tuples = Arc::new(tuples);
+        self.logic.mounts[mount]
+            .extensions
+            .insert(rel, tuples.clone());
+        Ok(tuples)
+    }
+
+    /// Runs `f` with a prover over the evaluation of `roots` in mount `mount`.
+    pub(crate) fn with_prover<T>(
+        &mut self,
+        mount: usize,
+        roots: &[Target],
+        f: impl FnOnce(&mut Engine, &Prover) -> FR<T>,
+    ) -> FR<T> {
+        let data = self.logic.mounts[mount].data.clone();
+        let functions = (data.engine)();
+        let mut inputs = Inputs::new();
+        self.supply_imports(&data, &mut inputs)?;
+        let options = EvalOptions {
+            provenance: true,
+            fuel: Some(self.fuel.left.min(ENGINE_FUEL)),
+        };
+        let eval = Evaluation::run(&data.checked, &inputs, &functions, roots, options)
+            .map_err(|e| Fail::msg(format!("the logic engine failed: {e}")))?;
+        let pv = Prover {
+            mount,
+            data: &data,
+            eval: &eval,
+            functions: &functions,
+            tables: &[],
+        };
+        f(self, &pv)
     }
 }

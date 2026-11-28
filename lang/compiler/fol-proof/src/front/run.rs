@@ -263,8 +263,7 @@ fn logic_refusal(
         let reason = match logic.refused.get(&rel) {
             Some(r) => r.clone(),
             None if !lowered => "its package was not lowered".to_string(),
-            None => "no rule program holds it: its package declares no exec `log`, or its \
-                     value is not a relation literal of constants"
+            None => "no rule program holds it: its value is not a relation literal of constants"
                 .to_string(),
         };
         return Some(ProofError {

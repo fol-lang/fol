@@ -15,6 +15,9 @@
 //! - A relation literal passed to a relation parameter is an anonymous fact
 //!   table, declared as a `con` relation is; the engine reads it as an input
 //!   relation.
+//! - A relation of a dependency is the dependency's own predicate, mounted
+//!   first; the engine reads its extension as an input, and its tuples and
+//!   closed world come from the dependency's mount.
 //!
 //! Column models: `int` of every width is `big`, `bol` is `Bool`, `chr` is
 //! `Char`, `str` is `String`; tuples are nested pairs, `rel::Unit` when empty.
@@ -28,7 +31,7 @@ mod proof;
 mod surface;
 mod translate;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use fol_kernel::hash::FxMap;
@@ -101,12 +104,21 @@ pub(crate) enum RelNames {
         column_params: usize,
     },
     Param,
+    /// A relation of a dependency: relation `rel` of mount `mount`, whose
+    /// predicate is `pred`.
+    Import {
+        pred: NameId,
+        mount: usize,
+        rel: RelId,
+    },
 }
 
 impl RelNames {
     pub(crate) fn pred(&self) -> Option<NameId> {
         match self {
-            RelNames::Facts { pred, .. } | RelNames::Rules { pred, .. } => Some(*pred),
+            RelNames::Facts { pred, .. }
+            | RelNames::Rules { pred, .. }
+            | RelNames::Import { pred, .. } => Some(*pred),
             RelNames::Param => None,
         }
     }
@@ -149,6 +161,8 @@ pub struct Mount {
     pub(crate) data: Arc<MountData>,
     /// By engine target and the kernel predicates of its parameters.
     pub(crate) worlds: BTreeMap<(Target, Vec<ExprId>), World>,
+    /// The extensions of relations a dependent mount imports.
+    pub(crate) extensions: BTreeMap<RelId, Arc<BTreeSet<Tuple>>>,
 }
 
 /// A relation literal of a proposition: an anonymous fact table, declared

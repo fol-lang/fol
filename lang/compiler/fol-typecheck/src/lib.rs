@@ -34,7 +34,9 @@ pub use editor::{
 pub use errors::{TypecheckError, TypecheckErrorKind};
 pub use exprs::helpers::{float_width_of, int_width_of};
 pub use fol_parser::ast::ParsedSourceUnitKind;
-pub use logic::{LogParam, LogSignature, LogicTarget, QueryArg, TypedLogic, TypedLogicQuery};
+pub use logic::{
+    ImportedRelation, LogParam, LogSignature, LogicTarget, QueryArg, TypedLogic, TypedLogicQuery,
+};
 pub use model::{
     ActiveMutexGuard, EntryVariantLayout, RecordFieldLayout, RecoverableCallEffect,
     TypedConformance, TypedConformanceClaim, TypedExportMount, TypedNode, TypedPackage,

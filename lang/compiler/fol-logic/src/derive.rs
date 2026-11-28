@@ -34,6 +34,8 @@ pub enum Justification {
     Fact { index: usize },
     /// A tuple of a caller-supplied input relation.
     Input,
+    /// A tuple of an imported relation, as supplied.
+    Import,
     /// Clause `clause` of the target's rule set, with a value for every
     /// clause variable and one premise per body literal, in body order.
     Clause {
@@ -162,6 +164,21 @@ impl Derivation {
                         return fail("not in the input");
                     }
                 }
+                Justification::Import => {
+                    let Target::Rel { relation, .. } = &node.target else {
+                        return fail("an input is not an imported relation");
+                    };
+                    if program.relation(*relation).kind != RelationKind::Import {
+                        return fail("not an imported relation");
+                    }
+                    let present = inputs
+                        .imports
+                        .get(relation)
+                        .is_some_and(|tuples| tuples.contains(&node.tuple));
+                    if !present {
+                        return fail("not among the imported tuples");
+                    }
+                }
                 Justification::Clause {
                     clause,
                     bindings,
@@ -249,8 +266,9 @@ impl ClosedWorld {
         self.relations.get(target).map(Vec::as_slice)
     }
 
-    /// Checks that the closed world is closed: inputs and fact bases are
-    /// exactly their literals, every dependency of a rule set is present, and
+    /// Checks that the closed world is closed: inputs, fact bases, and
+    /// imported relations are exactly their tuples, every dependency of a rule
+    /// set is present, and
     /// no clause derives a tuple outside its relation's extension. With the
     /// extensions of negated relations derivable, this bounds each rule set's
     /// least fixpoint by its listed extension.
@@ -280,6 +298,13 @@ impl ClosedWorld {
                 ),
                 Target::Rel { relation, .. } => match &program.relation(*relation).kind {
                     RelationKind::Facts(tuples) => Some(tuples.iter().cloned().collect()),
+                    RelationKind::Import => Some(
+                        inputs
+                            .imports
+                            .get(relation)
+                            .cloned()
+                            .ok_or_else(|| format!("{name}: no imported tuples"))?,
+                    ),
                     _ => None,
                 },
             };
@@ -377,7 +402,8 @@ impl Evaluation<'_> {
                                 .position(|fact| *fact == tuple)
                                 .expect("fact-base tuples come from the literal"),
                         },
-                        _ => unreachable!("leaves are inputs or fact bases"),
+                        RelationKind::Import => Justification::Import,
+                        _ => unreachable!("leaves are inputs, fact bases, or imports"),
                     },
                 };
                 ids.insert((node, tuple.clone()), nodes.len());

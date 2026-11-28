@@ -216,6 +216,9 @@ pub enum RelationKind {
     Param { owner: RelId },
     /// A rule set (`log`).
     Rules(Rules),
+    /// A relation another package declares, read as an input fact base
+    /// whose tuples the caller supplies in [`crate::Inputs::imports`].
+    Import,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

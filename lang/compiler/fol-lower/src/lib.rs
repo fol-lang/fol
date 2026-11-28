@@ -28,7 +28,8 @@ pub use ids::{
 };
 pub use model::{
     LoweredConformance, LoweredEntryCandidate, LoweredExportMount, LoweredFieldLayout,
-    LoweredGlobal, LoweredGlobalInit, LoweredLogic, LoweredLogicStratum, LoweredPackage,
+    LoweredGlobal, LoweredGlobalInit, LoweredLogic, LoweredLogicImport, LoweredLogicStratum,
+    LoweredPackage,
     LoweredRecoverableAbi, LoweredSourceMap, LoweredSourceMapEntry, LoweredSourceSymbol,
     LoweredSourceUnit, LoweredStandard, LoweredStandardRoutine, LoweredSymbolOwnership,
     LoweredTypeDecl, LoweredTypeDeclKind, LoweredVariantLayout, LoweredWorkspace,

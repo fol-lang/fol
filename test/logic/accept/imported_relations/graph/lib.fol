@@ -1,0 +1,6 @@
+con[exp] edge: rel[int, int] = { { 1, 2 }, { 2, 3 }, { 3, 4 } };
+
+log[exp] reach(a, b: int) = {
+    edge(a, b);
+    exi m: int, edge(a, m) and reach(m, b);
+};

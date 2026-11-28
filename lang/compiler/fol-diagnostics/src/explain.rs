@@ -971,8 +971,7 @@ static REGISTRY: &[Explanation] = &[
          message names the first construct that stops it: a `pro` or an effect, `flt`,\n\
          an integer width other than 64, recursion, or a `loop` without a measure.\n\
          The same code marks a theorem over an exec `log` or `con` relation the prover\n\
-         cannot read: a clause calls a `fun` that is not reflectable, or no rule\n\
-         program holds the relation because its package declares no exec `log`.\n\n\
+         cannot read, because a clause calls a `fun` that is not reflectable.\n\n\
          Failing:\n\
          \x20   fun[] count(n: int): int = { var[mut] i: int = 0; loop(i < n) { i = i + 1; }; return i; };\n\
          \x20   thm three: count(3) == 3 = prf { evl; };\n\n\
@@ -981,8 +980,7 @@ static REGISTRY: &[Explanation] = &[
          \x20   thm three: count(3) == 3 = prf { evl; };\n\n\
          How to fix:\n\
          - give every loop a `[dec = m]` measure into `nat` that falls each iteration\n\
-         - write the recursion as a `loop`, or state the property over a `fun[gho]`\n\
-         - state facts a theorem names next to an exec `log` of the same package"
+         - write the recursion as a `loop`, or state the property over a `fun[gho]`"
     ),
     explanation!(
         "V1004",
