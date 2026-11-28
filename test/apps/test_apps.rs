@@ -1836,6 +1836,14 @@ fn integer_literals_hold_each_width_edge_at_run_time() {
 }
 
 #[test]
+fn sized_widths_divide_and_take_remainders_at_run_time() {
+    let fixture = fixture_root("width_division");
+
+    let run_output = compile_and_run_app(&fixture);
+    assert_exit_code(&run_output, 6);
+}
+
+#[test]
 fn a_generic_routine_over_a_pointer_target_compiles_and_runs() {
     let fixture = fixture_root("generic_pointer_target");
 

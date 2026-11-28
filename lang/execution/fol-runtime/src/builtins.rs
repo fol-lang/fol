@@ -396,22 +396,49 @@ pub fn is_inf(value: crate::value::FolFloat) -> crate::value::FolBool {
 /// Integer division with the documented fault semantics (arithmetics
 /// chapter): division by zero faults instead of surfacing a raw Rust panic
 /// that points into generated code.
-pub fn div_int(left: FolInt, right: FolInt) -> FolInt {
-    match left.checked_div(right) {
+pub fn div_int<T: FolDivide>(left: T, right: T) -> T {
+    match left.checked_quotient(right) {
         Some(value) => value,
-        None if right == 0 => panic!("fol runtime fault: division by zero"),
+        None if right.is_zero() => panic!("fol runtime fault: division by zero"),
         None => panic!("fol runtime fault: integer division overflowed"),
     }
 }
 
 /// Integer remainder; same fault presentation as [`div_int`].
-pub fn mod_int(left: FolInt, right: FolInt) -> FolInt {
-    match left.checked_rem(right) {
+pub fn mod_int<T: FolDivide>(left: T, right: T) -> T {
+    match left.checked_remainder(right) {
         Some(value) => value,
-        None if right == 0 => panic!("fol runtime fault: modulo by zero"),
+        None if right.is_zero() => panic!("fol runtime fault: modulo by zero"),
         None => panic!("fol runtime fault: integer remainder overflowed"),
     }
 }
+
+/// Checked quotient and remainder at every integer width FOL can spell.
+pub trait FolDivide: Copy {
+    fn checked_quotient(self, right: Self) -> Option<Self>;
+    fn checked_remainder(self, right: Self) -> Option<Self>;
+    fn is_zero(self) -> bool;
+}
+
+macro_rules! divide_checked {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl FolDivide for $ty {
+                fn checked_quotient(self, right: Self) -> Option<Self> {
+                    self.checked_div(right)
+                }
+                fn checked_remainder(self, right: Self) -> Option<Self> {
+                    self.checked_rem(right)
+                }
+                fn is_zero(self) -> bool {
+                    self == 0
+                }
+            }
+        )*
+    };
+}
+
+divide_checked!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
 
 pub fn module_name() -> &'static str {
     "builtins"
@@ -458,5 +485,34 @@ mod tests {
         assert_eq!(len(&sequence), 4);
         assert_eq!(len(&set), 3);
         assert_eq!(len(&map), 2);
+    }
+
+    #[test]
+    fn division_and_remainder_work_at_every_width() {
+        use super::{div_int, mod_int};
+        assert_eq!(div_int(100i8, 2), 50);
+        assert_eq!(mod_int(-7i8, 3), -1);
+        assert_eq!(mod_int(30u16, 7), 2);
+        assert_eq!(div_int(i128::MAX, 2), i128::MAX / 2);
+        assert_eq!(div_int(u128::MAX, 3), u128::MAX / 3);
+        assert_eq!(div_int(-9i64, 2), -4);
+    }
+
+    #[test]
+    #[should_panic(expected = "fol runtime fault: division by zero")]
+    fn a_zero_divisor_faults_at_a_sized_width() {
+        super::div_int(7u16, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "fol runtime fault: integer division overflowed")]
+    fn the_lowest_value_over_minus_one_faults_at_a_sized_width() {
+        super::div_int(i8::MIN, -1);
+    }
+
+    #[test]
+    #[should_panic(expected = "fol runtime fault: modulo by zero")]
+    fn a_zero_modulus_faults_at_a_sized_width() {
+        super::mod_int(5u8, 0);
     }
 }
