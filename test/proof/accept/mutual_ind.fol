@@ -1,0 +1,39 @@
+// expect: check
+// Induction over a mutual block: `ind` on `even` reaches `odd`, so it takes
+// a motive for `odd` by name and proves one case per constructor of both.
+// An arm names another member's constructor by its path.
+
+con succ: rel[int, int] = { { 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 4 } };
+con start: rel[int] = { 0 };
+
+log even(n: int) = {
+    zero => start(n);
+    step => exi m: int, succ(m, n) and odd(m);
+};
+
+log odd(n: int) = {
+    step => exi m: int, succ(m, n) and even(m);
+};
+
+log chain(n: int) = {
+    base => start(n);
+    link => exi m: int, succ(m, n) and chain(m);
+};
+
+thm even_chain(n: big): even(n) -> chain(n) = prf {
+    fix h;
+    ind h, odd = fun(k: big): prp => chain(k) {
+        is zero(k, s) -> { qed chain::base(k, s); };
+        is even::step(k, m, s, o, ih) -> { qed chain::link(k, m, s, ih); };
+        is odd::step(k, m, s, e, ih) -> { qed chain::link(k, m, s, ih); };
+    };
+};
+
+thm odd_chain(n: big): odd(n) -> chain(n) = prf {
+    fix h;
+    ind h, even = fun(k: big): prp => chain(k), odd = fun(k: big): prp => chain(k) {
+        is zero(k, s) -> { qed chain::base(k, s); };
+        is even::step(k, m, s, o, ih) -> { qed chain::link(k, m, s, ih); };
+        is odd::step(k, m, s, e, ih) -> { qed chain::link(k, m, s, ih); };
+    };
+};

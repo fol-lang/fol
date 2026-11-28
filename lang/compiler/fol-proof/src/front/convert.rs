@@ -614,6 +614,43 @@ impl<'a> Converter<'a> {
                     if span.is_empty() { fb } else { span },
                 )
             }
+            AstNode::AnonymousFun {
+                syntax_id,
+                params,
+                return_type,
+                body,
+                ..
+            } => {
+                let span = self.span_or(*syntax_id, fb);
+                let binders = self
+                    .params(params, span)?
+                    .into_iter()
+                    .map(|p| Binder {
+                        name: p.name,
+                        ty: p.ty,
+                    })
+                    .collect();
+                let mut body = self.body_term(body, span)?;
+                if let Some(rt) = return_type {
+                    let ty = self.ty(rt, span)?;
+                    let bspan = body.span;
+                    body = Term::new(
+                        TermKind::Ascribe {
+                            term: Box::new(body),
+                            ty: Box::new(ty),
+                        },
+                        bspan,
+                    );
+                }
+                let full = join(span, body.span);
+                t(
+                    TermKind::Lambda {
+                        binders,
+                        body: Box::new(body),
+                    },
+                    full,
+                )
+            }
             AstNode::MethodCall {
                 syntax_id,
                 object,

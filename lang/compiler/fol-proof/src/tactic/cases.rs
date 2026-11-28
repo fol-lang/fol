@@ -1,40 +1,120 @@
 //! `cas`, `ind`, `abs`, `spl`: case analysis through recursors, with index
-//! equations solved by substitution, injection, and `noConfusion`.
+//! equations solved by substitution, injection, and `noConfusion`. On a
+//! member of a mutual block the recursor takes one motive per member: the
+//! goal for the major's own type, a motive `ind` is given by member name, or
+//! `True` for a member no case needs.
 
-use fol_kernel::{BinderInfo, ConstantKind, ExprId, ExprKind, NameId};
+use fol_kernel::{BinderInfo, ConstantKind, ExprId, ExprKind, LevelId, NameId};
 
-use super::core::{name_of, term_args};
+use super::core::name_of;
 use super::{tfail, AtT, Goal, TacFlow, TacState, TraceEntry, TF};
 use crate::engine::{Engine, Fail};
 use crate::pre::*;
-use crate::scope::LocalKind;
+use crate::scope::{LocalKind, Scope};
 
-/// Names an arm gives a constructor's fields and hypotheses.
-fn arm_names(arms: &[TacArm], ctor: &str) -> Option<Vec<String>> {
-    for a in arms {
-        match &a.pat.kind {
-            PatternKind::Name(id) if id.text == ctor => return Some(Vec::new()),
-            PatternKind::Ctor { path, args } if path.last() == ctor => {
-                return Some(
-                    args.iter()
-                        .map(|p| match &p.kind {
-                            PatternKind::Name(id) => id.text.clone(),
-                            _ => "_".to_string(),
-                        })
-                        .collect(),
-                )
-            }
-            _ => {}
-        }
-    }
-    None
+/// How an arm names one constructor of the block being taken apart.
+#[derive(Clone, Debug)]
+pub struct CtorKey {
+    pub ctor: NameId,
+    /// The constructor's FOL path, by segment.
+    pub path: Vec<String>,
+    /// Whether its bare name names it: it builds the major's own type, or no
+    /// other constructor of the block shares the name.
+    pub plain: bool,
+    /// Whether its block has one type.
+    pub single: bool,
 }
 
-fn arm_ctor(a: &TacArm) -> Option<&str> {
+impl CtorKey {
+    fn last(&self) -> &str {
+        self.path.last().map(String::as_str).unwrap_or("")
+    }
+
+    /// `ctor`, or `type::ctor` where the bare name does not name it.
+    pub fn shown(&self) -> String {
+        if self.plain || self.path.len() < 2 {
+            return self.last().to_string();
+        }
+        self.path[self.path.len() - 2..].join("::")
+    }
+}
+
+/// What a member of the block is eliminated into.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+enum Motive {
+    /// The goal: the member is the major premise's type.
+    Own,
+    /// A motive the tactic was given by member name.
+    Given,
+    /// `True`: no case of the major reaches the member.
+    Trivial,
+}
+
+/// The major premise's indices, the major, and the goal its motive states,
+/// when the indices are variables.
+type OwnGoal<'a> = Option<(&'a [ExprId], ExprId, ExprId)>;
+
+/// Whether an arm's pattern names the constructor `key`.
+fn arm_names_ctor(a: &TacArm, key: &CtorKey) -> bool {
     match &a.pat.kind {
-        PatternKind::Name(id) => Some(&id.text),
-        PatternKind::Ctor { path, .. } => Some(path.last()),
+        PatternKind::Name(id) => key.plain && id.text == key.last(),
+        PatternKind::Ctor { path, .. } if path.is_single() => {
+            key.plain && path.last() == key.last()
+        }
+        PatternKind::Ctor { path, .. } => {
+            path.last() == key.last() && (key.single || key.path.ends_with(&path.segments))
+        }
+        _ => false,
+    }
+}
+
+/// Names an arm gives a constructor's fields and hypotheses.
+fn arm_names(arms: &[TacArm], key: &CtorKey) -> Option<Vec<String>> {
+    let a = arms.iter().find(|a| arm_names_ctor(a, key))?;
+    Some(match &a.pat.kind {
+        PatternKind::Ctor { args, .. } => args
+            .iter()
+            .map(|p| match &p.kind {
+                PatternKind::Name(id) => id.text.clone(),
+                _ => "_".to_string(),
+            })
+            .collect(),
+        _ => Vec::new(),
+    })
+}
+
+fn arm_ctor(a: &TacArm) -> Option<String> {
+    match &a.pat.kind {
+        PatternKind::Name(id) => Some(id.text.clone()),
+        PatternKind::Ctor { path, .. } => Some(path.joined()),
         _ => None,
+    }
+}
+
+/// The major premise of `cas`/`ind`, and the motives `ind` is given by
+/// member name.
+fn cases_args(t: &Tactic, is_ind: bool) -> TF<(&Term, Vec<(&Ident, &Term)>)> {
+    let usage = if is_ind {
+        "`ind` takes one term, then a motive `member = fun(..): prp => ..` per other member of a mutual block"
+    } else {
+        "`cas` takes one term"
+    };
+    let mut major = None;
+    let mut given = Vec::new();
+    for a in &t.args {
+        match &a.kind {
+            TacArgKind::Term(x) if major.is_none() => major = Some(x),
+            TacArgKind::Decl {
+                name,
+                ty: None,
+                value: Some(v),
+            } if is_ind && major.is_some() => given.push((name, v)),
+            _ => return tfail(a.span, usage),
+        }
+    }
+    match major {
+        Some(m) => Ok((m, given)),
+        None => tfail(t.span, usage),
     }
 }
 
@@ -52,41 +132,35 @@ impl Engine {
         is_ind: bool,
         trace: &mut Vec<TraceEntry>,
     ) -> TF<()> {
-        let args = term_args(t)?;
-        if args.len() != 1 {
-            return tfail(t.span, format!("`{}` takes one term", t.name.text));
-        }
+        let (arg, given) = cases_args(t, is_ind)?;
         let g = st.goals.remove(0);
         let mut sc = g.scope.clone();
-        let (major, _) = match name_of(args[0]) {
-            Some(n) if sc.lookup(n).is_some() => {
-                self.elab(&mut sc, args[0], None).at_t(args[0].span)?
-            }
-            _ => self.elab(&mut sc, args[0], None).at_t(args[0].span)?,
+        let (major, _) = match name_of(arg) {
+            Some(n) if sc.lookup(n).is_some() => self.elab(&mut sc, arg, None).at_t(arg.span)?,
+            _ => self.elab(&mut sc, arg, None).at_t(arg.span)?,
         };
         let major = self.instantiate(major);
         let (g, major) = if self.local_fvar(&g, major) {
             (g, major)
         } else {
             if is_ind {
-                return tfail(args[0].span, "`ind` needs a variable; use `gen` first");
+                return tfail(arg.span, "`ind` needs a variable; use `gen` first");
             }
             self.generalize_eq(g, major, t.span)?
         };
         let arms = t.arms.clone();
-        let names = |c: &str| arm_names(&arms, c).unwrap_or_default();
-        let branches = self.cases_core(g, major, is_ind, &names, t.span)?;
+        let names = |k: &CtorKey| arm_names(&arms, k).unwrap_or_default();
+        let branches = self.cases_core(g, major, is_ind, &names, &given, t.span)?;
         if arms.is_empty() {
             let open: Vec<Goal> = branches.into_iter().filter_map(|(_, g)| g).collect();
             st.goals.splice(0..0, open);
             return Ok(());
         }
         let mut used = vec![false; arms.len()];
-        for (ctor, bg) in branches {
-            let short = self.k.store.name_last_str(ctor).unwrap_or("").to_string();
+        for (key, bg) in branches {
             let idx = arms
                 .iter()
-                .position(|a| arm_ctor(a) == Some(short.as_str()))
+                .position(|a| arm_names_ctor(a, &key))
                 .or_else(|| {
                     arms.iter().position(|a| {
                         matches!(a.pat.kind, PatternKind::Default | PatternKind::Wild)
@@ -107,12 +181,12 @@ impl Engine {
                     self.run_block(bg, &arms[i].body, arms[i].span, trace)
                         .map_err(TacFlow::Error)?;
                 }
-                None => return tfail(t.span, format!("missing arm `is {short}`")),
+                None => return tfail(t.span, format!("missing arm `is {}`", key.shown())),
             }
         }
         for (i, a) in arms.iter().enumerate() {
             if !used[i] {
-                let c = arm_ctor(a).unwrap_or("*");
+                let c = arm_ctor(a).unwrap_or_else(|| "*".to_string());
                 return tfail(
                     a.span,
                     format!("`{c}` is not a case of this {}", t.name.text),
@@ -153,15 +227,18 @@ impl Engine {
     }
 
     /// Case analysis (or induction) on the local `major`; one goal per
-    /// constructor, `None` where index unification closed it.
+    /// constructor, `None` where index unification closed it. On a member of
+    /// a mutual block, `ind` also has one goal per constructor of each member
+    /// it is `given` a motive for.
     pub fn cases_core(
         &mut self,
         g: Goal,
         major: ExprId,
         is_ind: bool,
-        names: &dyn Fn(&str) -> Vec<String>,
+        names: &dyn Fn(&CtorKey) -> Vec<String>,
+        given: &[(&Ident, &Term)],
         span: Span,
-    ) -> TF<Vec<(NameId, Option<Goal>)>> {
+    ) -> TF<Vec<(CtorKey, Option<Goal>)>> {
         let mty = self.infer(major).at_t(span)?;
         let (ind, ilevels, iargs) = match self.inductive_head(mty).at_t(span)? {
             Some(h) => h,
@@ -273,19 +350,42 @@ impl Engine {
             self.k.store.mk_lambda_fvars(&bs, target2)
         };
         let level = self.sort_level(target1).at_t(span)?;
-        let shape = self
-            .rec_shape(ind, &ilevels, &params, motive, level)
-            .at_t(span)?;
         let mut base = g.scope.clone();
         base.locals
             .retain(|l| !removed.contains(&l.fvar) && !deps.contains(&l.fvar));
+        let all = self.block_of(ind);
+        let own = (!gen).then_some((indices.as_slice(), major, target1));
+        let (motives, kinds) = self.block_motives(
+            &base,
+            (ind, &all, &ilevels, &params),
+            (motive, own),
+            level,
+            is_ind,
+            given,
+            span,
+        )?;
+        let shape = self
+            .rec_shape_block(ind, &ilevels, &params, &motives, level)
+            .at_t(span)?;
+        let keys = self.ctor_keys(ind, &all);
         let mut minors = Vec::new();
         let mut branch_goals = Vec::new();
-        for (ctor, nf, minor_ty) in shape.minors.clone() {
-            let short = self.k.store.name_last_str(ctor).unwrap_or("").to_string();
-            let user = names(&short);
+        for ((ctor, nf, minor_ty), key) in shape.minors.clone().into_iter().zip(keys) {
+            let member = self
+                .find(ctor)
+                .and_then(|c| c.as_constructor())
+                .and_then(|c| all.iter().position(|t| *t == c.induct))
+                .unwrap_or(0);
+            let kind = kinds.get(member).copied().unwrap_or(Motive::Own);
             let recs = self.ctor_rec_fields(ctor);
             let nrec = recs.iter().filter(|r| **r).count();
+            if kind == Motive::Trivial {
+                let (locals, _) = self.open_pis(minor_ty, nf + nrec, &[]).at_t(span)?;
+                let triv = self.cnst(self.n.true_intro, &[]);
+                minors.push(self.k.store.mk_lambda_fvars(&locals, triv));
+                continue;
+            }
+            let user = names(&key);
             let mut nm: Vec<String> = Vec::new();
             for i in 0..nf {
                 nm.push(user.get(i).cloned().unwrap_or_else(|| "_".to_string()));
@@ -313,7 +413,7 @@ impl Engine {
             let bty = self.zero_to_lit(bty);
             let gb = self.new_goal(scb, bty);
             minors.push(self.k.store.mk_lambda_fvars(&locals, gb.term));
-            branch_goals.push((ctor, gb));
+            branch_goals.push((key, gb, kind == Motive::Own));
         }
         let mut proof = self.app(shape.head, &minors);
         proof = self.app(proof, &indices);
@@ -322,8 +422,12 @@ impl Engine {
         proof = self.app(proof, &deps);
         self.close(&g, proof).at_t(span)?;
         let mut out = Vec::new();
-        for (ctor, gb) in branch_goals {
+        for (key, gb, own) in branch_goals {
             let mut cur = Some(gb);
+            if !own {
+                out.push((key, cur));
+                continue;
+            }
             if gen {
                 for _ in 0..indices.len() {
                     let c = match cur.take() {
@@ -341,9 +445,242 @@ impl Engine {
                 }
                 cur = Some(c);
             }
-            out.push((ctor, cur));
+            out.push((key, cur));
         }
         Ok(out)
+    }
+
+    /// How arms name each constructor of `ind`'s block, in recursor order.
+    fn ctor_keys(&self, ind: NameId, all: &[NameId]) -> Vec<CtorKey> {
+        let ctors = self.block_ctors(all);
+        let shorts: Vec<String> = ctors
+            .iter()
+            .map(|(c, _)| self.k.store.name_last_str(*c).unwrap_or("").to_string())
+            .collect();
+        ctors
+            .iter()
+            .enumerate()
+            .map(|(i, (c, _))| {
+                let own = self
+                    .find(*c)
+                    .and_then(|x| x.as_constructor())
+                    .is_some_and(|x| x.induct == ind);
+                let unique = shorts.iter().filter(|s| **s == shorts[i]).count() == 1;
+                let path = crate::names::fol_path(&self.render_name(*c))
+                    .split("::")
+                    .map(str::to_string)
+                    .collect();
+                CtorKey {
+                    ctor: *c,
+                    path,
+                    plain: own || unique,
+                    single: all.len() == 1,
+                }
+            })
+            .collect()
+    }
+
+    /// The members of a block that the constructors of `from` reach through
+    /// recursive fields, transitively.
+    fn block_reach(&self, all: &[NameId], from: NameId) -> Vec<bool> {
+        let mut seen = vec![false; all.len()];
+        let mut stack = vec![from];
+        while let Some(t) = stack.pop() {
+            let ctors = self
+                .find(t)
+                .and_then(|c| c.as_inductive())
+                .map(|i| i.ctors.clone())
+                .unwrap_or_default();
+            for c in ctors {
+                for r in self.ctor_rec_types(c).into_iter().flatten() {
+                    if let Some(j) = all.iter().position(|a| *a == r) {
+                        if !seen[j] {
+                            seen[j] = true;
+                            stack.push(r);
+                        }
+                    }
+                }
+            }
+        }
+        seen
+    }
+
+    fn short_name(&self, n: NameId) -> String {
+        self.k.store.name_last_str(n).unwrap_or("").to_string()
+    }
+
+    /// One motive per type of `ind`'s block: `motive` for `ind` itself, a
+    /// motive the tactic was given by member name, or `True` for a member no
+    /// case needs (every other member under `cas`).
+    #[allow(clippy::too_many_arguments)]
+    fn block_motives(
+        &mut self,
+        sc: &Scope,
+        (ind, all, ilevels, params): (NameId, &[NameId], &[LevelId], &[ExprId]),
+        (motive, own): (ExprId, OwnGoal<'_>),
+        level: LevelId,
+        is_ind: bool,
+        given: &[(&Ident, &Term)],
+        span: Span,
+    ) -> TF<(Vec<ExprId>, Vec<Motive>)> {
+        let members: Vec<String> = all.iter().map(|n| self.short_name(*n)).collect();
+        let block = members
+            .iter()
+            .map(|m| format!("`{m}`"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        for (name, _) in given {
+            if all.len() == 1 {
+                return tfail(
+                    name.span,
+                    format!(
+                        "`{}` is not in a mutual block, so `ind` takes no motive",
+                        members[0]
+                    ),
+                );
+            }
+            if !members.contains(&name.text) {
+                return tfail(
+                    name.span,
+                    format!(
+                        "`{}` is not a member of the mutual block {block}",
+                        name.text
+                    ),
+                );
+            }
+        }
+        if all.len() == 1 {
+            return Ok((vec![motive], vec![Motive::Own]));
+        }
+        let mtys = self
+            .block_motive_types(ind, ilevels, params, level)
+            .at_t(span)?;
+        let reach = self.block_reach(all, ind);
+        let mut motives = Vec::new();
+        let mut kinds = Vec::new();
+        for (j, member) in all.iter().enumerate() {
+            let user = given
+                .iter()
+                .find(|(n, _)| n.text == members[j])
+                .map(|(_, t)| *t);
+            let nidx = self
+                .find(*member)
+                .and_then(|c| c.as_inductive())
+                .map(|i| i.num_indices as usize)
+                .unwrap_or(0);
+            if *member == ind {
+                if let (Some(t), Some((indices, major, target))) = (user, own) {
+                    let m = self.given_motive(sc, mtys[j], nidx, t)?;
+                    let mut args = indices.to_vec();
+                    args.push(major);
+                    let applied = self.app(m, &args);
+                    let applied = self.head_beta(applied);
+                    if !self.unify(applied, target).at_t(t.span)? {
+                        let shown = self.show(target);
+                        return tfail(
+                            t.span,
+                            format!(
+                                "the motive given for `{}` does not state the goal `{shown}`",
+                                members[j]
+                            ),
+                        );
+                    }
+                }
+                motives.push(motive);
+                kinds.push(Motive::Own);
+                continue;
+            }
+            match user {
+                Some(t) => {
+                    motives.push(self.given_motive(sc, mtys[j], nidx, t)?);
+                    kinds.push(Motive::Given);
+                }
+                None if is_ind && reach[j] => {
+                    let (idx, _) = self.open_pis(mtys[j], nidx, &[]).at_t(span)?;
+                    let binders = idx
+                        .iter()
+                        .map(|x| {
+                            let ty = self.local_type(*x).unwrap_or(*x);
+                            format!("{}: {}", self.local_name(*x), self.show(ty))
+                        })
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    return tfail(
+                        span,
+                        format!(
+                            "`ind` on `{}` needs a motive for `{}`, its partner in the mutual block {block}; pass `{} = fun({binders}): prp => ...`",
+                            self.short_name(ind),
+                            members[j],
+                            members[j]
+                        ),
+                    );
+                }
+                None => {
+                    if !self.k.store.level_is_zero(level) {
+                        return tfail(
+                            span,
+                            format!("a case split on a member of the mutual block {block} proves only propositions"),
+                        );
+                    }
+                    let (locals, _) = self.open_pis(mtys[j], nidx + 1, &[]).at_t(span)?;
+                    let t = self.true_prop();
+                    motives.push(self.k.store.mk_lambda_fvars(&locals, t));
+                    kinds.push(Motive::Trivial);
+                }
+            }
+        }
+        Ok((motives, kinds))
+    }
+
+    /// `fun idx.. h => P(idx..)` from a motive `P` over a member's indices,
+    /// elaborated in `sc` against the motive type `mty`.
+    fn given_motive(&mut self, sc: &Scope, mty: ExprId, nidx: usize, t: &Term) -> TF<ExprId> {
+        let (locals, sort) = self.open_pis(mty, nidx + 1, &[]).at_t(t.span)?;
+        let idx = &locals[..nidx];
+        let mut sc = sc.clone();
+        let pred = match &t.kind {
+            TermKind::Lambda { binders, body } if binders.len() == nidx => {
+                let mut xs = Vec::new();
+                for (b, x) in binders.iter().zip(idx) {
+                    let ty = self.elab_type(&mut sc, &b.ty).at_t(b.ty.span)?;
+                    let want = self.local_type(*x).unwrap_or(*x);
+                    if !self.unify(ty, want).at_t(b.ty.span)? {
+                        let (st, sw) = (self.show(ty), self.show(want));
+                        return tfail(
+                            b.ty.span,
+                            format!(
+                                "the motive binds `{}: {st}` where the index is `{sw}`",
+                                b.name.text
+                            ),
+                        );
+                    }
+                    let v = self.mk_local(&b.name.text, want, BinderInfo::Default);
+                    sc.push(v, &b.name.text, want, LocalKind::Param);
+                    xs.push(v);
+                }
+                let is_prop = match self.k.store.kind(sort) {
+                    ExprKind::Sort(l) => self.k.store.level_is_zero(l),
+                    _ => false,
+                };
+                let body = if is_prop {
+                    self.elab_prop(&mut sc, body).at_t(body.span)?
+                } else {
+                    self.elab_against(&mut sc, body, sort).at_t(body.span)?
+                };
+                self.k.store.mk_lambda_fvars(&xs, body)
+            }
+            _ => {
+                let want = self.k.store.mk_pi_fvars(idx, sort);
+                self.elab_against(&mut sc, t, want).at_t(t.span)?
+            }
+        };
+        let pred = self.instantiate(pred);
+        if self.has_unassigned(pred) {
+            return tfail(t.span, "a motive cannot leave holes");
+        }
+        let body = self.app(pred, idx);
+        let body = self.head_beta(body);
+        Ok(self.k.store.mk_lambda_fvars(&locals, body))
     }
 
     /// `Nat.zero` becomes the literal `0` (definitionally equal, and readable).
@@ -651,8 +988,8 @@ impl Engine {
         } else {
             self.generalize_eq(g, major, t.span)?
         };
-        let names = |_: &str| Vec::new();
-        let branches = self.cases_core(g, x, false, &names, t.span)?;
+        let names = |_: &CtorKey| Vec::new();
+        let branches = self.cases_core(g, x, false, &names, &[], t.span)?;
         let mut open = Vec::new();
         for (_, bg) in branches {
             if let Some(bg) = bg {

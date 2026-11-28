@@ -1,0 +1,23 @@
+// expect: V1004
+// Induction on `even` reaches `odd` through the mutual block, and no motive
+// for `odd` is given, so `ind` cannot build the block's recursor.
+
+con succ: rel[int, int] = { { 0, 1 }, { 1, 2 } };
+con start: rel[int] = { 0 };
+
+log even(n: int) = {
+    zero => start(n);
+    step => exi m: int, succ(m, n) and odd(m);
+};
+
+log odd(n: int) = {
+    step => exi m: int, succ(m, n) and even(m);
+};
+
+thm even_start(n: big): even(n) -> start(n) or (exi m: big, succ(m, n)) = prf {
+    fix h;
+    ind h {
+        is zero(k, s) -> { lft; qed s; };
+        is step(k, m, s, o, ih) -> { rgt; wit m; };
+    };
+};

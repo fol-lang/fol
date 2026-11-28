@@ -4,12 +4,13 @@ use fol_kernel::{ExprId, ExprKind, LevelId, NameId, Nat};
 
 use crate::engine::{Engine, Fail, FR};
 
-/// The shape of `I.rec` applied to its parameters and a motive.
+/// The shape of `I.rec` applied to its parameters and its block's motives.
 #[derive(Clone, Debug)]
 pub struct RecShape {
-    /// `I.rec.{levels} params motive`.
+    /// `I.rec.{levels} params motives`.
     pub head: ExprId,
-    /// Each minor premise: its constructor, field count, and type.
+    /// Each minor premise, one per constructor of the block: its
+    /// constructor, field count, and type.
     pub minors: Vec<(NameId, usize, ExprId)>,
     /// The type left after the minors: `Pi indices major, motive indices major`.
     pub rest: ExprId,
@@ -156,24 +157,58 @@ impl Engine {
         motive: ExprId,
         motive_level: LevelId,
     ) -> FR<RecShape> {
+        self.rec_shape_block(induct, ilevels, params, &[motive], motive_level)
+    }
+
+    /// The types of `I`'s block, in block order.
+    pub fn block_of(&self, induct: NameId) -> Vec<NameId> {
+        self.find(induct)
+            .and_then(|c| c.as_inductive())
+            .map(|i| i.all.clone())
+            .unwrap_or_else(|| vec![induct])
+    }
+
+    /// Every constructor of a block with its field count, in recursor order.
+    pub fn block_ctors(&self, all: &[NameId]) -> Vec<(NameId, usize)> {
+        let names: Vec<NameId> = all
+            .iter()
+            .filter_map(|t| self.find(*t).and_then(|c| c.as_inductive()))
+            .flat_map(|i| i.ctors.iter().copied())
+            .collect();
+        names
+            .into_iter()
+            .map(|c| {
+                let nf = self
+                    .find(c)
+                    .and_then(|i| i.as_constructor())
+                    .map(|i| i.num_fields as usize)
+                    .unwrap_or(0);
+                (c, nf)
+            })
+            .collect()
+    }
+
+    /// `I.rec.{levels} params`, the type left after it, and the recursor's
+    /// index and motive counts.
+    fn rec_head(
+        &mut self,
+        induct: NameId,
+        ilevels: &[LevelId],
+        params: &[ExprId],
+        motive_level: LevelId,
+    ) -> FR<(ExprId, ExprId, usize, usize)> {
         let rec_name = self.k.store.name_append(induct, "rec");
-        let (rec_lps, rec_ty, num_indices, rules) = match self
+        let (rec_lps, rec_ty, num_indices, num_motives, all) = match self
             .find(rec_name)
             .and_then(|c| c.as_recursor().map(|r| (c, r)))
         {
-            Some((c, info)) => {
-                let rules: Vec<(NameId, usize)> = info
-                    .rules
-                    .iter()
-                    .map(|r| (r.ctor, r.num_fields as usize))
-                    .collect();
-                (
-                    c.level_params.clone(),
-                    c.ty,
-                    info.num_indices as usize,
-                    rules,
-                )
-            }
+            Some((c, info)) => (
+                c.level_params.clone(),
+                c.ty,
+                info.num_indices as usize,
+                info.num_motives as usize,
+                info.all.len(),
+            ),
             None => {
                 return Err(Fail::msg(format!(
                     "`{}` has no recursor",
@@ -181,6 +216,12 @@ impl Engine {
                 )))
             }
         };
+        if num_motives != all {
+            return Err(Fail::msg(format!(
+                "`{}` is nested in another type, and its recursor's motives for the nesting are not built",
+                self.render_name(induct)
+            )));
+        }
         let mut levels = Vec::new();
         if rec_lps.len() == ilevels.len() + 1 {
             levels.push(motive_level);
@@ -191,18 +232,65 @@ impl Engine {
             )));
         }
         levels.extend_from_slice(ilevels);
-        let head0 = self.cnst(rec_name, &levels);
+        let mut head = self.cnst(rec_name, &levels);
         let mut ty = self
             .k
             .store
             .instantiate_level_params(rec_ty, &rec_lps, &levels);
-        let mut head = head0;
         for &p in params {
             ty = self.pi_body(ty, p)?;
             head = self.app(head, &[p]);
         }
-        ty = self.pi_body(ty, motive)?;
-        head = self.app(head, &[motive]);
+        Ok((head, ty, num_indices, num_motives))
+    }
+
+    /// The motive types of `I`'s block recursor at `params`, in block order.
+    pub fn block_motive_types(
+        &mut self,
+        induct: NameId,
+        ilevels: &[LevelId],
+        params: &[ExprId],
+        motive_level: LevelId,
+    ) -> FR<Vec<ExprId>> {
+        let (_, mut ty, _, num_motives) = self.rec_head(induct, ilevels, params, motive_level)?;
+        let mut out = Vec::new();
+        for _ in 0..num_motives {
+            let t = self.whnf_pi(ty)?;
+            let d = match self.k.store.kind(t) {
+                ExprKind::Pi(_, _, d, _) => d,
+                _ => return Err(Fail::msg("malformed recursor type")),
+            };
+            out.push(d);
+            let placeholder = self.mk_local("_motive", d, fol_kernel::BinderInfo::Default);
+            ty = self.pi_body(t, placeholder)?;
+        }
+        Ok(out)
+    }
+
+    /// [`Engine::rec_shape`] with one motive per type of `I`'s block, in block
+    /// order; the minors cover every constructor of the block.
+    pub fn rec_shape_block(
+        &mut self,
+        induct: NameId,
+        ilevels: &[LevelId],
+        params: &[ExprId],
+        motives: &[ExprId],
+        motive_level: LevelId,
+    ) -> FR<RecShape> {
+        let (mut head, mut ty, num_indices, num_motives) =
+            self.rec_head(induct, ilevels, params, motive_level)?;
+        if motives.len() != num_motives {
+            return Err(Fail::msg(format!(
+                "`{}` is one of {num_motives} types of a mutual block, and its recursor takes a motive for each",
+                self.render_name(induct)
+            )));
+        }
+        for &m in motives {
+            ty = self.pi_body(ty, m)?;
+            head = self.app(head, &[m]);
+        }
+        let all = self.block_of(induct);
+        let rules = self.block_ctors(&all);
         let mut minors = Vec::new();
         for (ctor, nf) in rules {
             let ty_w = self.whnf_pi(ty)?;
@@ -288,6 +376,14 @@ impl Engine {
 
     /// For each field of `ctor`, whether it is a recursive occurrence (has an IH).
     pub fn ctor_rec_fields(&self, ctor: NameId) -> Vec<bool> {
+        self.ctor_rec_types(ctor)
+            .iter()
+            .map(Option::is_some)
+            .collect()
+    }
+
+    /// For each field of `ctor`, the type of its block it is an occurrence of.
+    pub fn ctor_rec_types(&self, ctor: NameId) -> Vec<Option<NameId>> {
         let info = match self.find(ctor) {
             Some(i) => i,
             None => return Vec::new(),
@@ -296,11 +392,7 @@ impl Engine {
             Some(c) => (c.induct, c.num_params as usize, c.num_fields as usize),
             None => return Vec::new(),
         };
-        let all: Vec<NameId> = self
-            .find(induct)
-            .and_then(|i| i.as_inductive())
-            .map(|i| i.all.clone())
-            .unwrap_or_else(|| vec![induct]);
+        let all = self.block_of(induct);
         let s = &self.k.store;
         let mut t = info.ty;
         let mut out = Vec::new();
@@ -312,7 +404,7 @@ impl Engine {
                     dd = b2;
                 }
                 let head = s.app_fn(dd);
-                out.push(s.const_name(head).is_some_and(|n| all.contains(&n)));
+                out.push(s.const_name(head).filter(|n| all.contains(n)));
             }
             i += 1;
             t = b;

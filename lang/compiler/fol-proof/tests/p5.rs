@@ -442,6 +442,85 @@ fn mutual_blocks_decide_both_ways() {
     s.recheck_fresh().expect("fresh kernel re-check");
 }
 
+const PARITY_PROOFS: &str = r#"
+(thm parity_ind ()
+  ((P (-> big prp))
+   (hz (all ((n big)) (-> (par::zero n) (P n))))
+   (hs (all ((m big) (n big)) (-> (par::next m n) (P m) (P n))))
+   (n big))
+  (-> (par::even n) (P n))
+  (fix h)
+  (ind h (:= odd _ (fn ((k big)) (P k)))
+    (is (base k z) (qed (hz k z)))
+    (is (even::step k m e o ih) (qed (hs m k e ih)))
+    (is (odd::step k m e v ih) (qed (hs m k e ih)))))
+(thm odd_ind ()
+  ((P (-> big prp)) (Q (-> big prp))
+   (hz (all ((n big)) (-> (par::zero n) (P n))))
+   (hp (all ((m big) (n big)) (-> (par::next m n) (Q m) (P n))))
+   (hq (all ((m big) (n big)) (-> (par::next m n) (P m) (Q n))))
+   (n big))
+  (-> (par::odd n) (Q n))
+  (fix h)
+  (ind h (:= even _ (fn ((k big)) (P k))) (:= odd _ (fn ((k big)) (Q k)))
+    (is (base k z) (qed (hz k z)))
+    (is (even::step k m e o ih) (qed (hp m k e ih)))
+    (is (odd::step k m e v ih) (qed (hq m k e ih)))))
+(thm even_split () ((n big))
+  (-> (par::even n) (or (par::zero n) (exi ((m big)) (and (par::next m n) (par::odd m)))))
+  (fix h)
+  (cas h
+    (is (base k z) lft (qed z))
+    (is (step k m e o) rgt (wit m))))
+"#;
+
+#[test]
+fn mutual_blocks_take_cases_and_induction() {
+    let mut s = mounted(&[("par", parity())]);
+    let r = run(&mut s, "parity_proofs", PARITY_PROOFS);
+    assert_ok(&r);
+    assert_eq!(r.accepted.len(), 3);
+    assert!(s.axioms_of("parity_ind").unwrap().is_empty());
+    s.recheck_fresh().expect("fresh kernel re-check");
+}
+
+#[test]
+fn a_mutual_motive_that_cannot_be_inferred_names_the_block() {
+    let mut s = mounted(&[("par", parity())]);
+    for (name, proof) in [
+        (
+            "no_motive",
+            "(ind h (is (base k z) (qed (hz k z))) (is (step k m e o ih) (qed (hs m k e ih))))",
+        ),
+        (
+            "not_a_member",
+            "(ind h (:= zero _ (fn ((k big)) (P k))) (is (base k z) (qed (hz k z))))",
+        ),
+        (
+            "cas_takes_no_motive",
+            "(cas h (:= odd _ (fn ((k big)) (P k))) (is (base k z) (qed (hz k z))))",
+        ),
+    ] {
+        let text = format!(
+            "(thm {name} () ((P (-> big prp)) (hz (all ((n big)) (-> (par::zero n) (P n)))) \
+             (hs (all ((m big) (n big)) (-> (par::next m n) (P m) (P n)))) (n big)) \
+             (-> (par::even n) (P n)) (fix h) {proof})"
+        );
+        let r = run(&mut s, name, &text);
+        assert_eq!(r.errors.len(), 1, "{name}: must be refused");
+        let shown = r.errors[0].to_string();
+        assert!(shown.starts_with("V1004"), "{name}: {shown}");
+        match name {
+            "no_motive" => assert!(
+                shown.contains("mutual block `even`, `odd`") && shown.contains("motive for `odd`"),
+                "{shown}"
+            ),
+            "not_a_member" => assert!(shown.contains("not a member"), "{shown}"),
+            _ => assert!(shown.contains("`cas` takes one term"), "{shown}"),
+        }
+    }
+}
+
 /// `big(n) = node(n) and f(n) == 1`, with the kernel model of `f` given by
 /// `model` and the engine's `f` returning `engine_says`.
 fn lying(model: &str, engine_says: i64) -> (Session, CheckedProgram, LogicFunctions) {
