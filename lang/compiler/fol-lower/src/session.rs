@@ -314,7 +314,10 @@ fn translate_checked_type(
             lowered_types.intern(LoweredType::ForeignHandle { alias, domain })
         }
         CheckedType::Declared {
-            symbol, name, kind, ..
+            symbol,
+            name,
+            kind,
+            args,
         } => {
             // A mounted C record: FOL emits its own struct for it, and the
             // provider's own struct is built inside the adapter. The distinct
@@ -362,13 +365,46 @@ fn translate_checked_type(
             // type table; its foreign SymbolId is not valid in the importing
             // program and may collide with an unrelated local symbol.
             if let Some(apparent) = program.apparent_type_override(checked_type_id) {
-                let lowered = translate_checked_type(
+                let mut lowered = translate_checked_type(
                     lowered_types,
                     cache,
                     package_identity,
                     program,
                     apparent,
                 )?;
+                // A generic instance `Box[int]` keeps its declaration's name and
+                // its arguments, so `Box[int]` and `Cup[int]` stay two types.
+                if kind == DeclaredTypeKind::Type && !args.is_empty() {
+                    if let Some(LoweredType::Record {
+                        fields,
+                        finalized,
+                        nominal: None,
+                    }) = lowered_types.get(lowered).cloned()
+                    {
+                        let mut lowered_args = Vec::new();
+                        for arg in &args {
+                            lowered_args.push(translate_checked_type(
+                                lowered_types,
+                                cache,
+                                package_identity,
+                                program,
+                                *arg,
+                            )?);
+                        }
+                        let declaring_root = program
+                            .resolved()
+                            .symbol(symbol)
+                            .and_then(|resolved| resolved.mounted_from.as_ref())
+                            .map(|provenance| provenance.package_identity.canonical_root.clone())
+                            .unwrap_or_else(|| package_identity.canonical_root.clone());
+                        lowered = lowered_types.intern(LoweredType::Record {
+                            fields,
+                            finalized,
+                            nominal: Some(format!("{declaring_root}::{name}")),
+                        });
+                        lowered_types.note_record_instance(lowered, lowered_args);
+                    }
+                }
                 cache.insert(cache_key.clone(), Some(lowered));
                 return Ok(lowered);
             }

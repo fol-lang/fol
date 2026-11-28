@@ -134,6 +134,14 @@ pub struct LoweredTypeDecl {
     pub kind: LoweredTypeDeclKind,
 }
 
+/// A generic record declaration, `typ Box(T): rec`, over its generic
+/// parameters. Only its instances reach the backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoweredGenericType {
+    pub decl: LoweredTypeDecl,
+    pub generics: Vec<String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoweredStandardRoutine {
     pub symbol_id: SymbolId,
@@ -327,6 +335,11 @@ pub struct LoweredPackage {
     pub routine_decls: BTreeMap<LoweredRoutineId, crate::LoweredRoutine>,
     /// The relation table, when the package declares an exec `log`.
     pub logic: Option<LoweredLogic>,
+    /// Generic record declarations, by type symbol.
+    pub generic_types: BTreeMap<SymbolId, LoweredGenericType>,
+    /// The generic routines that monomorphization replaced by their instances
+    /// in `routine_decls`; each instance keeps its template's symbol.
+    pub generic_routines: BTreeMap<LoweredRoutineId, crate::LoweredRoutine>,
 }
 
 impl LoweredPackage {
@@ -348,6 +361,8 @@ impl LoweredPackage {
             global_decls: BTreeMap::new(),
             routine_decls: BTreeMap::new(),
             logic: None,
+            generic_types: BTreeMap::new(),
+            generic_routines: BTreeMap::new(),
         }
     }
 }

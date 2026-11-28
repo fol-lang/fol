@@ -520,17 +520,27 @@ fn declaration_lowering_synthesizes_runtime_decls_for_instantiated_generic_recor
         .expect("instantiated generic record runtime type should get a lowered declaration");
 
     assert!(synthesized.name.starts_with("record_t"));
+    let int = lowered_workspace.entry_package().checked_type_map
+        [&typed_package.program.builtin_types().int];
     assert_eq!(
         lowered_workspace.type_table().get(synthesized.runtime_type),
         Some(&LoweredType::Record {
-            fields: std::collections::BTreeMap::from([(
-                "value".to_string(),
-                lowered_workspace.entry_package().checked_type_map
-                    [&typed_package.program.builtin_types().int],
-            )]),
+            fields: std::collections::BTreeMap::from([("value".to_string(), int)]),
             finalized: false,
-            nominal: None,
+            nominal: Some(format!("{}::Box", typed_package.identity.canonical_root)),
         })
+    );
+    assert_eq!(
+        lowered_workspace
+            .type_table()
+            .record_instance_args(synthesized.runtime_type),
+        Some(&[int][..])
+    );
+    assert_eq!(
+        lowered_workspace
+            .type_table()
+            .render_type(synthesized.runtime_type),
+        "Box[int]"
     );
 }
 

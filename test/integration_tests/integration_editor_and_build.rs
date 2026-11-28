@@ -1998,6 +1998,32 @@ fn test_generic_standard_constraint_generic_m1m2_example_builds_and_runs() {
 }
 
 #[test]
+fn test_generic_standard_conform_m1m2_example_builds_and_runs() {
+    // Generic types conform through generic receiver routines: `measure(X:
+    // sized)` reaches `Box[int]`, `Box[str]`, and the same-shaped `Cup[int]`
+    // each at its own `size`, and `Box[int]` satisfies `holder[int]` through
+    // the claim `holder[T]`.
+    let root = temp_example_root("examples/generic_standard_conform_m1m2");
+
+    let build = run_example_compile(&root, true);
+    assert!(
+        build.status.success(),
+        "generic conformance example should build cleanly: stdout=\n{}\nstderr=\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let run = std::process::Command::new(built_binary_path(&build))
+        .output()
+        .expect("generic conformance example should run");
+    let stdout = strip_ansi(&String::from_utf8_lossy(&run.stdout));
+    assert_ran_to_its_own_end(&run, "generic conformance example");
+    let lines: Vec<&str> = stdout.lines().map(str::trim).collect();
+    assert_eq!(lines, ["3", "5", "20", "4"], "stdout=\n{stdout}");
+    assert_eq!(run.status.code(), Some(32));
+}
+
+#[test]
 fn test_fail_standard_as_type_m2_example_rejects_cleanly() {
     let root = temp_example_root("examples/fail_standard_as_type_m2");
 
@@ -6064,6 +6090,7 @@ fn test_v2_example_inventory_by_naming_convention_stays_visible() {
         "examples/generic_type_exec_m1m2",
         "examples/generic_standard_constraint_m1m2",
         "examples/generic_standard_constraint_generic_m1m2",
+        "examples/generic_standard_conform_m1m2",
         "examples/generic_type_semantic_m1m2",
         "examples/fail_generic_misuse_m1",
         "examples/fail_generic_cross_file_m1",

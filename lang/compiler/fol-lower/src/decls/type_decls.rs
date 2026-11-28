@@ -204,6 +204,13 @@ pub fn lower_record_declarations(
             ) {
                 Some(symbol_id) => {
                     if symbol_has_generic_params(&typed_package.program, symbol_id) {
+                        lower_generic_record_decl(
+                            typed_package,
+                            lowered_package,
+                            symbol_id,
+                            source_unit_id,
+                            name,
+                        );
                         continue;
                     }
                     match lower_record_decl(
@@ -696,6 +703,37 @@ fn synthesize_structural_type_decl(
 
 fn synthetic_type_decl_symbol_id(runtime_type: crate::LoweredTypeId) -> SymbolId {
     SymbolId(usize::MAX - runtime_type.0)
+}
+
+/// Records a generic record declaration over its generic parameters, for the
+/// prover; a declaration whose layout does not lower is left out.
+fn lower_generic_record_decl(
+    typed_package: &fol_typecheck::TypedPackage,
+    lowered_package: &mut LoweredPackage,
+    symbol_id: SymbolId,
+    source_unit_id: SourceUnitId,
+    name: &str,
+) {
+    let Ok(decl) = lower_record_decl(
+        typed_package,
+        lowered_package,
+        symbol_id,
+        source_unit_id,
+        name,
+    ) else {
+        return;
+    };
+    let program = &typed_package.program;
+    let generics = program
+        .typed_symbol(symbol_id)
+        .map(|typed_symbol| typed_symbol.generic_params.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|generic| program.resolved().symbol(generic).map(|s| s.name.clone()))
+        .collect();
+    lowered_package
+        .generic_types
+        .insert(symbol_id, crate::LoweredGenericType { decl, generics });
 }
 
 fn symbol_has_generic_params(program: &fol_typecheck::TypedProgram, symbol_id: SymbolId) -> bool {

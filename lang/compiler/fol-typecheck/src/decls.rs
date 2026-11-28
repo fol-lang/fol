@@ -2392,42 +2392,27 @@ fn check_standard_conformance(
                     .collect::<Result<Vec<_>, _>>()
                     .unwrap_or_default();
 
+                let generic_self = match generic_self_type(typed, resolved, type_symbol_id) {
+                    Ok(generic_self) => generic_self,
+                    Err(error) => {
+                        errors.push(error);
+                        continue;
+                    }
+                };
                 for requirement in &substituted_routines {
-                    let candidates = typed
-                        .all_typed_symbols()
-                        .filter(|symbol| {
-                            // A standard requirement is satisfied by a method on
-                            // the conforming type regardless of its receiver
-                            // ownership: `fun (T[bor])size()` and
-                            // `pro (T[mut, bor])clear()` are the canonical V3
-                            // method forms and must count alongside `(T)`.
-                            let receiver_matches =
-                                symbol.receiver_type.is_some_and(|declared_receiver| {
-                                    declared_receiver == receiver_type
-                                        || matches!(
-                                            typed.type_table().get(declared_receiver),
-                                            Some(CheckedType::Borrowed { inner, .. })
-                                                if *inner == receiver_type
-                                        )
-                                });
-                            symbol.kind == SymbolKind::Routine
-                                && receiver_matches
-                                && resolved.symbol(symbol.symbol_id).is_some_and(
-                                    |resolved_symbol| resolved_symbol.name == requirement.name,
-                                )
-                        })
-                        .filter_map(|symbol| {
-                            symbol
-                                .declared_type
-                                .and_then(|type_id| typed.type_table().get(type_id))
-                                .and_then(|checked| match checked {
-                                    CheckedType::Routine(signature) => {
-                                        Some((symbol.symbol_id, signature.clone()))
-                                    }
-                                    _ => None,
-                                })
-                        })
-                        .collect::<Vec<_>>();
+                    let candidates = match conforming_candidates(
+                        typed,
+                        resolved,
+                        receiver_type,
+                        generic_self,
+                        &requirement.name,
+                    ) {
+                        Ok(candidates) => candidates,
+                        Err(error) => {
+                            errors.push(error);
+                            continue;
+                        }
+                    };
                     let exact_matches = candidates
                         .iter()
                         .filter(|(_, signature)| {
@@ -2837,13 +2822,152 @@ fn checked_type_satisfies_standard(
     };
     // The conformer must claim this exact standard at these exact arguments:
     // a type claiming `Holder[str]` does not satisfy a `Holder[int]` bound.
+    // An instance `Box[int]` of `typ Box(T)(Holder[T])` claims `Holder[int]`.
+    let generics = typed
+        .typed_symbol(type_symbol_id)
+        .map(|symbol| symbol.generic_params.clone())
+        .unwrap_or_default();
+    let instance: BTreeMap<SymbolId, CheckedTypeId> = match typed.type_table().get(checked_type_id)
+    {
+        Some(CheckedType::Declared { args, .. }) if args.len() == generics.len() => {
+            generics.iter().copied().zip(args.iter().copied()).collect()
+        }
+        _ => BTreeMap::new(),
+    };
     typed
         .typed_conformance(type_symbol_id)
         .is_some_and(|conformance| {
             conformance.claims.iter().any(|claim| {
-                claim.standard_symbol_id == standard_symbol_id && claim.type_args == standard_args
+                if claim.standard_symbol_id != standard_symbol_id {
+                    return false;
+                }
+                if instance.is_empty() || claim.type_args.len() != standard_args.len() {
+                    return claim.type_args == standard_args;
+                }
+                claim
+                    .type_args
+                    .iter()
+                    .zip(standard_args.iter())
+                    .all(|(claimed, wanted)| {
+                        let mut bindings = instance.clone();
+                        unify_checked_type(typed, *claimed, *wanted, &generics, &mut bindings)
+                            && bindings.len() == instance.len()
+                    })
             })
         })
+}
+
+/// `Box[T]` for a generic type `Box(T)`: the type applied to its own generic
+/// parameters, or `None` for a type without generics.
+fn generic_self_type(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    type_symbol_id: SymbolId,
+) -> Result<Option<CheckedTypeId>, TypecheckError> {
+    let generics = typed
+        .typed_symbol(type_symbol_id)
+        .map(|symbol| symbol.generic_params.clone())
+        .unwrap_or_default();
+    if generics.is_empty() {
+        return Ok(None);
+    }
+    let args = generics
+        .iter()
+        .map(|generic| lower_declared_symbol(typed.type_table_mut(), resolved, *generic))
+        .collect::<Result<Vec<_>, _>>()?;
+    let name = resolved
+        .symbol(type_symbol_id)
+        .map(|symbol| symbol.name.clone())
+        .unwrap_or_default();
+    Ok(Some(typed.type_table_mut().intern(CheckedType::Declared {
+        symbol: type_symbol_id,
+        name,
+        kind: DeclaredTypeKind::Type,
+        args,
+    })))
+}
+
+/// The routines named `method` whose receiver is the conforming type, owned or
+/// borrowed, with their signatures. For a generic type, a generic receiver
+/// routine `fun (Box[U])m(U)` counts when its receiver binds its generics to
+/// the type's own, one to one; its signature is read with that binding.
+fn conforming_candidates(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    receiver_type: CheckedTypeId,
+    generic_self: Option<CheckedTypeId>,
+    method: &str,
+) -> Result<Vec<(SymbolId, RoutineType)>, TypecheckError> {
+    let named = typed
+        .all_typed_symbols()
+        .filter(|symbol| {
+            symbol.kind == SymbolKind::Routine
+                && resolved
+                    .symbol(symbol.symbol_id)
+                    .is_some_and(|resolved_symbol| resolved_symbol.name == method)
+        })
+        .filter_map(|symbol| {
+            let receiver = symbol.receiver_type?;
+            let signature = match typed.type_table().get(symbol.declared_type?)? {
+                CheckedType::Routine(signature) => signature.clone(),
+                _ => return None,
+            };
+            let inner = match typed.type_table().get(receiver) {
+                Some(CheckedType::Borrowed { inner, .. }) => *inner,
+                _ => receiver,
+            };
+            Some((symbol.symbol_id, inner, signature))
+        })
+        .collect::<Vec<_>>();
+    let mut out = Vec::new();
+    for (symbol_id, inner, signature) in named {
+        if inner == receiver_type {
+            out.push((symbol_id, signature));
+            continue;
+        }
+        let Some(generic_self) = generic_self else {
+            continue;
+        };
+        if signature.generic_params.is_empty() {
+            continue;
+        }
+        let Some(bindings) =
+            unify_receiver_with_object(typed, inner, generic_self, &signature.generic_params)
+        else {
+            continue;
+        };
+        let targets = bindings.values().collect::<std::collections::BTreeSet<_>>();
+        let generic_args = match typed.type_table().get(generic_self) {
+            Some(CheckedType::Declared { args, .. }) => args.len(),
+            _ => 0,
+        };
+        if targets.len() != bindings.len() || bindings.len() != generic_args {
+            continue;
+        }
+        let params = signature
+            .params
+            .iter()
+            .map(|t| substitute_generic_checked_type(typed, *t, &bindings, None))
+            .collect::<Result<Vec<_>, _>>()?;
+        let return_type = signature
+            .return_type
+            .map(|t| substitute_generic_checked_type(typed, t, &bindings, None))
+            .transpose()?;
+        let error_type = signature
+            .error_type
+            .map(|t| substitute_generic_checked_type(typed, t, &bindings, None))
+            .transpose()?;
+        out.push((
+            symbol_id,
+            RoutineType {
+                params,
+                return_type,
+                error_type,
+                ..signature
+            },
+        ));
+    }
+    Ok(out)
 }
 
 pub(crate) fn conformance_subject_symbol(

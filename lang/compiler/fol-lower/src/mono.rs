@@ -98,7 +98,9 @@ pub(crate) fn monomorphize_generic_receiver_routines(
 
     for template in templates.values() {
         if let Some(package) = packages.get_mut(&template.owner) {
-            package.routine_decls.remove(&template.routine.id);
+            if let Some(routine) = package.routine_decls.remove(&template.routine.id) {
+                package.generic_routines.insert(routine.id, routine);
+            }
         }
     }
 
@@ -907,11 +909,24 @@ fn substitute_type(
                         .map(|field_type| (field_name, field_type))
                 })
                 .collect::<Result<BTreeMap<_, _>, _>>()?;
-            type_table.intern(LoweredType::Record {
+            let args = type_table
+                .record_instance_args(type_id)
+                .map(<[LoweredTypeId]>::to_vec)
+                .map(|args| {
+                    args.into_iter()
+                        .map(|arg| substitute_type(type_table, bindings, memo, arg))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?;
+            let instance = type_table.intern(LoweredType::Record {
                 fields,
                 finalized,
                 nominal,
-            })
+            });
+            if let Some(args) = args {
+                type_table.note_record_instance(instance, args);
+            }
+            instance
         }
         LoweredType::Entry { variants } => {
             let variants = variants
@@ -957,9 +972,40 @@ fn substitute_type(
 /// into an ordinary direct call: the receiver argument's substituted type is
 /// now concrete, so the conformer's receiver routine (or the standard's
 /// default body) can be looked up directly.
+/// True when the generic receiver `template` (`Box[T]`) has `concrete`
+/// (`Box[int]`) as an instance: the same declared record, with its generic
+/// parameters bound to concrete types.
+fn receiver_instantiates(
+    type_table: &LoweredTypeTable,
+    template: LoweredTypeId,
+    concrete: LoweredTypeId,
+) -> bool {
+    if !type_contains_generic_parameter(type_table, template) {
+        return false;
+    }
+    let nominal = |id: LoweredTypeId| {
+        let id = match type_table.get(id) {
+            Some(LoweredType::Borrowed { inner, .. }) => *inner,
+            _ => id,
+        };
+        match type_table.get(id) {
+            Some(LoweredType::Record { nominal, .. }) => nominal.clone(),
+            _ => None,
+        }
+    };
+    if nominal(template) != nominal(concrete) {
+        return false;
+    }
+    let mut bindings = GenericBindings::new();
+    unify_template_type(type_table, template, concrete, &mut bindings).is_ok()
+        && bindings
+            .values()
+            .all(|bound| !type_contains_generic_parameter(type_table, *bound))
+}
+
 fn resolve_constraint_calls(
     packages: &BTreeMap<PackageIdentity, LoweredPackage>,
-    _type_table: &LoweredTypeTable,
+    type_table: &LoweredTypeTable,
     template: &Template,
     routine: &mut LoweredRoutine,
 ) -> Result<(), LoweringError> {
@@ -1005,6 +1051,7 @@ fn resolve_constraint_calls(
         // standard's default body (a receiver-less routine) is the fallback
         // and takes the call without the receiver argument.
         let mut explicit_target: Option<LoweredRoutineId> = None;
+        let mut generic_target: Option<LoweredRoutineId> = None;
         let mut default_target: Option<LoweredRoutineId> = None;
         for package in packages.values() {
             for candidate in package.routine_decls.values() {
@@ -1015,6 +1062,11 @@ fn resolve_constraint_calls(
                     Some(candidate_receiver) if candidate_receiver == receiver_type => {
                         explicit_target = Some(candidate.id);
                     }
+                    Some(candidate_receiver)
+                        if receiver_instantiates(type_table, candidate_receiver, receiver_type) =>
+                    {
+                        generic_target.get_or_insert(candidate.id);
+                    }
                     None => {
                         default_target.get_or_insert(candidate.id);
                     }
@@ -1022,6 +1074,7 @@ fn resolve_constraint_calls(
                 }
             }
         }
+        let explicit_target = explicit_target.or(generic_target);
         let (callee, call_args) = match (explicit_target, default_target) {
             (Some(callee), _) => (callee, args.clone()),
             (None, Some(callee)) => (callee, args[1..].to_vec()),

@@ -150,11 +150,24 @@ pub struct LoweredTypeTable {
     /// with the matching limitation that two such declarations share an id, so
     /// the first name recorded is what both report.
     declared_entry_names: BTreeMap<LoweredTypeId, String>,
+    /// The type arguments of each generic record instance, `Box[int]` to
+    /// `[int]`, keyed by the instance's nominal record. First record wins.
+    record_instances: BTreeMap<LoweredTypeId, Vec<LoweredTypeId>>,
 }
 
 impl LoweredTypeTable {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Records the type arguments of the generic record instance `type_id`.
+    pub fn note_record_instance(&mut self, type_id: LoweredTypeId, args: Vec<LoweredTypeId>) {
+        self.record_instances.entry(type_id).or_insert(args);
+    }
+
+    /// The type arguments of a generic record instance, `[int]` for `Box[int]`.
+    pub fn record_instance_args(&self, type_id: LoweredTypeId) -> Option<&[LoweredTypeId]> {
+        self.record_instances.get(&type_id).map(Vec::as_slice)
     }
 
     pub fn len(&self) -> usize {
@@ -292,7 +305,13 @@ impl LoweredTypeTable {
                 // an absolute build path — which must never reach a
                 // user-visible string. The declared name is what the source
                 // wrote and what `Point` means to the reader.
-                Some(name) => name.rsplit("::").next().unwrap_or(name).to_string(),
+                Some(name) => {
+                    let short = name.rsplit("::").next().unwrap_or(name);
+                    match self.record_instances.get(&type_id) {
+                        Some(args) => format!("{short}[{}]", join(args)),
+                        None => short.to_string(),
+                    }
+                }
                 None => {
                     let rendered = fields
                         .iter()
