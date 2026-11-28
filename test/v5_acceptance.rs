@@ -1,5 +1,6 @@
-//! The V5 acceptance programs: the logicals of `plan/V5_LOGIC.md` under
-//! `test/logic/` and the proofs of `plan/V5_PROOF.md` under `test/proof/`.
+//! The V5 acceptance programs: the logicals of `plan/FINISHED/V5_LOGIC.md`
+//! under `test/logic/` and the proofs of `plan/FINISHED/V5_PROOF.md` under
+//! `test/proof/`.
 //!
 //! Each file names its intended outcome on its first line:
 //!

@@ -1,9 +1,9 @@
 //! Pre-syntax: the surface-shaped input the elaborator reads.
 //!
-//! Every node mirrors one construct of `plan/V5_PROOF.md` sections 5.5–5.7
-//! and carries a byte-offset [`Span`] into its source file. The parser AST is
-//! converted into these types one node at a time; nothing here is resolved or
-//! typed yet.
+//! Every node mirrors one construct of `plan/FINISHED/V5_PROOF.md` sections
+//! 5.5–5.7 and carries a byte-offset [`Span`] into its source file. The parser
+//! AST is converted into these types one node at a time; nothing here is
+//! resolved or typed yet.
 
 /// A half-open byte range `[start, end)` in the source file.
 #[derive(Copy, Clone, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]

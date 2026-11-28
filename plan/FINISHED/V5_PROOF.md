@@ -14,7 +14,7 @@ rejects a program whose proofs do not check, and it prints the unsolved goal.
 Proofs, propositions, and proof-only (ghost) definitions are erased before
 lowering, so they cost nothing at runtime.
 
-Companion plan: `plan/V5_LOGIC.md`. A `log` declaration is a relation: the
+Companion plan: `plan/FINISHED/V5_LOGIC.md`. A `log` declaration is a relation: the
 runtime evaluates it as Datalog, and the prover reads it as an inductive
 predicate (milestone P5 here).
 

@@ -3,7 +3,7 @@
 > **Status: implemented (2026-11-28).** Section 4.1 records the decisions
 > taken; every later section is written against them. L0–L4 are done (see each
 > milestone's record), within the boundaries the L2–L4 records list. The proof
-> reading of logicals is `plan/V5_PROOF.md` P5.
+> reading of logicals is `plan/FINISHED/V5_PROOF.md` P5.
 
 > **HARD RULE — NO LEGACY, NO COMPATIBILITY LAYER.** The rule in
 > `plan/FINISHED/V3_MEM.md` applies unchanged. Every logicals form this plan replaces is
@@ -11,12 +11,12 @@
 > tree-sitter grammar/queries/corpus, LSP, book, and fixtures. A removed form
 > fails with the ordinary unknown-syntax error, with no migration hint.
 
-Companion plan: `plan/V5_PROOF.md`. The two plans share one idea:
+Companion plan: `plan/FINISHED/V5_PROOF.md`. The two plans share one idea:
 
 **a `log` declaration is a relation.** At runtime it is a Datalog program that
 an engine evaluates. Inside a proof it is an inductive predicate with one
 constructor per clause. This document owns the runtime language. The proof
-reading is milestone P5 of `plan/V5_PROOF.md`, and it only works because this
+reading is milestone P5 of `plan/FINISHED/V5_PROOF.md`, and it only works because this
 plan keeps every accepted rule set terminating and order-independent.
 
 Goals:
@@ -79,7 +79,7 @@ V5 logicals are done when all of these hold:
   variables are introduced by a keyword binder.
 - **Three-letter vocabulary.** The new words are `rel` (type) and `exi`
   (binder). They are shared with the prover, whose full vocabulary table is
-  `plan/V5_PROOF.md` section 5.0.
+  `plan/FINISHED/V5_PROOF.md` section 5.0.
 
 ---
 
@@ -552,7 +552,7 @@ reads `.has(` as an identifier; the ratchet is green). Formatting the logic
 programs is idempotent. The chapter describes the implemented surface, and
 `book_code_audit` type-checks its fences as one program. Definition-of-done
 items 1–7 hold within the L2/L3 boundaries. Item 8 holds: theorems over exec
-logicals check through `fol code check` (`plan/V5_PROOF.md` P5 parser-hookup
+logicals check through `fol code check` (`plan/FINISHED/V5_PROOF.md` P5 parser-hookup
 record), and `test/apps/showcases/proven_logic` proves them.
 
 ---

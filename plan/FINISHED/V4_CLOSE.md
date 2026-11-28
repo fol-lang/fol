@@ -24,7 +24,7 @@ The answer:
 - **The no-legacy rule is broken in about a dozen places**, and about sixteen
   parsed surfaces have no semantics and no plan behind them.
 
-This plan closes V4 so that V5 (`plan/V5_LOGIC.md`, `plan/V5_PROOF.md`) starts on
+This plan closes V4 so that V5 (`plan/FINISHED/V5_LOGIC.md`, `plan/FINISHED/V5_PROOF.md`) starts on
 a tree whose claims are true.
 
 **Probe environment.** `cargo` is only on PATH inside `nix develop`. The probes

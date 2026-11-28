@@ -1,6 +1,6 @@
 # Proofs
 
-> **Implemented** (`plan/V5_PROOF.md`). `fol code check` and `fol code build`
+> **Implemented** (`plan/FINISHED/V5_PROOF.md`). `fol code check` and `fol code build`
 > check every theorem of a package and its dependencies with a kernel that
 > implements Lean 4's type theory. Every proof in this chapter is checked by
 > the book audit.

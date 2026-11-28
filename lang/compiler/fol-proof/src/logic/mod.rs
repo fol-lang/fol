@@ -1,5 +1,6 @@
-//! The logicals bridge (`plan/V5_PROOF.md` 5.10): a checked `fol-logic`
-//! program mounted as kernel declarations, and `evl` on its ground queries.
+//! The logicals bridge (`plan/FINISHED/V5_PROOF.md` 5.10): a checked
+//! `fol-logic` program mounted as kernel declarations, and `evl` on its ground
+//! queries.
 //!
 //! - A `con` relation `F` is `F.facts` (its tuples as a list), the predicate
 //!   `F(x..) = rel::Mem(tuple(x..), F.facts)`, and the instance `F.dec`.
