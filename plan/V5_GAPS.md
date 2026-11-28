@@ -1,8 +1,7 @@
 # V5 Gaps — Logicals and Prover Closure Plan
 
-> **Status: draft for owner review.** Nothing in this document is implemented.
-> Section 4 lists the decisions the owner makes before T1 starts. Every later
-> section is written against the recommended answers.
+> **Status: in progress.** Section 4.1 records the decisions taken; every later
+> section is written against them.
 
 > **HARD RULE — NO LEGACY, NO COMPATIBILITY LAYER.** The rule in
 > `plan/FINISHED/V3_MEM.md` applies unchanged.
@@ -258,7 +257,18 @@ fires on `test/proof/reject/law_missing.fol` with the tried tactics named.
 
 ## 4.1 Decisions taken
 
-None yet.
+The owner asked for the gaps to be done without answering section 4, so the
+recommended answers are taken (2026-11-28):
+
+- **D1:** a breaking clause call makes its comparison false in compiled code,
+  as in the rule IR, the engine, and the prover.
+- **D2:** a clause comparison against an `opt[T]` call holds when the call
+  returns a value equal to the other side; `nil` is false.
+- **D3:** the alternatives of an `or`-split labelled clause are `<label>_1`,
+  `<label>_2`, ... in source order.
+- **D4:** `lia` adds gcd tightening only.
+- **D5:** a law shared by two claimed standards is proved as `thm (T)S::law`,
+  required only on a clash.
 
 ---
 
