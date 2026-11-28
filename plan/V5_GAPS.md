@@ -140,6 +140,29 @@ a query.
   compiled answers equal to the reference evaluator's, in `make test-logic`;
 - the Proofs chapter's caveat about breaking clause calls is deleted.
 
+**Record (2026-11-28): done.** A clause call of a `fun` runs under
+`fol_runtime::logic::attempt`, which catches the call's panic and reads it as
+undefined. The comparison holding it is then false, as in the rule IR, the
+reference evaluator, and the prover. Every break of compiled FOL code is a
+panic, so catching covers every break:
+
+- overflow traps in release as in debug (the backend passes
+  `-C overflow-checks=yes`);
+- the runtime's faults, `assert`, `panic`, and index checks all panic.
+
+A fallible twin of each routine would instead have to cover every faulting
+runtime helper. A `fun` is pure (T1008), so a caught call leaves no state
+behind, and the panic hook stays silent while a clause call runs. Before, the
+G1 probe panicked with `attempt to multiply with overflow` (exit 101) in debug
+and release alike; release never wrapped. Now `doubled(_, _)` holds exactly
+`{ 1, 2 }` in both, with nothing on stderr. The differential suite adds clause
+functions that break on some inputs, builds a quarter of its programs in
+release, and requires an empty stderr and at least one breaking call.
+`test/logic/accept/breaking_call.fol` covers overflow, division by zero, and a
+nested break. **Boundaries:** catching relies on `panic=unwind`, which the
+backend never changes; stack overflow and non-termination in a clause `fun`
+still abort or hang.
+
 ## T2 — Linear `each` (G2) and one copy of a `con` relation (G3)
 
 `each` walks the relation's storage with an iterator instead of indexing it.
@@ -150,6 +173,20 @@ the global.
 - the G2 fixture at 16,000 and 64,000 tuples, with each doubling costing at
   most 2.5 times as much, enforced in `make test-logic`;
 - a backend test that the emitted Rust holds a `con` relation's tuples once.
+
+**Record (2026-11-28): done.** `each` over a relation reads position `i`
+through a `fol_runtime::logic::Walk`, one per loop, declared beside the
+routine's locals. A walk reads the storage 64 tuples at a time and resumes the
+ordered iterator after the batch's last tuple, so a loop is linear;
+`Relation::at` is deleted. In release, the G2 shape takes 0.001, 0.001, and
+0.002 s at 4,000, 8,000, and 16,000 tuples (0.03, 0.11, and 0.43 s before),
+and `make test-logic` holds each doubling from 16,000 to 64,000 tuples to at
+most 2.5×. A `con` relation's `facts_<R>()` builds its tuples in the global's
+own cell, and every load of the global reads `facts_<R>()`, so the tuples are
+emitted once and exist once at run time; a backend test counts them in the
+emitted crate. **Boundaries:** `each` over a `set` or a `map` still indexes by
+position and was not measured; the global is matched to its fact base by name
+and namespace, because lowering does not carry the global's id.
 
 ## T3 — Mutual recursors (G7)
 
@@ -199,6 +236,28 @@ proved in the prelude.
   `3 * x == 6 -> x == 2`;
 - the existing `nat`, `big`, and `int` corpora still pass, and none of their
   false goals is proved.
+
+**Record (2026-11-28): done.** `lia` keeps its rational Fourier–Motzkin
+search, and when that finds no certificate it searches again with gcd
+tightening. A constraint `c.x + k <= 0` whose coefficients share a gcd `g`
+that does not divide `k` becomes the cut `(c/g).x + ceil(k/g) <= 0`, for the
+input facts and for every combined row, and an atom whose upper or lower
+bounds all have coefficient 1 is eliminated first. A certificate with cuts is
+`lin::run_sound`: each `lin::step.cut` names its combination, divisor, and
+derived constraint, and the kernel checks it with `lin::cut_ok` (which never
+divides) before `lin::check`. `lin::cut_arith`, `lin::cut_sound`, and
+`lin::run_sound` are proved in `lin.sexp` with the engine's tactics, and a
+cut-free certificate keeps the unchanged `lin::sound` form. The parity corpus
+proves 15 goals over `nat`, `big`, and `int`, including the three gate goals,
+and refuses its 8 false ones (`2 * x == 4 -> x == 3`, `n + n != 2`, ...); the
+`nat` (23 proved, 8 refused) and `big`/`int` (29, 10) corpora are unchanged.
+`fol tool proof axioms` reports no axioms for the gate theorems in
+`test/proof/accept/lia_parity.fol`, and `test/proof/reject/lia_parity.fol`
+is V1004. Prelude load goes from 1.52 s to 1.65 s (debug). **Boundaries:**
+infeasibility that only shows after splitting a variable's values (Omega's
+dark and grey shadows) stays out of reach, pinned by a test over Pugh's
+system; parity can be lost when no atom eliminates exactly; at most 64 cuts
+per refutation.
 
 ## T7 — Ghost resolution and the verdict cache (G10, G11)
 

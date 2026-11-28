@@ -59,9 +59,14 @@
 - Breaking: anonymous, statement-bodied, return-typed, receiver-qualified, nested, and `std`/type-member `log`, and the `values[p => Y]` / `values[*]` access patterns, are removed
 - The logicals chapter describes the implemented Datalog `log`, and a new Proofs chapter describes the prover
 - Breaking: `std::iter::all` is now `std::iter::every`, an effectful `fun` no longer compiles (declare it `pro`), and `fol work init --bin` scaffolds `pro[] main()`
+- `each` over a relation is linear: it walks the storage in order instead of indexing it
+- `lia` tightens constraints by the gcd of their coefficients with kernel-checked cut steps, so parity goals such as `n + n != 1` and `3 * x == 6 -> x == 2` close over `nat`, `big`, and `int`
+- `make test-logic` checks clause calls that break against the reference evaluator in debug and release, and holds `each` to 2.5× per doubling
 
 ### <!-- 1 -->🐛 Bug Fixes
 
+- A clause call of a `fun` that breaks makes its comparison false in compiled code, as in the prover, instead of panicking the query
+- A `con` relation read by rules is emitted and stored once, shared by the relation table and the global
 - A `con` relation no rule reads can be passed as a relation argument
 - `rel[...]` parameter types and one-character string literals work in theorems
 - The proof kernel no longer accepts data projections out of propositions whose sort is `Prop` only up to level normalization, or whose type's sort does not reduce (two proofs of `False` from the Lean Kernel Arena)
