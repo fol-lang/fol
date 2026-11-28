@@ -62,6 +62,9 @@
 - `each` over a relation is linear: it walks the storage in order instead of indexing it
 - `lia` tightens constraints by the gcd of their coefficients with kernel-checked cut steps, so parity goals such as `n + n != 1` and `3 * x == 6 -> x == 2` close over `nat`, `big`, and `int`
 - `make test-logic` checks clause calls that break against the reference evaluator in debug and release, and holds `each` to 2.5× per doubling
+- `cas` and `ind` take apart a member of a mutual block through the block's recursor; `ind` takes each reached member's motive by name, `ind h, odd = fun(n: big): prp => ...`, an arm names another member's clause by path, `is odd::step(...)`, and a missing motive is V1004 naming the block
+- A relation literal passed for a relation parameter in a proof is an anonymous fact table, and `evl` decides queries over it in both directions
+- An anonymous `fun(..): T => e` is a ghost lambda in propositions and tactic arguments
 
 ### <!-- 1 -->🐛 Bug Fixes
 

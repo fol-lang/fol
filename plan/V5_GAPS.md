@@ -198,6 +198,32 @@ block and the missing motive.
 that supplies both motives, and the mutual parity block of the P5 corpus
 re-proved by `ind`.
 
+**Record (2026-11-28): done.** G7 came from the one-motive recursor shape: the
+second motive's binder was read as a minor premise, hence "too few binders".
+`cas` and `ind` now build the block's recursor: `rec_shape_block`
+instantiates `I.rec` with one motive per member, in block order, and returns a
+minor for every constructor of the block.
+
+- The major premise's own member takes the goal as its motive.
+- Under `cas`, every other member takes `True`, so `cas` on `even` has arms
+  only for `even`'s clauses.
+- Under `ind`, each member the major's constructors reach through recursive
+  fields takes a motive by name, `ind h, odd = fun(k: big): prp => ...`, and
+  gets an arm per clause. A reached member with no motive is V1004, naming the
+  mutual block and the missing motive with its binders.
+- A bare arm name is the major's own constructor or one unique in the block;
+  another member's constructor is named by its path, `is odd::step(...)`.
+
+The front end converts an anonymous `fun(..): T => e` to a ghost lambda, so
+neither grammar changed. `exi` is introduced with `wit m;`.
+`test/proof/accept/mutual_cases.fol` (the G7 theorem by `cas`),
+`mutual_ind.fol` (by `ind`, with one motive and with both), and
+`test/proof/reject/mutual_motive.fol` (V1004) cover it. `fol-proof`'s P5 tests
+prove the parity block's induction principles by `ind` with no axioms and
+re-check them in a fresh kernel. **Boundaries:** `ind` does not infer the
+motives of the members it reaches; nested inductives, whose recursors carry
+auxiliary motives, are refused by name.
+
 ## T4 — Relation arguments in proofs (G8)
 
 A relation literal in a proposition elaborates as an anonymous fact table, as
@@ -207,6 +233,27 @@ over that table instead of refusing.
 
 **Gate:** `reach({ { 1, 2 }, { 2, 3 } }, 1, 3)` and
 `not reach({ { 1, 2 } }, 2, 1)` by `evl`.
+
+**Record (2026-11-28): done.** A relation literal elaborates as an anonymous
+fact table wherever a predicate over column models is expected
+(`C1 -> .. -> Cn -> prp` over `big`, `bol`, `chr`, and `str`), and its tuples
+must reduce to constants (V1007 otherwise). The table is declared by the same
+`declare_facts` a `con` relation uses: `rel.lit_<hash>.facts`, its membership
+predicate, and the `Decidable` instance `.dec`, one per distinct set of
+tuples. `evl` passes every table to the engine as an input relation, at the
+column types of the parameter it is passed to. The bridge reads
+`Target::Input(i)` as table `i`: derivation leaves are `rel::Mem` proofs into
+it, and the closed-world split and `R.sound` enumerate it as they do a `con`
+relation. The "caller-supplied input relations" refusals are deleted, and the
+engine still only proposes terms the kernel checks.
+`test/proof/accept/literal_reach.fol` (both G8 queries and a `str` table),
+`test/proof/reject/literal_false_query.fol` (V1004), and
+`literal_not_constant.fol` (V1007) cover it, and the P5 sweep now passes fact
+bases as literals in half its sampled queries, all agreeing with the
+reference evaluator. **Boundaries:** a literal is recognized only where a
+predicate over column models is expected; a value outside the parameter's
+column types makes `evl` fail, never prove; goals show a literal as
+`rel::lit_<hash>`, not as its tuples.
 
 ## T5 — The logicals surface (G4, G5, G6)
 
