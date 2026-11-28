@@ -441,9 +441,81 @@ thm u16_total(a, b: u16): a <= b or b <= a = prf {
 };
 ```
 
-A generic type that claims a lawful standard, `typ Box(T)(S)`, is V1003 at
-the claim: the prover reflects concrete types only, so its laws are not
-checked.
+### Generic types
+
+A generic record is one kernel structure over its generics: `typ Shelf(T)` is
+`ns::Shelf`, and `Shelf[int]` in a proposition is that structure at `int`. A
+generic receiver routine, `fun (Shelf[T])room(T)()`, is reflected once for
+every `T` at `ns::Shelf::room`, with the generics as its leading arguments, so
+`s.room()` on a `Shelf[int]` is `Shelf::room` at `int` and `unf Shelf::room`
+opens it. Each instance the program monomorphizes is also reflected from the
+code the binary runs, at `ns::Shelf[int]::room`, its type arguments spelled as
+FOL types (`Pair[int, str]`, `Shelf[vec[int]]`). The kernel checks that the
+instance is the generic routine at those arguments, so a reflected caller of
+the instance reads as the generic routine and the same `unf` proves facts
+about it.
+
+A generic type that claims a lawful standard, `typ Shelf(T)(S)`, proves each
+law once for every `T`: with a receiver theorem over the generic receiver,
+`thm (Shelf[T])law(T)(..)`, which declares the type's generics before the
+law's own (`thm (Shelf[T])order(T; U: ord)(a, b: U)`), by the law's default
+proof, or automatically.
+The certificate `Shelf::S::law` is the law at `Shelf[T]` for every `T`, and
+`Shelf::S::inst` is an instance of `S` at every `Shelf[T]`, so a theorem
+bounded by `X: S` applies at any instance. Each instance the program uses,
+`Shelf[int]`, also gets its certificates `Shelf[int]::S::law` and its
+instance `Shelf[int]::S::inst`, built from the instance's own routines. A law
+that is false for the generic type fails its receiver theorem with the goal.
+
+```fol
+std roomy: pro = {
+    fun room(): int;
+    thm spare: self.room() >= 0;
+};
+
+typ Shelf(T)(roomy): rec = {
+    var top: T;
+    var slots: int;
+};
+
+fun (Shelf[T])room(T)(): int = {
+    if (self.slots < 0) {
+        return 0;
+    } else {
+    };
+    return self.slots;
+};
+
+thm (Shelf[T])spare(T)(): self.room() >= 0 = prf {
+    unf room;
+    lia;
+};
+
+thm room_spare(X: roomy)(s: X): s.room() >= 0 = prf {
+    qed roomy::spare(s);
+};
+
+thm shelf_room(s: Shelf[str]): s.room() >= 0 = prf {
+    qed room_spare(s);
+};
+
+fun shelf_slots(s: Shelf[int]): int = {
+    return s.room();
+};
+
+thm shelf_slots_exact(s: Shelf[int]): s.slots >= 0 -> shelf_slots(s) == s.slots = prf {
+    fix h;
+    unf shelf_slots, Shelf::room;
+    lia;
+};
+```
+
+A generic receiver routine is reflected for every `T` only when its body
+never needs an operation of its generic type: a routine that calls a bound's
+routine on a value of that type is reflected per instance only, and a
+proposition that calls it is V1003. A generic parameter that no field
+mentions does not tell two instances apart in the compiled program, so they
+share one reflected instance.
 
 ## Checking
 
