@@ -74,11 +74,18 @@
 - A package whose only logicals are `con` relations has a rule program, so its relations are readable from dependents and decidable by `evl`
 - A clause may compare against a call of a `fun` returning `opt[T]`: the call compares at `T`, and `nil` makes the comparison false, in compiled code, the engines, and the prover alike
 - The alternatives of an `or`-split labelled clause are labelled `<label>_1`, `<label>_2`, ... in source order, so `cas` names each one
+- Every integer width has a proof model: routines over `i8`…`i128`, `u8`…`u128`, `int[arch]`, and `int[uarch]` reflect with arithmetic checked at their own range, and the `ord` and `eq` laws are proved for each
+- A lawful standard bounds a theorem's generic parameter: `T: S` brings `S`'s routines and laws into the theorem, which then applies to every type whose laws are certified
+- A required routine taken from a standard's default body is reflected under the conforming type's name
+- `thm (T)S::law` proves a law qualified by its standard; two claimed standards that share a law name require it
+- Laws take generics of their own
+- A law with no proof is tried with `smp` and `lia` before it is V1008, and V1008 names what was tried
 
 ### <!-- 1 -->🐛 Bug Fixes
 
 - A clause call of a `fun` that breaks makes its comparison false in compiled code, as in the prover, instead of panicking the query
 - A `con` relation read by rules is emitted and stored once, shared by the relation table and the global
+- `/` and `%` compile at every integer width, not only `int`, with the same zero-divisor and overflow faults, and `i128`/`u128` values echo
 - A `con` relation no rule reads can be passed as a relation argument
 - `rel[...]` parameter types and one-character string literals work in theorems
 - The proof kernel no longer accepts data projections out of propositions whose sort is `Prop` only up to level normalization, or whose type's sort does not reduce (two proofs of `False` from the Lean Kernel Arena)

@@ -431,6 +431,64 @@ elaborates as `str` (V1007).
 **Gate:** one accept fixture per item under `test/proof/accept`; V1008 still
 fires on `test/proof/reject/law_missing.fol` with the tried tactics named.
 
+**Record (2026-11-28): done, except generic conforming types (G17).**
+
+- **G13.** Every integer width is one template, `prelude/width.sexp`, loaded
+  per width by `fol-proof::widths` at the bounds the typechecker stores
+  constants at (`int[arch]` and `int[uarch]` at the certified targets' 64
+  bits). It gives the structure `K.mk val lo hi`, checked `chk`, `fit`, `nz`,
+  and `nov`, `min` and `max`, `decEq`, the `ord` and `eq` laws, and the
+  `ord_<w>` and `eqs_<w>` instances. `int` is the template at `Int64`, and the
+  hand-written model is deleted. Every width promotes to `big` in
+  propositions, and `lia` takes every width's range. Reflection checks
+  arithmetic, comparisons, and constants at the result's width; `.widen`
+  reflects, and `.narrow` reflects from any width `int` holds. The laws hold
+  at all 17 built-in ordered types, and the differential harness runs 37
+  routines and 6,477 calls with no mismatch (30 and 5,413 before).
+- **G14.** A lawful standard whose requirements are `fun`s is a kernel
+  structure (`front::classes`), with a field per routine and per law and the
+  projections `S::m` and `S::law`. When its laws only state anything with its
+  generics at the conforming type, the structure is over that type alone and
+  the bound is `X: S[X]`. Under `T: S`, `x.m(..)` is `S::m` of the instance
+  and `S::law` is a hypothesis. A claim whose laws are all certified gets
+  `T::S::inst`, and a claim is certified as soon as its receiver theorems
+  check.
+- **G15.** A routine a type takes from a default body is reflected at `T::m`,
+  with the type's value first; default bodies themselves live at
+  `S::default::m`.
+- **G16.** `thm (T)S::law` parses in both parsers (tree-sitter: 52,127 states,
+  63,221 parse actions) and is the certificate, checked by the kernel's
+  definitional equality. An unqualified proof of a shared law is V1008
+  "ambiguous".
+- **G17.** Laws take generics of their own.
+- **G18.** A law with no proof is tried with `smp` over the routines it
+  names, then `unf` of them and `lia`, and V1008 names what was tried.
+  `law_missing.fol` now states a law these cannot prove.
+
+Fixtures: `widths`, `law_bound`, `law_default_body`, `law_shared`,
+`law_generic`, and `law_automatic` check, and `law_ambiguous` is V1008.
+`fol tool proof axioms` reports no axioms for their theorems.
+
+The work found a backend defect: `rt::div_int` and `rt::mod_int` took only
+`FolInt`, so `/` and `%` at any other width failed rustc with E0308, and
+`i128`/`u128` had no echo format. Both helpers are now generic over every
+width with the same faults, `i128` and `u128` echo, and
+`test/apps/fixtures/width_division` divides at five widths.
+
+**Boundaries:**
+
+- A generic conforming type is V1003 at its claim. It needs the typechecker
+  first: `typ Box(T)(sized)` with `fun (Box[T])size(T)(): int` is refused in
+  plain exec code as T1003 "missing required routine". After that it needs a
+  name per monomorphized instance and a model of `Box[int]` in propositions.
+- `.narrow` from `i128`, `u64`, `u128`, or `uarch` is V1003, because the
+  backend reports that value wrapped to `int`.
+- Clause `fun`s at widths other than 64 stay unmounted in the logic bridge.
+- A standard with a `pro` requirement, or with a law that does not elaborate
+  at an abstract type, cannot be a bound.
+- A theorem placed before the receiver theorems it depends on finds no
+  instance.
+
 ---
 
 # 4. Owner Decisions
