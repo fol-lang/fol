@@ -18,15 +18,37 @@ pub struct Loop {
     pub state: Vec<LoweredLocalId>,
 }
 
+/// A block entered from several edges outside every loop, with a branch at
+/// or after it: it is translated once and bound at its nearest dominator.
+#[derive(Clone, Debug)]
+pub struct Join {
+    pub block: LoweredBlockId,
+    /// The nearest block that strictly dominates `block`.
+    pub idom: LoweredBlockId,
+    /// Locals live at `block` and assigned between `idom` and it, in id order.
+    pub params: Vec<LoweredLocalId>,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Cfg {
     pub succs: BTreeMap<LoweredBlockId, Vec<LoweredBlockId>>,
     pub loops: Vec<Loop>,
+    /// Every join, each after the joins it can reach.
+    pub joins: Vec<Join>,
 }
 
 impl Cfg {
     pub fn loop_at(&self, header: LoweredBlockId) -> Option<&Loop> {
         self.loops.iter().find(|l| l.header == header)
+    }
+
+    /// The joins bound at `idom`, each after the joins it can reach.
+    pub fn joins_at(&self, idom: LoweredBlockId) -> Vec<Join> {
+        self.joins
+            .iter()
+            .filter(|j| j.idom == idom)
+            .cloned()
+            .collect()
     }
 }
 
@@ -128,7 +150,7 @@ pub fn analyse(r: &LoweredRoutine) -> Cfg {
         }
     }
     let (live_in, assigned) = liveness(r, &succs);
-    let loops = bodies
+    let loops: Vec<Loop> = bodies
         .into_iter()
         .enumerate()
         .map(|(ordinal, (header, blocks))| {
@@ -148,7 +170,93 @@ pub fn analyse(r: &LoweredRoutine) -> Cfg {
             }
         })
         .collect();
-    Cfg { succs, loops }
+    let in_loops: BTreeSet<LoweredBlockId> = loops
+        .iter()
+        .flat_map(|l| l.blocks.iter().copied())
+        .collect();
+    let facts = Facts {
+        r,
+        succs: &succs,
+        preds: &preds,
+        doms: &doms,
+        in_loops: &in_loops,
+        live_in: &live_in,
+        assigned: &assigned,
+    };
+    let joins = joins(&facts);
+    Cfg {
+        succs,
+        loops,
+        joins,
+    }
+}
+
+struct Facts<'a> {
+    r: &'a LoweredRoutine,
+    succs: &'a BTreeMap<LoweredBlockId, Vec<LoweredBlockId>>,
+    preds: &'a BTreeMap<LoweredBlockId, Vec<LoweredBlockId>>,
+    doms: &'a BTreeMap<LoweredBlockId, BTreeSet<LoweredBlockId>>,
+    in_loops: &'a BTreeSet<LoweredBlockId>,
+    live_in: &'a LocalSets,
+    assigned: &'a LocalSets,
+}
+
+/// The joins of the routine, ordered so that a join comes after every join
+/// it can reach.
+fn joins(f: &Facts<'_>) -> Vec<Join> {
+    let mut out = Vec::new();
+    for (&j, ps) in f.preds {
+        if ps.len() < 2 || f.in_loops.contains(&j) {
+            continue;
+        }
+        let Some(dj) = f.doms.get(&j) else {
+            continue;
+        };
+        let idom = dj
+            .iter()
+            .copied()
+            .filter(|&d| d != j)
+            .max_by_key(|d| f.doms.get(d).map_or(0, BTreeSet::len));
+        let Some(idom) = idom.filter(|d| !f.in_loops.contains(d)) else {
+            continue;
+        };
+        let mut region = BTreeSet::new();
+        let mut stack = ps.clone();
+        while let Some(x) = stack.pop() {
+            if x != idom && region.insert(x) {
+                stack.extend(f.preds.get(&x).cloned().unwrap_or_default());
+            }
+        }
+        let after = reachable(f.succs, j);
+        let branches = after.iter().any(|b| {
+            matches!(
+                f.r.blocks.get(*b).and_then(|x| x.terminator.as_ref()),
+                Some(LoweredTerminator::Branch { .. })
+            )
+        });
+        if !branches || region.iter().any(|b| f.in_loops.contains(b)) {
+            continue;
+        }
+        let mut written = BTreeSet::new();
+        for b in &region {
+            written.extend(f.assigned.get(b).cloned().unwrap_or_default());
+        }
+        let params = f
+            .live_in
+            .get(&j)
+            .map(|l| l.iter().copied().filter(|x| written.contains(x)).collect())
+            .unwrap_or_default();
+        out.push((
+            after.len(),
+            Join {
+                block: j,
+                idom,
+                params,
+            },
+        ));
+    }
+    out.sort_by_key(|(reach, j)| (*reach, j.block));
+    out.into_iter().map(|(_, j)| j).collect()
 }
 
 fn reachable(

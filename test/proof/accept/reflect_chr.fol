@@ -1,0 +1,35 @@
+// expect: check
+// Routines over `chr`: a character result, the order of code points, and
+// `std::chars::digit_value`, which reads a code point with `.chr_to_int`.
+
+use std: pkg = {"std"};
+
+fun[exp] grade(score: int): chr = {
+    if (score >= 90) {
+        return "A";
+    } else {
+    };
+    return "F";
+};
+
+fun[exp] before(a, b: chr): bol = {
+    return a < b;
+};
+
+thm grade_top(s: int): 90 <= s -> grade(s) == grade(90) = prf {
+    fix h;
+    unf grade;
+    lia;
+};
+
+thm grade_low: grade(10) == grade(0) = prf { evl; };
+
+thm before_ab: before("a", "b") = prf { evl; };
+
+thm not_before_ba: not before("b", "a") = prf { evl; };
+
+thm digit_seven: std::chars::digit_value("7") == 7 = prf { evl; };
+
+thm digit_hex: std::chars::digit_value("f") == 15 = prf { evl; };
+
+thm not_a_digit: std::chars::digit_value("g") == -1 = prf { evl; };

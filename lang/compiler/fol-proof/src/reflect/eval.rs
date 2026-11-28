@@ -189,11 +189,50 @@ impl Engine {
         Err(format!("`{}` is not a value", self.show(w)))
     }
 
+    /// The element type `T` of `ty` when it is `C T`.
+    fn element_type(&mut self, ty: ExprId) -> Result<ExprId, String> {
+        let w = self.whnf(ty).map_err(|f| f.text())?;
+        let (_, args) = self.k.store.app_args(w);
+        args.first()
+            .copied()
+            .ok_or_else(|| format!("`{}` has no element type", self.show(w)))
+    }
+
     /// The kernel term of an input value at type `ty`: a record is built with
-    /// its structure's constructor, field by field.
+    /// its structure's constructor, field by field, a list with `List.cons`,
+    /// and an optional with `opt.som` or `opt.non`.
     pub fn value_term_at(&mut self, v: &Value, ty: ExprId) -> Result<ExprId, String> {
-        let Value::Record(fields) = v else {
-            return self.value_term(v);
+        let fields = match v {
+            Value::List(items) => {
+                let elem = self.element_type(ty)?;
+                let z = self.k.store.level_zero();
+                let nil = self.k.store.mk_const(self.n.list_nil, &[z]);
+                let cons = self.k.store.mk_const(self.n.list_cons, &[z]);
+                let mut acc = self.app(nil, &[elem]);
+                for item in items.iter().rev() {
+                    let x = self.value_term_at(item, elem)?;
+                    acc = self.app(cons, &[elem, x, acc]);
+                }
+                return Ok(acc);
+            }
+            Value::Opt(o) => {
+                let elem = self.element_type(ty)?;
+                return match o {
+                    Some(x) => {
+                        let x = self.value_term_at(x, elem)?;
+                        let som = self.k.store.name("opt.som");
+                        let som = self.k.store.mk_const(som, &[]);
+                        Ok(self.app(som, &[elem, x]))
+                    }
+                    None => {
+                        let non = self.k.store.name("opt.non");
+                        let non = self.k.store.mk_const(non, &[]);
+                        Ok(self.app(non, &[elem]))
+                    }
+                };
+            }
+            Value::Record(fields) => fields,
+            _ => return self.value_term(v),
         };
         let w = self.whnf(ty).map_err(|f| f.text())?;
         let ctor = self

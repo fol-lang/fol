@@ -4,6 +4,9 @@
 mod common;
 mod rsupport;
 
+use std::collections::BTreeMap;
+
+use fol_proof::reflect::eval::{eval, Outcome, Value};
 use fol_proof::reflect::{ReflectOptions, Reflector};
 use fol_proof::text::read_module;
 use fol_proof::Session;
@@ -149,6 +152,78 @@ fn wrong_loop_measures_report_the_goal() {
         e.message()
     );
     assert!(e.message().contains("|- "), "{}", e.message());
+}
+
+/// A routine of `n` sequential `if`s, each assigning in its `then` branch.
+fn sequential_ifs(n: usize) -> String {
+    let mut src = String::from("fun[exp] steps(x: int): int = {\n    var[mut] y: int = x;\n");
+    for k in 1..=n {
+        src.push_str(&format!("    if (y > {k}) {{ y = y - {k}; }} else {{}};\n"));
+    }
+    src.push_str("    return y;\n};\n\nfun[] main(): int = {\n    return steps(0);\n};\n");
+    src
+}
+
+/// The size of `root` as a tree: a shared subterm counts at every occurrence.
+fn tree_size(store: &fol_kernel::Store, root: fol_kernel::ExprId) -> u128 {
+    use fol_kernel::ExprKind as K;
+    let kids = |e| match store.kind(e) {
+        K::App(f, a) => vec![f, a],
+        K::Lam(_, _, d, b) | K::Pi(_, _, d, b) => vec![d, b],
+        K::Let(_, t, v, b) => vec![t, v, b],
+        K::Proj(_, _, x) => vec![x],
+        _ => Vec::new(),
+    };
+    let mut size: BTreeMap<fol_kernel::ExprId, u128> = BTreeMap::new();
+    let mut stack = vec![(root, false)];
+    while let Some((e, ready)) = stack.pop() {
+        if size.contains_key(&e) {
+            continue;
+        }
+        if ready {
+            let n = 1 + kids(e).iter().map(|k| size[k]).sum::<u128>();
+            size.insert(e, n);
+        } else {
+            stack.push((e, true));
+            stack.extend(kids(e).into_iter().map(|k| (k, false)));
+        }
+    }
+    size[&root]
+}
+
+#[test]
+fn joins_are_bound_once_so_the_reflected_term_grows_linearly() {
+    let mut sizes = Vec::new();
+    for n in [4usize, 8, 16] {
+        let temp = fol_testkit::TempFixture::new("reflect_joins");
+        let dir = temp.join("joins");
+        std::fs::create_dir_all(&dir).expect("fixture directory");
+        std::fs::write(dir.join("main.fol"), sequential_ifs(n)).expect("fixture writes");
+        let ws = rsupport::lower_path(&dir).expect("the fixture lowers");
+        let mut s = common::session();
+        let mut r = Reflector::new(&ws, ReflectOptions::default());
+        let f = r
+            .reflect(&mut s, "joins::steps")
+            .unwrap_or_else(|e| panic!("{n} ifs: {e}"));
+        let value = match s.engine.find(f.kernel).map(|i| i.kind.clone()) {
+            Some(fol_kernel::ConstantKind::Definition { value, .. }) => value,
+            other => panic!("not a definition: {other:?}"),
+        };
+        sizes.push(tree_size(&s.engine.k.store, value));
+        let start = 1000;
+        let want = start - (n * (n + 1) / 2) as i128;
+        let got = eval(&mut s.engine, &f, &[Value::Int(start)]).expect("evaluates");
+        assert_eq!(got, Outcome::Ret(Value::Int(want)), "{n} ifs");
+        let shown = r.show(&mut s, "joins::steps").expect("shows");
+        assert_eq!(shown.matches("join join").count(), n - 1, "{shown}");
+        s.recheck_fresh().expect("fresh kernel re-check");
+    }
+    let (d1, d2) = (sizes[1] - sizes[0], sizes[2] - sizes[1]);
+    println!("term sizes at 4, 8, 16 ifs: {sizes:?}");
+    assert!(
+        d2 <= 2 * d1 + d1 / 8 && 2 * d1 <= d2 + d1 / 8,
+        "the size grows linearly with the ifs: {sizes:?}"
+    );
 }
 
 #[test]

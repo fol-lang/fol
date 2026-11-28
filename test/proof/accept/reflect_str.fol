@@ -1,0 +1,29 @@
+// expect: check
+// Routines over `str`: a string result, equality, and `.len`, which counts
+// UTF-8 bytes as the compiled program does.
+
+fun[exp] greet(n: int): str = {
+    if (n > 0) {
+        return "pos";
+    } else {
+    };
+    return "neg";
+};
+
+fun[exp] measure(s, t: str): int = {
+    if (s == t) {
+        return 0 - 1;
+    } else {
+    };
+    return .len(s) * 10 + .len(t);
+};
+
+thm greet_pos(n: int): 0 < n -> greet(n) == "pos" = prf {
+    fix h;
+    unf greet;
+    lia;
+};
+
+thm measure_lengths: measure("abc", "a") == 31 = prf { evl; };
+
+thm measure_same: measure("ab", "ab") == -1 = prf { evl; };

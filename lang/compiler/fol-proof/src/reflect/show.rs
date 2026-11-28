@@ -65,8 +65,58 @@ impl Printer<'_> {
         self.names.truncate(n);
     }
 
+    /// `(fun j => rest) value` from the translator's joins: the join's name,
+    /// its arity, its value, and the term it scopes over.
+    fn join_parts(&self, x: ExprId) -> Option<(String, usize, ExprId, ExprId)> {
+        let ExprKind::App(f, value) = self.e.k.store.kind(x) else {
+            return None;
+        };
+        let ExprKind::Lam(n, _, ty, rest) = self.e.k.store.kind(f) else {
+            return None;
+        };
+        let base = self.e.k.store.name_last_str(n)?;
+        if !base.starts_with("join") {
+            return None;
+        }
+        let mut arity = 0;
+        let mut t = ty;
+        while let ExprKind::Pi(_, _, _, b) = self.e.k.store.kind(t) {
+            arity += 1;
+            t = b;
+        }
+        Some((base.to_string(), arity, value, rest))
+    }
+
+    /// The code point of a character: `c.val`.
+    fn is_code_point(&self, x: ExprId) -> bool {
+        match self.e.k.store.kind(x) {
+            ExprKind::Proj(s, 0, _) => self.e.k.store.render_name(s) == "Char",
+            _ => false,
+        }
+    }
+
+    /// A jump to a join: a bound variable applied to the join's arguments.
+    fn is_jump(&self, x: ExprId) -> bool {
+        let f = self.e.k.store.app_fn(x);
+        matches!(self.e.k.store.kind(f), ExprKind::BVar(_))
+    }
+
     fn stmt(&mut self, x: ExprId, ind: usize, out: &mut String) {
         let pad = INDENT.repeat(ind);
+        if let Some((base, arity, value, rest)) = self.join_parts(x) {
+            let (ps, body) = self.open(value, arity);
+            let mut inner = String::new();
+            self.stmt(body, ind + 1, &mut inner);
+            self.close(ps.len());
+            let name = self.fresh(&base);
+            out.push_str(&format!("{pad}join {name}({}) {{\n", ps.join(", ")));
+            out.push_str(&inner);
+            out.push_str(&format!("{pad}}};\n"));
+            self.names.push(name);
+            self.stmt(rest, ind, out);
+            self.close(1);
+            return;
+        }
         let (h, a) = self.head(x);
         match (h.as_deref(), a.len()) {
             (Some("Int64.chk"), 4) => {
@@ -120,6 +170,12 @@ impl Printer<'_> {
                 out.push_str(&format!("{pad}report {v};\n"));
             }
             (Some("out.brk"), 2) => out.push_str(&format!("{pad}break!;\n")),
+            (None, _) if self.is_jump(x) => {
+                let f = self.e.k.store.app_fn(x);
+                let j = self.expr(f);
+                let shown: Vec<String> = a.iter().map(|&y| self.expr(y)).collect();
+                out.push_str(&format!("{pad}goto {j}({});\n", shown.join(", ")));
+            }
             _ => {
                 let v = self.expr(x);
                 out.push_str(&format!("{pad}tail {v};\n"));
@@ -226,6 +282,15 @@ impl Printer<'_> {
                 }
                 (Some(n), b) if n == "List.len" && b.len() == 2 => {
                     format!(".len({})", self.expr(b[1]))
+                }
+                (Some(n), b) if n == "String.utf8_len" && b.len() == 1 => {
+                    format!(".len({})", self.expr(b[0]))
+                }
+                (None, _) if self.is_code_point(a[0]) => {
+                    let ExprKind::Proj(_, _, c) = self.e.k.store.kind(a[0]) else {
+                        return self.expr(a[0]);
+                    };
+                    format!(".chr_to_int({})", self.expr(c))
                 }
                 _ => self.expr(a[0]),
             },

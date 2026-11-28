@@ -1,0 +1,29 @@
+// expect: check
+// A routine that returns `opt[int]`, and one that takes its result apart.
+
+fun[exp] pick(a, b: int): opt[int] = {
+    if (a > b) {
+        return a - b;
+    } else {
+    };
+    return nil;
+};
+
+fun[exp] pick_or(a, b: int): int = {
+    when(pick(a, b)) {
+        on(v) { return v; }
+        * { return 0 - 1; }
+    }
+};
+
+thm pick_or_value: pick_or(5, 2) == 3 = prf { evl; };
+
+thm pick_or_nil: pick_or(2, 5) == -1 = prf { evl; };
+
+thm pick_returns(a, b: int): 0 <= b and b <= a -> .ret(pick(a, b)) = prf {
+    fix h;
+    unf pick;
+    lia;
+};
+
+thm pick_breaks: .brk(pick(9223372036854775807, -1)) = prf { evl; };

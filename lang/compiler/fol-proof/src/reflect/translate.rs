@@ -1,5 +1,6 @@
 //! The CFG-to-term translation: symbolic execution of the lowered routine in
-//! continuation-passing style, one kernel term per path suffix.
+//! continuation-passing style, one kernel term per path suffix, with each join
+//! outside every loop translated once and shared.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -80,7 +81,13 @@ struct Tx<'a> {
     ctx: Vec<CtxEntry>,
     active: Vec<Active>,
     loops: Vec<ReflectedLoop>,
+    /// Joins in scope: the bound local and the locals passed to it.
+    joins: BTreeMap<LoweredBlockId, (ExprId, Vec<LoweredLocalId>)>,
+    join_names: BTreeSet<NameId>,
 }
+
+/// `String.utf8_len`: the UTF-8 byte length of a string, `.len` on `str`.
+const UTF8_LEN: &str = "String.utf8_len";
 
 pub(crate) fn translate(
     e: &mut Engine,
@@ -141,6 +148,8 @@ pub(crate) fn translate(
         ctx: Vec::new(),
         active: Vec::new(),
         loops: Vec::new(),
+        joins: BTreeMap::new(),
+        join_names: BTreeSet::new(),
     };
     let mut env = Env::new();
     let mut params = Vec::new();
@@ -281,6 +290,96 @@ impl Tx<'_> {
         } else {
             self.decide(p, i)
         }
+    }
+
+    /// The code point of a `chr` term; `Char.mk n` gives `n` directly.
+    fn code_point(&mut self, c: ExprId) -> ExprId {
+        let (f, args) = self.e.k.store.app_args(c);
+        let mk = self.e.k.store.name("Char.mk");
+        if self.e.k.store.is_const_named(f, mk) && args.len() == 1 {
+            return args[0];
+        }
+        let ch = self.e.k.store.name("Char");
+        self.e.k.store.mk_proj(ch, 0, c)
+    }
+
+    /// `decide` of an order comparison of two `chr` values, by code point.
+    fn chr_cmp(
+        &mut self,
+        t: LoweredTypeId,
+        op: LoweredBinaryOp,
+        a: ExprId,
+        b: ExprId,
+    ) -> Option<ExprId> {
+        if self.eq_only(t) != Some("Char") {
+            return None;
+        }
+        let (rel, x, y) = match op {
+            LoweredBinaryOp::Lt => ("lt", a, b),
+            LoweredBinaryOp::Le => ("le", a, b),
+            LoweredBinaryOp::Gt => ("lt", b, a),
+            LoweredBinaryOp::Ge => ("le", b, a),
+            _ => return None,
+        };
+        let (vx, vy) = (self.code_point(x), self.code_point(y));
+        let p = self.capp(&format!("Nat.{rel}"), &[vx, vy]);
+        let inst = if rel == "lt" {
+            self.capp("Nat.decLt", &[vx, vy])
+        } else {
+            self.capp("Nat.decLe", &[vx, vy])
+        };
+        Some(self.decide(p, inst))
+    }
+
+    /// `String.utf8_len`, declared the first time a routine measures a `str`.
+    fn utf8_len(&mut self) -> R<ExprId> {
+        let n = self.e.k.store.name(UTF8_LEN);
+        if !self.e.k.env.contains(n) {
+            let nat = self.c("Nat");
+            let chr = self.c("Char");
+            let string = self.c("String");
+            let boolean = self.c("Bool");
+            let c = self.e.mk_local("c", chr, BinderInfo::Default);
+            let v = self.code_point(c);
+            let bmotive = {
+                let w = self.e.mk_local("_", boolean, BinderInfo::Default);
+                self.e.k.store.mk_lambda_fvars(&[w], nat)
+            };
+            let mut width = self.nat_lit(4);
+            for (bound, below) in [(65536u128, 3u128), (2048, 2), (128, 1)] {
+                let lim = self.nat_lit(bound);
+                let at_least = self.capp("Nat.ble", &[lim, v]);
+                let small = self.nat_lit(below);
+                let rec = self.cl("Bool.rec", &[1]);
+                width = self.app(rec, &[bmotive, small, width, at_least]);
+            }
+            let list = {
+                let l = self.cl("List", &[0]);
+                self.app(l, &[chr])
+            };
+            let lmotive = {
+                let w = self.e.mk_local("_", list, BinderInfo::Default);
+                self.e.k.store.mk_lambda_fvars(&[w], nat)
+            };
+            let t = self.e.mk_local("t", list, BinderInfo::Default);
+            let ih = self.e.mk_local("ih", nat, BinderInfo::Default);
+            let step = {
+                let sum = self.capp("Nat.add", &[width, ih]);
+                self.e.k.store.mk_lambda_fvars(&[c, t, ih], sum)
+            };
+            let s = self.e.mk_local("s", string, BinderInfo::Default);
+            let data = {
+                let sn = self.e.k.store.name("String");
+                self.e.k.store.mk_proj(sn, 0, s)
+            };
+            let zero = self.nat_lit(0);
+            let rec = self.cl("List.rec", &[1, 0]);
+            let body = self.app(rec, &[chr, lmotive, zero, step, data]);
+            let value = self.e.k.store.mk_lambda_fvars(&[s], body);
+            let ty = self.e.k.store.mk_pi_fvars(&[s], nat);
+            self.define(n, ty, value)?;
+        }
+        Ok(self.e.cnst(n, &[]))
     }
 
     fn is_bool(&self, t: LoweredTypeId) -> bool {
@@ -618,6 +717,8 @@ impl Tx<'_> {
                         (self.eq_only(lt), op)
                     {
                         Some(self.eq_decide(ty, a, bv, *op == LoweredBinaryOp::Ne))
+                    } else if let Some(v) = self.chr_cmp(lt, *op, a, bv) {
+                        Some(v)
                     } else if self.is_bool(lt) {
                         Some(match op {
                             LoweredBinaryOp::And => self.capp("Bool.and", &[a, bv]),
@@ -663,6 +764,7 @@ impl Tx<'_> {
                     };
                     let int = t0.is_some_and(|t| self.is_int(t));
                     let bol = t0.is_some_and(|t| self.is_bool(t));
+                    let chr = t0.is_some_and(|t| self.eq_only(t) == Some("Char"));
                     let op = match name {
                         "eq" => Some(LoweredBinaryOp::Eq),
                         "nq" => Some(LoweredBinaryOp::Ne),
@@ -675,6 +777,16 @@ impl Tx<'_> {
                     match (name, op, vals.as_slice()) {
                         ("not", _, [a]) if bol => Some(self.capp("Bool.not", &[*a])),
                         (_, Some(op), [a, c]) if int => self.int_cmp(op, *a, *c),
+                        (
+                            _,
+                            Some(
+                                op @ (LoweredBinaryOp::Lt
+                                | LoweredBinaryOp::Le
+                                | LoweredBinaryOp::Gt
+                                | LoweredBinaryOp::Ge),
+                            ),
+                            [a, c],
+                        ) if chr => t0.and_then(|t| self.chr_cmp(t, op, *a, *c)),
                         (_, Some(LoweredBinaryOp::Eq), [a, c]) if bol => {
                             Some(self.bool_eq(*a, *c, false))
                         }
@@ -712,6 +824,11 @@ impl Tx<'_> {
                         ("abs", [a]) if all_int => {
                             let va = self.val(*a);
                             let n = self.capp("Int.nat_abs", &[va]);
+                            let v = self.capp("Int.ofNat", &[n]);
+                            return self.chk(v, result, b, i, env, depth);
+                        }
+                        ("chr_to_int", [c]) => {
+                            let n = self.code_point(*c);
                             let v = self.capp("Int.ofNat", &[n]);
                             return self.chk(v, result, b, i, env, depth);
                         }
@@ -831,6 +948,13 @@ impl Tx<'_> {
                 }
                 K::LengthOf { operand } => {
                     let l = self.get(env, *operand)?;
+                    let ot = self.local_type(*operand)?;
+                    if self.eq_only(ot) == Some("String") {
+                        let len = self.utf8_len()?;
+                        let n = self.app(len, &[l]);
+                        let v = self.capp("Int.ofNat", &[n]);
+                        return self.chk(v, result, b, i, env, depth);
+                    }
                     let lt = self.infer(l)?;
                     let elem = self.type_arg(lt)?;
                     let len = self.cl("List.len", &[0]);
@@ -1195,7 +1319,83 @@ impl Tx<'_> {
         }
     }
 
+    /// The terminator of `b`, under the joins bound at `b`: each is
+    /// `(fun j => rest) (fun params => body)`, and a jump to it is `j args`.
     fn terminator(&mut self, b: LoweredBlockId, env: &mut Env, depth: usize) -> R<ExprId> {
+        let joins = self.cfg.joins_at(b);
+        if joins.is_empty() {
+            return self.exit(b, env, depth);
+        }
+        let mut bound = Vec::new();
+        let mut result = Ok(());
+        for j in &joins {
+            match self.join_value(j, env, depth) {
+                Ok((x, value)) => {
+                    self.joins.insert(j.block, (x, j.params.clone()));
+                    bound.push((x, value));
+                }
+                Err(e) => {
+                    result = Err(e);
+                    break;
+                }
+            }
+        }
+        let rest = result.and_then(|_| self.exit(b, env, depth));
+        for j in &joins {
+            self.joins.remove(&j.block);
+        }
+        let mut rest = rest?;
+        for (x, value) in bound.into_iter().rev() {
+            let lam = self.e.k.store.mk_lambda_fvars(&[x], rest);
+            rest = self.e.k.store.mk_apps(lam, &[value]);
+        }
+        Ok(rest)
+    }
+
+    /// The local standing for join `j` and its value `fun params => body`.
+    fn join_value(&mut self, j: &super::cfg::Join, env: &Env, depth: usize) -> R<(ExprId, ExprId)> {
+        let name = self
+            .e
+            .k
+            .store
+            .name(&format!("join{}", self.join_names.len()));
+        self.join_names.insert(name);
+        let mut tys = Vec::new();
+        for &p in &j.params {
+            let lt = self.local_type(p)?;
+            tys.push(self.kty(lt)?);
+        }
+        let mark = self.ctx.len();
+        let mut env2 = env.clone();
+        let mut xs = Vec::new();
+        for (k, (&p, &ty)) in j.params.iter().zip(tys.iter()).enumerate() {
+            let name = self.local_name(p).unwrap_or_else(|| format!("v{k}"));
+            let x = self.e.mk_local(&name, ty, BinderInfo::Default);
+            self.push(x, &name, LocalKind::Param);
+            env2.insert(p, x);
+            xs.push(x);
+        }
+        let d = self.depth_for(j.block, depth);
+        let body = self.run(j.block, 0, &mut env2, d);
+        self.ctx.truncate(mark);
+        let body = body?;
+        let value = self.e.k.store.mk_lambda_fvars(&xs, body);
+        let out = self.out_ty();
+        let ty = self.e.k.store.mk_pi_fvars(&xs, out);
+        let x = self.e.k.store.mk_local(name, ty, BinderInfo::Default);
+        Ok((x, value))
+    }
+
+    /// The depth of the innermost active loop that contains `to`.
+    fn depth_for(&self, to: LoweredBlockId, depth: usize) -> usize {
+        let mut d = depth;
+        while d > 0 && !self.active[d - 1].blocks.contains(&to) {
+            d -= 1;
+        }
+        d
+    }
+
+    fn exit(&mut self, b: LoweredBlockId, env: &mut Env, depth: usize) -> R<ExprId> {
         let t = self
             .routine
             .blocks
@@ -1242,12 +1442,16 @@ impl Tx<'_> {
     }
 
     fn goto(&mut self, to: LoweredBlockId, env: &mut Env, depth: usize) -> R<ExprId> {
-        let mut d = depth;
-        while d > 0 && !self.active[d - 1].blocks.contains(&to) {
-            d -= 1;
-        }
+        let d = self.depth_for(to, depth);
         if d > 0 && self.active[d - 1].header == to {
             return self.back_edge(d - 1, env);
+        }
+        if let Some((j, params)) = self.joins.get(&to).cloned() {
+            let args = params
+                .iter()
+                .map(|&p| self.get(env, p))
+                .collect::<R<Vec<_>>>()?;
+            return Ok(self.e.k.store.mk_apps(j, &args));
         }
         if self.cfg.loop_at(to).is_some() {
             return self.enter_loop(to, env, d);
@@ -1502,7 +1706,11 @@ impl Tx<'_> {
             ExprKind::App(..) => {
                 let (f, args) = self.e.k.store.app_args(e);
                 let args: Vec<ExprId> = args.iter().map(|&a| self.simp_in(a, memo)).collect();
-                if let ExprKind::Lam(..) = self.e.k.store.kind(f) {
+                if let ExprKind::Lam(n, ..) = self.e.k.store.kind(f) {
+                    if self.join_names.contains(&n) {
+                        let f2 = self.simp_in(f, memo);
+                        return self.e.k.store.mk_apps(f2, &args);
+                    }
                     let r = self.app(f, &args);
                     let r = self.e.head_beta(r);
                     return self.simp_in(r, memo);

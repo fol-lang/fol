@@ -3,8 +3,10 @@
 //!
 //! A routine `f(x1..xn): R / E` becomes `f : x1 -> .. -> xn -> out R E`, whose
 //! value is the routine's CFG read as functions: each block is translated as a
-//! function of the locals' values at it and instantiated (β-reduced) at every
-//! jump that reaches it; `var[mut]` locals are
+//! function of the locals' values at it; a join outside every loop is bound
+//! once at its nearest dominator as `(fun j => rest) (fun params => body)` and
+//! a jump to it is `j args`, while a block inside a loop is instantiated at
+//! every jump that reaches it; `var[mut]` locals are
 //! SSA values; a branch is `Decidable.rec` (with the condition as a
 //! hypothesis) or `Bool.rec`; every arithmetic instruction is its checked
 //! model (`Int64.chk`, `Int64.nz`, `Int64.nov`), so overflow, division by
