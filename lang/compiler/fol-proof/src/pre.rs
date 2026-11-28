@@ -250,11 +250,11 @@ pub enum PatternKind {
     Num(String),
 }
 
-/// A generic parameter with its standard bounds: `T`, `T: ord`.
+/// A generic parameter with its standard bounds: `T`, `T: ord`, `T: S[U]`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Generic {
     pub name: Ident,
-    pub bounds: Vec<Path>,
+    pub bounds: Vec<Term>,
 }
 
 /// A value parameter `n: nat`.

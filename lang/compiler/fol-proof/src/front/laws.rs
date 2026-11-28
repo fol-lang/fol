@@ -30,6 +30,19 @@ pub struct LawfulStandard {
     pub file: String,
     pub generics: Vec<String>,
     pub laws: Vec<Law>,
+    /// The required routines' signatures, or `None` when one of them has no
+    /// proof model (a `pro`, or a type the prover cannot express).
+    pub routines: Option<Vec<Required>>,
+}
+
+/// A required `fun` of a standard: its parameters after the implicit
+/// receiver, its result, and its error.
+#[derive(Clone, Debug)]
+pub struct Required {
+    pub name: String,
+    pub params: Vec<Param>,
+    pub ret: Option<Term>,
+    pub err: Option<Term>,
 }
 
 /// One `thm` member of a standard, converted with every global name it uses
@@ -52,6 +65,8 @@ pub struct Conformance {
     pub standard: Path,
     pub args: Vec<Term>,
     pub span: Span,
+    /// The type declares generic parameters.
+    pub generic: bool,
 }
 
 fn strip(node: &AstNode) -> &AstNode {
@@ -66,13 +81,19 @@ fn is_law(node: &AstNode) -> bool {
 }
 
 /// The namespace a declaration's name lives in: a receiver theorem or a
-/// receiver routine lives under its receiver type, `ns::T::name`.
+/// receiver routine lives under its receiver type, `ns::T::name`, and a
+/// qualified receiver theorem under the standard, `ns::T::S::law`.
 pub fn owner_namespace(conv: &Converter<'_>, node: &AstNode, ns: &[String]) -> Vec<String> {
-    let receiver = match strip(node) {
-        AstNode::ThmDecl { receiver_type, .. }
-        | AstNode::FunDecl { receiver_type, .. }
-        | AstNode::ProDecl { receiver_type, .. } => receiver_type.as_ref(),
-        _ => None,
+    let (receiver, standard) = match strip(node) {
+        AstNode::ThmDecl {
+            receiver_type,
+            standard,
+            ..
+        } => (receiver_type.as_ref(), standard.as_ref()),
+        AstNode::FunDecl { receiver_type, .. } | AstNode::ProDecl { receiver_type, .. } => {
+            (receiver_type.as_ref(), None)
+        }
+        _ => (None, None),
     };
     let (id, written) = match receiver {
         Some(FolType::Named { syntax_id, name }) => (
@@ -82,14 +103,16 @@ pub fn owner_namespace(conv: &Converter<'_>, node: &AstNode, ns: &[String]) -> V
         Some(FolType::QualifiedNamed { path }) => (path.final_syntax_id, path.segments.clone()),
         _ => return ns.to_vec(),
     };
-    match id.and_then(|i| conv.canon.get(&i)) {
+    let mut out = match id.and_then(|i| conv.canon.get(&i)) {
         Some(full) => full.clone(),
         None => {
             let mut out = ns.to_vec();
             out.extend(written);
             out
         }
-    }
+    };
+    out.extend(standard.cloned());
+    out
 }
 
 /// The last-segment names of every standard in `ws` that declares a law.
@@ -166,6 +189,7 @@ pub fn collect_item(
                     laws.push(Law { decl, span });
                 }
             }
+            let required = required_routines(conv, body);
             conv.namespace = ns.clone();
             let routines: BTreeSet<&str> = body
                 .iter()
@@ -195,11 +219,13 @@ pub fn collect_item(
                 file: file.to_string(),
                 generics: generics.iter().map(|g| g.name.clone()).collect(),
                 laws,
+                routines: required,
             });
         }
         AstNode::TypeDecl {
             syntax_id,
             name,
+            generics,
             explicit_contracts,
             ..
         } => {
@@ -231,11 +257,56 @@ pub fn collect_item(
                     standard,
                     args,
                     span,
+                    generic: !generics.is_empty(),
                 });
             }
         }
         _ => {}
     }
+}
+
+/// The signatures of a standard's required routines, converted with every
+/// global name spelled by its full path.
+fn required_routines(conv: &Converter<'_>, body: &[AstNode]) -> Option<Vec<Required>> {
+    let mut out = Vec::new();
+    for member in body {
+        match strip(member) {
+            AstNode::FunDecl {
+                syntax_id,
+                name,
+                params,
+                return_type,
+                error_type,
+                ..
+            } => {
+                let span = conv.span_of(*syntax_id).unwrap_or_default();
+                let mut ps = Vec::new();
+                for p in params {
+                    ps.push(Param {
+                        name: Ident::new(&p.name, span),
+                        ty: conv.ty(&p.param_type, span).ok()?,
+                    });
+                }
+                let ret = match return_type {
+                    Some(t) => Some(conv.ty(t, span).ok()?),
+                    None => None,
+                };
+                let err = match error_type {
+                    Some(t) => Some(conv.ty(t, span).ok()?),
+                    None => None,
+                };
+                out.push(Required {
+                    name: name.clone(),
+                    params: ps,
+                    ret,
+                    err,
+                });
+            }
+            AstNode::ProDecl { .. } => return None,
+            _ => {}
+        }
+    }
+    Some(out)
 }
 
 /// `t` with each free single-segment name in `map` replaced.
@@ -447,11 +518,18 @@ fn find_standard<'a>(input: &'a ProofInput, c: &Conformance) -> Option<&'a Lawfu
 /// The law `law` of `std` instantiated at the claim `c`: `self` is the
 /// conforming type and the standard's generics are the claim's arguments.
 fn instantiate(std: &LawfulStandard, law: &Law, c: &Conformance) -> ThmDecl {
+    let own: BTreeSet<&str> = law
+        .decl
+        .generics
+        .iter()
+        .map(|g| g.name.text.as_str())
+        .collect();
     let map: BTreeMap<String, Term> = std
         .generics
         .iter()
         .cloned()
         .zip(c.args.iter().cloned())
+        .filter(|(g, _)| !own.contains(g.as_str()))
         .collect();
     let mut params = vec![Param {
         name: Ident::new("self", law.decl.name.span),
@@ -467,7 +545,15 @@ fn instantiate(std: &LawfulStandard, law: &Law, c: &Conformance) -> ThmDecl {
     ThmDecl {
         name: law.decl.name.clone(),
         opts: law.decl.opts.clone(),
-        generics: Vec::new(),
+        generics: law
+            .decl
+            .generics
+            .iter()
+            .map(|g| Generic {
+                name: g.name.clone(),
+                bounds: g.bounds.iter().map(|b| subst(b, &map)).collect(),
+            })
+            .collect(),
         params,
         prop: subst(&law.decl.prop, &map),
         proof: law.decl.proof.as_ref().map(|p| Proof {
@@ -497,128 +583,385 @@ enum CertFault {
     Error(Box<ProofError>),
 }
 
-/// Checks every law obligation of `input`'s conformances, after the
-/// declarations themselves: a written proof is matched against the law by the
-/// kernel, a default proof is checked at the conforming type, and a law with
-/// neither is V1008.
-pub fn check(
+/// The receiver theorems `c`'s laws are proved by, by full path.
+fn written_proofs(input: &ProofInput, c: &Conformance) -> Vec<String> {
+    let Some(std) = find_standard(input, c) else {
+        return Vec::new();
+    };
+    let mut owner = c.namespace.clone();
+    owner.push(c.ty.clone());
+    let mut cert_ns = owner.clone();
+    cert_ns.push(last_segment(&std.path));
+    let mut out = Vec::new();
+    for law in &std.laws {
+        for ns in [&cert_ns, &owner] {
+            let p = qualified(ns, &law.decl.name.text);
+            if input.decls.iter().any(|d| d.path == p) {
+                out.push(p);
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// True when every receiver theorem `c`'s laws are proved by has been
+/// checked, so its obligations can be certified.
+pub fn ready(s: &Session, input: &ProofInput, c: &Conformance) -> bool {
+    written_proofs(input, c)
+        .iter()
+        .all(|p| s.record(p).is_some())
+}
+
+/// Checks the law obligations of the conformance `c`: a written proof is
+/// matched against the law by the kernel, a default proof is checked at the
+/// conforming type, a law with neither is tried automatically and is V1008
+/// when that fails. When every law is certified and the standard has a
+/// structure, `c`'s instance is declared, so generic theorems over the
+/// standard apply at the type.
+pub fn check_one(
     s: &mut Session,
     mut reflector: Option<&mut Reflector<'_>>,
     input: &ProofInput,
+    c: &Conformance,
     out: &mut ProofOutcome,
 ) {
     let written: BTreeSet<&str> = input.decls.iter().map(|d| d.path.as_str()).collect();
-    for c in &input.conformances {
-        let Some(std) = find_standard(input, c) else {
-            continue;
+    let Some(std) = find_standard(input, c) else {
+        return;
+    };
+    let std_name = last_segment(&std.path);
+    if c.generic {
+        let e = ProofError {
+            decl: qualified(&c.namespace, &c.ty),
+            span: c.span,
+            kind: ProofErrorKind::NotReflectable {
+                construct: format!("the generic type `{}` claiming `{std_name}`", c.ty),
+                message: "the laws of a generic conforming type are not checkable: the prover \
+                          reflects concrete types only"
+                    .to_string(),
+            },
         };
-        let std_name = std
-            .path
-            .rsplit("::")
-            .next()
-            .unwrap_or(&std.path)
-            .to_string();
-        let mut owner = c.namespace.clone();
-        owner.push(c.ty.clone());
-        for law in &std.laws {
-            let inst = instantiate(std, law, c);
-            let proof_path = qualified(&owner, &law.decl.name.text);
-            let cert_path = qualified(&owner, &format!("{std_name}::{}", law.decl.name.text));
-            let own = written.contains(proof_path.as_str());
-            let probe = ProofDecl {
-                module: Module {
-                    namespace: owner.clone(),
-                    file: c.file.clone(),
-                    decls: vec![Decl {
-                        kind: DeclKind::Thm(ThmDecl {
-                            proof: if own { None } else { inst.proof.clone() },
-                            ..inst.clone()
-                        }),
-                        span: c.span,
-                    }],
-                },
-                package: c.package.clone(),
-                path: proof_path.clone(),
-            };
-            if let Some(mut e) =
-                reflect_mentions(s, reflector.as_deref_mut(), &probe, &mut out.reflected)
-            {
-                e.decl = proof_path.clone();
-                e.span = c.span;
-                out.diagnostics.push(locate(input, &c.file, e));
+        out.diagnostics.push(locate(input, &c.file, e));
+        return;
+    }
+    let mut owner = c.namespace.clone();
+    owner.push(c.ty.clone());
+    let mut cert_ns = owner.clone();
+    cert_ns.push(std_name.clone());
+    let mut certified = 0;
+    for law in &std.laws {
+        let name = &law.decl.name.text;
+        let inst = instantiate(std, law, c);
+        let proof_path = qualified(&owner, name);
+        let cert_path = qualified(&cert_ns, name);
+        let others = sharing(input, c, &std.path, name);
+        let by_cert = written.contains(cert_path.as_str());
+        let own = !by_cert && written.contains(proof_path.as_str());
+        if own && !others.is_empty() {
+            let e = law_error(c, &std_name, name, LawFault::Ambiguous { others });
+            out.diagnostics.push(locate(input, &c.file, e));
+            continue;
+        }
+        let probe = ProofDecl {
+            module: Module {
+                namespace: owner.clone(),
+                file: c.file.clone(),
+                decls: vec![Decl {
+                    kind: DeclKind::Thm(ThmDecl {
+                        proof: if own || by_cert {
+                            None
+                        } else {
+                            inst.proof.clone()
+                        },
+                        ..inst.clone()
+                    }),
+                    span: c.span,
+                }],
+            },
+            package: c.package.clone(),
+            path: proof_path.clone(),
+        };
+        if let Some(mut e) =
+            reflect_mentions(s, reflector.as_deref_mut(), &probe, &mut out.reflected)
+        {
+            e.decl = proof_path.clone();
+            e.span = c.span;
+            out.diagnostics.push(locate(input, &c.file, e));
+            continue;
+        }
+        let mut verdict = Verdict {
+            path: cert_path.clone(),
+            package: c.package.clone(),
+            theorem: true,
+            accepted: false,
+            cached: false,
+            assumed: false,
+            axioms: Vec::new(),
+        };
+        if own || by_cert {
+            let at = if own { &proof_path } else { &cert_path };
+            if !s.record(at).is_some_and(|r| r.accepted) {
                 continue;
             }
-            let mut verdict = Verdict {
-                path: cert_path.clone(),
-                package: c.package.clone(),
-                theorem: true,
-                accepted: false,
-                cached: false,
-                assumed: false,
-                axioms: Vec::new(),
+        } else if let Some(p) = &inst.proof {
+            let m = Module {
+                namespace: cert_ns.clone(),
+                file: std.file.clone(),
+                decls: vec![Decl {
+                    kind: DeclKind::Thm(ThmDecl {
+                        proof: Some(p.clone()),
+                        ..inst.clone()
+                    }),
+                    span: law.span,
+                }],
             };
-            if own {
-                if !s.record(&proof_path).is_some_and(|r| r.accepted) {
-                    continue;
-                }
-            } else if let Some(p) = &inst.proof {
-                let m = Module {
-                    namespace: owner.clone(),
-                    file: std.file.clone(),
-                    decls: vec![Decl {
-                        kind: DeclKind::Thm(ThmDecl {
-                            proof: Some(p.clone()),
-                            ..inst.clone()
-                        }),
-                        span: law.span,
-                    }],
-                };
-                let report = s.check_module(&m);
-                let ok = report.is_ok();
-                for mut e in report.errors {
-                    e.decl = proof_path.clone();
-                    out.diagnostics.push(locate(input, &std.file, e));
-                }
-                if !ok {
-                    out.verdicts.push(verdict);
-                    continue;
-                }
-            } else {
-                let shown = input
-                    .sources
-                    .get(&std.file)
-                    .and_then(|src| src.text.get(law.span.start as usize..law.span.end as usize))
-                    .map(|t| t.trim_end_matches(';').trim().to_string())
-                    .unwrap_or_else(|| format!("thm {}", law.decl.name.text));
-                let fault = LawFault::Missing {
-                    law_text: shown,
-                    generics: std
-                        .generics
-                        .iter()
-                        .zip(c.args.iter())
-                        .map(|(g, a)| (g.clone(), show_term(a)))
-                        .collect(),
-                };
-                let e = law_error(c, &std_name, &law.decl.name.text, fault);
-                out.diagnostics.push(locate(input, &c.file, e));
+            let report = s.check_module(&m);
+            let ok = report.is_ok();
+            for mut e in report.errors {
+                e.decl = cert_path.clone();
+                out.diagnostics.push(locate(input, &std.file, e));
+            }
+            if !ok {
                 out.verdicts.push(verdict);
                 continue;
             }
-            match certify(s, &owner, &std_name, &inst) {
-                Ok(cert) => {
-                    verdict.accepted = true;
-                    verdict.axioms = s.axioms_of_kernel(cert);
-                }
-                Err(fault) => {
-                    let e = match fault {
-                        CertFault::Mismatch(f) => law_error(c, &std_name, &law.decl.name.text, f),
-                        CertFault::Error(e) => *e,
-                    };
-                    out.diagnostics.push(locate(input, &c.file, e));
-                }
-            }
+        } else if let Err(tried) = automatic(s, &owner, &cert_ns, &c.file, &inst, c.span) {
+            let shown = input
+                .sources
+                .get(&std.file)
+                .and_then(|src| src.text.get(law.span.start as usize..law.span.end as usize))
+                .map(|t| t.trim_end_matches(';').trim().to_string())
+                .unwrap_or_else(|| format!("thm {name}"));
+            let fault = LawFault::Missing {
+                law_text: shown,
+                generics: std
+                    .generics
+                    .iter()
+                    .zip(c.args.iter())
+                    .map(|(g, a)| (g.clone(), show_term(a)))
+                    .collect(),
+                tried,
+            };
+            let e = law_error(c, &std_name, name, fault);
+            out.diagnostics.push(locate(input, &c.file, e));
             out.verdicts.push(verdict);
+            continue;
         }
+        let result = if own {
+            certify(s, &owner, &std_name, &inst)
+        } else {
+            verify(s, &owner, &std_name, &inst)
+        };
+        match result {
+            Ok(cert) => {
+                verdict.accepted = true;
+                verdict.axioms = s.axioms_of_kernel(cert);
+                certified += 1;
+            }
+            Err(fault) => {
+                let e = match fault {
+                    CertFault::Mismatch(f) => law_error(c, &std_name, &law.decl.name.text, f),
+                    CertFault::Error(e) => *e,
+                };
+                out.diagnostics.push(locate(input, &c.file, e));
+            }
+        }
+        out.verdicts.push(verdict);
+    }
+    if certified < std.laws.len() {
+        return;
+    }
+    if let (Some(r), Some(routines)) = (reflector, &std.routines) {
+        for m in routines {
+            let path = qualified(&owner, &m.name);
+            if super::run::reflect_routine(s, r, &path, &mut out.reflected).is_err() {
+                return;
+            }
+        }
+    }
+    let _ = super::classes::declare_instance(s, std, c, &std_name);
+}
+
+fn last_segment(path: &str) -> String {
+    path.rsplit("::").next().unwrap_or(path).to_string()
+}
+
+/// The other standards `c`'s type claims that also have a law named `law`.
+fn sharing(input: &ProofInput, c: &Conformance, std_path: &str, law: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for o in &input.conformances {
+        if o.ty != c.ty || o.namespace != c.namespace || o.package != c.package {
+            continue;
+        }
+        let Some(other) = find_standard(input, o) else {
+            continue;
+        };
+        if other.path != std_path && other.laws.iter().any(|l| l.decl.name.text == law) {
+            out.push(last_segment(&other.path));
+        }
+    }
+    out
+}
+
+/// Proves `inst` at `cert_ns` automatically: `smp` over the conforming
+/// type's routines the law names, then `lia` with them unfolded. Returns the
+/// scripts that were tried when neither closes it.
+fn automatic(
+    s: &mut Session,
+    owner: &[String],
+    cert_ns: &[String],
+    file: &str,
+    inst: &ThmDecl,
+    span: Span,
+) -> Result<(), Vec<String>> {
+    let decl = Decl {
+        kind: DeclKind::Thm(inst.clone()),
+        span,
+    };
+    let routines: Vec<String> = method_names(&decl)
+        .into_iter()
+        .filter(|m| {
+            let n = s.engine.decl_name(owner, m);
+            s.engine.k.env.contains(n)
+        })
+        .collect();
+    let tactic = |name: &str, args: &[String]| Tactic {
+        name: Ident::new(name, span),
+        options: Vec::new(),
+        args: args
+            .iter()
+            .map(|a| TacArg {
+                kind: TacArgKind::Term(Term::new(TermKind::Name(Path::single(a, span)), span)),
+                span,
+            })
+            .collect(),
+        arms: Vec::new(),
+        span,
+    };
+    let mut scripts = vec![vec![tactic("smp", &routines)]];
+    let mut unfolded = Vec::new();
+    if !routines.is_empty() {
+        unfolded.push(tactic("unf", &routines));
+    }
+    unfolded.push(tactic("lia", &[]));
+    scripts.push(unfolded);
+    let mut tried = Vec::new();
+    for tactics in scripts {
+        let shown: Vec<String> = tactics
+            .iter()
+            .map(|t| {
+                let args: Vec<&str> = t
+                    .args
+                    .iter()
+                    .filter_map(|a| match &a.kind {
+                        TacArgKind::Term(x) => match &x.kind {
+                            TermKind::Name(p) => Some(p.last()),
+                            _ => None,
+                        },
+                        _ => None,
+                    })
+                    .collect();
+                if args.is_empty() {
+                    t.name.text.clone()
+                } else {
+                    format!("{} {}", t.name.text, args.join(", "))
+                }
+            })
+            .collect();
+        tried.push(shown.join("; "));
+        let m = Module {
+            namespace: cert_ns.to_vec(),
+            file: file.to_string(),
+            decls: vec![Decl {
+                kind: DeclKind::Thm(ThmDecl {
+                    proof: Some(Proof { tactics, span }),
+                    ..inst.clone()
+                }),
+                span,
+            }],
+        };
+        if s.check_module(&m).is_ok() {
+            return Ok(());
+        }
+    }
+    Err(tried)
+}
+
+/// The law `inst` instantiated at `owner`, as a closed kernel type with its
+/// level parameters.
+fn law_type(
+    s: &mut Session,
+    owner: &[String],
+    inst: &ThmDecl,
+) -> Result<(fol_kernel::ExprId, Vec<fol_kernel::NameId>), CertFault> {
+    let e = &mut s.engine;
+    e.fuel = crate::engine::Fuel::new(inst.opts.lim.unwrap_or(DEFAULT_FUEL));
+    let law = &inst.name.text;
+    let header = e
+        .elab_header(owner, &inst.generics, &inst.params)
+        .map_err(|l| CertFault::Error(Box::new(e.elab_err(law, l))))?;
+    let mut sc = header.scope;
+    let prop = e
+        .elab_prop(&mut sc, &inst.prop)
+        .and_then(|p| e.finish_term(p, "statement", inst.prop.span))
+        .map_err(|l| CertFault::Error(Box::new(e.elab_err(law, l))))?;
+    let ty = e.k.store.mk_pi_fvars(&header.binders, prop);
+    let mut lps = header.level_params.clone();
+    let ty = e.generalize_levels(ty, &mut lps, true);
+    Ok((ty, lps))
+}
+
+/// The declared type and level-parameter count of the theorem at `ns::law`.
+fn declared(
+    s: &mut Session,
+    ns: &[String],
+    law: &str,
+) -> Result<(fol_kernel::NameId, fol_kernel::ExprId, usize), CertFault> {
+    let n = s.engine.decl_name(ns, law);
+    match s.engine.find(n) {
+        Some(info) => Ok((n, info.ty, info.level_params.len())),
+        None => {
+            let missing = internal(law, "the law's proof is not declared");
+            Err(CertFault::Error(Box::new(missing)))
+        }
+    }
+}
+
+fn mismatch(
+    s: &mut Session,
+    written: String,
+    law: fol_kernel::ExprId,
+    found: fol_kernel::ExprId,
+) -> CertFault {
+    CertFault::Mismatch(LawFault::Mismatch {
+        written,
+        law_statement: s.engine.show(law),
+        proof_statement: s.engine.show(found),
+    })
+}
+
+/// Checks that the theorem already declared at `T.std.law` states the law
+/// at `T`, by the kernel's definitional equality.
+fn verify(
+    s: &mut Session,
+    owner: &[String],
+    std_name: &str,
+    inst: &ThmDecl,
+) -> Result<fol_kernel::NameId, CertFault> {
+    let (ty, lps) = law_type(s, owner, inst)?;
+    let mut cert_ns = owner.to_vec();
+    cert_ns.push(std_name.to_string());
+    let (cert, found_ty, found_lps) = declared(s, &cert_ns, &inst.name.text)?;
+    let same = found_lps == lps.len()
+        && s.engine
+            .with_tc(|tc| tc.is_def_eq(ty, found_ty))
+            .unwrap_or(false);
+    if same {
+        Ok(cert)
+    } else {
+        let written = format!("{std_name}::{}", inst.name.text);
+        Err(mismatch(s, written, ty, found_ty))
     }
 }
 
@@ -629,40 +972,16 @@ fn certify(
     std_name: &str,
     inst: &ThmDecl,
 ) -> Result<fol_kernel::NameId, CertFault> {
-    let e = &mut s.engine;
-    e.fuel = crate::engine::Fuel::new(inst.opts.lim.unwrap_or(DEFAULT_FUEL));
-    let law = &inst.name.text;
-    let header = e
-        .elab_header(owner, &[], &inst.params)
-        .map_err(|l| CertFault::Error(Box::new(e.elab_err(law, l))))?;
-    let mut sc = header.scope;
-    let prop = e
-        .elab_prop(&mut sc, &inst.prop)
-        .and_then(|p| e.finish_term(p, "statement", inst.prop.span))
-        .map_err(|l| CertFault::Error(Box::new(e.elab_err(law, l))))?;
-    let ty = e.k.store.mk_pi_fvars(&header.binders, prop);
-    let mut lps = Vec::new();
-    let ty = e.generalize_levels(ty, &mut lps, true);
-    let proof = e.decl_name(owner, law);
+    let law = inst.name.text.clone();
+    let (ty, lps) = law_type(s, owner, inst)?;
+    let (proof, found_ty, found_lps) = declared(s, owner, &law)?;
+    if found_lps != lps.len() {
+        return Err(mismatch(s, law, ty, found_ty));
+    }
     let mut cert_ns = owner.to_vec();
     cert_ns.push(std_name.to_string());
-    let cert = e.decl_name(&cert_ns, law);
-    let (found_ty, found_lps) = match e.find(proof) {
-        Some(info) => (info.ty, info.level_params.len()),
-        None => {
-            let missing = internal(law, "the law's proof is not declared");
-            return Err(CertFault::Error(Box::new(missing)));
-        }
-    };
-    let mismatch = |e: &mut crate::engine::Engine| {
-        CertFault::Mismatch(LawFault::Mismatch {
-            law_statement: e.show(ty),
-            proof_statement: e.show(found_ty),
-        })
-    };
-    if found_lps != lps.len() {
-        return Err(mismatch(e));
-    }
+    let e = &mut s.engine;
+    let cert = e.decl_name(&cert_ns, &law);
     let levels: Vec<_> = lps.iter().map(|&n| e.k.store.level_param(n)).collect();
     let value = e.k.store.mk_const(proof, &levels);
     let decl = fol_kernel::Declaration::Theorem {
@@ -678,7 +997,7 @@ fn certify(
                 .insert(cert, crate::engine::GlobalKind::Thm { axm: false });
             Ok(cert)
         }
-        Err(_) => Err(mismatch(e)),
+        Err(_) => Err(mismatch(s, law, ty, found_ty)),
     }
 }
 

@@ -28,6 +28,7 @@ pub mod tactic;
 pub mod text;
 pub mod unify;
 pub mod wf;
+pub mod widths;
 
 pub use cache::{fingerprint_decl, VerdictCache};
 pub use error::{ProofError, ProofErrorKind};

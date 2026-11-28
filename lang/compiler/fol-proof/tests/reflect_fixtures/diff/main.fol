@@ -150,9 +150,79 @@ fun[] text(a, b: int): str = {
     return .chr_to_str(.int_to_chr(a)) + .chr_to_str(.int_to_chr(b));
 };
 
+fun[exp] add8(a, b: i8): i8 = {
+    return a + b;
+};
+
+fun[exp] mix8(a, b: i8): i8 = {
+    return a * b - a;
+};
+
+fun[exp] gap(a, b: u64): u64 = {
+    return a * 3 - b;
+};
+
+fun[exp] spread16(a, b: u16): u16 = {
+    return a * 2 + b;
+};
+
+fun[exp] cube(a: i128): int = {
+    var c: i128 = a * a * a;
+    if (c > 1000000000000000000000000000) {
+        return 3;
+    } else {
+    };
+    if (c > 9223372036854775807) {
+        return 2;
+    } else {
+    };
+    if (c > 0) {
+        return 1;
+    } else {
+    };
+    if (c + 9223372036854775807 < 0) {
+        return 0 - 2;
+    } else {
+    };
+    if (c < 0) {
+        return 0 - 1;
+    } else {
+    };
+    return 0;
+};
+
+fun[exp] squeeze(a: u16, b: i8): int = {
+    var small: u8 = .narrow(a) || 7;
+    var wide: int = .widen(small);
+    var low: u8 = .narrow(b) || 9;
+    var next: int = .widen(low);
+    return wide * 1000 + next;
+};
+
+fun[exp] lift(a: u8, b: i8): int = {
+    var wa: int = .widen(a);
+    var wb: int = .widen(b);
+    return wa * wb;
+};
+
 pro[] main(sel: int, a: int, b: int, c: int): int = {
     var p: Pt = { x = a, y = b };
     var q: Pt = { x = b, y = c };
+    var a8: i8 = .narrow(a) || 0;
+    var b8: i8 = .narrow(b) || 0;
+    var au8: u8 = .narrow(a) || 0;
+    var a16: u16 = .narrow(a) || 0;
+    var b16: u16 = .narrow(b) || 0;
+    var a64: u64 = .narrow(a) || 0;
+    var b64: u64 = .narrow(b) || 0;
+    var a128: i128 = .widen(a);
+    if (sel == 30) { .echo(add8(a8, b8)); return 0; } else {};
+    if (sel == 31) { .echo(mix8(a8, b8)); return 0; } else {};
+    if (sel == 32) { .echo(gap(a64, b64)); return 0; } else {};
+    if (sel == 33) { .echo(spread16(a16, b16)); return 0; } else {};
+    if (sel == 34) { .echo(cube(a128)); return 0; } else {};
+    if (sel == 35) { .echo(lift(au8, b8)); return 0; } else {};
+    if (sel == 36) { .echo(squeeze(a16, b8)); return 0; } else {};
     if (sel == 16) { .echo(p.sum()); return 0; } else {};
     if (sel == 17) { .echo(p.le(q)); return 0; } else {};
     if (sel == 18) {

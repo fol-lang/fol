@@ -269,28 +269,6 @@
 
 (def Int.lt () (-> Int Int Prop) (fun ((a Int) (b Int)) (Int.le (Int.add a (Int.ofNat 1)) b)))
 
-(inductive () 0
-  (Int64 Type
-    (Int64.mk (pi ((val Int)
-                   (lo (Int.le (Int.neg (Int.ofNat 9223372036854775808)) val))
-                   (hi (Int.le val (Int.ofNat 9223372036854775807))))
-      Int64))))
-
-; Two `int` values with the same `val` are equal: η, and the range fields
-; are proofs.
-(theorem Int64.ext ()
-  (pi ((a Int64) (b Int64) (h (Eq.{1} Int (proj Int64 0 a) (proj Int64 0 b)))) (Eq.{1} Int64 a b))
-  (fun ((a Int64) (b Int64) (h (Eq.{1} Int (proj Int64 0 a) (proj Int64 0 b))))
-    (Eq.rec.{0,1} Int (proj Int64 0 a)
-      (fun ((v Int) (_ (Eq.{1} Int (proj Int64 0 a) v)))
-        (pi ((lo (Int.le (Int.neg (Int.ofNat 9223372036854775808)) v))
-             (hi (Int.le v (Int.ofNat 9223372036854775807))))
-          (Eq.{1} Int64 a (Int64.mk v lo hi))))
-      (fun ((lo (Int.le (Int.neg (Int.ofNat 9223372036854775808)) (proj Int64 0 a)))
-            (hi (Int.le (proj Int64 0 a) (Int.ofNat 9223372036854775807))))
-        (Eq.refl.{1} Int64 a))
-      (proj Int64 0 b) h (proj Int64 1 b) (proj Int64 2 b))))
-
 ; ------------------------------------------------------------------ decidability
 
 (inductive () 1

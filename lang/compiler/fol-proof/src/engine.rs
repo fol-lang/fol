@@ -72,6 +72,16 @@ pub enum GlobalKind {
     },
 }
 
+/// A lawful user standard's structure.
+#[derive(Clone, Debug)]
+pub struct ClassInfo {
+    /// The required routines' names, in field order.
+    pub routines: Vec<String>,
+    /// The standard's generic parameters stand for the conforming type
+    /// itself, so the structure is over that type alone.
+    pub self_typed: bool,
+}
+
 #[derive(Clone, Default)]
 pub struct Globals {
     pub info: FxMap<NameId, GlobalKind>,
@@ -79,6 +89,8 @@ pub struct Globals {
     pub smp: Vec<NameId>,
     /// Standard instances (`ord` for `nat`, ...), in declaration order.
     pub instances: Vec<NameId>,
+    /// The structure of each lawful user standard.
+    pub classes: FxMap<NameId, ClassInfo>,
     /// `Decidable` instances by the head constant of the proposition they decide.
     pub decidable: Vec<(NameId, NameId)>,
     /// Theorems declared with `[axm]`.

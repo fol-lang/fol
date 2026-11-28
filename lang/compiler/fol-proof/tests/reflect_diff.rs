@@ -239,6 +239,76 @@ fn cases() -> Vec<Case> {
         }
     }
     cs.push(diff(29, "diff::measure", Int, texts));
+    let in_range = |rng: &mut Rng, edges: &[i128], lo: i128, hi: i128| {
+        let mut out = Vec::new();
+        for &a in edges {
+            for &b in edges {
+                out.push(vec![a, b]);
+            }
+        }
+        for _ in 0..40 {
+            out.push(vec![rng.range(lo, hi), rng.range(lo, hi)]);
+        }
+        out
+    };
+    let bytes = [
+        0, 1, -1, 2, -2, 63, 64, -64, 100, -100, 126, 127, -127, -128,
+    ];
+    let small = in_range(&mut rng, &bytes, -128, 127);
+    cs.push(diff(30, "diff::add8", Int, small.clone()));
+    cs.push(diff(31, "diff::mix8", Int, small));
+    let third = (u64::MAX / 3) as i128;
+    let words = [
+        0,
+        1,
+        2,
+        3,
+        7,
+        100,
+        third - 1,
+        third,
+        third + 1,
+        MAX - 1,
+        MAX,
+    ];
+    cs.push(diff(
+        32,
+        "diff::gap",
+        Int,
+        in_range(&mut rng, &words, 0, MAX),
+    ));
+    let halves = [0, 1, 2, 3, 7, 255, 256, 1000, 32767, 32768, 65534, 65535];
+    cs.push(diff(
+        33,
+        "diff::spread16",
+        Int,
+        in_range(&mut rng, &halves, 0, 65535),
+    ));
+    let mut cubes = singles(&mut rng, 40);
+    for k in [
+        2_097_151,
+        2_097_152,
+        5_000_000_000_000,
+        5_541_000_000_000,
+        5_542_000_000_000,
+    ] {
+        cubes.extend([vec![k], vec![-k]]);
+    }
+    cs.push(diff(34, "diff::cube", Int, cubes));
+    let mut lifted = Vec::new();
+    for a in [0, 1, 7, 128, 254, 255] {
+        for &b in &bytes {
+            lifted.push(vec![a, b]);
+        }
+    }
+    cs.push(diff(35, "diff::lift", Int, lifted));
+    let mut squeezed = Vec::new();
+    for a in [0, 1, 200, 255, 256, 1000, 65535] {
+        for &b in &bytes {
+            squeezed.push(vec![a, b]);
+        }
+    }
+    cs.push(diff(36, "diff::squeeze", Int, squeezed));
     cs.push(Case {
         sel: 0,
         path: "report::main",

@@ -98,6 +98,9 @@ pub struct ReflectedFn {
     pub ret: Option<LoweredTypeId>,
     pub error: Option<LoweredTypeId>,
     pub loops: Vec<ReflectedLoop>,
+    /// The conforming type a standard's default body is reflected for, under
+    /// that type's name and with its value as the first parameter.
+    pub supplied_for: Option<LoweredTypeId>,
 }
 
 /// V1003: the routine cannot be reflected; `construct` is the first offender.
@@ -199,6 +202,54 @@ impl<'w> Reflector<'w> {
         None
     }
 
+    /// True when `path` names a routine, or a required routine a type takes
+    /// from a standard's default body.
+    pub fn has_routine(&self, path: &str) -> bool {
+        self.find(path).is_some() || self.supplied(path).is_some()
+    }
+
+    /// `T::m` when the type `T` writes no `m` and a standard it claims
+    /// supplies `m` by its default body: the type and the default body.
+    pub fn supplied(
+        &self,
+        path: &str,
+    ) -> Option<(
+        LoweredTypeId,
+        &'w fol_lower::LoweredPackage,
+        &'w LoweredRoutine,
+    )> {
+        let (ty_path, name) = path.rsplit_once("::")?;
+        for p in self.ws.packages() {
+            for (sym, d) in &p.type_decls {
+                if decl_path(p, d).as_deref() != Some(ty_path) {
+                    continue;
+                }
+                let claims = p.conformances.get(sym)?;
+                for std_sym in &claims.standard_symbol_ids {
+                    let local = p.standards.get(std_sym).map(|s| (p, s));
+                    let standards = local.into_iter().chain(
+                        self.ws
+                            .packages()
+                            .filter(|q| q.identity != p.identity)
+                            .filter_map(|q| Some((q, q.standards.get(std_sym)?))),
+                    );
+                    for (q, s) in standards {
+                        let Some(req) = s.required_routines.iter().find(|r| r.name == name) else {
+                            continue;
+                        };
+                        let body = q.routine_decls.values().find(|r| {
+                            r.receiver_type.is_none() && r.symbol_id == Some(req.symbol_id)
+                        });
+                        if let Some(body) = body {
+                            return Some((d.runtime_type, q, body));
+                        }
+                    }
+                }
+            }
+        }
+        None
+    }
+
     /// The declared type at FOL path `path`.
     pub fn find_type(&self, path: &str) -> Option<LoweredTypeId> {
         for p in self.ws.packages() {
@@ -246,18 +297,24 @@ impl<'w> Reflector<'w> {
         if let Some(f) = self.st.fns.get(path) {
             return Ok(f.clone());
         }
-        let (pkg, routine) = self.find(path).ok_or_else(|| {
+        let ws = self.ws;
+        let opts = self.opts.clone();
+        if let Some((pkg, routine)) = self.find(path) {
+            let st = &mut self.st;
+            return crate::engine::with_big_stack(|| {
+                reflect_routine(&mut s.engine, ws, &opts, st, pkg, routine, path, None)
+            });
+        }
+        let (ty, pkg, routine) = self.supplied(path).ok_or_else(|| {
             ReflectError::new(
                 path,
                 "routine",
                 format!("no routine `{path}` in the workspace"),
             )
         })?;
-        let ws = self.ws;
-        let opts = self.opts.clone();
         let st = &mut self.st;
         crate::engine::with_big_stack(|| {
-            reflect_routine(&mut s.engine, ws, &opts, st, pkg, routine, path)
+            reflect_routine(&mut s.engine, ws, &opts, st, pkg, routine, path, Some(ty))
         })
     }
 
@@ -327,7 +384,9 @@ pub fn routine_path(p: &fol_lower::LoweredPackage, r: &LoweredRoutine) -> Option
 }
 
 /// A routine's FOL path: `Type::name` under the receiver type's path for a
-/// receiver routine, [`routine_path`] otherwise.
+/// receiver routine, `Std::default::name` under the standard's path for a
+/// standard's default body (`Std::name` is the standard's projection),
+/// [`routine_path`] otherwise.
 pub fn full_routine_path(
     ws: &LoweredWorkspace,
     p: &fol_lower::LoweredPackage,
@@ -335,8 +394,34 @@ pub fn full_routine_path(
 ) -> Option<String> {
     match r.receiver_type {
         Some(t) => Some(format!("{}::{}", type_path(ws, t)?, r.name)),
-        None => routine_path(p, r),
+        None => match default_standard(p, r) {
+            Some(s) => {
+                let unit = p
+                    .source_units
+                    .iter()
+                    .find(|u| u.source_unit_id == s.source_unit_id)?;
+                let mut segs: Vec<&str> = unit
+                    .namespace
+                    .split("::")
+                    .filter(|x| !x.is_empty())
+                    .collect();
+                segs.extend([s.name.as_str(), "default", r.name.as_str()]);
+                Some(segs.join("::"))
+            }
+            None => routine_path(p, r),
+        },
     }
+}
+
+/// The standard whose default body `r` is.
+fn default_standard<'p>(
+    p: &'p fol_lower::LoweredPackage,
+    r: &LoweredRoutine,
+) -> Option<&'p fol_lower::LoweredStandard> {
+    let sym = r.symbol_id?;
+    p.standards
+        .values()
+        .find(|s| s.required_routines.iter().any(|q| q.symbol_id == sym))
 }
 
 /// `namespace::Name` of a type declaration, from its source unit.
@@ -378,6 +463,10 @@ pub fn type_path(ws: &LoweredWorkspace, t: LoweredTypeId) -> Option<String> {
     fallback
 }
 
+/// Reflects `routine` at `path`; with `supplied_for`, as the required routine
+/// of that type which the routine, a standard's default body, supplies: the
+/// definition takes the type's value first.
+#[allow(clippy::too_many_arguments)]
 fn reflect_routine(
     e: &mut crate::engine::Engine,
     ws: &LoweredWorkspace,
@@ -386,6 +475,7 @@ fn reflect_routine(
     pkg: &fol_lower::LoweredPackage,
     routine: &LoweredRoutine,
     path: &str,
+    supplied_for: Option<LoweredTypeId>,
 ) -> Result<ReflectedFn, ReflectError> {
     if let Some(f) = st.fns.get(path) {
         return Ok(f.clone());
@@ -433,7 +523,7 @@ fn reflect_routine(
                 break;
             }
         };
-        if let Err(err) = reflect_routine(e, ws, opts, st, cp, cr, &cpath) {
+        if let Err(err) = reflect_routine(e, ws, opts, st, cp, cr, &cpath, None) {
             result = Err(ReflectError::new(
                 path,
                 format!("call of `{cpath}`"),
@@ -443,7 +533,8 @@ fn reflect_routine(
         }
         cpaths.push(cpath);
     }
-    let out = result.and_then(|_| translate::translate(e, ws, opts, st, pkg, routine, path));
+    let out = result
+        .and_then(|_| translate::translate(e, ws, opts, st, pkg, routine, path, supplied_for));
     st.in_progress.remove(path);
     let f = out?;
     st.fns.insert(path.to_string(), f.clone());

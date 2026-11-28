@@ -44,14 +44,21 @@ pub struct LawUnproven {
 /// Why a standard's law is unproven for a conforming type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum LawFault {
-    /// No `thm (T)law` and no default proof: the law as written, and the
-    /// standard's generics paired with the claim's arguments.
+    /// No `thm (T)law`, no default proof, and no automatic proof: the law as
+    /// written, the standard's generics paired with the claim's arguments,
+    /// and the tactics that were tried.
     Missing {
         law_text: String,
         generics: Vec<(String, String)>,
+        tried: Vec<String>,
     },
-    /// The `thm (T)law` states something other than the instantiated law.
+    /// An unqualified `thm (T)law` where another claimed standard has a law
+    /// of the same name.
+    Ambiguous { others: Vec<String> },
+    /// The `thm (T)law` (or `thm (T)S::law`, spelled in `written`) states
+    /// something other than the instantiated law.
     Mismatch {
+        written: String,
         law_statement: String,
         proof_statement: String,
     },
@@ -132,7 +139,11 @@ impl ProofError {
                     standard, law, ty, ..
                 } = u.as_ref();
                 match &u.fault {
-                    LawFault::Missing { law_text, generics } => {
+                    LawFault::Missing {
+                        law_text,
+                        generics,
+                        tried,
+                    } => {
                         let at: Vec<String> =
                             generics.iter().map(|(g, a)| format!("{g} = {a}")).collect();
                         let at = if at.is_empty() {
@@ -140,16 +151,25 @@ impl ProofError {
                         } else {
                             format!(" with {}", at.join(", "))
                         };
+                        let tried: Vec<String> = tried.iter().map(|t| format!("`{t}`")).collect();
                         format!(
                             "`{ty}` claims `{standard}` but does not prove its law `{law}`: \
-                             `{law_text}`{at}; write `thm ({ty}){law}: ... = prf {{ ... }};`"
+                             `{law_text}`{at}; {} did not prove it; write \
+                             `thm ({ty}){law}: ... = prf {{ ... }};`",
+                            tried.join(" and ")
                         )
                     }
+                    LawFault::Ambiguous { others } => format!(
+                        "`thm ({ty}){law}` is ambiguous: `{law}` is a law of `{standard}` and of \
+                         `{}`; prove it as `thm ({ty}){standard}::{law}`",
+                        others.join("`, `")
+                    ),
                     LawFault::Mismatch {
+                        written,
                         law_statement,
                         proof_statement,
                     } => format!(
-                        "`thm ({ty}){law}` does not state the law `{law}` of `{standard}` at `{ty}`:\n\
+                        "`thm ({ty}){written}` does not state the law `{law}` of `{standard}` at `{ty}`:\n\
                          the law is   {law_statement}\nthe proof has {proof_statement}"
                     ),
                 }

@@ -1,9 +1,10 @@
 //! The prelude: raw kernel declarations, then ghost modules proved with the
-//! engine's own tactics, in the order of [`SOURCES`].
+//! engine's own tactics, in the order of [`SOURCES`]. `width.sexp` is a
+//! template, loaded once per integer width (see [`crate::widths`]).
 //!
-//! FOL name ↔ kernel name: `nat` `Nat`, `big` `Int`, `int` `Int64`, `bol`
-//! `Bool`, `str` `String`, `chr` `Char`, `lst` `List`, `par` `Prod`, `prp`
-//! `Prop`; `==` `Eq`, `and` `And`,
+//! FOL name to kernel name: `nat` `Nat`, `big` `Int`, `int` `Int64`, `i8`
+//! `Int8` (and each other width), `bol` `Bool`, `str` `String`, `chr`
+//! `Char`, `lst` `List`, `par` `Prod`, `prp` `Prop`; `==` `Eq`, `and` `And`,
 //! `or` `Or`, `not` `Not`, `<->` `Iff`, `exi` `Exists`, `true`/`false` in a
 //! proposition `True`/`False`. The `std::logic` axioms are
 //! `std.logic.propext`, `std.logic.quot_sound`, and `std.logic.choice`.
@@ -42,18 +43,21 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("laws_bol.sexp", include_str!("prelude/laws_bol.sexp")),
     ("laws_nat.sexp", include_str!("prelude/laws_nat.sexp")),
     ("laws_big.sexp", include_str!("prelude/laws_big.sexp")),
-    ("laws_int.sexp", include_str!("prelude/laws_int.sexp")),
+    (WIDTH_TEMPLATE, include_str!("prelude/width.sexp")),
     ("laws_chr.sexp", include_str!("prelude/laws_chr.sexp")),
     ("laws_str.sexp", include_str!("prelude/laws_str.sexp")),
     ("inst.sexp", include_str!("prelude/inst.sexp")),
 ];
 
+/// The source loaded once per integer width.
+const WIDTH_TEMPLATE: &str = "width.sexp";
+
 /// Standard instances, registered once their source has loaded.
 const INSTANCES: &[(&str, &[&str])] = &[(
     "inst.sexp",
     &[
-        "ord_nat", "ord_big", "ord_int", "ord_bol", "ord_chr", "ord_str", "eqs_nat", "eqs_big",
-        "eqs_int", "eqs_bol", "eqs_chr", "eqs_str",
+        "ord_nat", "ord_big", "ord_bol", "ord_chr", "ord_str", "eqs_nat", "eqs_big", "eqs_bol",
+        "eqs_chr", "eqs_str",
     ],
 )];
 
@@ -61,9 +65,47 @@ fn stage_of(name: &str) -> Stage {
     match name {
         "base.sexp" | "decide.sexp" | "decide_int.sexp" | "std.sexp" | "str.sexp"
         | "decide_str.sexp" => Stage::Raw,
-        "exec.sexp" | "wf.sexp" | "inst.sexp" => Stage::Raw,
+        "exec.sexp" | "wf.sexp" | "inst.sexp" | WIDTH_TEMPLATE => Stage::Raw,
         _ => Stage::Pre,
     }
+}
+
+/// One loaded source: its name, text, and the instances it declares.
+pub struct Source {
+    pub file: String,
+    pub stage_file: &'static str,
+    pub text: String,
+    pub instances: Vec<String>,
+}
+
+/// Every source in load order, with the width template expanded per width.
+pub fn sources() -> Vec<Source> {
+    let mut out = Vec::new();
+    for &(file, text) in SOURCES {
+        if file == WIDTH_TEMPLATE {
+            for w in crate::widths::all() {
+                out.push(Source {
+                    file: format!("{file}[{}]", w.fol),
+                    stage_file: file,
+                    text: crate::widths::instantiate(text, &w),
+                    instances: vec![format!("ord_{}", w.fol), format!("eqs_{}", w.fol)],
+                });
+            }
+            continue;
+        }
+        let instances = INSTANCES
+            .iter()
+            .filter(|(src, _)| *src == file)
+            .flat_map(|(_, names)| names.iter().map(|n| n.to_string()))
+            .collect();
+        out.push(Source {
+            file: file.to_string(),
+            stage_file: file,
+            text: text.to_string(),
+            instances,
+        });
+    }
+    out
 }
 
 fn add_raw(e: &mut Engine, file: &str, text: &str) -> Result<(), String> {
@@ -130,14 +172,10 @@ fn register_type(e: &mut Engine, n: NameId) {
 }
 
 pub fn build() -> Result<Session, String> {
-    build_first(SOURCES.len())
-}
-
-/// The prelude made of the first `n` sources only.
-pub fn build_first(n: usize) -> Result<Session, String> {
     let mut s = Session::empty();
-    for (file, text) in &SOURCES[..n.min(SOURCES.len())] {
-        match stage_of(file) {
+    for src in sources() {
+        let (file, text) = (src.file.as_str(), src.text.as_str());
+        match stage_of(src.stage_file) {
             Stage::Raw => add_raw(&mut s.engine, file, text)?,
             Stage::Pre => {
                 let m = crate::text::read_module(file, text).map_err(|x| format!("{file}: {x}"))?;
@@ -147,13 +185,9 @@ pub fn build_first(n: usize) -> Result<Session, String> {
                 }
             }
         }
-        for (src, insts) in INSTANCES {
-            if src == file {
-                for inst in insts.iter() {
-                    let n = s.engine.k.store.name(inst);
-                    s.engine.globals.instances.push(n);
-                }
-            }
+        for inst in &src.instances {
+            let n = s.engine.k.store.name(inst);
+            s.engine.globals.instances.push(n);
         }
     }
     s.prelude_len = s.engine.emitted.len();

@@ -86,10 +86,11 @@ impl Engine {
         if !self.k.env.contains(ready) {
             return false;
         }
-        let int64 = self.n.int64;
+        let widths: Vec<fol_kernel::NameId> = self.n.widths.iter().map(|(k, _)| *k).collect();
         let model: Vec<fol_kernel::NameId> = crate::reflect::model_constants()
             .iter()
-            .chain(["out", "opt", "res"].iter())
+            .map(String::as_str)
+            .chain(["out", "opt", "res"])
             .map(|s| self.k.store.name(s))
             .collect();
         let nat_ready = self.zl_has("Nat.sub_cases");
@@ -98,9 +99,10 @@ impl Engine {
                 let r = s.render_name(n);
                 model.contains(&n)
                     || r.starts_with("Int")
+                    || widths.contains(&n)
                     || (nat_ready && matches!(r.as_str(), "Nat.sub" | "Nat.mod" | "Nat.div"))
             }
-            ExprKind::Proj(n, _, _) => n == int64,
+            ExprKind::Proj(n, _, _) => widths.contains(&n),
             _ => false,
         };
         let target = self.instantiate(target);
@@ -245,7 +247,7 @@ impl Engine {
             None => return false,
         };
         let rendered = self.k.store.render_name(n);
-        if crate::reflect::model_constants().contains(&rendered.as_str()) {
+        if crate::reflect::model_constants().contains(&rendered) {
             return false;
         }
         matches!(
@@ -527,7 +529,7 @@ impl Engine {
             None => return Ok(e2),
         };
         let rendered = self.k.store.render_name(name);
-        if crate::reflect::model_constants().contains(&rendered.as_str())
+        if crate::reflect::model_constants().contains(&rendered)
             && !self.zl_opaque_outcome(&rendered, &nargs)
         {
             if let Some(u) = self.unfold_head(e2, Transparency::Default) {
@@ -731,15 +733,19 @@ impl Engine {
                     }
                 }
             }
-            if self.k.store.is_const_named(bt, self.n.int64) {
-                let int64 = self.n.int64;
+            if let Some(k) = self
+                .k
+                .store
+                .const_name(bt)
+                .filter(|&k| self.n.width(k).is_some())
+            {
                 let x = self.mk_local("x", bt, BinderInfo::Default);
-                let px = self.k.store.mk_proj(int64, 0, x);
+                let px = self.k.store.mk_proj(k, 0, x);
                 let f = self.k.store.mk_lambda_fvars(&[x], px);
                 let it = self.int_ty();
                 let pr = self.zapp("congrArg", &[1, 1], &[bt, it, a, b, f, h]);
-                let va = self.k.store.mk_proj(int64, 0, a);
-                let vb = self.k.store.mk_proj(int64, 0, b);
+                let va = self.k.store.mk_proj(k, 0, a);
+                let vb = self.k.store.mk_proj(k, 0, b);
                 let eq = self.mk_eq(it, va, vb)?;
                 return self.zl_expand(pr, eq, out, depth - 1);
             }
@@ -894,16 +900,14 @@ impl Engine {
                 if seen.contains(&x) {
                     continue;
                 }
-                let int64 = self.n.int64;
                 if let ExprKind::Proj(s, 0, v) = self.k.store.kind(x) {
-                    if s == int64 && self.has_fvar(v) {
+                    if let (Some(w), true) = (self.n.width(s), self.has_fvar(v)) {
                         seen.push(x);
-                        let lo = self.zl_int_lit(-9_223_372_036_854_775_808);
-                        let hi = self.zl_int_lit(9_223_372_036_854_775_807);
+                        let (lo, hi) = self.width_bounds(&w);
                         let t1 = self.zapp("Int.le", &[], &[lo, x]);
                         let t2 = self.zapp("Int.le", &[], &[x, hi]);
-                        out.push((self.k.store.mk_proj(int64, 1, v), t1));
-                        out.push((self.k.store.mk_proj(int64, 2, v), t2));
+                        out.push((self.k.store.mk_proj(s, 1, v), t1));
+                        out.push((self.k.store.mk_proj(s, 2, v), t2));
                     }
                     continue;
                 }

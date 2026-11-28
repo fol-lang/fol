@@ -8,12 +8,13 @@ use crate::names::kernel_path;
 use crate::pre::*;
 use crate::scope::{fail_at, At, LocalKind, Lookup, Scope, ER};
 
-/// The numeric tower of propositions: `nat` ⊂ `big`, and `int` promotes to `big`.
+/// The numeric tower of propositions: `nat` is below `big`, and every integer
+/// width (`int`, `i8`, `u64`, ...), named by its kernel type, promotes to `big`.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
 pub enum NumClass {
     Nat,
     Int,
-    Int64,
+    Width(NameId),
     Other,
 }
 
@@ -134,12 +135,12 @@ impl Engine {
         match self.k.store.const_name(t) {
             Some(n) if n == self.n.nat => NumClass::Nat,
             Some(n) if n == self.n.int => NumClass::Int,
-            Some(n) if n == self.n.int64 => NumClass::Int64,
+            Some(n) if self.n.width(n).is_some() => NumClass::Width(n),
             _ => NumClass::Other,
         }
     }
 
-    /// `bol` → `prp` as `b == true`, `nat` → `big`, `int` → `big`.
+    /// `bol` to `prp` as `b == true`, `nat` to `big`, every width to `big`.
     pub fn coerce(&mut self, e: ExprId, from: ExprId, to: ExprId) -> FR<Option<ExprId>> {
         let to_w = self.whnf(to)?;
         let from_w = self.whnf(from)?;
@@ -148,7 +149,7 @@ impl Engine {
         }
         match (self.num_class(from_w), self.num_class(to_w)) {
             (NumClass::Nat, NumClass::Int) => Ok(Some(self.nat_to_int(e))),
-            (NumClass::Int64, NumClass::Int) => Ok(Some(self.int64_val(e))),
+            (NumClass::Width(k), NumClass::Int) => Ok(Some(self.k.store.mk_proj(k, 0, e))),
             _ => Ok(None),
         }
     }
@@ -156,11 +157,6 @@ impl Engine {
     pub fn nat_to_int(&mut self, e: ExprId) -> ExprId {
         let c = self.cnst(self.n.int_of_nat, &[]);
         self.app(c, &[e])
-    }
-
-    pub fn int64_val(&mut self, e: ExprId) -> ExprId {
-        let int64 = self.n.int64;
-        self.k.store.mk_proj(int64, 0, e)
     }
 
     fn elab_core(
@@ -173,9 +169,9 @@ impl Engine {
         let numeral = matches!(&t.kind, TermKind::Num(_))
             || matches!(&t.kind, TermKind::Unary { op: UnOp::Neg, operand } if matches!(operand.kind, TermKind::Num(_)));
         if let (true, Some(exp)) = (numeral, expected) {
-            if self.num_class(exp) == NumClass::Int64 {
-                if let Some(x) = self.int64_numeral(t)? {
-                    let ty = self.cnst(self.n.int64, &[]);
+            if let NumClass::Width(k) = self.num_class(exp) {
+                if let Some(x) = self.width_numeral(k, t)? {
+                    let ty = self.cnst(k, &[]);
                     return Ok((x, ty));
                 }
             }
@@ -523,7 +519,7 @@ impl Engine {
             None => NumClass::Nat,
         };
         match class {
-            NumClass::Int | NumClass::Int64 => Ok((self.nat_to_int(lit), self.int_ty())),
+            NumClass::Int | NumClass::Width(_) => Ok((self.nat_to_int(lit), self.int_ty())),
             _ => Ok((lit, self.nat_ty())),
         }
     }
@@ -664,7 +660,7 @@ impl Engine {
             }
             let ty = &self.peel_out(ty_i).map(|x| x.0).unwrap_or(ty_i);
             match self.num_class(*ty) {
-                NumClass::Int | NumClass::Int64 => any_int = true,
+                NumClass::Int | NumClass::Width(_) => any_int = true,
                 NumClass::Nat => {}
                 NumClass::Other => {
                     if target.is_none() {
@@ -1000,6 +996,17 @@ impl Engine {
         span: Span,
     ) -> ER<(ExprId, ExprId)> {
         let (b, bty) = self.elab(sc, base, None)?;
+        for i in (0..sc.methods.len()).rev() {
+            if sc.methods[i].name != field.text {
+                continue;
+            }
+            let (mty, func) = (sc.methods[i].ty, sc.methods[i].func);
+            if self.unify(mty, bty).at(span)? {
+                let f = self.app(func, &[b]);
+                let fty = self.infer(f).at(span)?;
+                return Ok((f, fty));
+            }
+        }
         let (ind, _, _) = match self.inductive_head(bty).at(span)? {
             Some(h) => h,
             None => return fail_at(span, "field access on a value that is not a record"),

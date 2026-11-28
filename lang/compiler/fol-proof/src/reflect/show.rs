@@ -27,6 +27,12 @@ impl Printer<'_> {
         (n, args)
     }
 
+    /// The width and member of a head `K.member` of an integer width `K`.
+    fn width_head(&self, h: Option<&str>) -> Option<(crate::widths::Width, String)> {
+        let (k, member) = h?.split_once('.')?;
+        Some((crate::widths::by_kernel(k)?, member.to_string()))
+    }
+
     fn fresh(&self, base: &str) -> String {
         let base = if base.is_empty() || base == "[anonymous]" {
             "x"
@@ -118,24 +124,33 @@ impl Printer<'_> {
             return;
         }
         let (h, a) = self.head(x);
+        if let Some((w, member)) = self.width_head(h.as_deref()) {
+            match (member.as_str(), a.len()) {
+                ("chk", 4) => {
+                    let v = self.expr(a[2]);
+                    out.push_str(&format!("{pad}check {v} fits {};\n", w.fol));
+                    self.cont(a[3], 2, ind, out);
+                    return;
+                }
+                ("nz", 4) => {
+                    let b = self.expr(a[2]);
+                    out.push_str(&format!("{pad}check {b} != 0;\n"));
+                    self.cont(a[3], 1, ind, out);
+                    return;
+                }
+                ("nov", 5) => {
+                    let (p, q) = (self.expr(a[2]), self.expr(a[3]));
+                    out.push_str(&format!(
+                        "{pad}check not ({p} == {} and {q} == -1);\n",
+                        w.lo
+                    ));
+                    self.stmt(a[4], ind, out);
+                    return;
+                }
+                _ => {}
+            }
+        }
         match (h.as_deref(), a.len()) {
-            (Some("Int64.chk"), 4) => {
-                let v = self.expr(a[2]);
-                out.push_str(&format!("{pad}check {v} fits int;\n"));
-                self.cont(a[3], 2, ind, out);
-            }
-            (Some("Int64.nz"), 4) => {
-                let b = self.expr(a[2]);
-                out.push_str(&format!("{pad}check {b} != 0;\n"));
-                self.cont(a[3], 1, ind, out);
-            }
-            (Some("Int64.nov"), 5) => {
-                let (p, q) = (self.expr(a[2]), self.expr(a[3]));
-                out.push_str(&format!(
-                    "{pad}check not ({p} == -9223372036854775808 and {q} == -1);\n"
-                ));
-                self.stmt(a[4], ind, out);
-            }
             (Some("out.then"), 6)
             | (Some("out.catch"), 6)
             | (Some("res.bind"), 6)
@@ -244,7 +259,7 @@ impl Printer<'_> {
             ExprKind::NatLit(n) => return self.e.k.store.nat(n).to_string(),
             ExprKind::Proj(s, i, b) => {
                 let sn = self.e.k.store.render_name(s);
-                if sn == "Int64" && i == 0 {
+                if crate::widths::by_kernel(&sn).is_some() && i == 0 {
                     return self.expr(b);
                 }
                 if let Some(crate::engine::GlobalKind::Type {
@@ -268,8 +283,17 @@ impl Printer<'_> {
             _ => {}
         }
         let (h, a) = self.head(x);
+        if let Some((_, member)) = self.width_head(h.as_deref()) {
+            match (member.as_str(), a.len()) {
+                ("mk", 3) => return self.expr(a[0]),
+                ("min" | "max", 2) => {
+                    return format!(".{member}({}, {})", self.expr(a[0]), self.expr(a[1]))
+                }
+                ("fit", 1) => return format!(".narrow({})", self.expr(a[0])),
+                _ => {}
+            }
+        }
         match (h.as_deref(), a.len()) {
-            (Some("Int64.mk"), 3) => self.expr(a[0]),
             (Some("Int.add"), 2) => self.bin("+", a[0], a[1]),
             (Some("Int.sub"), 2) => self.bin("-", a[0], a[1]),
             (Some("Int.mul"), 2) => self.bin("*", a[0], a[1]),
@@ -295,8 +319,6 @@ impl Printer<'_> {
                 _ => self.expr(a[0]),
             },
             (Some("Int.nat_abs"), 1) => format!(".nat_abs({})", self.expr(a[0])),
-            (Some("Int64.min"), 2) => format!(".min({}, {})", self.expr(a[0]), self.expr(a[1])),
-            (Some("Int64.max"), 2) => format!(".max({}, {})", self.expr(a[0]), self.expr(a[1])),
             (Some("Decidable.decide"), 2) => self.prop(a[0]),
             (Some("Bool.true"), 0) => "true".into(),
             (Some("Bool.false"), 0) => "false".into(),
@@ -402,7 +424,7 @@ fn type_name(e: &Engine, t: ExprId) -> String {
         None => return e.show_raw(t),
     };
     let base = match n.as_str() {
-        "Int64" => "int".to_string(),
+        k if crate::widths::by_kernel(k).is_some() => fol_path(k),
         "Bool" => "bol".to_string(),
         "Int" => "big".to_string(),
         "Nat" => "nat".to_string(),

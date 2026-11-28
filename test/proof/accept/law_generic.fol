@@ -1,0 +1,37 @@
+// expect: check
+// Laws take generics of their own. `order` holds for every ordered `U`, and
+// `Team` proves it with a receiver theorem over the same generic; `pick`
+// is proved at `Team` by its default proof. The kernel checks each proof
+// against the law instantiated at `Team`, generics included.
+
+std scored: pro = {
+    fun score(): int;
+    thm floor: self.score() >= 0;
+    thm order(U: ord)(a, b: U): a <= b -> b <= a -> a == b or self.score() < 0;
+    thm pick(U: ord)(a, b: U): a <= b or b <= a = prf {
+        qed ord::total(a, b);
+    };
+};
+
+typ Team()(scored): rec = {
+    var wins: int;
+};
+
+fun (Team)score(): int = {
+    if (self.wins < 0) {
+        return 0;
+    } else {
+    };
+    return self.wins;
+};
+
+thm (Team)floor: self.score() >= 0 = prf {
+    unf score;
+    lia;
+};
+
+thm (Team)order(U: ord)(a, b: U): a <= b -> b <= a -> a == b or self.score() < 0 = prf {
+    fix h1, h2;
+    lft;
+    qed ord::antisymm(a, b, h1, h2);
+};

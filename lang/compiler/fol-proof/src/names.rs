@@ -12,6 +12,17 @@ pub const TYPE_TABLE: &[(&str, &str)] = &[
     ("nat", "Nat"),
     ("big", "Int"),
     ("int", "Int64"),
+    ("i8", "Int8"),
+    ("i16", "Int16"),
+    ("i32", "Int32"),
+    ("i128", "Int128"),
+    ("arch", "ISize"),
+    ("u8", "UInt8"),
+    ("u16", "UInt16"),
+    ("u32", "UInt32"),
+    ("u64", "UInt64"),
+    ("u128", "UInt128"),
+    ("uarch", "USize"),
     ("bol", "Bool"),
     ("str", "String"),
     ("chr", "Char"),
@@ -123,12 +134,24 @@ pub struct Names {
     pub ord_lt: NameId,
     pub xor: NameId,
     pub rew_target: NameId,
+    /// Every integer width's kernel type with its model.
+    pub widths: Vec<(NameId, crate::widths::Width)>,
 }
 
 impl Names {
+    /// The width whose kernel type is `n`.
+    pub fn width(&self, n: NameId) -> Option<crate::widths::Width> {
+        self.widths.iter().find(|(k, _)| *k == n).map(|(_, w)| *w)
+    }
+
     pub fn new(s: &mut Store) -> Names {
+        let widths = crate::widths::all()
+            .into_iter()
+            .map(|w| (s.name(w.kernel), w))
+            .collect();
         let mut n = |t: &str| s.name(t);
         Names {
+            widths,
             eq: n("Eq"),
             eq_refl: n("Eq.refl"),
             eq_symm: n("Eq.symm"),

@@ -45,6 +45,16 @@ pub struct RecCtx {
     pub ihs: Vec<(ExprId, ExprId)>,
 }
 
+/// A routine `x.name(..)` names on a value `x : ty` whose type is generic:
+/// a standard's required routine, through the bound's instance.
+#[derive(Clone, Debug)]
+pub struct Method {
+    pub ty: ExprId,
+    pub name: String,
+    /// The routine, taking the value first.
+    pub func: ExprId,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct Scope {
     pub locals: Vec<Local>,
@@ -54,6 +64,7 @@ pub struct Scope {
     pub namespace: Vec<String>,
     /// Well-founded recursion in progress (`fun[gho]` with `[dec = m]`).
     pub wf: Option<crate::wf::WfCtx>,
+    pub methods: Vec<Method>,
 }
 
 pub enum Lookup {

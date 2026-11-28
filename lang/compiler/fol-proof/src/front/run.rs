@@ -140,6 +140,25 @@ pub fn check(
         }
         _ => super::logic::LogicMounts::default(),
     };
+    for std in &input.standards {
+        let _ = super::classes::declare(&mut session, std);
+    }
+    let mut pending: Vec<usize> = (0..input.conformances.len()).collect();
+    let mut flush = |session: &mut Session,
+                     r: Option<&mut Reflector<'_>>,
+                     out: &mut ProofOutcome,
+                     all: bool| {
+        let mut r = r;
+        pending.retain(|&i| {
+            let c = &input.conformances[i];
+            if !all && !super::laws::ready(session, input, c) {
+                return true;
+            }
+            super::laws::check_one(session, r.as_deref_mut(), input, c, out);
+            false
+        });
+    };
+    flush(&mut session, reflector.as_mut(), &mut out, false);
     for d in &input.decls {
         let decl = &d.module.decls[0];
         let theorem = matches!(decl.kind, DeclKind::Thm(_));
@@ -174,8 +193,9 @@ pub fn check(
             out.diagnostics.push(locate(input, &d.module.file, e));
         }
         out.verdicts.push(verdict);
+        flush(&mut session, reflector.as_mut(), &mut out, false);
     }
-    super::laws::check(&mut session, reflector.as_mut(), input, &mut out);
+    flush(&mut session, reflector.as_mut(), &mut out, true);
     if let Some(p) = &opts.cache_path {
         write_cache(p, &cache);
     }
@@ -313,14 +333,14 @@ pub(super) fn reflect_mentions(
     for m in super::laws::method_names(decl) {
         for t in &types {
             let path = format!("{t}::{m}");
-            if r.find(&path).is_some() {
+            if r.has_routine(&path) {
                 mentions.push(path);
             }
         }
     }
     for p in mentions {
         for c in candidates(&d.module.namespace, routine_of(&p)) {
-            if !seen.insert(c.clone()) || r.find(&c).is_none() {
+            if !seen.insert(c.clone()) || !r.has_routine(&c) {
                 continue;
             }
             match reflect_routine(s, r, &c, reflected) {

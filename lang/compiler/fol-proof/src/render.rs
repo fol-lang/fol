@@ -126,7 +126,7 @@ impl Render<'_> {
             ExprKind::NatLit(n) => s.nat(n).to_string(),
             ExprKind::StrLit(x) => format!("{:?}", s.str(x)),
             ExprKind::Proj(sn, i, x) => {
-                if sn == self.e.n.int64 && i == 0 {
+                if self.e.n.width(sn).is_some() && i == 0 {
                     return self.render(x, names, ctx);
                 }
                 let field = match self.e.globals.info.get(&sn) {

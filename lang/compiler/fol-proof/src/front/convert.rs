@@ -111,6 +111,7 @@ impl<'a> Converter<'a> {
                 params,
                 statement,
                 proof,
+                ..
             } => {
                 let nspan = self.span_or(*syntax_id, Span::default());
                 let start = self
@@ -301,8 +302,8 @@ impl<'a> Converter<'a> {
                 bounds: g
                     .constraints
                     .iter()
-                    .filter_map(|c| c.named_text())
-                    .map(|t| Path::parse(&t, fb))
+                    .filter(|c| c.named_text().is_some())
+                    .filter_map(|c| self.ty(c, fb).ok())
                     .collect(),
             })
             .collect()
@@ -340,10 +341,24 @@ impl<'a> Converter<'a> {
     pub fn ty(&self, t: &FolType, fb: Span) -> R<Term> {
         let name = |s: &str| Term::new(TermKind::Name(Path::single(s, fb)), fb);
         Ok(match t {
-            FolType::Int { size, signed } => match (size, signed) {
-                (None, true) | (Some(IntSize::I64), true) => name("int"),
-                _ => return cerr(fb, "only 64-bit `int` is available in proofs"),
-            },
+            FolType::Int { size, signed } => {
+                use fol_types::IntWidth as W;
+                let w = match (size, signed) {
+                    (None, _) | (Some(IntSize::I64), true) => W::I64,
+                    (Some(IntSize::I64), false) => W::U64,
+                    (Some(IntSize::I8), true) => W::I8,
+                    (Some(IntSize::I16), true) => W::I16,
+                    (Some(IntSize::I32), true) => W::I32,
+                    (Some(IntSize::I128), true) => W::I128,
+                    (Some(IntSize::Arch), true) => W::Arch,
+                    (Some(IntSize::I8), false) => W::U8,
+                    (Some(IntSize::I16), false) => W::U16,
+                    (Some(IntSize::I32), false) => W::U32,
+                    (Some(IntSize::I128), false) => W::U128,
+                    (Some(IntSize::Arch), false) => W::UArch,
+                };
+                name(w.fol_spelling())
+            }
             FolType::Bool => name("bol"),
             FolType::Char { .. } => name("chr"),
             FolType::Float { .. } => name("flt"),

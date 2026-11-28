@@ -73,31 +73,84 @@ impl Engine {
         let mut values = Vec::new();
         let mut level_params = Vec::new();
         for (i, g) in generics.iter().enumerate() {
-            let lp = self.k.store.name(&level_param_name(i));
-            level_params.push(lp);
-            let l = self.k.store.level_param(lp);
-            let sl = self.k.store.level_succ(l);
-            let sort = self.k.store.mk_sort(sl);
+            let mut bounds = Vec::new();
+            for b in &g.bounds {
+                let (path, args): (&Path, &[Term]) = match &b.kind {
+                    TermKind::Name(p) => (p, &[]),
+                    TermKind::Inst { func, args } => match &func.kind {
+                        TermKind::Name(p) => (p, args),
+                        _ => return fail_at(b.span, "a bound names a standard"),
+                    },
+                    _ => return fail_at(b.span, "a bound names a standard"),
+                };
+                let std = if path.is_single() && path.last() == "eq" {
+                    Some(self.k.store.name("eqs"))
+                } else {
+                    self.resolve_global(&scope, path)
+                };
+                let levels = std.and_then(|n| {
+                    let c = self.find(n)?;
+                    c.as_inductive()?;
+                    Some(c.level_params.len())
+                });
+                match (std, levels) {
+                    (Some(n), Some(k)) => bounds.push((n, k, args, path.span)),
+                    _ => {
+                        return fail_at(path.span, format!("unknown standard `{}`", path.joined()))
+                    }
+                }
+            }
+            let sort = if bounds.iter().any(|b| b.1 == 0) {
+                let one = self.k.store.wk.one;
+                self.k.store.mk_sort(one)
+            } else {
+                let lp = self.k.store.name(&level_param_name(i));
+                level_params.push(lp);
+                let l = self.k.store.level_param(lp);
+                let sl = self.k.store.level_succ(l);
+                self.k.store.mk_sort(sl)
+            };
             let x = self.mk_local(&g.name.text, sort, BinderInfo::Implicit);
             scope.push(x, &g.name.text, sort, LocalKind::Generic);
             binders.push(x);
             gens.push(x);
-            for b in &g.bounds {
-                let std = if b.is_single() && b.last() == "eq" {
-                    Some(self.k.store.name("eqs"))
-                } else {
-                    self.resolve_global(&scope, b)
-                };
-                let std = match std {
-                    Some(n) if self.find(n).and_then(|c| c.as_inductive()).is_some() => n,
-                    _ => return fail_at(b.span, format!("unknown standard `{}`", b.joined())),
-                };
-                let c = self.cnst(std, &[l]);
-                let ity = self.app(c, &[x]);
+            for (std, nlevels, args, span) in bounds {
+                let level = self.type_level(x).at(span)?;
+                let levels = vec![level; nlevels];
+                let c = self.cnst(std, &levels);
+                let class = self.globals.classes.get(&std).cloned();
+                let self_typed = class.as_ref().is_some_and(|k| k.self_typed);
+                let mut targs = vec![x];
+                for a in args {
+                    let t = self.elab_type(&mut scope, a)?;
+                    if !self_typed {
+                        targs.push(t);
+                    } else if !self.unify(t, x).at(a.span)? {
+                        let shown = self.show(t);
+                        return fail_at(
+                            a.span,
+                            format!("the standard's parameter is the bounded type, not `{shown}`"),
+                        );
+                    }
+                }
+                let ity = self.app(c, &targs);
                 let name = format!("inst_{}", g.name.text);
                 let ix = self.mk_local(&name, ity, BinderInfo::InstImplicit);
                 scope.push(ix, &name, ity, LocalKind::Inst);
                 binders.push(ix);
+                let routines = class.map(|k| k.routines).unwrap_or_default();
+                for m in routines {
+                    let proj = self.k.store.name_append(std, &m);
+                    let f = self.cnst(proj, &[]);
+                    let mut fargs = targs.clone();
+                    fargs.push(ix);
+                    let func = self.app(f, &fargs);
+                    scope.methods.push(crate::scope::Method {
+                        ty: x,
+                        name: m,
+                        func,
+                    });
+                }
             }
         }
         for p in params {

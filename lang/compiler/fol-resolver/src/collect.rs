@@ -458,8 +458,14 @@ pub(crate) fn top_level_duplicate_key(node: &AstNode, canonical_name: &str) -> S
         }
         AstNode::ThmDecl {
             receiver_type: Some(receiver),
+            standard,
             ..
-        } => format!("law#{}#{}", canonical_name, fol_type_key(receiver)),
+        } => format!(
+            "law#{}#{}#{}",
+            canonical_name,
+            fol_type_key(receiver),
+            standard.as_deref().unwrap_or("_")
+        ),
         _ => format!("symbol#{}", canonical_name),
     }
 }

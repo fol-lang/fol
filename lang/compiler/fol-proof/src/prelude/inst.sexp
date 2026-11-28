@@ -1,23 +1,12 @@
 ; The built-in instances of the lawful `ord` and `eq` standards: each order
-; and boolean equality with its laws, proved in laws_*.sexp.
+; and boolean equality with its laws, proved in laws_*.sexp. Every integer
+; width's instances are in width.sexp.
 
 (def ord_nat () (ord.{0} Nat)
   (ord.mk.{0} Nat Nat.le Nat.le_refl Nat.le_antisymm Nat.le_trans Nat.le_total))
 
 (def ord_big () (ord.{0} Int)
   (ord.mk.{0} Int Int.le Int.le_refl Int.le_antisymm Int.le_trans Int.le_total))
-
-(theorem Int64.le_antisymm ()
-  (pi ((a Int64) (b Int64))
-    (-> (Int.le (proj Int64 0 a) (proj Int64 0 b)) (Int.le (proj Int64 0 b) (proj Int64 0 a))
-        (Eq.{1} Int64 a b)))
-  (fun ((a Int64) (b Int64)
-        (h1 (Int.le (proj Int64 0 a) (proj Int64 0 b))) (h2 (Int.le (proj Int64 0 b) (proj Int64 0 a))))
-    (Int64.ext a b (Int.le_antisymm (proj Int64 0 a) (proj Int64 0 b) h1 h2))))
-
-(def ord_int () (ord.{0} Int64)
-  (ord.mk.{0} Int64 (fun ((a Int64) (b Int64)) (Int.le (proj Int64 0 a) (proj Int64 0 b)))
-    Int64.le_refl Int64.le_antisymm Int64.le_trans Int64.le_total))
 
 (def ord_bol () (ord.{0} Bool)
   (ord.mk.{0} Bool (fun ((a Bool) (b Bool)) (Eq.{1} Bool (Bool.le a b) Bool.true))
@@ -36,10 +25,6 @@
 
 (def eqs_big () (eqs.{0} Int)
   (eqs.mk.{0} Int Int.beq Int.beq_refl Int.beq_symm Int.beq_trans))
-
-(def eqs_int () (eqs.{0} Int64)
-  (eqs.mk.{0} Int64 (fun ((a Int64) (b Int64)) (Int.beq (proj Int64 0 a) (proj Int64 0 b)))
-    Int64.beq_refl Int64.beq_symm Int64.beq_trans))
 
 (def eqs_bol () (eqs.{0} Bool)
   (eqs.mk.{0} Bool Bool.beq Bool.beq_refl Bool.beq_symm Bool.beq_trans))

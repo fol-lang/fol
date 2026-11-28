@@ -1046,19 +1046,23 @@ static REGISTRY: &[Explanation] = &[
          law is a proof obligation of every conforming type. `thm (T)law` proves it\n\
          for `T`, and the kernel checks that its statement is exactly the law with\n\
          `self` and the standard's parameters instantiated; a law with a default\n\
-         proof is proved by it when `T` writes none.\n\n\
+         proof is proved by it when `T` writes none. A law with neither is tried\n\
+         with `smp` over the type's routines it names and then with `lia` after\n\
+         unfolding them, and the message names what was tried. When two claimed\n\
+         standards share a law name, each is proved as `thm (T)S::law`.\n\n\
          Failing:\n\
          \x20   std pos: pro = { fun size(): int; thm nonneg: self.size() >= 0; };\n\
          \x20   typ Cell()(pos): rec = { var v: int; };\n\
-         \x20   fun (Cell)size(): int = { return 0; };\n\n\
+         \x20   fun (Cell)size(): int = { return self.v; };\n\n\
          Fixed:\n\
          \x20   std pos: pro = { fun size(): int; thm nonneg: self.size() >= 0; };\n\
          \x20   typ Cell()(pos): rec = { var v: int; };\n\
-         \x20   fun (Cell)size(): int = { return 0; };\n\
+         \x20   fun (Cell)size(): int = { if (self.v < 0) { return 0; } else {}; return self.v; };\n\
          \x20   thm (Cell)nonneg: self.size() >= 0 = prf { unf size; lia; };\n\n\
          How to fix:\n\
          - prove the law for the type with `thm (T)law: ... = prf { ... };`\n\
-         - or give the law a default proof in the standard"
+         - or give the law a default proof in the standard\n\
+         - qualify it as `thm (T)S::law` when another claimed standard shares its name"
     ),
     explanation!(
         "V9001",

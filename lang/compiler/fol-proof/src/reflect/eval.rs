@@ -66,9 +66,11 @@ impl Engine {
     /// The kernel term of an input value.
     pub fn value_term(&mut self, v: &Value) -> Result<ExprId, String> {
         match v {
-            Value::Int(i) => self
-                .int64_literal(*i)
-                .ok_or_else(|| format!("{i} does not fit `int`")),
+            Value::Int(i) => {
+                let int64 = self.n.int64;
+                self.width_literal(int64, *i < 0, i.unsigned_abs())
+                    .ok_or_else(|| format!("{i} does not fit `int`"))
+            }
             Value::Bool(b) => Ok(self.cnst(
                 if *b {
                     self.n.bool_true
@@ -125,7 +127,14 @@ impl Engine {
     pub fn read_value(&mut self, e: ExprId) -> Result<Value, String> {
         let w = self.whnf(e).map_err(|f| f.text())?;
         let (f, args) = self.k.store.app_args(w);
-        if self.name_is(f, "Int64.mk") && args.len() == 3 {
+        let width_mk = self
+            .k
+            .store
+            .const_name(f)
+            .and_then(|c| self.find(c))
+            .and_then(|c| c.as_constructor())
+            .is_some_and(|c| self.n.width(c.induct).is_some());
+        if width_mk && args.len() == 3 {
             return Ok(Value::Int(self.int_value(args[0])?));
         }
         if let ExprKind::StrLit(s) = self.k.store.kind(w) {
@@ -232,6 +241,15 @@ impl Engine {
                 };
             }
             Value::Record(fields) => fields,
+            Value::Int(i) => {
+                let w = self.whnf(ty).map_err(|f| f.text())?;
+                return match self.k.store.const_name(w) {
+                    Some(k) if self.n.width(k).is_some() => self
+                        .width_literal(k, *i < 0, i.unsigned_abs())
+                        .ok_or_else(|| format!("{i} does not fit `{}`", self.show(w))),
+                    _ => self.value_term(v),
+                };
+            }
             _ => return self.value_term(v),
         };
         let w = self.whnf(ty).map_err(|f| f.text())?;

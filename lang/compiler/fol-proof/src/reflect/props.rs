@@ -1,16 +1,14 @@
 //! Exec calls inside propositions (plan section 5.9): an atomic proposition
 //! containing calls means "every call returns, and the relation holds for the
 //! returned values"; `.ret(c)`, `.brk(c)`, and `.rpt(c, e)` state outcomes
-//! directly. `int` literals passed to exec routines are `Int64` values.
+//! directly. Integer literals passed to exec routines are values of the
+//! parameter's width, `Int64` for `int`.
 
-use fol_kernel::{BinderInfo, ExprId, Nat};
+use fol_kernel::{BinderInfo, ExprId, NameId, Nat};
 
 use crate::engine::{Engine, FR};
 use crate::pre::{Span, Term, TermKind, UnOp};
 use crate::scope::{fail_at, At, Scope, ER};
-
-const INT64_MIN: i128 = -9_223_372_036_854_775_808;
-const INT64_MAX: i128 = 9_223_372_036_854_775_807;
 
 impl Engine {
     fn pc(&mut self, name: &str) -> ExprId {
@@ -59,51 +57,57 @@ impl Engine {
         Ok(p)
     }
 
-    /// The `int` value `v` with its range proofs, when it fits.
-    pub fn int64_literal(&mut self, v: i128) -> Option<ExprId> {
-        if !(INT64_MIN..=INT64_MAX).contains(&v) {
+    /// The `Int` term of `v`.
+    pub fn int_term(&mut self, negative: bool, magnitude: u128) -> ExprId {
+        let n = Nat::parse_decimal(&magnitude.to_string()).unwrap_or_else(Nat::zero);
+        let l = self.k.store.mk_nat_lit(n);
+        let c = self.pc("Int.ofNat");
+        let x = self.app(c, &[l]);
+        if negative && magnitude != 0 {
+            let neg = self.pc("Int.neg");
+            self.app(neg, &[x])
+        } else {
+            x
+        }
+    }
+
+    /// The bounds of the width `w` as `Int` terms.
+    pub fn width_bounds(&mut self, w: &crate::widths::Width) -> (ExprId, ExprId) {
+        let lo = self.int_term(w.lo < 0, w.lo.unsigned_abs());
+        let hi = self.int_term(false, w.hi);
+        (lo, hi)
+    }
+
+    /// The value `-magnitude` (when `negative`) or `magnitude` of the width
+    /// whose kernel type is `k`, with its range proofs, when it fits.
+    pub fn width_literal(&mut self, k: NameId, negative: bool, magnitude: u128) -> Option<ExprId> {
+        let w = self.n.width(k)?;
+        if !w.int.accepts_constant(negative, magnitude) {
             return None;
         }
-        let lit = |e: &mut Engine, m: u128| {
-            let n = Nat::parse_decimal(&m.to_string()).unwrap_or_else(Nat::zero);
-            let l = e.k.store.mk_nat_lit(n);
-            let c = e.pc("Int.ofNat");
-            e.app(c, &[l])
-        };
-        let neg = |e: &mut Engine, x: ExprId| {
-            let c = e.pc("Int.neg");
-            e.app(c, &[x])
-        };
-        let x = if v < 0 {
-            let o = lit(self, v.unsigned_abs());
-            neg(self, o)
-        } else {
-            lit(self, v as u128)
-        };
-        let lo = {
-            let o = lit(self, INT64_MIN.unsigned_abs());
-            neg(self, o)
-        };
-        let hi = lit(self, INT64_MAX as u128);
-        let proof = |e: &mut Engine, a: ExprId, b: ExprId| {
-            let le = e.pc("Int.le");
-            let p = e.app(le, &[a, b]);
-            let d = e.pc("Int.decLe");
-            let inst = e.app(d, &[a, b]);
-            let bt = e.bool_ty();
-            let t = e.cnst(e.n.bool_true, &[]);
-            let r = e.mk_refl(bt, t).unwrap_or(t);
-            let c = e.cnst(e.n.of_decide_eq_true, &[]);
-            e.app(c, &[p, inst, r])
-        };
-        let h1 = proof(self, lo, x);
-        let h2 = proof(self, x, hi);
-        let mk = self.pc("Int64.mk");
+        let x = self.int_term(negative, magnitude);
+        let (lo, hi) = self.width_bounds(&w);
+        let h1 = self.decide_le(lo, x);
+        let h2 = self.decide_le(x, hi);
+        let mk = self.pc(&w.name("mk"));
         Some(self.app(mk, &[x, h1, h2]))
     }
 
-    /// A numeral (or negated numeral) elaborated at `int`.
-    pub fn int64_numeral(&mut self, t: &Term) -> ER<Option<ExprId>> {
+    /// The proof of `a <= b` for closed `Int` terms, by evaluation.
+    pub fn decide_le(&mut self, a: ExprId, b: ExprId) -> ExprId {
+        let le = self.pc("Int.le");
+        let p = self.app(le, &[a, b]);
+        let d = self.pc("Int.decLe");
+        let inst = self.app(d, &[a, b]);
+        let bt = self.bool_ty();
+        let t = self.cnst(self.n.bool_true, &[]);
+        let r = self.mk_refl(bt, t).unwrap_or(t);
+        let c = self.cnst(self.n.of_decide_eq_true, &[]);
+        self.app(c, &[p, inst, r])
+    }
+
+    /// A numeral (or negated numeral) elaborated at the width `k`.
+    pub fn width_numeral(&mut self, k: NameId, t: &Term) -> ER<Option<ExprId>> {
         let (s, negative) = match &t.kind {
             TermKind::Num(s) => (s, false),
             TermKind::Unary {
@@ -115,14 +119,17 @@ impl Engine {
             },
             _ => return Ok(None),
         };
-        let v: i128 = match s.parse() {
+        let spelled = self.n.width(k).map(|w| w.fol).unwrap_or("int");
+        let v: u128 = match s.parse() {
             Ok(v) => v,
-            Err(_) => return fail_at(t.span, "an `int` literal must fit 64 bits"),
+            Err(_) => return fail_at(t.span, format!("the literal does not fit `{spelled}`")),
         };
-        let v = if negative { -v } else { v };
-        match self.int64_literal(v) {
+        match self.width_literal(k, negative, v) {
             Some(x) => Ok(Some(x)),
-            None => fail_at(t.span, format!("{v} does not fit `int`")),
+            None => {
+                let sign = if negative { "-" } else { "" };
+                fail_at(t.span, format!("{sign}{v} does not fit `{spelled}`"))
+            }
         }
     }
 
@@ -157,11 +164,15 @@ impl Engine {
         let prop = if name == ".rpt" {
             let ev = self.elab_against(sc, &args[1], e)?;
             let r = self.mk_local("e", e, BinderInfo::Default);
-            let int64 = self.n.int64;
-            let body = if self.k.store.is_const_named(e, int64) {
+            let width = self
+                .k
+                .store
+                .const_name(e)
+                .filter(|&n| self.n.width(n).is_some());
+            let body = if let Some(k) = width {
                 let it = self.int_ty();
-                let a = self.k.store.mk_proj(int64, 0, r);
-                let b = self.k.store.mk_proj(int64, 0, ev);
+                let a = self.k.store.mk_proj(k, 0, r);
+                let b = self.k.store.mk_proj(k, 0, ev);
                 self.mk_eq(it, a, b).at(span)?
             } else {
                 self.mk_eq(e, r, ev).at(span)?

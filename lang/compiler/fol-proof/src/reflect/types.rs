@@ -1,11 +1,11 @@
-//! Lowered types as kernel types: `int` is `Int64`, `bol` is `Bool`, a record
-//! is a generated structure, `opt[T]` is `opt T`, `vec`/`arr`/`seq` are `List`.
+//! Lowered types as kernel types: `int` is `Int64` and every other width its
+//! own model (`Int8`, `UInt64`, ...), `bol` is `Bool`, a record is a
+//! generated structure, `opt[T]` is `opt T`, `vec`/`arr`/`seq` are `List`.
 
 use fol_kernel::{BinderInfo, Declaration, ExprId, InductiveDecl, InductiveType};
 use fol_lower::{
     LoweredBuiltinType, LoweredType, LoweredTypeDeclKind, LoweredTypeId, LoweredWorkspace,
 };
-use fol_types::IntWidth;
 
 use super::{RecordModel, ReflectError, ReflectState};
 use crate::engine::{kernel_limits, Engine, GlobalKind, DEFAULT_FUEL};
@@ -33,9 +33,8 @@ pub(crate) fn kernel_type(
         )
     };
     let k = match ty {
-        LoweredType::Builtin(LoweredBuiltinType::Int(IntWidth::I64)) => named(e, "Int64"),
         LoweredType::Builtin(LoweredBuiltinType::Int(w)) => {
-            return Err(unsupported(format!("int width {w:?}")))
+            named(e, crate::widths::width(w).kernel)
         }
         LoweredType::Builtin(LoweredBuiltinType::Bool) => named(e, "Bool"),
         LoweredType::Builtin(LoweredBuiltinType::Never) => named(e, "nvr"),

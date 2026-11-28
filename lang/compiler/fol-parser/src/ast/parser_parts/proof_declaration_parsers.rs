@@ -50,10 +50,11 @@ impl AstParser {
         )?;
 
         let receiver_anchor = tokens.curr(false)?;
-        let (receiver_type, name, name_token) = self.parse_routine_name_with_optional_receiver(
-            tokens,
-            "Expected theorem name after 'thm'",
-        )?;
+        let (receiver_type, mut name, mut name_token) = self
+            .parse_routine_name_with_optional_receiver(
+                tokens,
+                "Expected theorem name after 'thm'",
+            )?;
         if law && receiver_type.is_some() {
             return Err(ParseError::from_token(
                 &receiver_anchor,
@@ -61,6 +62,20 @@ impl AstParser {
             ));
         }
         self.skip_ignorable(tokens)?;
+        let mut standard = None;
+        if receiver_type.is_some()
+            && matches!(tokens.curr(false)?.key(), KEYWORD::Operator(OPERATOR::Path))
+        {
+            let _ = tokens.bump();
+            self.skip_ignorable(tokens)?;
+            let law_token = tokens.curr(false)?;
+            let law_name =
+                Self::expect_named_label(&law_token, "Expected the law's name after 'thm (T)S::'")?;
+            let _ = tokens.bump();
+            standard = Some(std::mem::replace(&mut name, law_name));
+            name_token = law_token;
+            self.skip_ignorable(tokens)?;
+        }
 
         let (generics, params) =
             if matches!(tokens.curr(false)?.key(), KEYWORD::Symbol(SYMBOL::RoundO)) {
@@ -68,13 +83,6 @@ impl AstParser {
             } else {
                 (Vec::new(), Vec::new())
             };
-        if law && !generics.is_empty() {
-            return Err(ParseError::from_token(
-                &name_token,
-                "A law cannot declare its own generic parameters; parameterize the standard instead"
-                    .to_string(),
-            ));
-        }
 
         self.skip_ignorable(tokens)?;
         let colon = tokens.curr(false)?;
@@ -114,6 +122,7 @@ impl AstParser {
             syntax_id: self.record_syntax_origin(&name_token),
             options,
             receiver_type,
+            standard,
             generics,
             name,
             params,

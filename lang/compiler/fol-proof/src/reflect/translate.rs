@@ -18,32 +18,38 @@ use super::{ReflectError, ReflectOptions, ReflectState, ReflectedFn, ReflectedLo
 use crate::engine::{kernel_limits, Engine, GlobalKind, DEFAULT_FUEL};
 use crate::pre::Span;
 use crate::scope::{Alias, LocalKind, Scope};
+use crate::widths::Width;
 
-/// The model definitions `lia` unfolds when it splits a goal about reflected code.
-pub fn model_constants() -> &'static [&'static str] {
-    &[
-        "out.then",
-        "out.catch",
-        "out.holds",
-        "out.reports",
-        "out.is_ret",
-        "out.is_brk",
-        "opt.bind",
-        "opt.is_som",
-        "res.bind",
-        "res.bind_err",
-        "res.is_err",
-        "Int64.chk",
-        "Int64.nz",
-        "Int64.nov",
-        "Int64.min",
-        "Int64.max",
-        "List.get_opt",
-    ]
+/// The model definitions `lia` unfolds when it splits a goal about reflected
+/// code: the outcome and carrier combinators, and every width's checked forms.
+pub fn model_constants() -> &'static [String] {
+    static NAMES: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
+    NAMES.get_or_init(|| {
+        let mut out: Vec<String> = [
+            "out.then",
+            "out.catch",
+            "out.holds",
+            "out.reports",
+            "out.is_ret",
+            "out.is_brk",
+            "opt.bind",
+            "opt.is_som",
+            "res.bind",
+            "res.bind_err",
+            "res.is_err",
+            "List.get_opt",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        for w in crate::widths::all() {
+            for m in ["chk", "nz", "nov", "min", "max", "fit"] {
+                out.push(w.name(m));
+            }
+        }
+        out
+    })
 }
-
-const INT64_MIN: i128 = -9_223_372_036_854_775_808;
-const INT64_MAX: i128 = 9_223_372_036_854_775_807;
 
 type Env = BTreeMap<LoweredLocalId, ExprId>;
 type R<T> = Result<T, ReflectError>;
@@ -89,6 +95,7 @@ struct Tx<'a> {
 /// `String.utf8_len`: the UTF-8 byte length of a string, `.len` on `str`.
 const UTF8_LEN: &str = "String.utf8_len";
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn translate(
     e: &mut Engine,
     ws: &LoweredWorkspace,
@@ -97,6 +104,7 @@ pub(crate) fn translate(
     _pkg: &fol_lower::LoweredPackage,
     routine: &LoweredRoutine,
     path: &str,
+    supplied_for: Option<LoweredTypeId>,
 ) -> R<ReflectedFn> {
     let sig = routine
         .signature
@@ -154,6 +162,17 @@ pub(crate) fn translate(
     let mut env = Env::new();
     let mut params = Vec::new();
     let mut fvars = Vec::new();
+    if let Some(t) = supplied_for {
+        let ty = tx.kty(t)?;
+        let x = tx.e.mk_local("self", ty, BinderInfo::Default);
+        tx.ctx.push(CtxEntry {
+            fvar: x,
+            name: "self".to_string(),
+            kind: LocalKind::Param,
+        });
+        fvars.push(x);
+        params.push(("self".to_string(), t));
+    }
     for (i, &p) in routine.params.iter().enumerate() {
         let lt = tx.local_type(p)?;
         let ty = tx.kty(lt)?;
@@ -194,6 +213,7 @@ pub(crate) fn translate(
         ret: sig.return_type,
         error: sig.error_type,
         loops: std::mem::take(&mut tx.loops),
+        supplied_for,
     })
 }
 
@@ -259,13 +279,21 @@ impl Tx<'_> {
         kernel_type(self.e, self.ws, self.st, &self.path, t)
     }
 
-    fn is_int(&self, t: LoweredTypeId) -> bool {
-        matches!(
-            self.ws.type_table().get(t),
-            Some(LoweredType::Builtin(fol_lower::LoweredBuiltinType::Int(
-                fol_types::IntWidth::I64
-            )))
-        )
+    /// The width of an integer type.
+    fn width_of(&self, t: LoweredTypeId) -> Option<Width> {
+        match self.ws.type_table().get(t) {
+            Some(LoweredType::Builtin(fol_lower::LoweredBuiltinType::Int(w))) => {
+                Some(crate::widths::width(*w))
+            }
+            _ => None,
+        }
+    }
+
+    /// The width of a local's integer type.
+    fn local_width(&self, l: LoweredLocalId) -> R<Width> {
+        let t = self.local_type(l)?;
+        self.width_of(t)
+            .ok_or_else(|| self.err("integer", "the local is not an integer"))
     }
 
     /// `Char` or `String` when `t` is `chr` or `str`: values compared with `==` only.
@@ -487,56 +515,35 @@ impl Tx<'_> {
         }
     }
 
-    fn lo(&mut self) -> ExprId {
-        self.int_lit(INT64_MIN)
+    /// The literal `-magnitude` (when `negative`) or `magnitude` at width `w`.
+    fn width_lit(&mut self, w: &Width, negative: bool, magnitude: u128) -> R<ExprId> {
+        let k = self.e.k.store.name(w.kernel);
+        self.e.width_literal(k, negative, magnitude).ok_or_else(|| {
+            let sign = if negative { "-" } else { "" };
+            self.err(
+                "integer literal",
+                format!("{sign}{magnitude} does not fit `{}`", w.fol),
+            )
+        })
     }
 
-    fn hi(&mut self) -> ExprId {
-        self.int_lit(INT64_MAX)
-    }
-
-    fn decide_true(&mut self, p: ExprId, inst: ExprId) -> ExprId {
-        let bt = self.c("Bool");
-        let t = self.c("Bool.true");
-        let refl = self.cl("Eq.refl", &[1]);
-        let r = self.app(refl, &[bt, t]);
-        self.capp("of_decide_eq_true", &[p, inst, r])
-    }
-
-    /// The `int` literal `v` with its range proofs.
-    fn int64_lit(&mut self, v: i128) -> R<ExprId> {
-        if !(INT64_MIN..=INT64_MAX).contains(&v) {
-            return Err(self.err("int literal", format!("{v} does not fit `int`")));
-        }
-        let x = self.int_lit(v);
-        let lo = self.lo();
-        let hi = self.hi();
-        let p1 = self.capp("Int.le", &[lo, x]);
-        let i1 = self.capp("Int.decLe", &[lo, x]);
-        let h1 = self.decide_true(p1, i1);
-        let p2 = self.capp("Int.le", &[x, hi]);
-        let i2 = self.capp("Int.decLe", &[x, hi]);
-        let h2 = self.decide_true(p2, i2);
-        Ok(self.capp("Int64.mk", &[x, h1, h2]))
-    }
-
-    /// The `Int` value of an `int` term; `Int64.mk v _ _` gives `v` directly.
-    fn val(&mut self, x: ExprId) -> ExprId {
+    /// The `Int` value of a term at width `w`; `K.mk v _ _` gives `v` directly.
+    fn val(&mut self, w: &Width, x: ExprId) -> ExprId {
         let (f, args) = self.e.k.store.app_args(x);
-        let mk = self.e.k.store.name("Int64.mk");
+        let k = self.e.k.store.name(w.kernel);
+        let mk = self.e.k.store.name_append(k, "mk");
         if self.e.k.store.is_const_named(f, mk) && args.len() == 3 {
             return args[0];
         }
-        let i = self.e.n.int64;
-        self.e.k.store.mk_proj(i, 0, x)
+        self.e.k.store.mk_proj(k, 0, x)
     }
 
     fn decide(&mut self, p: ExprId, inst: ExprId) -> ExprId {
         self.capp("Decidable.decide", &[p, inst])
     }
 
-    fn int_cmp(&mut self, op: LoweredBinaryOp, a: ExprId, b: ExprId) -> Option<ExprId> {
-        let (va, vb) = (self.val(a), self.val(b));
+    fn int_cmp(&mut self, w: &Width, op: LoweredBinaryOp, a: ExprId, b: ExprId) -> Option<ExprId> {
+        let (va, vb) = (self.val(w, a), self.val(w, b));
         let (p, i) = match op {
             LoweredBinaryOp::Lt => (
                 self.capp("Int.lt", &[va, vb]),
@@ -597,7 +604,18 @@ impl Tx<'_> {
 
     fn operand(&mut self, op: &LoweredOperand, ty: LoweredTypeId) -> R<ExprId> {
         match op {
-            LoweredOperand::Int(v) if self.is_int(ty) => self.int64_lit(*v),
+            LoweredOperand::Int(v) if self.width_of(ty).is_some() => {
+                let w = self
+                    .width_of(ty)
+                    .ok_or_else(|| self.err("constant", "no width"))?;
+                self.width_lit(&w, *v < 0, v.unsigned_abs())
+            }
+            LoweredOperand::UInt(v) if self.width_of(ty).is_some() => {
+                let w = self
+                    .width_of(ty)
+                    .ok_or_else(|| self.err("constant", "no width"))?;
+                self.width_lit(&w, false, *v)
+            }
             LoweredOperand::Bool(b) => Ok(self.c(if *b { "Bool.true" } else { "Bool.false" })),
             LoweredOperand::Char(ch) => {
                 let n = self.nat_lit(*ch as u128);
@@ -675,20 +693,21 @@ impl Tx<'_> {
                     let lt = self.local_type(*left)?;
                     let a = self.get(env, *left)?;
                     let bv = self.get(env, *right)?;
-                    if self.is_int(lt) {
+                    if let Some(w) = self.width_of(lt) {
                         match op {
                             LoweredBinaryOp::Add | LoweredBinaryOp::Sub | LoweredBinaryOp::Mul => {
-                                let (va, vb) = (self.val(a), self.val(bv));
+                                let (va, vb) = (self.val(&w, a), self.val(&w, bv));
                                 let f = match op {
                                     LoweredBinaryOp::Add => "Int.add",
                                     LoweredBinaryOp::Sub => "Int.sub",
                                     _ => "Int.mul",
                                 };
                                 let v = self.capp(f, &[va, vb]);
-                                return self.chk(v, result, b, i, env, depth);
+                                return self.chk(&w, v, result, b, i, env, depth);
                             }
                             LoweredBinaryOp::Div | LoweredBinaryOp::Mod => {
                                 return self.divmod(
+                                    &w,
                                     *op == LoweredBinaryOp::Mod,
                                     a,
                                     bv,
@@ -700,11 +719,12 @@ impl Tx<'_> {
                                 )
                             }
                             LoweredBinaryOp::Pow => {
-                                return Err(
-                                    self.err("`**` on int", "integer power is not reflectable yet")
-                                )
+                                return Err(self.err(
+                                    format!("`**` on {}", w.fol),
+                                    "integer power is not reflectable yet",
+                                ))
                             }
-                            _ => match self.int_cmp(*op, a, bv) {
+                            _ => match self.int_cmp(&w, *op, a, bv) {
                                 Some(v) => Some(v),
                                 None => {
                                     return Err(
@@ -743,10 +763,11 @@ impl Tx<'_> {
                     let a = self.get(env, *operand)?;
                     let t = self.local_type(*operand)?;
                     match op {
-                        LoweredUnaryOp::Neg if self.is_int(t) => {
-                            let va = self.val(a);
+                        LoweredUnaryOp::Neg if self.width_of(t).is_some() => {
+                            let w = self.local_width(*operand)?;
+                            let va = self.val(&w, a);
                             let v = self.capp("Int.neg", &[va]);
-                            return self.chk(v, result, b, i, env, depth);
+                            return self.chk(&w, v, result, b, i, env, depth);
                         }
                         LoweredUnaryOp::Not if self.is_bool(t) => Some(self.capp("Bool.not", &[a])),
                         other => {
@@ -762,7 +783,7 @@ impl Tx<'_> {
                         Some(a) => Some(self.local_type(*a)?),
                         None => None,
                     };
-                    let int = t0.is_some_and(|t| self.is_int(t));
+                    let int = t0.and_then(|t| self.width_of(t));
                     let bol = t0.is_some_and(|t| self.is_bool(t));
                     let chr = t0.is_some_and(|t| self.eq_only(t) == Some("Char"));
                     let op = match name {
@@ -776,7 +797,10 @@ impl Tx<'_> {
                     };
                     match (name, op, vals.as_slice()) {
                         ("not", _, [a]) if bol => Some(self.capp("Bool.not", &[*a])),
-                        (_, Some(op), [a, c]) if int => self.int_cmp(op, *a, *c),
+                        (_, Some(op), [a, c]) if int.is_some() => {
+                            let w = int.ok_or_else(|| self.err("comparison", "no width"))?;
+                            self.int_cmp(&w, op, *a, *c)
+                        }
                         (
                             _,
                             Some(
@@ -807,32 +831,49 @@ impl Tx<'_> {
                     }
                 }
                 K::RuntimeHook {
-                    intrinsic, args, ..
+                    intrinsic,
+                    args,
+                    error_type,
                 } => {
                     let name = intrinsic_by_id(*intrinsic).map(|x| x.name).unwrap_or("?");
                     let vals: Vec<ExprId> =
                         args.iter().map(|a| self.get(env, *a)).collect::<R<_>>()?;
-                    let all_int = args
+                    let widths = args
                         .iter()
                         .map(|a| self.local_type(*a))
                         .collect::<R<Vec<_>>>()?
                         .iter()
-                        .all(|t| self.is_int(*t));
-                    match (name, vals.as_slice()) {
-                        ("min", [a, c]) if all_int => Some(self.capp("Int64.min", &[*a, *c])),
-                        ("max", [a, c]) if all_int => Some(self.capp("Int64.max", &[*a, *c])),
-                        ("abs", [a]) if all_int => {
-                            let va = self.val(*a);
+                        .map(|t| self.width_of(*t))
+                        .collect::<Option<Vec<Width>>>();
+                    let w0 = widths.as_ref().and_then(|ws| ws.first().copied());
+                    match (name, vals.as_slice(), w0) {
+                        ("min" | "max", [a, c], Some(w)) => {
+                            Some(self.capp(&w.name(name), &[*a, *c]))
+                        }
+                        ("abs", [a], Some(w)) => {
+                            let va = self.val(&w, *a);
                             let n = self.capp("Int.nat_abs", &[va]);
                             let v = self.capp("Int.ofNat", &[n]);
-                            return self.chk(v, result, b, i, env, depth);
+                            let rw = self.result_width(result)?;
+                            return self.chk(&rw, v, result, b, i, env, depth);
                         }
-                        ("chr_to_int", [c]) => {
+                        ("widen", [a], Some(w)) => {
+                            let v = self.val(&w, *a);
+                            let rw = self.result_width(result)?;
+                            return self.chk(&rw, v, result, b, i, env, depth);
+                        }
+                        ("narrow", [a], Some(w)) => {
+                            let et = error_type
+                                .ok_or_else(|| self.err("`.narrow`", "it reports no error"))?;
+                            Some(self.narrow(&w, *a, result, et)?)
+                        }
+                        ("chr_to_int", [c], _) => {
                             let n = self.code_point(*c);
                             let v = self.capp("Int.ofNat", &[n]);
-                            return self.chk(v, result, b, i, env, depth);
+                            let rw = self.result_width(result)?;
+                            return self.chk(&rw, v, result, b, i, env, depth);
                         }
-                        ("assert", [c, ..]) => {
+                        ("assert", [c, ..], _) => {
                             let c = *c;
                             return self.assert(c, b, i, env, depth);
                         }
@@ -949,23 +990,26 @@ impl Tx<'_> {
                 K::LengthOf { operand } => {
                     let l = self.get(env, *operand)?;
                     let ot = self.local_type(*operand)?;
+                    let rw = self.result_width(result)?;
                     if self.eq_only(ot) == Some("String") {
                         let len = self.utf8_len()?;
                         let n = self.app(len, &[l]);
                         let v = self.capp("Int.ofNat", &[n]);
-                        return self.chk(v, result, b, i, env, depth);
+                        return self.chk(&rw, v, result, b, i, env, depth);
                     }
                     let lt = self.infer(l)?;
                     let elem = self.type_arg(lt)?;
                     let len = self.cl("List.len", &[0]);
                     let n = self.app(len, &[elem, l]);
                     let v = self.capp("Int.ofNat", &[n]);
-                    return self.chk(v, result, b, i, env, depth);
+                    return self.chk(&rw, v, result, b, i, env, depth);
                 }
                 K::IndexAccess { container, index } => {
                     let l = self.get(env, *container)?;
                     let ix = self.get(env, *index)?;
-                    return self.index(l, ix, result, b, i, env, depth);
+                    let w = self.local_width(*index)?;
+                    let vi = self.val(&w, ix);
+                    return self.index(l, vi, result, b, i, env, depth);
                 }
                 other => {
                     return Err(self.err(
@@ -1055,10 +1099,20 @@ impl Tx<'_> {
 
     // ------------------------------------------------------------------ checked forms
 
-    /// `Int64.chk v (fun h1 h2 => rest)` with the result bound to `Int64.mk v h1 h2`.
+    /// The width of an arithmetic instruction's result local.
+    fn result_width(&self, result: Option<LoweredLocalId>) -> R<Width> {
+        match result {
+            Some(r) => self.local_width(r),
+            None => Ok(crate::widths::width(fol_types::IntWidth::I64)),
+        }
+    }
+
+    /// `K.chk v (fun h1 h2 => rest)` at width `w`, with the result bound to
+    /// `K.mk v h1 h2`.
     #[allow(clippy::too_many_arguments)]
     fn chk(
         &mut self,
+        w: &Width,
         v: ExprId,
         result: Option<LoweredLocalId>,
         b: LoweredBlockId,
@@ -1067,13 +1121,12 @@ impl Tx<'_> {
         depth: usize,
     ) -> R<ExprId> {
         let mark = self.ctx.len();
-        let lo = self.lo();
-        let hi = self.hi();
+        let (lo, hi) = self.e.width_bounds(w);
         let t1 = self.capp("Int.le", &[lo, v]);
         let t2 = self.capp("Int.le", &[v, hi]);
         let h1 = self.hyp("h_lo", t1);
         let h2 = self.hyp("h_hi", t2);
-        let x = self.capp("Int64.mk", &[v, h1, h2]);
+        let x = self.capp(&w.name("mk"), &[v, h1, h2]);
         let mut env2 = env.clone();
         if let Some(r) = result {
             env2.insert(r, x);
@@ -1083,12 +1136,63 @@ impl Tx<'_> {
         let rest = rest?;
         let k = self.e.k.store.mk_lambda_fvars(&[h1, h2], rest);
         let (r, e) = (self.r_ty, self.e_ty);
-        Ok(self.capp("Int64.chk", &[r, e, v, k]))
+        Ok(self.capp(&w.name("chk"), &[r, e, v, k]))
+    }
+
+    /// `.narrow(a)` from width `from` to the result's width: `res.ok` of the
+    /// value when it fits, through `K.fit`, and otherwise `res.err` of the
+    /// value as an `int`, which holds every source `int` holds.
+    fn narrow(
+        &mut self,
+        from: &Width,
+        a: ExprId,
+        result: Option<LoweredLocalId>,
+        error_type: LoweredTypeId,
+    ) -> R<ExprId> {
+        let int = crate::widths::width(fol_types::IntWidth::I64);
+        if self.width_of(error_type) != Some(int) || !int.int.contains_range_of(from.int) {
+            return Err(self.err(
+                format!("`.narrow` from `{}`", from.fol),
+                "it reports the value wrapped to `int`, which is not reflectable",
+            ));
+        }
+        let to = self.result_width(result)?;
+        let t = self.c(to.kernel);
+        let et = self.kty(error_type)?;
+        let v = self.val(from, a);
+        let fit = self.capp(&to.name("fit"), &[v]);
+        let res = self.capp("res", &[t, et]);
+        let motive = {
+            let ot = self.capp("opt", &[t]);
+            let w = self.e.mk_local("_", ot, BinderInfo::Default);
+            self.e.k.store.mk_lambda_fvars(&[w], res)
+        };
+        let reported = {
+            let (lo, hi) = self.e.width_bounds(&int);
+            let (flo, fhi) = self.e.width_bounds(from);
+            let k = self.e.k.store.name(from.kernel);
+            let below = self.e.k.store.mk_proj(k, 1, a);
+            let above = self.e.k.store.mk_proj(k, 2, a);
+            let l1 = self.e.decide_le(lo, flo);
+            let h1 = self.capp("Int.le_trans", &[lo, flo, v, l1, below]);
+            let l2 = self.e.decide_le(fhi, hi);
+            let h2 = self.capp("Int.le_trans", &[v, fhi, hi, above, l2]);
+            self.capp(&int.name("mk"), &[v, h1, h2])
+        };
+        let on_non = self.capp("res.err", &[t, et, reported]);
+        let on_som = {
+            let x = self.e.mk_local("x", t, BinderInfo::Default);
+            let ok = self.capp("res.ok", &[t, et, x]);
+            self.e.k.store.mk_lambda_fvars(&[x], ok)
+        };
+        let rec = self.cl("opt.rec", &[1]);
+        Ok(self.app(rec, &[t, motive, on_non, on_som, fit]))
     }
 
     #[allow(clippy::too_many_arguments)]
     fn divmod(
         &mut self,
+        w: &Width,
         is_mod: bool,
         a: ExprId,
         bv: ExprId,
@@ -1099,8 +1203,8 @@ impl Tx<'_> {
         depth: usize,
     ) -> R<ExprId> {
         let mark = self.ctx.len();
-        let vb = self.val(bv);
-        let va = self.val(a);
+        let vb = self.val(w, bv);
+        let va = self.val(w, a);
         let zero = self.int_lit(0);
         let it = self.c("Int");
         let eq = self.cl("Eq", &[1]);
@@ -1109,22 +1213,23 @@ impl Tx<'_> {
         let hb = self.hyp("h_nz", np);
         let f = if is_mod { "Int.tmod" } else { "Int.tdiv" };
         let v = self.capp(f, &[va, vb]);
-        let inner = self.chk(v, result, b, i, env, depth);
+        let inner = self.chk(w, v, result, b, i, env, depth);
         self.ctx.truncate(mark);
         let mut inner = inner?;
         let (r, e) = (self.r_ty, self.e_ty);
-        if is_mod {
-            inner = self.capp("Int64.nov", &[r, e, a, bv, inner]);
+        if is_mod && w.signed() {
+            inner = self.capp(&w.name("nov"), &[r, e, a, bv, inner]);
         }
         let k = self.e.k.store.mk_lambda_fvars(&[hb], inner);
-        Ok(self.capp("Int64.nz", &[r, e, bv, k]))
+        Ok(self.capp(&w.name("nz"), &[r, e, bv, k]))
     }
 
+    /// `l[vi]` for the `Int` index `vi`.
     #[allow(clippy::too_many_arguments)]
     fn index(
         &mut self,
         l: ExprId,
-        ix: ExprId,
+        vi: ExprId,
         result: Option<LoweredLocalId>,
         b: LoweredBlockId,
         i: usize,
@@ -1133,7 +1238,6 @@ impl Tx<'_> {
     ) -> R<ExprId> {
         let lt = self.infer(l)?;
         let elem = self.type_arg(lt)?;
-        let vi = self.val(ix);
         let zero = self.int_lit(0);
         let p = self.capp("Int.le", &[zero, vi]);
         let inst = self.capp("Int.decLe", &[zero, vi]);
@@ -1220,7 +1324,7 @@ impl Tx<'_> {
             .st
             .fns
             .values()
-            .find(|f| f.routine == callee)
+            .find(|f| f.routine == callee && f.supplied_for.is_none())
             .cloned()
             .ok_or_else(|| self.err("call", "the callee was not reflected"))?;
         let fc = self.e.cnst(f.kernel, &[]);

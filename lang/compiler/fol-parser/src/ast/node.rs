@@ -81,6 +81,8 @@ pub enum AstNode {
         options: Vec<ThmOption>,
         /// `thm (T)law`: the proof of a standard's law for the conforming type `T`.
         receiver_type: Option<FolType>,
+        /// `thm (T)S::law`: the standard whose law the receiver theorem proves.
+        standard: Option<String>,
         generics: Vec<Generic>,
         name: String,
         params: Vec<Parameter>,

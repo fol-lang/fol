@@ -29,12 +29,15 @@ pub fn fnv(bytes: &[u8]) -> u64 {
 
 /// The prelude's identity: a hash of its source texts.
 pub fn prelude_fingerprint() -> u64 {
-    let mut h = FNV_OFFSET;
-    for (name, text) in crate::prelude::SOURCES {
-        h = fnv1a(name.as_bytes(), h);
-        h = fnv1a(text.as_bytes(), h);
-    }
-    h
+    static FP: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    *FP.get_or_init(|| {
+        let mut h = FNV_OFFSET;
+        for src in crate::prelude::sources() {
+            h = fnv1a(src.file.as_bytes(), h);
+            h = fnv1a(src.text.as_bytes(), h);
+        }
+        h
+    })
 }
 
 /// `Debug` text with every `Span { start: .., end: .. }` removed.

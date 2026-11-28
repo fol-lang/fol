@@ -52,8 +52,106 @@ fn an_unproven_law_is_v1008_at_the_claim() {
     assert_eq!(out.diagnostics.len(), 1, "{msgs:#?}");
     let d = &out.diagnostics[0];
     assert_eq!(d.error.code(), "V1008", "{msgs:#?}");
-    assert_eq!((d.line, d.column), (10, 5), "{msgs:#?}");
+    assert_eq!((d.line, d.column), (11, 5), "{msgs:#?}");
     assert!(d.error.message().contains("thm (Cell)nonneg"), "{msgs:#?}");
+    assert!(
+        d.error
+            .message()
+            .contains("`smp size` and `unf size; lia` did not prove it"),
+        "the tried tactics are named: {msgs:#?}"
+    );
+}
+
+#[test]
+fn a_law_without_a_proof_is_tried_automatically() {
+    let out = run("test/proof/accept/law_automatic.fol");
+    assert!(out.is_ok(), "{:#?}", messages(&out));
+    for law in ["nonneg", "capped", "steady"] {
+        let cert = format!("::Cell::pos::{law}");
+        let v = out
+            .verdicts
+            .iter()
+            .find(|v| v.path.ends_with(&cert))
+            .unwrap_or_else(|| panic!("no obligation `{cert}`"));
+        assert!(v.accepted && v.axioms.is_empty(), "{v:?}");
+    }
+    let s = out.session.expect("a session");
+    s.recheck_fresh().expect("fresh kernel re-check");
+}
+
+#[test]
+fn a_shared_law_name_is_proved_per_standard() {
+    let out = run("test/proof/accept/law_shared.fol");
+    assert!(out.is_ok(), "{:#?}", messages(&out));
+    for cert in ["::Tally::small::fits", "::Tally::paired::fits"] {
+        let v = out
+            .verdicts
+            .iter()
+            .find(|v| v.path.ends_with(cert))
+            .unwrap_or_else(|| panic!("no obligation `{cert}`"));
+        assert!(v.accepted, "{v:?}");
+    }
+    let s = out.session.expect("a session");
+    s.recheck_fresh().expect("fresh kernel re-check");
+}
+
+#[test]
+fn a_user_standard_bounds_a_theorem() {
+    let out = run("test/proof/accept/law_bound.fol");
+    assert!(out.is_ok(), "{:#?}", messages(&out));
+    for thm in [
+        "::rank_nonneg",
+        "::card_nonneg",
+        "::le_self",
+        "::money_le_self",
+    ] {
+        let v = out
+            .verdicts
+            .iter()
+            .find(|v| v.path.ends_with(thm))
+            .unwrap_or_else(|| panic!("no theorem `{thm}`"));
+        assert!(v.accepted && v.axioms.is_empty(), "{v:?}");
+    }
+    let s = out.session.expect("a session");
+    s.recheck_fresh().expect("fresh kernel re-check");
+}
+
+#[test]
+fn a_default_body_is_reflected_as_the_types_routine() {
+    let out = run("test/proof/accept/law_default_body.fol");
+    assert!(out.is_ok(), "{:#?}", messages(&out));
+    assert!(
+        out.reflected.iter().any(|r| r.ends_with("::Cell::size")),
+        "{:?}",
+        out.reflected
+    );
+    let s = out.session.expect("a session");
+    s.recheck_fresh().expect("fresh kernel re-check");
+}
+
+#[test]
+fn laws_take_generics_of_their_own() {
+    let out = run("test/proof/accept/law_generic.fol");
+    assert!(out.is_ok(), "{:#?}", messages(&out));
+    for cert in ["::Team::scored::order", "::Team::scored::pick"] {
+        let v = out
+            .verdicts
+            .iter()
+            .find(|v| v.path.ends_with(cert))
+            .unwrap_or_else(|| panic!("no obligation `{cert}`"));
+        assert!(v.accepted, "{v:?}");
+    }
+}
+
+#[test]
+fn an_unqualified_shared_law_is_ambiguous() {
+    let out = run("test/proof/reject/law_ambiguous.fol");
+    let msgs = messages(&out);
+    assert_eq!(out.diagnostics.len(), 2, "{msgs:#?}");
+    for d in &out.diagnostics {
+        assert_eq!(d.error.code(), "V1008", "{msgs:#?}");
+        assert!(d.error.message().contains("is ambiguous"), "{msgs:#?}");
+    }
 }
 
 #[test]
@@ -83,12 +181,19 @@ fn a_false_law_fails_with_its_goal() {
     assert!(e.message().contains("|- "), "{msgs:#?}");
 }
 
+/// Every built-in ordered type: the numbers, every integer width, and the
+/// booleans, characters, and strings.
+const BUILTIN: &[&str] = &[
+    "nat", "big", "int", "i8", "i16", "i32", "i128", "arch", "u8", "u16", "u32", "u64", "u128",
+    "uarch", "bol", "chr", "str",
+];
+
 /// The four `ord` laws and the three `eq` laws at each built-in type,
 /// through the standards' own projections.
 #[test]
 fn the_builtin_standards_carry_their_laws() {
     let mut text = String::from("(namespace builtin)\n");
-    for t in ["nat", "big", "int", "bol", "chr", "str"] {
+    for t in BUILTIN {
         text.push_str(&format!(
             "(thm refl_{t} () ((a {t})) (<= a a) (qed (ord::refl a)))
 (thm antisymm_{t} () ((a {t}) (b {t})) (-> (<= a b) (<= b a) (== a b))
@@ -99,7 +204,7 @@ fn the_builtin_standards_carry_their_laws() {
 "
         ));
     }
-    for t in ["nat", "big", "int", "bol", "chr", "str"] {
+    for t in BUILTIN {
         text.push_str(&format!(
             "(thm beq_refl_{t} () ((a {t})) (== (eqs::beq a a) true) (qed (eqs::refl a)))
 (thm beq_symm_{t} () ((a {t}) (b {t})) (-> (== (eqs::beq a b) true) (== (eqs::beq b a) true))

@@ -1,0 +1,68 @@
+// expect: check
+// A user standard bounds a theorem's generic parameter. `T: ranked` takes an
+// instance of `ranked` at `T`: `x.rank()` is the standard's `rank` of that
+// instance, and the law `ranked::floor` is a hypothesis about `T`. `Card`
+// proves the law, so the theorem applies to a `Card` through its instance.
+
+std ranked: pro = {
+    fun rank(): int;
+    thm floor: self.rank() >= 0;
+};
+
+typ Card()(ranked): rec = {
+    var face: int;
+};
+
+fun (Card)rank(): int = {
+    if (self.face < 0) {
+        return 0;
+    } else {
+    };
+    return self.face;
+};
+
+thm (Card)floor: self.rank() >= 0 = prf {
+    unf rank;
+    lia;
+};
+
+thm rank_nonneg(T: ranked)(x: T): x.rank() >= 0 = prf {
+    qed ranked::floor(x);
+};
+
+thm rank_both(T: ranked)(x, y: T): x.rank() >= 0 and y.rank() >= 0 = prf {
+    hav hx: x.rank() >= 0 = ranked::floor(x);
+    ctr;
+    qed hx;
+    qed ranked::floor(y);
+};
+
+thm card_nonneg(c: Card): c.rank() >= 0 = prf {
+    qed rank_nonneg(c);
+};
+
+// A standard whose parameter is the conforming type bounds as `X: S[X]`.
+
+std ordered(T): pro = {
+    fun le(other: T): bol;
+    thm refl: self.le(self) = prf {
+        unf le;
+        lia;
+    };
+};
+
+typ Money()(ordered[Money]): rec = {
+    var cents: int;
+};
+
+fun (Money)le(other: Money): bol = {
+    return self.cents <= other.cents;
+};
+
+thm le_self(X: ordered[X])(a: X): a.le(a) = prf {
+    qed ordered::refl(a);
+};
+
+thm money_le_self(m: Money): m.le(m) = prf {
+    qed le_self(m);
+};

@@ -192,10 +192,7 @@ fn generics(sx: &Sx) -> R<Vec<Generic>> {
             }),
             Sx::List(items, _) if !items.is_empty() => Ok(Generic {
                 name: ident(&items[0])?,
-                bounds: items[1..]
-                    .iter()
-                    .map(|b| Ok(Path::parse(b.atom().unwrap_or(""), b.span())))
-                    .collect::<R<Vec<_>>>()?,
+                bounds: items[1..].iter().map(term).collect::<R<Vec<_>>>()?,
             }),
             _ => err(g.span(), "generic parameter expected"),
         })
