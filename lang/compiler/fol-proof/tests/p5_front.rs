@@ -133,6 +133,53 @@ thm f3: doubled(4611686018427387904, -9223372036854775808) = prf {{ evl; }};
     }
 }
 
+const HALVES: &str = r#"
+fun[exp] half(n: int): opt[int] = {
+    if (n % 2 == 0) {
+        return n / 2;
+    };
+    return nil;
+};
+
+con nums: rel[int] = { 2, 3, 4 };
+
+log halves(n, m: int) = {
+    nums(n) and m == half(n);
+};
+"#;
+
+#[test]
+fn an_opt_clause_call_holds_on_its_value_and_fails_on_nil() {
+    let source = format!(
+        "{HALVES}
+thm two_one: halves(2, 1) = prf {{ evl; }};
+thm four_two: halves(4, 2) = prf {{ evl; }};
+thm three_none: not halves(3, 0) and not halves(3, 1) = prf {{ evl; }};
+thm has_half(n, m: big): halves(n, m) -> half::dom(n) = prf {{
+    fix h;
+    cas h {{ is c0(s, d) -> {{ qed d.left; }}; }};
+}};
+thm f1: halves(3, 0) = prf {{ evl; }};
+thm f2: not halves(2, 1) = prf {{ evl; }};
+"
+    );
+    let out = run_source("fol_p5_halves", &source);
+    for decl in ["two_one", "four_two", "three_none", "has_half"] {
+        assert!(
+            out.theorems().any(|v| v.path.ends_with(decl) && v.accepted),
+            "`{decl}`: {:#?}",
+            messages(&out)
+        );
+    }
+    for decl in ["f1", "f2"] {
+        let shown = refused(&out, decl);
+        assert!(
+            shown.starts_with("V1004") && shown.contains("is false"),
+            "{shown}"
+        );
+    }
+}
+
 #[test]
 fn a_logical_the_prover_cannot_read_is_v1003_with_the_reason() {
     let out = run_source(

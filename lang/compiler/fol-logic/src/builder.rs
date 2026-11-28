@@ -91,11 +91,32 @@ impl ProgramBuilder {
     }
 
     pub fn function(&mut self, name: &str, params: &[ColumnType], result: ColumnType) -> FunId {
+        self.push_function(name, params, result, false)
+    }
+
+    /// A function returning `opt[result]`.
+    pub fn optional_function(
+        &mut self,
+        name: &str,
+        params: &[ColumnType],
+        result: ColumnType,
+    ) -> FunId {
+        self.push_function(name, params, result, true)
+    }
+
+    fn push_function(
+        &mut self,
+        name: &str,
+        params: &[ColumnType],
+        result: ColumnType,
+        optional: bool,
+    ) -> FunId {
         let id = FunId(self.program.functions.len() as u32);
         self.program.functions.push(FunctionSig {
             name: name.to_string(),
             params: params.to_vec(),
             result,
+            optional,
         });
         id
     }

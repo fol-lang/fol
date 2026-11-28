@@ -199,6 +199,54 @@ fn type_value_argument(
     )
 }
 
+/// The type of a clause operand: its own, or `T` when it calls a `fun`
+/// returning `opt[T]`, whose `nil` makes the comparison false.
+fn clause_operand_type(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    arg: &AstNode,
+    expected: Option<CheckedTypeId>,
+    usage: &str,
+) -> Result<CheckedTypeId, TypecheckError> {
+    let origin = node_origin(resolved, arg);
+    let raw = type_node_with_expectation(typed, resolved, context, arg, expected)?;
+    let actual = plain_value_expr(typed, context, raw, origin, usage.to_string())?
+        .required_value(format!("{usage} does not have a type"))?;
+    let actual = apparent_type_id(typed, actual)?;
+    let calls_fun = matches!(
+        strip_comments(arg),
+        AstNode::FunctionCall {
+            surface: CallSurface::Plain,
+            syntax_id,
+            ..
+        } if relation_call_target(typed, resolved, *syntax_id).is_none()
+    );
+    match typed.type_table().get(actual) {
+        Some(CheckedType::Optional { inner }) if calls_fun => apparent_type_id(typed, *inner),
+        _ => Ok(actual),
+    }
+}
+
+/// Types a clause operand against a value type.
+fn type_clause_value(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    arg: &AstNode,
+    expected: CheckedTypeId,
+    usage: &str,
+) -> Result<(), TypecheckError> {
+    let actual = clause_operand_type(typed, resolved, context, arg, Some(expected), usage)?;
+    ensure_assignable(
+        typed,
+        expected,
+        actual,
+        usage.to_string(),
+        node_origin(resolved, arg),
+    )
+}
+
 /// A query from ordinary code: `r(args)` with `_` marking output columns.
 pub(crate) fn type_query(
     typed: &mut TypedProgram,
@@ -421,7 +469,7 @@ fn type_formula(
         } => type_comparison(typed, resolved, context, node, left, right),
         _ => {
             let bool_type = typed.builtin_types().bool_;
-            type_value_argument(typed, resolved, context, node, bool_type, "logical clause")
+            type_clause_value(typed, resolved, context, node, bool_type, "logical clause")
         }
     }
 }
@@ -484,16 +532,14 @@ fn type_comparison(
     } else {
         (left, right)
     };
-    let raw = type_node_with_expectation(typed, resolved, context, first, None)?;
-    let first_type = plain_value_expr(
+    let first_type = clause_operand_type(
         typed,
+        resolved,
         context,
-        raw,
-        node_origin(resolved, first),
-        "clause comparison",
-    )?
-    .required_value("clause comparison operand does not have a type")?;
-    let first_type = apparent_type_id(typed, first_type)?;
+        first,
+        None,
+        "clause comparison operand",
+    )?;
     if crate::logic::column_type(typed.type_table(), first_type).is_none() {
         return Err(located(
             TypecheckErrorKind::LogicUnorderedColumn,
@@ -505,7 +551,7 @@ fn type_comparison(
             node_origin(resolved, first),
         ));
     }
-    type_value_argument(
+    type_clause_value(
         typed,
         resolved,
         context,
@@ -542,7 +588,7 @@ fn type_goal(
                 type_relation_argument(typed, resolved, context, &shape.display, arg, expected)?
             }
             ShapeParam::Column(_) if is_wildcard(arg) => {}
-            ShapeParam::Column(expected) => type_value_argument(
+            ShapeParam::Column(expected) => type_clause_value(
                 typed,
                 resolved,
                 context,

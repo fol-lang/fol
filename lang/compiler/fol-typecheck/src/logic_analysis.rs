@@ -858,13 +858,22 @@ impl<'a> Lowering<'a> {
                     .resolved?;
                 let declared = self.typed.typed_symbol(symbol)?.declared_type?;
                 match self.typed.type_table().get(declared) {
-                    Some(CheckedType::Routine(routine)) => {
-                        routine.return_type.map(|ty| self.column_of(ty))
-                    }
+                    Some(CheckedType::Routine(routine)) => routine
+                        .return_type
+                        .map(|ty| self.column_of(self.optional_inner(ty).0)),
                     _ => None,
                 }
             }
             _ => None,
+        }
+    }
+
+    /// `T` and `true` for `opt[T]`; any other type and `false`.
+    fn optional_inner(&self, type_id: crate::CheckedTypeId) -> (crate::CheckedTypeId, bool) {
+        let apparent = apparent_type_id(self.typed, type_id).unwrap_or(type_id);
+        match self.typed.type_table().get(apparent) {
+            Some(CheckedType::Optional { inner }) => (*inner, true),
+            _ => (apparent, false),
         }
     }
 
@@ -1020,10 +1029,13 @@ impl<'a> Lowering<'a> {
             .iter()
             .map(|param| scalar(*param))
             .collect::<Option<Vec<_>>>();
-        let result = routine.return_type.and_then(scalar);
+        let (result, optional) = match routine.return_type.map(|ty| self.optional_inner(ty)) {
+            Some((ty, optional)) => (scalar(ty), optional),
+            None => (None, false),
+        };
         let (Some(params), Some(result)) = (params, result) else {
             return Err(outside(format!(
-                "'{name}' cannot be called from a clause: its parameters and result must be ordered scalars"
+                "'{name}' cannot be called from a clause: its parameters must be ordered scalars, and its result an ordered scalar or an 'opt' of one"
             )));
         };
         let id = FunId(self.program.functions.len() as u32);
@@ -1031,6 +1043,7 @@ impl<'a> Lowering<'a> {
             name: name.to_string(),
             params,
             result,
+            optional,
         });
         self.functions.push(symbol);
         self.function_of.insert(symbol, id);

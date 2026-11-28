@@ -4,9 +4,11 @@
 //! For a reflected `f : P1 -> .. -> Pn -> out R E`:
 //!
 //! - `f::col : C1 -> .. -> Cn -> C` is the value `f` returns on column
-//!   values, and a default where it does not return; each `int` argument
-//!   reaches `f` through `Int64.chk`, so an out-of-range input breaks;
-//! - `f::dom : C1 -> .. -> Cn -> prp` holds exactly where `f` returns.
+//!   values, read out of the `opt` when `R` is `opt T`, and a default where
+//!   it does not return; each `int` argument reaches `f` through `Int64.chk`,
+//!   so an out-of-range input breaks;
+//! - `f::dom : C1 -> .. -> Cn -> prp` holds exactly where `f` returns, and
+//!   returns a value rather than `nil` when `R` is `opt T`.
 //!
 //! The engine's implementation evaluates the same reflected definition in a
 //! snapshot of the session; its answers are only proposals the kernel checks.
@@ -125,18 +127,28 @@ impl Engine {
             xs.push(self.mk_local(&format!("x{i}"), ty, BinderInfo::Default));
         }
         let (o, r, e) = self.exec_outcome(f, sig, &xs)?;
-        let want = self.exec_col_type(sig.result).ok_or_else(|| {
+        let scalar = self.exec_col_type(sig.result).ok_or_else(|| {
             Fail::msg(format!(
                 "`{}` returns a {} column, which reflection has no model for",
                 f.fol_name, sig.result
             ))
         })?;
+        let want = if sig.optional {
+            let opt = self.rconst("opt");
+            self.app(opt, &[scalar])
+        } else {
+            scalar
+        };
         if !self.unify(r, want)? {
             return Err(Fail::msg(format!(
-                "`{}` returns `{}`, a clause reads a {} column",
+                "`{}` returns `{}`, a clause reads {}",
                 f.fol_name,
                 self.show(r),
-                sig.result
+                if sig.optional {
+                    format!("an `opt` of a {} column", sig.result)
+                } else {
+                    format!("a {} column", sig.result)
+                }
             )));
         }
         let col = self.col_model(sig.result);
@@ -146,14 +158,19 @@ impl Engine {
             ColumnType::Chr => Value::Chr('\0'),
             ColumnType::Str => Value::str(""),
         });
-        let v = self.mk_local("v", r, BinderInfo::Default);
+        let x = self.mk_local("x", scalar, BinderInfo::Default);
         let got = if matches!(sig.result, ColumnType::Int(_)) {
             let int64 = self.k.store.name("Int64");
-            self.k.store.mk_proj(int64, 0, v)
+            self.k.store.mk_proj(int64, 0, x)
         } else {
-            v
+            x
         };
-        let on_ret = self.k.store.mk_lambda_fvars(&[v], got);
+        let on_value = self.k.store.mk_lambda_fvars(&[x], got);
+        let on_ret = if sig.optional {
+            self.opt_case(scalar, col, fallback, on_value)
+        } else {
+            on_value
+        };
         let er = self.mk_local("e", e, BinderInfo::Default);
         let on_rpt = self.k.store.mk_lambda_fvars(&[er], fallback);
         let out_ty = self.app_out(r, e);
@@ -170,8 +187,21 @@ impl Engine {
         let col_name = self.k.store.name_append(f.kernel, "col");
         self.exec_define(col_name, value_ty, value, &f.fol_name)?;
 
-        let is_ret = self.rconst("out.is_ret");
-        let returns = self.app(is_ret, &[r, e, o]);
+        let returns = if sig.optional {
+            let bool_ty = self.bool_ty();
+            let ff = self.cnst(self.n.bool_false, &[]);
+            let is_som = self.rconst("opt.is_som");
+            let v = self.mk_local("v", r, BinderInfo::Default);
+            let som = self.app(is_som, &[scalar, v]);
+            let on_ret = self.k.store.mk_lambda_fvars(&[v], som);
+            let er = self.mk_local("e", e, BinderInfo::Default);
+            let on_rpt = self.k.store.mk_lambda_fvars(&[er], ff);
+            let motive = self.k.store.mk_lambda_fvars(&[w], bool_ty);
+            self.app(rec, &[r, e, motive, on_ret, on_rpt, ff, o])
+        } else {
+            let is_ret = self.rconst("out.is_ret");
+            self.app(is_ret, &[r, e, o])
+        };
         let held = self.bool_to_prop(returns)?;
         let dom_value = self.k.store.mk_lambda_fvars(&xs, held);
         let cols: Vec<ColumnType> = sig.params.clone();
@@ -186,6 +216,19 @@ impl Engine {
             self.globals.fingerprints.insert(model.value.clone(), fp);
         }
         Ok(model)
+    }
+
+    /// `fun v: opt T => opt.rec v` with `fallback` for `nil` and `on_value`
+    /// for a value, at result type `col`.
+    fn opt_case(&mut self, t: ExprId, col: ExprId, fallback: ExprId, on_value: ExprId) -> ExprId {
+        let opt = self.rconst("opt");
+        let opt_t = self.app(opt, &[t]);
+        let v = self.mk_local("v", opt_t, BinderInfo::Default);
+        let any = self.mk_local("_", opt_t, BinderInfo::Default);
+        let motive = self.k.store.mk_lambda_fvars(&[any], col);
+        let rec = self.rconst1("opt.rec");
+        let body = self.app(rec, &[t, motive, fallback, on_value, v]);
+        self.k.store.mk_lambda_fvars(&[v], body)
     }
 
     fn app_out(&mut self, r: ExprId, e: ExprId) -> ExprId {
@@ -238,7 +281,11 @@ impl Engine {
         self.fuel = Fuel::new(ENGINE_CALL_FUEL);
         let value = self.exec_returned(call);
         self.fuel = saved;
-        match value? {
+        let value = match value? {
+            ExecValue::Opt(inner) => *inner?,
+            other => other,
+        };
+        match value {
             ExecValue::Int(i) => Some(Value::Int(i)),
             ExecValue::Bool(b) => Some(Value::Bol(b)),
             ExecValue::Chr(c) => Some(Value::Chr(c)),

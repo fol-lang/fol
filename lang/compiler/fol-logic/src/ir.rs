@@ -508,6 +508,9 @@ pub struct FunctionSig {
     pub name: String,
     pub params: Vec<ColumnType>,
     pub result: ColumnType,
+    /// The `fun` returns `opt[result]`; a call that returns `nil` is
+    /// undefined, as a call that breaks is.
+    pub optional: bool,
 }
 
 /// Every relation and function a set of rules can reach.

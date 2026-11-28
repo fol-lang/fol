@@ -62,12 +62,24 @@ fn mix(value: i128) -> i128 {
 const BIG: i128 = 1 << 62;
 
 /// The FOL source of every program's clause-callable functions. `brk` breaks
-/// on `2` (division by zero) and `big` on every `n` outside `-2..=1`
-/// (overflow).
-const FUNCTIONS_FOL: &str = "fun[] mix(n: int): int = {\n    return (n * 3 + 1) % 5;\n};\n\nfun[] brk(n: int): int = {\n    return 4 / (n - 2);\n};\n\nfun[] big(n: int): int = {\n    return (n * 4611686018427387904) / 4611686018427387904;\n};\n\n";
+/// on `2` (division by zero), `big` on every `n` outside `-2..=1`
+/// (overflow), and `hlf` returns `nil` on every odd `n`.
+const FUNCTIONS_FOL: &str = "fun[] mix(n: int): int = {\n    return (n * 3 + 1) % 5;\n};\n\nfun[] brk(n: int): int = {\n    return 4 / (n - 2);\n};\n\nfun[] big(n: int): int = {\n    return (n * 4611686018427387904) / 4611686018427387904;\n};\n\nfun[] hlf(n: int): opt[int] = {\n    if (n % 2 == 0) {\n        return n / 2;\n    };\n    return nil;\n};\n\n";
 
 /// Calls of `brk` and `big` the reference evaluated that broke.
 static BROKEN: AtomicUsize = AtomicUsize::new(0);
+
+/// Calls of `hlf` the reference evaluated that returned `nil`.
+static NILS: AtomicUsize = AtomicUsize::new(0);
+
+/// `hlf(n) = n / 2` on even `n`; `None` for the `nil` it returns on odd `n`.
+fn hlf(value: i128) -> Option<i128> {
+    let half = (value % 2 == 0).then_some(value / 2);
+    if half.is_none() {
+        NILS.fetch_add(1, Ordering::Relaxed);
+    }
+    half
+}
 
 fn broke<T>(result: Option<T>) -> Option<T> {
     if result.is_none() {
@@ -116,6 +128,7 @@ fn generate(seed: u64) -> (Program, Vec<RelId>) {
     let mix_fn = b.function("mix", &[INT], INT);
     let brk_fn = b.function("brk", &[INT], INT);
     let big_fn = b.function("big", &[INT], INT);
+    let hlf_fn = b.optional_function("hlf", &[INT], INT);
     let mut facts = Vec::new();
     for index in 0..2 + rng.below(2) {
         let arity = 1 + rng.below(2);
@@ -255,11 +268,12 @@ fn generate(seed: u64) -> (Program, Vec<RelId>) {
                 let lhs = ints[rng.below(ints.len())];
                 let rhs = ints[rng.below(ints.len())];
                 let op = [CmpOp::Lt, CmpOp::Ne, CmpOp::Le][rng.below(3)];
-                let rhs = match rng.below(5) {
+                let rhs = match rng.below(6) {
                     0 => Expr::var(rhs),
                     1 => Expr::call(mix_fn, vec![Expr::var(rhs)]),
                     2 => Expr::call(brk_fn, vec![Expr::var(rhs)]),
                     3 => Expr::call(big_fn, vec![Expr::var(rhs)]),
+                    4 => Expr::call(hlf_fn, vec![Expr::var(rhs)]),
                     _ => Expr::arith(
                         ArithOp::Add,
                         fol_logic::IntType::I64,
@@ -273,7 +287,7 @@ fn generate(seed: u64) -> (Program, Vec<RelId>) {
                 let source = ints[rng.below(ints.len())];
                 let computed = clause.exi(&format!("x{exi}"), INT);
                 exi += 1;
-                let value = match rng.below(3) {
+                let value = match rng.below(4) {
                     0 => Expr::arith(
                         ArithOp::Div,
                         fol_logic::IntType::I64,
@@ -281,6 +295,7 @@ fn generate(seed: u64) -> (Program, Vec<RelId>) {
                         Expr::int(2),
                     ),
                     1 => Expr::call(brk_fn, vec![Expr::var(source)]),
+                    2 => Expr::call(hlf_fn, vec![Expr::var(source)]),
                     _ => Expr::call(big_fn, vec![Expr::var(source)]),
                 };
                 clause.compare(CmpOp::Eq, Expr::var(computed), value);
@@ -594,6 +609,7 @@ fn reference_answers(
     functions.push(|args: &[Value]| args[0].as_int().map(|value| Value::Int(mix(value))));
     functions.push(|args: &[Value]| args[0].as_int().and_then(brk).map(Value::Int));
     functions.push(|args: &[Value]| args[0].as_int().and_then(big).map(Value::Int));
+    functions.push(|args: &[Value]| args[0].as_int().and_then(hlf).map(Value::Int));
     let roots: Vec<Target> = queries.iter().map(|(target, _)| target.clone()).collect();
     let database = reference::evaluate(&checked, &Inputs::new(), &functions, &roots)
         .expect("the reference evaluates a checked program");
@@ -735,8 +751,9 @@ fn compiled_rule_sets_agree_with_the_reference_evaluator() {
         }
     }
     let broken = BROKEN.load(Ordering::Relaxed);
+    let nils = NILS.load(Ordering::Relaxed);
     eprintln!(
-        "logic e2e: {accepted} programs compiled and answered like the reference ({tuples} answer rows, {broken} breaking clause calls), {rejected} rejected with the checker's Q-codes"
+        "logic e2e: {accepted} programs compiled and answered like the reference ({tuples} answer rows, {broken} breaking clause calls, {nils} nil clause calls), {rejected} rejected with the checker's Q-codes"
     );
     assert!(
         accepted >= cases / 2,
@@ -745,6 +762,10 @@ fn compiled_rule_sets_agree_with_the_reference_evaluator() {
     assert!(
         broken > 0,
         "no generated clause call broke, so breaking calls went untested"
+    );
+    assert!(
+        nils > 0,
+        "no generated clause call returned nil, so opt-returning calls went untested"
     );
 }
 

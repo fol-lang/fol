@@ -10,7 +10,8 @@
 //!   relations. A component without relation parameters is cached in a
 //!   `OnceLock`; one with parameters runs per call. A clause call of a `fun`
 //!   runs under `fol_runtime::logic::attempt`, so a call that breaks is
-//!   undefined, like overflowing clause arithmetic.
+//!   undefined, like overflowing clause arithmetic, and so is a `nil` of a
+//!   `fun` returning `opt[T]`.
 //! - `relation_<R>(params)`: one rule set's answers, what a query reads.
 
 use std::collections::BTreeMap;
@@ -35,6 +36,8 @@ const STR: &str = "fol_runtime::memo::FolStr";
 const REL: &str = "fol_runtime::logic::Relation";
 /// Runs a clause call; `None` when the call breaks.
 const ATTEMPT: &str = "fol_runtime::logic::attempt";
+/// The `opt[T]` an `opt`-returning clause call returns.
+const OPTION: &str = "fol_runtime::shell::FolOption";
 
 fn invalid(message: impl Into<String>) -> BackendError {
     BackendError::new(BackendErrorKind::InvalidInput, message)
@@ -930,6 +933,11 @@ impl<'a> ComponentEmitter<'a> {
             Expr::Call { function, args } => {
                 let sig = self.checked().program().function(*function).clone();
                 let path = self.function_path(function.index())?;
+                let nil = if sig.optional {
+                    format!(".and_then({OPTION}::into_option)")
+                } else {
+                    String::new()
+                };
                 let mut emitted = Vec::with_capacity(args.len());
                 for (arg, param) in args.iter().zip(&sig.params) {
                     emitted.push(self.expr(arg, Some(*param))?);
@@ -939,7 +947,7 @@ impl<'a> ComponentEmitter<'a> {
                         .map(|index| format!("a{index}"))
                         .collect::<Vec<_>>();
                     Emitted::Opt(format!(
-                        "(match ({}) {{ ({}) => {ATTEMPT}(|| {path}({})), _ => None }})",
+                        "(match ({}) {{ ({}) => {ATTEMPT}(|| {path}({})){nil}, _ => None }})",
                         emitted
                             .iter()
                             .map(|arg| format!("{},", arg.optional()))
@@ -952,7 +960,7 @@ impl<'a> ComponentEmitter<'a> {
                     ))
                 } else {
                     Emitted::Opt(format!(
-                        "{ATTEMPT}(|| {path}({}))",
+                        "{ATTEMPT}(|| {path}({})){nil}",
                         emitted
                             .iter()
                             .map(Emitted::owned)
