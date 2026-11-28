@@ -104,3 +104,37 @@ thm (Num)refl: self.le(self) = prf {
         (expr
           (expr_atom
             (identifier)))))))
+
+==================
+V5 Qualified Law Proof
+==================
+
+thm (Num)ord_like::refl: self.le(self) = prf {
+    unf le;
+};
+
+---
+
+(source_file
+  (thm_decl
+    (receiver
+      (type_expr
+        (identifier)))
+    (identifier)
+    (identifier)
+    (expr
+      (expr_atom
+        (call_expr
+          (field_access
+            (self_expr)
+            (identifier))
+          (call_arg
+            (expr
+              (expr_atom
+                (self_expr)))))))
+    (proof_block
+      (tactic
+        (identifier)
+        (expr
+          (expr_atom
+            (identifier)))))))
