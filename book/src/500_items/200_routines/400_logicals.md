@@ -101,11 +101,14 @@ A clause body is a formula, not a statement. It may contain:
 - `_` as a goal argument, an anonymous variable that is projected away;
 - comparisons `== != < <= > >=` and integer arithmetic `+ - * / %` on bound
   values;
-- calls to pure `fun`s that take and return ordered scalars.
+- calls to pure `fun`s that take ordered scalars and return an ordered scalar
+  or an `opt` of one.
 
 `or` is distributed into one clause per alternative, and `not` is pushed
 through `and` and `or` onto goals and comparisons, where `not a < b` becomes
-`a >= b`. `not` cannot wrap an `exi`: write `not r(x, _)` for "no `r(x, y)` for
+`a >= b`. The alternatives of a labelled clause that `or` splits are labelled
+`<label>_1`, `<label>_2`, and so on in source order, so a proof names each
+one. `not` cannot wrap an `exi`: write `not r(x, _)` for "no `r(x, y)` for
 any `y`". `all`, `->`, and `<->` belong to ghost logicals and theorems (see
 [Proofs](../../925_proofs/_index.md)); an executable `log` rejects them as
 Q1007, as it does any other expression with no rule reading.
@@ -195,6 +198,29 @@ Arithmetic that overflows its column type, divides by zero, or takes a
 remainder by zero is undefined, and the comparison that holds it does not hold:
 answers never depend on the order goals run in. A call to a `fun` that breaks
 is undefined the same way, so a query never breaks because a clause call did.
+
+A call to a `fun` that returns `opt[T]` compares at `T`, as a side of a
+comparison, a goal argument, or a `bol` condition. The comparison holds when
+the call returns a value that satisfies it, and `nil` is undefined, as a break
+is: the comparison does not hold whichever way it points.
+
+```fol
+fun[] half(n: int): opt[int] = {
+    if (n % 2 == 0) {
+        return n / 2;
+    };
+    return nil;
+};
+
+con sizes: rel[int] = { 2, 3, 4 };
+
+log halves(n, m: int) = {
+    sizes(n) and m == half(n);
+};
+```
+
+`halves` holds `{ 2, 1 }` and `{ 4, 2 }`; 3 has no half, so no tuple starts
+with it.
 
 ## Queries
 

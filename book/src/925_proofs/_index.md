@@ -371,8 +371,9 @@ prover, so a theorem names a `log` or a `con` relation by its path, an
 imported package's included, though exec code queries only its own. A `con`
 relation is decidable membership in its tuples. An executable `log` is an
 inductive predicate: each clause is a constructor, named by its label or, when
-it has none, `c0`, `c1`, ... in order; its `exi` variables and one proof per
-conjunct are the constructor's arguments. Integer columns are `big` in the
+it has none, `c0`, `c1`, ... in order; the alternatives of a labelled clause
+that `or` splits are `<label>_1`, `<label>_2`, ... in source order. Its `exi`
+variables and one proof per conjunct are the constructor's arguments. Integer columns are `big` in the
 prover, `str` columns are strings, and `bol` and `chr` columns are booleans and
 characters.
 
@@ -432,6 +433,26 @@ thm not_four_one: not reach(edge, 4, 1) = prf { evl; };
 
 In the `ind` arms each constructor's fields come first, then the induction
 hypothesis for each recursive premise.
+
+A labelled clause that `or` splits is one constructor per alternative, and
+`cas` names each:
+
+```fol
+con road: rel[str, str] = { { "ur", "kish" } };
+con ferry: rel[str, str] = { { "kish", "lagash" } };
+
+log link(a, b: str) = {
+    way => road(a, b) or ferry(a, b);
+};
+
+thm link_is_a_way(a, b: str): link(a, b) -> road(a, b) or ferry(a, b) = prf {
+    fix h;
+    cas h {
+        is way_1(r) -> { lft; qed r; };
+        is way_2(f) -> { rgt; qed f; };
+    };
+};
+```
 
 A relation literal can stand for a relation argument. It is an anonymous fact
 table, built as a `con` relation is, so `evl` decides queries over it in both
@@ -505,6 +526,28 @@ log tripled(n, m: int) = {
 thm two_six: tripled(2, 6) = prf { evl; };
 
 thm not_two_five: not tripled(2, 5) = prf { evl; };
+```
+
+A `fun` that returns `opt[T]` is modelled at `T`: the value where it returns
+one, and a false comparison where it returns `nil`, as in the compiled query.
+
+```fol
+fun[exp] third_of(n: int): opt[int] = {
+    if (n % 3 == 0) {
+        return n / 3;
+    };
+    return nil;
+};
+
+con counts: rel[int] = { 3, 4 };
+
+log thirds(n, m: int) = {
+    counts(n) and m == third_of(n);
+};
+
+thm three_one: thirds(3, 1) = prf { evl; };
+
+thm four_none: not thirds(4, 1) and not thirds(4, 0) = prf { evl; };
 ```
 
 What the bridge does not cover:
