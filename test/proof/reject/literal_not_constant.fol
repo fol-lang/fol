@@ -1,0 +1,10 @@
+// expect: V1007
+// A relation literal holds constants only, as a `con` relation does: a
+// tuple that names a theorem parameter is not a fact table.
+
+log reach(edges: rel[int, int]; a, b: int) = {
+    base => edges(a, b);
+    step => exi m: int, edges(a, m) and reach(edges, m, b);
+};
+
+thm with_var(x: big): reach({ { x, 2 } }, x, 2) = prf { evl; };

@@ -41,12 +41,45 @@ fn the_logicals_acceptance_programs_and_showcase_check() {
     for rel in [
         "test/proof/accept/carl.fol",
         "test/proof/accept/dating_sym.fol",
+        "test/proof/accept/mutual_cases.fol",
+        "test/proof/accept/mutual_ind.fol",
+        "test/proof/accept/literal_reach.fol",
         "test/apps/showcases/proven_logic/src",
     ] {
         let out = run_path(&rsupport::repo_root().join(rel), &ProofOptions::default());
         assert!(out.is_ok(), "{rel}: {:#?}", messages(&out));
         assert!(out.theorems().count() > 0, "{rel}: no theorem");
         assert!(out.theorems().all(|v| v.accepted), "{rel}");
+    }
+}
+
+#[test]
+fn mutual_and_relation_literal_refusals_name_the_cause() {
+    for (rel, code, says) in [
+        (
+            "test/proof/reject/mutual_motive.fol",
+            "V1004",
+            "needs a motive for `odd`, its partner in the mutual block `even`, `odd`",
+        ),
+        (
+            "test/proof/reject/literal_false_query.fol",
+            "V1004",
+            "is false",
+        ),
+        (
+            "test/proof/reject/literal_not_constant.fol",
+            "V1007",
+            "a relation literal holds constants only",
+        ),
+    ] {
+        let out = run_path(&rsupport::repo_root().join(rel), &ProofOptions::default());
+        let shown = messages(&out);
+        assert_eq!(shown.len(), 1, "{rel}: {shown:#?}");
+        assert!(
+            shown[0].starts_with(code) && shown[0].contains(says),
+            "{rel}: {}",
+            shown[0]
+        );
     }
 }
 

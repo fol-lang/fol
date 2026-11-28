@@ -14,7 +14,8 @@
 //! A rule-set instance is an engine `Target` (which tuples) together with
 //! the kernel predicates passed for its relation parameters (which
 //! proposition); they differ only where `goal_rel_args` passes the empty
-//! relation to a parameter that is never read.
+//! relation to a parameter that is never read. An input target is a
+//! relation literal's table, read like a `con` relation.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -28,7 +29,7 @@ use fol_logic::{
 };
 
 use super::model::Ctx;
-use super::{FinList, MountData, RelNames, World};
+use super::{FinList, MountData, RelNames, Table, World};
 use crate::engine::{kernel_limits, Engine, Fail, DEFAULT_FUEL, FR};
 
 /// The evidence one `evl` call works from.
@@ -37,6 +38,8 @@ pub(crate) struct Prover<'p, 'e> {
     pub data: &'p MountData,
     pub eval: &'p Evaluation<'e>,
     pub functions: &'p Functions,
+    /// The relation literals, by input index.
+    pub tables: &'p [Table],
 }
 
 /// The clause a closed-world case is about.
@@ -75,10 +78,29 @@ fn engine_fail(e: impl std::fmt::Display) -> Fail {
 fn target_rel(target: &Target) -> FR<RelId> {
     match target {
         Target::Rel { relation, .. } => Ok(*relation),
-        Target::Input(_) => Err(Fail::msg(
-            "caller-supplied input relations are not supported in proofs",
-        )),
+        Target::Input(_) => Err(Fail::msg("a relation literal is not a rule set")),
     }
+}
+
+/// The table of an input target.
+fn input_table<'p>(pv: &Prover<'p, '_>, target: &Target) -> FR<Option<&'p Table>> {
+    match target {
+        Target::Input(i) => pv
+            .tables
+            .get(*i)
+            .map(Some)
+            .ok_or_else(|| Fail::msg("an input relation that is no relation literal")),
+        Target::Rel { .. } => Ok(None),
+    }
+}
+
+/// The index of `tuple` in a table's list.
+fn table_index(t: &Table, tuple: &Tuple) -> FR<usize> {
+    t.fin
+        .tuples
+        .iter()
+        .position(|x| x == tuple)
+        .ok_or_else(|| Fail::msg("a tuple is not in its relation literal"))
 }
 
 /// The relation a goal reads inside an instance whose parameters are
@@ -129,6 +151,21 @@ impl Engine {
         Ok(self.app(c, kparams))
     }
 
+    /// The column types and kernel predicate of a target instance.
+    fn target_pred(
+        &mut self,
+        pv: &Prover,
+        target: &Target,
+        kparams: &[ExprId],
+    ) -> FR<(Vec<ColumnType>, ExprId)> {
+        if let Some(t) = input_table(pv, target)? {
+            return Ok((t.fin.cols.clone(), self.cnst(t.pred, &[])));
+        }
+        let rel = target_rel(target)?;
+        let cols = pv.data.checked.program().relation(rel).column_types();
+        Ok((cols, self.kpred(pv, rel, kparams)?))
+    }
+
     /// The finite list an instance's tuples lie in, and the soundness
     /// theorem that turns a proof of `R(args)` into membership in it.
     fn fin_of(
@@ -137,6 +174,9 @@ impl Engine {
         target: &Target,
         kparams: &[ExprId],
     ) -> FR<(Arc<FinList>, Option<ExprId>)> {
+        if let Some(t) = input_table(pv, target)? {
+            return Ok((t.fin.clone(), None));
+        }
         let rel = target_rel(target)?;
         match &pv.data.rels[rel.index()] {
             RelNames::Facts { fin, .. } => Ok((fin.clone(), None)),
@@ -150,6 +190,9 @@ impl Engine {
     }
 
     fn extension_of<'t>(&self, pv: &'t Prover, target: &Target) -> FR<Vec<&'t Tuple>> {
+        if let Some(t) = input_table(pv, target)? {
+            return Ok(t.fin.tuples.iter().collect());
+        }
         let rel = target_rel(target)?;
         match &pv.data.checked.program().relation(rel).kind {
             RelationKind::Facts(tuples) => Ok(tuples.iter().collect()),
@@ -170,6 +213,10 @@ impl Engine {
         kparams: &[ExprId],
         tuple: &Tuple,
     ) -> FR<ExprId> {
+        if let Some(t) = input_table(pv, target)? {
+            let i = table_index(t, tuple)?;
+            return Ok(self.mem_at(&t.fin, i));
+        }
         let rel = target_rel(target)?;
         if let RelNames::Facts { fin, .. } = &pv.data.rels[rel.index()] {
             let i = fin
@@ -225,9 +272,10 @@ impl Engine {
                 }
             }
             Justification::Input => {
-                return Err(Fail::msg(
-                    "caller-supplied input relations are not supported in proofs",
-                ))
+                let t = input_table(pv, &node.target)?
+                    .ok_or_else(|| Fail::msg("an input node of a relation"))?;
+                let i = table_index(t, &node.tuple)?;
+                self.mem_at(&t.fin, i)
             }
             Justification::Clause {
                 clause,
@@ -327,10 +375,8 @@ impl Engine {
         kparams: &[ExprId],
         pattern: &[Option<Value>],
     ) -> FR<ExprId> {
-        let rel = target_rel(target)?;
-        let cols = pv.data.checked.program().relation(rel).column_types();
+        let (cols, pred) = self.target_pred(pv, target, kparams)?;
         let (fin, sound) = self.fin_of(pv, target, kparams)?;
-        let pred = self.kpred(pv, rel, kparams)?;
         let mut zs = Vec::new();
         let mut args = Vec::new();
         for (v, c) in pattern.iter().zip(&cols) {
@@ -383,9 +429,7 @@ impl Engine {
         tuple: &Tuple,
         w: ExprId,
     ) -> FR<ExprId> {
-        let rel = target_rel(target)?;
-        let cols = pv.data.checked.program().relation(rel).column_types();
-        let pred = self.kpred(pv, rel, kparams)?;
+        let (cols, pred) = self.target_pred(pv, target, kparams)?;
         let wits: Vec<(ExprId, ColumnType)> = pattern
             .iter()
             .zip(tuple)
@@ -553,9 +597,7 @@ impl Engine {
             return Ok(w.clone());
         }
         let Target::Rel { relation, params } = target else {
-            return Err(Fail::msg(
-                "caller-supplied input relations are not supported in proofs",
-            ));
+            return Err(Fail::msg("a relation literal has no closed world to build"));
         };
         let checked = &pv.data.checked;
         let program = checked.program();

@@ -1,8 +1,10 @@
 //! `evl` on ground queries of mounted rule sets: the engine answers, and the
 //! answer comes back as a `Decidable` instance whose proof the kernel checks.
+//! A relation literal passed to a relation parameter reaches the engine as
+//! the input relation of its table's index.
 
 use fol_kernel::ExprId;
-use fol_logic::{EvalOptions, Evaluation, Inputs, Target, Value};
+use fol_logic::{ColumnType, EvalOptions, Evaluation, Inputs, Target, Value};
 
 use super::proof::Prover;
 use super::MountData;
@@ -12,23 +14,48 @@ use crate::engine::{Engine, Fail, FR};
 const ENGINE_FUEL: u64 = 1_000_000;
 
 impl Engine {
-    /// The relation instance a closed predicate term names, if it is one.
-    fn rel_target_of(&mut self, data: &MountData, mount: usize, e: ExprId) -> FR<Option<Target>> {
+    /// The relation instance a closed predicate term names, if it is one,
+    /// passed where columns `cols` are expected. `inputs[i]` records the
+    /// columns relation literal `i` is read at.
+    fn rel_target_of(
+        &mut self,
+        data: &MountData,
+        mount: usize,
+        e: ExprId,
+        cols: &[ColumnType],
+        inputs: &mut [Option<Vec<ColumnType>>],
+    ) -> FR<Option<Target>> {
         let e = self.instantiate(e);
         let (f, args) = self.k.store.app_args(e);
         let Some(c) = self.k.store.const_name(f) else {
             return Ok(None);
         };
+        if let Some(&i) = self.logic.table_by_const.get(&c) {
+            if !args.is_empty() {
+                return Ok(None);
+            }
+            match &inputs[i] {
+                Some(prev) if prev != cols => {
+                    return Err(Fail::msg(
+                        "one relation literal is passed to relation parameters of different column types",
+                    ))
+                }
+                _ => inputs[i] = Some(cols.to_vec()),
+            }
+            return Ok(Some(Target::Input(i)));
+        }
         let Some(&(m, rel)) = self.logic.by_const.get(&c) else {
             return Ok(None);
         };
-        let relation = data.checked.program().relation(rel);
+        let program = data.checked.program();
+        let relation = program.relation(rel);
         if m != mount || args.len() != relation.params().len() {
             return Ok(None);
         }
         let mut params = Vec::new();
-        for a in args {
-            match self.rel_target_of(data, mount, a)? {
+        for (a, p) in args.into_iter().zip(relation.params()) {
+            let pcols = program.relation(*p).column_types();
+            match self.rel_target_of(data, mount, a, &pcols, inputs)? {
                 Some(t) => params.push(t),
                 None => return Ok(None),
             }
@@ -47,7 +74,8 @@ impl Engine {
             return Ok(None);
         };
         let data = self.logic.mounts[mount].data.clone();
-        let relation = data.checked.program().relation(rel);
+        let program = data.checked.program();
+        let relation = program.relation(rel);
         let Some(rules) = relation.rules() else {
             return Ok(None);
         };
@@ -55,9 +83,12 @@ impl Engine {
         if args.len() != np + relation.arity() {
             return Ok(None);
         }
+        let tables = self.logic.tables.clone();
+        let mut read_at = vec![None; tables.len()];
         let mut params = Vec::new();
-        for a in &args[..np] {
-            match self.rel_target_of(&data, mount, *a)? {
+        for (a, slot) in args[..np].iter().zip(&rules.params) {
+            let cols = program.relation(*slot).column_types();
+            match self.rel_target_of(&data, mount, *a, &cols, &mut read_at)? {
                 Some(t) => params.push(t),
                 None => return Ok(None),
             }
@@ -71,7 +102,13 @@ impl Engine {
         }
         let target = Target::with(rel, params);
         let functions = (data.engine)();
-        let inputs = Inputs::new();
+        let mut inputs = Inputs::new();
+        for (t, cols) in tables.iter().zip(read_at) {
+            match cols {
+                Some(cols) => inputs.add(cols, t.fin.tuples.iter().cloned()),
+                None => inputs.add(t.fin.cols.clone(), std::iter::empty()),
+            };
+        }
         let options = EvalOptions {
             provenance: true,
             fuel: Some(self.fuel.left.min(ENGINE_FUEL)),
@@ -89,6 +126,7 @@ impl Engine {
             data: &data,
             eval: &eval,
             functions: &functions,
+            tables: &tables,
         };
         let admitted = tuple
             .iter()

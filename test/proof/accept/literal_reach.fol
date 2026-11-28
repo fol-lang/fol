@@ -1,0 +1,19 @@
+// expect: check
+// A relation literal passed to a relation parameter is an anonymous fact
+// table, as a `con` relation is, so `evl` decides queries over it in both
+// directions.
+
+log reach(edges: rel[int, int]; a, b: int) = {
+    base => edges(a, b);
+    step => exi m: int, edges(a, m) and reach(edges, m, b);
+};
+
+log member(xs: rel[str]; x: str) = {
+    xs(x);
+};
+
+thm lit_reach: reach({ { 1, 2 }, { 2, 3 } }, 1, 3) = prf { evl; };
+
+thm lit_not_reach: not reach({ { 1, 2 } }, 2, 1) = prf { evl; };
+
+thm lit_member: member({ "a", "b" }, "b") and not member({ "a", "b" }, "c") = prf { evl; };

@@ -947,6 +947,9 @@ impl Engine {
         expected: Option<ExprId>,
         span: Span,
     ) -> ER<(ExprId, ExprId)> {
+        if let Some(r) = self.try_fact_table(sc, items, expected, span)? {
+            return Ok(r);
+        }
         let elem = match expected {
             Some(x) => match self.inductive_head(x).at(span)? {
                 Some((n, _, args)) if n == self.n.list && args.len() == 1 => Some(args[0]),

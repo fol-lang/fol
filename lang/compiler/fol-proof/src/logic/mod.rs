@@ -12,6 +12,9 @@
 //! - `evl` turns an engine derivation into a constructor term, and refutes
 //!   an absent tuple through `R.sound`, an induction showing every derivable
 //!   tuple is in the closed-world extension `R.ext`.
+//! - A relation literal passed to a relation parameter is an anonymous fact
+//!   table, declared as a `con` relation is; the engine reads it as an input
+//!   relation.
 //!
 //! Column models: `int` of every width is `big`, `bol` is `Bool`, `chr` is
 //! `Char`, `str` is `String`; tuples are nested pairs, `rel::Unit` when empty.
@@ -148,12 +151,25 @@ pub struct Mount {
     pub(crate) worlds: BTreeMap<(Target, Vec<ExprId>), World>,
 }
 
+/// A relation literal of a proposition: an anonymous fact table, declared
+/// as a `con` relation is (`F.facts`, `F`, `F.dec`). The engine reads it as
+/// the input relation of the same index.
+#[derive(Clone, Debug)]
+pub(crate) struct Table {
+    pub pred: NameId,
+    pub fin: Arc<FinList>,
+}
+
 /// Every mounted program of a session.
 #[derive(Clone, Default)]
 pub struct Bridge {
     pub(crate) mounts: Vec<Mount>,
     /// Predicate constant to its mount and relation.
     pub(crate) by_const: FxMap<NameId, (usize, RelId)>,
+    /// The relation literals elaborated so far.
+    pub(crate) tables: Vec<Table>,
+    /// Predicate constant of a relation literal to its index in `tables`.
+    pub(crate) table_by_const: FxMap<NameId, usize>,
 }
 
 /// The `Decidable` equality instance of a column model or tuple component,

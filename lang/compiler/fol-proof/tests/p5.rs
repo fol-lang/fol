@@ -84,6 +84,51 @@ fn graph() -> CheckedProgram {
     check(&b.finish()).expect("the graph program checks")
 }
 
+const LITERALS: &str = r#"
+(thm lit_r13 () () (g::reach (seq (seq 1 2) (seq 2 3)) 1 3) evl)
+(thm lit_not_r21 () () (not (g::reach (seq (seq 1 2)) 2 1)) evl)
+(thm lit_again () () (and (g::reach (seq (seq 1 2) (seq 2 3)) 2 3) (not (g::reach (seq (seq 2 3) (seq 1 2)) 3 1))) evl)
+(thm lit_mixed () () (not (g::reach (seq (seq 7 8)) 1 4)) evl)
+"#;
+
+#[test]
+fn relation_literals_are_fact_tables_the_engine_reads() {
+    let mut s = mounted(&[("g", graph())]);
+    let r = run(&mut s, "literals", LITERALS);
+    assert_ok(&r);
+    assert_eq!(r.accepted.len(), 4);
+    let tables = s
+        .engine
+        .emitted
+        .iter()
+        .filter_map(fol_kernel::Declaration::name)
+        .map(|n| s.engine.render_name(n))
+        .filter(|n| n.starts_with("rel.lit_") && n.ends_with(".facts"))
+        .count();
+    assert_eq!(tables, 3, "one table per distinct set of tuples");
+    s.recheck_fresh().expect("fresh kernel re-check");
+    for (name, prop) in [
+        ("f1", "(g::reach (seq (seq 1 2) (seq 2 3)) 3 1)"),
+        ("f2", "(not (g::reach (seq (seq 1 2) (seq 2 3)) 1 3))"),
+    ] {
+        let r = run(&mut s, name, &format!("(thm {name} () () {prop} evl)"));
+        assert_eq!(r.errors.len(), 1, "{name}: `{prop}` must not be proven");
+        let shown = r.errors[0].to_string();
+        assert!(shown.contains("is false"), "{name}: {shown}");
+    }
+    let r = run(
+        &mut s,
+        "open",
+        "(thm open () ((x big)) (g::reach (seq (seq x 2)) x 2) evl)",
+    );
+    assert_eq!(r.errors.len(), 1);
+    let shown = r.errors[0].to_string();
+    assert!(
+        shown.starts_with("V1007") && shown.contains("constants only"),
+        "{shown}"
+    );
+}
+
 /// `dating(likes; a, b)` and `lonely(people; likes; a)`.
 fn people() -> CheckedProgram {
     let mut b = ProgramBuilder::new();

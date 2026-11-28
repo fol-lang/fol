@@ -2,7 +2,9 @@
 //! hand-written tests, and thousands of programs from a mirror of its
 //! differential generator, translate into inductive blocks the kernel
 //! accepts; on a sample of ground queries, `evl`'s verdict equals the
-//! reference evaluator's, and the opposite verdict is refused.
+//! reference evaluator's, and the opposite verdict is refused. Half of the
+//! queries pass each fact base a relation parameter reads as the relation
+//! literal of its tuples.
 //!
 //! Fixed seeds. `FOL_P5_CASES` scales the generated case count.
 
@@ -789,6 +791,8 @@ struct Stats {
     queries: usize,
     holds: usize,
     absent: usize,
+    /// Queries that pass a relation literal to a relation parameter.
+    literal: usize,
     refused: usize,
     rechecked: usize,
 }
@@ -828,13 +832,36 @@ fn render_value(v: &Value) -> String {
     }
 }
 
-fn render_target(program: &Program, ns: &str, target: &Target) -> String {
+/// The tuples of a fact base as a relation literal.
+fn render_literal(tuples: &[Tuple]) -> String {
+    let rows: Vec<String> = tuples
+        .iter()
+        .map(|t| {
+            let vals: Vec<String> = t.iter().map(render_value).collect();
+            format!("(seq {})", vals.join(" "))
+        })
+        .collect();
+    format!("(seq {})", rows.join(" "))
+}
+
+/// `target` as a query head; with `literals`, a fact base passed to a
+/// relation parameter is written as the relation literal of its tuples.
+fn render_target(program: &Program, ns: &str, target: &Target, literals: bool) -> String {
     let Target::Rel { relation, params } = target else {
         unreachable!("queries name relations")
     };
     let mut out = format!("{ns}::{}", program.relation(*relation).name);
     for p in params {
-        let inner = render_target(program, ns, p);
+        if let (true, Target::Rel { relation, params }) = (literals, p) {
+            if let (RelationKind::Facts(tuples), true) =
+                (&program.relation(*relation).kind, params.is_empty())
+            {
+                out.push(' ');
+                out.push_str(&render_literal(tuples));
+                continue;
+            }
+        }
+        let inner = render_target(program, ns, p, literals);
         if matches!(p, Target::Rel { params, .. } if !params.is_empty()) {
             out.push_str(&format!(" ({inner})"));
         } else {
@@ -844,8 +871,14 @@ fn render_target(program: &Program, ns: &str, target: &Target) -> String {
     out
 }
 
-fn query_text(program: &Program, target: &Target, tuple: &Tuple, holds: bool) -> String {
-    let mut q = render_target(program, "p", target);
+fn query_text(
+    program: &Program,
+    target: &Target,
+    tuple: &Tuple,
+    holds: bool,
+    literals: bool,
+) -> String {
+    let mut q = render_target(program, "p", target, literals);
     for v in tuple {
         q.push(' ');
         q.push_str(&render_value(v));
@@ -931,17 +964,21 @@ fn sweep_one(
                 .collect()
         };
         let holds = extension.contains(&tuple);
+        let literals = matches!(n % 4, 1 | 2);
+        if literals && matches!(target, Target::Rel { params, .. } if !params.is_empty()) {
+            stats.literal += 1;
+        }
         let name = format!("q{n}");
         text.push_str(&format!(
             "(thm {name} () () {} evl)\n",
-            query_text(program, target, &tuple, holds)
+            query_text(program, target, &tuple, holds, literals)
         ));
         expected.push((name.clone(), holds));
         if n == 0 {
             let wrong = format!("w{n}");
             text.push_str(&format!(
                 "(thm {wrong} () () {} evl)\n",
-                query_text(program, target, &tuple, !holds)
+                query_text(program, target, &tuple, !holds, true)
             ));
         }
     }
@@ -1021,7 +1058,7 @@ fn generated_lane(name: &str, base_seed: u64, mode: Mode, count: usize, queries:
         );
     }
     eprintln!(
-        "{name}: {} programs translated ({} rejected by the checker), {} blocks ({} recursive, {} mutual); {} ground queries agree with the reference ({} hold, {} absent), {} opposite verdicts refused; {} sessions re-checked fresh",
+        "{name}: {} programs translated ({} rejected by the checker), {} blocks ({} recursive, {} mutual); {} ground queries agree with the reference ({} hold, {} absent, {} over relation literals), {} opposite verdicts refused; {} sessions re-checked fresh",
         stats.programs,
         stats.rejected,
         stats.blocks,
@@ -1030,6 +1067,7 @@ fn generated_lane(name: &str, base_seed: u64, mode: Mode, count: usize, queries:
         stats.queries,
         stats.holds,
         stats.absent,
+        stats.literal,
         stats.refused,
         stats.rechecked
     );
@@ -1059,6 +1097,7 @@ fn generated_stratified_programs_lane_1() {
     let stats = generated_lane("stratified-1", 1, Mode::Stratified, cases(1000), 4);
     assert_eq!(stats.rejected, 0);
     assert!(stats.recursive > 0 && stats.mutual > 0 && stats.absent > 0 && stats.holds > 0);
+    assert!(stats.literal > 0, "no query passed a relation literal");
 }
 
 #[test]

@@ -362,7 +362,7 @@ impl Engine {
     }
 
     /// `F.facts`, `F`, and `F.dec` for a `con` relation.
-    fn declare_facts(
+    pub(crate) fn declare_facts(
         &mut self,
         name: &str,
         pred: NameId,
