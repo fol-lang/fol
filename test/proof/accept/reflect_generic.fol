@@ -1,0 +1,50 @@
+// expect: check
+// A generic record is one kernel structure over its generics, and `Box[int]`
+// in a proposition is that structure at `int`. A generic receiver routine
+// reflects once for every `T`, so `b.size()` on a `Box[int]` is `Box::size`
+// at `int`, and `unf Box::size` opens it. `use_box` calls the instance
+// `Box[int]::size` the program runs; the kernel checks that the instance is
+// `Box::size` at `int`, so unfolding the generic routine proves facts about
+// the caller.
+
+typ Box(T): rec = {
+    var item: T;
+    var count: int;
+};
+
+fun (Box[T])size(T)(): int = {
+    if (self.count < 0) {
+        return 0;
+    } else {
+    };
+    return self.count;
+};
+
+fun (Box[T])get(T)(): T = {
+    return self.item;
+};
+
+fun use_box(b: Box[int]): int = {
+    return b.size();
+};
+
+thm box_size(b: Box[int]): b.size() >= 0 = prf {
+    unf Box::size;
+    lia;
+};
+
+thm box_get(b: Box[str]): b.get() == b.item = prf {
+    unf Box::get;
+    rfl;
+};
+
+thm box_count(b: Box[int]): b.count >= 0 -> b.size() == b.count = prf {
+    fix h;
+    unf Box::size;
+    lia;
+};
+
+thm use_box_nonneg(b: Box[int]): use_box(b) >= 0 = prf {
+    unf use_box, Box::size;
+    lia;
+};

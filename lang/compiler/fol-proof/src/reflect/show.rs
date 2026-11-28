@@ -373,25 +373,35 @@ pub fn show_reflected(e: &mut Engine, f: &ReflectedFn) -> String {
         .iter()
         .map(|l| e.k.store.name_append(l.kernel, "eq_unfold"))
         .collect();
+    let mut names = f.type_params.clone();
+    names.extend(f.params.iter().map(|p| p.0.clone()));
+    let (parts, rest) = signature(e, f.kernel, &names);
+    let loop_sigs: Vec<Vec<String>> = f
+        .loops
+        .iter()
+        .map(|l| signature(e, l.kernel, &l.params).0)
+        .collect();
     let e: &Engine = e;
+    let ret = rest.map(|t| result_of(e, t)).unwrap_or_default();
+    let (generics, values) = parts.split_at(f.type_params.len().min(parts.len()));
+    let generics = if generics.is_empty() {
+        String::new()
+    } else {
+        format!("({})", f.type_params.join(", "))
+    };
     let mut out = String::new();
-    let params: Vec<String> = f.params.iter().map(|p| p.0.clone()).collect();
-    let ty = e.find(f.kernel).map(|i| i.ty);
-    let ret = ty
-        .map(|t| result_of(e, t, params.len()))
-        .unwrap_or_default();
     out.push_str(&format!(
-        "fun {}({}): {ret} = {{\n",
+        "fun {}{generics}({}): {ret} = {{\n",
         f.fol_name,
-        signature(e, f.kernel, &params)
+        values.join(", ")
     ));
-    out.push_str(&body_of(e, eq_def, params.len()));
+    out.push_str(&body_of(e, eq_def, names.len()));
     out.push_str("};\n");
-    for (l, &eq) in f.loops.iter().zip(eq_loops.iter()) {
+    for ((l, &eq), sig) in f.loops.iter().zip(eq_loops.iter()).zip(&loop_sigs) {
         out.push_str(&format!(
             "\nfun {}({}): {ret} = {{\n",
             l.fol_name,
-            signature(e, l.kernel, &l.params)
+            sig.join(", ")
         ));
         out.push_str(&body_of(e, eq, l.params.len()));
         out.push_str("};\n");
@@ -399,22 +409,29 @@ pub fn show_reflected(e: &mut Engine, f: &ReflectedFn) -> String {
     out
 }
 
-fn signature(e: &Engine, k: fol_kernel::NameId, names: &[String]) -> String {
+/// `name: type` of each leading binder of `k`'s type, its binders opened as
+/// locals of those names, and the type after them.
+fn signature(
+    e: &mut Engine,
+    k: fol_kernel::NameId,
+    names: &[String],
+) -> (Vec<String>, Option<ExprId>) {
     let mut t = match e.find(k) {
         Some(i) => i.ty,
-        None => return names.join(", "),
+        None => return (names.to_vec(), None),
     };
     let mut parts = Vec::new();
     for n in names {
         match e.k.store.kind(t) {
-            ExprKind::Pi(_, _, d, b) => {
+            ExprKind::Pi(_, bi, d, b) => {
                 parts.push(format!("{n}: {}", type_name(e, d)));
-                t = b;
+                let x = e.mk_local(n, d, bi);
+                t = e.k.store.instantiate1(b, x);
             }
             _ => parts.push(n.clone()),
         }
     }
-    parts.join(", ")
+    (parts, Some(t))
 }
 
 fn type_name(e: &Engine, t: ExprId) -> String {
@@ -441,12 +458,7 @@ fn type_name(e: &Engine, t: ExprId) -> String {
     }
 }
 
-fn result_of(e: &Engine, mut t: ExprId, n: usize) -> String {
-    for _ in 0..n {
-        if let ExprKind::Pi(_, _, _, b) = e.k.store.kind(t) {
-            t = b;
-        }
-    }
+fn result_of(e: &Engine, t: ExprId) -> String {
     let (_, args) = e.k.store.app_args(t);
     match args.as_slice() {
         [r, err] => {

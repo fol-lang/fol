@@ -1,0 +1,45 @@
+// expect: check
+// A theorem bounded by `X: sized` applies at instances of a generic
+// conforming type. `Box(T)` proves `floor` for every `T`, so `sized` has an
+// instance at every `Box[T]`: at `Box[int]`, which the program uses and which
+// has its own instance `Box[int]::sized::inst`, and at `Box[bol]`, which it
+// does not use.
+
+std sized: pro = {
+    fun size(): int;
+    thm floor: self.size() >= 0;
+};
+
+typ Box(T)(sized): rec = {
+    var item: T;
+    var count: int;
+};
+
+fun (Box[T])size(T)(): int = {
+    if (self.count < 0) {
+        return 0;
+    } else {
+    };
+    return self.count;
+};
+
+thm (Box[T])floor(T)(): self.size() >= 0 = prf {
+    unf size;
+    lia;
+};
+
+thm size_nonneg(X: sized)(thing: X): thing.size() >= 0 = prf {
+    qed sized::floor(thing);
+};
+
+thm box_int(b: Box[int]): b.size() >= 0 = prf {
+    qed size_nonneg(b);
+};
+
+thm box_bol(b: Box[bol]): b.size() >= 0 = prf {
+    qed size_nonneg(b);
+};
+
+fun use_box(b: Box[int]): int = {
+    return b.size();
+};

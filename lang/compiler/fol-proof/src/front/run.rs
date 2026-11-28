@@ -222,6 +222,9 @@ pub fn measures(input: &ProofInput, ws: &LoweredWorkspace) -> ReflectOptions {
         let cfg = crate::reflect::cfg::analyse(routine);
         if let Some(l) = cfg.loop_at(header) {
             opts = opts.measure(&m.routine, l.ordinal, m.term.clone());
+            for instance in r.instances_of(routine) {
+                opts = opts.measure(&instance, l.ordinal, m.term.clone());
+            }
         }
     }
     opts

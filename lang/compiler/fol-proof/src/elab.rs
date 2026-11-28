@@ -492,11 +492,33 @@ impl Engine {
             }
         }
         let insts = self.globals.instances.clone();
+        let mut generic = Vec::new();
         for i in insts {
             let (c, cty) = self.const_with_fresh_levels(i)?;
+            if matches!(
+                self.k.store.kind(cty),
+                ExprKind::Pi(_, BinderInfo::Implicit, ..)
+            ) {
+                generic.push((c, cty));
+                continue;
+            }
             if self.unify(cty, ty)? {
                 return Ok(Some(c));
             }
+        }
+        let ctx = sc.fvars();
+        for (c, cty) in generic {
+            let snap = self.meta.snapshot();
+            let (mut c, mut cty) = (c, cty);
+            while let ExprKind::Pi(_, BinderInfo::Implicit, d, b) = self.k.store.kind(cty) {
+                let (m, _) = self.fresh_mvar(&ctx, d, MVarKind::Natural);
+                c = self.app(c, &[m]);
+                cty = self.k.store.instantiate1(b, m);
+            }
+            if self.unify(cty, ty)? {
+                return Ok(Some(self.instantiate(c)));
+            }
+            self.meta.rollback(snap);
         }
         Ok(None)
     }

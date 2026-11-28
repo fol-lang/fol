@@ -14,6 +14,13 @@
 //! `out.rpt`. A loop becomes a top-level definition `f::loop<k>` by
 //! well-founded recursion on its state under a `[dec = m]` measure, whose
 //! decrease obligation `lia` discharges when the definition is built.
+//!
+//! A generic record `ns::Box(T)` is one structure `ns.Box` over its generics,
+//! and a generic receiver routine `fun (Box[T])m(T)` is reflected once at
+//! `ns::Box::m`, its generics leading implicit type binders. Each
+//! monomorphized instance is reflected from its own lowered code at
+//! `ns::Box[int]::m`, and `ns::Box[int]::m.generic` states by `rfl` that it is
+//! `ns::Box::m` at `int`; a call of the instance then reads as that routine.
 
 pub mod cfg;
 pub mod eval;
@@ -101,6 +108,13 @@ pub struct ReflectedFn {
     /// The conforming type a standard's default body is reflected for, under
     /// that type's name and with its value as the first parameter.
     pub supplied_for: Option<LoweredTypeId>,
+    /// The generic parameters a generic receiver routine is reflected over,
+    /// its leading implicit type binders.
+    pub type_params: Vec<String>,
+    /// For a monomorphized instance `Box[int]::m`: the generic `Box::m` and
+    /// its type arguments, once the kernel has checked that the instance is
+    /// that routine at those arguments.
+    pub instance_of: Option<(NameId, Vec<fol_kernel::ExprId>)>,
 }
 
 /// V1003: the routine cannot be reflected; `construct` is the first offender.
@@ -142,12 +156,25 @@ impl std::fmt::Display for ReflectError {
     }
 }
 
-/// A record or entry type's kernel model.
+/// An instance of a generic record the workspace uses: its name segment
+/// `Box[int]`, its kernel type arguments, the paths of the instance's own
+/// routines by name, and those of them reflected.
+#[derive(Clone, Debug)]
+pub struct GenericInstance {
+    pub name: String,
+    pub args: Vec<fol_kernel::ExprId>,
+    pub paths: BTreeMap<String, String>,
+    pub routines: BTreeMap<String, NameId>,
+}
+
+/// A record or entry type's kernel model; `params` are the type arguments of
+/// a generic record's instance.
 #[derive(Clone, Debug)]
 pub(crate) struct RecordModel {
     pub ind: NameId,
     pub ctor: NameId,
     pub fields: Vec<String>,
+    pub params: Vec<fol_kernel::ExprId>,
 }
 
 /// State shared by every routine reflected from one workspace.
@@ -156,10 +183,24 @@ pub(crate) struct ReflectState {
     pub fns: BTreeMap<String, ReflectedFn>,
     pub types: BTreeMap<LoweredTypeId, fol_kernel::ExprId>,
     pub records: BTreeMap<LoweredTypeId, RecordModel>,
+    /// The generic parameters in scope, innermost last, with their kernel
+    /// type variables.
+    pub generic_env: Vec<(String, fol_kernel::ExprId)>,
+    /// Each generic record's structure, by FOL path.
+    pub generic_records: BTreeMap<String, RecordModel>,
     pub in_progress: BTreeSet<String>,
     /// The routines each reflected routine calls, by FOL path, in call order.
     pub callees: BTreeMap<String, Vec<String>>,
     pub fingerprints: BTreeMap<String, u64>,
+}
+
+impl ReflectState {
+    /// Forgets every cached model of a type that mentions a generic
+    /// parameter, whose kernel type depends on the generics in scope.
+    pub(crate) fn forget_generic(&mut self, table: &fol_lower::LoweredTypeTable) {
+        self.types.retain(|t, _| !types::has_generic(table, *t));
+        self.records.retain(|t, _| !types::has_generic(table, *t));
+    }
 }
 
 /// Reflects routines of one lowered workspace into a session.
@@ -178,11 +219,11 @@ impl<'w> Reflector<'w> {
         }
     }
 
-    /// Every routine of the workspace by FOL path.
+    /// Every routine of the workspace by FOL path, generic routines included.
     pub fn routines(&self) -> Vec<(String, LoweredRoutineId)> {
         let mut out = Vec::new();
         for p in self.ws.packages() {
-            for (id, r) in &p.routine_decls {
+            for (id, r) in p.routine_decls.iter().chain(p.generic_routines.iter()) {
                 if let Some(path) = full_routine_path(self.ws, p, r) {
                     out.push((path, *id));
                 }
@@ -191,9 +232,11 @@ impl<'w> Reflector<'w> {
         out
     }
 
+    /// The routine at `path`: an ordinary routine, a monomorphized instance
+    /// `Box[int]::m`, or a generic routine `Box::m`.
     pub fn find(&self, path: &str) -> Option<(&'w fol_lower::LoweredPackage, &'w LoweredRoutine)> {
         for p in self.ws.packages() {
-            for r in p.routine_decls.values() {
+            for r in p.routine_decls.values().chain(p.generic_routines.values()) {
                 if full_routine_path(self.ws, p, r).as_deref() == Some(path) {
                     return Some((p, r));
                 }
@@ -220,7 +263,8 @@ impl<'w> Reflector<'w> {
     )> {
         let (ty_path, name) = path.rsplit_once("::")?;
         for p in self.ws.packages() {
-            for (sym, d) in &p.type_decls {
+            let generic = p.generic_types.iter().map(|(sym, g)| (sym, &g.decl));
+            for (sym, d) in p.type_decls.iter().chain(generic) {
                 if decl_path(p, d).as_deref() != Some(ty_path) {
                     continue;
                 }
@@ -250,10 +294,11 @@ impl<'w> Reflector<'w> {
         None
     }
 
-    /// The declared type at FOL path `path`.
+    /// The declared type at FOL path `path`, a generic record's included.
     pub fn find_type(&self, path: &str) -> Option<LoweredTypeId> {
         for p in self.ws.packages() {
-            for d in p.type_decls.values() {
+            let generic = p.generic_types.values().map(|g| &g.decl);
+            for d in p.type_decls.values().chain(generic) {
                 if decl_path(p, d).as_deref() == Some(path) {
                     return Some(d.runtime_type);
                 }
@@ -262,26 +307,111 @@ impl<'w> Reflector<'w> {
         None
     }
 
-    /// Declares the kernel model of the type at `path` (a record structure).
+    /// Declares the kernel model of the type at `path`: a record structure,
+    /// parameterized by its generics for a generic record.
     pub fn reflect_type(&mut self, s: &mut Session, path: &str) -> Result<(), ReflectError> {
         let t = self.find_type(path).ok_or_else(|| {
             ReflectError::new(path, "type", format!("no type `{path}` in the workspace"))
         })?;
         let ws = self.ws;
+        if let Some((p, g)) = self.find_generic_type(path) {
+            let st = &mut self.st;
+            return types::generic_model(&mut s.engine, ws, st, path, p, g).map(|_| ());
+        }
         let st = &mut self.st;
         types::kernel_type(&mut s.engine, ws, st, path, t).map(|_| ())
+    }
+
+    /// The paths of the monomorphized instances of the generic routine
+    /// `template`, `Box[int]::m` for `Box::m`.
+    pub fn instances_of(&self, template: &LoweredRoutine) -> Vec<String> {
+        let mut out = Vec::new();
+        for p in self.ws.packages() {
+            if !p.generic_routines.contains_key(&template.id) {
+                continue;
+            }
+            for r in p.routine_decls.values() {
+                let same = template_of(self.ws, r).is_some_and(|(_, g)| g.id == template.id);
+                if let Some(path) = full_routine_path(self.ws, p, r).filter(|_| same) {
+                    out.push(path);
+                }
+            }
+        }
+        out
+    }
+
+    /// Every instance `Box[int]` of the generic record at `path` the workspace
+    /// monomorphized, with its kernel type arguments and the path of each
+    /// routine in `routines` the instance has its own code for.
+    pub fn generic_instances(
+        &mut self,
+        s: &mut Session,
+        path: &str,
+        routines: &[String],
+    ) -> Vec<GenericInstance> {
+        let Some((_, g)) = self.find_generic_type(path) else {
+            return Vec::new();
+        };
+        let ws = self.ws;
+        let table = ws.type_table();
+        let mut out: Vec<GenericInstance> = Vec::new();
+        for i in 0..table.len() {
+            let t = LoweredTypeId(i);
+            let same =
+                generic_record(ws, t).is_some_and(|(_, h)| h.decl.symbol_id == g.decl.symbol_id);
+            let Some(args) = table.record_instance_args(t).filter(|_| same) else {
+                continue;
+            };
+            if args.iter().any(|a| types::has_generic(table, *a)) {
+                continue;
+            }
+            let shown: Vec<String> = args.iter().map(|a| table.render_type(*a)).collect();
+            let name = format!("{}[{}]", g.decl.name, shown.join(", "));
+            if out.iter().any(|x| x.name == name) {
+                continue;
+            }
+            let Ok(kargs) = types::instance_args(&mut s.engine, ws, &mut self.st, path, t) else {
+                continue;
+            };
+            let Some(ipath) = type_path(ws, t) else {
+                continue;
+            };
+            let own = routines
+                .iter()
+                .map(|m| (m.clone(), format!("{ipath}::{m}")))
+                .filter(|(_, rp)| self.find(rp).is_some())
+                .collect();
+            out.push(GenericInstance {
+                name,
+                args: kargs,
+                paths: own,
+                routines: BTreeMap::new(),
+            });
+        }
+        out
+    }
+
+    /// The generic record declaration at FOL path `path`.
+    pub fn find_generic_type(
+        &self,
+        path: &str,
+    ) -> Option<(
+        &'w fol_lower::LoweredPackage,
+        &'w fol_lower::LoweredGenericType,
+    )> {
+        self.ws.packages().find_map(|p| {
+            p.generic_types
+                .values()
+                .find(|g| decl_path(p, &g.decl).as_deref() == Some(path))
+                .map(|g| (p, g))
+        })
     }
 
     pub fn find_id(
         &self,
         id: LoweredRoutineId,
     ) -> Option<(&'w fol_lower::LoweredPackage, &'w LoweredRoutine)> {
-        for p in self.ws.packages() {
-            if let Some(r) = p.routine_decls.get(&id) {
-                return Some((p, r));
-            }
-        }
-        None
+        find_routine(self.ws, id)
     }
 
     pub fn reflected(&self, path: &str) -> Option<&ReflectedFn> {
@@ -437,8 +567,63 @@ pub fn decl_path(p: &fol_lower::LoweredPackage, d: &fol_lower::LoweredTypeDecl) 
     }
 }
 
-/// The FOL path of a declared (nominal record or named) type.
+/// The generic record declaration `t` is an instance of, or the declaration's
+/// own record over its generics.
+pub(crate) fn generic_record(
+    ws: &LoweredWorkspace,
+    t: LoweredTypeId,
+) -> Option<(&fol_lower::LoweredPackage, &fol_lower::LoweredGenericType)> {
+    let own: Vec<_> = ws
+        .packages()
+        .flat_map(|p| {
+            p.generic_types
+                .values()
+                .filter(|g| g.decl.runtime_type == t)
+                .map(move |g| (p, g))
+        })
+        .collect();
+    if let [one] = own.as_slice() {
+        return Some(*one);
+    }
+    let fol_lower::LoweredType::Record {
+        nominal: Some(n),
+        fields,
+        ..
+    } = ws.type_table().get(t)?
+    else {
+        return None;
+    };
+    let (root, short) = n.rsplit_once("::")?;
+    let p = ws
+        .packages()
+        .find(|p| p.identity.canonical_root.as_str() == root)?;
+    let g = p.generic_types.values().find(|g| {
+        g.decl.name == short
+            && match &g.decl.kind {
+                fol_lower::LoweredTypeDeclKind::Record { fields: fs } => {
+                    fs.len() == fields.len() && fs.iter().all(|f| fields.contains_key(&f.name))
+                }
+                _ => false,
+            }
+    })?;
+    Some((p, g))
+}
+
+/// The FOL path of a declared (nominal record or named) type. An instance of
+/// a generic record is `ns::Box[int]`, its arguments spelled as FOL types; the
+/// record over generic parameters is the declaration's own path, `ns::Box`.
 pub fn type_path(ws: &LoweredWorkspace, t: LoweredTypeId) -> Option<String> {
+    if let Some((p, g)) = generic_record(ws, t) {
+        let base = decl_path(p, &g.decl)?;
+        let table = ws.type_table();
+        return match table.record_instance_args(t) {
+            Some(args) if !args.iter().any(|a| types::has_generic(table, *a)) => {
+                let shown: Vec<String> = args.iter().map(|a| table.render_type(*a)).collect();
+                Some(format!("{base}[{}]", shown.join(", ")))
+            }
+            _ => Some(base),
+        };
+    }
     let (root, target) = match ws.type_table().get(t)? {
         fol_lower::LoweredType::Named {
             package, symbol, ..
@@ -498,10 +683,7 @@ fn reflect_routine(
     let mut result = Ok(());
     let mut cpaths = Vec::new();
     for c in callees {
-        let found = ws
-            .packages()
-            .find_map(|p| p.routine_decls.get(&c).map(|r| (p, r)));
-        let (cp, cr) = match found {
+        let (cp, cr) = match find_routine(ws, c) {
             Some(x) => x,
             None => {
                 result = Err(ReflectError::new(
@@ -536,8 +718,97 @@ fn reflect_routine(
     let out = result
         .and_then(|_| translate::translate(e, ws, opts, st, pkg, routine, path, supplied_for));
     st.in_progress.remove(path);
-    let f = out?;
+    let mut f = out?;
+    if supplied_for.is_none() {
+        f.instance_of = link_instance(e, ws, opts, st, routine, &f);
+    }
     st.fns.insert(path.to_string(), f.clone());
     st.callees.insert(path.to_string(), cpaths);
     Ok(f)
+}
+
+/// The routine with id `id`, an ordinary one or a generic one.
+fn find_routine(
+    ws: &LoweredWorkspace,
+    id: LoweredRoutineId,
+) -> Option<(&fol_lower::LoweredPackage, &LoweredRoutine)> {
+    ws.packages().find_map(|p| {
+        p.routine_decls
+            .get(&id)
+            .or_else(|| p.generic_routines.get(&id))
+            .map(|r| (p, r))
+    })
+}
+
+/// The generic routine the monomorphized instance `r` was made from.
+fn template_of<'w>(
+    ws: &'w LoweredWorkspace,
+    r: &LoweredRoutine,
+) -> Option<(&'w fol_lower::LoweredPackage, &'w LoweredRoutine)> {
+    let sym = r.symbol_id?;
+    ws.packages().find_map(|p| {
+        p.generic_routines
+            .values()
+            .find(|g| g.symbol_id == Some(sym) && g.name == r.name && g.id != r.id)
+            .map(|g| (p, g))
+    })
+}
+
+/// For the instance `f` of a generic receiver routine, `Box[int]::m`: reflects
+/// the generic `Box::m` and declares `Box[int]::m.generic`, that the instance
+/// is the generic routine at the instance's type arguments, which the kernel
+/// checks by definitional equality. `None` when either side is missing.
+fn link_instance(
+    e: &mut crate::engine::Engine,
+    ws: &LoweredWorkspace,
+    opts: &ReflectOptions,
+    st: &mut ReflectState,
+    routine: &LoweredRoutine,
+    f: &ReflectedFn,
+) -> Option<(NameId, Vec<fol_kernel::ExprId>)> {
+    let receiver = routine.receiver_type?;
+    if !f.type_params.is_empty() || generic_record(ws, receiver).is_none() {
+        return None;
+    }
+    let (tp, tr) = template_of(ws, routine)?;
+    let tpath = full_routine_path(ws, tp, tr)?;
+    let g = reflect_routine(e, ws, opts, st, tp, tr, &tpath, None).ok()?;
+    let args = types::instance_args(e, ws, st, &f.fol_name, receiver).ok()?;
+    if args.len() != g.type_params.len() {
+        return None;
+    }
+    let ty = e.find(f.kernel)?.ty;
+    let (xs, out) = e.open_pis(ty, f.params.len(), &[]).ok()?;
+    let lhs = {
+        let c = e.cnst(f.kernel, &[]);
+        e.app(c, &xs)
+    };
+    let rhs = {
+        let c = e.cnst(g.kernel, &[]);
+        let c = e.app(c, &args);
+        e.app(c, &xs)
+    };
+    let one = e.k.store.level_of_u64(1);
+    let eq = {
+        let n = e.k.store.name("Eq");
+        let c = e.k.store.mk_const(n, &[one]);
+        e.app(c, &[out, lhs, rhs])
+    };
+    let refl = {
+        let n = e.k.store.name("Eq.refl");
+        let c = e.k.store.mk_const(n, &[one]);
+        e.app(c, &[out, lhs])
+    };
+    let decl = fol_kernel::Declaration::Theorem {
+        name: e.k.store.name_append(f.kernel, "generic"),
+        level_params: Vec::new(),
+        ty: e.k.store.mk_pi_fvars(&xs, eq),
+        value: e.k.store.mk_lambda_fvars(&xs, refl),
+    };
+    e.add_decl(
+        decl,
+        crate::engine::kernel_limits(crate::engine::DEFAULT_FUEL),
+    )
+    .ok()?;
+    Some((g.kernel, args))
 }

@@ -95,6 +95,31 @@ struct Tx<'a> {
 /// `String.utf8_len`: the UTF-8 byte length of a string, `.len` on `str`.
 const UTF8_LEN: &str = "String.utf8_len";
 
+/// The generic parameters a routine is reflected over: those of its generic
+/// receiver `Box[T]`, or of the generic type a default body is supplied for.
+fn routine_generics(
+    ws: &LoweredWorkspace,
+    routine: &LoweredRoutine,
+    supplied_for: Option<LoweredTypeId>,
+    path: &str,
+) -> R<Vec<String>> {
+    let Some(receiver) = supplied_for.or(routine.receiver_type) else {
+        return Ok(Vec::new());
+    };
+    if super::generic_record(ws, receiver).is_none()
+        || !super::types::has_generic(ws.type_table(), receiver)
+    {
+        return Ok(Vec::new());
+    }
+    super::types::instance_generics(ws, receiver).ok_or_else(|| {
+        ReflectError::new(
+            path,
+            "generic receiver",
+            "a generic receiver is reflectable when its type arguments are its generic parameters",
+        )
+    })
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn translate(
     e: &mut Engine,
@@ -105,6 +130,48 @@ pub(crate) fn translate(
     routine: &LoweredRoutine,
     path: &str,
     supplied_for: Option<LoweredTypeId>,
+) -> R<ReflectedFn> {
+    let generics = routine_generics(ws, routine, supplied_for, path)?;
+    let ty1 = {
+        let one = e.k.store.wk.one;
+        e.k.store.mk_sort(one)
+    };
+    let vars: Vec<ExprId> = generics
+        .iter()
+        .map(|n| e.mk_local(n, ty1, BinderInfo::Implicit))
+        .collect();
+    st.forget_generic(ws.type_table());
+    let mark = st.generic_env.len();
+    st.generic_env
+        .extend(generics.iter().cloned().zip(vars.iter().copied()));
+    let r = translate_over(
+        e,
+        ws,
+        opts,
+        st,
+        routine,
+        path,
+        supplied_for,
+        &generics,
+        &vars,
+    );
+    st.generic_env.truncate(mark);
+    st.forget_generic(ws.type_table());
+    r
+}
+
+/// [`translate`] with the routine's generic parameters bound to `vars`.
+#[allow(clippy::too_many_arguments)]
+fn translate_over(
+    e: &mut Engine,
+    ws: &LoweredWorkspace,
+    opts: &ReflectOptions,
+    st: &mut ReflectState,
+    routine: &LoweredRoutine,
+    path: &str,
+    supplied_for: Option<LoweredTypeId>,
+    generics: &[String],
+    vars: &[ExprId],
 ) -> R<ReflectedFn> {
     let sig = routine
         .signature
@@ -162,6 +229,14 @@ pub(crate) fn translate(
     let mut env = Env::new();
     let mut params = Vec::new();
     let mut fvars = Vec::new();
+    for (name, &x) in generics.iter().zip(vars) {
+        tx.ctx.push(CtxEntry {
+            fvar: x,
+            name: name.clone(),
+            kind: LocalKind::Generic,
+        });
+        fvars.push(x);
+    }
     if let Some(t) = supplied_for {
         let ty = tx.kty(t)?;
         let x = tx.e.mk_local("self", ty, BinderInfo::Default);
@@ -214,6 +289,8 @@ pub(crate) fn translate(
         error: sig.error_type,
         loops: std::mem::take(&mut tx.loops),
         supplied_for,
+        type_params: generics.to_vec(),
+        instance_of: None,
     })
 }
 
@@ -892,8 +969,13 @@ impl Tx<'_> {
                 } => {
                     let vals: Vec<ExprId> =
                         args.iter().map(|a| self.get(env, *a)).collect::<R<_>>()?;
+                    let receiver = match args.first() {
+                        Some(a) => Some(self.local_type(*a)?),
+                        None => None,
+                    };
                     return self.call(
                         *callee,
+                        receiver,
                         &vals,
                         error_type.is_some(),
                         result,
@@ -934,6 +1016,7 @@ impl Tx<'_> {
                         vals.push(self.get(env, l.1)?);
                     }
                     let c = self.e.cnst(model.ctor, &[]);
+                    let c = self.app(c, &model.params);
                     Some(self.app(c, &vals))
                 }
                 K::FieldAccess { base, field } => {
@@ -1309,9 +1392,14 @@ impl Tx<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    /// A call of `callee`. An instance the kernel has linked to its generic
+    /// routine is called as that routine at the instance's type arguments; a
+    /// generic routine takes its type arguments from its receiver's type.
+    #[allow(clippy::too_many_arguments)]
     fn call(
         &mut self,
         callee: fol_lower::LoweredRoutineId,
+        receiver: Option<LoweredTypeId>,
         args: &[ExprId],
         recoverable: bool,
         result: Option<LoweredLocalId>,
@@ -1327,7 +1415,21 @@ impl Tx<'_> {
             .find(|f| f.routine == callee && f.supplied_for.is_none())
             .cloned()
             .ok_or_else(|| self.err("call", "the callee was not reflected"))?;
-        let fc = self.e.cnst(f.kernel, &[]);
+        let fc = match &f.instance_of {
+            Some((g, targs)) => {
+                let c = self.e.cnst(*g, &[]);
+                self.app(c, targs)
+            }
+            None if !f.type_params.is_empty() => {
+                let r = receiver.ok_or_else(|| {
+                    self.err("call", "a generic routine is called with no receiver")
+                })?;
+                let targs = super::types::instance_args(self.e, self.ws, self.st, &self.path, r)?;
+                let c = self.e.cnst(f.kernel, &[]);
+                self.app(c, &targs)
+            }
+            None => self.e.cnst(f.kernel, &[]),
+        };
         let o = self.app(fc, args);
         let ot = self.infer(o)?;
         let (_, oa) = self.e.k.store.app_args(ot);
@@ -1679,8 +1781,12 @@ impl Tx<'_> {
         act.ok_or_else(|| self.err("loop", "loop context lost"))?;
         let captures: Vec<ExprId> = self.ctx[..saved]
             .iter()
+            .filter(|c| {
+                c.kind == LocalKind::Generic
+                    || self.e.mentions(body, c.fvar)
+                    || self.e.mentions(m_body, c.fvar)
+            })
             .map(|c| c.fvar)
-            .filter(|&c| self.e.mentions(body, c) || self.e.mentions(m_body, c))
             .collect();
         let capture_names: Vec<String> = self.ctx[..saved]
             .iter()

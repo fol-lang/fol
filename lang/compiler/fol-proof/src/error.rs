@@ -38,6 +38,8 @@ pub struct LawUnproven {
     pub standard: String,
     pub law: String,
     pub ty: String,
+    /// The conforming type's generic parameters, `[T]` for `Box(T)`.
+    pub generics: Vec<String>,
     pub fault: LawFault,
 }
 
@@ -136,8 +138,17 @@ impl ProofError {
             ),
             ProofErrorKind::LawUnproven(u) => {
                 let LawUnproven {
-                    standard, law, ty, ..
+                    standard,
+                    law,
+                    generics,
+                    ..
                 } = u.as_ref();
+                let (ty, over) = if generics.is_empty() {
+                    (u.ty.clone(), String::new())
+                } else {
+                    let gs = generics.join(", ");
+                    (format!("{}[{gs}]", u.ty), format!("({gs})(..)"))
+                };
                 match &u.fault {
                     LawFault::Missing {
                         law_text,
@@ -155,7 +166,7 @@ impl ProofError {
                         format!(
                             "`{ty}` claims `{standard}` but does not prove its law `{law}`: \
                              `{law_text}`{at}; {} did not prove it; write \
-                             `thm ({ty}){law}: ... = prf {{ ... }};`",
+                             `thm ({ty}){law}{over}: ... = prf {{ ... }};`",
                             tried.join(" and ")
                         )
                     }

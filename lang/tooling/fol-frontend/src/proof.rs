@@ -166,7 +166,9 @@ fn axioms(
                 lines.push(format!("{}: not proved", v.path));
                 continue;
             }
-            let axioms = session.axioms_of(&v.path).unwrap_or_default();
+            let axioms = session
+                .axioms_of(&v.path)
+                .unwrap_or_else(|| v.axioms.clone());
             if v.assumed {
                 lines.push(format!("{}: assumed (`thm[axm]`)", v.path));
             } else if axioms.is_empty() {

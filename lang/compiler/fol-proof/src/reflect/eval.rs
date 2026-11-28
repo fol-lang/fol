@@ -253,10 +253,11 @@ impl Engine {
             _ => return self.value_term(v),
         };
         let w = self.whnf(ty).map_err(|f| f.text())?;
+        let (head, params) = self.k.store.app_args(w);
         let ctor = self
             .k
             .store
-            .const_name(w)
+            .const_name(head)
             .and_then(|ind| self.find(ind))
             .and_then(|i| i.as_inductive())
             .filter(|i| i.ctors.len() == 1)
@@ -264,7 +265,8 @@ impl Engine {
         let Some(ctor) = ctor else {
             return Err(format!("`{}` is not a record type", self.show(w)));
         };
-        let mut c = self.cnst(ctor, &[]);
+        let c = self.cnst(ctor, &[]);
+        let mut c = self.app(c, &params);
         let mut cty = self.infer(c).map_err(|f| f.text())?;
         for fv in fields {
             let t = self.whnf(cty).map_err(|f| f.text())?;

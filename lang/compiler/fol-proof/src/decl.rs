@@ -72,6 +72,7 @@ impl Engine {
         let mut gens = Vec::new();
         let mut values = Vec::new();
         let mut level_params = Vec::new();
+        let mono = self.monomorphic_generics(&scope, generics, params);
         for (i, g) in generics.iter().enumerate() {
             let mut bounds = Vec::new();
             for b in &g.bounds {
@@ -100,7 +101,7 @@ impl Engine {
                     }
                 }
             }
-            let sort = if bounds.iter().any(|b| b.1 == 0) {
+            let sort = if bounds.iter().any(|b| b.1 == 0) || mono.contains(&g.name.text) {
                 let one = self.k.store.wk.one;
                 self.k.store.mk_sort(one)
             } else {
@@ -168,6 +169,44 @@ impl Engine {
             values,
             level_params,
         })
+    }
+
+    /// The generics the parameter types pass to a type constructor without
+    /// universe parameters, `T` in `Box[T]`: they are types in `Type`.
+    fn monomorphic_generics(
+        &mut self,
+        sc: &Scope,
+        generics: &[Generic],
+        params: &[Param],
+    ) -> std::collections::BTreeSet<String> {
+        let names: std::collections::BTreeSet<String> =
+            generics.iter().map(|g| g.name.text.clone()).collect();
+        let mut out = std::collections::BTreeSet::new();
+        let mut stack: Vec<&Term> = params.iter().map(|p| &p.ty).collect();
+        while let Some(t) = stack.pop() {
+            let TermKind::Inst { func, args } = &t.kind else {
+                continue;
+            };
+            stack.extend(args.iter());
+            let TermKind::Name(p) = &func.kind else {
+                continue;
+            };
+            let monomorphic = self
+                .resolve_global(sc, p)
+                .and_then(|n| self.find(n))
+                .is_some_and(|c| c.level_params.is_empty());
+            if !monomorphic {
+                continue;
+            }
+            for a in args {
+                if let TermKind::Name(q) = &a.kind {
+                    if q.is_single() && names.contains(q.last()) {
+                        out.insert(q.last().to_string());
+                    }
+                }
+            }
+        }
+        out
     }
 
     pub(crate) fn kernel_err(&self, decl: &str, span: Span, e: KernelError) -> ProofError {

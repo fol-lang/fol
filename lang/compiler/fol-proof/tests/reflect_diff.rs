@@ -309,6 +309,16 @@ fn cases() -> Vec<Case> {
         }
     }
     cs.push(diff(36, "diff::squeeze", Int, squeezed));
+    let mut tallies = Vec::new();
+    for &a in EDGES {
+        for &b in SMALL_EDGES {
+            tallies.push(vec![a, b, b]);
+        }
+    }
+    for _ in 0..40 {
+        tallies.push(vec![rng.int(), rng.int(), rng.int()]);
+    }
+    cs.push(diff(37, "diff::Tally[int]::score", Int, tallies));
     cs.push(Case {
         sel: 0,
         path: "report::main",
@@ -331,6 +341,11 @@ fn values(sel: i32, bin: Bin, args: &[i128]) -> Vec<Value> {
     match sel {
         16 | 17 | 19 => vec![pt(args[0], args[1]), pt(args[1], args[2])],
         18 => vec![pt(args[0], args[1]), int(args[2])],
+        37 => vec![Value::Record(vec![
+            int(args[2]),
+            int(args[0]),
+            int(args[1]),
+        ])],
         21 => vec![
             Value::Opt((args[2] != 0).then(|| Box::new(int(args[0])))),
             int(args[1]),

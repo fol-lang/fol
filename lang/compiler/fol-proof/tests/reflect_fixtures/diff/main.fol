@@ -67,6 +67,16 @@ fun[exp] dot(p, q: Pt): int = {
     return p.x * q.x + p.y * q.y;
 };
 
+typ Tally(T): rec = {
+    var tag: T;
+    var hits: int;
+    var misses: int;
+};
+
+fun (Tally[T])score(T)(): int = {
+    return self.hits * 2 - self.misses;
+};
+
 fun[exp] pick(a, b: int): opt[int] = {
     if (a > b) {
         return a - b;
@@ -232,6 +242,11 @@ pro[] main(sel: int, a: int, b: int, c: int): int = {
         return 0;
     } else {};
     if (sel == 19) { .echo(dot(p, q)); return 0; } else {};
+    if (sel == 37) {
+        var t: Tally[int] = { tag = c, hits = a, misses = b };
+        .echo(t.score());
+        return 0;
+    } else {};
     if (sel == 0) { .echo(half_sum(a, b)); return 0; } else {};
     if (sel == 1) { .echo(quot(a, b)); return 0; } else {};
     if (sel == 2) { .echo(rem(a, b)); return 0; } else {};

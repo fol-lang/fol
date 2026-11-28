@@ -1,0 +1,31 @@
+// expect: V1004
+// `Box(T)`'s `size` is zero when `count` is not positive, for every `T`, so
+// the law `positive` is false generically: its receiver theorem over `Box[T]`
+// fails, and the goal is printed.
+
+std pos: pro = {
+    fun size(): int;
+    thm positive: self.size() >= 1;
+};
+
+typ Box(T)(pos): rec = {
+    var item: T;
+    var count: int;
+};
+
+fun (Box[T])size(T)(): int = {
+    if (self.count < 0) {
+        return 0;
+    } else {
+    };
+    return self.count;
+};
+
+thm (Box[T])positive(T)(): self.size() >= 1 = prf {
+    unf size;
+    lia;
+};
+
+fun use_box(b: Box[int]): int = {
+    return b.size();
+};

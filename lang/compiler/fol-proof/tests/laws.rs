@@ -181,6 +181,80 @@ fn a_false_law_fails_with_its_goal() {
     assert!(e.message().contains("|- "), "{msgs:#?}");
 }
 
+/// A verdict accepted with no axioms, by path suffix.
+fn proved(out: &ProofOutcome, suffix: &str) {
+    let v = out
+        .verdicts
+        .iter()
+        .find(|v| v.path.ends_with(suffix))
+        .unwrap_or_else(|| panic!("no verdict `{suffix}`: {:?}", out.verdicts));
+    assert!(v.accepted && v.theorem && v.axioms.is_empty(), "{v:?}");
+}
+
+#[test]
+fn a_generic_type_proves_its_laws_for_every_instance() {
+    let out = run("test/proof/accept/law_generic_type.fol");
+    assert!(out.is_ok(), "{:#?}", messages(&out));
+    for cert in [
+        "::Box::sized::floor",
+        "::Box::sized::above",
+        "::Box[int]::sized::floor",
+        "::Box[int]::sized::above",
+        "::Box[str]::sized::floor",
+        "::Box[str]::sized::above",
+    ] {
+        proved(&out, cert);
+    }
+    for routine in ["::Box::size", "::Box[int]::size", "::Box[str]::size"] {
+        assert!(
+            out.reflected.iter().any(|r| r.ends_with(routine)),
+            "`{routine}` is reflected: {:?}",
+            out.reflected
+        );
+    }
+    let s = out.session.expect("a session");
+    s.recheck_fresh().expect("fresh kernel re-check");
+}
+
+#[test]
+fn a_bounded_theorem_applies_at_a_generic_instance() {
+    let out = run("test/proof/accept/law_generic_bound.fol");
+    assert!(out.is_ok(), "{:#?}", messages(&out));
+    for thm in ["::size_nonneg", "::box_int", "::box_bol"] {
+        proved(&out, thm);
+    }
+    let s = out.session.expect("a session");
+    s.recheck_fresh().expect("fresh kernel re-check");
+}
+
+#[test]
+fn a_generic_record_reflects_once_over_its_generics() {
+    let out = run("test/proof/accept/reflect_generic.fol");
+    assert!(out.is_ok(), "{:#?}", messages(&out));
+    for thm in ["::box_size", "::box_get", "::box_count", "::use_box_nonneg"] {
+        proved(&out, thm);
+    }
+    let s = out.session.expect("a session");
+    s.recheck_fresh().expect("fresh kernel re-check");
+}
+
+#[test]
+fn a_generic_law_false_for_every_instance_fails_with_its_goal() {
+    let out = run("test/proof/reject/law_generic_false.fol");
+    let msgs = messages(&out);
+    assert_eq!(out.diagnostics.len(), 1, "{msgs:#?}");
+    let e = &out.diagnostics[0].error;
+    assert_eq!(e.code(), "V1004", "{msgs:#?}");
+    assert!(e.message().contains("|- "), "{msgs:#?}");
+    assert!(
+        !out.verdicts
+            .iter()
+            .any(|v| v.path.contains("::Box[int]::pos::") && v.accepted),
+        "no instance is certified: {:?}",
+        out.verdicts
+    );
+}
+
 /// Every built-in ordered type: the numbers, every integer width, and the
 /// booleans, characters, and strings.
 const BUILTIN: &[&str] = &[

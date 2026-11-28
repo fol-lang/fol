@@ -8,13 +8,16 @@
 //! `Self -> P.. -> out R E` and each law a field over the routines before it.
 //! Every field has its projection `S.m`, a definition for a routine and a
 //! theorem for a law. A conforming type whose laws are all certified gets the
-//! instance `T.S.inst`, built from its routines and the certificates.
+//! instance `T.S.inst`, built from its routines and the certificates; a
+//! generic type gets one over every instantiation, and each instance the
+//! workspace uses one of its own.
 
 use fol_kernel::{BinderInfo, Declaration, ExprId, Hints, InductiveDecl, InductiveType, NameId};
 
 use super::laws::{Conformance, LawfulStandard};
 use crate::engine::{kernel_limits, ClassInfo, Engine, GlobalKind, DEFAULT_FUEL};
 use crate::pre::*;
+use crate::reflect::GenericInstance;
 use crate::scope::{LocalKind, Method, Scope};
 use crate::session::Session;
 
@@ -273,13 +276,18 @@ fn law_type(
 
 /// Declares `T.S.inst : S T args := S.mk T args (T.m..) (T.S.law..)` for a
 /// conformance whose every law is certified; the kernel checks that the
-/// type's routines and certificates fit the structure.
+/// type's routines and certificates fit the structure. For a generic type
+/// `Box(T)` the instance is over every `T`, `Box.S.inst : {T} -> S (Box T)`,
+/// and each instance the workspace uses, `Box[int]`, gets its certificates
+/// `Box[int].S.law` and its instance `Box[int].S.inst` built from its own
+/// routines.
 pub fn declare_instance(
     s: &mut Session,
     std: &LawfulStandard,
     c: &Conformance,
     std_name: &str,
-) -> Result<NameId, String> {
+    instances: &[GenericInstance],
+) -> Result<Instances, String> {
     let Some(routines) = &std.routines else {
         return Err("the standard has no structure".to_string());
     };
@@ -290,14 +298,24 @@ pub fn declare_instance(
     };
     let mut owner = c.namespace.clone();
     owner.push(c.ty.clone());
+    let ty0 = type0(e);
+    let vars: Vec<ExprId> = c
+        .generics
+        .iter()
+        .map(|g| e.mk_local(g, ty0, BinderInfo::Implicit))
+        .collect();
+    let mut sc = Scope::new(&c.namespace);
+    for (g, &x) in c.generics.iter().zip(&vars) {
+        sc.push(x, g, ty0, LocalKind::Generic);
+    }
     let ty = {
         let n = e.decl_name(&c.namespace, &c.ty);
         if !e.k.env.contains(n) {
             return Err(format!("`{}` has no kernel model", c.ty));
         }
-        const_of(e, n)
+        let k = const_of(e, n);
+        e.app(k, &vars)
     };
-    let mut sc = Scope::new(&c.namespace);
     let mut args = vec![ty];
     for a in &c.args {
         let t = e.elab_type(&mut sc, a).map_err(|l| l.fail.text())?;
@@ -307,45 +325,201 @@ pub fn declare_instance(
             return Err(format!("`{}` is claimed at another type", std.path));
         }
     }
-    let class_ty = {
-        let k = const_of(e, class);
-        e.app(k, &args)
-    };
-    let mut fields = args.clone();
+    let args: Vec<ExprId> = args.into_iter().map(|a| e.instantiate(a)).collect();
+    let mut generic_routines = Vec::new();
     for r in routines {
         let n = e.decl_name(&owner, &r.name);
         if !e.k.env.contains(n) {
             return Err(format!("`{}::{}` is not reflected", c.ty, r.name));
         }
-        fields.push(const_of(e, n));
+        let k = const_of(e, n);
+        generic_routines.push(e.app(k, &vars));
     }
     let mut cert_ns = owner.clone();
     cert_ns.push(std_name.to_string());
+    let mut certs = Vec::new();
     for law in &std.laws {
         let n = e.decl_name(&cert_ns, &law.decl.name.text);
-        let levels = match e.find(n) {
-            Some(info) => info.level_params.len(),
-            None => return Err(format!("`{}` is not certified", law.decl.name.text)),
-        };
-        let zero = e.k.store.level_zero();
-        fields.push(e.k.store.mk_const(n, &vec![zero; levels]));
+        if e.find(n).is_none() {
+            return Err(format!("`{}` is not certified", law.decl.name.text));
+        }
+        certs.push(n);
     }
-    let value = {
-        let mk = e.k.store.name_append(class, "mk");
-        let k = const_of(e, mk);
-        e.app(k, &fields)
-    };
+    let mut cert_fields = Vec::new();
+    for &n in &certs {
+        let levels = e.find(n).map(|i| i.level_params.len()).unwrap_or(0);
+        let zero = e.k.store.level_zero();
+        let k = e.k.store.mk_const(n, &vec![zero; levels]);
+        cert_fields.push(e.app(k, &vars));
+    }
     let name = e.decl_name(&cert_ns, "inst");
+    let value = structure_value(e, class, &args, &generic_routines, &cert_fields);
+    let class_ty = {
+        let k = const_of(e, class);
+        e.app(k, &args)
+    };
+    let ty = e.k.store.mk_pi_fvars(&vars, class_ty);
+    let value = e.k.store.mk_lambda_fvars(&vars, value);
+    define(e, name, ty, value).map_err(|k| format!("the kernel rejected the instance: {k}"))?;
+    e.globals.instances.push(name);
+    let mut out = Instances::default();
+    for inst in instances {
+        let mut iowner = c.namespace.clone();
+        iowner.push(inst.name.clone());
+        let at = InstanceAt {
+            class,
+            args: &args,
+            vars: &vars,
+            certs: &certs,
+            iowner: &iowner,
+            std_name,
+            inst,
+        };
+        match instance_at(e, routines, &at) {
+            Ok((n, laws)) => {
+                e.globals.instances.push(n);
+                out.certified.extend(laws);
+            }
+            Err(m) => out.refused.push(format!("`{}`: {m}", inst.name)),
+        }
+    }
+    Ok(out)
+}
+
+/// The per-instance declarations of a generic conformance: each instance's
+/// certificates by FOL path and kernel name, and the instances the kernel
+/// refused, with the reason.
+#[derive(Default)]
+pub struct Instances {
+    pub certified: Vec<(String, NameId)>,
+    pub refused: Vec<String>,
+}
+
+/// `S.mk args.. routines.. certificates..`.
+fn structure_value(
+    e: &mut Engine,
+    class: NameId,
+    args: &[ExprId],
+    routines: &[ExprId],
+    certs: &[ExprId],
+) -> ExprId {
+    let mk = e.k.store.name_append(class, "mk");
+    let k = const_of(e, mk);
+    let mut fields = args.to_vec();
+    fields.extend_from_slice(routines);
+    fields.extend_from_slice(certs);
+    e.app(k, &fields)
+}
+
+fn define(
+    e: &mut Engine,
+    name: NameId,
+    ty: ExprId,
+    value: ExprId,
+) -> Result<(), fol_kernel::KernelError> {
     let h = e.height_of(value);
     let decl = Declaration::Definition {
         name,
         level_params: Vec::new(),
-        ty: class_ty,
+        ty,
         value,
         hints: Hints::Regular(h),
     };
     e.add_decl(decl, kernel_limits(DEFAULT_FUEL))
-        .map_err(|k| format!("the kernel rejected the instance: {k}"))?;
-    e.globals.instances.push(name);
-    Ok(name)
+}
+
+/// One instance of a generic conformance: the generic structure arguments
+/// over `vars`, the generic certificates, and where the instance's
+/// declarations live.
+struct InstanceAt<'a> {
+    class: NameId,
+    args: &'a [ExprId],
+    vars: &'a [ExprId],
+    certs: &'a [NameId],
+    iowner: &'a [String],
+    std_name: &'a str,
+    inst: &'a GenericInstance,
+}
+
+/// The certificates `Box[int].S.law := Box.S.law int` of one instance and
+/// its instance `Box[int].S.inst`, whose routines are the instance's own
+/// where it has them, so the kernel checks that they are the generic ones.
+fn instance_at(
+    e: &mut Engine,
+    routines: &[super::laws::Required],
+    at: &InstanceAt<'_>,
+) -> Result<(NameId, Vec<(String, NameId)>), String> {
+    let inst = at.inst;
+    let mut icert_ns = at.iowner.to_vec();
+    icert_ns.push(at.std_name.to_string());
+    let mut cert_fields = Vec::new();
+    let mut laws = Vec::new();
+    for &n in at.certs {
+        let (gty, lps) = match e.find(n) {
+            Some(i) => (i.ty, i.level_params.clone()),
+            None => return Err("a certificate is missing".to_string()),
+        };
+        let levels: Vec<_> = lps.iter().map(|&p| e.k.store.level_param(p)).collect();
+        let mut ty = gty;
+        for &a in &inst.args {
+            ty = match e.k.store.kind(ty) {
+                fol_kernel::ExprKind::Pi(_, _, _, b) => e.k.store.instantiate1(b, a),
+                _ => return Err("a certificate is not generic".to_string()),
+            };
+        }
+        let value = {
+            let k = e.k.store.mk_const(n, &levels);
+            e.app(k, &inst.args)
+        };
+        let law = e.k.store.name_last_str(n).unwrap_or("law").to_string();
+        let name = e.decl_name(&icert_ns, &law);
+        let decl = Declaration::Theorem {
+            name,
+            level_params: lps.clone(),
+            ty,
+            value,
+        };
+        e.add_decl(decl, kernel_limits(DEFAULT_FUEL))
+            .map_err(|k| format!("the kernel rejected `{law}`: {k}"))?;
+        e.globals.info.insert(name, GlobalKind::Thm { axm: false });
+        laws.push((crate::session::qualified(&icert_ns, &law), name));
+        let zero = e.k.store.level_zero();
+        cert_fields.push(e.k.store.mk_const(name, &vec![zero; lps.len()]));
+    }
+    let mut iargs = Vec::new();
+    for &a in at.args {
+        let mut x = a;
+        for (&v, &t) in at.vars.iter().zip(&inst.args) {
+            x = e.replace_local_with(x, v, t);
+        }
+        iargs.push(x);
+    }
+    let mut generic = at.iowner[..at.iowner.len() - 1].to_vec();
+    generic.push(
+        inst.name
+            .split('[')
+            .next()
+            .unwrap_or(&inst.name)
+            .to_string(),
+    );
+    let mut fields = Vec::new();
+    for r in routines {
+        let f = match inst.routines.get(&r.name) {
+            Some(&k) => const_of(e, k),
+            None => {
+                let n = e.decl_name(&generic, &r.name);
+                let k = const_of(e, n);
+                e.app(k, &inst.args)
+            }
+        };
+        fields.push(f);
+    }
+    let value = structure_value(e, at.class, &iargs, &fields, &cert_fields);
+    let ity = {
+        let k = const_of(e, at.class);
+        e.app(k, &iargs)
+    };
+    let name = e.decl_name(&icert_ns, "inst");
+    define(e, name, ity, value).map_err(|k| format!("the kernel rejected the instance: {k}"))?;
+    Ok((name, laws))
 }

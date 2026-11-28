@@ -65,8 +65,9 @@ pub struct Conformance {
     pub standard: Path,
     pub args: Vec<Term>,
     pub span: Span,
-    /// The type declares generic parameters.
-    pub generic: bool,
+    /// The type's generic parameters; its laws are proved for every
+    /// instantiation of them.
+    pub generics: Vec<String>,
 }
 
 fn strip(node: &AstNode) -> &AstNode {
@@ -257,7 +258,7 @@ pub fn collect_item(
                     standard,
                     args,
                     span,
-                    generic: !generics.is_empty(),
+                    generics: generics.iter().map(|g| g.name.clone()).collect(),
                 });
             }
         }
@@ -517,43 +518,74 @@ fn find_standard<'a>(input: &'a ProofInput, c: &Conformance) -> Option<&'a Lawfu
 
 /// The law `law` of `std` instantiated at the claim `c`: `self` is the
 /// conforming type and the standard's generics are the claim's arguments.
+/// For a generic type `Box(T)`, `self` is a `Box[T]` and the law is stated
+/// for every `T`: the type's generics come first, and a law generic of the
+/// same name is renamed.
 fn instantiate(std: &LawfulStandard, law: &Law, c: &Conformance) -> ThmDecl {
+    let span = law.decl.name.span;
+    let name = |s: &str| Term::new(TermKind::Name(Path::single(s, span)), span);
     let own: BTreeSet<&str> = law
         .decl
         .generics
         .iter()
         .map(|g| g.name.text.as_str())
         .collect();
-    let map: BTreeMap<String, Term> = std
+    let mut map: BTreeMap<String, Term> = std
         .generics
         .iter()
         .cloned()
         .zip(c.args.iter().cloned())
         .filter(|(g, _)| !own.contains(g.as_str()))
         .collect();
+    for g in &own {
+        if c.generics.iter().any(|t| t == g) {
+            map.insert(g.to_string(), name(&format!("{g}_law")));
+        }
+    }
+    let ty = if c.generics.is_empty() {
+        name(&c.ty)
+    } else {
+        Term::new(
+            TermKind::Inst {
+                func: Box::new(name(&c.ty)),
+                args: c.generics.iter().map(|g| name(g)).collect(),
+            },
+            span,
+        )
+    };
     let mut params = vec![Param {
-        name: Ident::new("self", law.decl.name.span),
-        ty: Term::new(
-            TermKind::Name(Path::single(&c.ty, law.decl.name.span)),
-            law.decl.name.span,
-        ),
+        name: Ident::new("self", span),
+        ty,
     }];
     params.extend(law.decl.params.iter().map(|p| Param {
         name: p.name.clone(),
         ty: subst(&p.ty, &map),
     }));
+    let mut generics: Vec<Generic> = c
+        .generics
+        .iter()
+        .map(|g| Generic {
+            name: Ident::new(g, span),
+            bounds: Vec::new(),
+        })
+        .collect();
+    generics.extend(law.decl.generics.iter().map(|g| {
+        let renamed = match map.get(&g.name.text) {
+            Some(Term {
+                kind: TermKind::Name(p),
+                ..
+            }) if own.contains(g.name.text.as_str()) => Ident::new(p.last(), g.name.span),
+            _ => g.name.clone(),
+        };
+        Generic {
+            name: renamed,
+            bounds: g.bounds.iter().map(|b| subst(b, &map)).collect(),
+        }
+    }));
     ThmDecl {
         name: law.decl.name.clone(),
         opts: law.decl.opts.clone(),
-        generics: law
-            .decl
-            .generics
-            .iter()
-            .map(|g| Generic {
-                name: g.name.clone(),
-                bounds: g.bounds.iter().map(|b| subst(b, &map)).collect(),
-            })
-            .collect(),
+        generics,
         params,
         prop: subst(&law.decl.prop, &map),
         proof: law.decl.proof.as_ref().map(|p| Proof {
@@ -571,6 +603,7 @@ fn law_error(c: &Conformance, std: &str, law: &str, kind: LawFault) -> ProofErro
             standard: std.to_string(),
             law: law.to_string(),
             ty: c.ty.clone(),
+            generics: c.generics.clone(),
             fault: kind,
         })),
     }
@@ -631,20 +664,6 @@ pub fn check_one(
         return;
     };
     let std_name = last_segment(&std.path);
-    if c.generic {
-        let e = ProofError {
-            decl: qualified(&c.namespace, &c.ty),
-            span: c.span,
-            kind: ProofErrorKind::NotReflectable {
-                construct: format!("the generic type `{}` claiming `{std_name}`", c.ty),
-                message: "the laws of a generic conforming type are not checkable: the prover \
-                          reflects concrete types only"
-                    .to_string(),
-            },
-        };
-        out.diagnostics.push(locate(input, &c.file, e));
-        return;
-    }
     let mut owner = c.namespace.clone();
     owner.push(c.ty.clone());
     let mut cert_ns = owner.clone();
@@ -772,6 +791,7 @@ pub fn check_one(
     if certified < std.laws.len() {
         return;
     }
+    let mut instances = Vec::new();
     if let (Some(r), Some(routines)) = (reflector, &std.routines) {
         for m in routines {
             let path = qualified(&owner, &m.name);
@@ -779,8 +799,40 @@ pub fn check_one(
                 return;
             }
         }
+        if !c.generics.is_empty() {
+            let names: Vec<String> = routines.iter().map(|m| m.name.clone()).collect();
+            instances = r.generic_instances(s, &qualified(&c.namespace, &c.ty), &names);
+            for inst in &mut instances {
+                for (m, path) in inst.paths.clone() {
+                    if let Ok(f) = super::run::reflect_routine(s, r, &path, &mut out.reflected) {
+                        inst.routines.insert(m, f.kernel);
+                    }
+                }
+            }
+        }
     }
-    let _ = super::classes::declare_instance(s, std, c, &std_name);
+    let Ok(declared) = super::classes::declare_instance(s, std, c, &std_name, &instances) else {
+        return;
+    };
+    for (path, cert) in declared.certified {
+        out.verdicts.push(Verdict {
+            path,
+            package: c.package.clone(),
+            theorem: true,
+            accepted: true,
+            cached: false,
+            assumed: false,
+            axioms: s.axioms_of_kernel(cert),
+        });
+    }
+    for message in declared.refused {
+        let e = ProofError {
+            decl: qualified(&c.namespace, &c.ty),
+            span: c.span,
+            kind: ProofErrorKind::KernelRejected { message },
+        };
+        out.diagnostics.push(locate(input, &c.file, e));
+    }
 }
 
 fn last_segment(path: &str) -> String {
