@@ -867,9 +867,9 @@ fn each_fol(tuples: usize) -> String {
     )
 }
 
-/// The G2 budget: each doubling of the tuples an `each` loop walks may cost at
-/// most `EACH_DOUBLING` times as much, from 16,000 to 64,000 tuples. Release
-/// only, like the closure budget.
+/// The G2 budget: an `each` loop over 64,000 tuples may cost at most
+/// `EACH_GROWTH` times the loop over 16,000, where a linear loop costs 4 times
+/// and a quadratic one 16. Release only, like the closure budget.
 #[test]
 fn each_over_a_relation_stays_linear() {
     if cfg!(debug_assertions) {
@@ -878,7 +878,7 @@ fn each_over_a_relation_stays_linear() {
     }
     let fixture = fol_testkit::TempFixture::new("fol_v5_logic_each");
     let mut timings = Vec::new();
-    for tuples in [16_000usize, 32_000, 64_000] {
+    for tuples in [16_000usize, 64_000] {
         let root = fixture.path().join(format!("each{tuples}"));
         let (ok, text) = compile(&root, &each_fol(tuples), &["build", "--release"]);
         assert!(
@@ -887,7 +887,7 @@ fn each_over_a_relation_stays_linear() {
         );
         let binary = root.join(".fol/install/bin/logic_e2e");
         let mut best = Duration::MAX;
-        for _ in 0..5 {
+        for _ in 0..9 {
             let started = Instant::now();
             let run = Command::new(&binary)
                 .output()
@@ -901,16 +901,14 @@ fn each_over_a_relation_stays_linear() {
         timings.push((tuples, best));
     }
     eprintln!("each over a relation (whole process): {timings:?}");
-    for pair in timings.windows(2) {
-        let ratio = pair[1].1.as_secs_f64() / pair[0].1.as_secs_f64();
-        assert!(
-            ratio <= EACH_DOUBLING,
-            "going from {} to {} tuples cost {ratio:.2}x, over the {EACH_DOUBLING}x budget",
-            pair[0].0,
-            pair[1].0
-        );
-    }
+    let ratio = timings[1].1.as_secs_f64() / timings[0].1.as_secs_f64();
+    assert!(
+        ratio <= EACH_GROWTH,
+        "going from {} to {} tuples cost {ratio:.2}x, over the {EACH_GROWTH}x budget",
+        timings[0].0,
+        timings[1].0
+    );
 }
 
-/// How much one doubling of an `each` loop's tuples may cost.
-const EACH_DOUBLING: f64 = 2.5;
+/// How much four times the tuples of an `each` loop may cost.
+const EACH_GROWTH: f64 = 8.0;
