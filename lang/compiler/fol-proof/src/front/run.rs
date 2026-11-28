@@ -411,7 +411,8 @@ pub fn goals_at(
     None
 }
 
-/// Reflects the routine at `path` once, recording its fingerprint.
+/// Reflects the routine at `path` once, recording its fingerprint, which
+/// folds in the fingerprints of every routine it calls.
 pub(crate) fn reflect_routine(
     s: &mut Session,
     r: &mut Reflector<'_>,
@@ -419,11 +420,12 @@ pub(crate) fn reflect_routine(
     reflected: &mut Vec<String>,
 ) -> Result<crate::reflect::ReflectedFn, crate::reflect::ReflectError> {
     if let Some(f) = r.reflected(path) {
-        return Ok(f.clone());
+        if s.engine.globals.fingerprints.contains_key(path) {
+            return Ok(f.clone());
+        }
     }
     let f = r.reflect(s, path)?;
-    let shown = r.show(s, path).unwrap_or_default();
-    let fp = crate::cache::fnv(shown.as_bytes());
+    let fp = r.fingerprint(s, path).unwrap_or_default();
     let fps = &mut s.engine.globals.fingerprints;
     fps.insert(path.to_string(), fp);
     for l in &f.loops {

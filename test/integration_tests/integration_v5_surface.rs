@@ -203,6 +203,54 @@ fn test_check_proves_theorems_and_reports_axioms_and_caches_verdicts() {
     );
 }
 
+/// A theorem about `twice`, which calls `bump`; only `bump` changes.
+const CALLER_AND_CALLEE: &str = "fun[exp] bump(x: int): int = {
+    return x + 1;
+};
+
+fun[exp] twice(x: int): int = {
+    return bump(bump(x));
+};
+
+thm twice_one: twice(1) == 3 = prf { evl; };
+
+pro[] main(): int = {
+    return twice(1) - 3;
+};
+";
+
+#[test]
+fn test_a_changed_callee_rechecks_its_callers_theorem() {
+    let root = workspace_copy("erasure_ghost");
+    let main = root.join("src/main.fol");
+    std::fs::write(&main, CALLER_AND_CALLEE).expect("fixture source writes");
+    let first = run_fol_in_dir(&root, &["code", "check"]);
+    let first_text = plain_output(&first);
+    assert!(
+        first.status.success()
+            && first_text.contains("1 theorem(s) proved")
+            && !first_text.contains("verdict cache"),
+        "the first check proves the theorem:\n{first_text}"
+    );
+    let second = run_fol_in_dir(&root, &["code", "check"]);
+    let second_text = plain_output(&second);
+    assert!(
+        second.status.success() && second_text.contains("(1 from the verdict cache)"),
+        "an unchanged program replays the verdict:\n{second_text}"
+    );
+    let changed = CALLER_AND_CALLEE.replace("return x + 1;", "return 1 + x;");
+    assert_ne!(changed, CALLER_AND_CALLEE);
+    std::fs::write(&main, changed).expect("fixture source writes");
+    let third = run_fol_in_dir(&root, &["code", "check"]);
+    let third_text = plain_output(&third);
+    assert!(
+        third.status.success()
+            && third_text.contains("1 theorem(s) proved")
+            && !third_text.contains("verdict cache"),
+        "a changed callee proves the caller's theorem again, not from the cache:\n{third_text}"
+    );
+}
+
 #[test]
 fn test_a_failing_proof_fails_check_and_build_with_its_goal() {
     let root = workspace_copy("erasure_ghost");

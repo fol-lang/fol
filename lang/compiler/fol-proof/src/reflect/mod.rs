@@ -152,6 +152,9 @@ pub(crate) struct ReflectState {
     pub types: BTreeMap<LoweredTypeId, fol_kernel::ExprId>,
     pub records: BTreeMap<LoweredTypeId, RecordModel>,
     pub in_progress: BTreeSet<String>,
+    /// The routines each reflected routine calls, by FOL path, in call order.
+    pub callees: BTreeMap<String, Vec<String>>,
+    pub fingerprints: BTreeMap<String, u64>,
 }
 
 /// Reflects routines of one lowered workspace into a session.
@@ -272,6 +275,42 @@ impl<'w> Reflector<'w> {
         let f = self.st.fns.get(path)?;
         Some(show::show_reflected(&mut s.engine, f))
     }
+
+    /// The routines the reflected routine at `path` calls, in call order.
+    pub fn callees(&self, path: &str) -> &[String] {
+        self.st.callees.get(path).map(Vec::as_slice).unwrap_or(&[])
+    }
+
+    /// The verdict-cache fingerprint of the reflected routine at `path`: its
+    /// shown definition folded with its callees' fingerprints, transitively.
+    pub fn fingerprint(&mut self, s: &mut Session, path: &str) -> Option<u64> {
+        let mut visiting = BTreeSet::new();
+        self.fingerprint_in(s, path, &mut visiting)
+    }
+
+    fn fingerprint_in(
+        &mut self,
+        s: &mut Session,
+        path: &str,
+        visiting: &mut BTreeSet<String>,
+    ) -> Option<u64> {
+        if let Some(&fp) = self.st.fingerprints.get(path) {
+            return Some(fp);
+        }
+        if !visiting.insert(path.to_string()) {
+            return Some(crate::cache::fnv(path.as_bytes()));
+        }
+        let shown = self.show(s, path)?;
+        let mut h = crate::cache::fnv(shown.as_bytes());
+        for c in self.callees(path).to_vec() {
+            let fc = self.fingerprint_in(s, &c, visiting).unwrap_or(0);
+            h = crate::cache::fnv1a(c.as_bytes(), h);
+            h = crate::cache::fnv1a(&fc.to_le_bytes(), h);
+        }
+        visiting.remove(path);
+        self.st.fingerprints.insert(path.to_string(), h);
+        Some(h)
+    }
 }
 
 /// `namespace::name` of a routine, from its source unit.
@@ -365,6 +404,7 @@ fn reflect_routine(
         }
     }
     let mut result = Ok(());
+    let mut cpaths = Vec::new();
     for c in callees {
         let found = ws
             .packages()
@@ -399,10 +439,12 @@ fn reflect_routine(
             ));
             break;
         }
+        cpaths.push(cpath);
     }
     let out = result.and_then(|_| translate::translate(e, ws, opts, st, pkg, routine, path));
     st.in_progress.remove(path);
     let f = out?;
     st.fns.insert(path.to_string(), f.clone());
+    st.callees.insert(path.to_string(), cpaths);
     Ok(f)
 }

@@ -82,6 +82,44 @@ fn loop_measures_map_to_the_ordinals_reflection_uses() {
 }
 
 #[test]
+fn a_changed_callee_misses_the_cache_of_its_callers_theorem() {
+    let temp = fol_testkit::TempFixture::new("fol_proof_callee_cache");
+    std::fs::create_dir_all(temp.path()).expect("scratch");
+    let file = temp.join("main.fol");
+    let program = "fun[exp] bump(x: int): int = {\n    return x + 1;\n};\n\n\
+                   fun[exp] twice(x: int): int = {\n    return bump(bump(x));\n};\n\n\
+                   thm twice_one: twice(1) == 3 = prf { evl; };\n";
+    std::fs::write(&file, program).expect("writes");
+    let opts = ProofOptions {
+        cache_path: Some(temp.join("verdicts")),
+        ..ProofOptions::default()
+    };
+    let run = || {
+        let (input, lowered) = rsupport::front_path(&file).expect("resolves");
+        let lowered = lowered.expect("lowers");
+        check(&input, Some(&lowered), &opts)
+    };
+    let cached = |o: &fol_proof::front::ProofOutcome| o.theorems().filter(|v| v.cached).count();
+    let first = run();
+    assert!(first.is_ok());
+    assert_eq!(cached(&first), 0);
+    assert_eq!(
+        cached(&run()),
+        1,
+        "an unchanged program replays the verdict"
+    );
+    std::fs::write(&file, program.replace("return x + 1;", "return 1 + x;")).expect("writes");
+    let after = run();
+    assert!(after.is_ok());
+    assert_eq!(after.theorems().filter(|v| v.accepted).count(), 1);
+    assert_eq!(
+        cached(&after),
+        0,
+        "a changed callee proves the caller's theorem again"
+    );
+}
+
+#[test]
 fn cached_verdicts_replay_and_a_changed_exec_routine_invalidates_them() {
     let temp = fol_testkit::TempFixture::new("fol_proof_cache");
     std::fs::create_dir_all(temp.path()).expect("scratch");
