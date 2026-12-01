@@ -23,7 +23,8 @@
 //! {"meta":{..}}                                         ignored
 //! {"axiom":{"name","levelParams","type","isUnsafe"}}
 //! {"def":{"name","levelParams","type","value","hints","safety","all"}}
-//!     hints: "opaque" | "abbrev" | {"regular":h}; safety must be "safe"
+//!     hints: "opaque" | "abbrev" | {"regular":h}
+//!     safety: "safe" | "unsafe" | "partial"
 //! {"thm":{"name","levelParams","type","value","all"}}
 //! {"opaque":{"name","levelParams","type","value","isUnsafe","all"}}
 //! {"quot":{"name","levelParams","type","kind"}}         kind: type | ctor | lift | ind
@@ -35,17 +36,18 @@
 //!            numMinors rules:[{ctor,nfields,rhs}] k isUnsafe
 //! ```
 //!
-//! An `inductive` object becomes one [`Declaration::Inductive`] built from
-//! its types and constructors alone, followed by a [`Generated`] claim for
-//! every type, constructor, and recursor. The first `quot` object declares
-//! the quotient package, and every `quot` object is a claim. Unsafe and
-//! partial declarations are rejected as unsupported.
+//! An `inductive` object carries one declaration and a batch of generated claims.
+//! The first `quot` object declares the quotient package, and every `quot`
+//! object is a claim. Unsafe and partial definitions are unavailable to the
+//! safe kernel.
 
 use std::collections::VecDeque;
 
 use crate::env::{Declaration, Hints, InductiveDecl, InductiveType, QuotKind};
 use crate::error::KernelError;
-use crate::export::{export_err, quot_kind, ExportItem, Generated, GeneratedKind, ReaderLimits};
+use crate::export::{
+    export_err, quot_kind, DefinitionSafety, ExportItem, Generated, GeneratedKind, ReaderLimits,
+};
 use crate::expr::BinderInfo;
 use crate::hash::FxMap;
 use crate::json::{self, Json};
@@ -210,10 +212,12 @@ impl NdjsonReader {
                 }
             }
             "def" => {
-                let safety = at.str(body, "safety")?;
-                if safety != "safe" {
-                    return Err(at.err(format!("{safety} definitions are not supported")));
-                }
+                let safety = match at.str(body, "safety")? {
+                    "safe" => None,
+                    "unsafe" => Some(DefinitionSafety::Unsafe),
+                    "partial" => Some(DefinitionSafety::Partial),
+                    _ => return Err(at.err("unknown definition safety")),
+                };
                 let hints = match at.field(body, "hints")? {
                     Json::Str(s) if s == "opaque" => Hints::Opaque,
                     Json::Str(s) if s == "abbrev" => Hints::Abbrev,
@@ -225,11 +229,19 @@ impl NdjsonReader {
                         Hints::Regular(height.min(u32::MAX as u64) as u32)
                     }
                 };
+                let name = self.name_field(&at, body, "name")?;
+                let level_params = self.names_field(&at, body, "levelParams")?;
+                let ty = self.expr_field(&at, body, "type")?;
+                let value = self.expr_field(&at, body, "value")?;
+                if let Some(safety) = safety {
+                    out.push_back((line, ExportItem::UnavailableDefinition { name, safety }));
+                    return Ok(());
+                }
                 Declaration::Definition {
-                    name: self.name_field(&at, body, "name")?,
-                    level_params: self.names_field(&at, body, "levelParams")?,
-                    ty: self.expr_field(&at, body, "type")?,
-                    value: self.expr_field(&at, body, "value")?,
+                    name,
+                    level_params,
+                    ty,
+                    value,
                     hints,
                 }
             }
@@ -449,17 +461,34 @@ impl NdjsonReader {
         let first = types
             .first()
             .ok_or_else(|| at.err("an inductive block declares no types"))?;
+        if [types.len(), ctors.len(), recs.len()]
+            .into_iter()
+            .any(|n| n > self.limits.max_block_items)
+        {
+            return Err(at.err("an inductive declaration array is too long"));
+        }
         let level_params = self.names_field(at, first, "levelParams")?;
         let num_params = at.u32(first, "numParams")?;
-        let mut ctor_objs: FxMap<NameId, &Json> = FxMap::default();
+        let mut by_ctor: FxMap<NameId, VecDeque<usize>> = FxMap::default();
+        let mut ctor_claims = Vec::with_capacity(ctors.len());
         for c in ctors {
             at.safe(c)?;
-            if ctor_objs
-                .insert(self.name_field(at, c, "name")?, c)
-                .is_some()
-            {
-                return Err(at.err("a constructor is listed twice"));
-            }
+            let name = self.name_field(at, c, "name")?;
+            by_ctor
+                .entry(name)
+                .or_default()
+                .push_back(ctor_claims.len());
+            ctor_claims.push(Some(Generated {
+                name,
+                level_params: self.names_field(at, c, "levelParams")?,
+                ty: self.expr_field(at, c, "type")?,
+                kind: GeneratedKind::Constructor {
+                    induct: self.name_field(at, c, "induct")?,
+                    cidx: at.u32(c, "cidx")?,
+                    num_params: at.u32(c, "numParams")?,
+                    num_fields: at.u32(c, "numFields")?,
+                },
+            }));
         }
         let mut decl_types = Vec::new();
         let mut claims = Vec::new();
@@ -473,30 +502,24 @@ impl NdjsonReader {
             let ty = self.expr_field(at, t, "type")?;
             let ctor_names = self.names_field(at, t, "ctors")?;
             let mut type_ctors = Vec::new();
-            let mut ctor_claims = Vec::new();
+            let mut type_claims = Vec::new();
             for &cn in &ctor_names {
-                let c = ctor_objs
-                    .remove(&cn)
+                let index = by_ctor
+                    .get_mut(&cn)
+                    .and_then(VecDeque::pop_front)
                     .ok_or_else(|| at.err("a listed constructor has no constructor object"))?;
-                if self.name_field(at, c, "induct")? != name {
+                let claim = ctor_claims[index]
+                    .take()
+                    .expect("constructor object used once");
+                if !matches!(claim.kind, GeneratedKind::Constructor { induct, .. } if induct == name)
+                {
                     return Err(at.err("a constructor names another type as its inductive"));
                 }
-                if self.names_field(at, c, "levelParams")? != level_params {
+                if claim.level_params != level_params {
                     return Err(at.err("constructor universe parameters differ from its block's"));
                 }
-                let cty = self.expr_field(at, c, "type")?;
-                type_ctors.push((cn, cty));
-                ctor_claims.push(Generated {
-                    name: cn,
-                    level_params: level_params.clone(),
-                    ty: cty,
-                    kind: GeneratedKind::Constructor {
-                        induct: name,
-                        cidx: at.u32(c, "cidx")?,
-                        num_params: at.u32(c, "numParams")?,
-                        num_fields: at.u32(c, "numFields")?,
-                    },
-                });
+                type_ctors.push((cn, claim.ty));
+                type_claims.push(claim);
             }
             claims.push(Generated {
                 name,
@@ -512,16 +535,14 @@ impl NdjsonReader {
                     is_reflexive: at.bool(t, "isReflexive")?,
                 },
             });
-            claims.extend(ctor_claims);
+            claims.extend(type_claims);
             decl_types.push(InductiveType {
                 name,
                 ty,
                 ctors: type_ctors,
             });
         }
-        if !ctor_objs.is_empty() {
-            return Err(at.err("a constructor object belongs to no type of its block"));
-        }
+        claims.extend(ctor_claims.into_iter().flatten());
         for r in recs {
             at.safe(r)?;
             let mut rules = Vec::new();
@@ -547,15 +568,18 @@ impl NdjsonReader {
                 },
             });
         }
-        let decl = Declaration::Inductive(InductiveDecl {
+        let declaration = InductiveDecl {
             level_params,
             num_params,
             types: decl_types,
-        });
-        out.push_back((at.0, ExportItem::Declaration(decl)));
-        for c in claims {
-            out.push_back((at.0, ExportItem::Generated(c)));
-        }
+        };
+        out.push_back((
+            at.0,
+            ExportItem::InductiveBlock {
+                declaration,
+                claims,
+            },
+        ));
         Ok(())
     }
 }

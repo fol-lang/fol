@@ -440,7 +440,7 @@ impl NativeLinkPlan {
                 fol_types::ObjectFormat::Elf => Some("-Wl,-soname"),
                 fol_types::ObjectFormat::MachO => Some("-Wl,-install_name"),
                 // PE has no equivalent: a DLL's identity is its file name.
-                fol_types::ObjectFormat::Pe => None,
+                fol_types::ObjectFormat::Pe | fol_types::ObjectFormat::Wasm => None,
             };
             if let Some(flag) = flag {
                 args.push(OsString::from("-C"));
@@ -574,6 +574,7 @@ pub struct NativeFileFacts {
     /// The raw ELF `e_machine`, which still names an architecture FOL has no
     /// target for.
     pub elf_machine: Option<u16>,
+    elf_class_and_encoding: Option<(u8, u8)>,
     /// The link-input kind the bytes record, when the format records one.
     pub kind: Option<NativeArtifactKind>,
 }
@@ -659,6 +660,7 @@ fn inspect_header(bytes: &[u8]) -> Option<NativeFileFacts> {
                 _ => None,
             }),
             elf_machine: machine,
+            elf_class_and_encoding: bytes.get(4).copied().zip(bytes.get(5).copied()),
             kind: elf_u16(bytes, 16).and_then(|e_type| match e_type {
                 1 => Some(NativeArtifactKind::Object),
                 3 => Some(NativeArtifactKind::SharedLibrary),
@@ -685,6 +687,7 @@ fn inspect_header(bytes: &[u8]) -> Option<NativeFileFacts> {
         format,
         arch: None,
         elf_machine: None,
+        elf_class_and_encoding: None,
         kind: None,
     })
 }
@@ -734,6 +737,14 @@ pub fn check_native_file(
         ));
     }
     let built_for = match (facts.arch, facts.elf_machine) {
+        (None, Some(0x28)) if target.supports_freestanding_c_archive() => {
+            // EM_ARM covers multiple instruction sets and PCS variants.
+            // Only class and byte order are checked at this header boundary.
+            if facts.elf_class_and_encoding == Some((1, 1)) {
+                return None;
+            }
+            "non-little-endian-ELF32 ARM".to_string()
+        }
         (Some(arch), _) if arch == target.arch() => return None,
         (Some(arch), _) => format!("{arch:?}"),
         (None, Some(machine)) => format!("ELF machine {machine:#x}"),
@@ -1101,6 +1112,24 @@ mod tests {
         assert_eq!(errors.len(), 1, "expected one rejection: {errors:?}");
         assert_eq!(errors[0].kind, LinkPlanErrorKind::TargetMismatch);
         assert!(errors[0].message.contains("0x3"), "{}", errors[0].message);
+    }
+
+    #[test]
+    fn arm_family_is_eligible_for_thumb_abi_inspection_only_with_elf32le() {
+        let thumb = target("thumbv7em-none-eabi");
+        let hosted = target("x86_64-unknown-linux-gnu");
+        let mut arm = elf_header(1, 0x28);
+        let (_wrong_class, wrong) = inspect_scratch("fol_arm_elf64", &arm);
+        assert!(check_native_file("input", wrong.as_ref(), "thumb", &thumb).is_some());
+        arm[4] = 1;
+        let (_arm, arm_path) = inspect_scratch("fol_arm_elf32le", &arm);
+        assert!(check_native_file("input", arm_path.as_ref(), "thumb", &thumb).is_none());
+        assert!(check_native_file("input", arm_path.as_ref(), "linux", &hosted).is_some());
+        arm[5] = 2;
+        arm[16..18].copy_from_slice(&1u16.to_be_bytes());
+        arm[18..20].copy_from_slice(&0x28u16.to_be_bytes());
+        let (_wrong_endian, wrong) = inspect_scratch("fol_arm_elf32be", &arm);
+        assert!(check_native_file("input", wrong.as_ref(), "thumb", &thumb).is_some());
     }
 
     /// An input the inspector cannot identify is not an error: the plan carries

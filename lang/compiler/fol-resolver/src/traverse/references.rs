@@ -95,6 +95,7 @@ pub fn record_qualified_identifier_reference(
     source_unit_id: SourceUnitId,
     scope_id: ScopeId,
     path: &QualifiedPath,
+    diagnose_unresolved: bool,
 ) -> Result<ReferenceId, ResolverError> {
     let symbol_id = resolve_qualified_symbol(
         program,
@@ -102,7 +103,11 @@ pub fn record_qualified_identifier_reference(
         path,
         &[],
         "qualified identifier",
-        qualified_path_origin(program, path),
+        if diagnose_unresolved {
+            qualified_path_origin(program, path)
+        } else {
+            None
+        },
     )?;
     let reference_id = program.push_reference(ResolvedReference {
         id: ReferenceId(0),
@@ -122,6 +127,7 @@ pub fn record_qualified_function_call_reference(
     source_unit_id: SourceUnitId,
     scope_id: ScopeId,
     path: &QualifiedPath,
+    diagnose_unresolved: bool,
 ) -> Result<ReferenceId, ResolverError> {
     let symbol_id = resolve_qualified_symbol(
         program,
@@ -129,7 +135,11 @@ pub fn record_qualified_function_call_reference(
         path,
         &[SymbolKind::Routine, SymbolKind::ValueBinding],
         "qualified callable routine",
-        qualified_path_origin(program, path),
+        if diagnose_unresolved {
+            qualified_path_origin(program, path)
+        } else {
+            None
+        },
     )?;
     let reference_id = program.push_reference(ResolvedReference {
         id: ReferenceId(0),

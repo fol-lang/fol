@@ -67,9 +67,11 @@ path = "lang/tooling/fol-frontend/src/main.rs"
 [dependencies]
 fol-frontend = { path = "lang/tooling/fol-frontend" }
 
+# Run by `make test` and `make test-integration`, not by `cargo test -p fol`.
 [[test]]
 name = "integration"
 path = "test/run_tests.rs"
+test = false
 
 # M3 native products. Separate from `integration` because these hand real
 # archives to a C compiler: a failure means a library FOL claims to produce is
@@ -94,9 +96,11 @@ path = "test/v4_c_import.rs"
 # The ASan/UBSan boundary lane section 16 requires for the M7 pointer and
 # resource slices. Separate from `v4_c_export` because it needs a
 # sanitizer-capable C toolchain and runs each consumer instrumented.
+# Run only by `make test-v4-sanitize`.
 [[test]]
 name = "v4_c_sanitize"
 path = "test/v4_c_sanitize.rs"
+test = false
 
 # M7.4's linear resource discipline. Separate from `integration` because each
 # test runs the compiler over a checked-in example and reads its diagnostic,
@@ -181,10 +185,12 @@ name = "v4_c_release"
 path = "test/v4_c_release.rs"
 
 # V5 logicals end to end: generated rule sets compiled and answered against
-# the reference evaluator, and the transitive-closure performance budget.
+# the reference evaluator, and the transitive-closure performance budget. Run
+# only by `make test-logic`, in release.
 [[test]]
 name = "v5_logic"
 path = "test/v5_logic.rs"
+test = false
 
 [dev-dependencies]
 fol-types = { path = "lang/compiler/fol-types" }

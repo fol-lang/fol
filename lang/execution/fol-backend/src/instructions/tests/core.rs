@@ -110,6 +110,29 @@ fn core_loads_take_move_only_slots_for_later_reinitialization() {
 }
 
 #[test]
+fn owned_foreign_handle_transfer_uses_portable_memory_primitive() {
+    let package = package_identity("app", PackageSourceKind::Entry, "/workspace/app");
+    let mut table = LoweredTypeTable::new();
+    let handle = table.intern(LoweredType::ForeignHandle {
+        alias: "native".to_string(),
+        domain: "subscription".to_string(),
+    });
+    let mut routine = LoweredRoutine::new(LoweredRoutineId(0), "main", LoweredBlockId(0));
+    let owner = routine.locals.push(LoweredLocal {
+        id: LoweredLocalId(0),
+        type_id: Some(handle),
+        name: Some("owner".to_string()),
+    });
+
+    let transfer = super::super::helpers::render_transfer_expr(&table, &package, &routine, owner)
+        .expect("foreign handle transfer");
+    assert_eq!(
+        transfer,
+        "core::mem::take(&mut l__pkg__entry__app__r0__l0__owner)"
+    );
+}
+
+#[test]
 fn consuming_pointer_deref_moves_pointee_and_replaces_owner() {
     let package_identity = package_identity("app", PackageSourceKind::Entry, "/workspace/app");
     let mut table = LoweredTypeTable::new();

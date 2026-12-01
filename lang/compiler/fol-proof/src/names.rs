@@ -145,7 +145,11 @@ impl Names {
     }
 
     pub fn new(s: &mut Store) -> Names {
-        let widths = crate::widths::all()
+        Self::new_for(s, fol_types::IntWidth::DEFAULT_POINTER_WIDTH)
+    }
+
+    pub fn new_for(s: &mut Store, pointer_width: u16) -> Names {
+        let widths = crate::widths::all_for(pointer_width)
             .into_iter()
             .map(|w| (s.name(w.kernel), w))
             .collect();

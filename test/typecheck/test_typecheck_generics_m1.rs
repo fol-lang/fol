@@ -1386,7 +1386,7 @@ fn record_type_mismatch_messages_render_without_debug_formatting() {
     // P7 regression: named/structural types must render through the shared
     // renderer instead of leaking Rust `Debug` shapes such as
     // `Record { fields: {..} }`. Passing `Box[bol]` where `Box[int]` is expected
-    // produces a record-vs-record mismatch whose message must read cleanly.
+    // produces a mismatch between the named instantiations.
     let errors = typecheck_fixture_folder_errors(&[(
         "main.fol",
         "typ Box(T): rec = { value: T };\n\
@@ -1401,7 +1401,8 @@ fn record_type_mismatch_messages_render_without_debug_formatting() {
         errors.iter().any(|error| {
             let message = error.message();
             message.contains("expects")
-                && message.contains("rec {")
+                && message.contains("Box[int]")
+                && message.contains("Box[bol]")
                 && !message.contains("Record {")
                 && !message.contains("Declared {")
         }),

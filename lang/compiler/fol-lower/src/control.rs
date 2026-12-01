@@ -383,6 +383,9 @@ pub enum LoweredInstrKind {
         eventual: LoweredLocalId,
         error_type: Option<LoweredTypeId>,
     },
+    InitChannel {
+        channel: LoweredLocalId,
+    },
     ChannelSender {
         channel: LoweredLocalId,
     },
@@ -506,6 +509,7 @@ pub enum LoweredInstrKind {
     ConstructBorrow {
         type_id: LoweredTypeId,
         owner: LoweredLocalId,
+        fields: Vec<String>,
         mutable: bool,
     },
     ReadBorrow {

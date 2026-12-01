@@ -3,12 +3,13 @@
 use std::collections::BTreeMap;
 
 use fol_kernel::hash::{FxMap, FxSet};
+use fol_kernel::store::StoreCheckpoint;
 use fol_kernel::{
     BinderInfo, ConstantInfo, ConstantKind, Declaration, ExprId, ExprKind, Hints, Kernel,
     KernelError, LevelId, Limits, NameId, Store, TypeChecker,
 };
 
-use crate::meta::{head_beta, MVarKind, MetaCtx};
+use crate::meta::{head_beta, AllocationSnapshot, MVarKind, MetaCtx};
 use crate::names::Names;
 
 /// Why an engine operation could not finish.
@@ -126,6 +127,7 @@ pub struct Engine {
     pub klimits: Limits,
     pub emitted: Vec<Declaration>,
     pub n: Names,
+    pub pointer_width: u16,
     fresh_counter: u64,
     /// Checked rule programs mounted for theorems and `evl`.
     pub logic: crate::logic::Bridge,
@@ -136,10 +138,23 @@ pub struct Engine {
     pub wf_obligations: Vec<crate::tactic::Goal>,
 }
 
+pub(crate) struct StatementCheckpoint {
+    store: StoreCheckpoint,
+    meta: AllocationSnapshot,
+    fuel: Fuel,
+    fresh_counter: u64,
+    pending_calls: usize,
+    wf_obligations: usize,
+}
+
 impl Engine {
     pub fn new() -> Engine {
+        Self::new_for(fol_types::IntWidth::DEFAULT_POINTER_WIDTH)
+    }
+
+    pub fn new_for(pointer_width: u16) -> Engine {
         let mut k = Kernel::with_limits(kernel_limits(DEFAULT_FUEL));
-        let n = Names::new(&mut k.store);
+        let n = Names::new_for(&mut k.store, pointer_width);
         Engine {
             k,
             meta: MetaCtx::new(),
@@ -149,6 +164,7 @@ impl Engine {
             klimits: tc_limits(),
             emitted: Vec::new(),
             n,
+            pointer_width,
             fresh_counter: 0,
             logic: crate::logic::Bridge::default(),
             pending_calls: Vec::new(),
@@ -158,6 +174,26 @@ impl Engine {
 
     pub fn store(&mut self) -> &mut Store {
         &mut self.k.store
+    }
+
+    pub(crate) fn statement_checkpoint(&self) -> StatementCheckpoint {
+        StatementCheckpoint {
+            store: self.k.store.checkpoint(),
+            meta: self.meta.allocation_snapshot(),
+            fuel: self.fuel,
+            fresh_counter: self.fresh_counter,
+            pending_calls: self.pending_calls.len(),
+            wf_obligations: self.wf_obligations.len(),
+        }
+    }
+
+    pub(crate) fn discard_statement(&mut self, mark: StatementCheckpoint) {
+        self.meta.discard_since(mark.meta);
+        self.pending_calls.truncate(mark.pending_calls);
+        self.wf_obligations.truncate(mark.wf_obligations);
+        self.k.store.discard_since(mark.store);
+        self.fuel = mark.fuel;
+        self.fresh_counter = mark.fresh_counter;
     }
 
     pub fn tick(&mut self) -> FR<()> {

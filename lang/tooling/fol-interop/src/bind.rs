@@ -67,9 +67,19 @@ pub struct BindCRequest<'a> {
 
 /// Run the pipeline and return the manifest it accepted.
 pub fn bind_c(request: BindCRequest<'_>) -> Result<ImportManifest, BindCError> {
-    if !crate::is_certified_interop_target(request.target.rust_target_triple()) {
+    let triple = request.target.rust_target_triple();
+    if triple == crate::CORTEX_M_STATIC_IMPORT_TARGET {
+        if request.model != CapabilityModel::Core
+            || request.provider_kind != fol_build::BuildCImportProviderKind::Static
+            || !request.provider_dependencies.is_empty()
+            || !request.library_paths.is_empty()
+            || request.search.sysroot.is_some()
+        {
+            return Err(BindCError::CortexMProviderPolicy);
+        }
+    } else if !crate::is_certified_interop_target(triple) {
         return Err(BindCError::UncertifiedTarget {
-            triple: request.target.rust_target_triple().to_string(),
+            triple: triple.to_owned(),
         });
     }
 
@@ -321,6 +331,7 @@ fn canonical_file(path: &Path) -> Result<PathBuf, BindCError> {
 
 #[derive(Debug)]
 pub enum BindCError {
+    CortexMProviderPolicy,
     UncertifiedTarget {
         triple: String,
     },
@@ -466,6 +477,9 @@ fn explain_provider_resolution(requested: &Path, detail: String) -> String {
 impl std::fmt::Display for BindCError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::CortexMProviderPolicy => f.write_str(
+                "Cortex-M imports require the core model and one exact static archive, without shared dependencies, library search paths, or a declared sysroot",
+            ),
             Self::UncertifiedTarget { triple } => write!(
                 f,
                 "C import target '{triple}' is not certified; expected one of {}",

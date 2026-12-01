@@ -791,12 +791,12 @@ impl ResolvedProgram {
             return Ok(scope_id);
         }
 
-        let root_name = loaded.identity.display_name.clone();
-        if let Some(existing_scope) = self.namespace_scopes.get(&root_name).copied() {
-            self.mounted_package_roots
-                .insert(loaded.identity.canonical_root.clone(), existing_scope);
-            return Ok(existing_scope);
-        }
+        let name = &loaded.identity.display_name;
+        let root_name = if self.namespace_scopes.contains_key(name) {
+            format!("$mount{}:{name}", self.scopes.len())
+        } else {
+            name.clone()
+        };
 
         let source_unit_id = self.source_units.push(ResolvedSourceUnit {
             id: SourceUnitId(0),

@@ -1153,6 +1153,9 @@ impl<'a> TypeChecker<'a> {
         if t == s || self.eqv_find(t) == self.eqv_find(s) {
             return Ok(Some(true));
         }
+        if self.alpha_congruent(t, s)? {
+            return Ok(Some(true));
+        }
         match (self.store.kind(t), self.store.kind(s)) {
             (ExprKind::Lam(..), ExprKind::Lam(..)) | (ExprKind::Pi(..), ExprKind::Pi(..)) => {
                 Ok(Some(self.is_def_eq_binding(t, s)?))
@@ -1164,6 +1167,45 @@ impl<'a> TypeChecker<'a> {
             (ExprKind::StrLit(a), ExprKind::StrLit(b)) => Ok(Some(a == b)),
             _ => Ok(None),
         }
+    }
+
+    /// Tests structural equality modulo binder names and annotations, with a bounded DAG walk.
+    fn alpha_congruent(&mut self, t: ExprId, s: ExprId) -> Result<bool> {
+        const MAX_PAIRS: usize = 256;
+        let mut todo = Vec::new();
+        if !self.alpha_children(t, s, &mut todo) {
+            return Ok(false);
+        }
+        let mut visited = FxSet::default();
+        while let Some((t, s)) = todo.pop() {
+            if t == s || visited.contains(&(t, s)) {
+                continue;
+            }
+            if visited.len() == MAX_PAIRS || !self.alpha_children(t, s, &mut todo) {
+                return Ok(false);
+            }
+            self.tick()?;
+            visited.insert((t, s));
+        }
+        Ok(true)
+    }
+
+    fn alpha_children(&self, t: ExprId, s: ExprId, todo: &mut Vec<(ExprId, ExprId)>) -> bool {
+        match (self.store.kind(t), self.store.kind(s)) {
+            (ExprKind::App(f, a), ExprKind::App(g, b)) => todo.extend([(a, b), (f, g)]),
+            (ExprKind::Lam(_, _, a, b), ExprKind::Lam(_, _, c, d))
+            | (ExprKind::Pi(_, _, a, b), ExprKind::Pi(_, _, c, d)) => {
+                todo.extend([(b, d), (a, c)]);
+            }
+            (ExprKind::Let(_, a, b, c), ExprKind::Let(_, d, e, f)) => {
+                todo.extend([(c, f), (b, e), (a, d)]);
+            }
+            (ExprKind::Proj(n, i, a), ExprKind::Proj(m, j, b)) if n == m && i == j => {
+                todo.push((a, b));
+            }
+            _ => return false,
+        }
+        true
     }
 
     fn is_def_eq_inner(&mut self, t: ExprId, s: ExprId) -> Result<bool> {

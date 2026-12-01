@@ -8,6 +8,7 @@ mod lifecycle;
 mod logic;
 mod nav_features;
 mod navigation;
+mod overlays;
 mod proofs;
 mod semantic_tokens;
 #[path = "../../../../../../test/v3_example_inventory.rs"]

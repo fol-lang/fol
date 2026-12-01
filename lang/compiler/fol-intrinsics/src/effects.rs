@@ -21,6 +21,7 @@ pub enum IntrinsicEffect {
     Atomics,
     HostError,
     CallStack,
+    Device,
 }
 
 impl IntrinsicEffect {
@@ -40,6 +41,7 @@ impl IntrinsicEffect {
             Self::Atomics => "shared atomic counters",
             Self::HostError => "the last host error",
             Self::CallStack => "the call stack",
+            Self::Device => "board hardware",
         }
     }
 }
@@ -51,6 +53,9 @@ impl IntrinsicEffect {
 /// while `os_error` is a diagnostic that reads ambient host state.
 pub const fn intrinsic_effect(entry: &IntrinsicEntry) -> Option<IntrinsicEffect> {
     use IntrinsicEffect::*;
+    if matches!(entry.category, crate::IntrinsicCategory::Device) {
+        return Some(Device);
+    }
     Some(match entry.id.index() {
         8 | 57 | 75 => TerminalOutput,
         58 | 68 | 102 | 103 => TerminalInput,
@@ -60,10 +65,12 @@ pub const fn intrinsic_effect(entry: &IntrinsicEntry) -> Option<IntrinsicEffect>
         69 | 73 | 74 | 114 | 159 | 160 | 161 | 162 | 163 | 164 | 187 | 189 | 226 | 227 => {
             Environment
         }
-        70 | 115 | 116 | 165 | 166 | 211 | 228..=232 => Process,
+        70 | 115 | 116 | 165 | 166 | 211 | 228..=232 | 238 => Process,
         212 | 213 => Signals,
-        71 | 72 | 76 | 104..=113 | 151..=158 | 205..=210 | 221..=225 => Filesystem,
-        121..=127 | 178..=186 | 233 => Network,
+        71 | 72 | 76 | 104..=113 | 151..=158 | 205..=210 | 221..=225 | 237 | 263..=264 => {
+            Filesystem
+        }
+        121..=127 | 178..=186 | 233 | 239..=243 | 261 | 262 => Network,
         143..=145 => Randomness,
         190..=194 => Atomics,
         218 | 219 => HostError,
@@ -87,6 +94,10 @@ mod tests {
         assert_eq!(effect_of("read_file"), Some(IntrinsicEffect::Filesystem));
         assert_eq!(effect_of("random_int"), Some(IntrinsicEffect::Randomness));
         assert_eq!(effect_of("os_error"), Some(IntrinsicEffect::HostError));
+        assert_eq!(
+            effect_of("tcp_try_write_bytes"),
+            Some(IntrinsicEffect::Network)
+        );
         for pure in [
             "len",
             "assert",
@@ -109,6 +120,7 @@ mod tests {
     fn every_host_intrinsic_is_classified() {
         const PURE_HOST: &[&str] = &[
             "str_find",
+            "str_find_from",
             "str_replace",
             "parse_int",
             "float_to_str",

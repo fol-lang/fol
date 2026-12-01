@@ -10,8 +10,9 @@ pub mod target;
 pub use r#mod::*;
 pub use scalar::{CharEncoding, FloatWidth, IntWidth};
 pub use target::{
-    Endianness, ObjectFormat, ResolveTargetError, ResolvedTarget, TargetArch, TargetEnv,
-    TargetFacts, TargetNaming, TargetOs, TargetTier, TargetVendor, TARGETS,
+    Endianness, ObjectFormat, ResolveTargetError, ResolvedTarget, TargetArch, TargetBoard,
+    TargetEnv, TargetExecution, TargetFacts, TargetNaming, TargetOs, TargetTier, TargetVendor,
+    TARGETS,
 };
 
 pub fn canonical_identifier_key(name: &str) -> String {

@@ -357,7 +357,7 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         IntrinsicSurface::DotRootCall,
         IntrinsicArity::Exactly(1),
         IntrinsicLoweringMode::RuntimeHook,
-        "enable or disable terminal raw mode and forward the requested state",
+        "enter terminal raw mode or restore saved settings; returns whether raw mode remains active",
     ),
     IntrinsicEntry::new(
         IntrinsicId::new(60),
@@ -2120,7 +2120,170 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         IntrinsicLoweringMode::RuntimeHook,
         "an integer at a narrower type, reporting the value when it does not fit",
     ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(237),
+        "pipe_open",
+        &[],
+        IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall,
+        IntrinsicArity::Exactly(0),
+        IntrinsicLoweringMode::RuntimeHook,
+        "anonymous byte pipe read and write handles",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(238),
+        "child_spawn_io",
+        &[],
+        IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall,
+        IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook,
+        "start a child with explicit standard-stream handles",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(239), "tcp_read_bytes", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "read bounded raw bytes from a TCP stream",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(240), "tcp_try_read_bytes", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "read raw TCP bytes without waiting",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(241), "tcp_write_bytes", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "write a possibly partial raw TCP chunk",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(242), "udp_recv_bytes", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "receive one raw datagram or reject an oversized datagram",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(243), "udp_send_bytes", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "send a complete raw UDP datagram",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(244), "board_uart_try_read", &[], IntrinsicCategory::Device,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(0),
+        IntrinsicLoweringMode::RuntimeHook, "one UART octet, -1 for empty, or -2 after overrun",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(245), "board_uart_try_write", &[], IntrinsicCategory::Device,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "queue one UART octet, returning false if invalid or full",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(246), "board_ticks", &[], IntrinsicCategory::Device,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(0),
+        IntrinsicLoweringMode::RuntimeHook, "the wrapping 32-bit board tick",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(247), "board_stack_ok", &[], IntrinsicCategory::Device,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(0),
+        IntrinsicLoweringMode::RuntimeHook, "whether the board stack sentinel is intact",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(248), "board_idle", &[], IntrinsicCategory::Device,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(0),
+        IntrinsicLoweringMode::RuntimeHook, "wait for an interrupt and read the board tick",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(249), "board_user_create", &[], IntrinsicCategory::Device,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "reserve distinct code and data frames for an RV64 task",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(250), "board_user_push", &[], IntrinsicCategory::Device,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "append a little-endian word to RV64 task code",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(251), "board_user_seal", &[], IntrinsicCategory::Device,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "seal RV64 user code as executable and non-writable",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(252), "board_user_run", &[], IntrinsicCategory::Device,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "run one RV64 user task until a syscall, timer, or fault",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(253), "board_user_event", &[], IntrinsicCategory::Device,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "read one field of an RV64 task's last trap",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(254), "board_user_reply", &[], IntrinsicCategory::Device,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "return status and payload to an RV64 task's pending syscall",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(255), "board_user_remove", &[], IntrinsicCategory::Device,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "unmap and scrub an RV64 task's frames",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(256), "browser_resize", &[], IntrinsicCategory::Device,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "resize the private bounded Wasm word arena",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(257), "browser_len", &[], IntrinsicCategory::Device,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(0),
+        IntrinsicLoweringMode::RuntimeHook, "read the private Wasm arena length in words",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(258), "browser_pages", &[], IntrinsicCategory::Device,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(0),
+        IntrinsicLoweringMode::RuntimeHook, "read the Wasm linear memory size in pages",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(259), "browser_get", &[], IntrinsicCategory::Device,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "read an arena word or return the supplied fallback",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(260), "browser_put", &[], IntrinsicCategory::Device,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "write an arena word, rejecting an invalid index",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(261), "tcp_try_write_bytes", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "write a TCP byte suffix without waiting",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(262), "tcp_connect_timeout", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "connect to a numeric TCP endpoint with a deadline",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(263), "file_poll_read", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "which file handles can read without waiting for input",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(264), "file_sync", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "synchronize an open file or directory with storage",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(265), "str_find_from", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "find a substring at or after a UTF-8 byte boundary",
+    ),
 ];
+
+pub fn is_browser_device(entry: &IntrinsicEntry) -> bool {
+    entry.category == IntrinsicCategory::Device && entry.name.starts_with("browser_")
+}
+
+pub fn is_rv64_user_device(entry: &IntrinsicEntry) -> bool {
+    entry.category == IntrinsicCategory::Device && entry.name.starts_with("board_user_")
+}
 
 pub const fn intrinsic_registry() -> &'static [IntrinsicEntry] {
     INTRINSICS
@@ -2186,10 +2349,11 @@ pub fn backend_role_for_intrinsic(id: IntrinsicId) -> Option<IntrinsicBackendRol
         // 235 = widen: it goes through the hook dispatch but emits an inline
         // cast, because its target width comes from the destination local and
         // no runtime function could know it.
-        8 | 11 | 23 | 24 | 30 | 36..=46 | 49..=54 | 57..=197 | 200..=236 => {
+        8 | 11 | 23 | 24 | 30 | 36..=46 | 49..=54 | 57..=197 | 200..=243 | 261..=265 => {
             Some(IntrinsicBackendRole::RuntimeHook)
         }
         13 => Some(IntrinsicBackendRole::ControlEffect),
+        _ if entry.category == IntrinsicCategory::Device => Some(IntrinsicBackendRole::RuntimeHook),
         _ => None,
     })
 }

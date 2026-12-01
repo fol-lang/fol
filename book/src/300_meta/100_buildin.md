@@ -304,7 +304,9 @@ Integer helpers:
 - `.parse_int(text, fallback)` — parse an integer, or the caller's fallback; the
   fallback is an argument because every sentinel is also a valid parse result
 
-Bitwise, on non-negative integers:
+Bitwise, on signed 64-bit `int` values, including negative operands. These pure
+scalar operations are available in `core`, `memo`, and hosted artifacts without
+adding a bundled `std` dependency:
 
 - `.bit_and(a, b)` / `.bit_or(a, b)` / `.bit_xor(a, b)` / `.bit_not(value)`
 - `.shl(value, count)` / `.shr(value, count)` — `.shr(...)` is arithmetic, so a
@@ -312,6 +314,10 @@ Bitwise, on non-negative integers:
 - `.rotl(value, count)` / `.rotr(value, count)`
 - `.pop_count(value)` / `.clz(value)` / `.ctz(value)` — set bits, leading
   zeros, trailing zeros
+
+Shifts require a count from 0 through 63 and fault otherwise in every profile.
+Rotations reduce their count modulo 64, including negative counts. Counts of
+leading or trailing zero bits in zero are both 64.
 
 `.bit_not(...)` is the one that leaves the non-negative range: an `int` is 64-bit
 two's complement, so `.bit_not(0)` is `-1`. Work at a narrower width by masking
@@ -557,12 +563,23 @@ whole-file forms cannot do either:
   `.tcp_shutdown(...)`. `std::fs` exports `MODE_READ`…`MODE_UPDATE` and
   `open_read`/`open_write`/`open_append`/`open_update` so nobody has to
   remember the numbers
-- `.file_read(handle, count)` — up to `count` **bytes**; an empty result means
-  end of file
+- `.file_read(handle, count)` — up to `count` **bytes**. Short reads are not EOF.
+  For a positive count, an empty result is EOF only when `.os_error_kind()` is
+  zero; an error also returns an empty vector. Negative counts are rejected
 - `.file_write(handle, bytes)` — the byte count written, or `-1`
 - `.file_seek(handle, offset, whence)` — `whence` `0` start, `1` current, `2`
   end; returns the new absolute position
 - `.file_flush(handle)` / `.file_close(handle)`
+- `.pipe_open()` — an anonymous byte pipe as `[read_handle, write_handle]` on
+  Unix, or `[-1, -1]` on failure. Both ends use the file read/write/close API.
+  `std::fs::pipe()` wraps it
+
+Open/read/write/close set the thread-local OS error on failure and clear it on
+success, including EOF. Writes may be short; callers must loop over remaining
+bytes. Pipe ends and their duplicates are close-on-exec. Closing a registry
+handle does not interrupt I/O already using a duplicated descriptor and is not
+a durable-storage synchronization operation. Every copy of a pipe writer must
+close before readers observe EOF.
 
 Reads and writes are bytes, not text, so the surface is binary-safe;
 `.str_bytes(...)` and `.str_from_bytes(...)` bridge to text. **Do not feed a
@@ -589,7 +606,9 @@ size.
 - `.run_capture(program, args)` / `.run_status(program, args)` — run a program
   directly, without a shell, so no quoting or word-splitting applies
 - `.run_input(program, args, stdin)` — the same, with text on the child's
-  standard input. `.run_capture(...)` gives the child a closed stdin, so every
+  standard input, written concurrently with stdout/stderr capture. Early
+  stdin closure preserves the child's status and captured output.
+  `.run_capture(...)` gives the child a closed stdin, so every
   filter-shaped program (`sort`, `sha256sum`, `git hash-object --stdin`) needs
   this one
 - `.exit_process(status)`
@@ -601,18 +620,31 @@ for anything you intend to watch and stop. These separate starting from waiting:
 - `.child_spawn(program, args)` — start without waiting, yielding a handle.
   Standard streams are inherited, so the child shares this program's terminal;
   when the output is what you want, `.run_capture(...)` is still the answer
-- `.child_pid(handle)` — the child's process id, for logging
+- `.child_spawn_io(program, args, streams)` — start with exactly three stream
+  selectors `[stdin, stdout, stderr]`: `0` inherits, `-1` uses the null device,
+  and positive file handles are duplicated. Caller handles are not consumed;
+  close unused pipe ends after spawning. Invalid selectors or spawn failure
+  return `-1` with an OS error and release temporary descriptors. Separate pipe
+  read/write tasks can stream binary data while the child remains cancellable.
+  `std::os::spawn_io` wraps it; waiting does not close caller-owned pipe handles
+- `.child_pid(handle)` — the unreaped child's process id, for logging only;
+  it is not an ownership token for later raw PID signaling
 - `.child_try_wait(handle)` — the exit status if it has finished, **`-2` while it
-  is still running**, `-1` for an unknown handle. Three outcomes, so a poll loop
-  cannot confuse "not yet" with "gone". A finished child **keeps** its status, so
+  is still running**, `-1` for an unknown handle, signal exit or OS error.
+  A finished child **keeps** its status, so
   reading it twice gives the same answer and a later `.child_wait(...)` still
   works
 - `.child_wait(handle)` — block until it exits, then release the handle so the
   child is never left as a zombie. Returns the kept status when a poll already
-  saw it finish
+  saw it finish. The child remains available for concurrent polling/signaling
+  during the wait; unrelated children remain usable. Only one waiter can consume
+  a handle; a concurrent second waiter returns `-1`. An OS wait error retains
+  the handle for retry
 - `.child_kill(handle, signum)` — `0` means `SIGKILL`, which cannot be caught;
-  any other number is sent as given, so `15` asks politely and lets the child
-  run its own cleanup
+  positive signed-32-bit numbers are sent as given, so `15` requests termination.
+  Negative or wider numbers are rejected without signaling. Signaling is
+  serialized with reaping, and a reaped/consumed handle is never signaled.
+  These APIs supervise a direct child, not its process group or descendants
 
 Signals:
 
@@ -633,14 +665,21 @@ of an event loop, or between units of work.
 TCP sockets are integer handles:
 
 - `.tcp_listen(address)`, `.tcp_accept(handle)`, `.tcp_connect(address)`
+- `.tcp_connect_timeout(address, ms)` — connect to one numeric IPv4 or
+  bracketed IPv6 endpoint with a positive millisecond budget. Returns
+  `-1` on error; `.os_error_kind()` distinguishes timeout, refusal and
+  invalid inputs. It does not resolve host names or set later I/O deadlines.
 - `.tcp_read(handle)`, `.tcp_write(handle, text)`, `.tcp_close(handle)`
 - `.tcp_local_addr(handle)`, `.tcp_peer_addr(handle)`
 - `.tcp_set_timeout(handle, ms)` — without it, a read on a peer that stopped
   talking blocks until the peer goes away
 - `.tcp_set_nodelay(handle, enable)`
-- `.tcp_try_read(handle)` — returns empty when nothing has arrived **yet**,
-  which is not the same as the connection being closed; neither read form
-  distinguishes those, so a poll loop needs its own liveness signal
+- `.poll_read(handles, ms)` waits for readable sockets, EOF, or socket
+  errors. A negative budget waits until a watched socket is ready or all
+  watched handles are retired. Retired handles are never reported as ready.
+- `.tcp_try_read(handle)` — the text result is empty both when no data is
+  available yet and when the peer closed its write side. Use the binary
+  interface when the distinction matters.
 - `.tcp_shutdown(handle, how)` — half-close: `0` read, `1` write, `2` both.
   This is not `.tcp_close(...)`; shutting down the write side tells the peer no
   more data is coming while the read side stays open for its reply
@@ -653,12 +692,34 @@ UDP and name resolution:
 - `.dns_resolve(host)` — every address a name resolves to; an empty vector when
   it resolves to none, rather than a fault
 
+For binary protocols, use these byte operations (also exported from
+`std::os`). They never interpret a payload as text.
+
+- `.tcp_read_bytes(handle, count)` performs one read with a limit from 1 to
+  65,536 bytes. An empty result with `.os_error_kind() == 0` is stream EOF.
+  `.tcp_try_read_bytes(handle, count)` does not change the socket's blocking
+  mode; `.os_error_kind() == 11` means nothing is ready yet.
+- `.tcp_write_bytes(handle, bytes)` accepts at most 65,536 octets and
+  returns the count written. A short write leaves its suffix to the caller.
+  Negative means failure. Octets must be integers from 0 to 255.
+- `.tcp_try_write_bytes(handle, bytes, offset)` attempts one write of the
+  suffix starting at a byte offset in the same bounded vector. On Linux it
+  does not change the socket mode. Advance the offset by the returned count;
+  a would-block result is -1 with OS error kind 11 and requires no advance.
+- `.udp_recv_bytes(handle, limit)` consumes one datagram with a 1–65,536 byte
+  limit and no peer address. Zero bytes with no error is a valid empty packet.
+  An oversized datagram is consumed and reports invalid data (code 14);
+  no partial datagram is returned.
+- `.udp_send_bytes(handle, address, bytes)` sends one datagram and returns the
+  byte count or `-1`. Check `.os_error_kind()` before another hosted operation.
+
 Serving several connections at once:
 
-- `.poll_read(handles, timeout_ms)` — which of the given socket handles have data
-  ready, waiting up to `timeout_ms`; an empty result means the timeout expired,
-  and a negative timeout waits indefinitely. Unknown handles are ignored rather
-  than faulting
+- `.poll_read(handles, timeout_ms)` — which requested sockets are readable
+  or have pending EOF/error. It waits up to `timeout_ms`; negative waits
+  indefinitely. Unknown and retired handles are ignored. An empty result
+  can mean timeout or no live sockets; check the OS error slot for failure.
+  Closing a handle does not make a waiting poll return immediately.
 
 Without it, serving several connections means a thread per connection — which
 FOL can do with `[spn]`, and which stops scaling once the connections outnumber

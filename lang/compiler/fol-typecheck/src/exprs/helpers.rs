@@ -957,16 +957,10 @@ pub(crate) fn inline_body_block_scope(
         .iter()
         .flat_map(|syntax_id| resolved.references_at(*syntax_id))
     {
-        let Some(symbol_id) = reference.resolved else {
-            continue;
-        };
-        let Some(symbol) = resolved.symbol(symbol_id) else {
-            continue;
-        };
-        if symbol.source_unit != source_unit_id {
+        if reference.source_unit != source_unit_id {
             continue;
         }
-        let Some(body_scope_id) = direct_child_below_parent(symbol.scope) else {
+        let Some(body_scope_id) = direct_child_below_parent(reference.scope) else {
             continue;
         };
         if resolved
@@ -1208,13 +1202,15 @@ pub(crate) fn is_v1_assignable(
     expected: CheckedTypeId,
     actual: CheckedTypeId,
 ) -> Result<bool, TypecheckError> {
-    if actual == typed.builtin_types().never {
+    if expected == actual || actual == typed.builtin_types().never {
         return Ok(true);
     }
 
     let expected_apparent = apparent_type_id(typed, expected)?;
     let actual_apparent = apparent_type_id(typed, actual)?;
-    if expected == actual || expected_apparent == actual_apparent {
+    if actual_apparent == typed.builtin_types().never
+        || same_assignment_type(typed, expected, actual)?
+    {
         return Ok(true);
     }
 
@@ -1228,11 +1224,9 @@ pub(crate) fn is_v1_assignable(
             }) if actual_element == expected_element
         ),
         Some(CheckedType::Owned { inner }) if *inner == actual_apparent => true,
-        Some(CheckedType::Optional { inner }) => {
-            apparent_type_id(typed, *inner)? == actual_apparent
-        }
+        Some(CheckedType::Optional { inner }) => same_assignment_type(typed, *inner, actual)?,
         Some(CheckedType::Error { inner: Some(inner) }) => {
-            apparent_type_id(typed, *inner)? == actual_apparent
+            same_assignment_type(typed, *inner, actual)?
         }
         // Routine values are compatible on their callable SHAPE. Parameter
         // names and defaultedness are per-declaration metadata (they are
@@ -1258,6 +1252,81 @@ pub(crate) fn is_v1_assignable(
         }
         _ => false,
     })
+}
+
+pub(crate) fn nominal_aggregate(
+    typed: &TypedProgram,
+    mut type_id: CheckedTypeId,
+) -> Option<(SymbolId, &[CheckedTypeId])> {
+    let mut seen = BTreeSet::new();
+    loop {
+        match typed.type_table().get(type_id)? {
+            CheckedType::Owned { inner } | CheckedType::Borrowed { inner, .. } => type_id = *inner,
+            CheckedType::Declared {
+                kind: crate::DeclaredTypeKind::GenericParameter,
+                ..
+            } => return None,
+            CheckedType::Declared {
+                symbol, kind, args, ..
+            } => {
+                let underlying = typed.apparent_type_override(type_id).or_else(|| {
+                    typed
+                        .typed_symbol(*symbol)
+                        .and_then(|entry| entry.declared_type)
+                })?;
+                if *kind == crate::DeclaredTypeKind::Type
+                    && matches!(
+                        typed.type_table().get(underlying),
+                        Some(CheckedType::Record { .. } | CheckedType::Entry { .. })
+                    )
+                {
+                    return Some((*symbol, args));
+                }
+                if !seen.insert(type_id) {
+                    return None;
+                }
+                type_id = underlying;
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn same_assignment_type(
+    typed: &TypedProgram,
+    expected: CheckedTypeId,
+    actual: CheckedTypeId,
+) -> Result<bool, TypecheckError> {
+    fn compare(
+        typed: &TypedProgram,
+        expected: CheckedTypeId,
+        actual: CheckedTypeId,
+        active: &mut BTreeSet<(CheckedTypeId, CheckedTypeId)>,
+    ) -> Result<bool, TypecheckError> {
+        if expected == actual {
+            return Ok(true);
+        }
+        if let (Some((left, left_args)), Some((right, right_args))) = (
+            nominal_aggregate(typed, expected),
+            nominal_aggregate(typed, actual),
+        ) {
+            if left != right
+                || left_args.len() != right_args.len()
+                || !active.insert((expected, actual))
+            {
+                return Ok(false);
+            }
+            for (&a, &b) in left_args.iter().zip(right_args) {
+                if !compare(typed, a, b, active)? {
+                    return Ok(false);
+                }
+            }
+            active.remove(&(expected, actual));
+            return Ok(true);
+        }
+        Ok(apparent_type_id(typed, expected)? == apparent_type_id(typed, actual)?)
+    }
+    compare(typed, expected, actual, &mut BTreeSet::new())
 }
 
 pub(crate) fn describe_type(typed: &TypedProgram, type_id: CheckedTypeId) -> String {

@@ -212,6 +212,12 @@ pub(crate) fn lower_local_binding(
             recoverable_error_type: None,
         }))
     } else {
+        if matches!(
+            type_table.get(type_id),
+            Some(crate::LoweredType::Channel { .. })
+        ) {
+            cursor.push_instr(None, LoweredInstrKind::InitChannel { channel: local_id })?;
+        }
         Ok(Some(LoweredValue {
             local_id,
             type_id,

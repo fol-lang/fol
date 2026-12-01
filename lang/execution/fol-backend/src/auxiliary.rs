@@ -171,6 +171,8 @@ pub struct BackendAuxiliaryRustPlan {
     /// only job is to call the anchor and print what it read.
     entry_call: Option<BackendMainEntryCall>,
     final_rustc_argv: Vec<OsString>,
+    has_late_native_objects: bool,
+    bundled_static_archive: Option<(PathBuf, [u8; 32])>,
 }
 
 impl BackendAuxiliaryRustPlan {
@@ -187,9 +189,45 @@ impl BackendAuxiliaryRustPlan {
             crates,
             entry_call,
             final_rustc_argv,
+            has_late_native_objects: false,
+            bundled_static_archive: None,
         };
         plan.validate_structure_and_sources()?;
         Ok(plan)
+    }
+
+    pub fn with_late_native_objects(mut self, present: bool) -> Self {
+        self.has_late_native_objects = present;
+        self
+    }
+
+    pub(crate) fn has_late_native_objects(&self) -> bool {
+        self.has_late_native_objects
+    }
+
+    pub fn with_bundled_static_archive(
+        mut self,
+        source: PathBuf,
+        sha256: [u8; 32],
+    ) -> BackendResult<Self> {
+        if !self.machine_target.supports_freestanding_c_archive()
+            || self.entry_call.is_some()
+            || self.has_late_native_objects
+            || !self.final_rustc_argv.is_empty()
+            || self.bundled_static_archive.is_some()
+        {
+            return Err(invalid_plan(
+                "bundled static input requires a freestanding archive plan without executable link arguments",
+            ));
+        }
+        self.bundled_static_archive = Some((source, sha256));
+        Ok(self)
+    }
+
+    pub(crate) fn bundled_static_archive(&self) -> Option<(&Path, [u8; 32])> {
+        self.bundled_static_archive
+            .as_ref()
+            .map(|(path, sha256)| (path.as_path(), *sha256))
     }
 
     pub fn machine_target(&self) -> &ResolvedTarget {

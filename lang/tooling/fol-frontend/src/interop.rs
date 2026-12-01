@@ -72,7 +72,9 @@ pub(crate) fn prepare_h7_interop_for_selection(
             "selected C import artifact identity drifted from its authoritative graph",
         ));
     }
-    if !fol_interop::is_certified_interop_target(selection.target.as_str()) {
+    if !fol_interop::is_certified_interop_target(selection.target.as_str())
+        && !fol_interop::is_cortex_m_static_import_artifact(artifact)
+    {
         return Err(invalid_input(format!(
             "C import target '{}' is not certified; expected one of {}",
             selection.target,
@@ -159,14 +161,20 @@ pub(crate) fn prepare_h7_interop_for_selection(
     } else {
         None
     };
-    let backend_plan = fol_backend::BackendAuxiliaryRustPlan::try_new(
+    let mut backend_plan = fol_backend::BackendAuxiliaryRustPlan::try_new(
         selection.target.clone(),
         profile,
         vec![raw_crate, anchor_crate],
         entry_call,
         build.rustc_link_arguments().to_vec(),
     )
-    .map_err(backend_plan_error)?;
+    .map_err(backend_plan_error)?
+    .with_late_native_objects(build.has_late_native_objects());
+    if let Some((provider, sha256)) = build.bundled_archive() {
+        backend_plan = backend_plan
+            .with_bundled_static_archive(provider.to_path_buf(), sha256)
+            .map_err(backend_plan_error)?;
+    }
 
     Ok(Some(PreparedH7Interop {
         backend_plan,

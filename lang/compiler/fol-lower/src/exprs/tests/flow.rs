@@ -738,7 +738,7 @@ fn when_expression_lowering_keeps_branch_default_and_join_block_shape() {
             .blocks
             .get(crate::LoweredBlockId(1))
             .and_then(|block| block.terminator.clone()),
-        None
+        Some(LoweredTerminator::Return { value: None })
     );
     assert_eq!(routine.body_result, Some(crate::LoweredLocalId(5)));
 }
@@ -812,6 +812,39 @@ fn loop_condition_lowering_keeps_header_body_and_exit_blocks() {
             .and_then(|block| block.terminator.clone()),
         Some(LoweredTerminator::Return { .. })
     ));
+}
+
+#[test]
+fn unit_procedure_fallthrough_terminates_the_loop_exit_after_defers() {
+    let lowered = lower_fixture_workspace(
+        "pro[] observe(): non = { return; };\n\
+         pro[] run(flag: bol): non = {\n\
+             dfr { observe(); };\n\
+             loop(flag) { break; };\n\
+         };",
+    );
+    let routine = lowered
+        .entry_package()
+        .routine_decls
+        .values()
+        .find(|routine| routine.name == "run")
+        .expect("named unit procedure");
+    let exit = routine
+        .blocks
+        .get(crate::LoweredBlockId(3))
+        .expect("loop exit");
+    assert_eq!(
+        exit.terminator,
+        Some(LoweredTerminator::Return { value: None })
+    );
+    assert!(exit.instructions.iter().any(|id| matches!(
+        &routine
+            .instructions
+            .get(*id)
+            .expect("exit instruction")
+            .kind,
+        LoweredInstrKind::Call { .. }
+    )));
 }
 
 #[test]

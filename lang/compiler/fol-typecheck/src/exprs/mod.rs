@@ -1487,19 +1487,12 @@ fn type_node_with_expectation_inner(
                     }));
             Ok(TypedExpr::value(routine_type_id))
         }
-        AstNode::Block { statements, .. } => {
-            let block_context = inline_body_block_scope(
-                resolved,
-                context.source_unit_id,
-                context.scope_id,
-                statements,
-            )
-            .map(|scope_id| TypeContext {
-                scope_id,
-                ..context
-            })
-            .unwrap_or(context);
-            type_body(typed, resolved, block_context, statements)
+        AstNode::Block { syntax_id, statements } => {
+            if let Some(scope_id) = syntax_id.and_then(|id| resolved.scope_for_syntax(id)) {
+                type_body(typed, resolved, TypeContext { scope_id, ..context }, statements)
+            } else {
+                type_inline_body(typed, resolved, context, statements, false)
+            }
         }
         AstNode::Program { declarations } => type_body(typed, resolved, context, declarations),
         AstNode::When {
@@ -2407,7 +2400,7 @@ pub(crate) fn type_body(
     context: TypeContext,
     nodes: &[AstNode],
 ) -> Result<TypedExpr, TypecheckError> {
-    type_body_inner(typed, resolved, context, nodes, false)
+    type_body_inner(typed, resolved, context, nodes, false, true)
 }
 
 pub(crate) fn type_body_transferring_value(
@@ -2416,7 +2409,31 @@ pub(crate) fn type_body_transferring_value(
     context: TypeContext,
     nodes: &[AstNode],
 ) -> Result<TypedExpr, TypecheckError> {
-    type_body_inner(typed, resolved, context, nodes, true)
+    type_body_inner(typed, resolved, context, nodes, true, true)
+}
+
+pub(crate) fn type_inline_body(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    nodes: &[AstNode],
+    transfer_final_value: bool,
+) -> Result<TypedExpr, TypecheckError> {
+    let scope = inline_body_block_scope(resolved, context.source_unit_id, context.scope_id, nodes);
+    let body_context = scope
+        .map(|scope_id| TypeContext {
+            scope_id,
+            ..context
+        })
+        .unwrap_or(context);
+    type_body_inner(
+        typed,
+        resolved,
+        body_context,
+        nodes,
+        transfer_final_value,
+        scope.is_some(),
+    )
 }
 
 fn type_body_inner(
@@ -2425,6 +2442,7 @@ fn type_body_inner(
     context: TypeContext,
     nodes: &[AstNode],
     transfer_final_value: bool,
+    owns_scope: bool,
 ) -> Result<TypedExpr, TypecheckError> {
     // Non-lexical borrow lifetimes (Slice C): a borrow ends at its last use, not
     // at the end of its lexical scope. Precompute, per borrow-eligible binding,
@@ -2475,7 +2493,9 @@ fn type_body_inner(
                     "statement-position expression",
                 )?;
             }
-            typed.release_scope_borrows_dead_after(context.scope_id, stmt_index, &last_use);
+            if owns_scope {
+                typed.release_scope_borrows_dead_after(context.scope_id, stmt_index, &last_use);
+            }
         }
         if !transfer_final_value {
             if let Some((node, expr)) = pending_value {
@@ -2485,17 +2505,19 @@ fn type_body_inner(
         Ok(final_expr)
     })();
     let result = match result {
-        Ok(expr) if !expr.is_never(typed) => {
+        Ok(expr) if owns_scope && !expr.is_never(typed) => {
             helpers::reject_recoverable_eventuals_in_scope(typed, resolved, context.scope_id)
                 .map(|()| expr)
         }
         other => other,
     };
-    typed.release_borrows_in_scope(context.scope_id);
-    typed.release_mutex_guards_in_scope(context.scope_id);
-    typed.release_deferred_binding_uses_in_scope(context.scope_id);
-    typed.release_task_borrows_in_scope(context.scope_id);
-    typed.release_recoverable_eventual_obligations_in_scope(context.scope_id);
+    if owns_scope {
+        typed.release_borrows_in_scope(context.scope_id);
+        typed.release_mutex_guards_in_scope(context.scope_id);
+        typed.release_deferred_binding_uses_in_scope(context.scope_id);
+        typed.release_task_borrows_in_scope(context.scope_id);
+        typed.release_recoverable_eventual_obligations_in_scope(context.scope_id);
+    }
     result
 }
 

@@ -65,15 +65,15 @@ pub fn foreign_adapter_module_name(alias: &str) -> String {
 pub fn mangle_package_module_name(identity: &PackageIdentity) -> String {
     let name = sanitize_backend_ident(&identity.display_name);
     let tag = package_kind_tag(identity.source_kind);
-    // A local package is named by its directory, so two of them can share a
-    // basename -- `alpha/util` and `beta/util` both read as `util`. Every other
-    // kind is named from a registry, a URL, or the workspace itself, where the
-    // name is already unique. Their canonical roots cannot collide, so that is
-    // what keeps the two modules (and every symbol mangled through them) apart.
+    // Local basenames and package metadata names may repeat across roots.
     match identity.source_kind {
         PackageSourceKind::Local => format!(
             "pkg__{tag}__{name}__{:08x}",
             crate::identity::fnv1a64(identity.canonical_root.as_bytes()) as u32
+        ),
+        PackageSourceKind::Package => format!(
+            "pkg__{tag}__{name}__{:016x}",
+            crate::identity::fnv1a64(identity.canonical_root.as_bytes())
         ),
         _ => format!("pkg__{tag}__{name}"),
     }
@@ -197,6 +197,24 @@ mod tests {
                 None
             ),
             "l__pkg__entry__shared__r0__l1__tmp"
+        );
+    }
+
+    #[test]
+    fn same_display_name_packages_receive_distinct_modules_and_symbols() {
+        let east = package_identity("provider", PackageSourceKind::Package, "/store/east");
+        let west = package_identity("provider", PackageSourceKind::Package, "/store/west");
+        assert_ne!(
+            mangle_package_module_name(&east),
+            mangle_package_module_name(&west)
+        );
+        assert_ne!(
+            mangle_routine_name(&east, LoweredRoutineId(0), "value"),
+            mangle_routine_name(&west, LoweredRoutineId(0), "value")
+        );
+        assert_ne!(
+            mangle_type_name(&east, LoweredTypeId(0), "Value"),
+            mangle_type_name(&west, LoweredTypeId(0), "Value")
         );
     }
 }

@@ -8,6 +8,48 @@ struct TimedOutput {
     timed_out: bool,
 }
 
+#[test]
+fn process_pipes_compile_and_preserve_binary_data() {
+    let source = r#"
+use std: pkg = {"std"};
+pro[] main(): int = {
+    var input: vec[int] = std::fs::pipe();
+    var link: vec[int] = .pipe_open();
+    var output: vec[int] = .pipe_open();
+    var args: vec[str] = {};
+    var first_streams: vec[int] = { input[0], link[1], 0 - 1 };
+    var second_streams: vec[int] = { link[0], output[1], 0 - 1 };
+    var first: int = std::os::spawn_io("cat", args, first_streams);
+    var second: int = .child_spawn_io("cat", args, second_streams);
+    assert first > 0 and second > 0 and first != second;
+    .file_close(input[0]); .file_close(link[0]); .file_close(link[1]); .file_close(output[1]);
+    var bytes: vec[int] = { 0, 255, 206, 187, 10 };
+    assert .file_write(input[1], bytes) == 5;
+    assert .file_close(input[1]) == 0;
+    var[mut] result: vec[int] = {};
+    var[mut] reading: bol = true;
+    loop (reading) {
+        var part: vec[int] = .file_read(output[0], 3);
+        assert .os_error_kind() == 0;
+        if (.len(part) == 0) { reading = false; } else {
+            each (value in part) { result.push(value); };
+        };
+    };
+    assert .len(result) == 5;
+    assert result[0] == 0 and result[1] == 255 and result[2] == 206 and result[3] == 187 and result[4] == 10;
+    assert .child_wait(first) == 0 and .child_wait(second) == 0;
+    assert .file_close(output[0]) == 0;
+    var invalid: vec[int] = { 0 - 2, 0, 0 };
+    assert .child_spawn_io("cat", args, invalid) == 0 - 1;
+    assert .os_error_kind() == 13;
+    .write("pipes-ok\n");
+    return 0;
+};
+"#;
+    let root = write_hosted_app("process_pipes_compile", source);
+    assert_successful_stdout(&root, "pipes-ok\n");
+}
+
 fn strip_ansi(value: &str) -> String {
     let mut stripped = String::with_capacity(value.len());
     let mut chars = value.chars().peekable();
@@ -26,6 +68,117 @@ fn strip_ansi(value: &str) -> String {
     }
 
     stripped
+}
+
+#[test]
+fn string_byte_observation_preserves_order_and_large_scans() {
+    let source = r#"
+use std: pkg = {"std"};
+pro text(): str = { .write("text\n"); return "aλ"; };
+pro index(): int = { .write("index\n"); return 1; };
+pro[] main(): int = {
+    assert .str_byte(text(), index()) == 206;
+    assert .str_byte("aλ", 2) == 187;
+    assert .str_byte("aλ", 3) == 0 - 1;
+    assert .str_byte("aλ", 0 - 1) == 0 - 1;
+    assert std::hash::fnv1a("hello") == 1335831723;
+    var[mut] data: str = "a";
+    var[mut] i: int = 0;
+    loop (i < 20) { data = data + data; i = i + 1; };
+    var[mut] sum: int = 0;
+    i = 0;
+    loop (i < .len(data)) { sum = sum + .str_byte(data, i); i = i + 1; };
+    assert sum == 101711872;
+    assert .len(data) == 1048576;
+    .write("byte-scan-ok\n");
+    return 0;
+};
+"#;
+    let root = write_hosted_app("string_byte_observation", source);
+    assert_successful_stdout(&root, "text\nindex\nbyte-scan-ok\n");
+}
+
+#[test]
+fn mutex_scope_survives_branches_at_runtime() {
+    let source = r#"
+use std: pkg = {"std"};
+typ State: rec = { value: int; };
+pro work(state: mux[State], flag: bol): int = {
+    state.lock();
+    state.value = 1;
+    if (flag) { state.value = state.value + 2; } else { state.value = state.value + 3; };
+    if (flag) { };
+    var n: int = when(flag) { is true -> 4; * -> 5; };
+    state.value = state.value + n;
+    when(flag) { case(true) { state.value = state.value + 10; } * { } };
+    state.unlock();
+    var[mut,bor] guard: State = ([bor]state).lock();
+    if (flag) { guard.value = guard.value + 1; };
+    var result: int = guard.value;
+    [end]guard;
+    return result;
+};
+pro local(state: mux[State], flag: bol): int = {
+    if (flag) { state.lock(); state.value = 11; } else { state.lock(); state.value = 22; };
+    state.lock();
+    var result: int = state.value;
+    state.unlock();
+    return result;
+};
+pro[] main(): int = {
+    assert work({ value = 0 }, true) == 18;
+    assert work({ value = 0 }, false) == 9;
+    assert local({ value = 0 }, true) == 11;
+    assert local({ value = 0 }, false) == 22;
+    .write("mutex-scopes-ok\n");
+    return 0;
+};
+"#;
+    let root = write_hosted_app("mutex_scopes", source);
+    assert_successful_stdout(&root, "mutex-scopes-ok\n");
+}
+
+#[test]
+fn core_bitwise_runtime_needs_no_hosted_dependency() {
+    let source = r#"
+fun[] main(): int = {
+    assert .bit_and(240, 60) == 48;
+    assert .bit_or(240, 60) == 252;
+    assert .bit_xor(240, 60) == 204;
+    assert .bit_not(0) == -1;
+    assert .shl(1, 63) == -9223372036854775808;
+    assert .shr(-8, 2) == -2;
+    assert .rotl(1, -1) == -9223372036854775808;
+    assert .rotr(-9223372036854775808, 63) == 1;
+    assert .pop_count(-1) == 64;
+    assert .clz(0) == 64;
+    assert .ctz(0) == 64;
+    return 0;
+};
+"#;
+    for model in ["core", "memo"] {
+        let root = write_hosted_app(&format!("core_bitwise_{model}"), source);
+        let build_path = root.join("build.fol");
+        let build_source = std::fs::read_to_string(&build_path).unwrap();
+        let build_source = build_source
+            .lines()
+            .filter(|line| !line.contains("build.add_dep"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace("fol_model = \"memo\"", &format!("fol_model = \"{model}\""));
+        std::fs::write(build_path, build_source).unwrap();
+        let build = assert_build_succeeds(&root);
+        let binary = built_binary_path(&build);
+        let run = run_with_timeout(&binary, Duration::from_secs(5));
+        assert!(!run.timed_out);
+        assert!(
+            run.output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.output.stderr)
+        );
+        assert!(run.output.stdout.is_empty());
+        assert!(run.output.stderr.is_empty());
+    }
 }
 
 fn write_hosted_app(name: &str, source: &str) -> crate::fixture::TempFixture {
@@ -249,6 +402,30 @@ fn blocking_select_completes_when_every_channel_is_closed() {
 }
 
 #[test]
+fn loop_local_channel_endpoints_are_fresh_in_the_built_program() {
+    let root = write_hosted_app(
+        "v3_loop_local_channel_endpoints",
+        "use std: pkg = {\"std\"};\n\
+             pro[] main(): int = {\n\
+                 var[mut] n: int = 0;\n\
+                 var[mut] result: int = 0;\n\
+                 loop(n < 3) {\n\
+                     var inbox: chn[int];\n\
+                     var sender: chn[tx, int] = inbox[tx];\n\
+                     var receiver: chn[rx, int] = inbox[rx];\n\
+                     var sent: err[int] = n + 4 | sender;\n\
+                     when (sent) { on (unsent) { return 1; } * {} };\n\
+                     result = result * 10 + receiver[rx][];\n\
+                     n = n + 1;\n\
+                 };\n\
+                 return std::io::echo_int(result);\n\
+             };\n",
+    );
+    assert_successful_stdout(&root, "456\n");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
 fn simultaneously_ready_select_arms_prefer_source_order() {
     let root = write_hosted_app(
         "v3_select_source_order",
@@ -268,6 +445,117 @@ fn simultaneously_ready_select_arms_prefer_source_order() {
     );
     assert_successful_stdout(&root, "19\n");
     std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn select_preserves_nested_and_sibling_branch_scopes() {
+    let root = write_hosted_app(
+        "v3_select_nested_scopes",
+        r#"
+use std: pkg = {"std"};
+pro[] main(): int = {
+    var first: chn[int];
+    var second: chn[int];
+    var empty: chn[int];
+    var sent_first: err[int] = 19 | first[tx];
+    var sent_second: err[int] = 23 | second[tx];
+    var[mut] seen: int = 0;
+    loop (seen == 0) {
+        if (seen == 0) {
+            select {
+                when first as value { seen = value; }
+                * { seen = 1; }
+            };
+            select {
+                when second as value { seen = seen + value; }
+                * { seen = 2; }
+            };
+            select {
+                when empty as value { seen = value; }
+                * {
+                    var extra: int = 3;
+                    seen = seen + extra;
+                }
+            };
+        };
+    };
+    return std::io::echo_int(seen);
+};
+"#,
+    );
+    assert_successful_stdout(&root, "45\n");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn sender_in_nested_records_keeps_transport_without_rust_comparison_derives() {
+    let root = write_hosted_app(
+        "v3_nested_sender_record",
+        r#"
+use std: pkg = {"std"};
+typ Mailbox: rec = {outbox: chn[tx,int]};
+typ Connection: rec = {tag: str, mailbox: Mailbox};
+
+pro[] main(): int = {
+    var channel: chn[int];
+    var sender: chn[tx,int] = channel[tx];
+    var model: Connection = {tag = "test", mailbox = {outbox = [mov]sender}};
+    var wire: chn[tx,int] = [cln]model.mailbox.outbox;
+    var sent: err[int] = 42 | wire;
+    when (sent) { on (unsent) { return 65; } * {} };
+    var[mut] observed: int = 0;
+    select { when channel as value { observed = value; } * {} };
+    assert observed == 42;
+    .write("nested-sender-ok\n");
+    return 0;
+};
+"#,
+    );
+    assert_successful_stdout(&root, "nested-sender-ok\n");
+}
+
+#[test]
+fn projected_receiver_borrows_mutate_the_original_place() {
+    let root = write_hosted_app(
+        "v3_projected_receiver",
+        r#"
+use std: pkg = {"std"};
+typ Counter: rec = {count: int};
+typ Holder: rec = {slot: Counter, amount: int};
+typ Tree: rec = {leaf: Holder};
+
+pro (Counter[mut,bor])set(value: int): non = {
+    self.count = value;
+    return;
+};
+pro (Counter[mut,bor])add(value: int): int = {
+    self.count = self.count + value;
+    return self.count;
+};
+fun (Counter[bor])get(): int = { return self.count; };
+
+pro (Tree[mut,bor])advance(): int = {
+    self.leaf.slot.set(self.leaf.amount);
+    return self.leaf.slot.add(self.leaf.slot.get());
+};
+
+pro[] main(): int = {
+    var[mut] direct: Counter = {count = 1};
+    var[mut] owner: Tree = {leaf = {slot = {count = 1}, amount = 4}};
+    direct.set(9);
+    assert direct.count == 9;
+    assert owner.advance() == 8;
+    assert owner.leaf.slot.count == 8;
+    var[mut,bor] field: Counter = [mut,bor]owner.leaf.slot;
+    field.set(12);
+    [end]field;
+    assert owner.leaf.slot.get() == 12;
+    .write("projected-receiver-ok\n");
+    return 0;
+};
+"#,
+    );
+    assert_successful_stdout(&root, "projected-receiver-ok\n");
 }
 
 #[test]

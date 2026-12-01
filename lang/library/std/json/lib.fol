@@ -30,35 +30,33 @@ con COMMA: str = ",";
 con COLON: str = ":";
 
 fun[exp] escape(text: str): str = {
-    var[mut] out: str = "";
-    var[mut] i: int = 0;
-    var total: int = .len(text);
-    loop (i < total) {
-        var byte: int = .str_byte(text, i);
-        if (byte == 34) {
-            out = out + BACKSLASH + QUOTE;
+    var[mut] out: vec[int] = {};
+    var source: vec[int] = .str_bytes(text);
+    var hex: vec[int] = .str_bytes("0123456789ABCDEF");
+    each (byte in source) {
+        if (byte == 34 or byte == 92) {
+            out.push(92);
+            out.push(byte);
         } else {
-            if (byte == 92) {
-                out = out + BACKSLASH + BACKSLASH;
-            } else {
-                if (byte == 10) {
-                    out = out + BACKSLASH + "n";
-                } else {
-                    if (byte == 13) {
-                        out = out + BACKSLASH + "r";
-                    } else {
-                        if (byte == 9) {
-                            out = out + BACKSLASH + "t";
-                        } else {
-                            out = out + .byte_to_str(byte);
-                        };
-                    };
+            if (byte < 32) {
+                var[mut] code: int = 117;
+                if (byte == 10) { code = 110; };
+                if (byte == 13) { code = 114; };
+                if (byte == 9) { code = 116; };
+                out.push(92);
+                out.push(code);
+                if (code == 117) {
+                    out.push(48);
+                    out.push(48);
+                    out.push(hex[byte / 16]);
+                    out.push(hex[byte % 16]);
                 };
+            } else {
+                out.push(byte);
             };
         };
-        i = i + 1;
     };
-    return out;
+    return .str_from_bytes(out);
 };
 
 // `\uXXXX` is decoded for the Basic Multilingual Plane. Surrogate pairs are

@@ -26,7 +26,13 @@
         rustToolchain = pkgs.rust-bin.stable.${rustVersion}.default.override {
           extensions = [ "rust-src" "rustfmt" "clippy" ];
           # Release binaries are static musl so one artifact runs on any Linux.
-          targets = [ "x86_64-unknown-linux-musl" "aarch64-unknown-linux-musl" ];
+          targets = [
+            "x86_64-unknown-linux-musl"
+            "aarch64-unknown-linux-musl"
+            "thumbv7em-none-eabi"
+            "riscv64gc-unknown-none-elf"
+            "wasm32-unknown-unknown"
+          ];
         };
 
         # fol-editor regenerates the grammar with this CLI and then asserts

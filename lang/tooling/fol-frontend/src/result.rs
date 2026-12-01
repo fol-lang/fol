@@ -7,6 +7,10 @@ pub enum FrontendArtifactKind {
     BuildRoot,
     CacheRoot,
     Binary,
+    FirmwareImage,
+    WasmModule,
+    WasmAbi,
+    LinkMap,
     /// A `.a`/`.lib` static archive.
     StaticLibrary,
     /// A `.so`/`.dylib`/`.dll` shared library.
@@ -40,6 +44,10 @@ impl FrontendArtifactKind {
             Self::BuildRoot => "build-root",
             Self::CacheRoot => "cache-root",
             Self::Binary => "binary",
+            Self::FirmwareImage => "firmware-image",
+            Self::WasmModule => "wasm-module",
+            Self::WasmAbi => "wasm-abi",
+            Self::LinkMap => "link-map",
             Self::ReleaseArchive => "release-archive",
             Self::StaticLibrary => "static-library",
             Self::SharedLibrary => "shared-library",

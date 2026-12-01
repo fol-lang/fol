@@ -82,7 +82,10 @@ impl Engine {
     /// whose kernel type is `k`, with its range proofs, when it fits.
     pub fn width_literal(&mut self, k: NameId, negative: bool, magnitude: u128) -> Option<ExprId> {
         let w = self.n.width(k)?;
-        if !w.int.accepts_constant(negative, magnitude) {
+        if !w
+            .int
+            .accepts_constant_for(negative, magnitude, self.pointer_width)
+        {
             return None;
         }
         let x = self.int_term(negative, magnitude);

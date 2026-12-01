@@ -244,7 +244,20 @@ fn a_changed_fact_base_is_rechecked_not_replayed() {
     assert!(first.is_ok(), "{:#?}", messages(&first));
     let second = run_path(&file, &opts);
     assert!(second.is_ok());
-    assert_eq!(second.theorems().filter(|v| v.cached).count(), 2);
+    assert!(second.theorems().all(|v| v.accepted));
+    let cached: Vec<_> = second.theorems().filter(|v| v.cached).collect();
+    assert_eq!(cached.len(), 1);
+    assert!(cached[0].path.ends_with("::carl"));
+    let absence = second
+        .theorems()
+        .find(|v| v.path.ends_with("::not_reverse"))
+        .unwrap();
+    assert!(
+        !absence.cached,
+        "closed-world auxiliary declarations must be regenerated"
+    );
+    assert!(absence.axioms.is_empty());
+    second.session.as_ref().unwrap().recheck_fresh().unwrap();
 
     let source = std::fs::read_to_string(&file).expect("reads");
     let changed = source.replace("{ \"bob\", \"carl\" }", "{ \"bob\", \"dora\" }");

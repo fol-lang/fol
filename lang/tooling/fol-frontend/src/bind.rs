@@ -17,6 +17,13 @@ pub fn bind_c_command(
 ) -> FrontendResult<FrontendCommandResult> {
     let package_root = &config.working_directory;
     let target = resolve_target(command.target.as_deref(), config)?;
+    if target.rust_target_triple() == fol_interop::CORTEX_M_STATIC_IMPORT_TARGET
+        && command.host_system_headers
+    {
+        return Err(invalid(
+            "Cortex-M imports require explicit include roots instead of host system headers",
+        ));
+    }
     let provider_kind = fol_package::BuildCImportProviderKind::parse(&command.provider_kind)
         .ok_or_else(|| {
             invalid(format!(

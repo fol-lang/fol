@@ -81,7 +81,9 @@ impl NativeArtifactDefinition {
             NativeArtifactKind::Header => self.name.clone(),
             NativeArtifactKind::Object => match target.object_format() {
                 fol_types::ObjectFormat::Pe => format!("{}.obj", self.name),
-                fol_types::ObjectFormat::Elf | fol_types::ObjectFormat::MachO => {
+                fol_types::ObjectFormat::Elf
+                | fol_types::ObjectFormat::MachO
+                | fol_types::ObjectFormat::Wasm => {
                     format!("{}.o", self.name)
                 }
             },

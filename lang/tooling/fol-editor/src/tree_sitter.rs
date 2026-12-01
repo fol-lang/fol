@@ -428,15 +428,83 @@ mod tests {
         fol_testkit::TempFixture::new(&format!("fol_editor_tree_query_{label}"))
     }
 
-    fn build_bundle_root(label: &str) -> fol_testkit::TempFixture {
-        let root = temp_root(label);
-        crate::editor_tree_generate_bundle(&root).expect("tree bundle generation should succeed");
-        root
+    /// The generated bundle, the tree-sitter cache, and the parser library
+    /// every test in this module reads: the grammar is generated and its parser
+    /// compiled once per process, and the CLI then loads that library.
+    struct SharedBundle {
+        bundle: fol_testkit::TempFixture,
+        cache: fol_testkit::TempFixture,
+        library: PathBuf,
     }
 
-    fn tree_sitter_cache_root(label: &str) -> fol_testkit::TempFixture {
-        let root = temp_root(&format!("cache_{label}"));
-        std::fs::create_dir_all(&root).expect("tree-sitter cache root should be created");
+    fn shared_bundle() -> &'static SharedBundle {
+        static SHARED: std::sync::OnceLock<SharedBundle> = std::sync::OnceLock::new();
+        SHARED.get_or_init(|| {
+            let bundle = temp_root("shared_bundle");
+            crate::editor_tree_generate_bundle(&bundle)
+                .expect("tree bundle generation should succeed");
+            let cache = temp_root("shared_cache");
+            std::fs::create_dir_all(&cache).expect("tree-sitter cache root should be created");
+            let warm = scratch_root("shared_warm");
+            let source = warm.join("warm.fol");
+            std::fs::write(&source, "var warm: int = 1;\n")
+                .expect("warm-up source should be written");
+            let output = Command::new("tree-sitter")
+                .env("XDG_CACHE_HOME", &cache)
+                .arg("parse")
+                .arg("--grammar-path")
+                .arg(&bundle)
+                .arg(&source)
+                .output()
+                .expect("tree-sitter parse should run");
+            assert!(
+                output.status.success(),
+                "tree-sitter should compile the generated parser:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let library = cache.join("tree-sitter/lib/fol.so");
+            assert!(
+                library.is_file(),
+                "tree-sitter should leave the compiled parser at '{}'",
+                library.display()
+            );
+            SharedBundle {
+                bundle,
+                cache,
+                library,
+            }
+        })
+    }
+
+    /// The CLI arguments that load the shared parser library compiled from
+    /// `bundle_root`.
+    fn shared_parser_args(bundle_root: &Path) -> [&'static std::ffi::OsStr; 4] {
+        let shared = shared_bundle();
+        assert_eq!(
+            bundle_root,
+            shared.bundle.path(),
+            "the shared parser library is compiled from the shared bundle"
+        );
+        [
+            std::ffi::OsStr::new("--lib-path"),
+            shared.library.as_os_str(),
+            std::ffi::OsStr::new("--lang-name"),
+            std::ffi::OsStr::new("fol"),
+        ]
+    }
+
+    fn shared_bundle_root() -> &'static Path {
+        shared_bundle().bundle.path()
+    }
+
+    fn shared_cache_root() -> &'static Path {
+        shared_bundle().cache.path()
+    }
+
+    /// A test's own directory for the sources it writes.
+    fn scratch_root(label: &str) -> fol_testkit::TempFixture {
+        let root = temp_root(&format!("scratch_{label}"));
+        std::fs::create_dir_all(&root).expect("scratch root should be created");
         root
     }
 
@@ -469,18 +537,14 @@ mod tests {
         query_path: &Path,
         source_path: &Path,
     ) -> std::process::Output {
-        let cache_root = tree_sitter_cache_root("query");
-        let output = Command::new("tree-sitter")
-            .env("XDG_CACHE_HOME", &cache_root)
+        Command::new("tree-sitter")
+            .env("XDG_CACHE_HOME", shared_cache_root())
             .arg("query")
-            .arg("--grammar-path")
-            .arg(bundle_root)
+            .args(shared_parser_args(bundle_root))
             .arg(query_path)
             .arg(source_path)
             .output()
-            .expect("tree-sitter query should run");
-        std::fs::remove_dir_all(cache_root).ok();
-        output
+            .expect("tree-sitter query should run")
     }
 
     fn run_tree_sitter_parse(
@@ -491,8 +555,7 @@ mod tests {
         Command::new("tree-sitter")
             .env("XDG_CACHE_HOME", cache_root)
             .arg("parse")
-            .arg("--grammar-path")
-            .arg(bundle_root)
+            .args(shared_parser_args(bundle_root))
             .arg(source_path)
             .output()
             .expect("tree-sitter parse should run")
@@ -507,8 +570,7 @@ mod tests {
             .env("XDG_CACHE_HOME", cache_root)
             .arg("parse")
             .arg("--quiet")
-            .arg("--grammar-path")
-            .arg(bundle_root)
+            .args(shared_parser_args(bundle_root))
             .args(source_paths)
             .output()
             .expect("tree-sitter multi-file parse should run")
@@ -518,6 +580,7 @@ mod tests {
         Command::new("tree-sitter")
             .env("XDG_CACHE_HOME", cache_root)
             .arg("test")
+            .args(shared_parser_args(bundle_root))
             .current_dir(bundle_root)
             .output()
             .expect("tree-sitter corpus test should run")
@@ -1487,8 +1550,9 @@ mod tests {
 
     #[test]
     fn dedicated_v3_corpus_sources_parse_without_error_nodes() {
-        let root = build_bundle_root("dedicated_v3_corpus");
-        let cache = tree_sitter_cache_root("dedicated_v3_corpus");
+        let root = shared_bundle_root();
+        let cache = shared_cache_root();
+        let scratch = scratch_root("dedicated_v3_corpus");
 
         for name in [
             "v3_ownership",
@@ -1514,11 +1578,11 @@ mod tests {
             let source = case
                 .program_source()
                 .unwrap_or_else(|| panic!("V3 corpus '{name}' should be a complete corpus case"));
-            let path = root.join(format!("{name}.fol"));
+            let path = scratch.join(format!("{name}.fol"));
             std::fs::write(&path, source)
                 .unwrap_or_else(|error| panic!("failed to write V3 corpus '{name}': {error}"));
 
-            let output = run_tree_sitter_parse(&root, &cache, &path);
+            let output = run_tree_sitter_parse(root, cache, &path);
             let stdout = String::from_utf8_lossy(&output.stdout);
             assert!(
                 output.status.success() && !stdout.contains("(ERROR"),
@@ -1527,16 +1591,13 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
-        std::fs::remove_dir_all(cache).ok();
     }
 
     #[test]
     fn generated_bundle_executes_real_tree_sitter_corpus_cases() {
-        let root = build_bundle_root("external_corpus");
-        let cache = tree_sitter_cache_root("external_corpus");
-        let output = run_tree_sitter_test(&root, &cache);
+        let root = shared_bundle_root();
+        let cache = shared_cache_root();
+        let output = run_tree_sitter_test(root, cache);
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         let case_count = fol_tree_sitter_corpus()
@@ -1554,9 +1615,6 @@ mod tests {
             )),
             "external tree-sitter corpus test did not execute every registered case:\n{stdout}"
         );
-
-        std::fs::remove_dir_all(root).ok();
-        std::fs::remove_dir_all(cache).ok();
     }
 
     #[test]
@@ -1581,9 +1639,9 @@ mod tests {
 
     #[test]
     fn generated_bundle_highlight_query_validates_against_tree_sitter() {
-        let root = build_bundle_root("valid");
+        let root = shared_bundle_root();
         let output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/fixtures/logtiny/src/log.fol"),
         );
@@ -1597,15 +1655,13 @@ mod tests {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(stdout.contains("function"));
         assert!(stdout.contains("attribute"));
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn generated_bundle_highlights_owned_allocation_declaration_heads() {
-        let root = build_bundle_root("owned_allocation_declaration_heads");
+        let root = shared_bundle_root();
         let output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("examples/mem_linked_list_m1/src/main.fol"),
         );
@@ -1627,13 +1683,11 @@ mod tests {
             owned_declarations, 2,
             "both owned allocation declarations should capture '@var' as a keyword:\n{stdout}"
         );
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn generated_bundle_highlights_nested_v3_type_operands() {
-        let root = build_bundle_root("nested_v3_type_operands");
+        let root = shared_bundle_root();
         let query = root.join("queries/fol/highlights.scm");
         let cases = [
             (
@@ -1655,7 +1709,7 @@ mod tests {
         ];
 
         for (relative, expected) in cases {
-            let output = run_tree_sitter_query(&root, &query, &repo_root().join(relative));
+            let output = run_tree_sitter_query(root, &query, &repo_root().join(relative));
             assert!(
                 output.status.success(),
                 "tree-sitter highlight query failed for '{relative}':\nstdout:\n{}\nstderr:\n{}",
@@ -1668,14 +1722,13 @@ mod tests {
                 "fixture '{relative}' lost exact nested V3 capture '{expected}':\n{stdout}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn generated_bundle_highlights_recursive_v3_type_operands_exactly() {
-        let root = build_bundle_root("recursive_v3_type_operands");
-        let source = root.join("recursive_v3_type_operands.fol");
+        let root = shared_bundle_root();
+        let scratch = scratch_root("recursive_v3_type_operands");
+        let source = scratch.join("recursive_v3_type_operands.fol");
         std::fs::write(
             &source,
             concat!(
@@ -1695,8 +1748,7 @@ mod tests {
         )
         .expect("recursive V3 type fixture should be writable");
 
-        let output =
-            run_tree_sitter_query(&root, &root.join("queries/fol/highlights.scm"), &source);
+        let output = run_tree_sitter_query(root, &root.join("queries/fol/highlights.scm"), &source);
         assert!(
             output.status.success(),
             "tree-sitter highlight query failed for recursive V3 types:\nstdout:\n{}\nstderr:\n{}",
@@ -1727,15 +1779,13 @@ mod tests {
                 "recursive V3 operand should have one exact '{exact}' capture:\n{stdout}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn generated_bundle_locals_query_captures_real_example_bindings_and_methods() {
-        let root = build_bundle_root("locals_real_examples");
+        let root = shared_bundle_root();
         let output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/locals.scm"),
             &repo_root().join("examples/core_records/src/main.fol"),
         );
@@ -1751,8 +1801,6 @@ mod tests {
         assert!(stdout.contains("local.definition.method"));
         assert!(stdout.contains("local.definition.function"));
         assert!(stdout.contains("local.definition"));
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
@@ -1779,7 +1827,7 @@ mod tests {
 
     #[test]
     fn generated_bundle_locals_query_scopes_v3_parameters_and_select_binders() {
-        let root = build_bundle_root("v3_parameter_and_select_scopes");
+        let root = shared_bundle_root();
         let cases = [
             (
                 "examples/proc_mutex_m3/src/main.fol",
@@ -1806,7 +1854,7 @@ mod tests {
 
         for (relative, expected_scopes) in cases {
             let output = run_tree_sitter_query(
-                &root,
+                root,
                 &root.join("queries/fol/locals.scm"),
                 &repo_root().join(relative),
             );
@@ -1824,15 +1872,13 @@ mod tests {
                 );
             }
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn generated_bundle_symbols_query_captures_real_example_symbols() {
-        let root = build_bundle_root("symbols_real_examples");
+        let root = shared_bundle_root();
         let output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/symbols.scm"),
             &repo_root().join("examples/core_records/src/main.fol"),
         );
@@ -1848,13 +1894,11 @@ mod tests {
         assert!(stdout.contains("symbol.method"));
         assert!(stdout.contains("symbol.function"));
         assert!(stdout.contains("symbol.variable"));
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn generated_bundle_queries_structure_channel_loop_iteration_binders() {
-        let root = build_bundle_root("channel_loop_iteration_binder");
+        let root = shared_bundle_root();
         let source = repo_root().join("examples/proc_channel_loop_m2/src/main.fol");
 
         for (query_name, capture, text) in [
@@ -1864,7 +1908,7 @@ mod tests {
             ("symbols", "symbol.variable", "value"),
         ] {
             let output = run_tree_sitter_query(
-                &root,
+                root,
                 &root.join(format!("queries/fol/{query_name}.scm")),
                 &source,
             );
@@ -1882,15 +1926,13 @@ mod tests {
                 "channel loop query '{query_name}' lost {capture} capture for '{text}':\n{stdout}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn generated_bundle_locals_query_captures_v2_generic_example_bindings() {
-        let root = build_bundle_root("locals_v2_generic_example");
+        let root = shared_bundle_root();
         let output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/locals.scm"),
             &repo_root().join("examples/generic_routine_pair_m1/src/main.fol"),
         );
@@ -1915,15 +1957,13 @@ mod tests {
                 "V2 generic example locals query lost capture '{needle}':\n{stdout}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn generated_bundle_symbols_query_captures_v2_standards_example_symbols() {
-        let root = build_bundle_root("symbols_v2_standards_example");
+        let root = shared_bundle_root();
         let output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/symbols.scm"),
             &repo_root().join("examples/standards_protocol_pair_m2/src/main.fol"),
         );
@@ -1948,14 +1988,13 @@ mod tests {
                 "V2 standards example symbols query lost capture '{needle}':\n{stdout}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn generated_bundle_v2_malformed_syntax_keeps_locals_and_symbols_sane() {
-        let root = build_bundle_root("malformed_v2_locals_symbols");
-        let source = root.join("fixtures/malformed_v2.fol");
+        let root = shared_bundle_root();
+        let scratch = scratch_root("malformed_v2_locals_symbols");
+        let source = scratch.join("fixtures/malformed_v2.fol");
         std::fs::create_dir_all(source.parent().expect("fixture parent should exist")).unwrap();
         std::fs::write(
             &source,
@@ -1972,7 +2011,7 @@ mod tests {
 
         for query_name in ["locals", "symbols"] {
             let output = run_tree_sitter_query(
-                &root,
+                root,
                 &root.join(format!("queries/fol/{query_name}.scm")),
                 &source,
             );
@@ -1988,8 +2027,6 @@ mod tests {
                 "tree-sitter {query_name} query should stay sane on malformed V2 syntax:\n{stdout}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
@@ -2018,9 +2055,9 @@ mod tests {
 
     #[test]
     fn generated_bundle_highlights_keep_build_file_model_declarations_queryable() {
-        let root = build_bundle_root("model_build_file");
+        let root = shared_bundle_root();
         let output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("examples/mixed_models_workspace/build.fol"),
         );
@@ -2036,19 +2073,17 @@ mod tests {
         assert!(stdout.contains("memo"));
         assert!(stdout.contains("std"));
         assert!(stdout.contains("property"));
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn generated_bundle_highlights_keep_real_bundled_std_import_examples_queryable() {
-        let root = build_bundle_root("std_import_examples");
+        let root = shared_bundle_root();
         for relative in [
             "examples/std_bundled_fmt/src/main.fol",
             "examples/std_alias_pkg/src/main.fol",
         ] {
             let output = run_tree_sitter_query(
-                &root,
+                root,
                 &root.join("queries/fol/highlights.scm"),
                 &repo_root().join(relative),
             );
@@ -2074,18 +2109,17 @@ mod tests {
                 stdout
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn invalid_highlight_query_node_references_fail_bundle_validation() {
-        let root = build_bundle_root("invalid");
-        let query_path = root.join("queries/fol/highlights.scm");
+        let root = shared_bundle_root();
+        let scratch = scratch_root("invalid_highlights");
+        let query_path = scratch.join("highlights.scm");
         std::fs::write(&query_path, "(missing_fol_node) @keyword").unwrap();
 
         let output = run_tree_sitter_query(
-            &root,
+            root,
             &query_path,
             &repo_root().join("test/fixtures/logtiny/src/log.fol"),
         );
@@ -2103,15 +2137,13 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn declaration_heavy_real_fixtures_keep_highlight_captures_stable() {
-        let root = build_bundle_root("declaration_snapshots");
+        let root = shared_bundle_root();
         let logtiny_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/fixtures/logtiny/src/log.fol"),
         );
@@ -2133,7 +2165,7 @@ mod tests {
         }
 
         let showcase_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/showcases/full_v1_showcase/app/main.fol"),
         );
@@ -2151,15 +2183,13 @@ mod tests {
                 "showcase fixture lost declaration highlight capture: {needle}\n{showcase}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn control_and_effect_keywords_stay_highlighted_in_real_fixtures() {
-        let root = build_bundle_root("keyword_effects");
+        let root = shared_bundle_root();
         let output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/intrinsics_panic_check/main.fol"),
         );
@@ -2171,8 +2201,6 @@ mod tests {
                 "control/effect fixture lost keyword capture: {needle}\n{stdout}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
@@ -2192,9 +2220,9 @@ mod tests {
             "removed std source kind must not remain in the highlight query"
         );
 
-        let root = build_bundle_root("import_source_kinds");
+        let root = shared_bundle_root();
         let output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/mixed_loc_std_pkg/app/main.fol"),
         );
@@ -2206,15 +2234,13 @@ mod tests {
                 "mixed import fixture lost source-kind capture: {needle}\n{stdout}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn shell_surfaces_keep_nil_and_boundary_captures() {
-        let root = build_bundle_root("shell_surfaces");
+        let root = shared_bundle_root();
         let optional_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/shell_optional/main.fol"),
         );
@@ -2228,7 +2254,7 @@ mod tests {
         }
 
         let boundary_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/shell_vs_recoverable_boundary/main.fol"),
         );
@@ -2240,15 +2266,13 @@ mod tests {
                 "recoverable boundary fixture lost shell capture: {needle}\n{boundary}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn keyword_and_import_heavy_real_fixtures_keep_snapshot_shape() {
-        let root = build_bundle_root("keyword_import_snapshots");
+        let root = shared_bundle_root();
         let mixed_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/mixed_loc_std_pkg/app/main.fol"),
         );
@@ -2262,7 +2286,7 @@ mod tests {
         }
 
         let panic_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/intrinsics_panic_check/main.fol"),
         );
@@ -2279,15 +2303,13 @@ mod tests {
                 "panic/check fixture lost keyword snapshot capture: {needle}\n{panic_fixture}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn builtin_and_named_type_references_keep_distinct_highlight_captures() {
-        let root = build_bundle_root("type_references");
+        let root = shared_bundle_root();
         let logtiny_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/fixtures/logtiny/src/log.fol"),
         );
@@ -2301,7 +2323,7 @@ mod tests {
         }
 
         let showcase_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/showcases/full_v1_showcase/shared/lib.fol"),
         );
@@ -2313,15 +2335,13 @@ mod tests {
                 "showcase fixture lost named type reference capture: {needle}\n{showcase}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn typed_binding_and_annotation_surfaces_keep_punctuation_captures() {
-        let root = build_bundle_root("type_punctuation");
+        let root = shared_bundle_root();
         let showcase_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/showcases/full_v1_showcase/app/main.fol"),
         );
@@ -2339,7 +2359,7 @@ mod tests {
         }
 
         let shell_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/shell_optional/main.fol"),
         );
@@ -2355,15 +2375,13 @@ mod tests {
                 "shell fixture lost type annotation capture: {needle}\n{shell}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn dotted_intrinsics_keep_family_highlight_captures() {
-        let root = build_bundle_root("intrinsic_families");
+        let root = shared_bundle_root();
         let comparison_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/intrinsics_comparison/main.fol"),
         );
@@ -2377,7 +2395,7 @@ mod tests {
         }
 
         let echo_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/intrinsics_not_len_echo/main.fol"),
         );
@@ -2389,15 +2407,13 @@ mod tests {
                 "len/echo fixture lost intrinsic capture: {needle}\n{echo}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn container_shell_and_intrinsic_fixtures_keep_snapshot_shape() {
-        let root = build_bundle_root("container_shell_intrinsic_snapshots");
+        let root = shared_bundle_root();
         let container_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/container_map_set/main.fol"),
         );
@@ -2416,7 +2432,7 @@ mod tests {
         }
 
         let shell_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/shell_optional/main.fol"),
         );
@@ -2430,7 +2446,7 @@ mod tests {
         }
 
         let showcase_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/showcases/full_v1_showcase/app/main.fol"),
         );
@@ -2442,13 +2458,11 @@ mod tests {
                 "showcase fixture lost container/shell/intrinsic capture: {needle}\n{showcase}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn tree_sitter_bundle_exercises_v1_niceties_and_model_examples() {
-        let root = build_bundle_root("v1_niceties_and_models");
+        let root = shared_bundle_root();
         let cases = [
             (
                 repo_root().join("test/apps/fixtures/dfr_scope_exit/main.fol"),
@@ -2710,7 +2724,7 @@ mod tests {
 
         for (path, needles) in cases {
             let output =
-                run_tree_sitter_query(&root, &root.join("queries/fol/highlights.scm"), &path);
+                run_tree_sitter_query(root, &root.join("queries/fol/highlights.scm"), &path);
             assert!(
                 output.status.success(),
                 "tree-sitter query failed for '{}':\nstdout:\n{}\nstderr:\n{}",
@@ -2729,14 +2743,12 @@ mod tests {
                 );
             }
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn v3_examples_keep_zero_error_trees_and_dead_forms_stay_dead() {
-        let root = build_bundle_root("v3_zero_error_trees");
-        let cache = tree_sitter_cache_root("v3_zero_error_trees");
+        let root = shared_bundle_root();
+        let cache = shared_cache_root();
         let repo = repo_root();
         let mut sources = BTreeSet::new();
         for relative_root in [
@@ -2771,7 +2783,7 @@ mod tests {
         );
 
         let sources = sources.into_iter().collect::<Vec<_>>();
-        let output = run_tree_sitter_parse_many(&root, &cache, &sources);
+        let output = run_tree_sitter_parse_many(root, cache, &sources);
         assert!(
             output.status.success(),
             "{} checked-in FOL sources should parse without ERROR nodes:\nstdout:\n{}\nstderr:\n{}",
@@ -2779,8 +2791,5 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-
-        std::fs::remove_dir_all(root).ok();
-        std::fs::remove_dir_all(cache).ok();
     }
 }

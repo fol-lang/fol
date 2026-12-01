@@ -10,7 +10,7 @@
 //           wrong-path-provenance rejections on install_file
 //   inert   install(static_lib) emits no library and no install step;
 //           write_file / copy_file never write anything;
-//           install_file / install_dir install nothing;
+//           install_file installs nothing;
 //           run.add_arg / run.add_file_arg / run.set_env are dropped, so the
 //           launched binary sees zero arguments and no LEDGER_MODE;
 //           the "banner"/"rates"/"notes"/"install" steps are listed by the

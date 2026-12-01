@@ -30,7 +30,10 @@ impl Printer<'_> {
     /// The width and member of a head `K.member` of an integer width `K`.
     fn width_head(&self, h: Option<&str>) -> Option<(crate::widths::Width, String)> {
         let (k, member) = h?.split_once('.')?;
-        Some((crate::widths::by_kernel(k)?, member.to_string()))
+        Some((
+            crate::widths::by_kernel_for(k, self.e.pointer_width)?,
+            member.to_string(),
+        ))
     }
 
     fn fresh(&self, base: &str) -> String {

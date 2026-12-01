@@ -342,3 +342,7 @@ mod typecheck_generics_m1;
 #[cfg(test)]
 #[path = "test_typecheck_standards_m2.rs"]
 mod typecheck_standards_m2;
+
+#[cfg(test)]
+#[path = "test_typecheck_nominal_assignability.rs"]
+mod typecheck_nominal_assignability;

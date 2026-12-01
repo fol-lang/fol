@@ -97,6 +97,10 @@ pro[exp] spawn(program: str, args: vec[str]): int = {
     return .child_spawn(program, args);
 };
 
+pro[exp] spawn_io(program: str, args: vec[str], streams: vec[int]): int = {
+    return .child_spawn_io(program, args, streams);
+};
+
 pro[exp] child_id(handle: int): int = {
     return .child_pid(handle);
 };
@@ -119,4 +123,32 @@ pro[exp] await_child(handle: int): int = {
 // be caught.
 pro[exp] signal_child(handle: int, signum: int): int = {
     return .child_kill(handle, signum);
+};
+
+pro[exp] tcp_connect_timeout(address: str, millis: int): int = {
+    return .tcp_connect_timeout(address, millis);
+};
+
+pro[exp] tcp_read_bytes(handle: int, count: int): vec[int] = {
+    return .tcp_read_bytes(handle, count);
+};
+
+pro[exp] tcp_try_read_bytes(handle: int, count: int): vec[int] = {
+    return .tcp_try_read_bytes(handle, count);
+};
+
+pro[exp] tcp_write_bytes(handle: int, bytes: vec[int]): int = {
+    return .tcp_write_bytes(handle, bytes);
+};
+
+pro[exp] tcp_try_write_bytes(handle: int, bytes: vec[int], offset: int): int = {
+    return .tcp_try_write_bytes(handle, bytes, offset);
+};
+
+pro[exp] udp_recv_bytes(handle: int, limit: int): vec[int] = {
+    return .udp_recv_bytes(handle, limit);
+};
+
+pro[exp] udp_send_bytes(handle: int, address: str, bytes: vec[int]): int = {
+    return .udp_send_bytes(handle, address, bytes);
 };

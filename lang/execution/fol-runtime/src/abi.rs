@@ -1,101 +1,6 @@
 //! Recoverable ABI and entrypoint-facing runtime contracts.
 
-use crate::value::FolBool;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FolRecover<T, E> {
-    Ok(T),
-    Err(E),
-}
-
-impl<T: Default, E> Default for FolRecover<T, E> {
-    fn default() -> Self {
-        Self::Ok(T::default())
-    }
-}
-
-impl<T, E> FolRecover<T, E> {
-    pub fn ok(value: T) -> Self {
-        Self::Ok(value)
-    }
-
-    pub fn err(error: E) -> Self {
-        Self::Err(error)
-    }
-
-    pub fn is_ok(&self) -> bool {
-        matches!(self, Self::Ok(_))
-    }
-
-    pub fn is_err(&self) -> bool {
-        matches!(self, Self::Err(_))
-    }
-
-    pub fn value_ref(&self) -> Option<&T> {
-        match self {
-            Self::Ok(value) => Some(value),
-            Self::Err(_) => None,
-        }
-    }
-
-    pub fn error_ref(&self) -> Option<&E> {
-        match self {
-            Self::Ok(_) => None,
-            Self::Err(error) => Some(error),
-        }
-    }
-
-    pub fn into_value(self) -> Option<T> {
-        match self {
-            Self::Ok(value) => Some(value),
-            Self::Err(_) => None,
-        }
-    }
-
-    pub fn into_error(self) -> Option<E> {
-        match self {
-            Self::Ok(_) => None,
-            Self::Err(error) => Some(error),
-        }
-    }
-
-    pub fn as_ref(&self) -> FolRecover<&T, &E> {
-        match self {
-            Self::Ok(value) => FolRecover::Ok(value),
-            Self::Err(error) => FolRecover::Err(error),
-        }
-    }
-}
-
-impl<T, E> From<Result<T, E>> for FolRecover<T, E> {
-    fn from(value: Result<T, E>) -> Self {
-        match value {
-            Ok(success) => Self::Ok(success),
-            Err(error) => Self::Err(error),
-        }
-    }
-}
-
-impl<T, E> From<FolRecover<T, E>> for Result<T, E> {
-    fn from(value: FolRecover<T, E>) -> Self {
-        match value {
-            FolRecover::Ok(success) => Ok(success),
-            FolRecover::Err(error) => Err(error),
-        }
-    }
-}
-
-/// Runtime helper for the `check(...)` intrinsic.
-///
-/// Returns `true` when the recoverable value represents a failure path.
-pub fn check_recoverable<T, E>(value: &FolRecover<T, E>) -> FolBool {
-    value.is_err()
-}
-
-/// Explicit success-side mirror of [`check_recoverable`].
-pub fn recoverable_succeeded<T, E>(value: &FolRecover<T, E>) -> FolBool {
-    value.is_ok()
-}
+include!("portable_recover.rs");
 
 /// A foreign resource FOL owns but cannot look inside.
 ///
@@ -388,6 +293,8 @@ pub struct ExportedHandles<T> {
 struct ExportedSlot {
     hidden_address: usize,
     loans: usize,
+    writes: bool,
+    poisoned: bool,
 }
 
 impl<T> Default for ExportedHandles<T> {
@@ -425,6 +332,8 @@ impl<T> ExportedHandles<T> {
             ExportedSlot {
                 hidden_address: !address,
                 loans: 0,
+                writes: false,
+                poisoned: false,
             },
         );
         Some(core::ptr::without_provenance_mut(token))
@@ -439,11 +348,35 @@ impl<T> ExportedHandles<T> {
     pub unsafe fn lend(&self, token: *mut core::ffi::c_void) -> Option<ExportedHandleLoan<'_, T>> {
         let mut slots = self.slots();
         let slot = slots.get_mut(&token.addr())?;
-        slot.loans += 1;
+        if slot.writes || slot.poisoned {
+            return None;
+        }
+        slot.loans = slot.loans.checked_add(1)?;
         Some(ExportedHandleLoan {
             handles: self,
             token: token.addr(),
             value: core::ptr::with_exposed_provenance::<T>(!slot.hidden_address),
+        })
+    }
+
+    /// Lend an exclusive mutable value until the loan drops.
+    ///
+    /// # Safety
+    /// The value stays on its owning thread unless T may be sent.
+    pub unsafe fn lend_mut(
+        &self,
+        token: *mut core::ffi::c_void,
+    ) -> Option<ExportedHandleWrite<'_, T>> {
+        let mut slots = self.slots();
+        let slot = slots.get_mut(&token.addr())?;
+        if slot.loans != 0 || slot.writes || slot.poisoned {
+            return None;
+        }
+        slot.writes = true;
+        Some(ExportedHandleWrite {
+            handles: self,
+            token: token.addr(),
+            value: core::ptr::with_exposed_provenance_mut(!slot.hidden_address),
         })
     }
 
@@ -453,8 +386,17 @@ impl<T> ExportedHandles<T> {
     ///
     /// The value is not moved to another thread unless `T` may be sent.
     pub unsafe fn take(&self, token: *mut core::ffi::c_void) -> Option<T> {
+        unsafe { self.take_with_health(token) }.map(|(value, _)| value)
+    }
+
+    /// Reclaim a value and report whether an earlier mutable call poisoned it.
+    ///
+    /// # Safety
+    /// The value is not moved to another thread unless it may be sent.
+    pub unsafe fn take_with_health(&self, token: *mut core::ffi::c_void) -> Option<(T, bool)> {
         let mut slots = self.slots();
-        if slots.get(&token.addr())?.loans != 0 {
+        let slot = slots.get(&token.addr())?;
+        if slot.loans != 0 || slot.writes {
             return None;
         }
         let slot = slots.remove(&token.addr())?;
@@ -466,7 +408,7 @@ impl<T> ExportedHandles<T> {
                 !slot.hidden_address,
             ))
         };
-        Some(*value)
+        Some((*value, slot.poisoned))
     }
 }
 
@@ -493,9 +435,60 @@ impl<T> Drop for ExportedHandleLoan<'_, T> {
     }
 }
 
+pub struct ExportedHandleWrite<'a, T> {
+    handles: &'a ExportedHandles<T>,
+    token: usize,
+    value: *mut T,
+}
+
+impl<T> ExportedHandleWrite<'_, T> {
+    pub fn value_mut(&mut self) -> &mut T {
+        // SAFETY: the slot has an exclusive loan, returned only by this guard.
+        unsafe { &mut *self.value }
+    }
+
+    pub fn poison(&mut self) {
+        if let Some(slot) = self.handles.slots().get_mut(&self.token) {
+            slot.poisoned = true;
+        }
+    }
+}
+
+impl<T> Drop for ExportedHandleWrite<'_, T> {
+    fn drop(&mut self) {
+        if let Some(slot) = self.handles.slots().get_mut(&self.token) {
+            slot.writes = false;
+            slot.poisoned |= std::thread::panicking();
+        }
+    }
+}
+
 #[cfg(test)]
 mod exported_handle_tests {
     use super::ExportedHandles;
+
+    #[test]
+    fn mutable_loan_is_exclusive_persists_and_releases_after_unwind() {
+        let handles = ExportedHandles::new();
+        let token = handles.adopt(1_u32).unwrap();
+        let reader = unsafe { handles.lend(token) }.unwrap();
+        assert!(unsafe { handles.lend_mut(token) }.is_none());
+        assert_eq!(*reader.value(), 1);
+        drop(reader);
+        let unwound = std::panic::catch_unwind(|| {
+            let mut writer = unsafe { handles.lend_mut(token) }.unwrap();
+            assert!(unsafe { handles.lend(token) }.is_none());
+            assert!(unsafe { handles.lend_mut(token) }.is_none());
+            assert!(unsafe { handles.take(token) }.is_none());
+            *writer.value_mut() = 29;
+            panic!("control");
+        });
+        assert!(unwound.is_err());
+        assert!(unsafe { handles.lend(token) }.is_none());
+        assert!(unsafe { handles.lend_mut(token) }.is_none());
+        assert_eq!(unsafe { handles.take_with_health(token) }, Some((29, true)));
+        assert!(unsafe { handles.lend_mut(token) }.is_none());
+    }
 
     #[test]
     fn a_taken_handle_is_refused_on_every_later_use() {

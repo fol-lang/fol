@@ -244,6 +244,7 @@ pub struct ExecutableRequest {
     pub fol_model: crate::artifact::BuildArtifactFolModel,
     pub target: Option<BuildArtifactConfigValue>,
     pub optimize: Option<BuildArtifactConfigValue>,
+    pub board: Option<fol_types::TargetBoard>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

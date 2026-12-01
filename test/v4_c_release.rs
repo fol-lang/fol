@@ -259,6 +259,49 @@ fn the_published_checksums_verify_with_the_system_tool() {
     assert_eq!(listed, 4, "expected one line per published file");
 }
 
+#[cfg(unix)]
+#[test]
+fn a_compressor_failure_preserves_the_existing_archive() {
+    let Some(path) = std::env::var_os("PATH") else {
+        skip("no executable search path");
+        return;
+    };
+    let Some(refuse) = std::env::split_paths(&path)
+        .map(|entry| entry.join("false"))
+        .find(|entry| entry.is_file())
+    else {
+        skip("no standalone false executable");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("v4-release-compressor-refusal");
+    let prefix = build_library(fixture.path(), "add_static_lib");
+    let archive = fixture.path().join("existing.tar.gz");
+    std::fs::write(&archive, b"existing archive").expect("archive can be seeded");
+    let tools = fixture.path().join("tools");
+    std::fs::create_dir(&tools).expect("tool directory");
+    std::os::unix::fs::symlink(refuse.canonicalize().unwrap(), tools.join("gzip")).unwrap();
+    let path = std::env::join_paths(std::iter::once(tools).chain(std::env::split_paths(&path)))
+        .expect("valid test PATH");
+    let output = Command::new(folc())
+        .args(["tool", "abi", "package", "--prefix"])
+        .arg(prefix)
+        .arg("--out")
+        .arg(&archive)
+        .env("PATH", path)
+        .output()
+        .expect("package command runs");
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("gzip failed"));
+    assert_eq!(std::fs::read(archive).unwrap(), b"existing archive");
+    assert!(std::fs::read_dir(fixture.path()).unwrap().all(|entry| {
+        !entry
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with(".fol-abi-archive")
+    }));
+}
+
 /// A C consumer builds and runs against nothing but the extracted archive.
 ///
 /// The compile is given exactly one include path and one library, both inside

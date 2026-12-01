@@ -19,7 +19,7 @@ $(info Project: $(PROJECT_NAME))
 $(info Version: $(CURRENT_VERSION))
 $(info ------------------------------------------)
 
-.PHONY: build b compile c fmt f fmt-changed fmt-check lint run r test t test-network test-kernel-corpus print-version tree tree-test tree-check book-check interop-check interop-locked test-interop test-build-actions test-native abi-check test-v4-c test-v4-c-import test-v4-c-handle test-v4-c-callback test-v4-c-out-record test-v4-c-versioned test-v4-c-jansson test-v4-c-math test-v4-c-buffer test-v4-doc-matrix test-v4-c-shapes test-v4-c-zlib test-v4-c-sqlite test-v4-c-lua test-v4-c-expat test-v4-linear test-v4-sanitize test-v4-sanitize-export test-v4-sanitize-import test-v4-c-platform test-v4-c-roundtrip test-v4-c-release test-logic test-kernel test-proof verify verify-all help h clean docs release
+.PHONY: build b compile c fmt f fmt-changed fmt-check lint run r test t test-crates test-editor test-fol test-integration test-network test-kernel-corpus print-version tree tree-test tree-check book-check interop-check interop-locked test-interop test-build-actions test-native abi-check test-v4-c test-v4-c-import test-v4-c-handle test-v4-c-callback test-v4-c-out-record test-v4-c-versioned test-v4-c-jansson test-v4-c-math test-v4-c-buffer test-v4-doc-matrix test-v4-c-shapes test-v4-c-zlib test-v4-c-sqlite test-v4-c-lua test-v4-c-expat test-v4-linear test-v4-sanitize test-v4-sanitize-export test-v4-sanitize-import test-v4-c-platform test-v4-c-roundtrip test-v4-c-release test-logic test-kernel test-proof verify verify-all help h clean docs release
 
 # Resolved rather than hard-coded: NixOS has no /bin/bash, and the dev shell's
 # bash is the one every recipe expects.
@@ -88,10 +88,18 @@ tree-test: tree
 		printf '%s\n' "$$output"; \
 		printf '%s\n' "$$output" | grep -Eq 'Total parses: [1-9][0-9]*; successful parses: [1-9][0-9]*; failed parses: 0;'
 
-# The checked-in bundle must be exactly what the generator writes: a capture
-# added by hand to the bundle and not to its source vanishes on regeneration.
-tree-check: tree-test
-	@git diff --exit-code --stat -- "$(TREE_DIR)" || { echo "the tree-sitter bundle differs from its generator; run 'make tree' and commit the result" >&2; exit 1; }
+.PHONY: test-tree-check
+test-tree-check:
+	@bash tools/test-tree-bundle-check.sh
+
+# Compare managed source files with a freshly generated temporary bundle.
+tree-check: test-tree-check
+	@set -eu; \
+		cache="$$(mktemp -d "$${TMPDIR:-/tmp}/fol-tree-check.XXXXXX")"; \
+		trap 'rm -rf "$$cache"' EXIT; \
+		$(MAKE) --no-print-directory tree-test TREE_DIR="$$cache/bundle"; \
+		bash tools/check-tree-bundle.sh "$(TREE_DIR)" "$$cache/bundle"; \
+		cmp lang/tooling/fol-editor/queries/fol/highlights.scm "$$cache/bundle/queries/fol/highlights.scm"
 
 # The book, built the way `make docs TYPE=mdbook` builds it, as a gate.
 book-check:
@@ -123,11 +131,76 @@ test-interop: interop-locked
 		FOL_H7_MUSL_CC="$$(realpath "$$musl")" \
 		cargo test -p fol-frontend --test interop_h7 -- --nocapture
 
+.PHONY: test-musl-import-libc
+test-musl-import-libc:
+	@FOL_H7_REQUIRED=1 cargo test -p fol-frontend --test interop_h7 musl_static_c_import_resolves_provider_libc_calls -- --nocapture
+
+.PHONY: test-socket-bytes
+test-socket-bytes:
+	@timeout --kill-after=2s 60s cargo test -p fol-runtime --test socket_bytes
+
+.PHONY: test-field-width
+test-field-width:
+	@cargo test -p fol --test integration field_assignment_preserves_expected_integer_width
+
+.PHONY: test-target-facts
+test-target-facts:
+	@cargo test -p fol-types --lib target::
+	@cargo test -p fol-interop --lib toolchain::
+
+.PHONY: test-freestanding-runtime
+test-freestanding-runtime:
+	@bash tools/test-freestanding-runtime.sh
+	@cargo test -p fol-runtime --lib
+
+.PHONY: test-board-image
+test-board-image:
+	@FOL_TEST_BOARD_REQUIRED=1 cargo test -p fol-frontend --test board_image
+
 
 TEST_ARGS ?=
 
+.PHONY: test-core-bitwise test-local-dependency test-git-alias-lock test-package-module-names test-git-default-refresh test-borrowed-each test-straight-line-routines
+test-local-dependency:
+	@cargo test -p fol-frontend --lib fetch_local_dependency
+test-git-alias-lock:
+	@cargo test -p fol-frontend --lib fetch_workspace_materializes_git_manifest_dependencies_and_writes_lockfile
+test-git-default-refresh:
+	@cargo test -p fol-package --lib default_git_revision_follows_remote_tip_and_head_branch
+test-package-module-names:
+	@cargo test -p fol-backend --lib same_display_name_packages
+	@cargo test -p fol --test integration same_display_name_packages
+test-borrowed-each:
+	@cargo test -p fol --test integration each_over_borrowed_parameter
+test-straight-line-routines:
+	@cargo test -p fol-backend --lib straight_line_routines
+
+test-core-bitwise:
+	@cargo test -p fol-typecheck --lib core_bitwise
+	@cargo test -p fol --test integration core_bitwise_runtime
+
+# Every test binary except the release and sanitizer lanes (`test-logic`,
+# `test-v4-sanitize`). It is the union of the four shards below, which CI runs
+# as parallel lanes.
 test:
 	@cargo test --workspace $(TEST_ARGS)
+	@cargo test -p fol --test integration $(TEST_ARGS)
+
+# Every crate except `fol` and `fol-editor`.
+test-crates:
+	@cargo test --workspace --exclude fol --exclude fol-editor $(TEST_ARGS)
+
+# The editor: tree-sitter, formatter, and LSP.
+test-editor:
+	@cargo test -p fol-editor $(TEST_ARGS)
+
+# The `fol` package's unit tests and its C boundary lanes.
+test-fol:
+	@cargo test -p fol $(TEST_ARGS)
+
+# The `fol` package's integration binary (`test/run_tests.rs`).
+test-integration:
+	@cargo test -p fol --test integration $(TEST_ARGS)
 
 # The action graph and materializer gate. Separate from `test` because these
 # exercise filesystem publication, process locks, and tool execution: a failure
@@ -165,9 +238,19 @@ test-v4-c-import:
 # acceptance programs under test/logic run with `make test`.
 test-logic:
 	@set -eu; \
-		FOL_LOGIC_CASES=10000 cargo test --release -p fol-logic; \
+		FOL_LOGIC_CASES=10000 FOL_LOGIC_CASE_OFFSET=0 cargo test --release -p fol-logic; \
 		cargo test --release -p fol-runtime --test logic -- --nocapture; \
 		FOL_LOGIC_E2E_CASES=40 cargo test --release -p fol --test v5_logic -- --nocapture
+
+.PHONY: test-logic-campaign test-logic-rule-shard
+LOGIC_CAMPAIGN_CASES ?= 16667
+LOGIC_CAMPAIGN_OFFSET ?= 100000
+LOGIC_CAMPAIGN_FILTER ?=
+test-logic-campaign:
+	@FOL_LOGIC_CASES=$(LOGIC_CAMPAIGN_CASES) FOL_LOGIC_CASE_OFFSET=$(LOGIC_CAMPAIGN_OFFSET) cargo test --release -p fol-logic --test differential $(LOGIC_CAMPAIGN_FILTER) -- --nocapture
+
+test-logic-rule-shard:
+	@cargo test --locked --release -p fol --test v5_logic -- compiled_rule_campaign_shard --ignored --exact --nocapture
 
 # The proof-kernel gate: the core export accepted, one rejection per kernel
 # rule, fuzzed export text that never panics, and a dependency-free crate.
@@ -183,6 +266,57 @@ test-kernel:
 test-proof:
 	@cargo test -p fol-proof
 	@cargo test --test integration -- v5_surface v5_acceptance the_proofs_chapter
+
+.PHONY: test-proof-cache
+test-proof-cache:
+	@cargo test -p fol-proof --test cache_binding --test api
+
+.PHONY: test-process-input
+test-process-input:
+	@cargo test -p fol-runtime --test process_input
+
+.PHONY: test-process-input-musl
+test-process-input-musl:
+	@cargo test -p fol-runtime --test process_input --target x86_64-unknown-linux-musl
+
+.PHONY: test-child-lifecycle test-child-lifecycle-musl
+.PHONY: test-file-stream-errors
+test-file-stream-errors:
+	@cargo test -p fol-runtime --test file_stream_errors
+
+.PHONY: test-process-pipes-runtime test-process-pipes-musl test-process-pipes test-process-pipe-purity
+test-process-pipe-purity:
+	@cargo test -p fol-typecheck process_pipe_intrinsics_are_procedural_not_pure
+
+test-process-pipes-runtime:
+	@cargo test -p fol-runtime --test process_pipes --test file_stream_errors -- --test-threads=1
+
+test-process-pipes-musl:
+	@cargo test -p fol-runtime --test process_pipes --test file_stream_errors --target x86_64-unknown-linux-musl -- --test-threads=1
+
+test-process-pipes: test-process-pipes-runtime
+	@cargo test -p fol-runtime --lib process_pipe
+	@cargo test -p fol-intrinsics
+	@cargo test -p fol-typecheck process_pipe
+	@cargo test --test integration process_pipes_compile_and_preserve_binary_data
+
+test-child-lifecycle:
+	@cargo test -p fol-runtime --test child_lifecycle -- --test-threads=1
+
+test-child-lifecycle-musl:
+	@cargo test -p fol-runtime --test child_lifecycle --target x86_64-unknown-linux-musl -- --test-threads=1
+
+.PHONY: test-string-byte
+test-string-byte:
+	@cargo test -p fol-lower string_byte_observation
+	@cargo test -p fol-backend string_byte_observation
+	@cargo test -p fol-runtime string_byte_observation
+	@cargo test --test integration -- string_byte_observation_preserves_order_and_large_scans
+
+.PHONY: test-mutex-scope
+test-mutex-scope:
+	@cargo test -p fol-typecheck mutex_scope_tests
+	@cargo test --test integration -- mutex_scope_survives_branches_at_runtime
 
 # The ASan/UBSan boundary lane, both directions, with leak detection on. Each
 # half has deliberate-violation controls and fails when it ran fewer tests than
@@ -307,18 +441,20 @@ abi-check:
 test-network:
 	@cargo test -p fol --test integration -- $(TEST_ARGS) --ignored
 
-# The kernel's network corpus: Lean 4.29.1's core library (`Init`), exported by
-# lean4export, accepted end to end, and every Lean Kernel Arena export checked
-# with each bad one rejected. Downloads into FOL_KERNEL_LEAN_CACHE.
+# The pinned Lean Init export and archived Kernel Arena verdicts.
 test-kernel-corpus:
-	@cargo test --release -p fol-kernel --test lean_core -- --ignored --nocapture --test-threads 1
+	@status=0; \
+		cargo test --release -p fol-kernel --test lean_core -- --ignored --exact lean_core_export_is_accepted --nocapture || status=$$?; \
+		cargo test --release -p fol-kernel --test lean_core -- --ignored --exact lean_kernel_arena_matches_archived_expectations --nocapture || status=$$?; \
+		exit $$status
 
 print-version:
 	@echo $(CURRENT_VERSION)
 
 t: test
 
-verify: fmt-check lint test test-build-actions test-native abi-check test-v4-c test-v4-c-import test-v4-c-handle test-v4-c-callback test-v4-c-out-record test-v4-c-versioned test-v4-c-jansson test-v4-c-math test-v4-c-buffer test-v4-doc-matrix test-v4-c-shapes test-v4-c-zlib test-v4-c-sqlite test-v4-c-lua test-v4-c-expat test-v4-linear test-v4-sanitize test-v4-c-platform test-v4-c-roundtrip test-v4-c-release test-logic test-kernel test-proof interop-check test-interop tree-check book-check
+# Every gate once: `test`, plus the lanes whose binaries `test` does not run.
+verify: fmt-check lint test test-logic test-v4-sanitize interop-check test-interop tree-check book-check
 
 verify-all: verify test-network test-kernel-corpus
 
@@ -349,7 +485,11 @@ help:
 	@echo "  test-logic   Run the logicals differential, end-to-end, and closure-budget suites"
 	@echo "  test-kernel  Run the proof-kernel corpus, negative, and fuzz gate"
 	@echo "  test-proof   Run the prover's core, automation, lia, and negative corpora"
-	@echo "  test         Run tests"
+	@echo "  test         Run every test binary outside the release and sanitizer lanes"
+	@echo "  test-crates  Run the tests of every crate except fol and fol-editor"
+	@echo "  test-editor  Run the editor's tree-sitter, formatter, and LSP tests"
+	@echo "  test-fol     Run the fol package's unit tests and C boundary lanes"
+	@echo "  test-integration Run the fol package's integration binary"
 	@echo "  test-network Run the network-dependent ignored tests"
 	@echo "  test-kernel-corpus Check Lean's whole core export and the kernel arena (network)"
 	@echo "  verify       Run the complete non-mutating repository gate"

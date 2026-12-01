@@ -920,8 +920,9 @@ pub(crate) fn integer_constant_type(
 ) -> Result<CheckedTypeId, TypecheckError> {
     let width = expected_int_width(typed, expected_type);
     let target = width.unwrap_or(fol_types::IntWidth::DEFAULT);
-    if !target.accepts_constant(negative, magnitude) {
-        let (low, high) = target.constant_bounds_text();
+    let pointer_width = typed.pointer_width;
+    if !target.accepts_constant_for(negative, magnitude, pointer_width) {
+        let (low, high) = target.constant_bounds_text_for(pointer_width);
         let sign = if negative && magnitude != 0 { "-" } else { "" };
         return Err(with_node_origin(
             resolved,

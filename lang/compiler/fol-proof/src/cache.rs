@@ -3,8 +3,9 @@
 //! A fingerprint is FNV-1a over the declaration's pre-term with spans erased,
 //! mixed with the fingerprints of every name it mentions (and the prelude's
 //! for prelude names). A cached verdict holds the accepted theorem's export
-//! text; replaying it skips elaboration and tactics while the kernel still
-//! re-checks the term.
+//! text; replay binds a single declaration's kind and type to the elaborated
+//! source statement, skips tactics, and kernel-checks the term. Entries with
+//! auxiliary declarations fall back to ordinary proof elaboration.
 
 use std::collections::BTreeMap;
 
@@ -27,17 +28,29 @@ pub fn fnv(bytes: &[u8]) -> u64 {
     fnv1a(bytes, FNV_OFFSET)
 }
 
-/// The prelude's identity: a hash of its source texts.
+fn compute_prelude_fingerprint(pointer_width: u16) -> u64 {
+    let mut h = fnv1a(&pointer_width.to_le_bytes(), FNV_OFFSET);
+    for src in crate::prelude::sources_for(pointer_width) {
+        h = fnv1a(src.file.as_bytes(), h);
+        h = fnv1a(src.text.as_bytes(), h);
+    }
+    h
+}
+
+/// The prelude's identity for `pointer_width` bits: a hash of its source texts.
+pub fn prelude_fingerprint_for(pointer_width: u16) -> u64 {
+    static FP_64: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    static FP_32: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
+    match pointer_width {
+        64 => *FP_64.get_or_init(|| compute_prelude_fingerprint(64)),
+        32 => *FP_32.get_or_init(|| compute_prelude_fingerprint(32)),
+        other => compute_prelude_fingerprint(other),
+    }
+}
+
+/// The prelude's identity at the default 64-bit pointer width.
 pub fn prelude_fingerprint() -> u64 {
-    static FP: std::sync::OnceLock<u64> = std::sync::OnceLock::new();
-    *FP.get_or_init(|| {
-        let mut h = FNV_OFFSET;
-        for src in crate::prelude::sources() {
-            h = fnv1a(src.file.as_bytes(), h);
-            h = fnv1a(src.text.as_bytes(), h);
-        }
-        h
-    })
+    prelude_fingerprint_for(fol_types::IntWidth::DEFAULT_POINTER_WIDTH)
 }
 
 /// `Debug` text with every `Span { start: .., end: .. }` removed.
@@ -178,7 +191,8 @@ pub fn fingerprint_decl(e: &Engine, ns: &[String], d: &Decl) -> u64 {
     let text = without_spans(&format!("{:?}", d.kind));
     let mut h = fnv(text.as_bytes());
     h = fnv1a(ns.join("::").as_bytes(), h);
-    h = fnv1a(&prelude_fingerprint().to_le_bytes(), h);
+    h = fnv1a(&e.pointer_width.to_le_bytes(), h);
+    h = fnv1a(&prelude_fingerprint_for(e.pointer_width).to_le_bytes(), h);
     for p in mentioned_paths(d) {
         let qualified = crate::session::qualified(ns, &p);
         let dep = e
@@ -246,10 +260,11 @@ impl VerdictCache {
             let fp = u64::from_str_radix(header[2], 16).ok()?;
             let len: usize = header[3].parse().ok()?;
             let body_start = nl + 1;
-            let body = rest.get(body_start..body_start + len)?;
+            let body_end = body_start.checked_add(len)?;
+            let body = rest.get(body_start..body_end)?;
             c.entries
                 .insert(header[1].to_string(), (fp, body.to_string()));
-            rest = &rest[body_start + len..];
+            rest = &rest[body_end..];
         }
         Some(c)
     }

@@ -193,7 +193,8 @@ pub(super) fn verify_instruction(
                 );
             }
         }
-        crate::LoweredInstrKind::ChannelSender { channel }
+        crate::LoweredInstrKind::InitChannel { channel }
+        | crate::LoweredInstrKind::ChannelSender { channel }
         | crate::LoweredInstrKind::ChannelReceiver { channel }
         | crate::LoweredInstrKind::ChannelReceiveOptional { channel }
         | crate::LoweredInstrKind::ChannelTryReceive { channel }

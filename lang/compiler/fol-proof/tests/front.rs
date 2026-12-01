@@ -37,6 +37,55 @@ fn the_erasure_fixture_checks() {
 }
 
 #[test]
+fn shared_dependencies_preserve_the_exact_transitive_axiom_inventory() {
+    let temp = fol_testkit::TempFixture::new("fol_proof_axiom_dag");
+    std::fs::create_dir_all(temp.path()).expect("scratch");
+    let file = temp.join("dag.fol");
+    std::fs::write(
+        &file,
+        r#"
+thm[axm] seed_a(p: prp): p -> p;
+thm[axm] seed_b(p: prp): p -> p;
+thm left_branch(p: prp): p -> p = prf { fix h; qed seed_a(p, h); };
+thm right_branch(p: prp): p -> p = prf { fix h; qed seed_b(p, seed_a(p, h)); };
+thm merged(p: prp): p -> p = prf { fix h; qed left_branch(p, right_branch(p, h)); };
+thm independent(p: prp): p -> p = prf { fix h; qed h; };
+"#,
+    )
+    .expect("writes");
+    let (input, lowered) = rsupport::front_path(&file).expect("resolves");
+    let lowered = lowered.expect("lowers");
+    let opts = ProofOptions {
+        cache_path: Some(temp.join("verdicts")),
+        ..ProofOptions::default()
+    };
+    for cached in [false, true] {
+        let out = check(&input, Some(&lowered), &opts);
+        assert!(out.is_ok(), "{:?}", out.diagnostics);
+        let session = out.session.as_ref().unwrap();
+        assert_eq!(out.theorems().count(), 6);
+        for theorem in out.theorems() {
+            let name = theorem.path.rsplit("::").next().unwrap();
+            let expected: &[&str] = match name {
+                "seed_a" | "left_branch" => &["seed_a"],
+                "seed_b" => &["seed_b"],
+                "right_branch" | "merged" => &["seed_a", "seed_b"],
+                "independent" => &[],
+                _ => panic!("unexpected theorem {name}"),
+            };
+            assert_eq!(theorem.axioms, session.axioms_of(&theorem.path).unwrap());
+            let short: Vec<_> = theorem
+                .axioms
+                .iter()
+                .map(|a| a.rsplit("::").next().unwrap())
+                .collect();
+            assert_eq!(short, expected, "{name}");
+            assert_eq!(theorem.cached, cached, "{name}");
+        }
+    }
+}
+
+#[test]
 fn loop_measures_map_to_the_ordinals_reflection_uses() {
     let path = rsupport::repo_root().join("lang/compiler/fol-proof/tests/reflect_fixtures/loops");
     let (input, lowered) = rsupport::front_path(&path).expect("the fixture resolves");

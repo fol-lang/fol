@@ -7,15 +7,26 @@
 //! toolchain source. Checking first turns that into one FOL diagnostic and no
 //! files.
 
+use std::ffi::OsString;
 use std::path::PathBuf;
 use std::process::Command;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TargetToolchainError {
     /// `rustc` knows the target and its standard library is not installed.
-    StandardLibraryMissing { target: String, libdir: String },
+    StandardLibraryMissing {
+        target: String,
+        libdir: String,
+    },
+    FreestandingLibrariesMissing {
+        target: String,
+        libdir: String,
+    },
     /// `rustc` could not be run or did not report a library directory.
-    ProbeFailed { target: String, detail: String },
+    ProbeFailed {
+        target: String,
+        detail: String,
+    },
 }
 
 impl std::fmt::Display for TargetToolchainError {
@@ -26,6 +37,10 @@ impl std::fmt::Display for TargetToolchainError {
                 "the Rust standard library for '{target}' is not installed, so nothing \
                  can be built for it; rustc expects it at {libdir}. Add the target to \
                  the toolchain in flake.nix and re-enter 'nix develop'"
+            ),
+            Self::FreestandingLibrariesMissing { target, libdir } => write!(
+                f,
+                "Rust core/compiler_builtins for '{target}' are missing at {libdir}; use the pinned toolchain from 'nix develop'"
             ),
             Self::ProbeFailed { target, detail } => write!(
                 f,
@@ -50,7 +65,13 @@ pub fn ensure_target_toolchain_available(
     }
     let triple = target.rust_target_triple();
 
-    let output = Command::new("rustc")
+    let bare = target.execution().is_portable();
+    let compiler = if bare {
+        freestanding_rustc()
+    } else {
+        OsString::from("rustc")
+    };
+    let output = Command::new(compiler)
         .args(["--print", "target-libdir", "--target", triple])
         .output()
         .map_err(|error| TargetToolchainError::ProbeFailed {
@@ -71,13 +92,38 @@ pub fn ensure_target_toolchain_available(
             detail: "rustc reported no target library directory".to_string(),
         });
     }
-    if !PathBuf::from(&libdir).is_dir() {
+    if bare {
+        let entries: Vec<_> = std::fs::read_dir(&libdir)
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter(|entry| entry.path().is_file())
+            .map(|entry| entry.file_name())
+            .collect();
+        let has_archive = |prefix: &str| {
+            entries.iter().any(|entry| {
+                entry
+                    .to_str()
+                    .is_some_and(|name| name.starts_with(prefix) && name.ends_with(".rlib"))
+            })
+        };
+        if !has_archive("libcore-") || !has_archive("libcompiler_builtins-") {
+            return Err(TargetToolchainError::FreestandingLibrariesMissing {
+                target: triple.to_string(),
+                libdir,
+            });
+        }
+    } else if !PathBuf::from(&libdir).is_dir() {
         return Err(TargetToolchainError::StandardLibraryMissing {
             target: triple.to_string(),
             libdir,
         });
     }
     Ok(())
+}
+
+pub(crate) fn freestanding_rustc() -> OsString {
+    std::env::var_os("FOL_FREESTANDING_RUSTC").unwrap_or_else(|| "rustc".into())
 }
 
 /// A native tool the link step needs.

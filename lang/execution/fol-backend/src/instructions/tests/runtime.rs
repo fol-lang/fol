@@ -8,6 +8,92 @@ use fol_lower::{
 use fol_resolver::PackageSourceKind;
 
 #[test]
+fn string_byte_observation_renders_a_borrow_not_a_copy() {
+    let identity = package_identity("app", PackageSourceKind::Entry, "/workspace/app");
+    let mut types = LoweredTypeTable::new();
+    let string = types.intern_builtin(LoweredBuiltinType::Str);
+    let int = types.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
+    let owned = types.intern(LoweredType::Owned { inner: string });
+    let borrowed = types.intern(LoweredType::Borrowed {
+        inner: string,
+        mutable: false,
+    });
+    for ty in [string, owned, borrowed] {
+        let mut routine = LoweredRoutine::new(LoweredRoutineId(0), "read", LoweredBlockId(0));
+        let text = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(0),
+            type_id: Some(ty),
+            name: Some("text".into()),
+        });
+        let index = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(1),
+            type_id: Some(int),
+            name: Some("index".into()),
+        });
+        let result = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(2),
+            type_id: Some(int),
+            name: Some("result".into()),
+        });
+        let instruction = LoweredInstr {
+            id: LoweredInstrId(0),
+            result: Some(result),
+            kind: LoweredInstrKind::RuntimeHook {
+                intrinsic: intrinsic_by_canonical_name("str_byte").unwrap().id,
+                args: vec![text, index],
+                error_type: None,
+            },
+        };
+        let rendered = render_core_instruction(&identity, &types, &routine, &instruction).unwrap();
+        assert!(rendered.contains("rt::str_byte(&"), "{rendered}");
+        assert!(!rendered.contains("text.clone()"), "{rendered}");
+    }
+}
+
+#[test]
+fn substring_observation_renders_borrows_for_search_and_slice() {
+    let identity = package_identity("app", PackageSourceKind::Entry, "/workspace/app");
+    let mut types = LoweredTypeTable::new();
+    let string = types.intern_builtin(LoweredBuiltinType::Str);
+    let int = types.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
+    let mut routine = LoweredRoutine::new(LoweredRoutineId(0), "split", LoweredBlockId(0));
+    let mut next = 0;
+    let mut local = |ty, name: &str| {
+        let id = LoweredLocalId(next);
+        next += 1;
+        routine.locals.push(LoweredLocal {
+            id,
+            type_id: Some(ty),
+            name: Some(name.into()),
+        })
+    };
+    let text = local(string, "text");
+    let needle = local(string, "needle");
+    let index = local(int, "index");
+    let count = local(int, "count");
+    let found = local(int, "found");
+    let token = local(string, "token");
+    for (name, args, result) in [
+        ("str_find_from", vec![text, needle, index], found),
+        ("str_sub", vec![text, index, count], token),
+    ] {
+        let instruction = LoweredInstr {
+            id: LoweredInstrId(0),
+            result: Some(result),
+            kind: LoweredInstrKind::RuntimeHook {
+                intrinsic: intrinsic_by_canonical_name(name).unwrap().id,
+                args,
+                error_type: None,
+            },
+        };
+        let rendered = render_core_instruction(&identity, &types, &routine, &instruction).unwrap();
+        assert!(rendered.contains(&format!("rt::{name}(&")), "{rendered}");
+        assert!(!rendered.contains("text.clone()"), "{rendered}");
+        assert!(!rendered.contains("needle.clone()"), "{rendered}");
+    }
+}
+
+#[test]
 fn runtime_shaped_instruction_rendering_emits_length_via_runtime_prelude() {
     let package_identity = package_identity("app", PackageSourceKind::Entry, "/workspace/app");
     let mut table = LoweredTypeTable::new();

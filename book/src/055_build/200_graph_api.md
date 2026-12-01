@@ -181,6 +181,14 @@ the same way; it has nothing to run, so `fol code run` has no step to take.
 var core = graph.add_static_lib({ name = "core", root = "src/core/lib.fol" });
 ```
 
+For `thumbv7em-none-eabi`, a static library must use `fol_model = "core"`,
+`debug` or `release-safe`, and an explicit C export allowlist. It does not
+select or initialize a board. Compile the generated header with a little-endian
+Thumbv7E-M compiler using base AAPCS, not the VFP register calling convention.
+The library supports fixed-width scalar and record exports without a hosted
+runtime. Ordinary errors return a status; a panic raises a CPU fault. The
+final firmware supplies its own exception handlers, startup and memory routines.
+
 Returns an `Artifact` handle.
 
 Library and test artifact config records follow the same optional fields:
@@ -272,14 +280,21 @@ Returns an `Install` handle.
 
 ### `graph.install_dir`
 
-Installs a source directory handle.
+Installs a package-local source directory under the selected install
+prefix at the same relative path. The name labels the install output;
+it does not rename the directory.
 
 ```fol
 var assets = graph.dir_from_root("assets");
 graph.install_dir({ name = "assets", source = assets });
 ```
 
-Returns an `Install` handle.
+Returns an `Install` handle. The default build publishes directories
+after compiling the selected artifacts. It rejects overlapping output
+paths, symlinks and special files in the source tree, and does not
+replace a destination it does not own. A reinstall replaces the
+previous managed directory rather than merging obsolete files into
+the new version.
 
 The install prefix is selected by frontend/workspace configuration, not by the
 package itself. Changing the prefix should move projected install destinations
@@ -454,6 +469,17 @@ The value is provided via `-Doptimize=release-fast`. Defaults to `debug` if
 not set.
 
 Valid values: `debug`, `release-safe`, `release-fast`, `release-small`.
+
+Artifact configuration fields can take the option handles directly:
+
+```fol
+var app = graph.add_exe({
+    name = "demo",
+    root = "src/main.fol",
+    target = graph.standard_target(),
+    optimize = graph.standard_optimize(),
+});
+```
 
 ### `graph.option`
 

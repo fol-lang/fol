@@ -15,7 +15,7 @@ use super::helpers::{
 };
 use crate::{
     control::{LoweredBinaryOp, LoweredInstrKind, LoweredUnaryOp},
-    ids::LoweredTypeId,
+    ids::{LoweredBlockId, LoweredLocalId, LoweredTypeId},
     types::{LoweredRoutineType, LoweredType},
     LoweredBlock, LoweredLocal, LoweredRoutine, LoweringError, LoweringErrorKind,
 };
@@ -380,9 +380,14 @@ pub(crate) fn lower_expression_expected(
     expected_type: Option<LoweredTypeId>,
     node: &AstNode,
 ) -> Result<LoweredValue, LoweringError> {
-    if let Some(borrowed) =
-        lower_direct_borrow_reference(typed_package, type_table, cursor, expected_type, node)?
-    {
+    if let Some(borrowed) = lower_direct_borrow_reference(
+        typed_package,
+        type_table,
+        decl_index,
+        cursor,
+        expected_type,
+        node,
+    )? {
         return Ok(borrowed);
     }
     if let Some(sender) =
@@ -481,6 +486,7 @@ fn lower_direct_channel_sender(
 fn lower_direct_borrow_reference(
     typed_package: &fol_typecheck::TypedPackage,
     type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
     cursor: &mut RoutineCursor<'_>,
     expected_type: Option<LoweredTypeId>,
     node: &AstNode,
@@ -491,28 +497,13 @@ fn lower_direct_borrow_reference(
     let Some(crate::LoweredType::Borrowed { mutable, .. }) = type_table.get(expected_type) else {
         return Ok(None);
     };
-    let source = match node {
-        // The `[bor]owner` / `[mut, bor]owner` operation constructs a borrow
-        // from its owner operand.
-        AstNode::OwnershipOp {
-            options, operand, ..
-        } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => operand.as_ref(),
-        other => other,
-    };
-    let AstNode::Identifier {
-        syntax_id: Some(syntax_id),
-        ..
-    } = source
-    else {
-        return Ok(None);
-    };
-    let symbol = typed_package
-        .program
-        .resolved()
-        .reference_at(*syntax_id, ReferenceKind::Identifier)
-        .and_then(|reference| reference.resolved);
-    let Some(owner) = symbol.and_then(|symbol| cursor.routine.local_symbols.get(&symbol).copied())
-    else {
+    let Some((owner, fields)) = local_field_place(
+        typed_package,
+        type_table,
+        decl_index,
+        cursor,
+        borrow_operand(node),
+    ) else {
         return Ok(None);
     };
     let result_local = cursor.allocate_local(expected_type, None);
@@ -521,6 +512,7 @@ fn lower_direct_borrow_reference(
         LoweredInstrKind::ConstructBorrow {
             type_id: expected_type,
             owner,
+            fields,
             mutable: *mutable,
         },
     )?;
@@ -1037,7 +1029,7 @@ fn lower_expression_observed_inner(
                 )?),
                 _ => None,
             };
-            let target_type = target_symbol.and_then(|symbol| {
+            let binding_type = target_symbol.and_then(|symbol| {
                 cursor
                     .routine
                     .local_symbols
@@ -1052,6 +1044,19 @@ fn lower_expression_observed_inner(
                             .and_then(|checked| checked_type_map.get(&checked).copied())
                     })
             });
+            let target_type = match target.as_ref() {
+                AstNode::FieldAccess { object, field } => {
+                    direct_local_identifier_value(typed_package, cursor, object).and_then(|base| {
+                        super::containers::field_access_type(
+                            type_table,
+                            decl_index,
+                            base.type_id,
+                            field,
+                        )
+                    })
+                }
+                _ => binding_type,
+            };
             let lowered_value = lower_expression_expected(
                 typed_package,
                 type_table,
@@ -1275,69 +1280,20 @@ fn lower_expression_observed_inner(
                     )
                 })?
                 .to_vec();
-            // An ownership-annotated receiver (`fun (Type[bor])m()` /
-            // `pro (Type[mut, bor])m()`) auto-borrows the object (V3_MEM §4.2/
-            // §8.3). The borrow must reference the object's PLACE (its binding
-            // local), not a lowered value copy, so a `[mut, bor]` receiver's
-            // mutations reach the original binding.
-            let mut deferred_receiver_borrow: Option<(
-                crate::ids::LoweredLocalId,
-                LoweredTypeId,
-                crate::ids::LoweredLocalId,
-                bool,
-            )> = None;
-            let mut lowered_args = if callee_has_receiver {
-                let receiver_arg = match param_types
-                    .first()
-                    .and_then(|type_id| type_table.get(*type_id))
-                {
-                    Some(crate::LoweredType::Borrowed { mutable, .. }) => {
-                        let borrow_type = param_types[0];
-                        let mutable = *mutable;
-                        let place = direct_local_identifier_value(
-                            typed_package,
-                            cursor,
-                            method_receiver_place(object),
-                        );
-                        // Borrowing the place makes the lowered object value
-                        // dead, and lowering `self` inside a `[mut, bor]`
-                        // routine emits a `&mut` reborrow. A dead mutable
-                        // reborrow still invalidates the live shared ones, so
-                        // `self.wrap(self.read())` failed rustc with E0502 --
-                        // take the unused work back instead of emitting it.
-                        if place.is_some() {
-                            cursor.discard_instructions_after(receiver_mark);
-                        }
-                        let owner = place
-                            .map(|value| value.local_id)
-                            .unwrap_or(receiver.local_id);
-                        let borrow_local = cursor.allocate_local(borrow_type, None);
-                        // A MUTABLE receiver borrow has to be taken AFTER the
-                        // arguments are evaluated: `self.bump(self.n)` reads a
-                        // field of the very value being borrowed, and taking
-                        // the loan first makes that read illegal in the emitted
-                        // Rust (E0502). A `[mut, bor]` receiver is a place, not
-                        // an effectful expression, so nothing observable moves.
-                        if mutable {
-                            deferred_receiver_borrow =
-                                Some((borrow_local, borrow_type, owner, mutable));
-                        } else {
-                            cursor.push_instr(
-                                Some(borrow_local),
-                                LoweredInstrKind::ConstructBorrow {
-                                    type_id: borrow_type,
-                                    owner,
-                                    mutable,
-                                },
-                            )?;
-                        }
-                        borrow_local
-                    }
-                    _ => receiver.local_id,
-                };
-                vec![receiver_arg]
+            let (mut lowered_args, deferred_receiver_borrow) = if callee_has_receiver {
+                let (receiver_arg, deferred) = lower_method_receiver(
+                    typed_package,
+                    type_table,
+                    decl_index,
+                    cursor,
+                    receiver_mark,
+                    object,
+                    receiver.local_id,
+                    param_types.first().copied(),
+                )?;
+                (vec![receiver_arg], deferred)
             } else {
-                Vec::new()
+                (Vec::new(), None)
             };
             let param_names = decl_index
                 .routine_param_names(&callee_identity, callee)
@@ -1435,17 +1391,8 @@ fn lower_expression_observed_inner(
                     })
                     .collect::<Result<Vec<_>, _>>()?,
             );
-            // Now that every argument is in its own local, the mutable receiver
-            // loan can be taken without covering those reads.
-            if let Some((borrow_local, borrow_type, owner, mutable)) = deferred_receiver_borrow {
-                cursor.push_instr(
-                    Some(borrow_local),
-                    LoweredInstrKind::ConstructBorrow {
-                        type_id: borrow_type,
-                        owner,
-                        mutable,
-                    },
-                )?;
+            if let Some((borrow_local, instruction)) = deferred_receiver_borrow {
+                cursor.push_instr(Some(borrow_local), instruction)?;
             }
             let result_local = cursor.allocate_local(result_type, None);
             cursor.push_instr(
@@ -2040,20 +1987,101 @@ fn lower_expression_observed_inner(
     apply_expected_shell_wrap(type_table, cursor, expected_type, lowered)
 }
 
-/// Peel an explicit ownership-borrow receiver (`[bor]x` / `[mut, bor]x`, which
-/// the parser rebases from `[op]x.method()`) to the inner place expression, so a
-/// method call's receiver auto-borrow binds the original binding's PLACE and not
-/// a copy of the borrow value — otherwise `[mut, bor]x.method()` mutations would
-/// be lost. `Commented` wrappers are peeled too; a plain receiver is unchanged.
-pub(crate) fn method_receiver_place(node: &AstNode) -> &AstNode {
+fn borrow_operand(node: &AstNode) -> &AstNode {
     match node {
-        AstNode::Commented { node, .. } => method_receiver_place(node),
+        AstNode::Commented { node, .. } => borrow_operand(node),
         AstNode::OwnershipOp {
             options, operand, ..
-        } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => {
-            method_receiver_place(operand)
-        }
+        } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => borrow_operand(operand),
         other => other,
+    }
+}
+
+fn local_field_place(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &RoutineCursor<'_>,
+    mut node: &AstNode,
+) -> Option<(LoweredLocalId, Vec<String>)> {
+    let mut fields = Vec::new();
+    loop {
+        match node {
+            AstNode::Commented { node: inner, .. } => node = inner,
+            AstNode::FieldAccess { object, field } => {
+                fields.push(field.clone());
+                node = object;
+            }
+            _ => break,
+        }
+    }
+    let owner = direct_local_identifier_value(typed_package, cursor, node)?;
+    fields.reverse();
+    let mut shape = owner.type_id;
+    for field in &fields {
+        while let Some(LoweredType::Owned { inner } | LoweredType::Borrowed { inner, .. }) =
+            type_table.get(shape)
+        {
+            shape = *inner;
+        }
+        shape = match type_table.get(shape)? {
+            LoweredType::Named {
+                package, symbol, ..
+            } => decl_index.record_field(package, *symbol, field)?,
+            LoweredType::Record { .. } | LoweredType::ForeignRecord { .. } => {
+                field_access_type(type_table, decl_index, shape, field)?
+            }
+            _ => return None,
+        };
+    }
+    Some((owner.local_id, fields))
+}
+
+type ReceiverArgument = (LoweredLocalId, Option<(LoweredLocalId, LoweredInstrKind)>);
+
+/// Borrow a receiver place; delay mutable loans until after argument lowering.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lower_method_receiver(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    mark: (LoweredBlockId, usize),
+    object: &AstNode,
+    value: LoweredLocalId,
+    parameter: Option<LoweredTypeId>,
+) -> Result<ReceiverArgument, LoweringError> {
+    let Some(type_id) = parameter else {
+        return Ok((value, None));
+    };
+    let Some(LoweredType::Borrowed { mutable, .. }) = type_table.get(type_id) else {
+        return Ok((value, None));
+    };
+    let place = local_field_place(
+        typed_package,
+        type_table,
+        decl_index,
+        cursor,
+        borrow_operand(object),
+    );
+    let (owner, fields) = if let Some(place) = place {
+        cursor.discard_instructions_after(mark);
+        place
+    } else {
+        (value, Vec::new())
+    };
+    let local = cursor.allocate_local(type_id, None);
+    let instruction = LoweredInstrKind::ConstructBorrow {
+        type_id,
+        owner,
+        fields,
+        mutable: *mutable,
+    };
+    if *mutable {
+        Ok((local, Some((local, instruction))))
+    } else {
+        cursor.push_instr(Some(local), instruction)?;
+        Ok((local, None))
     }
 }
 
@@ -3352,6 +3380,7 @@ fn lower_clone_op(
         LoweredInstrKind::ConstructBorrow {
             type_id: borrow_type,
             owner: place.local_id,
+            fields: Vec::new(),
             mutable: false,
         },
     )?;

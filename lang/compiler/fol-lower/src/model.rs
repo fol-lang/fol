@@ -375,6 +375,7 @@ pub struct LoweredWorkspace {
     type_table: LoweredTypeTable,
     source_map: LoweredSourceMap,
     recoverable_abi: LoweredRecoverableAbi,
+    pointer_width: u16,
 }
 
 impl LoweredWorkspace {
@@ -393,7 +394,17 @@ impl LoweredWorkspace {
             type_table,
             source_map,
             recoverable_abi,
+            pointer_width: fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
         }
+    }
+
+    pub fn pointer_width(&self) -> u16 {
+        self.pointer_width
+    }
+
+    pub fn with_pointer_width(mut self, pointer_width: u16) -> Self {
+        self.pointer_width = pointer_width;
+        self
     }
 
     pub fn entry_identity(&self) -> &PackageIdentity {
@@ -430,6 +441,7 @@ impl LoweredWorkspace {
             type_table: self.type_table.clone(),
             source_map: self.source_map.clone(),
             recoverable_abi: self.recoverable_abi.clone(),
+            pointer_width: self.pointer_width,
         }
     }
 

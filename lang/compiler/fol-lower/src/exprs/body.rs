@@ -6,7 +6,7 @@ use super::calls::{
 use super::cursor::{DeferScopeKind, LoweredValue, RoutineCursor, WorkspaceDeclIndex};
 use super::expressions::{
     direct_local_identifier_value, lower_channel_send, lower_expression, lower_expression_expected,
-    lower_invoke, method_receiver_place,
+    lower_invoke, lower_method_receiver,
 };
 use super::flow::{
     lower_loop_statement, lower_when_statement, when_always_terminates, when_has_statement_branch,
@@ -187,6 +187,13 @@ fn lower_body_nodes(
         DeferScopeKind::Ordinary,
     )?
     .map(|value| value.local_id);
+    let returns_unit = matches!(
+        cursor.routine.signature.and_then(|id| type_table.get(id)),
+        Some(crate::LoweredType::Routine(signature)) if signature.return_type.is_none()
+    );
+    if returns_unit && !cursor.current_block_terminated()? {
+        cursor.terminate_current_block(crate::LoweredTerminator::Return { value: None })?;
+    }
 
     *next_routine_index = cursor.next_routine_index;
     Ok(cursor.anonymous_routines)
@@ -1032,7 +1039,11 @@ pub(crate) fn lower_body_node(
             )?;
             Ok(None)
         }
-        AstNode::Select { arms, default, .. } => {
+        AstNode::Select {
+            syntax_id,
+            arms,
+            default,
+        } => {
             super::flow::lower_select_statement(
                 typed_package,
                 type_table,
@@ -1042,6 +1053,7 @@ pub(crate) fn lower_body_node(
                 cursor,
                 source_unit_id,
                 scope_id,
+                *syntax_id,
                 arms,
                 default.as_deref(),
             )?;
@@ -1380,62 +1392,16 @@ pub(crate) fn lower_body_node(
                     )
                 })?
                 .to_vec();
-            // An ownership-annotated receiver (`fun (Type[bor])m()` /
-            // `pro (Type[mut, bor])m()`) auto-borrows the object (V3_MEM §4.2/
-            // §8.3). Borrow the object's PLACE (binding local), not a value copy,
-            // so a `[mut, bor]` receiver's mutations reach the original binding.
-            let mut deferred_receiver_borrow: Option<(
-                crate::ids::LoweredLocalId,
-                crate::LoweredTypeId,
-                crate::ids::LoweredLocalId,
-                bool,
-            )> = None;
-            let receiver_arg = match param_types
-                .first()
-                .and_then(|type_id| type_table.get(*type_id))
-            {
-                Some(crate::LoweredType::Borrowed { mutable, .. }) => {
-                    let borrow_type = param_types[0];
-                    let mutable = *mutable;
-                    let place = direct_local_identifier_value(
-                        typed_package,
-                        cursor,
-                        method_receiver_place(object),
-                    );
-                    // Borrowing the place makes the lowered object value dead,
-                    // and lowering `self` inside a `[mut, bor]` routine emits a
-                    // `&mut` reborrow that nothing reads. A dead mutable
-                    // reborrow still invalidates live shared ones (E0502), so
-                    // take the unused work back instead of emitting it.
-                    if place.is_some() {
-                        cursor.discard_instructions_after(receiver_mark);
-                    }
-                    let owner = place
-                        .map(|value| value.local_id)
-                        .unwrap_or(receiver.local_id);
-                    let borrow_local = cursor.allocate_local(borrow_type, None);
-                    // A MUTABLE receiver loan is taken AFTER the arguments are
-                    // evaluated: `self.bump(self.n)` reads a field of the value
-                    // being borrowed, and taking the loan first makes that read
-                    // illegal in the emitted Rust (E0502). A `[mut, bor]`
-                    // receiver is a place, so nothing observable is reordered.
-                    if mutable {
-                        deferred_receiver_borrow =
-                            Some((borrow_local, borrow_type, owner, mutable));
-                    } else {
-                        cursor.push_instr(
-                            Some(borrow_local),
-                            crate::LoweredInstrKind::ConstructBorrow {
-                                type_id: borrow_type,
-                                owner,
-                                mutable,
-                            },
-                        )?;
-                    }
-                    borrow_local
-                }
-                _ => receiver.local_id,
-            };
+            let (receiver_arg, deferred_receiver_borrow) = lower_method_receiver(
+                typed_package,
+                type_table,
+                decl_index,
+                cursor,
+                receiver_mark,
+                object,
+                receiver.local_id,
+                param_types.first().copied(),
+            )?;
             let mut lowered_args = vec![receiver_arg];
             let param_names = decl_index
                 .routine_param_names(&callee_identity, callee)
@@ -1533,17 +1499,8 @@ pub(crate) fn lower_body_node(
                     })
                     .collect::<Result<Vec<_>, _>>()?,
             );
-            // Every argument is in its own local now, so the mutable receiver
-            // loan can be taken without covering those reads.
-            if let Some((borrow_local, borrow_type, owner, mutable)) = deferred_receiver_borrow {
-                cursor.push_instr(
-                    Some(borrow_local),
-                    crate::LoweredInstrKind::ConstructBorrow {
-                        type_id: borrow_type,
-                        owner,
-                        mutable,
-                    },
-                )?;
+            if let Some((borrow_local, instruction)) = deferred_receiver_borrow {
+                cursor.push_instr(Some(borrow_local), instruction)?;
             }
             match result_type {
                 Some(result_type) => {

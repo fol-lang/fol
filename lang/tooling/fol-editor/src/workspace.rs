@@ -7,7 +7,9 @@ use fol_package::{
 use fol_typecheck::TypecheckCapabilityModel;
 use std::collections::BTreeSet;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+
+const OVERLAY_PREFIX: &str = "fol_editor_overlay_";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct EditorWorkspaceRoots {
@@ -180,6 +182,31 @@ pub fn materialize_analysis_overlay(
     mapping: &EditorWorkspaceMapping,
     document: &EditorDocument,
 ) -> EditorResult<EditorAnalysisOverlay> {
+    materialize_analysis_overlay_in(mapping, document, &std::env::temp_dir())
+}
+
+pub(crate) fn materialize_open_documents_overlay<'a>(
+    mapping: &EditorWorkspaceMapping,
+    document: &EditorDocument,
+    open_documents: impl IntoIterator<Item = &'a EditorDocument>,
+) -> EditorResult<EditorAnalysisOverlay> {
+    materialize_overlay_in(mapping, document, open_documents, &std::env::temp_dir())
+}
+
+fn materialize_analysis_overlay_in(
+    mapping: &EditorWorkspaceMapping,
+    document: &EditorDocument,
+    temp_base: &Path,
+) -> EditorResult<EditorAnalysisOverlay> {
+    materialize_overlay_in(mapping, document, std::iter::empty(), temp_base)
+}
+
+fn materialize_overlay_in<'a>(
+    mapping: &EditorWorkspaceMapping,
+    document: &EditorDocument,
+    open_documents: impl IntoIterator<Item = &'a EditorDocument>,
+    temp_base: &Path,
+) -> EditorResult<EditorAnalysisOverlay> {
     // Multi-package editor analysis needs the full analysis tree, not only the
     // current package root, so sibling local-import targets remain available.
     let overlay_source_root = &mapping.analysis_root;
@@ -191,8 +218,19 @@ pub fn materialize_analysis_overlay(
     // root, and the first to finish would delete it under the other; the
     // counter keeps every overlay in this process distinct.
     static NEXT_OVERLAY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    let temp_root = std::env::temp_dir().join(format!(
-        "fol_editor_overlay_{}_{}_{}_{}",
+    let temp_base = fs::create_dir_all(temp_base)
+        .and_then(|()| temp_base.canonicalize())
+        .map_err(|error| {
+            EditorError::new(
+                EditorErrorKind::Internal,
+                format!(
+                    "failed to resolve editor scratch '{}': {error}",
+                    temp_base.display()
+                ),
+            )
+        })?;
+    let temp_root = temp_base.join(format!(
+        "{OVERLAY_PREFIX}{}_{}_{}_{}",
         std::process::id(),
         mapping
             .document_path
@@ -202,7 +240,7 @@ pub fn materialize_analysis_overlay(
         stamp,
         NEXT_OVERLAY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
     ));
-    fs::create_dir_all(&temp_root).map_err(|error| {
+    fs::create_dir(&temp_root).map_err(|error| {
         EditorError::new(
             EditorErrorKind::Internal,
             format!(
@@ -214,9 +252,18 @@ pub fn materialize_analysis_overlay(
 
     let mut overlay_root = OverlayRootGuard(Some(temp_root.clone()));
 
-    copy_directory_tree(overlay_source_root, &temp_root)?;
+    let copy_source = overlay_source_root.canonicalize().map_err(|error| {
+        EditorError::new(
+            EditorErrorKind::Internal,
+            format!(
+                "failed to resolve analysis root '{}': {error}",
+                overlay_source_root.display()
+            ),
+        )
+    })?;
+    copy_directory_tree_inner(&copy_source, &temp_root, Some(&temp_base))?;
 
-    let relative_document = relative_overlay_path(&mapping.document_path, overlay_source_root)
+    let relative_document = overlay_source_path(&mapping.document_path, overlay_source_root)
         .ok_or_else(|| {
             EditorError::new(
                 EditorErrorKind::Internal,
@@ -227,27 +274,16 @@ pub fn materialize_analysis_overlay(
                 ),
             )
         })?;
-    let overlay_document = temp_root.join(relative_document);
-    if let Some(parent) = overlay_document.parent() {
-        fs::create_dir_all(parent).map_err(|error| {
-            EditorError::new(
-                EditorErrorKind::Internal,
-                format!(
-                    "failed to create overlay parent '{}': {error}",
-                    parent.display()
-                ),
-            )
-        })?;
+    for opened in open_documents {
+        let Some(relative) = overlay_source_path(opened.path.as_path(), overlay_source_root) else {
+            continue;
+        };
+        if relative != relative_document {
+            write_overlay_document(&temp_root.join(relative), &opened.text)?;
+        }
     }
-    fs::write(&overlay_document, &document.text).map_err(|error| {
-        EditorError::new(
-            EditorErrorKind::Internal,
-            format!(
-                "failed to write overlay document '{}': {error}",
-                overlay_document.display()
-            ),
-        )
-    })?;
+    let overlay_document = temp_root.join(relative_document);
+    write_overlay_document(&overlay_document, &document.text)?;
 
     let package_root = mapping
         .package_root
@@ -297,6 +333,38 @@ pub fn materialize_analysis_overlay(
     })
 }
 
+fn write_overlay_document(path: &Path, text: &str) -> EditorResult<()> {
+    let write = || -> std::io::Result<()> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        match fs::remove_file(path) {
+            Ok(()) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        fs::write(path, text)
+    };
+    write().map_err(|error| {
+        EditorError::new(
+            EditorErrorKind::Internal,
+            format!(
+                "failed to write overlay document '{}': {error}",
+                path.display()
+            ),
+        )
+    })
+}
+
+pub(crate) fn overlay_source_path(path: &Path, root: &Path) -> Option<PathBuf> {
+    relative_overlay_path(path, root).filter(|relative| {
+        !relative.as_os_str().is_empty()
+            && relative
+                .components()
+                .all(|part| matches!(part, Component::Normal(_)))
+    })
+}
+
 fn relative_overlay_path(path: &Path, root: &Path) -> Option<PathBuf> {
     path.strip_prefix(root)
         .ok()
@@ -324,6 +392,24 @@ fn find_upward_marker(start: &Path, marker: &str) -> Option<PathBuf> {
 }
 
 fn copy_directory_tree(from: &Path, to: &Path) -> EditorResult<()> {
+    copy_directory_tree_inner(from, to, None)
+}
+
+fn is_overlay_scratch(name: &str) -> bool {
+    let Some(suffix) = name.strip_prefix(OVERLAY_PREFIX) else {
+        return false;
+    };
+    let mut fields = suffix.rsplitn(3, '_');
+    matches!((fields.next(), fields.next(), fields.next()), (Some(counter), Some(stamp), Some(prefix))
+        if counter.parse::<u64>().is_ok() && stamp.parse::<u128>().is_ok()
+            && prefix.split_once('_').is_some_and(|(pid, _)| pid.parse::<u32>().is_ok()))
+}
+
+fn copy_directory_tree_inner(
+    from: &Path,
+    to: &Path,
+    overlay_base: Option<&Path>,
+) -> EditorResult<()> {
     for entry in fs::read_dir(from).map_err(|error| {
         EditorError::new(
             EditorErrorKind::Internal,
@@ -339,8 +425,12 @@ fn copy_directory_tree(from: &Path, to: &Path) -> EditorResult<()> {
                 ),
             )
         })?;
+        let name = entry.file_name();
+        if overlay_base == Some(from) && name.to_str().is_some_and(is_overlay_scratch) {
+            continue;
+        }
         let source = entry.path();
-        let target = to.join(entry.file_name());
+        let target = to.join(&name);
         let file_type = entry.file_type().map_err(|error| {
             EditorError::new(
                 EditorErrorKind::Internal,
@@ -354,7 +444,7 @@ fn copy_directory_tree(from: &Path, to: &Path) -> EditorResult<()> {
         // rewrite or delete object files mid-copy, surfacing spurious
         // "No such file" failures. Skip those non-source directories entirely.
         if file_type.is_dir()
-            && entry.file_name().to_str().is_some_and(|name| {
+            && name.to_str().is_some_and(|name| {
                 matches!(
                     name,
                     "target" | ".tmp" | ".git" | ".jj" | ".hg" | ".svn" | "node_modules"
@@ -370,7 +460,7 @@ fn copy_directory_tree(from: &Path, to: &Path) -> EditorResult<()> {
                     format!("failed to create '{}': {error}", target.display()),
                 )
             })?;
-            copy_directory_tree(&source, &target)?;
+            copy_directory_tree_inner(&source, &target, overlay_base)?;
         } else if file_type.is_file() {
             fs::copy(&source, &target).map_err(|error| {
                 EditorError::new(
@@ -649,7 +739,10 @@ fn is_internal_standard_dependency(dependency: &BuildRuntimeDependency) -> bool 
 
 #[cfg(test)]
 mod tests {
-    use super::{copy_directory_tree, map_document_workspace, materialize_analysis_overlay};
+    use super::{
+        copy_directory_tree, map_document_workspace, materialize_analysis_overlay,
+        materialize_analysis_overlay_in,
+    };
     use crate::{EditorConfig, EditorDocument, EditorDocumentUri};
     use fol_typecheck::TypecheckCapabilityModel;
     use std::fs;
@@ -1177,6 +1270,51 @@ mod tests {
         );
 
         fs::remove_dir_all(root).ok();
+    }
+
+    #[test]
+    fn workspace_local_scratch_does_not_copy_active_editor_overlays() {
+        let root = temp_root("local_overlay_scratch");
+        let path = root.join("src/main.fol");
+        let scratch = root.join("tmp");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::create_dir_all(&scratch).unwrap();
+        fs::write(
+            root.join("build.fol"),
+            "pro[] build(): non = { return; };\n",
+        )
+        .unwrap();
+        fs::write(&path, "fun[] main(): int = { return 0; };\n").unwrap();
+        fs::write(
+            scratch.join("helper.fol"),
+            "fun helper(): int = { return 1; };\n",
+        )
+        .unwrap();
+        let lookalike = "fol_editor_overlay_123_doc_with_underscore_100_0";
+        fs::create_dir(root.join(lookalike)).unwrap();
+        fs::create_dir(scratch.join(lookalike)).unwrap();
+        let mapping = map_document_workspace(&path, &EditorConfig::default()).unwrap();
+        let uri = EditorDocumentUri::from_file_path(path).unwrap();
+        let document =
+            EditorDocument::new(uri, 2, "fun[] main(): int = { return 7; };\n".into()).unwrap();
+        let first = materialize_analysis_overlay_in(&mapping, &document, &scratch).unwrap();
+        let second = materialize_analysis_overlay_in(&mapping, &document, &scratch).unwrap();
+        for overlay in [&first, &second] {
+            let mirrored = overlay.analysis_root();
+            assert_eq!(
+                fs::read_to_string(overlay.document_path()).unwrap(),
+                document.text
+            );
+            assert!(mirrored.join(lookalike).is_dir());
+            assert!(mirrored.join("tmp/helper.fol").is_file());
+            assert_eq!(fs::read_dir(mirrored.join("tmp")).unwrap().count(), 1);
+        }
+        let removed = first.analysis_root().to_path_buf();
+        drop(first);
+        assert!(!removed.exists());
+        assert!(second.document_path().is_file());
+        drop(second);
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

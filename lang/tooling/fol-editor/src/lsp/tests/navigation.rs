@@ -1650,6 +1650,92 @@ fn lsp_server_renames_same_file_local_bindings() {
 }
 
 #[test]
+fn lsp_server_refuses_rename_that_changes_bindings() {
+    let cases = [
+        (
+            "duplicate",
+            "fun[] main(): int = {\n    var tally: int = 11;\n    var score: int = 13;\n    return tally + score;\n};\n",
+            1,
+            8,
+            "R1004",
+        ),
+        (
+            "capture_edited_use",
+            "fun[] main(): int = {\n    var tally: int = 11;\n    if (true) {\n        var score: int = 13;\n        return tally + score;\n    };\n    return tally;\n};\n",
+            1,
+            8,
+            "reference binding",
+        ),
+        (
+            "capture_unedited_use",
+            "fun[] main(): int = {\n    var score: int = 13;\n    if (true) {\n        var tally: int = 11;\n        return tally + score;\n    };\n    return score;\n};\n",
+            3,
+            12,
+            "reference binding",
+        ),
+    ];
+    for (label, text, line, character, reason) in cases {
+        let (root, uri) = sample_package_root(label);
+        let path = root.join("src/main.fol");
+        let on_disk = fs::read_to_string(&path).unwrap();
+        let mut server = EditorLspServer::new(EditorConfig::default());
+        let diagnostics = open_document(&mut server, uri.clone(), text);
+        assert!(
+            diagnostics
+                .iter()
+                .all(|report| report.diagnostics.is_empty()),
+            "{label}: {diagnostics:?}"
+        );
+        let uri = crate::EditorDocumentUri::parse(&uri).unwrap();
+        let position = LspPosition { line, character };
+        let before = server.references(&uri, position, true).unwrap();
+        assert!(before.len() >= 2, "{label}: no rename target");
+
+        let error = server.rename(&uri, position, "score").unwrap_err();
+        assert!(error.message.contains(reason), "{label}: {error:?}");
+        assert_eq!(fs::read_to_string(&path).unwrap(), on_disk, "{label}");
+        assert_eq!(
+            server.references(&uri, position, true).unwrap(),
+            before,
+            "{label}"
+        );
+        let edit = server.rename(&uri, position, "adjusted_score").unwrap();
+        assert_eq!(edit.changes[uri.as_str()].len(), before.len(), "{label}");
+    }
+}
+
+#[test]
+fn lsp_server_allows_rename_to_a_name_in_a_disjoint_scope() {
+    let (root, uri) = sample_package_root("rename_disjoint_scope");
+    let source = "fun helper(): int = {\n    var score: int = 13;\n    return score;\n};\nfun[] main(): int = {\n    var word: str = \"🌱\"; var tally: int = 11; return tally + helper();\n};\n";
+    fs::write(root.join("src/main.fol"), source).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    open_document(&mut server, uri.clone(), source);
+    let uri = crate::EditorDocumentUri::parse(&uri).unwrap();
+    let edit = server
+        .rename(
+            &uri,
+            LspPosition {
+                line: 5,
+                character: 54,
+            },
+            "score",
+        )
+        .unwrap();
+    assert_eq!(
+        edit.changes[uri.as_str()]
+            .iter()
+            .map(|edit| edit.range.start.character)
+            .collect::<Vec<_>>(),
+        [30, 54]
+    );
+    assert_eq!(
+        fs::read_to_string(root.join("src/main.fol")).unwrap(),
+        source
+    );
+}
+
+#[test]
 fn lsp_server_renames_parameters_within_the_safe_boundary() {
     let (root, uri) = sample_package_root("rename_parameter");
     fs::write(

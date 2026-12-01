@@ -63,8 +63,7 @@ The closest Rust analogy is:
 | `fol_model = "memo"` | `#![no_std]` with `core` plus `alloc` | `core` plus FOL heap-backed values |
 | `fol_model = "memo"` plus bundled `standard` | hosted Rust with `std` | `memo` plus shipped hosted FOL APIs |
 
-This is a capability analogy, not an assertion that the current backend emits
-a freestanding Rust binary. `core` means that the FOL program has no
+This is a capability analogy, not a target selection. `core` means that the FOL program has no
 source-visible heap surface. The compiler, linker, frontend, generated process
 entry adapter, and current Rust backend may still use build-host facilities as
 implementation substrate. That substrate is not made available to FOL source.
@@ -96,6 +95,114 @@ The current frontend has no cross-target runner hook. It therefore rejects
 `fol code run` and `fol code test` when the selected target cannot execute on
 the host. Build the artifact normally and use an appropriate external runner
 for that target. Declaring bundled `std` never fixes a target mismatch.
+
+### Cortex-M board images
+
+`graph.add_exe` can select the candidate AN386 board profile:
+
+```fol
+var image = graph.add_exe({
+    name = "controller", root = "firmware/main.fol", fol_model = "core",
+    target = "thumbv7em-none-eabi", board = "mps2-an386",
+});
+```
+
+Build with `fol code build` inside the pinned Nix shell. Supported profiles
+are `debug` and `release-safe`; the entry is a parameterless procedure
+returning `non` without a recoverable error. The output roles
+`firmware-image` and `link-map` identify the paired ARM ELF and map. The board
+owns reset, the memory layout, SysTick, and UART0. Board images do not link
+the hosted runtime and cannot be run or installed as host executables.
+Native link inputs, C imports and sanitizers are not supported in this profile.
+
+Procedures on this board can use:
+
+| Intrinsic | Result |
+|-----------|--------|
+| `.board_ticks()` | Wrapping `u32` SysTick count in milliseconds |
+| `.board_idle()` | Wait for an interrupt, then read the tick |
+| `.board_uart_try_read()` | An octet as `int`, `-1` when empty, `-2` on overrun |
+| `.board_uart_try_write(octet)` | `bol`: accepted, or false if invalid/full |
+| `.board_stack_ok()` | `bol`: whether the stack sentinel is intact |
+
+The initial profile implements fixed arrays, scalar literals and immutable
+scalar globals, value records, and portable recoverable values. The backend
+rejects unsupported lowered operations; a general hosted `core` program is
+not automatically a board program. QEMU AN386 coverage does not establish
+physical-board timing or behavior.
+
+### RISC-V supervisor images
+
+Use `target = "riscv64gc-unknown-none-elf"` with
+`board = "qemu-virt-rv64"` for QEMU's single-hart `virt` board and OpenSBI.
+The artifact has the same public ELF/map roles and checked profiles. The
+supervisor entry is at `0x80200000`. The board validates the boot DTB,
+configures the SBI timer, and enables supervisor-only page mappings with
+read-only code, unmapped stack guards and a separate trap stack. The
+device intrinsics use UART0 and the supervisor timer; returning from
+`main` requests SBI shutdown instead of a host process exit.
+
+The ELF uses the target's LP64D ABI, but the current supervisor context
+does not enable or save floating-point registers. The backend refuses
+FOL floating-point values in this board profile.
+
+The RV64-only device intrinsics expose two integer-context slots with
+separate Sv39 roots. User code starts at `0x10000` (RX), private data
+starts at `0x20000` (RW, non-executable), and the initial stack pointer
+is `0x21000`. The supervisor and the physical frame window are not
+user-accessible. The FOL program owns frame selection, scheduling, and
+the syscall policy; the board owns address translation and transitions.
+These intrinsics use one-based task slots:
+
+| Intrinsic | Result |
+| --- | --- |
+| `.board_user_create(slot, code_frame, data_frame)` | Reserve two distinct aligned frames and zero them. |
+| `.board_user_push(slot, word)` | Append one unsigned 32-bit code word in little-endian order before sealing. |
+| `.board_user_seal(slot)` | Publish the code and data mappings for a nonempty task. |
+| `.board_user_run(slot, timebase_ticks)` | Run a slice (50–10,000,000 ticks); return 1 for a user ecall, 2 for a timer, 3 for another trap, or -1 if not runnable. |
+| `.board_user_event(slot, field)` | Read the last trap: 0–2 are `a0`–`a2`, 3 is `a7`, 4 is the user PC, 5 is the raw cause, and 6 is the trap value; invalid queries return -1. |
+| `.board_user_reply(slot, status, word)` | Resume a pending ecall with status in `a0` and a word in `a1`. |
+| `.board_user_remove(slot)` | Revoke mappings, zero frames, and clear the task context. |
+
+Except where noted, the intrinsics return a boolean success flag. A task
+cannot resume after a fault or while its ecall requires a reply. A raw trap
+word in `.board_user_event` is returned as an `int` with the same bits;
+`-1` is not an out-of-band value for a valid register field.
+
+### Browser Wasm modules
+
+An executable whose build target is `wasm32-unknown-unknown` and whose
+model is `core` produces a browser module, not a hosted binary or a board
+image. The supported build modes are debug and release-safe. The public
+outputs are an atomically published `.wasm` and `.wasmabi.json`. The
+receipt binds the module SHA-256 and reports its ABI and memory contract.
+
+The entry is `pro[] main(op, a, b, c: int): int` with no recoverable
+error. The only public exports are `fol_abi_version() -> i32` (version
+1) and `fol_dispatch(i64,i64,i64,i64) -> i64`. Use JavaScript `BigInt`
+for those dispatch arguments and results. The module has no imports,
+no implicit start, and no exported memory. It uses one private,
+unshared wasm32 memory with four initial pages and a 512-page ceiling.
+The compiler validates the linked interface before publishing it.
+
+These browser-only intrinsics expose an indexed arena to FOL, not a
+raw pointer to the application or the browser:
+
+| Intrinsic | Result |
+| --- | --- |
+| `.browser_resize(words)` | Change the arena length; return false on an invalid length or failed growth. Shrunk words are cleared before reuse. |
+| `.browser_len()` | Current logical length in signed 64-bit words. |
+| `.browser_pages()` | Current physical linear-memory page count. |
+| `.browser_get(index, fallback)` | Read a word; return the supplied fallback when the index is invalid. |
+| `.browser_put(index, value)` | Write a word if the index is in bounds; return whether the write happened. |
+
+The arena holds at most 3,145,728 words. Shrinking does not reduce
+the Wasm memory page counter. A runtime assertion failure traps; the
+host must treat the instance as failed rather than continuing with
+partially updated state. Native linkage, install directives and the
+Linux C ABI are not part of the browser contract. See the [Rust Wasm
+target](https://doc.rust-lang.org/rustc/platform-support/wasm32-unknown-unknown.html)
+and the [WebAssembly memory grow intrinsic](https://doc.rust-lang.org/stable/core/arch/wasm32/fn.memory_grow.html).
 
 ## Artifact source scopes
 
@@ -400,6 +507,8 @@ Implemented today:
   consuming workspace typechecks at the hosted API capability)
 - `str`, `vec`, `seq`, `set`, and `map` are rejected in `core`
 - array `.len(...)` stays valid in `core`
+- scalar bitwise intrinsics are available in `core`, `memo`, and hosted artifacts;
+  they use the active runtime tier and do not require the bundled `std` dependency
 - dynamic/string `.len(...)` requires `memo`
 - ownership and lexical borrowing are checked in every model
 - pointer type declarations are analyzable in `core`, while `&value`, owned

@@ -88,14 +88,7 @@ impl<'a> BuildApi<'a> {
         &mut self,
         request: ExecutableRequest,
     ) -> Result<BuildArtifactHandle, BuildApiError> {
-        self.add_named_artifact(
-            request.name,
-            request.root_module,
-            request.fol_model,
-            request.target,
-            request.optimize,
-            crate::graph::BuildArtifactKind::Executable,
-        )
+        self.add_named_artifact(request, crate::graph::BuildArtifactKind::Executable)
     }
 
     pub fn add_static_lib(
@@ -103,11 +96,14 @@ impl<'a> BuildApi<'a> {
         request: StaticLibraryRequest,
     ) -> Result<BuildArtifactHandle, BuildApiError> {
         self.add_named_artifact(
-            request.name,
-            request.root_module,
-            request.fol_model,
-            request.target,
-            request.optimize,
+            ExecutableRequest {
+                name: request.name,
+                root_module: request.root_module,
+                fol_model: request.fol_model,
+                target: request.target,
+                optimize: request.optimize,
+                board: None,
+            },
             crate::graph::BuildArtifactKind::StaticLibrary,
         )
     }
@@ -117,11 +113,14 @@ impl<'a> BuildApi<'a> {
         request: SharedLibraryRequest,
     ) -> Result<BuildArtifactHandle, BuildApiError> {
         self.add_named_artifact(
-            request.name,
-            request.root_module,
-            request.fol_model,
-            request.target,
-            request.optimize,
+            ExecutableRequest {
+                name: request.name,
+                root_module: request.root_module,
+                fol_model: request.fol_model,
+                target: request.target,
+                optimize: request.optimize,
+                board: None,
+            },
             crate::graph::BuildArtifactKind::SharedLibrary,
         )
     }
@@ -131,24 +130,31 @@ impl<'a> BuildApi<'a> {
         request: TestArtifactRequest,
     ) -> Result<BuildArtifactHandle, BuildApiError> {
         self.add_named_artifact(
-            request.name,
-            request.root_module,
-            request.fol_model,
-            request.target,
-            request.optimize,
+            ExecutableRequest {
+                name: request.name,
+                root_module: request.root_module,
+                fol_model: request.fol_model,
+                target: request.target,
+                optimize: request.optimize,
+                board: None,
+            },
             crate::graph::BuildArtifactKind::Test,
         )
     }
 
     fn add_named_artifact(
         &mut self,
-        name: String,
-        root_module: crate::api::BuildArtifactConfigValue,
-        fol_model: crate::artifact::BuildArtifactFolModel,
-        target: Option<crate::api::BuildArtifactConfigValue>,
-        optimize: Option<crate::api::BuildArtifactConfigValue>,
+        request: ExecutableRequest,
         kind: crate::graph::BuildArtifactKind,
     ) -> Result<BuildArtifactHandle, BuildApiError> {
+        let ExecutableRequest {
+            name,
+            root_module,
+            fol_model,
+            target,
+            optimize,
+            board,
+        } = request;
         validate_build_name(&name).map_err(super::types::BuildApiError::InvalidName)?;
         let root_module = literal_artifact_config(root_module, "root")?;
         if root_module.trim().is_empty() {
@@ -176,6 +182,64 @@ impl<'a> BuildApi<'a> {
             }
             None => crate::option::BuildOptimizeMode::Debug,
         };
+        if let Some(board) = board {
+            if target.as_str() != board.rust_target_triple() {
+                return Err(BuildApiError::InvalidArtifactConfig(format!(
+                    "board '{}' requires target '{}', not '{}'",
+                    board.as_str(),
+                    board.rust_target_triple(),
+                    target.as_str()
+                )));
+            }
+            if fol_model != crate::artifact::BuildArtifactFolModel::Core {
+                return Err(BuildApiError::InvalidArtifactConfig(format!(
+                    "board '{}' requires fol_model = \"core\"",
+                    board.as_str()
+                )));
+            }
+            if !matches!(
+                optimize,
+                crate::option::BuildOptimizeMode::Debug
+                    | crate::option::BuildOptimizeMode::ReleaseSafe
+            ) {
+                return Err(BuildApiError::InvalidArtifactConfig(format!(
+                    "board '{}' supports only debug and release-safe",
+                    board.as_str()
+                )));
+            }
+        } else if target.execution() == fol_types::TargetExecution::Freestanding {
+            if !(target.supports_freestanding_c_archive()
+                && kind == crate::graph::BuildArtifactKind::StaticLibrary
+                && fol_model == crate::artifact::BuildArtifactFolModel::Core
+                && matches!(
+                    optimize,
+                    crate::option::BuildOptimizeMode::Debug
+                        | crate::option::BuildOptimizeMode::ReleaseSafe
+                ))
+            {
+                let archive = if target.supports_freestanding_c_archive() {
+                    " or a core static C library with debug or release-safe"
+                } else {
+                    ""
+                };
+                return Err(BuildApiError::InvalidArtifactConfig(format!(
+                    "target '{}' requires an executable with an explicit board{archive}",
+                    target.as_str()
+                )));
+            }
+        } else if target.execution() == fol_types::TargetExecution::BrowserWasm
+            && (kind != crate::graph::BuildArtifactKind::Executable
+                || fol_model != crate::artifact::BuildArtifactFolModel::Core
+                || !matches!(
+                    optimize,
+                    crate::option::BuildOptimizeMode::Debug
+                        | crate::option::BuildOptimizeMode::ReleaseSafe
+                ))
+        {
+            return Err(BuildApiError::InvalidArtifactConfig(
+                "browser Wasm requires an executable, fol_model = \"core\", and debug or release-safe".into(),
+            ));
+        }
         let module_id = self
             .graph
             .add_module(crate::graph::BuildModuleKind::Source, root_module.clone());
@@ -187,6 +251,10 @@ impl<'a> BuildApi<'a> {
             target,
             optimize,
         );
+        self.graph
+            .artifact_mut(artifact_id)
+            .expect("artifact was just added")
+            .board = board;
         self.graph.add_artifact_module_input(artifact_id, module_id);
         Ok(BuildArtifactHandle {
             artifact_id,
@@ -199,6 +267,7 @@ impl<'a> BuildApi<'a> {
         artifact_id: crate::graph::BuildArtifactId,
         request: BuildCImportRequest,
     ) -> Result<crate::graph::BuildCImportAttachment, BuildApiError> {
+        self.reject_board_artifact_action(artifact_id, "attach a C import to")?;
         validate_c_import_source_path("header", &request.header.relative_path)?;
         if crate::graph::dependency_file_reference(&request.provider.relative_path).is_none() {
             validate_c_import_source_path("provider", &request.provider.relative_path)?;
@@ -250,6 +319,7 @@ impl<'a> BuildApi<'a> {
     }
 
     pub fn add_run(&mut self, request: RunRequest) -> Result<RunHandle, BuildApiError> {
+        self.reject_board_artifact_action(request.artifact.artifact_id, "run")?;
         validate_build_name(&request.name).map_err(super::types::BuildApiError::InvalidName)?;
         let step_id = self
             .graph
@@ -267,6 +337,7 @@ impl<'a> BuildApi<'a> {
         &mut self,
         request: InstallArtifactRequest,
     ) -> Result<InstallHandle, BuildApiError> {
+        self.reject_board_artifact_action(request.artifact.artifact_id, "install")?;
         validate_build_name(&request.name).map_err(super::types::BuildApiError::InvalidName)?;
         let step_id = self.graph.add_step(
             crate::graph::BuildStepKind::Install,
@@ -289,6 +360,25 @@ impl<'a> BuildApi<'a> {
             step_id,
             name: request.name,
         })
+    }
+
+    fn reject_board_artifact_action(
+        &self,
+        artifact_id: crate::graph::BuildArtifactId,
+        action: &str,
+    ) -> Result<(), BuildApiError> {
+        if let Some(board) = self
+            .graph
+            .artifact(artifact_id)
+            .and_then(|artifact| artifact.board)
+        {
+            Err(BuildApiError::InvalidArtifactConfig(format!(
+                "cannot {action} board artifact '{}'",
+                board.as_str()
+            )))
+        } else {
+            Ok(())
+        }
     }
 
     pub fn install_file(

@@ -4184,6 +4184,159 @@ fn test_cli_build_summary_surfaces_install_prefix_and_outputs() {
     );
 }
 
+fn source_directory_install_build(root: &Path, prefix: &Path) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["--output", "json", "code", "build"])
+        .env("FOL_INSTALL_PREFIX", prefix)
+        .current_dir(root)
+        .output()
+        .expect("directory install should run")
+}
+
+#[test]
+fn source_directory_install_publishes_and_replaces_the_owned_tree() {
+    let root = temp_example_root("examples/build_install_prefix");
+    let source = root.join("assets");
+    let prefix = root.join(".explicit-prefix");
+    let destination = prefix.join("assets");
+    std::fs::create_dir_all(source.join("nested/empty")).unwrap();
+    std::fs::write(source.join("nested/data.bin"), [1, 0, 255]).unwrap();
+    let output = source_directory_install_build(&root, &prefix);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(destination.join("nested/empty").is_dir());
+    assert_eq!(
+        std::fs::read(destination.join("nested/data.bin")).unwrap(),
+        [1, 0, 255]
+    );
+    assert_eq!(
+        std::fs::read(source.join("readme.txt")).unwrap(),
+        std::fs::read(destination.join("readme.txt")).unwrap()
+    );
+    let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        receipt["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["kind"] == "installed"
+                && item["label"] == "assets"
+                && item["path"].as_str() == destination.to_str())
+            .count(),
+        1
+    );
+
+    std::fs::remove_file(source.join("readme.txt")).unwrap();
+    std::fs::write(source.join("nested/data.bin"), [4, 2]).unwrap();
+    let output = source_directory_install_build(&root, &prefix);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!destination.join("readme.txt").exists());
+    assert_eq!(
+        std::fs::read(destination.join("nested/data.bin")).unwrap(),
+        [4, 2]
+    );
+}
+
+#[test]
+fn source_directory_install_refuses_unowned_and_overlapping_outputs() {
+    let root = temp_example_root("examples/build_install_prefix");
+    let prefix = root.join(".occupied");
+    let existing = prefix.join("assets");
+    std::fs::create_dir_all(&existing).unwrap();
+    std::fs::write(existing.join("keep"), "belongs to destination owner").unwrap();
+    let output = source_directory_install_build(&root, &prefix);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unowned directory"));
+    assert_eq!(
+        std::fs::read_to_string(existing.join("keep")).unwrap(),
+        "belongs to destination owner"
+    );
+    assert!(!existing.join("readme.txt").exists());
+
+    std::fs::create_dir(root.join("bin")).unwrap();
+    let file = root.join("build.fol");
+    let build = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("\"assets\"", "\"bin\"");
+    std::fs::write(&file, build).unwrap();
+    let collision = root.join(".collision");
+    let output = source_directory_install_build(&root, &collision);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("overlaps another declared output"));
+    assert!(!collision.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn source_directory_install_failed_staging_preserves_the_previous_tree() {
+    let root = temp_example_root("examples/build_install_prefix");
+    let prefix = root.join(".explicit-prefix");
+    let source = root.join("assets");
+    let destination = prefix.join("assets");
+    let first = source_directory_install_build(&root, &prefix);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let previous = std::fs::read(destination.join("readme.txt")).unwrap();
+    std::fs::write(source.join("readme.txt"), "next version").unwrap();
+    std::os::unix::fs::symlink(root.join("build.fol"), source.join("not-an-asset")).unwrap();
+    let output = source_directory_install_build(&root, &prefix);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("not an installable file or directory")
+    );
+    assert_eq!(
+        std::fs::read(destination.join("readme.txt")).unwrap(),
+        previous
+    );
+    assert!(!destination.join("not-an-asset").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn source_directory_install_recovers_an_interrupted_replace_before_staging() {
+    let root = temp_example_root("examples/build_install_prefix");
+    let prefix = root.join(".explicit-prefix");
+    let source = root.join("assets");
+    let destination = prefix.join("assets");
+    let first = source_directory_install_build(&root, &prefix);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let original = std::fs::read(destination.join("readme.txt")).unwrap();
+    let journal = std::fs::read_dir(prefix.join(".fol-source-installs"))
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|entry| entry.file_type().unwrap().is_dir())
+        .unwrap()
+        .path();
+    std::fs::rename(&destination, journal.join("previous")).unwrap();
+    std::fs::create_dir(journal.join("incoming")).unwrap();
+    std::fs::write(journal.join("incoming/partial"), "not published").unwrap();
+    std::os::unix::fs::symlink(root.join("build.fol"), source.join("not-an-asset")).unwrap();
+
+    let failed = source_directory_install_build(&root, &prefix);
+    assert!(!failed.status.success());
+    assert_eq!(
+        std::fs::read(destination.join("readme.txt")).unwrap(),
+        original
+    );
+    assert!(!destination.join("partial").exists());
+    assert!(!journal.join("incoming").exists());
+    assert!(!journal.join("previous").exists());
+}
+
 #[test]
 fn test_build_output_handle_example_keeps_generated_handles_composed() {
     let root = temp_example_root("examples/build_output_handles");
@@ -5206,6 +5359,114 @@ fn test_runtime_contract_examples_keep_imports_clean_across_emitted_rust_trees()
             );
         }
     }
+}
+
+#[test]
+fn field_assignment_preserves_expected_integer_width() {
+    let root = write_temp_app(
+        "field_width",
+        concat!(
+            "typ Output: rec = { duty: int[32], generation: u16 };\n",
+            "pro[] main(): int = {\n",
+            "  var[mut] instance: Output = { duty = 17, generation = 1 };\n",
+            "  instance.duty = 0;\n",
+            "  instance.generation = 65535;\n",
+            "  if (instance.duty == 0 and instance.generation == 65535) { return 0; };\n",
+            "  return 1;\n",
+            "};\n",
+        ),
+    );
+    let check = run_fol_in_dir(&root, &["code", "check"]);
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let run = run_fol_in_dir(&root, &["code", "run"]);
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn each_over_borrowed_parameter_executes_without_cloning_the_iterable() {
+    let root = write_temp_app("borrowed_each", concat!(
+        "fun sum(bytes[bor]: vec[int]): int = {\n",
+        "  var[mut] total: int = 0;\n",
+        "  each (byte in bytes) { total = total + byte; };\n",
+        "  return total;\n",
+        "};\n",
+        "fun[] main(): int = {\n",
+        "  var bytes: vec[int] = {1, 2, 3};\n",
+        "  var empty: vec[int] = {};\n",
+        "  if (sum([bor]bytes) == 6 and sum([bor]empty) == 0 and .len(bytes) == 3) { return 0; };\n",
+        "  return 1;\n",
+        "};\n",
+    ));
+    let check = run_fol_in_dir(&root, &["code", "check"]);
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let run = run_fol_in_dir(&root, &["code", "run"]);
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn same_display_name_packages_compile_to_separate_calls() {
+    let root = write_temp_app(
+        "same_name_providers",
+        concat!(
+            "use east: pkg = {\"east\"};\n",
+            "use west: pkg = {\"west\"};\n",
+            "fun[] main(): int = {\n",
+            "  if (east::value() == 7 and west::value() == 11) { return 0; };\n",
+            "  return 1;\n",
+            "};\n",
+        ),
+    );
+    let build_path = root.join("build.fol");
+    let build = std::fs::read_to_string(&build_path).unwrap().replace(
+        "    var graph",
+        concat!(
+            "    build.add_dep({ alias = \"east\", source = \"loc\", target = \"deps/east\" });\n",
+            "    build.add_dep({ alias = \"west\", source = \"loc\", target = \"deps/west\" });\n",
+            "    var graph",
+        ),
+    );
+    std::fs::write(&build_path, build).unwrap();
+    for (alias, value) in [("east", 7), ("west", 11)] {
+        let package = root.join("deps").join(alias);
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("build.fol"), "pro[] build(): non = { var b = .build(); b.meta({ name = \"provider\", version = \"1.0.0\" }); return; };\n").unwrap();
+        std::fs::write(
+            package.join("lib.fol"),
+            format!("fun[exp] value(): int = {{ return {value}; }};\n"),
+        )
+        .unwrap();
+    }
+    let fetch = run_fol_in_dir(&root, &["pack", "fetch", "--offline"]);
+    assert!(
+        fetch.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fetch.stderr)
+    );
+    let run = run_fol_in_dir(&root, &["code", "run", "--locked"]);
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
 }
 
 #[test]

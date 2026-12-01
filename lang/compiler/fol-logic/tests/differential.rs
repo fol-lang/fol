@@ -863,13 +863,27 @@ fn cases(default: usize) -> usize {
 }
 
 fn run_lane(name: &str, base: u64, mode: Mode, count: usize) -> Stats {
+    let offset = match std::env::var("FOL_LOGIC_CASE_OFFSET") {
+        Ok(value) => value
+            .parse::<u64>()
+            .expect("FOL_LOGIC_CASE_OFFSET must be an unsigned integer"),
+        Err(std::env::VarError::NotPresent) => 0,
+        Err(error) => panic!("FOL_LOGIC_CASE_OFFSET: {error}"),
+    };
+    assert!(
+        count > 0
+            && offset
+                .checked_add(count as u64)
+                .is_some_and(|end| end <= 1_000_003),
+        "logic lane range must stay inside its seed partition"
+    );
+    let start = base * 1_000_003 + offset;
     let mut stats = Stats::default();
     for case in 0..count {
-        run_case(
-            base.wrapping_mul(1_000_003).wrapping_add(case as u64),
-            mode,
-            &mut stats,
-        );
+        run_case(start + case as u64, mode, &mut stats);
+    }
+    if offset != 0 {
+        eprintln!("{name}: seed range {start}..{}", start + count as u64);
     }
     eprintln!(
         "{name}: {} cases, {} accepted, {} rejected; {} recursive components, {} negations, {} parameterized roots; {} tuples, {} queries, {} derivations ({} nodes, largest {}), {} refutations, {} reordered",

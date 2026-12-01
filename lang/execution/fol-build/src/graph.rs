@@ -153,6 +153,7 @@ pub struct BuildArtifact {
     pub fol_model: crate::artifact::BuildArtifactFolModel,
     pub target: fol_types::ResolvedTarget,
     pub optimize: crate::option::BuildOptimizeMode,
+    pub board: Option<fol_types::TargetBoard>,
     pub library_paths: Vec<NativeLibraryPath>,
     pub link_inputs: Vec<NativeLinkDirective>,
     /// The declared ABI major/minor, when the artifact declares one.
@@ -553,6 +554,7 @@ impl BuildGraph {
             fol_model,
             target,
             optimize,
+            board: None,
             library_paths: Vec::new(),
             link_inputs: Vec::new(),
             abi_version: None,

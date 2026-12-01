@@ -1,17 +1,17 @@
 use crate::{
     instructions::{
-        reads_relation_position, relation_walk_name, render_mutex_guard_name,
-        validate_global_storage_type,
+        reads_relation_position, relation_walk_name, render_core_instruction_for_execution,
+        render_mutex_guard_name, validate_global_storage_type,
     },
-    mangle_global_name, mangle_local_name, mangle_routine_name,
-    render_core_instruction_in_workspace, render_rust_type_in_workspace, render_terminator,
-    BackendError, BackendErrorKind, BackendResult,
+    mangle_global_name, mangle_local_name, mangle_routine_name, render_rust_type_in_workspace,
+    render_terminator, BackendError, BackendErrorKind, BackendResult,
 };
 use fol_lower::{
-    LoweredBlockId, LoweredGlobal, LoweredRoutine, LoweredRoutineType, LoweredType, LoweredTypeId,
-    LoweredTypeTable, LoweredWorkspace,
+    LoweredGlobal, LoweredRoutine, LoweredRoutineType, LoweredTerminator, LoweredType,
+    LoweredTypeId, LoweredTypeTable, LoweredWorkspace,
 };
 use fol_resolver::PackageIdentity;
+use fol_types::TargetExecution;
 
 fn collect_generic_params_from_type(
     type_table: &LoweredTypeTable,
@@ -313,6 +313,7 @@ pub fn render_routine_shell(
                 local_id,
                 local,
                 type_table,
+                TargetExecution::Hosted,
             )
         })
         .collect::<BackendResult<Vec<_>>>()?
@@ -335,6 +336,22 @@ pub fn render_routine_definition(
     routine: &LoweredRoutine,
     type_table: &LoweredTypeTable,
 ) -> BackendResult<String> {
+    render_routine_definition_for_execution(
+        workspace,
+        package_identity,
+        routine,
+        type_table,
+        TargetExecution::Hosted,
+    )
+}
+
+pub(crate) fn render_routine_definition_for_execution(
+    workspace: &LoweredWorkspace,
+    package_identity: &PackageIdentity,
+    routine: &LoweredRoutine,
+    type_table: &LoweredTypeTable,
+    execution: TargetExecution,
+) -> BackendResult<String> {
     let header = render_routine_signature(workspace, package_identity, routine, type_table)?;
     let local_decls = routine
         .locals
@@ -348,6 +365,7 @@ pub fn render_routine_definition(
                 local_id,
                 local,
                 type_table,
+                execution,
             )
         })
         .collect::<BackendResult<Vec<_>>>()?
@@ -397,22 +415,6 @@ pub fn render_routine_definition(
         })
         .collect::<Vec<_>>()
         .join("\n");
-    let rendered_blocks = routine
-        .blocks
-        .iter_with_ids()
-        .map(|(block_id, block)| {
-            render_block(
-                workspace,
-                package_identity,
-                routine,
-                block_id,
-                block,
-                type_table,
-            )
-        })
-        .collect::<BackendResult<Vec<_>>>()?
-        .join("\n");
-
     let local_section = [local_decls, mutex_guard_decls, walk_decls]
         .into_iter()
         .filter(|section| !section.is_empty())
@@ -423,6 +425,47 @@ pub fn render_routine_definition(
     } else {
         format!("{local_section}\n")
     };
+
+    if routine.blocks.len() == 1 {
+        if let Some(block) = routine.blocks.get(routine.entry_block) {
+            if matches!(
+                block.terminator.as_ref(),
+                Some(
+                    LoweredTerminator::Return { .. }
+                        | LoweredTerminator::Report { .. }
+                        | LoweredTerminator::Panic { .. }
+                        | LoweredTerminator::Unreachable
+                )
+            ) {
+                let body = render_block_body(
+                    workspace,
+                    package_identity,
+                    routine,
+                    block,
+                    type_table,
+                    "    ",
+                    execution,
+                )?;
+                return Ok(format!("{header} {{\n{local_section}{body}\n}}\n"));
+            }
+        }
+    }
+
+    let rendered_blocks = routine
+        .blocks
+        .iter()
+        .map(|block| {
+            render_block(
+                workspace,
+                package_identity,
+                routine,
+                block,
+                type_table,
+                execution,
+            )
+        })
+        .collect::<BackendResult<Vec<_>>>()?
+        .join("\n");
 
     Ok(format!(
         "{header} {{\n{local_section}    let mut __fol_next_block: usize = {};\n    loop {{\n        match __fol_next_block {{\n{rendered_blocks}\n            _ => unreachable!(\"invalid lowered block {{}}\", __fol_next_block),\n        }}\n    }}\n}}\n",
@@ -526,7 +569,26 @@ fn render_local_declaration(
     local_id: fol_lower::LoweredLocalId,
     local: &fol_lower::LoweredLocal,
     type_table: &LoweredTypeTable,
+    execution: TargetExecution,
 ) -> BackendResult<String> {
+    if execution == TargetExecution::Freestanding {
+        if let Some(LoweredType::Routine(signature)) =
+            local.type_id.and_then(|id| type_table.get(id))
+        {
+            let ty = crate::instructions::portable_callback::inline_type(
+                Some(workspace),
+                type_table,
+                signature,
+            )?;
+            let name = mangle_local_name(
+                package_identity,
+                routine.id,
+                local_id,
+                local.name.as_deref(),
+            );
+            return Ok(format!("    let mut {name}: {ty} = Default::default();"));
+        }
+    }
     let mut rendered_type = match (local.type_id, routine.recoverable_error_type(local_id)) {
         (Some(type_id), Some(error_type)) => format!(
             "rt::FolRecover<{}, {}>",
@@ -609,9 +671,33 @@ fn render_block(
     workspace: &LoweredWorkspace,
     package_identity: &PackageIdentity,
     routine: &LoweredRoutine,
-    block_id: LoweredBlockId,
     block: &fol_lower::LoweredBlock,
     type_table: &LoweredTypeTable,
+    execution: TargetExecution,
+) -> BackendResult<String> {
+    let body = render_block_body(
+        workspace,
+        package_identity,
+        routine,
+        block,
+        type_table,
+        "                ",
+        execution,
+    )?;
+    Ok(format!(
+        "            {} => {{\n{body}\n            }},",
+        block.id.0
+    ))
+}
+
+fn render_block_body(
+    workspace: &LoweredWorkspace,
+    package_identity: &PackageIdentity,
+    routine: &LoweredRoutine,
+    block: &fol_lower::LoweredBlock,
+    type_table: &LoweredTypeTable,
+    indentation: &str,
+    execution: TargetExecution,
 ) -> BackendResult<String> {
     let instructions = block
         .instructions
@@ -624,13 +710,14 @@ fn render_block(
                 )
             })?;
             Ok(format!(
-                "                {}",
-                render_core_instruction_in_workspace(
+                "{indentation}{}",
+                render_core_instruction_for_execution(
                     Some(workspace),
                     package_identity,
                     type_table,
                     routine,
                     instruction,
+                    execution,
                 )?
             ))
         })
@@ -639,23 +726,18 @@ fn render_block(
     let terminator = block.terminator.as_ref().ok_or_else(|| {
         BackendError::new(
             BackendErrorKind::InvalidInput,
-            format!("lowered block {:?} is missing a terminator", block_id),
+            format!("lowered block {:?} is missing a terminator", block.id),
         )
     })?;
     let rendered_terminator = format!(
-        "                {}",
+        "{indentation}{}",
         render_terminator(package_identity, type_table, routine, terminator)?
     );
-    let body = if instructions.is_empty() {
+    Ok(if instructions.is_empty() {
         rendered_terminator
     } else {
         format!("{instructions}\n{rendered_terminator}")
-    };
-
-    Ok(format!(
-        "            {} => {{\n{body}\n            }},",
-        block_id.0
-    ))
+    })
 }
 
 fn render_routine_return_type(
@@ -1042,7 +1124,7 @@ mod tests {
             "let mut l__pkg__entry__app__r6__l0__hooks: rt_model::FolVec<std::rc::Rc<dyn Fn(rt::FolInt) -> rt::FolInt>> = rt_model::FolVec::new(vec![]);"
         ));
         assert!(rendered.contains("l__pkg__entry__app__r6__l1__slots"));
-        assert!(rendered.contains("std::array::from_fn"));
+        assert!(rendered.contains("core::array::from_fn"));
         assert!(!rendered.contains("__slots: rt::FolArray<std::rc::Rc<dyn Fn(rt::FolInt) -> rt::FolInt>, 1> = Default::default();"));
         // The array element coerces to the named handle type on the way in.
         // The placeholder is a closure, not a nested `fn`: an inner item cannot

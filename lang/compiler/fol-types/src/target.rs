@@ -13,6 +13,9 @@
 pub enum TargetArch {
     X86_64,
     Aarch64,
+    ThumbV7em,
+    Riscv64Gc,
+    Wasm32,
 }
 
 /// The vendor field of the canonical triple.
@@ -28,6 +31,8 @@ pub enum TargetOs {
     Linux,
     Windows,
     Darwin,
+    BareMetal,
+    Browser,
 }
 
 /// The environment/ABI field. Darwin encodes none.
@@ -37,6 +42,51 @@ pub enum TargetEnv {
     Musl,
     Msvc,
     None,
+    Eabi,
+    Lp64d,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum TargetExecution {
+    Hosted,
+    Freestanding,
+    BrowserWasm,
+}
+
+impl TargetExecution {
+    pub const fn is_portable(self) -> bool {
+        matches!(self, Self::Freestanding | Self::BrowserWasm)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum TargetBoard {
+    Mps2An386,
+    QemuVirtRv64,
+}
+
+impl TargetBoard {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw {
+            "mps2-an386" => Some(Self::Mps2An386),
+            "qemu-virt-rv64" => Some(Self::QemuVirtRv64),
+            _ => None,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Mps2An386 => "mps2-an386",
+            Self::QemuVirtRv64 => "qemu-virt-rv64",
+        }
+    }
+
+    pub const fn rust_target_triple(self) -> &'static str {
+        match self {
+            Self::Mps2An386 => "thumbv7em-none-eabi",
+            Self::QemuVirtRv64 => "riscv64gc-unknown-none-elf",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -44,6 +94,7 @@ pub enum ObjectFormat {
     Elf,
     Pe,
     MachO,
+    Wasm,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -257,6 +308,54 @@ pub const TARGETS: &[TargetFacts] = &[
         tier: TargetTier::Experimental,
         naming: MACHO_NAMING,
     },
+    TargetFacts {
+        rust_triple: "thumbv7em-none-eabi",
+        fol_spelling: "thumbv7em-none-eabi",
+        arch: TargetArch::ThumbV7em,
+        vendor: TargetVendor::Unknown,
+        os: TargetOs::BareMetal,
+        env: TargetEnv::Eabi,
+        object_format: ObjectFormat::Elf,
+        pointer_width: 32,
+        endianness: Endianness::Little,
+        tier: TargetTier::Candidate,
+        naming: TargetNaming {
+            executable_suffix: ".elf",
+            ..ELF_NAMING
+        },
+    },
+    TargetFacts {
+        rust_triple: "riscv64gc-unknown-none-elf",
+        fol_spelling: "riscv64gc-unknown-none-elf",
+        arch: TargetArch::Riscv64Gc,
+        vendor: TargetVendor::Unknown,
+        os: TargetOs::BareMetal,
+        env: TargetEnv::Lp64d,
+        object_format: ObjectFormat::Elf,
+        pointer_width: 64,
+        endianness: Endianness::Little,
+        tier: TargetTier::Candidate,
+        naming: TargetNaming {
+            executable_suffix: ".elf",
+            ..ELF_NAMING
+        },
+    },
+    TargetFacts {
+        rust_triple: "wasm32-unknown-unknown",
+        fol_spelling: "wasm32-unknown-unknown",
+        arch: TargetArch::Wasm32,
+        vendor: TargetVendor::Unknown,
+        os: TargetOs::Browser,
+        env: TargetEnv::None,
+        object_format: ObjectFormat::Wasm,
+        pointer_width: 32,
+        endianness: Endianness::Little,
+        tier: TargetTier::Candidate,
+        naming: TargetNaming {
+            executable_suffix: ".wasm",
+            ..ELF_NAMING
+        },
+    },
 ];
 
 fn facts_for(rust_triple: &str) -> Option<&'static TargetFacts> {
@@ -425,6 +524,20 @@ impl ResolvedTarget {
         self.facts.env
     }
 
+    pub const fn execution(&self) -> TargetExecution {
+        match self.facts.os {
+            TargetOs::BareMetal => TargetExecution::Freestanding,
+            TargetOs::Browser => TargetExecution::BrowserWasm,
+            TargetOs::Linux | TargetOs::Windows | TargetOs::Darwin => TargetExecution::Hosted,
+        }
+    }
+
+    pub fn supports_freestanding_c_archive(&self) -> bool {
+        self.arch() == TargetArch::ThumbV7em
+            && self.os() == TargetOs::BareMetal
+            && self.env() == TargetEnv::Eabi
+    }
+
     pub fn object_format(&self) -> ObjectFormat {
         self.facts.object_format
     }
@@ -550,8 +663,8 @@ mod tests {
 #[cfg(test)]
 mod fact_tests {
     use super::{
-        Endianness, ObjectFormat, ResolvedTarget, TargetArch, TargetEnv, TargetOs, TargetTier,
-        TargetVendor, TARGETS,
+        Endianness, ObjectFormat, ResolvedTarget, TargetArch, TargetEnv, TargetExecution, TargetOs,
+        TargetTier, TargetVendor, TARGETS,
     };
 
     #[test]
@@ -567,30 +680,49 @@ mod fact_tests {
                 match facts.arch {
                     TargetArch::X86_64 => "x86_64",
                     TargetArch::Aarch64 => "aarch64",
+                    TargetArch::ThumbV7em => "thumbv7em",
+                    TargetArch::Riscv64Gc => "riscv64gc",
+                    TargetArch::Wasm32 => "wasm32",
                 },
                 "{} disagrees with its arch field",
                 facts.rust_triple
             );
 
-            let vendor = rest.split('-').next().expect("a triple has a vendor");
-            assert_eq!(
-                vendor,
-                match facts.vendor {
-                    TargetVendor::Unknown => "unknown",
-                    TargetVendor::Pc => "pc",
-                    TargetVendor::Apple => "apple",
-                },
-                "{} disagrees with its vendor field",
-                facts.rust_triple
-            );
+            if facts.os == TargetOs::BareMetal {
+                assert_eq!(facts.vendor, TargetVendor::Unknown);
+                assert_eq!(
+                    (rest, facts.env),
+                    match facts.arch {
+                        TargetArch::ThumbV7em => ("none-eabi", TargetEnv::Eabi),
+                        TargetArch::Riscv64Gc => ("unknown-none-elf", TargetEnv::Lp64d),
+                        _ => panic!("unsupported bare-metal architecture"),
+                    }
+                );
+            } else {
+                let vendor = rest
+                    .split('-')
+                    .next()
+                    .expect("a hosted triple has a vendor");
+                assert_eq!(
+                    vendor,
+                    match facts.vendor {
+                        TargetVendor::Unknown => "unknown",
+                        TargetVendor::Pc => "pc",
+                        TargetVendor::Apple => "apple",
+                    },
+                    "{} disagrees with its vendor field",
+                    facts.rust_triple
+                );
+            }
 
             // Object format follows from the OS, and naming follows from the
             // object format, so a mismatched row is a typo rather than a
             // legitimate variation.
             let expected_format = match facts.os {
-                TargetOs::Linux => ObjectFormat::Elf,
+                TargetOs::Linux | TargetOs::BareMetal => ObjectFormat::Elf,
                 TargetOs::Windows => ObjectFormat::Pe,
                 TargetOs::Darwin => ObjectFormat::MachO,
+                TargetOs::Browser => ObjectFormat::Wasm,
             };
             assert_eq!(
                 facts.object_format, expected_format,
@@ -599,15 +731,20 @@ mod fact_tests {
             );
 
             assert_eq!(
-                facts.pointer_width, 64,
-                "{} is not 64-bit",
+                facts.pointer_width,
+                if matches!(facts.arch, TargetArch::ThumbV7em | TargetArch::Wasm32) {
+                    32
+                } else {
+                    64
+                },
+                "{} disagrees with the architecture width",
                 facts.rust_triple
             );
             assert_eq!(facts.endianness, Endianness::Little);
             assert_eq!(
-                matches!(facts.os, TargetOs::Darwin),
+                matches!(facts.os, TargetOs::Darwin | TargetOs::Browser),
                 matches!(facts.env, TargetEnv::None),
-                "{} must encode no environment exactly when it is Darwin",
+                "{} has inconsistent environment and OS fields",
                 facts.rust_triple
             );
 
@@ -621,10 +758,30 @@ mod fact_tests {
     }
 
     #[test]
+    fn cortex_m_target_has_freestanding_candidate_facts() {
+        let target = ResolvedTarget::resolve("thumbv7em-none-eabi").unwrap();
+        assert_eq!(target.execution(), TargetExecution::Freestanding);
+        assert_eq!(target.pointer_width(), 32);
+        assert_eq!(target.facts().naming.executable_suffix, ".elf");
+        assert_eq!(target.tier(), TargetTier::Candidate);
+        assert!(target.ensure_buildable().is_ok());
+        assert_eq!(
+            ResolvedTarget::resolve("x86_64-linux-musl")
+                .unwrap()
+                .execution(),
+            TargetExecution::Hosted
+        );
+    }
+
+    #[test]
     fn table_spellings_are_unique() {
         let mut seen = Vec::new();
         for facts in TARGETS {
-            for spelling in [facts.rust_triple, facts.fol_spelling] {
+            let mut spellings = vec![facts.rust_triple];
+            if facts.fol_spelling != facts.rust_triple {
+                spellings.push(facts.fol_spelling);
+            }
+            for spelling in spellings {
                 assert!(
                     !seen.contains(&spelling),
                     "'{spelling}' appears twice; resolution would depend on table order"

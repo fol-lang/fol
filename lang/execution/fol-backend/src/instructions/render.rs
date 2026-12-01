@@ -2,17 +2,20 @@ use crate::{BackendError, BackendErrorKind, BackendResult};
 use fol_intrinsics::intrinsic_by_id;
 use fol_lower::{
     control::{LoweredBinaryOp, LoweredLinearKind, LoweredUnaryOp},
-    LoweredInstr, LoweredInstrKind, LoweredRoutine, LoweredType, LoweredTypeId, LoweredTypeTable,
-    LoweredWorkspace,
+    LoweredInstr, LoweredInstrKind, LoweredLocalId, LoweredRoutine, LoweredType, LoweredTypeId,
+    LoweredTypeTable, LoweredWorkspace,
 };
 use fol_resolver::PackageIdentity;
+use fol_types::TargetExecution;
 
 use super::helpers::{
-    render_global_load, render_local_list, render_local_name, render_mutex_guard_name,
-    render_namespace_module_path, render_native_intrinsic_expression, render_operand,
-    render_routine_path, render_transfer_expr, render_type_path, rendered_result_local,
-    resolve_global_decl, resolve_routine_decl, resolve_type_decl, validate_global_storage_type,
+    render_global_load, render_global_path, render_local_list, render_local_name,
+    render_mutex_guard_name, render_namespace_module_path, render_native_intrinsic_expression,
+    render_operand, render_routine_path, render_transfer_expr, render_type_path,
+    rendered_result_local, resolve_global_decl, resolve_routine_decl, resolve_type_decl,
+    validate_global_storage_type,
 };
+use super::portable_callback as portable;
 
 pub fn render_core_instruction(
     package_identity: &PackageIdentity,
@@ -69,6 +72,26 @@ fn observed_storage_reference(
         format!("&{}{name}", "*".repeat(dereferences))
     };
     (type_id, reference)
+}
+
+fn observed_local(
+    type_table: &LoweredTypeTable,
+    identity: &PackageIdentity,
+    routine: &LoweredRoutine,
+    id: LoweredLocalId,
+) -> Result<String, BackendError> {
+    let local = render_local_name(identity, routine, id)?;
+    let ty = routine
+        .locals
+        .get(id)
+        .and_then(|local| local.type_id)
+        .ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::InvalidInput,
+                "observed operand has no lowered type",
+            )
+        })?;
+    Ok(observed_storage_reference(type_table, ty, &local).1)
 }
 
 /// The `&mut` a store site writes a local through. Mirrors
@@ -271,6 +294,28 @@ pub fn render_core_instruction_in_workspace(
     routine: &LoweredRoutine,
     instruction: &LoweredInstr,
 ) -> BackendResult<String> {
+    render_core_instruction_for_execution(
+        workspace,
+        package_identity,
+        type_table,
+        routine,
+        instruction,
+        TargetExecution::Hosted,
+    )
+}
+
+pub(crate) fn render_core_instruction_for_execution(
+    workspace: Option<&LoweredWorkspace>,
+    package_identity: &PackageIdentity,
+    type_table: &LoweredTypeTable,
+    routine: &LoweredRoutine,
+    instruction: &LoweredInstr,
+    execution: TargetExecution,
+) -> BackendResult<String> {
+    let mem = match execution {
+        TargetExecution::Hosted => "std::mem",
+        TargetExecution::Freestanding | TargetExecution::BrowserWasm => "core::mem",
+    };
     match &instruction.kind {
         LoweredInstrKind::ConstraintCall { method, .. } => Err(BackendError::new(
             BackendErrorKind::InvalidInput,
@@ -311,7 +356,7 @@ pub fn render_core_instruction_in_workspace(
             // Replace it with its backend-only default sentinel; typecheck is
             // still the authority that forbids reading a moved slot.
             let source = if source_moves {
-                format!("std::mem::take(&mut {source_name})")
+                format!("{mem}::take(&mut {source_name})")
             } else {
                 // A `[mux]` parameter's lowered type describes the protected
                 // value, while the rendered local is an `Arc`-backed
@@ -334,7 +379,16 @@ pub fn render_core_instruction_in_workspace(
             // mutex handle (already a `FolMutex`) is passed through unchanged.
             let wrap_mutex =
                 routine.mutex_params.contains(local) && !routine.mutex_params.contains(value);
-            let value = render_transfer_expr(type_table, package_identity, routine, *value)?;
+            let value = if execution == TargetExecution::Freestanding
+                && handle_passing(type_table, routine, *value) == Some(HandlePassing::Owned)
+            {
+                format!(
+                    "core::mem::take(&mut {})",
+                    render_local_name(package_identity, routine, *value)?
+                )
+            } else {
+                render_transfer_expr(type_table, package_identity, routine, *value)?
+            };
             if wrap_mutex {
                 Ok(format!("{target}.replace_value({value});"))
             } else {
@@ -342,8 +396,24 @@ pub fn render_core_instruction_in_workspace(
             }
         }
         LoweredInstrKind::DropLocal { local } => {
-            let local = render_local_name(package_identity, routine, *local)?;
-            Ok(format!("drop({local});"))
+            let name = render_local_name(package_identity, routine, *local)?;
+            let kind = routine
+                .locals
+                .get(*local)
+                .and_then(|binding| binding.type_id)
+                .and_then(|type_id| type_table.get(type_id));
+            if matches!(
+                kind,
+                Some(
+                    fol_lower::LoweredType::Channel { .. }
+                        | fol_lower::LoweredType::ChannelSender { .. }
+                        | fol_lower::LoweredType::ChannelReceiver { .. }
+                )
+            ) {
+                Ok(format!("drop(core::mem::take(&mut {name}));"))
+            } else {
+                Ok(format!("drop({name});"))
+            }
         }
         LoweredInstrKind::StoreField { base, field, value } => {
             let base_id = *base;
@@ -362,10 +432,15 @@ pub fn render_core_instruction_in_workspace(
         LoweredInstrKind::LoadGlobal { global } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let (global_identity, global_decl) = resolve_global_decl(workspace, *global)?;
-            Ok(format!(
-                "{result} = {};",
-                render_global_load(workspace, type_table, global_identity, global_decl)?
-            ))
+            let expr = match execution {
+                TargetExecution::Hosted => {
+                    render_global_load(workspace, type_table, global_identity, global_decl)?
+                }
+                TargetExecution::Freestanding | TargetExecution::BrowserWasm => {
+                    render_global_path(workspace, global_identity, global_decl)?
+                }
+            };
+            Ok(format!("{result} = {expr};"))
         }
         LoweredInstrKind::StoreGlobal { global, value } => {
             let (global_identity, global_decl) = resolve_global_decl(workspace, *global)?;
@@ -571,6 +646,111 @@ pub fn render_core_instruction_in_workspace(
                 })
                 .collect::<BackendResult<Vec<_>>>()?;
 
+            if execution == TargetExecution::Freestanding && !callback_args.is_empty() {
+                let kept = portable::retained_context(callbacks);
+                if (!kept && !portable::scoped_context(callbacks))
+                    || !buffer_args.is_empty()
+                    || !string_args.is_empty()
+                    || (kept && error_type.is_some())
+                {
+                    return Err(portable::unsupported(
+                        "requires one explicit context and an infallible registration when retained",
+                    ));
+                }
+                let value = args
+                    .get(callback_args[0])
+                    .ok_or_else(|| portable::unsupported("argument is missing"))?;
+                let Some(LoweredType::Routine(signature)) = routine
+                    .locals
+                    .get(*value)
+                    .and_then(|local| local.type_id)
+                    .and_then(|id| type_table.get(id))
+                else {
+                    return Err(portable::unsupported("argument has no routine signature"));
+                };
+                let carrier = portable::inline_type(workspace, type_table, signature)?;
+                let cb_args = (0..signature.params.len())
+                    .map(|index| format!("__a{index}"))
+                    .collect::<Vec<_>>();
+                let mut abi_args = cb_args
+                    .iter()
+                    .zip(&signature.params)
+                    .map(|(name, id)| {
+                        extern_signature_type(type_table, *id).map(|ty| format!("{name}: {ty}"))
+                    })
+                    .collect::<BackendResult<Vec<_>>>()?;
+                let index = if *callback_context_last {
+                    abi_args.len()
+                } else {
+                    0
+                };
+                abi_args.insert(index, "__context: *mut core::ffi::c_void".into());
+                let out = signature
+                    .return_type
+                    .map(|id| extern_signature_type(type_table, id))
+                    .transpose()?
+                    .unwrap_or_else(|| "()".into());
+                let value = render_local_name(package_identity, routine, *value)?;
+                rendered_args.push("__lease.context()".into());
+                let module = crate::mangle::foreign_adapter_module_name(alias);
+                let adapter = crate::mangle::escape_rust_field_ident(adapter);
+                let call = format!(
+                    "{}::{module}::{adapter}({})",
+                    crate::mangle::FOREIGN_ADAPTER_CRATE,
+                    rendered_args.join(", ")
+                );
+                let call = if error_type.is_some() {
+                    format!("match {call} {{ Ok(value) => rt::FolRecover::Ok(value), Err(error) => rt::FolRecover::Err(error) }}")
+                } else {
+                    call
+                };
+                let assignment = if instruction.result.is_some() {
+                    format!(
+                        "{} = ",
+                        rendered_result_local(package_identity, routine, instruction)?
+                    )
+                } else {
+                    String::new()
+                };
+                let (preflight, release) = if kept {
+                    let keeper = args
+                        .get(callback_kept_by.expect("retained keeper"))
+                        .copied()
+                        .ok_or_else(|| portable::unsupported("keeper argument is missing"))?;
+                    if handle_passing(type_table, routine, keeper) != Some(HandlePassing::Borrowed)
+                    {
+                        return Err(portable::unsupported(
+                            "requires a borrowed opaque handle as keeper",
+                        ));
+                    }
+                    let keeper = render_local_name(package_identity, routine, keeper)?;
+                    (
+                        format!("{keeper}.assert_callback_slot();"),
+                        format!("{keeper}.retain_callback(__lease);"),
+                    )
+                } else {
+                    (
+                        String::new(),
+                        "__lease.try_revoke().expect(\"portable callback still active\");".into(),
+                    )
+                };
+                return Ok(format!(
+                    "{assignment}{{\n\
+                         static __CALLBACKS: rt::CallbackRegistry<{carrier}, 4> = rt::CallbackRegistry::new();\n\
+                         unsafe extern \"C\" fn __fol_trampoline_0({params}) -> {out} {{\n\
+                             __CALLBACKS.try_dispatch(__context, |routine| routine.call({forwarded})).expect(\"invalid portable callback context\")\n\
+                         }}\n\
+                         {preflight}\n\
+                         let mut __lease = __CALLBACKS.try_register({value}).expect(\"portable callback registration failed\");\n\
+                         let __value = {call};\n\
+                         {release}\n\
+                         __value\n\
+                     }};",
+                    params = abi_args.join(", "),
+                    forwarded = portable::tuple(&cb_args),
+                ));
+            }
+
             // The context follows every declared argument, matching the adapter,
             // which appends it for the same reason: FOL owns that slot.
             let mut trampoline = String::new();
@@ -667,14 +847,23 @@ pub fn render_core_instruction_in_workspace(
                 {
                     continue;
                 }
-                let owner = render_local_list(type_table, package_identity, routine, &[*arg])?;
+                let owner = if execution == TargetExecution::Freestanding {
+                    format!(
+                        "core::mem::take(&mut {})",
+                        render_local_name(package_identity, routine, *arg)?
+                    )
+                } else {
+                    render_local_list(type_table, package_identity, routine, &[*arg])?
+                };
                 consumed.push_str(&format!(
                     "    let __fol_raw_{position} = {owner}.into_raw();\n"
                 ));
                 rendered_args[position] = format!("__fol_raw_{position}");
-                released.push_str(&format!(
-                    "    rt::callback_release_kept(__fol_raw_{position});\n"
-                ));
+                if execution == TargetExecution::Hosted {
+                    released.push_str(&format!(
+                        "    rt::callback_release_kept(__fol_raw_{position});\n"
+                    ));
+                }
             }
             // A record the caller owns has no destroy to release what it keeps;
             // the overlay names the routine after which the provider no longer
@@ -960,6 +1149,10 @@ pub fn render_core_instruction_in_workspace(
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let eventual = render_local_name(package_identity, routine, *eventual)?;
             Ok(format!("{result} = {eventual}.await_value();"))
+        }
+        LoweredInstrKind::InitChannel { channel } => {
+            let channel = render_local_name(package_identity, routine, *channel)?;
+            Ok(format!("{channel} = rt::FolChannel::default();"))
         }
         LoweredInstrKind::ChannelSender { channel } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
@@ -1317,9 +1510,7 @@ pub fn render_core_instruction_in_workspace(
                 let spelling = type_table.render_type(peeled);
                 Ok(format!("{result} = rt_model::FolStr::from({spelling:?});"))
             } else {
-                Ok(format!(
-                    "{result} = std::mem::size_of_val({observed}) as i64;"
-                ))
+                Ok(format!("{result} = {mem}::size_of_val({observed}) as i64;"))
             }
         }
         LoweredInstrKind::LengthOf { operand } => {
@@ -1349,6 +1540,67 @@ pub fn render_core_instruction_in_workspace(
                 )
             })?;
             let rendered = match (entry.name, args.as_slice()) {
+                (name, args) if fol_intrinsics::is_browser_device(entry) => {
+                    if execution != TargetExecution::BrowserWasm {
+                        return Err(BackendError::new(
+                            BackendErrorKind::Unsupported,
+                            "browser operations require a browser Wasm module",
+                        ));
+                    }
+                    let values = args
+                        .iter()
+                        .map(|value| {
+                            render_transfer_expr(type_table, package_identity, routine, *value)
+                        })
+                        .collect::<BackendResult<Vec<_>>>()?;
+                    format!(
+                        "crate::browser::{}({})",
+                        name.trim_start_matches("browser_"),
+                        values.join(", ")
+                    )
+                }
+                ("board_ticks" | "board_idle" | "board_uart_try_read" | "board_stack_ok", []) => {
+                    if execution != TargetExecution::Freestanding {
+                        return Err(BackendError::new(
+                            BackendErrorKind::Unsupported,
+                            "board operations require a board image",
+                        ));
+                    }
+                    format!(
+                        "crate::board::{}()",
+                        entry.name.trim_start_matches("board_")
+                    )
+                }
+                ("board_uart_try_write", [value]) => {
+                    if execution != TargetExecution::Freestanding {
+                        return Err(BackendError::new(
+                            BackendErrorKind::Unsupported,
+                            "board operations require a board image",
+                        ));
+                    }
+                    let value =
+                        render_transfer_expr(type_table, package_identity, routine, *value)?;
+                    format!("crate::board::uart_try_write({value})")
+                }
+                (name, args) if fol_intrinsics::is_rv64_user_device(entry) => {
+                    if execution != TargetExecution::Freestanding {
+                        return Err(BackendError::new(
+                            BackendErrorKind::Unsupported,
+                            "RV64 user task operations require a board image",
+                        ));
+                    }
+                    let values = args
+                        .iter()
+                        .map(|value| {
+                            render_transfer_expr(type_table, package_identity, routine, *value)
+                        })
+                        .collect::<BackendResult<Vec<_>>>()?;
+                    format!(
+                        "crate::board::user::fol_{}({})",
+                        name.trim_start_matches("board_user_"),
+                        values.join(", ")
+                    )
+                }
                 // The only hook whose emission depends on its destination
                 // rather than its name: the target width comes from the local
                 // it writes into, so no runtime function could know it.
@@ -1464,6 +1716,7 @@ pub fn render_core_instruction_in_workspace(
                 | ("str_width", [value])
                 | ("chr_width", [value])
                 | ("file_flush", [value])
+                | ("file_sync", [value])
                 | ("file_close", [value])
                 | ("signal_trap", [value])
                 | ("flt_to_str_exact", [value])
@@ -1516,6 +1769,7 @@ pub fn render_core_instruction_in_workspace(
                 ("cpu_count", []) => "rt::cpu_count()".to_string(),
                 ("thread_yield", []) => "rt::thread_yield()".to_string(),
                 ("thread_id", []) => "rt::thread_id()".to_string(),
+                ("pipe_open", []) => "rt::pipe_open()".to_string(),
                 ("write_file", [path, contents])
                 | ("str_find", [path, contents])
                 | ("parse_int", [path, contents])
@@ -1541,6 +1795,10 @@ pub fn render_core_instruction_in_workspace(
                 | ("copy_file", [path, contents])
                 | ("append_file", [path, contents])
                 | ("tcp_write", [path, contents])
+                | ("tcp_read_bytes", [path, contents])
+                | ("tcp_try_read_bytes", [path, contents])
+                | ("tcp_write_bytes", [path, contents])
+                | ("udp_recv_bytes", [path, contents])
                 | ("str_char", [path, contents])
                 | ("str_char_index", [path, contents])
                 | ("random_int", [path, contents])
@@ -1557,6 +1815,7 @@ pub fn render_core_instruction_in_workspace(
                 | ("saturating_mul", [path, contents])
                 | ("checked_div", [path, contents])
                 | ("tcp_set_timeout", [path, contents])
+                | ("tcp_connect_timeout", [path, contents])
                 | ("tcp_set_nodelay", [path, contents])
                 | ("tcp_shutdown", [path, contents])
                 | ("atomic_store", [path, contents])
@@ -1566,6 +1825,7 @@ pub fn render_core_instruction_in_workspace(
                 | ("child_kill", [path, contents])
                 | ("child_spawn", [path, contents])
                 | ("poll_read", [path, contents])
+                | ("file_poll_read", [path, contents])
                 | ("str_normalize", [path, contents])
                 | ("str_is_normalized", [path, contents])
                 | ("file_open", [path, contents])
@@ -1580,9 +1840,12 @@ pub fn render_core_instruction_in_workspace(
                 ("str_replace", [text, from, to])
                 | ("flt_mul_add", [text, from, to])
                 | ("udp_send_to", [text, from, to])
+                | ("udp_send_bytes", [text, from, to])
+                | ("tcp_try_write_bytes", [text, from, to])
                 | ("atomic_cas", [text, from, to])
                 | ("file_seek", [text, from, to])
                 | ("file_lock", [text, from, to])
+                | ("child_spawn_io", [text, from, to])
                 | ("run_input", [text, from, to]) => {
                     let text = render_transfer_expr(type_table, package_identity, routine, *text)?;
                     let from = render_transfer_expr(type_table, package_identity, routine, *from)?;
@@ -1590,15 +1853,22 @@ pub fn render_core_instruction_in_workspace(
                     format!("rt::{}({text}, {from}, {to})", entry.name)
                 }
                 ("str_sub", [text, start, count]) => {
-                    let text = render_transfer_expr(type_table, package_identity, routine, *text)?;
+                    let text = observed_local(type_table, package_identity, routine, *text)?;
                     let start =
                         render_transfer_expr(type_table, package_identity, routine, *start)?;
                     let count =
                         render_transfer_expr(type_table, package_identity, routine, *count)?;
                     format!("rt::str_sub({text}, {start}, {count})")
                 }
+                ("str_find_from", [text, needle, start]) => {
+                    let text = observed_local(type_table, package_identity, routine, *text)?;
+                    let needle = observed_local(type_table, package_identity, routine, *needle)?;
+                    let start =
+                        render_transfer_expr(type_table, package_identity, routine, *start)?;
+                    format!("rt::str_find_from({text}, {needle}, {start})")
+                }
                 ("str_byte", [text, index]) => {
-                    let text = render_transfer_expr(type_table, package_identity, routine, *text)?;
+                    let text = observed_local(type_table, package_identity, routine, *text)?;
                     let index =
                         render_transfer_expr(type_table, package_identity, routine, *index)?;
                     format!("rt::str_byte({text}, {index})")
@@ -1630,14 +1900,14 @@ pub fn render_core_instruction_in_workspace(
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let operand = render_local_name(package_identity, routine, *operand)?;
             Ok(format!(
-                "{result} = std::mem::take(&mut {operand}).into_value().expect(\"unwrap of recoverable value failed: result contains an error\");"
+                "{result} = {mem}::take(&mut {operand}).into_value().expect(\"unwrap of recoverable value failed: result contains an error\");"
             ))
         }
         LoweredInstrKind::ExtractRecoverableError { operand } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let operand = render_local_name(package_identity, routine, *operand)?;
             Ok(format!(
-                "{result} = std::mem::take(&mut {operand}).into_error().expect(\"extract of recoverable error failed: result contains a value\");"
+                "{result} = {mem}::take(&mut {operand}).into_error().expect(\"extract of recoverable error failed: result contains a value\");"
             ))
         }
         LoweredInstrKind::ConstructOptional { value, .. } => {
@@ -1664,10 +1934,15 @@ pub fn render_core_instruction_in_workspace(
         }
         LoweredInstrKind::ConstructBorrow {
             owner: owner_id,
+            fields,
             mutable,
             ..
         } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
+            let fields = fields
+                .iter()
+                .map(|field| format!(".{}", crate::escape_rust_field_ident(field)))
+                .collect::<String>();
             // A guard binding aliases its mutex local, so borrowing the owner
             // directly hands out `&mut FolMutex<T>` where `&mut T` is wanted.
             // The guarded value is reached through the held guard, exactly as
@@ -1679,8 +1954,13 @@ pub fn render_core_instruction_in_workspace(
                 } else {
                     "as_ref().expect(\"mutex receiver requires .lock()\")"
                 };
+                let place = if fields.is_empty() {
+                    format!("*{guard}.{accessor}")
+                } else {
+                    format!("(*{guard}.{accessor}){fields}")
+                };
                 return Ok(format!(
-                    "{result} = &{}*{guard}.{accessor};",
+                    "{result} = &{}{place};",
                     if *mutable { "mut " } else { "" }
                 ));
             }
@@ -1694,9 +1974,13 @@ pub fn render_core_instruction_in_workspace(
                 .and_then(|local| local.type_id)
                 .and_then(|type_id| type_table.get(type_id))
                 .is_some_and(|ty| matches!(ty, LoweredType::Borrowed { .. }));
-            let deref = if owner_is_borrow { "*" } else { "" };
+            let place = match (owner_is_borrow, fields.is_empty()) {
+                (true, true) => format!("*{owner}"),
+                (true, false) => format!("(*{owner}){fields}"),
+                (false, _) => format!("{owner}{fields}"),
+            };
             Ok(format!(
-                "{result} = &{}{deref}{owner};",
+                "{result} = &{}{place};",
                 if *mutable { "mut " } else { "" }
             ))
         }
@@ -2295,6 +2579,15 @@ pub fn render_core_instruction_in_workspace(
                 ));
             }
             let callee_name = render_routine_path(workspace, callee_identity, callee_decl)?;
+            if execution == TargetExecution::Freestanding {
+                let value = portable::inline_constructor(
+                    type_table,
+                    &[],
+                    callee_decl.params.len(),
+                    &callee_name,
+                )?;
+                return Ok(format!("{result} = {value};"));
+            }
             // The result local is declared with the routine's `Rc<dyn Fn>`
             // type, so wrapping the fn item unsize-coerces on assignment.
             Ok(format!("{result} = std::rc::Rc::new({callee_name});"))
@@ -2338,6 +2631,20 @@ pub fn render_core_instruction_in_workspace(
                     ),
                 )
             })?;
+            if execution == TargetExecution::Freestanding {
+                let captures = signature.params[..env.len()]
+                    .iter()
+                    .copied()
+                    .zip(env_names)
+                    .collect::<Vec<_>>();
+                let value = portable::inline_constructor(
+                    type_table,
+                    &captures,
+                    visible_params.len(),
+                    &callee_name,
+                )?;
+                return Ok(format!("{result} = {value};"));
+            }
             let closure_params = visible_params
                 .iter()
                 .enumerate()
@@ -2365,19 +2672,21 @@ pub fn render_core_instruction_in_workspace(
             error_type: _,
         } => {
             let callee_name = render_local_name(package_identity, routine, *callee)?;
-            let rendered_args = args
+            let args = args
                 .iter()
                 .map(|local_id| render_local_name(package_identity, routine, *local_id))
-                .collect::<BackendResult<Vec<_>>>()?
-                .join(", ");
+                .collect::<BackendResult<Vec<_>>>()?;
+            let call = if execution == TargetExecution::Freestanding {
+                format!("{callee_name}.call({})", portable::tuple(&args))
+            } else {
+                format!("({callee_name}.as_ref())({})", args.join(", "))
+            };
             match instruction.result {
                 Some(_) => {
                     let result = rendered_result_local(package_identity, routine, instruction)?;
-                    Ok(format!(
-                        "{result} = ({callee_name}.as_ref())({rendered_args});"
-                    ))
+                    Ok(format!("{result} = {call};"))
                 }
-                None => Ok(format!("({callee_name}.as_ref())({rendered_args});")),
+                None => Ok(format!("{call};")),
             }
         }
     }

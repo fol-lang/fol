@@ -201,6 +201,82 @@ fn structured_artifact_requests_keep_name_and_root_module_fields() {
 }
 
 #[test]
+fn board_executable_requires_matching_target_core_and_checked_profile() {
+    use crate::artifact::BuildArtifactFolModel::{Core, Memo};
+    use fol_types::TargetBoard::Mps2An386;
+
+    let mut graph = BuildGraph::new();
+    let mut api = BuildApi::new(&mut graph);
+    let request = ExecutableRequest {
+        name: "firmware".to_string(),
+        root_module: "firmware/main.fol".into(),
+        fol_model: Core,
+        target: Some(Mps2An386.rust_target_triple().into()),
+        optimize: Some("release-safe".into()),
+        board: Some(Mps2An386),
+    };
+    for (invalid, diagnostic) in [
+        (
+            ExecutableRequest {
+                board: None,
+                ..request.clone()
+            },
+            "explicit board",
+        ),
+        (
+            ExecutableRequest {
+                target: Some("x86_64-unknown-linux-gnu".into()),
+                ..request.clone()
+            },
+            "requires target 'thumbv7em-none-eabi'",
+        ),
+        (
+            ExecutableRequest {
+                fol_model: Memo,
+                ..request.clone()
+            },
+            "requires fol_model",
+        ),
+        (
+            ExecutableRequest {
+                optimize: Some("release-fast".into()),
+                ..request.clone()
+            },
+            "only debug and release-safe",
+        ),
+    ] {
+        let err = api.add_exe(invalid).unwrap_err().to_string();
+        assert!(err.contains(diagnostic), "{err}");
+        assert!(api.graph().artifacts().is_empty());
+        assert!(api.graph().modules().is_empty());
+    }
+    let firmware = api.add_exe(request).unwrap();
+    assert_eq!(
+        api.graph().artifact(firmware.artifact_id).unwrap().board,
+        Some(Mps2An386)
+    );
+    let run = api.add_run(RunRequest {
+        name: "run".to_string(),
+        artifact: firmware.clone(),
+        depends_on: vec![],
+    });
+    assert!(run
+        .unwrap_err()
+        .to_string()
+        .contains("cannot run board artifact"));
+    let install = api.install(InstallArtifactRequest {
+        name: "install".to_string(),
+        artifact: firmware,
+        depends_on: vec![],
+    });
+    assert!(install
+        .unwrap_err()
+        .to_string()
+        .contains("cannot install board artifact"));
+    assert!(api.graph().steps().is_empty());
+}
+
+#[test]
 fn build_api_add_exe_and_lib_methods_create_graph_artifacts_and_modules() {
     let mut graph = BuildGraph::new();
     let mut api = BuildApi::new(&mut graph);

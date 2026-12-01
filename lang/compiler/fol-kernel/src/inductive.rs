@@ -363,6 +363,9 @@ impl AddInductive {
         head == self.ind_consts[idx]
             && args.len() == self.nparams + self.nindices[idx]
             && args[..self.nparams] == self.params[..]
+            && args[self.nparams..]
+                .iter()
+                .all(|&index| !self.has_ind_occ(store, index))
     }
 
     fn is_valid_ind_app(&self, store: &Store, t: ExprId) -> Option<usize> {

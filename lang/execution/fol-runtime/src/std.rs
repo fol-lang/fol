@@ -5,7 +5,7 @@
 use crate::core::RuntimeTier;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc};
-use std::sync::{Mutex, OnceLock};
+use std::sync::{Condvar, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
 pub use crate::abi::{
@@ -46,19 +46,76 @@ pub const HAS_HEAP: bool = true;
 pub const HAS_OS: bool = true;
 pub const TIER: RuntimeTier = RuntimeTier::new("std", HAS_HEAP, HAS_OS);
 
-fn task_handles() -> &'static Mutex<Vec<JoinHandle<()>>> {
-    static TASKS: OnceLock<Mutex<Vec<JoinHandle<()>>>> = OnceLock::new();
-    TASKS.get_or_init(|| Mutex::new(Vec::new()))
+type TaskPanic = (u64, Box<dyn std::any::Any + Send>);
+
+#[derive(Default)]
+struct TaskRegistry {
+    pending: Vec<(u64, JoinHandle<()>)>,
+    reaped_panics: Vec<TaskPanic>,
+    next_id: u64,
+    since_reap: usize,
+    reaping: bool,
+}
+
+fn note_task_panic(first: &mut Option<TaskPanic>, panic: TaskPanic) {
+    if first
+        .as_ref()
+        .is_none_or(|(earliest, _)| panic.0 < *earliest)
+    {
+        *first = Some(panic);
+    }
+}
+
+impl TaskRegistry {
+    fn finished_batch(&mut self) -> Vec<(u64, JoinHandle<()>)> {
+        if self.reaping || self.since_reap < 32 {
+            return Vec::new();
+        }
+        let current = std::thread::current().id();
+        let finished: Vec<_> = self
+            .pending
+            .extract_if(.., |(_, handle)| {
+                handle.thread().id() != current && handle.is_finished()
+            })
+            .collect();
+        self.since_reap = 0;
+        self.reaping = !finished.is_empty();
+        finished
+    }
+
+    fn register(&mut self, task: impl FnOnce() + Send + 'static) {
+        let id = self.next_id;
+        self.next_id = id.checked_add(1).expect("task identity exhausted");
+        self.pending.push((id, std::thread::spawn(task)));
+        self.since_reap += 1;
+    }
+}
+
+fn task_registry() -> &'static (Mutex<TaskRegistry>, Condvar) {
+    static TASKS: OnceLock<(Mutex<TaskRegistry>, Condvar)> = OnceLock::new();
+    TASKS.get_or_init(|| (Mutex::new(TaskRegistry::default()), Condvar::new()))
 }
 
 pub fn spawn_task<F>(task: F)
 where
     F: FnOnce() + Send + 'static,
 {
-    task_handles()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .push(std::thread::spawn(task));
+    let (registry, joined) = task_registry();
+    let finished = {
+        let mut tasks = registry.lock().unwrap_or_else(|error| error.into_inner());
+        tasks.register(task);
+        tasks.finished_batch()
+    };
+    if !finished.is_empty() {
+        let panics: Vec<_> = finished
+            .into_iter()
+            .filter_map(|(id, handle)| handle.join().err().map(|payload| (id, payload)))
+            .collect();
+        let mut tasks = registry.lock().unwrap_or_else(|error| error.into_inner());
+        tasks.reaped_panics.extend(panics);
+        tasks.reaping = false;
+        joined.notify_all();
+    }
 }
 
 /// Spawn a detached task (`[spn, det]`): the join handle is dropped, so the task
@@ -71,26 +128,32 @@ where
 }
 
 pub fn join_all_tasks() {
-    let mut first_panic = None;
+    let mut first_panic: Option<TaskPanic> = None;
+    let (registry, joined) = task_registry();
     loop {
-        let handles = {
-            let mut tasks = task_handles()
-                .lock()
+        let (handles, reaped_panics) = {
+            let tasks = registry.lock().unwrap_or_else(|error| error.into_inner());
+            let mut tasks = joined
+                .wait_while(tasks, |tasks| tasks.pending.is_empty() && tasks.reaping)
                 .unwrap_or_else(|error| error.into_inner());
-            std::mem::take(&mut *tasks)
+            (
+                std::mem::take(&mut tasks.pending),
+                std::mem::take(&mut tasks.reaped_panics),
+            )
         };
+        for panic in reaped_panics {
+            note_task_panic(&mut first_panic, panic);
+        }
         if handles.is_empty() {
             break;
         }
-        for handle in handles {
+        for (id, handle) in handles {
             if let Err(payload) = handle.join() {
-                if first_panic.is_none() {
-                    first_panic = Some(payload);
-                }
+                note_task_panic(&mut first_panic, (id, payload));
             }
         }
     }
-    if let Some(payload) = first_panic {
+    if let Some((_, payload)) = first_panic {
         std::panic::resume_unwind(payload);
     }
 }
@@ -146,13 +209,10 @@ where
     F: FnOnce() -> T + Send + 'static,
 {
     let (sender, receiver) = mpsc::channel();
-    task_handles()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .push(std::thread::spawn(move || {
-            let value = task();
-            let _ = sender.send(value);
-        }));
+    spawn_task(move || {
+        let value = task();
+        let _ = sender.send(value);
+    });
     FolEventual {
         receiver: Mutex::new(Some(receiver)),
     }
@@ -257,6 +317,12 @@ pub fn yield_processor() {
 
 #[derive(Debug)]
 pub struct FolSender<T>(mpsc::Sender<T>);
+
+impl<T> FolEchoFormat for FolSender<T> {
+    fn fol_echo_format(&self) -> String {
+        "<channel sender>".to_string()
+    }
+}
 
 impl<T> Clone for FolSender<T> {
     fn clone(&self) -> Self {
@@ -541,8 +607,12 @@ pub fn stdin_is_idle() -> bool {
 /// inside one takes the whole character. Moving them in opposite directions is
 /// what used to let the start overtake the end and panic the program on a slice
 /// like `sub("héllo", 2, 0)`, so the end is pinned to the start before it snaps.
-pub fn str_sub(text: FolStr, start: crate::value::FolInt, len: crate::value::FolInt) -> FolStr {
-    let source = text.as_str();
+pub fn str_sub(
+    text: impl AsRef<str>,
+    start: crate::value::FolInt,
+    len: crate::value::FolInt,
+) -> FolStr {
+    let source = text.as_ref();
     let total = source.len();
 
     let mut from = start.clamp(0, total as i64) as usize;
@@ -1123,45 +1193,76 @@ pub fn unset_env_var(name: FolStr) -> crate::value::FolInt {
     0
 }
 
-/// Long-running child processes, addressed by handle like sockets and files.
-///
-/// `run_capture`, `run_status` and `run_input` all block until the child exits,
-/// which is right for a filter and useless for anything supervised: you cannot
-/// start a server, watch it, and stop it. These separate starting from waiting.
-///
-/// Standard streams are inherited, so the child shares this program's terminal.
-/// Capturing output *and* supervising at once would need a reader thread per
-/// stream; `run_capture` remains the answer when the output is what you want.
-/// A finished child keeps its status instead of vanishing. Polling with
-/// `child_try_wait` until it reports done and then calling `child_wait` is the
-/// obvious way to supervise, and removing the entry on completion made that
-/// second call fail with "unknown handle". So the slot flips to `Done` and every
-/// later read returns the same status.
-enum ChildSlot {
+enum ChildState {
     Live(std::process::Child),
     Done(crate::value::FolInt),
 }
 
-fn children() -> &'static Mutex<std::collections::HashMap<crate::value::FolInt, ChildSlot>> {
-    static CHILDREN: OnceLock<Mutex<std::collections::HashMap<crate::value::FolInt, ChildSlot>>> =
-        OnceLock::new();
+struct ChildSlot {
+    state: ChildState,
+    waiting: bool,
+}
+
+impl ChildSlot {
+    fn poll(&mut self) -> std::io::Result<Option<crate::value::FolInt>> {
+        match &mut self.state {
+            ChildState::Done(code) => Ok(Some(*code)),
+            ChildState::Live(child) => match child.try_wait()? {
+                None => Ok(None),
+                Some(status) => {
+                    let code = status.code().unwrap_or(-1) as crate::value::FolInt;
+                    self.state = ChildState::Done(code);
+                    Ok(Some(code))
+                }
+            },
+        }
+    }
+}
+
+type ChildRegistry = std::collections::HashMap<crate::value::FolInt, Arc<Mutex<ChildSlot>>>;
+
+fn children() -> &'static Mutex<ChildRegistry> {
+    static CHILDREN: OnceLock<Mutex<ChildRegistry>> = OnceLock::new();
     CHILDREN.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
-pub fn child_spawn(program: FolStr, args: FolVec<FolStr>) -> crate::value::FolInt {
+fn child_slot(handle: crate::value::FolInt) -> Option<Arc<Mutex<ChildSlot>>> {
+    children()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(&handle)
+        .cloned()
+}
+
+fn reserve_handles(next: &std::sync::atomic::AtomicI64, count: i64) -> std::io::Result<i64> {
+    next.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+        value.checked_add(count).filter(|_| value > 0 && count > 0)
+    })
+    .map_err(|_| std::io::Error::other("runtime handle space exhausted"))
+}
+
+fn spawn_registered_child(mut command: std::process::Command) -> crate::value::FolInt {
     static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
-    let mut command = std::process::Command::new(program.as_str());
-    for arg in args.as_slice() {
-        command.arg(arg.as_str());
-    }
+    let handle = match reserve_handles(&NEXT, 1) {
+        Ok(handle) => handle,
+        Err(error) => {
+            note_os_error(&error);
+            return -1;
+        }
+    };
     match command.spawn() {
         Ok(child) => {
             clear_os_error();
-            let handle = NEXT.fetch_add(1, Ordering::Relaxed);
             children()
                 .lock()
                 .unwrap_or_else(|error| error.into_inner())
-                .insert(handle, ChildSlot::Live(child));
+                .insert(
+                    handle,
+                    Arc::new(Mutex::new(ChildSlot {
+                        state: ChildState::Live(child),
+                        waiting: false,
+                    })),
+                );
             handle
         }
         Err(error) => {
@@ -1171,40 +1272,82 @@ pub fn child_spawn(program: FolStr, args: FolVec<FolStr>) -> crate::value::FolIn
     }
 }
 
-/// The child's process id, so a caller can log it or reach it by other means.
-pub fn child_pid(handle: crate::value::FolInt) -> crate::value::FolInt {
-    children()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .get(&handle)
-        .map_or(-1, |slot| match slot {
-            ChildSlot::Live(child) => child.id() as crate::value::FolInt,
-            // Already exited, so there is no live process to name.
-            ChildSlot::Done(_) => -1,
-        })
+/// Starts an inherited-stream child and returns its handle, or -1 on failure.
+pub fn child_spawn(program: FolStr, args: FolVec<FolStr>) -> crate::value::FolInt {
+    let mut command = std::process::Command::new(program.as_str());
+    command.args(args.as_slice().iter().map(|arg| arg.as_str()));
+    spawn_registered_child(command)
 }
 
-/// Exit status if the child has finished, or -2 while it is still running.
-///
-/// -2 rather than -1 so "not done yet" is distinguishable from "no such
-/// handle", which is the mistake a poll loop would otherwise make.
-pub fn child_try_wait(handle: crate::value::FolInt) -> crate::value::FolInt {
-    let mut registry = children().lock().unwrap_or_else(|error| error.into_inner());
-    let Some(slot) = registry.get_mut(&handle) else {
+/// Starts a child with [stdin, stdout, stderr] selectors: 0 inherits, -1 discards,
+/// and a positive file handle is duplicated. Caller handles remain owned.
+pub fn child_spawn_io(
+    program: FolStr,
+    args: FolVec<FolStr>,
+    streams: FolVec<crate::value::FolInt>,
+) -> crate::value::FolInt {
+    let prepare = || -> std::io::Result<std::process::Command> {
+        let [input, output, error] = streams.as_slice() else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "expected three child streams",
+            ));
+        };
+        let stream = |handle: i64| -> std::io::Result<std::process::Stdio> {
+            match handle {
+                -1 => Ok(std::process::Stdio::null()),
+                0 => Ok(std::process::Stdio::inherit()),
+                value if value > 0 => clone_open_file(value).map(std::process::Stdio::from),
+                _ => Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "invalid child stream selector",
+                )),
+            }
+        };
+        let mut command = std::process::Command::new(program.as_str());
+        command.args(args.as_slice().iter().map(|arg| arg.as_str()));
+        command
+            .stdin(stream(*input)?)
+            .stdout(stream(*output)?)
+            .stderr(stream(*error)?);
+        Ok(command)
+    };
+    match prepare() {
+        Ok(command) => spawn_registered_child(command),
+        Err(error) => {
+            note_os_error(&error);
+            -1
+        }
+    }
+}
+
+/// Returns an unreaped child's PID for logging, not an ownership token.
+pub fn child_pid(handle: crate::value::FolInt) -> crate::value::FolInt {
+    let Some(slot) = child_slot(handle) else {
         return -1;
     };
-    let child = match slot {
-        ChildSlot::Live(child) => child,
-        ChildSlot::Done(code) => return *code,
+    let guard = slot.lock().unwrap_or_else(|error| error.into_inner());
+    match &guard.state {
+        ChildState::Live(child) => child.id() as crate::value::FolInt,
+        ChildState::Done(_) => -1,
+    }
+}
+
+/// Retains the exit status; returns -2 while running or -1 for an unknown handle.
+pub fn child_try_wait(handle: crate::value::FolInt) -> crate::value::FolInt {
+    let Some(slot) = child_slot(handle) else {
+        return -1;
     };
-    match child.try_wait() {
-        Ok(Some(status)) => {
+    let mut guard = slot.lock().unwrap_or_else(|error| error.into_inner());
+    match guard.poll() {
+        Ok(Some(code)) => {
             clear_os_error();
-            let code = status.code().unwrap_or(-1) as crate::value::FolInt;
-            *slot = ChildSlot::Done(code);
             code
         }
-        Ok(None) => -2,
+        Ok(None) => {
+            clear_os_error();
+            -2
+        }
         Err(error) => {
             note_os_error(&error);
             -1
@@ -1212,55 +1355,72 @@ pub fn child_try_wait(handle: crate::value::FolInt) -> crate::value::FolInt {
     }
 }
 
-/// Blocks until the child exits and yields its status. The handle is released,
-/// so the child is never left as a zombie.
+/// Waits and consumes the handle. Concurrent polling/signaling remains available;
+/// a second waiter returns -1. A failed wait leaves the handle available to retry.
 pub fn child_wait(handle: crate::value::FolInt) -> crate::value::FolInt {
-    // Taken out of the registry before waiting, so a blocking wait does not
-    // hold the lock against every other child operation — the rule the socket
-    // deadlock taught.
-    let taken = children()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .remove(&handle);
-    let mut child = match taken {
-        Some(ChildSlot::Live(child)) => child,
-        // Already finished and reaped by a poll; the status was kept.
-        Some(ChildSlot::Done(code)) => {
-            clear_os_error();
-            return code;
-        }
-        None => return -1,
+    let Some(slot) = child_slot(handle) else {
+        return -1;
     };
-    match child.wait() {
-        Ok(status) => {
-            clear_os_error();
-            status.code().unwrap_or(-1) as crate::value::FolInt
+    {
+        let mut guard = slot.lock().unwrap_or_else(|error| error.into_inner());
+        if guard.waiting {
+            return -1;
         }
-        Err(error) => {
-            note_os_error(&error);
-            -1
+        guard.waiting = true;
+    }
+    loop {
+        {
+            let mut guard = slot.lock().unwrap_or_else(|error| error.into_inner());
+            match guard.poll() {
+                Ok(Some(code)) => {
+                    children()
+                        .lock()
+                        .unwrap_or_else(|error| error.into_inner())
+                        .remove(&handle);
+                    clear_os_error();
+                    return code;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    guard.waiting = false;
+                    note_os_error(&error);
+                    return -1;
+                }
+            }
         }
+        std::thread::sleep(std::time::Duration::from_millis(1));
     }
 }
 
-/// Sends a signal to the child. `signum` 0 uses `SIGKILL`, which cannot be
-/// caught; any other number is sent as given, so `15` asks politely and lets
-/// the child run its own cleanup.
+/// Signals only an unreaped child under its reap lock. Zero selects SIGKILL;
+/// negative or non-i32 signal numbers are rejected without a signal syscall.
 pub fn child_kill(
     handle: crate::value::FolInt,
     signum: crate::value::FolInt,
 ) -> crate::value::FolInt {
-    let pid = child_pid(handle);
-    if pid < 0 {
+    let sig = match i32::try_from(signum) {
+        Ok(0) => 9,
+        Ok(value) if value > 0 => value,
+        _ => {
+            note_os_error(&std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid child signal",
+            ));
+            return -1;
+        }
+    };
+    let Some(slot) = child_slot(handle) else {
         return -1;
-    }
+    };
+    let guard = slot.lock().unwrap_or_else(|error| error.into_inner());
+    let ChildState::Live(child) = &guard.state else {
+        return -1;
+    };
     extern "C" {
         fn kill(pid: i32, sig: i32) -> i32;
     }
-    let sig = if signum == 0 { 9 } else { signum as i32 };
-    // SAFETY: the pid comes from a live `Child` still held in the registry, so
-    // it has not been reaped and cannot have been reused.
-    if unsafe { kill(pid as i32, sig) } == 0 {
+    // The locked slot retains the unreaped child throughout the syscall.
+    if unsafe { kill(child.id() as i32, sig) } == 0 {
         clear_os_error();
         0
     } else {
@@ -1270,18 +1430,19 @@ pub fn child_kill(
 }
 
 /// Which of the given socket handles have data ready, waiting up to
-/// `timeout_ms`. An empty result means the timeout expired.
+/// `timeout_ms`. An empty result means the deadline passed or none remain live.
 ///
 /// Without this, serving several connections means a thread per connection —
 /// which FOL can do, and which stops scaling once the connections outnumber
 /// what the scheduler should carry. This is the other shape: one thread, many
 /// sockets.
 ///
-/// A negative timeout waits indefinitely.
+/// A negative timeout waits until readiness or retirement of the watched handles.
 pub fn poll_read(
     handles: FolVec<crate::value::FolInt>,
     timeout_ms: crate::value::FolInt,
 ) -> FolVec<crate::value::FolInt> {
+    use std::time::{Duration, Instant};
     #[repr(C)]
     #[derive(Clone, Copy)]
     struct PollFd {
@@ -1290,42 +1451,73 @@ pub fn poll_read(
         revents: i16,
     }
     extern "C" {
-        fn poll(fds: *mut PollFd, nfds: u64, timeout: i32) -> i32;
+        fn poll(fds: *mut PollFd, nfds: usize, timeout: i32) -> i32;
     }
     const POLLIN: i16 = 0x001;
+    const POLLERR: i16 = 0x008;
+    const POLLHUP: i16 = 0x010;
+    const RETIREMENT_CHECK_MS: i32 = 20;
 
     let requested = handles.as_slice();
-    let mut slots: Vec<PollFd> = Vec::with_capacity(requested.len());
-    let mut owners: Vec<crate::value::FolInt> = Vec::with_capacity(requested.len());
-    for handle in requested {
-        if let Some(fd) = socket_fd(*handle) {
-            slots.push(PollFd {
-                fd,
-                events: POLLIN,
-                revents: 0,
-            });
-            owners.push(*handle);
+    let mut owners: Vec<_> = {
+        let current = sockets().lock().unwrap_or_else(|error| error.into_inner());
+        requested
+            .iter()
+            .filter_map(|handle| {
+                current
+                    .get(handle)
+                    .map(|socket| (*handle, Arc::clone(socket)))
+            })
+            .collect()
+    };
+    let mut slots = Vec::with_capacity(owners.len());
+    let started = Instant::now();
+    let budget = (timeout_ms >= 0)
+        .then(|| Duration::from_millis(i32::try_from(timeout_ms).unwrap_or(i32::MAX) as u64));
+    while !owners.is_empty() {
+        let timeout = budget.map_or(RETIREMENT_CHECK_MS, |budget| {
+            let left = budget.saturating_sub(started.elapsed()).as_nanos();
+            left.div_ceil(1_000_000).min(RETIREMENT_CHECK_MS as u128) as i32
+        });
+        slots.clear();
+        slots.extend(owners.iter().map(|(_, socket)| PollFd {
+            fd: socket.raw_fd(),
+            events: POLLIN,
+            revents: 0,
+        }));
+        // SAFETY: owners keep every descriptor live until this poll returns.
+        let ready = unsafe { poll(slots.as_mut_ptr(), slots.len(), timeout) };
+        if ready < 0 {
+            note_os_error(&std::io::Error::last_os_error());
+            return FolVec::from_items(Vec::new());
         }
-    }
-    if slots.is_empty() {
-        return FolVec::from_items(Vec::new());
-    }
-    // SAFETY: `slots` is a live, correctly sized array of the C struct, and the
-    // descriptors come from sockets still held in the registry.
-    let ready = unsafe { poll(slots.as_mut_ptr(), slots.len() as u64, timeout_ms as i32) };
-    if ready < 0 {
-        note_os_error(&std::io::Error::last_os_error());
-        return FolVec::from_items(Vec::new());
+        let current = sockets().lock().unwrap_or_else(|error| error.into_inner());
+        let live = |(handle, snapshot): &(FolInt, Arc<SocketSlot>)| {
+            current
+                .get(handle)
+                .is_some_and(|socket| Arc::ptr_eq(socket, snapshot))
+        };
+        if ready > 0 {
+            let result: Vec<_> = slots
+                .iter()
+                .zip(owners.iter())
+                .filter(|(slot, owner)| {
+                    slot.revents & (POLLIN | POLLERR | POLLHUP) != 0 && live(owner)
+                })
+                .map(|(_, (handle, _))| *handle)
+                .collect();
+            if !result.is_empty() {
+                clear_os_error();
+                return FolVec::from_items(result);
+            }
+        }
+        if budget.is_some_and(|budget| started.elapsed() >= budget) {
+            break;
+        }
+        owners.retain(live);
     }
     clear_os_error();
-    FolVec::from_items(
-        slots
-            .iter()
-            .zip(owners.iter())
-            .filter(|(slot, _)| slot.revents & POLLIN != 0)
-            .map(|(_, handle)| *handle)
-            .collect(),
-    )
+    FolVec::from_items(Vec::new())
 }
 
 /// The path this program was invoked as — argv[0].
@@ -1427,16 +1619,67 @@ fn open_files() -> &'static Mutex<std::collections::HashMap<crate::value::FolInt
     FILES.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
-/// Clones the descriptor out and drops the registry lock before any I/O, the
-/// same rule the socket registry follows: a blocking read on a fifo must not
-/// freeze every other file operation in the process. A cloned descriptor shares
-/// the kernel file offset, so sequential reads still advance as one stream.
-fn open_file_slot(handle: crate::value::FolInt) -> Option<std::fs::File> {
+fn reserve_file_handles(count: i64) -> std::io::Result<i64> {
+    static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
+    reserve_handles(&NEXT, count)
+}
+
+fn clone_open_file(handle: crate::value::FolInt) -> std::io::Result<std::fs::File> {
     open_files()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .get(&handle)
-        .and_then(|file| file.try_clone().ok())
+        .ok_or_else(|| {
+            std::io::Error::new(std::io::ErrorKind::InvalidInput, "unknown file handle")
+        })?
+        .try_clone()
+}
+
+/// Duplicates the descriptor before blocking I/O; duplicates share file offsets.
+fn open_file_slot(handle: crate::value::FolInt) -> Option<std::fs::File> {
+    match clone_open_file(handle) {
+        Ok(file) => {
+            clear_os_error();
+            Some(file)
+        }
+        Err(error) => {
+            note_os_error(&error);
+            None
+        }
+    }
+}
+
+/// Creates an anonymous byte pipe as [read_handle, write_handle], or [-1, -1].
+/// Both handles are independently closed with file_close and are close-on-exec.
+pub fn pipe_open() -> FolVec<crate::value::FolInt> {
+    #[cfg(unix)]
+    let result = (|| -> std::io::Result<(i64, std::fs::File, std::fs::File)> {
+        let first = reserve_file_handles(2)?;
+        let (reader, writer) = std::io::pipe()?;
+        let reader = std::os::fd::OwnedFd::from(reader);
+        let writer = std::os::fd::OwnedFd::from(writer);
+        Ok((first, reader.into(), writer.into()))
+    })();
+    #[cfg(not(unix))]
+    let result: std::io::Result<(i64, std::fs::File, std::fs::File)> = Err(std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        "file-handle pipes require a Unix host",
+    ));
+    match result {
+        Ok((first, reader, writer)) => {
+            let mut registry = open_files()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            registry.insert(first, reader);
+            registry.insert(first + 1, writer);
+            clear_os_error();
+            FolVec::from_items(vec![first, first + 1])
+        }
+        Err(error) => {
+            note_os_error(&error);
+            FolVec::from_items(vec![-1, -1])
+        }
+    }
 }
 
 /// Modes: 0 read, 1 truncate-or-create, 2 append, 3 read-write without
@@ -1448,34 +1691,49 @@ fn open_file_slot(handle: crate::value::FolInt) -> Option<std::fs::File> {
 /// arguments this surface already uses in `file_seek` and `tcp_shutdown`.
 /// `std::fs` wraps these as named routines.
 pub fn file_open(path: FolStr, mode: crate::value::FolInt) -> crate::value::FolInt {
-    static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
     let mut options = std::fs::OpenOptions::new();
     match mode {
         0 => options.read(true),
         1 => options.write(true).create(true).truncate(true),
         2 => options.append(true).create(true),
         3 => options.read(true).write(true).create(true),
-        _ => return -1,
+        _ => {
+            note_os_error(&std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid file open mode",
+            ));
+            return -1;
+        }
     };
-    let Ok(file) = options.open(path.as_str()) else {
-        return -1;
+    let opened = reserve_file_handles(1)
+        .and_then(|handle| options.open(path.as_str()).map(|file| (handle, file)));
+    let (handle, file) = match opened {
+        Ok(pair) => pair,
+        Err(error) => {
+            note_os_error(&error);
+            return -1;
+        }
     };
-    let handle = NEXT.fetch_add(1, Ordering::Relaxed);
     open_files()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .insert(handle, file);
+    clear_os_error();
     handle
 }
 
-/// Up to `count` bytes. A short vector means end of file was reached; an empty
-/// one means there is nothing left.
+/// Reads up to count bytes. A short read is not EOF; a positive-sized empty
+/// read is EOF only when os_error_kind is zero. Negative counts/unknown handles fail.
 pub fn file_read(
     handle: crate::value::FolInt,
     count: crate::value::FolInt,
 ) -> FolVec<crate::value::FolInt> {
     use std::io::Read;
-    if count <= 0 {
+    if count < 0 {
+        note_os_error(&std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "negative read count",
+        ));
         return FolVec::from_items(Vec::new());
     }
     let Some(mut file) = open_file_slot(handle) else {
@@ -1496,6 +1754,121 @@ pub fn file_read(
     }
 }
 
+#[cfg(target_os = "linux")]
+fn poll_file_handles(handles: &[FolInt], timeout_ms: i32) -> std::io::Result<Vec<FolInt>> {
+    use std::{
+        io,
+        os::fd::AsRawFd,
+        time::{Duration, Instant},
+    };
+
+    #[repr(C)]
+    struct PollFd {
+        fd: i32,
+        events: i16,
+        revents: i16,
+    }
+    extern "C" {
+        fn poll(fds: *mut PollFd, nfds: usize, timeout: i32) -> i32;
+    }
+    const READ: i16 = 0x001;
+    const ERROR: i16 = 0x008;
+    const HANGUP: i16 = 0x010;
+    const INVALID: i16 = 0x020;
+    let mut owners: Vec<_> = handles
+        .iter()
+        .map(|&id| clone_open_file(id).map(|file| (id, file)))
+        .collect::<io::Result<_>>()?;
+    let mut poll_fds = Vec::with_capacity(owners.len());
+    let begin = Instant::now();
+    let budget = Duration::from_millis(timeout_ms as u64);
+    while !owners.is_empty() {
+        poll_fds.clear();
+        poll_fds.extend(owners.iter().map(|(_, file)| PollFd {
+            fd: file.as_raw_fd(),
+            events: READ,
+            revents: 0,
+        }));
+        let remaining = budget.saturating_sub(begin.elapsed());
+        let slice = remaining.as_nanos().div_ceil(1_000_000).min(20) as i32;
+        // The owned duplicates keep the descriptors valid through this call.
+        let count = unsafe { poll(poll_fds.as_mut_ptr(), poll_fds.len(), slice) };
+        if count < 0 {
+            let error = io::Error::last_os_error();
+            if error.kind() != io::ErrorKind::Interrupted {
+                return Err(error);
+            }
+        } else if count > 0 {
+            if poll_fds.iter().any(|slot| slot.revents & INVALID != 0) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "invalid poll descriptor",
+                ));
+            }
+            let current = open_files()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner());
+            let ready: Vec<_> = poll_fds
+                .iter()
+                .zip(&owners)
+                .filter_map(|(slot, (id, _))| {
+                    (slot.revents & (READ | ERROR | HANGUP) != 0 && current.contains_key(id))
+                        .then_some(*id)
+                })
+                .collect();
+            if !ready.is_empty() {
+                return Ok(ready);
+            }
+        }
+        if begin.elapsed() >= budget {
+            break;
+        }
+        let current = open_files()
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        owners.retain(|(id, _)| current.contains_key(id));
+    }
+    Ok(Vec::new())
+}
+
+/// Polls file read handles for a finite nonnegative millisecond interval.
+/// EOF is ready; another reader can consume readiness before a subsequent read.
+pub fn file_poll_read(handles: FolVec<FolInt>, timeout_ms: FolInt) -> FolVec<FolInt> {
+    let result = i32::try_from(timeout_ms)
+        .ok()
+        .filter(|ms| *ms >= 0)
+        .ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid file poll timeout",
+            )
+        })
+        .and_then(|ms| {
+            #[cfg(target_os = "linux")]
+            {
+                poll_file_handles(handles.as_slice(), ms)
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let _ = (handles, ms);
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Unsupported,
+                    "file polling requires Linux",
+                ))
+            }
+        });
+    match result {
+        Ok(ready) => {
+            clear_os_error();
+            FolVec::from_items(ready)
+        }
+        Err(error) => {
+            note_os_error(&error);
+            FolVec::from_items(Vec::new())
+        }
+    }
+}
+
 /// The bytes written, or -1.
 pub fn file_write(
     handle: crate::value::FolInt,
@@ -1503,6 +1876,10 @@ pub fn file_write(
 ) -> crate::value::FolInt {
     use std::io::Write;
     let Some(payload) = byte_payload(&bytes) else {
+        note_os_error(&std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid byte value",
+        ));
         return -1;
     };
     let Some(mut file) = open_file_slot(handle) else {
@@ -1557,16 +1934,42 @@ pub fn file_flush(handle: crate::value::FolInt) -> crate::value::FolInt {
     }
 }
 
-/// Releases the handle. Buffered data is flushed by the drop; an unclosed
-/// handle lives until the process exits.
+/// Synchronizes data and metadata on an open file or directory.
+pub fn file_sync(handle: FolInt) -> FolInt {
+    let Some(file) = open_file_slot(handle) else {
+        return -1;
+    };
+    match file.sync_all() {
+        Ok(()) => {
+            clear_os_error();
+            0
+        }
+        Err(error) => {
+            note_os_error(&error);
+            -1
+        }
+    }
+}
+
+/// Releases the registry handle. In-flight descriptor duplicates remain open;
+/// closing is not a durable-storage synchronization operation.
 pub fn file_close(handle: crate::value::FolInt) -> crate::value::FolInt {
     match open_files()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .remove(&handle)
     {
-        Some(_) => 0,
-        None => -1,
+        Some(_) => {
+            clear_os_error();
+            0
+        }
+        None => {
+            note_os_error(&std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "unknown file handle",
+            ));
+            -1
+        }
     }
 }
 
@@ -1587,13 +1990,8 @@ pub fn flt_to_str_exact(value: crate::value::FolFloat) -> FolStr {
     FolStr::new(format!("{value}"))
 }
 
-/// Run a program with text on its standard input.
-///
-/// `run_capture` builds on `Command::output()`, which gives the child a null
-/// stdin, so a child that reads input sees an immediately-closed stream. That
-/// makes every filter-shaped program (`sort`, `sha256sum`, `git hash-object
-/// --stdin`) unreachable. Returns the same three-element shape as
-/// `run_capture`: status, stdout, stderr.
+/// Runs a program while feeding stdin and draining both output streams.
+/// Returns `[status, stdout, stderr]`; early stdin closure preserves child status.
 pub fn run_input(program: FolStr, args: FolVec<FolStr>, input: FolStr) -> FolVec<FolStr> {
     use std::io::Write;
     let mut command = std::process::Command::new(program.as_str());
@@ -1605,23 +2003,44 @@ pub fn run_input(program: FolStr, args: FolVec<FolStr>, input: FolStr) -> FolVec
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped());
     let failed = || FolVec::from_items(vec![FolStr::new("-1"), FolStr::new(""), FolStr::new("")]);
-    let Ok(mut child) = command.spawn() else {
-        return failed();
-    };
-    // The write must finish and the pipe close before waiting: a child that
-    // reads to end-of-input never exits while this end stays open, and both
-    // sides then block forever.
-    if let Some(mut stdin) = child.stdin.take() {
-        let _ = stdin.write_all(input.as_str().as_bytes());
-    }
-    match child.wait_with_output() {
-        Ok(output) => FolVec::from_items(vec![
-            FolStr::new(output.status.code().unwrap_or(-1).to_string()),
-            FolStr::new(String::from_utf8_lossy(&output.stdout).into_owned()),
-            FolStr::new(String::from_utf8_lossy(&output.stderr).into_owned()),
-        ]),
-        Err(_) => failed(),
-    }
+    let bytes = input.as_str().as_bytes();
+    std::thread::scope(|scope| {
+        let (send, receive) = mpsc::sync_channel::<std::process::ChildStdin>(1);
+        let writer = std::thread::Builder::new()
+            .name("fol-stdin".into())
+            .spawn_scoped(scope, move || {
+                if let Ok(mut stdin) = receive.recv() {
+                    let _ = stdin.write_all(bytes);
+                }
+            });
+        let Ok(writer) = writer else {
+            return failed();
+        };
+        let child = command.spawn();
+        let output = match child {
+            Ok(mut child) => {
+                if let Some(stdin) = child.stdin.take() {
+                    let _ = send.send(stdin);
+                }
+                drop(send);
+                child.wait_with_output()
+            }
+            Err(_) => {
+                drop(send);
+                let _ = writer.join();
+                return failed();
+            }
+        };
+        let _ = writer.join();
+        match output {
+            Ok(output) => FolVec::from_items(vec![
+                FolStr::new(output.status.code().unwrap_or(-1).to_string()),
+                FolStr::new(String::from_utf8_lossy(&output.stdout).into_owned()),
+                FolStr::new(String::from_utf8_lossy(&output.stderr).into_owned()),
+            ]),
+            Err(_) => failed(),
+        }
+    })
 }
 
 /// Terminal columns occupied by one character: 0, 1, or 2.
@@ -2203,11 +2622,11 @@ pub fn str_trim(text: FolStr) -> FolStr {
 }
 
 /// The byte value at an index, or -1 outside the string.
-pub fn str_byte(text: FolStr, index: crate::value::FolInt) -> crate::value::FolInt {
+pub fn str_byte(text: impl AsRef<str>, index: crate::value::FolInt) -> crate::value::FolInt {
     if index < 0 {
         return -1;
     }
-    text.as_str()
+    text.as_ref()
         .as_bytes()
         .get(index as usize)
         .map(|byte| *byte as crate::value::FolInt)
@@ -2231,19 +2650,93 @@ pub fn byte_to_str(value: crate::value::FolInt) -> FolStr {
 /// Enable or disable terminal raw mode via `stty` on the controlling
 /// terminal; forwards the requested state (a no-op when stdin is not a tty or
 /// `stty` is unavailable).
-pub fn raw_mode(enable: bool) -> bool {
-    let mut command = std::process::Command::new("stty");
-    if enable {
-        command.args(["raw", "-echo"]);
-    } else {
-        command.arg("sane");
+#[cfg(unix)]
+struct RawTerminal {
+    endpoint: std::fs::File,
+    saved: String,
+}
+
+#[cfg(unix)]
+impl RawTerminal {
+    fn command(endpoint: &std::fs::File) -> std::io::Result<std::process::Command> {
+        let mut command = std::process::Command::new("stty");
+        command
+            .stdin(endpoint.try_clone()?)
+            .stderr(std::process::Stdio::null());
+        Ok(command)
     }
-    let _ = command
-        .stdin(std::process::Stdio::inherit())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status();
-    enable
+
+    fn set(endpoint: &std::fs::File, args: &[&str]) -> bool {
+        Self::command(endpoint)
+            .and_then(|mut command| {
+                command
+                    .args(args)
+                    .stdout(std::process::Stdio::null())
+                    .status()
+            })
+            .is_ok_and(|status| status.success())
+    }
+
+    fn enter(endpoint: std::fs::File) -> Option<Self> {
+        use std::io::IsTerminal;
+
+        if !endpoint.is_terminal() {
+            return None;
+        }
+        let result = Self::command(&endpoint).ok()?.arg("-g").output().ok()?;
+        if !result.status.success() {
+            return None;
+        }
+        let saved = std::str::from_utf8(&result.stdout).ok()?.trim();
+        if saved.is_empty() || saved.starts_with('-') || saved.chars().any(char::is_whitespace) {
+            return None;
+        }
+        if !Self::set(&endpoint, &["raw", "-echo"]) {
+            return None;
+        }
+        Some(Self {
+            endpoint,
+            saved: saved.to_owned(),
+        })
+    }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn terminal_raw_mode_refuses_a_nonterminal_endpoint() {
+    let input = std::fs::File::open("/dev/null").unwrap();
+    assert!(RawTerminal::enter(input).is_none());
+}
+
+/// Enter raw mode on stdin, or restore the terminal settings saved at entry.
+/// Returns whether this process still holds the terminal in raw mode.
+#[cfg(unix)]
+pub fn raw_mode(enable: bool) -> bool {
+    use std::os::fd::AsFd;
+
+    static ACTIVE: Mutex<Option<RawTerminal>> = Mutex::new(None);
+    let mut active = ACTIVE.lock().unwrap_or_else(|poison| poison.into_inner());
+    match (enable, active.as_ref()) {
+        (true, None) => {
+            *active = std::io::stdin()
+                .as_fd()
+                .try_clone_to_owned()
+                .ok()
+                .and_then(|fd| RawTerminal::enter(fd.into()));
+        }
+        (false, Some(terminal)) => {
+            if RawTerminal::set(&terminal.endpoint, &[&terminal.saved]) {
+                *active = None;
+            }
+        }
+        _ => {}
+    }
+    active.is_some()
+}
+
+#[cfg(not(unix))]
+pub fn raw_mode(_enable: bool) -> bool {
+    false
 }
 
 /// Sleep the current thread for the given milliseconds; negative values are
@@ -2459,6 +2952,18 @@ pub fn str_find(haystack: FolStr, needle: FolStr) -> crate::value::FolInt {
     }
 }
 
+/// Finds a needle at or after a byte boundary; invalid starts return -1.
+pub fn str_find_from(haystack: impl AsRef<str>, needle: impl AsRef<str>, start: FolInt) -> FolInt {
+    let Ok(start) = usize::try_from(start) else {
+        return -1;
+    };
+    haystack
+        .as_ref()
+        .get(start..)
+        .and_then(|tail| tail.find(needle.as_ref()))
+        .map_or(-1, |hit| (start + hit) as FolInt)
+}
+
 /// Every occurrence of one substring replaced by another. An empty needle is
 /// returned unchanged rather than splicing the replacement between every byte.
 pub fn str_replace(text: FolStr, from: FolStr, to: FolStr) -> FolStr {
@@ -2484,9 +2989,21 @@ enum SocketSlot {
     Datagram(std::net::UdpSocket),
 }
 
-fn sockets() -> &'static Mutex<std::collections::HashMap<crate::value::FolInt, SocketSlot>> {
-    static SOCKETS: OnceLock<Mutex<std::collections::HashMap<crate::value::FolInt, SocketSlot>>> =
-        OnceLock::new();
+impl SocketSlot {
+    fn raw_fd(&self) -> i32 {
+        use std::os::fd::AsRawFd;
+        match self {
+            Self::Listener(listener) => listener.as_raw_fd(),
+            Self::Stream(stream) => stream.as_raw_fd(),
+            Self::Datagram(socket) => socket.as_raw_fd(),
+        }
+    }
+}
+
+type SocketRegistry = std::collections::HashMap<FolInt, Arc<SocketSlot>>;
+
+fn sockets() -> &'static Mutex<SocketRegistry> {
+    static SOCKETS: OnceLock<Mutex<SocketRegistry>> = OnceLock::new();
     SOCKETS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
 }
 
@@ -2496,7 +3013,7 @@ fn register_socket(slot: SocketSlot) -> crate::value::FolInt {
     sockets()
         .lock()
         .unwrap_or_else(|error| error.into_inner())
-        .insert(id, slot);
+        .insert(id, Arc::new(slot));
     id
 }
 
@@ -2510,36 +3027,23 @@ pub fn tcp_listen(address: FolStr) -> crate::value::FolInt {
     }
 }
 
-/// Every blocking call clones its socket out of the registry and releases the
-/// lock BEFORE blocking. Holding it across `accept`/`read` deadlocks instantly:
-/// the blocked thread owns the map that the peer needs in order to register its
-/// own handle.
-/// The raw descriptor for any socket kind, for `poll_read`.
-///
-/// Read under the lock and returned as a plain int rather than cloning the
-/// socket: `poll` only inspects readiness, so there is nothing to own, and the
-/// descriptor stays valid because the registry still holds the socket.
-fn socket_fd(handle: crate::value::FolInt) -> Option<i32> {
-    use std::os::fd::AsRawFd;
-    let guard = sockets().lock().unwrap_or_else(|error| error.into_inner());
-    guard.get(&handle).map(|slot| match slot {
-        SocketSlot::Listener(listener) => listener.as_raw_fd(),
-        SocketSlot::Stream(stream) => stream.as_raw_fd(),
-        SocketSlot::Datagram(socket) => socket.as_raw_fd(),
-    })
+fn socket_slot(handle: FolInt) -> Option<Arc<SocketSlot>> {
+    sockets()
+        .lock()
+        .unwrap_or_else(|error| error.into_inner())
+        .get(&handle)
+        .cloned()
 }
 
 fn clone_listener(handle: crate::value::FolInt) -> Option<std::net::TcpListener> {
-    let guard = sockets().lock().unwrap_or_else(|error| error.into_inner());
-    match guard.get(&handle) {
+    match socket_slot(handle).as_deref() {
         Some(SocketSlot::Listener(listener)) => listener.try_clone().ok(),
         _ => None,
     }
 }
 
 fn clone_stream(handle: crate::value::FolInt) -> Option<std::net::TcpStream> {
-    let guard = sockets().lock().unwrap_or_else(|error| error.into_inner());
-    match guard.get(&handle) {
+    match socket_slot(handle).as_deref() {
         Some(SocketSlot::Stream(stream)) => stream.try_clone().ok(),
         _ => None,
     }
@@ -2563,6 +3067,30 @@ pub fn tcp_accept(handle: crate::value::FolInt) -> crate::value::FolInt {
 pub fn tcp_connect(address: FolStr) -> crate::value::FolInt {
     match std::net::TcpStream::connect(address.as_str()) {
         Ok(stream) => register_socket(SocketSlot::Stream(stream)),
+        Err(error) => {
+            note_os_error(&error);
+            -1
+        }
+    }
+}
+
+pub fn tcp_connect_timeout(address: FolStr, millis: FolInt) -> FolInt {
+    let result = (|| {
+        let endpoint = address
+            .as_str()
+            .parse::<std::net::SocketAddr>()
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        let millis = u64::try_from(millis)
+            .ok()
+            .filter(|&value| value != 0)
+            .ok_or_else(|| std::io::Error::from(std::io::ErrorKind::InvalidInput))?;
+        std::net::TcpStream::connect_timeout(&endpoint, std::time::Duration::from_millis(millis))
+    })();
+    match result {
+        Ok(stream) => {
+            clear_os_error();
+            register_socket(SocketSlot::Stream(stream))
+        }
         Err(error) => {
             note_os_error(&error);
             -1
@@ -2609,8 +3137,7 @@ pub fn tcp_close(handle: crate::value::FolInt) -> crate::value::FolInt {
 }
 
 fn clone_datagram(handle: crate::value::FolInt) -> Option<std::net::UdpSocket> {
-    let guard = sockets().lock().unwrap_or_else(|error| error.into_inner());
-    match guard.get(&handle) {
+    match socket_slot(handle).as_deref() {
         Some(SocketSlot::Datagram(socket)) => socket.try_clone().ok(),
         _ => None,
     }
@@ -2651,19 +3178,201 @@ pub fn tcp_set_nodelay(
 /// same as the peer closing. `tcp_read` cannot distinguish those either, so a
 /// poll loop should pair this with a liveness check of its own.
 pub fn tcp_try_read(handle: crate::value::FolInt) -> FolStr {
-    use std::io::Read;
-    let Some(mut stream) = clone_stream(handle) else {
-        return FolStr::new(String::new());
-    };
-    if stream.set_nonblocking(true).is_err() {
-        return FolStr::new(String::new());
+    let bytes = tcp_try_read_bytes(handle, MAX_SOCKET_CHUNK);
+    let buffer = bytes
+        .as_slice()
+        .iter()
+        .map(|byte| *byte as u8)
+        .collect::<Vec<_>>();
+    FolStr::new(String::from_utf8_lossy(&buffer).into_owned())
+}
+
+const MAX_SOCKET_CHUNK: FolInt = 65536;
+
+fn bad_socket_transfer() -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::InvalidInput,
+        "invalid socket, byte count or octet",
+    )
+}
+
+fn socket_receive_result(buffer: Vec<u8>, result: std::io::Result<usize>) -> FolVec<FolInt> {
+    match result {
+        Ok(count) => {
+            clear_os_error();
+            FolVec::from_items(buffer.into_iter().take(count).map(FolInt::from).collect())
+        }
+        Err(error) => {
+            note_os_error(&error);
+            FolVec::from_items(Vec::new())
+        }
     }
-    let mut buffer = vec![0u8; 65536];
-    let read = stream.read(&mut buffer);
-    let _ = stream.set_nonblocking(false);
-    match read {
-        Ok(0) | Err(_) => FolStr::new(String::new()),
-        Ok(count) => FolStr::new(String::from_utf8_lossy(&buffer[..count]).into_owned()),
+}
+
+fn socket_send_result(result: std::io::Result<usize>) -> FolInt {
+    match result {
+        Ok(count) => {
+            clear_os_error();
+            count as FolInt
+        }
+        Err(error) => {
+            note_os_error(&error);
+            -1
+        }
+    }
+}
+
+fn read_socket_stream(handle: FolInt, count: FolInt, nonblocking: bool) -> FolVec<FolInt> {
+    use std::io::Read;
+    let owner = socket_slot(handle);
+    let Some(SocketSlot::Stream(stream)) = owner.as_deref() else {
+        return socket_receive_result(Vec::new(), Err(bad_socket_transfer()));
+    };
+    let mut stream = stream;
+    if !(1..=MAX_SOCKET_CHUNK).contains(&count) {
+        return socket_receive_result(Vec::new(), Err(bad_socket_transfer()));
+    }
+    let mut buffer = vec![0; count as usize];
+    let result = if nonblocking {
+        try_socket_read(stream, &mut buffer)
+    } else {
+        stream.read(&mut buffer)
+    };
+    socket_receive_result(buffer, result)
+}
+
+#[cfg(target_os = "linux")]
+fn try_socket_read(stream: &std::net::TcpStream, buffer: &mut [u8]) -> std::io::Result<usize> {
+    use std::os::fd::AsRawFd;
+    extern "C" {
+        fn recv(fd: i32, data: *mut u8, length: usize, flags: i32) -> isize;
+    }
+    const MSG_DONTWAIT: i32 = 0x40;
+    // SAFETY: stream owns the live fd and buffer is writable for its entire length.
+    let read = unsafe {
+        recv(
+            stream.as_raw_fd(),
+            buffer.as_mut_ptr(),
+            buffer.len(),
+            MSG_DONTWAIT,
+        )
+    };
+    if read < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(read as usize)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn try_socket_read(_: &std::net::TcpStream, _: &mut [u8]) -> std::io::Result<usize> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}
+
+pub fn tcp_read_bytes(handle: FolInt, count: FolInt) -> FolVec<FolInt> {
+    read_socket_stream(handle, count, false)
+}
+
+pub fn tcp_try_read_bytes(handle: FolInt, count: FolInt) -> FolVec<FolInt> {
+    read_socket_stream(handle, count, true)
+}
+
+pub fn tcp_write_bytes(handle: FolInt, bytes: FolVec<FolInt>) -> FolInt {
+    use std::io::Write;
+    let owner = socket_slot(handle);
+    let Some(SocketSlot::Stream(stream)) = owner.as_deref() else {
+        return socket_send_result(Err(bad_socket_transfer()));
+    };
+    let mut stream = stream;
+    if bytes.as_slice().len() > MAX_SOCKET_CHUNK as usize {
+        return socket_send_result(Err(bad_socket_transfer()));
+    }
+    match byte_payload(&bytes) {
+        Some(payload) => socket_send_result(stream.write(&payload)),
+        None => socket_send_result(Err(bad_socket_transfer())),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn try_socket_write(stream: &std::net::TcpStream, buffer: &[u8]) -> std::io::Result<usize> {
+    use std::os::fd::AsRawFd;
+    extern "C" {
+        fn send(fd: i32, data: *const u8, length: usize, flags: i32) -> isize;
+    }
+    const MSG_DONTWAIT: i32 = 0x40;
+    const MSG_NOSIGNAL: i32 = 0x4000;
+    // SAFETY: stream owns the descriptor and buffer covers the full readable span.
+    let wrote = unsafe {
+        send(
+            stream.as_raw_fd(),
+            buffer.as_ptr(),
+            buffer.len(),
+            MSG_DONTWAIT | MSG_NOSIGNAL,
+        )
+    };
+    if wrote < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(wrote as usize)
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn try_socket_write(_: &std::net::TcpStream, _: &[u8]) -> std::io::Result<usize> {
+    Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
+}
+
+pub fn tcp_try_write_bytes(handle: FolInt, bytes: FolVec<FolInt>, offset: FolInt) -> FolInt {
+    let owner = socket_slot(handle);
+    let Some(SocketSlot::Stream(stream)) = owner.as_deref() else {
+        return socket_send_result(Err(bad_socket_transfer()));
+    };
+    let Ok(offset) = usize::try_from(offset) else {
+        return socket_send_result(Err(bad_socket_transfer()));
+    };
+    let len = bytes.as_slice().len();
+    if len > MAX_SOCKET_CHUNK as usize || offset > len {
+        return socket_send_result(Err(bad_socket_transfer()));
+    }
+    let Some(payload) = byte_payload(&bytes) else {
+        return socket_send_result(Err(bad_socket_transfer()));
+    };
+    socket_send_result(try_socket_write(stream, &payload[offset..]))
+}
+
+pub fn udp_recv_bytes(handle: FolInt, limit: FolInt) -> FolVec<FolInt> {
+    let owner = socket_slot(handle);
+    let Some(SocketSlot::Datagram(socket)) = owner.as_deref() else {
+        return socket_receive_result(Vec::new(), Err(bad_socket_transfer()));
+    };
+    if !(1..=MAX_SOCKET_CHUNK).contains(&limit) {
+        return socket_receive_result(Vec::new(), Err(bad_socket_transfer()));
+    }
+    let mut buffer = vec![0; limit as usize + 1];
+    let result = socket.recv(&mut buffer).and_then(|count| {
+        if count > limit as usize {
+            Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                "datagram exceeds byte limit",
+            ))
+        } else {
+            Ok(count)
+        }
+    });
+    socket_receive_result(buffer, result)
+}
+
+pub fn udp_send_bytes(handle: FolInt, address: FolStr, bytes: FolVec<FolInt>) -> FolInt {
+    let owner = socket_slot(handle);
+    let Some(SocketSlot::Datagram(socket)) = owner.as_deref() else {
+        return socket_send_result(Err(bad_socket_transfer()));
+    };
+    if bytes.as_slice().len() > MAX_SOCKET_CHUNK as usize {
+        return socket_send_result(Err(bad_socket_transfer()));
+    }
+    match byte_payload(&bytes) {
+        Some(payload) => socket_send_result(socket.send_to(&payload, address.as_str())),
+        None => socket_send_result(Err(bad_socket_transfer())),
     }
 }
 
@@ -2752,8 +3461,7 @@ pub fn dns_resolve(host: FolStr) -> FolVec<FolStr> {
 /// The address a listener actually bound, which is how a caller learns the port
 /// after binding to `:0`.
 pub fn tcp_local_addr(handle: crate::value::FolInt) -> FolStr {
-    let guard = sockets().lock().unwrap_or_else(|error| error.into_inner());
-    let rendered = match guard.get(&handle) {
+    let rendered = match socket_slot(handle).as_deref() {
         Some(SocketSlot::Listener(listener)) => listener.local_addr().ok().map(|a| a.to_string()),
         Some(SocketSlot::Stream(stream)) => stream.local_addr().ok().map(|a| a.to_string()),
         Some(SocketSlot::Datagram(socket)) => socket.local_addr().ok().map(|a| a.to_string()),
@@ -2884,7 +3592,33 @@ pub fn float_to_str(value: crate::value::FolFloat, decimals: crate::value::FolIn
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn process_pipe_handle_reservations_never_wrap_or_partially_allocate() {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        let next = AtomicI64::new(i64::MAX - 2);
+        assert_eq!(super::reserve_handles(&next, 2).unwrap(), i64::MAX - 2);
+        assert!(super::reserve_handles(&next, 1).is_err());
+        assert_eq!(next.load(Ordering::Relaxed), i64::MAX);
+        let next = AtomicI64::new(1);
+        assert!(super::reserve_handles(&next, 0).is_err());
+        assert!(super::reserve_handles(&next, -1).is_err());
+        assert_eq!(next.load(Ordering::Relaxed), 1);
+    }
+
     use super::*;
+
+    #[test]
+    fn substring_search_from_byte_boundaries() {
+        let text = FolStr::new("xαxα");
+        let alpha = FolStr::new("α");
+        assert_eq!(str_find_from(text.clone(), alpha.clone(), 0), 1);
+        assert_eq!(str_find_from(text.clone(), alpha.clone(), 3), 4);
+        assert_eq!(str_find_from(text.clone(), alpha.clone(), 2), -1);
+        assert_eq!(str_find_from(text.clone(), alpha.clone(), 6), -1);
+        assert_eq!(str_find_from(text.clone(), alpha.clone(), -1), -1);
+        assert_eq!(str_find_from(text.clone(), alpha, 7), -1);
+        assert_eq!(str_find_from(text, FolStr::new(""), 6), 6);
+    }
 
     #[test]
     fn an_environment_name_setenv_cannot_hold_fails_instead_of_panicking() {
@@ -3066,6 +3800,34 @@ mod tests {
 
         assert!(outcome.is_err());
         assert!(completed.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn task_registry_reaps_finished_tasks_and_preserves_panic_order() {
+        let _task_registry = task_registry_test_guard();
+        let (release, wait) = mpsc::channel();
+        spawn_task(move || {
+            wait.recv().unwrap();
+            panic!("earliest spawned panic");
+        });
+        spawn_task(|| panic!("later completed panic"));
+        let (registry, _) = task_registry();
+        for i in 0..160 {
+            let eventual = spawn_eventual(move || i);
+            assert_eq!(eventual.await_value(), i);
+        }
+        {
+            let tasks = registry.lock().unwrap();
+            assert!(tasks.pending.len() < 128);
+            assert_eq!(tasks.reaped_panics.len(), 1);
+        }
+        release.send(()).unwrap();
+        let error = std::panic::catch_unwind(join_all_tasks).unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<&str>(),
+            Some(&"earliest spawned panic")
+        );
+        assert!(registry.lock().unwrap().pending.is_empty());
     }
 
     #[test]
@@ -3287,6 +4049,30 @@ mod stream_and_text_tests {
 
     fn bytes(values: &[i64]) -> FolVec<crate::value::FolInt> {
         FolVec::from_items(values.to_vec())
+    }
+
+    #[test]
+    fn string_byte_observation_accepts_owned_and_borrowed_text() {
+        let text = FolStr::new("aλ");
+        for (index, byte) in [
+            (-1, -1),
+            (0, 97),
+            (1, 206),
+            (2, 187),
+            (3, -1),
+            (i64::MAX, -1),
+        ] {
+            assert_eq!(str_byte(&text, index), byte);
+        }
+        assert_eq!(str_byte(text, 0), 97);
+        assert_eq!(str_byte("", 0), -1);
+        let text = FolStr::new("x".repeat(1024 * 1024));
+        assert_eq!(
+            (0..text.len())
+                .map(|i| str_byte(&text, i as i64))
+                .sum::<i64>(),
+            120 * 1024 * 1024
+        );
     }
 
     #[test]

@@ -79,44 +79,39 @@ impl BuildBodyExecutor {
             .and_then(|f| self.resolve_string(&f.value))
     }
 
-    pub(super) fn parse_config_value(
-        &self,
+    pub(super) fn eval_artifact_config_value(
+        &mut self,
         node: &AstNode,
         allowed_kinds: &[&str],
-    ) -> Option<BuildArtifactConfigValue> {
-        match node {
-            AstNode::Literal(Literal::String(s)) => {
-                Some(BuildArtifactConfigValue::Literal(s.clone()))
-            }
-            AstNode::Literal(Literal::Character(c)) => {
-                Some(BuildArtifactConfigValue::Literal(c.to_string()))
-            }
-            AstNode::Identifier { name, .. } => match self.scope.get(name.as_str()) {
-                Some(ExecValue::Target(option_name)) if allowed_kinds.contains(&"target") => {
-                    Some(BuildArtifactConfigValue::OptionRef {
-                        name: option_name.clone(),
-                        kind: crate::graph::BuildOptionKind::Target,
-                    })
-                }
-                Some(ExecValue::Optimize(option_name)) if allowed_kinds.contains(&"optimize") => {
-                    Some(BuildArtifactConfigValue::OptionRef {
-                        name: option_name.clone(),
-                        kind: crate::graph::BuildOptionKind::Optimize,
-                    })
-                }
-                Some(ExecValue::OptionRef { name, kind })
-                    if option_kind_is_allowed(*kind, allowed_kinds) =>
-                {
-                    Some(BuildArtifactConfigValue::OptionRef {
-                        name: name.clone(),
-                        kind: *kind,
-                    })
-                }
-                Some(ExecValue::Str(s)) => Some(BuildArtifactConfigValue::Literal(s.clone())),
-                _ => None,
-            },
+    ) -> Result<Option<BuildArtifactConfigValue>, BuildEvaluationError> {
+        let value = match node {
+            AstNode::Literal(Literal::String(_) | Literal::Character(_))
+            | AstNode::Identifier { .. }
+            | AstNode::MethodCall { .. }
+            | AstNode::FunctionCall { .. } => self.eval_expr(node)?,
             _ => None,
-        }
+        };
+        Ok(match value {
+            Some(ExecValue::Target(name)) if allowed_kinds.contains(&"target") => {
+                Some(BuildArtifactConfigValue::OptionRef {
+                    name,
+                    kind: crate::graph::BuildOptionKind::Target,
+                })
+            }
+            Some(ExecValue::Optimize(name)) if allowed_kinds.contains(&"optimize") => {
+                Some(BuildArtifactConfigValue::OptionRef {
+                    name,
+                    kind: crate::graph::BuildOptionKind::Optimize,
+                })
+            }
+            Some(ExecValue::OptionRef { name, kind })
+                if option_kind_is_allowed(kind, allowed_kinds) =>
+            {
+                Some(BuildArtifactConfigValue::OptionRef { name, kind })
+            }
+            Some(ExecValue::Str(value)) => Some(BuildArtifactConfigValue::Literal(value)),
+            _ => None,
+        })
     }
 
     pub(super) fn resolve_artifact_ref(&self, node: &AstNode) -> Option<ExecArtifact> {

@@ -568,9 +568,11 @@ pub fn canonical_artifact_config_shapes() -> Vec<BuildSemanticRecordShape> {
         BuildSemanticRecordField::optional("target"),
         BuildSemanticRecordField::optional("optimize"),
     ];
+    let mut exe_fields = base_fields.clone();
+    exe_fields.push(BuildSemanticRecordField::optional("board"));
 
     vec![
-        BuildSemanticRecordShape::artifact("ExeConfig", base_fields.clone()),
+        BuildSemanticRecordShape::artifact("ExeConfig", exe_fields),
         BuildSemanticRecordShape::artifact("StaticLibConfig", base_fields.clone()),
         BuildSemanticRecordShape::artifact("SharedLibConfig", base_fields.clone()),
         BuildSemanticRecordShape::artifact("TestConfig", base_fields),
@@ -1440,6 +1442,7 @@ mod config_shape_tests {
                 "fol_model".to_string(),
                 "target".to_string(),
                 "optimize".to_string(),
+                "board".to_string(),
             ])
         );
         // The whole C-import record, frozen by plan/FINISHED/V4_PLAN.md section 4.15

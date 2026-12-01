@@ -75,18 +75,23 @@ pub fn best_effort(
 ) {
     match node {
         AstNode::Identifier { name, syntax_id } => {
-            let origin = syntax_id.and_then(|id| program.syntax_index().origin(id).cloned());
             let _ = record_identifier_reference(
                 program,
                 source_unit_id,
                 scope_id,
                 name,
                 *syntax_id,
-                origin,
+                None,
             );
         }
         AstNode::QualifiedIdentifier { path } => {
-            let _ = record_qualified_identifier_reference(program, source_unit_id, scope_id, path);
+            let _ = record_qualified_identifier_reference(
+                program,
+                source_unit_id,
+                scope_id,
+                path,
+                false,
+            );
         }
         AstNode::FunctionCall {
             surface,
@@ -103,7 +108,13 @@ pub fn best_effort(
             }
         }
         AstNode::QualifiedFunctionCall { path, args } => {
-            let _ = record_qualified_identifier_reference(program, source_unit_id, scope_id, path);
+            let _ = record_qualified_identifier_reference(
+                program,
+                source_unit_id,
+                scope_id,
+                path,
+                false,
+            );
             for arg in args {
                 best_effort(session, program, source_unit_id, scope_id, arg);
             }
@@ -144,8 +155,7 @@ fn record_call(
     name: &str,
     syntax_id: Option<fol_parser::ast::SyntaxNodeId>,
 ) -> Option<ReferenceId> {
-    let origin = syntax_id.and_then(|id| program.syntax_index().origin(id).cloned());
-    let symbol_id = resolve_visible_symbol(program, scope_id, name, origin).ok()?;
+    let symbol_id = resolve_visible_symbol(program, scope_id, name, None).ok()?;
     Some(program.push_reference(ResolvedReference {
         id: ReferenceId(0),
         kind: ReferenceKind::FunctionCall,

@@ -16,11 +16,13 @@ pub struct Elements {
     elem: Box<dyn Iterator<Item = Con<Element>>>,
     win: Win<Con<Element>>,
     _in_count: usize,
+    position: usize,
     sources: Vec<Source>,
 }
 
 impl Elements {
     fn shift_window(&mut self, incoming: Con<Element>) -> Con<Element> {
+        self.position += 1;
         let _ = self.win.0.remove(0);
         self.win.0.push(self.win.1.clone());
         self.win.1 = self.win.2.remove(0);
@@ -45,6 +47,7 @@ impl Elements {
             elem,
             win: (prev, Ok(Element::default()), next),
             _in_count: SLIDER,
+            position: 0,
             sources,
         };
         let _ = elements.bump();
@@ -52,6 +55,9 @@ impl Elements {
     }
     pub fn sources(&self) -> &[Source] {
         &self.sources
+    }
+    pub fn token_position(&self) -> usize {
+        self.position
     }
     pub fn set_key(&mut self, key: KEYWORD) -> Vod {
         if self.win.1.clone()?.key().is_space() || self.win.2[0].is_ok() {
@@ -73,11 +79,13 @@ impl Elements {
         self.win.2.clone()
     }
     pub fn peek(&self, index: usize, ignore: bool) -> Con<Element> {
-        let mut u = if index >= SLIDER { SLIDER - 1 } else { index };
-        if ignore && self.next_vec()[u].clone()?.key().is_space() && u + 1 < SLIDER {
-            u += 1
-        };
-        self.next_vec()[u].clone()
+        let u = index.min(SLIDER - 1);
+        let token = &self.win.2[u];
+        if ignore && u + 1 < SLIDER && token.as_ref().is_ok_and(|token| token.key().is_space()) {
+            self.win.2[u + 1].clone()
+        } else {
+            token.clone()
+        }
     }
     pub fn prev_vec(&self) -> Vec<Con<Element>> {
         let mut rev = self.win.0.clone();
@@ -85,11 +93,13 @@ impl Elements {
         rev
     }
     pub fn seek(&self, index: usize, ignore: bool) -> Con<Element> {
-        let mut u = if index >= SLIDER { SLIDER - 1 } else { index };
-        if ignore && self.prev_vec()[u].clone()?.key().is_space() && u + 1 < SLIDER {
-            u += 1
-        };
-        self.prev_vec()[u].clone()
+        let u = SLIDER - 1 - index.min(SLIDER - 1);
+        let token = &self.win.0[u];
+        if ignore && u > 0 && token.as_ref().is_ok_and(|token| token.key().is_space()) {
+            self.win.0[u - 1].clone()
+        } else {
+            token.clone()
+        }
     }
     pub fn bump(&mut self) -> Option<Con<Element>> {
         match self.elem.next() {

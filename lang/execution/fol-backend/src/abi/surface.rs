@@ -43,11 +43,12 @@ fn resolve_signature(session: &BackendSession, path: &str) -> Option<LoweredSign
             else {
                 return None;
             };
-            let params = signature
-                .params
-                .iter()
+            let params = routine
+                .receiver_type
+                .into_iter()
+                .chain(signature.params.iter().copied())
                 .enumerate()
-                .map(|(index, id)| (format!("arg{index}"), *id))
+                .map(|(index, id)| (format!("arg{index}"), id))
                 .collect();
             found = Some((params, signature.return_type, signature.error_type));
         }
@@ -228,12 +229,41 @@ pub fn resolve_surface(
         ));
     }
 
-    Ok(ResolvedAbiSurface {
+    let surface = ResolvedAbiSurface {
         artifact: artifact.to_string(),
         major,
         minor,
         interface: projection.template.resolve(target),
-    })
+    };
+    if surface.interface.target.supports_freestanding_c_archive() {
+        validate_freestanding_surface(&surface)?;
+    }
+    Ok(surface)
+}
+
+fn validate_freestanding_surface(surface: &ResolvedAbiSurface) -> BackendResult<()> {
+    use fol_abi::AbiType;
+    for (_, ty) in surface.interface.types.iter() {
+        let portable = match ty {
+            AbiType::Scalar(_) | AbiType::Void => true,
+            AbiType::Record {
+                align: None,
+                fields,
+                ..
+            } => !fields.is_empty(),
+            _ => false,
+        };
+        if !portable {
+            return Err(BackendError::new(
+                BackendErrorKind::Unsupported,
+                format!(
+                    "freestanding C export does not support ABI type '{}'",
+                    ty.kind_name()
+                ),
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The generated Rust module holding every exported wrapper.
@@ -244,6 +274,7 @@ pub fn emit_wrapper_module(
     session: &BackendSession,
     surface: &ResolvedAbiSurface,
 ) -> BackendResult<EmittedRustFile> {
+    let freestanding = surface.interface.target.supports_freestanding_c_archive();
     let mut contents = String::new();
     contents.push_str(
         "// Generated C ABI wrappers. Do not edit.\n\
@@ -252,8 +283,10 @@ pub fn emit_wrapper_module(
          // panic containment, and the out-parameter rules. The FOL routines they call\n\
          // stay private and ID-mangled: a public symbol carries no internal ID.\n\n",
     );
-    contents.push_str("use fol_runtime as rt;\n");
-    contents.push_str("use fol_runtime::memo as rt_model;\n\n");
+    if !freestanding {
+        contents.push_str("use fol_runtime as rt;\n");
+        contents.push_str("use fol_runtime::memo as rt_model;\n\n");
+    }
     // The `repr(C)` twins come first: every wrapper below converts through
     // them, and a reader sees the whole struct surface in one place.
     contents.push_str(&super::wrapper::render_record_structs(
@@ -276,11 +309,12 @@ pub fn emit_wrapper_module(
                 ),
             )
         })?;
-        contents.push_str(&super::wrapper::render_wrapper(
+        contents.push_str(&super::wrapper::render_wrapper_with_policy(
             &surface.interface.types,
             routine,
             &path,
             &record_paths,
+            freestanding,
         ));
         contents.push('\n');
     }

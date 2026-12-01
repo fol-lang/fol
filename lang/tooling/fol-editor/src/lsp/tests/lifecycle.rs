@@ -560,10 +560,7 @@ fn lsp_server_tracks_open_change_and_close_document_lifecycle() {
             method: "textDocument/didClose".to_string(),
             params: Some(
                 serde_json::to_value(LspDidCloseTextDocumentParams {
-                    text_document: LspVersionedTextDocumentIdentifier {
-                        uri: uri.clone(),
-                        version: 2,
-                    },
+                    text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                 })
                 .unwrap(),
             ),
@@ -628,10 +625,7 @@ fn lsp_server_tracks_multiple_open_documents_in_one_session() {
             method: "textDocument/didClose".to_string(),
             params: Some(
                 serde_json::to_value(LspDidCloseTextDocumentParams {
-                    text_document: LspVersionedTextDocumentIdentifier {
-                        uri: uri.clone(),
-                        version: 1,
-                    },
+                    text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                 })
                 .unwrap(),
             ),
@@ -1556,6 +1550,9 @@ fn lsp_server_handles_mixed_request_sequences_without_leaking_snapshots() {
         .unwrap();
     let _formatting: Vec<LspTextEdit> = serde_json::from_value(formatting.result.unwrap()).unwrap();
     assert_eq!(analyze_document_semantics_call_count(), 1);
+    let live_snapshot = server.session.semantic_snapshots[uri.as_str()]
+        .snapshot
+        .clone();
 
     let rename = server
         .handle_request(JsonRpcRequest {
@@ -1578,8 +1575,24 @@ fn lsp_server_handles_mixed_request_sequences_without_leaking_snapshots() {
         .unwrap();
     let rename: LspWorkspaceEdit = serde_json::from_value(rename.result.unwrap()).unwrap();
     assert_eq!(rename.changes.get(uri.as_str()).unwrap().len(), 2);
-    assert_eq!(analyze_document_semantics_call_count(), 1);
-    assert!(server.session.semantic_snapshots.contains_key(uri.as_str()));
+    assert_eq!(analyze_document_semantics_call_count(), 2);
+    assert!(std::sync::Arc::ptr_eq(
+        &live_snapshot,
+        &server.session.semantic_snapshots[uri.as_str()].snapshot,
+    ));
+    let document_uri = crate::EditorDocumentUri::parse(&uri).unwrap();
+    let unchanged = server
+        .rename(
+            &document_uri,
+            LspPosition {
+                line: 2,
+                character: 12,
+            },
+            "helper",
+        )
+        .unwrap();
+    assert_eq!(unchanged.changes[uri.as_str()].len(), 2);
+    assert_eq!(analyze_document_semantics_call_count(), 2);
 
     let closed = server
         .handle_notification(JsonRpcNotification {
@@ -1587,10 +1600,7 @@ fn lsp_server_handles_mixed_request_sequences_without_leaking_snapshots() {
             method: "textDocument/didClose".to_string(),
             params: Some(
                 serde_json::to_value(LspDidCloseTextDocumentParams {
-                    text_document: LspVersionedTextDocumentIdentifier {
-                        uri: uri.clone(),
-                        version: 1,
-                    },
+                    text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                 })
                 .unwrap(),
             ),
@@ -1601,9 +1611,7 @@ fn lsp_server_handles_mixed_request_sequences_without_leaking_snapshots() {
 
     open_document(&mut server, uri.clone(), text);
     assert_eq!(analyze_document_diagnostics_call_count(), 2);
-    // Closing dropped the cached snapshots, so reopening rebuilds the single
-    // shared analysis, running document semantics a second time.
-    assert_eq!(analyze_document_semantics_call_count(), 2);
+    assert_eq!(analyze_document_semantics_call_count(), 3);
 
     let reopened_hover = server
         .handle_request(JsonRpcRequest {
@@ -1625,7 +1633,7 @@ fn lsp_server_handles_mixed_request_sequences_without_leaking_snapshots() {
         .unwrap();
     let _reopened_hover: Option<LspHover> =
         serde_json::from_value(reopened_hover.result.unwrap()).unwrap();
-    assert_eq!(analyze_document_semantics_call_count(), 2);
+    assert_eq!(analyze_document_semantics_call_count(), 3);
 
     fs::remove_dir_all(root).ok();
 }
@@ -1648,15 +1656,7 @@ fn lsp_server_did_close_clears_diagnostics_without_reanalysis() {
         .handle_notification(JsonRpcNotification {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didClose".to_string(),
-            params: Some(
-                serde_json::to_value(LspDidCloseTextDocumentParams {
-                    text_document: LspVersionedTextDocumentIdentifier {
-                        uri: uri.clone(),
-                        version: 1,
-                    },
-                })
-                .unwrap(),
-            ),
+            params: Some(serde_json::json!({"textDocument":{"uri":uri}})),
         })
         .unwrap();
 
@@ -1935,9 +1935,8 @@ fn lsp_server_drops_semantic_snapshots_when_documents_close_and_reopen() {
             method: "textDocument/didClose".to_string(),
             params: Some(
                 serde_json::to_value(LspDidCloseTextDocumentParams {
-                    text_document: LspVersionedTextDocumentIdentifier {
+                    text_document: LspTextDocumentIdentifier {
                         uri: uri.as_str().to_string(),
-                        version: 1,
                     },
                 })
                 .unwrap(),

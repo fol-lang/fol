@@ -121,8 +121,9 @@ impl AstParser {
         self.start_syntax_tracking();
         let mut entries = Vec::new();
         let mut errors: Vec<ParseError> = Vec::new();
+        let mut previous = None;
 
-        for _ in 0..8_192 {
+        loop {
             let token = match tokens.curr(false) {
                 Ok(token) => token,
                 Err(error) => {
@@ -135,6 +136,22 @@ impl AstParser {
 
             if key.is_eof() {
                 break;
+            }
+
+            let position = tokens.token_position();
+            if let Some((last_position, last_errors)) = previous.replace((position, errors.len())) {
+                if last_position == position {
+                    if last_errors == errors.len() {
+                        errors.push(ParseError::from_token(
+                            &token,
+                            "Could not advance past file root token".into(),
+                        ));
+                    }
+                    if tokens.bump().is_none() {
+                        break;
+                    }
+                    continue;
+                }
             }
 
             if key.is_illegal() {
@@ -1075,6 +1092,16 @@ impl AstParser {
             }
         }
 
+        if errors.is_empty() {
+            match tokens.curr(false) {
+                Ok(token) if token.key().is_eof() => {}
+                Ok(token) => errors.push(ParseError::from_token(
+                    &token,
+                    "File root ended before EOF".into(),
+                )),
+                Err(error) => errors.push(error.into()),
+            }
+        }
         let syntax_index = self.finish_syntax_tracking();
         if errors.is_empty() {
             Ok((entries, syntax_index))

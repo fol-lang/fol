@@ -29,6 +29,13 @@ pub struct ThmOutcome {
     pub tactic_count: usize,
 }
 
+pub(crate) struct ThmStatement {
+    pub header: Header,
+    pub prop: ExprId,
+    pub level_params: Vec<NameId>,
+    pub ty: ExprId,
+}
+
 fn level_param_name(i: usize) -> String {
     match i {
         0 => "u".to_string(),
@@ -1155,24 +1162,19 @@ impl Engine {
 
     // ------------------------------------------------------------------ thm
 
-    /// Elaborates and checks one theorem (or `[axm]`).
-    pub fn elab_thm_decl(
+    pub(crate) fn elab_thm_statement(
         &mut self,
         ns: &[String],
         d: &ThmDecl,
-        span: Span,
-        outcome: &mut ThmOutcome,
-    ) -> Result<(), ProofError> {
+    ) -> Result<ThmStatement, ProofError> {
         let dname = d.name.text.clone();
-        let tname = self.decl_name(ns, &dname);
         let fuel = d.opts.lim.unwrap_or(DEFAULT_FUEL);
         self.fuel = crate::engine::Fuel::new(fuel);
-        let header = match self.elab_header(ns, &d.generics, &d.params) {
+        let mut header = match self.elab_header(ns, &d.generics, &d.params) {
             Ok(h) => h,
             Err(l) => return Err(self.elab_err(&dname, l)),
         };
-        let mut sc = header.scope;
-        let prop = match self.elab_prop(&mut sc, &d.prop) {
+        let prop = match self.elab_prop(&mut header.scope, &d.prop) {
             Ok(p) => p,
             Err(l) => return Err(self.elab_err(&dname, l)),
         };
@@ -1183,6 +1185,32 @@ impl Engine {
         let mut lps = header.level_params.clone();
         let ty = self.k.store.mk_pi_fvars(&header.binders, prop);
         let ty = self.generalize_levels(ty, &mut lps, true);
+        Ok(ThmStatement {
+            header,
+            prop,
+            level_params: lps,
+            ty,
+        })
+    }
+
+    /// Elaborates and checks one theorem (or `[axm]`).
+    pub fn elab_thm_decl(
+        &mut self,
+        ns: &[String],
+        d: &ThmDecl,
+        span: Span,
+        outcome: &mut ThmOutcome,
+    ) -> Result<(), ProofError> {
+        let dname = d.name.text.clone();
+        let tname = self.decl_name(ns, &dname);
+        let ThmStatement {
+            header,
+            prop,
+            level_params: mut lps,
+            ty,
+        } = self.elab_thm_statement(ns, d)?;
+        let sc = header.scope;
+        let fuel = d.opts.lim.unwrap_or(DEFAULT_FUEL);
         let limits = kernel_limits(fuel);
         let proof = match &d.proof {
             None => {

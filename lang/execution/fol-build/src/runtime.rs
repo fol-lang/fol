@@ -50,6 +50,7 @@ pub struct BuildRuntimeArtifact {
     pub fol_model: BuildArtifactFolModel,
     pub target: fol_types::ResolvedTarget,
     pub optimize: crate::option::BuildOptimizeMode,
+    pub board: Option<fol_types::TargetBoard>,
     pub c_imports: Vec<crate::graph::BuildCImportAttachment>,
 }
 
@@ -90,12 +91,18 @@ impl BuildRuntimeArtifact {
             target: fol_types::ResolvedTarget::host()
                 .expect("fol-build requires a supported concrete host target"),
             optimize: crate::option::BuildOptimizeMode::Debug,
+            board: None,
             c_imports: Vec::new(),
         }
     }
 
     pub fn with_fol_model(mut self, fol_model: BuildArtifactFolModel) -> Self {
         self.fol_model = fol_model;
+        self
+    }
+
+    pub(crate) fn with_board(mut self, board: Option<fol_types::TargetBoard>) -> Self {
+        self.board = board;
         self
     }
 

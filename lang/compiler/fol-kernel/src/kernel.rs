@@ -1,6 +1,6 @@
 //! The kernel facade: an environment, its store, and declaration checking.
 
-use crate::env::{ConstantInfo, ConstantKind, Declaration, Environment};
+use crate::env::{ConstantInfo, ConstantKind, Declaration, Environment, InductiveDecl};
 use crate::error::KernelError;
 use crate::export::{Generated, GeneratedKind};
 use crate::expr::ExprKind;
@@ -44,26 +44,7 @@ impl Kernel {
     pub fn add_with_limits(&mut self, decl: &Declaration, limits: Limits) -> Result<()> {
         match decl {
             Declaration::Quot => add_quot(&mut self.store, &mut self.env, limits),
-            Declaration::Inductive(ind) => {
-                let checkpoint = self.env.checkpoint();
-                add_inductive(&mut self.store, &mut self.env, ind, limits)?;
-                let checked = {
-                    let mut tc = TypeChecker::new(&mut self.store, &self.env, limits);
-                    primitive::check_inductive(&mut tc, ind)
-                };
-                match checked {
-                    Err(e) => {
-                        self.env.rollback(checkpoint);
-                        Err(e)
-                    }
-                    Ok(is_primitive) => {
-                        if is_primitive {
-                            primitive::mark_inductive(&self.store, &mut self.env, ind);
-                        }
-                        Ok(())
-                    }
-                }
-            }
+            Declaration::Inductive(ind) => self.add_inductive_checked(ind, limits),
             Declaration::Axiom {
                 name,
                 level_params,
@@ -141,6 +122,53 @@ impl Kernel {
                 Ok(())
             }
         }
+    }
+
+    fn add_inductive_checked(&mut self, declaration: &InductiveDecl, limits: Limits) -> Result<()> {
+        let checkpoint = self.env.checkpoint();
+        add_inductive(&mut self.store, &mut self.env, declaration, limits)?;
+        let mut tc = TypeChecker::new(&mut self.store, &self.env, limits);
+        match primitive::check_inductive(&mut tc, declaration) {
+            Err(error) => {
+                self.env.rollback(checkpoint);
+                Err(error)
+            }
+            Ok(is_primitive) => {
+                if is_primitive {
+                    primitive::mark_inductive(&self.store, &mut self.env, declaration);
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// Checks an inductive declaration and its block-scoped claims atomically.
+    pub fn check_inductive_export(
+        &mut self,
+        declaration: &InductiveDecl,
+        claims: &[Generated],
+    ) -> std::result::Result<(), (Option<NameId>, KernelError)> {
+        let checkpoint = self.env.checkpoint();
+        let primitives = self.env.prims.clone();
+        self.add_inductive_checked(declaration, self.limits)
+            .map_err(|error| (declaration.types.first().map(|t| t.name), error))?;
+        let mut unclaimed: FxSet<_> = self.env.names()[checkpoint..].iter().copied().collect();
+        let outcome = claims.iter().try_for_each(|claim| {
+            let check = if unclaimed.remove(&claim.name) {
+                self.check_generated(claim)
+            } else {
+                Err(KernelError::GeneratedMismatch {
+                    name: self.store.render_name(claim.name),
+                    reason: "not a fresh generated constant of this inductive block".to_owned(),
+                })
+            };
+            check.map_err(|error| (Some(claim.name), error))
+        });
+        if outcome.is_err() {
+            self.env.rollback(checkpoint);
+            self.env.prims = primitives;
+        }
+        outcome
     }
 
     /// Compares an export's claim about a generated constant with the one

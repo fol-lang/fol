@@ -89,6 +89,13 @@ fn capability_model(model: fol_build::BuildArtifactFolModel) -> fol_abi::Capabil
     }
 }
 
+pub fn is_cortex_m_static_import_artifact(artifact: &fol_build::BuildArtifact) -> bool {
+    artifact.target.rust_target_triple() == crate::CORTEX_M_STATIC_IMPORT_TARGET
+        && artifact.kind == BuildArtifactKind::StaticLibrary
+        && artifact.fol_model == fol_build::BuildArtifactFolModel::Core
+        && artifact.board.is_none()
+}
+
 /// How a declared provider kind constrains resolution of what it pulls in.
 ///
 /// A static provider must not acquire a dynamic dependency behind the author's
@@ -218,7 +225,9 @@ pub struct H7InteropBuild {
     raw_crate_root: PathBuf,
     anchor_crate_root: PathBuf,
     is_anchor_smoke: bool,
+    has_late_native_objects: bool,
     rustc_link_arguments: Vec<OsString>,
+    bundled_archive: Option<(PathBuf, [u8; 32])>,
     report: H7InteropReport,
 }
 
@@ -241,6 +250,16 @@ impl H7InteropBuild {
 
     pub fn rustc_link_arguments(&self) -> &[OsString] {
         &self.rustc_link_arguments
+    }
+
+    pub fn bundled_archive(&self) -> Option<(&Path, [u8; 32])> {
+        self.bundled_archive
+            .as_ref()
+            .map(|(path, sha256)| (path.as_path(), *sha256))
+    }
+
+    pub const fn has_late_native_objects(&self) -> bool {
+        self.has_late_native_objects
     }
 
     pub const fn report(&self) -> H7InteropReport {
@@ -281,19 +300,18 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
         .graph
         .artifact(request.artifact)
         .ok_or(H7InteropError::UnknownArtifact(request.artifact))?;
-    if artifact.kind != BuildArtifactKind::Executable {
+    let cortex_m = is_cortex_m_static_import_artifact(artifact);
+    if !cortex_m && artifact.kind != BuildArtifactKind::Executable {
         return Err(H7InteropError::UnsupportedArtifactKind(artifact.kind));
     }
-    // Keep the promoted spelling itself, so the evidence names the exact
-    // platform the run was certified against rather than a fixed constant.
-    let Some(certified_triple) = crate::CERTIFIED_INTEROP_TARGETS
-        .iter()
-        .copied()
-        .find(|promoted| *promoted == artifact.target.as_str())
-    else {
-        return Err(H7InteropError::UnsupportedTarget(
-            artifact.target.as_str().to_owned(),
-        ));
+    let certified_triple = if cortex_m {
+        crate::CORTEX_M_STATIC_IMPORT_TARGET
+    } else {
+        crate::CERTIFIED_INTEROP_TARGETS
+            .iter()
+            .copied()
+            .find(|promoted| *promoted == artifact.target.as_str())
+            .ok_or_else(|| H7InteropError::UnsupportedTarget(artifact.target.as_str().to_owned()))?
     };
     if !matches!(
         artifact.optimize,
@@ -311,6 +329,16 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
         return Err(H7InteropError::MultipleCImports);
     }
     let provider_kind = c_import.provider_kind;
+    if cortex_m
+        && (provider_kind != BuildCImportProviderKind::Static
+            || !c_import.provider_dependencies.is_empty()
+            || !c_import.library_paths.is_empty()
+            || c_import.sysroot.is_some()
+            || c_import.system_headers.is_some()
+            || c_import.annotations.is_none())
+    {
+        return Err(H7InteropError::CortexMProviderPolicy);
+    }
     // Read the overlay before any external process runs: a typo in it is cheap
     // to report and should not cost a preprocessor invocation.
     let overlay = match c_import.annotations.as_deref() {
@@ -340,6 +368,22 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
     }
 
     let package_root = canonical_directory(request.package_root, "package root")?;
+    let bound_manifest = if cortex_m {
+        let path = fol_abi::import_manifest_path(&package_root, &c_import.alias);
+        let text = std::fs::read_to_string(&path).map_err(|source| H7InteropError::Io {
+            role: "bound import manifest",
+            path: path.clone(),
+            source,
+        })?;
+        Some(fol_abi::ImportManifest::parse(&text).map_err(|error| {
+            H7InteropError::InvalidBoundManifest {
+                path,
+                detail: error.to_string(),
+            }
+        })?)
+    } else {
+        None
+    };
     let header = canonical_package_file(
         &package_root,
         &package_root.join(&c_import.header),
@@ -487,11 +531,23 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
                 capability_model(artifact.fol_model),
             )
             .map_err(H7InteropError::ImportRejected)?;
+            if bound_manifest
+                .as_ref()
+                .is_some_and(|manifest| manifest.interface != interface)
+            {
+                return Err(H7InteropError::FingerprintMismatch(
+                    "bound and measured interfaces",
+                ));
+            }
             let rendered =
                 crate::adapter::render_adapter_module(&interface, H7_RAW_CRATE_NAME, &pointees)
                     .map_err(H7InteropError::Adapter)?;
+            let crate_attributes = if cortex_m { "#![no_std]\n" } else { "" };
             SafeLayer::Adapters {
-                source: format!("pub use {H7_RAW_CRATE_NAME} as _raw;\n{rendered}").into_bytes(),
+                source: format!(
+                    "{crate_attributes}pub use {H7_RAW_CRATE_NAME} as _raw;\n{rendered}"
+                )
+                .into_bytes(),
             }
         }
         None => SafeLayer::Anchor(h7_c_int_function_anchor(&bundle)?),
@@ -534,7 +590,30 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
     {
         return Err(H7InteropError::UnexpectedLinkPlan);
     }
-    let rustc_link_arguments = bundle.link_plan().rustc_arguments()?.into_arguments();
+    let has_late_native_objects = !cortex_m && atoms.iter().any(|atom| {
+        matches!(
+            atom,
+            RustLinkAtom::Artifact(artifact)
+                if matches!(artifact.kind(), RustLinkArtifactKind::Object | RustLinkArtifactKind::StaticLibrary)
+        )
+    });
+    let (rustc_link_arguments, bundled_archive) = if cortex_m {
+        let bytes = std::fs::read(&provider).map_err(|source| H7InteropError::Io {
+            role: "provider",
+            path: provider.clone(),
+            source,
+        })?;
+        if ArtifactFingerprint::from_content(&bytes) != linked_provider.artifact_fingerprint()
+            || bound_manifest.as_ref().is_none_or(|manifest| {
+                manifest.provenance.provider_digest != fol_abi::sha256_hex(&bytes)
+            })
+        {
+            return Err(H7InteropError::FingerprintMismatch("provider bytes"));
+        }
+        (Vec::new(), Some((provider, fol_abi::sha256(&bytes))))
+    } else {
+        (bundle.link_plan().rustc_arguments()?.into_arguments(), None)
+    };
 
     let mut graph = request.graph.clone();
     let mut generated = attach_generated_bindings(&mut graph, request.artifact, &bundle)?;
@@ -565,7 +644,9 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
         raw_crate_root,
         anchor_crate_root,
         is_anchor_smoke: safe_layer.is_anchor(),
+        has_late_native_objects,
         rustc_link_arguments,
+        bundled_archive,
         report: H7InteropReport {
             triple: certified_triple,
             parc_revision: revisions.parc,
@@ -788,6 +869,11 @@ pub enum H7InteropError {
     UnsupportedOptimize(BuildOptimizeMode),
     InvalidGraph(usize),
     MissingCImport,
+    CortexMProviderPolicy,
+    InvalidBoundManifest {
+        path: PathBuf,
+        detail: String,
+    },
     /// The import declares library search paths the certified analysis profile
     /// cannot use.
     LibrarySearchPathsUnsupported {
@@ -844,7 +930,13 @@ impl std::fmt::Display for H7InteropError {
         match self {
             Self::UnknownArtifact(artifact) => write!(formatter, "unknown interop {artifact}"),
             Self::UnsupportedArtifactKind(kind) => {
-                write!(formatter, "H7 interop requires an executable artifact, not {kind:?}")
+                write!(formatter, "C interop requires a hosted executable or a Cortex-M core static archive, not {kind:?}")
+            }
+            Self::CortexMProviderPolicy => formatter.write_str(
+                "Cortex-M imports require one annotated static archive, without shared dependencies, library search paths, a declared sysroot, or host headers",
+            ),
+            Self::InvalidBoundManifest { path, detail } => {
+                write!(formatter, "bound import manifest '{}': {detail}", path.display())
             }
             Self::UnsupportedTarget(target) => write!(
                 formatter,

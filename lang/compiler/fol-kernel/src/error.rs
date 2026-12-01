@@ -80,6 +80,8 @@ pub enum KernelError {
     PrimitiveMismatch { name: String, reason: String },
     /// An export's description of a generated constant differs from the kernel's.
     GeneratedMismatch { name: String, reason: String },
+    /// The export contains a definition that cannot enter the safe environment.
+    UnavailableDefinition { name: String, safety: &'static str },
     /// The reduction fuel ran out.
     FuelExhausted,
     /// The recursion or expression-depth limit was reached.
@@ -124,6 +126,7 @@ impl KernelError {
             KernelError::QuotRequiresEq { .. } => "quot-eq",
             KernelError::PrimitiveMismatch { .. } => "primitive",
             KernelError::GeneratedMismatch { .. } => "generated-mismatch",
+            KernelError::UnavailableDefinition { .. } => "unavailable-definition",
             KernelError::FuelExhausted => "fuel",
             KernelError::DepthExceeded => "depth",
             KernelError::Export { .. } => "export-format",
@@ -136,6 +139,12 @@ impl fmt::Display for KernelError {
         match self {
             KernelError::AlreadyDeclared { name } => write!(f, "'{name}' is already declared"),
             KernelError::UnknownConstant { name } => write!(f, "unknown constant '{name}'"),
+            KernelError::UnavailableDefinition { name, safety } => {
+                write!(
+                    f,
+                    "{safety} definition '{name}' cannot enter the safe environment"
+                )
+            }
             KernelError::DuplicateLevelParam { decl, param } => {
                 write!(f, "'{decl}' declares universe parameter '{param}' twice")
             }

@@ -629,6 +629,32 @@ fn namespace_module_shell_emission_keeps_runtime_imports_and_namespace_markers()
 }
 
 #[test]
+fn straight_line_routines_omit_the_dispatcher_but_branching_routines_keep_it() {
+    let root = temp_root("straight_line_routine");
+    let path = write_fixture(
+        &root,
+        concat!(
+            "fun constant(): int = { return 17; };\n",
+            "fun branch(value: bol): int = { if (value) { return 22; }; return constant(); };\n",
+            "fun[] main(): int = { return branch(false); };\n",
+        ),
+    );
+    let workspace = lowered_workspace_from_entry_path(&path);
+    let pkg = workspace.entry_package();
+    let render = |name| {
+        let routine = pkg.routine_decls.values().find(|r| r.name == name).unwrap();
+        crate::render_routine_definition(&workspace, &pkg.identity, routine, workspace.type_table())
+            .unwrap()
+    };
+    let code = render("constant");
+    assert!(code.contains("17"));
+    assert!(code.contains("return "));
+    assert!(!code.contains("__fol_next_block"));
+    assert!(render("branch").contains("__fol_next_block"));
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
 fn namespace_module_shell_emission_uses_runtime_tier_specific_model_imports() {
     let session = BackendSession::new(sample_lowered_workspace());
 
@@ -1273,6 +1299,63 @@ fn auxiliary_rustc_command_uses_exact_target_profile_and_dependency_order() {
         .windows(2)
         .any(|pair| { pair == [OsString::from("-C"), OsString::from("overflow-checks=yes"),] }));
     let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn bundled_auxiliary_archive_excludes_hosted_argv_and_uses_portable_profile() {
+    let root = temp_root("auxiliary_archive");
+    let raw = BackendAuxiliaryRustCrate::try_new(
+        "fol_test_raw",
+        write_auxiliary_source(&root, "raw.rs", "#![no_std]\n"),
+        vec![],
+    )
+    .unwrap();
+    let path = root.join("libprovider.a");
+    let digest = [3; 32];
+    let target = ResolvedTarget::resolve("thumbv7em-none-eabi").unwrap();
+    let plan_for = |target, argv| {
+        BackendAuxiliaryRustPlan::try_new(
+            target,
+            BackendBuildProfile::Release,
+            vec![raw.clone()],
+            None,
+            argv,
+        )
+        .unwrap()
+    };
+    assert!(plan_for(ResolvedTarget::host().unwrap(), vec![])
+        .with_bundled_static_archive(path.clone(), digest)
+        .is_err());
+    assert!(plan_for(target.clone(), vec!["opaque".into()])
+        .with_bundled_static_archive(path.clone(), digest)
+        .is_err());
+    let plan = plan_for(target.clone(), vec![])
+        .with_bundled_static_archive(path.clone(), digest)
+        .unwrap();
+    assert_eq!(
+        plan.bundled_static_archive(),
+        Some((path.as_path(), digest))
+    );
+    assert!(plan.final_rustc_argv().is_empty());
+
+    let command = configure_auxiliary_crate_rustc_command(
+        &raw,
+        &root,
+        &target,
+        BackendBuildProfile::Release,
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    let args = command.get_args().collect::<Vec<_>>();
+    for pair in [
+        ["--target", "thumbv7em-none-eabi"],
+        ["-C", "panic=abort"],
+        ["-C", "overflow-checks=yes"],
+        ["-C", "opt-level=2"],
+    ] {
+        assert!(args.windows(2).any(|actual| actual == pair));
+    }
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]

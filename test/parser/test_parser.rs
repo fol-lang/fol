@@ -583,6 +583,66 @@ fn parse_inline_program(src: &str) -> AstNode {
         .expect("inline snippet should parse")
 }
 
+#[test]
+fn large_root_parse_checks_all_declarations_and_the_final_error() {
+    use std::fmt::Write;
+
+    let mut source = String::new();
+    for i in 0..8_300 {
+        writeln!(
+            source,
+            "thm node_{i:05}(p: prp): p -> p = prf {{ fix h; qed h; }};"
+        )
+        .unwrap();
+    }
+    let stream = |data: &str| {
+        FileStream::from_preloaded(vec![fol_stream::Source {
+            call: "large.fol".into(),
+            path: "large.fol".into(),
+            data: data.into(),
+            namespace: String::new(),
+            package: "large".into(),
+        }])
+        .unwrap()
+    };
+    for script in [false, true] {
+        let mut lexer = Elements::init(&mut stream(&source));
+        let mut parser = AstParser::new();
+        let parsed = if script {
+            parser.parse_script_package(&mut lexer)
+        } else {
+            parser.parse_package(&mut lexer)
+        }
+        .unwrap();
+        let items: Vec<_> = parsed
+            .source_units
+            .iter()
+            .flat_map(|unit| &unit.items)
+            .collect();
+        assert_eq!(items.len(), 8_300, "script={script}");
+        assert!(
+            matches!(&items[8_299].node, AstNode::ThmDecl { name, .. } if name == "node_08299")
+        );
+    }
+    source.push_str("thm invalid_tail(: prp): false;\n");
+    for script in [false, true] {
+        let mut lexer = Elements::init(&mut stream(&source));
+        let mut parser = AstParser::new();
+        let failure = if script {
+            parser.parse_script_package(&mut lexer)
+        } else {
+            parser.parse_package(&mut lexer)
+        }
+        .expect_err("neither parser may skip the malformed tail");
+        assert!(failure
+            .iter()
+            .any(|diagnostic| diagnostic
+                .primary_location()
+                .is_some_and(|location| location.line == 8_301
+                    && location.file.as_deref() == Some("large.fol"))));
+    }
+}
+
 /// A prefix ownership op (`[mut, bor]`) and a unary bracket op (`[drf]`) both
 /// rebase onto a method-call receiver: `[op]x.act()` groups as `([op]x).act()`,
 /// binding the op to the receiver rather than the call's return value.

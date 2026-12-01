@@ -54,6 +54,9 @@ impl IntWidth {
         )
     }
 
+    /// Default pointer width when no target specifies one.
+    pub const DEFAULT_POINTER_WIDTH: u16 = 64;
+
     /// Storage bits, or `None` for the pointer-width spellings, whose size is a
     /// property of the target rather than of the type.
     pub const fn bits(self) -> Option<u16> {
@@ -64,6 +67,14 @@ impl IntWidth {
             Self::I64 | Self::U64 => Some(64),
             Self::I128 | Self::U128 => Some(128),
             Self::Arch | Self::UArch => None,
+        }
+    }
+
+    /// Storage bits for a concrete target pointer width.
+    pub const fn bits_for(self, pointer_width: u16) -> u16 {
+        match self.bits() {
+            Some(bits) => bits,
+            None => pointer_width,
         }
     }
 
@@ -106,29 +117,32 @@ impl IntWidth {
         }
     }
 
-    /// The inclusive bounds a constant must fall in to be stored at this width,
-    /// as magnitudes: `(lowest, highest)` means `-lowest ..= highest`.
-    /// Pointer-width spellings are measured at their guaranteed-minimum 64 bits
-    /// on the certified targets, so a constant accepted here fits everywhere
-    /// those targets run.
-    pub const fn constant_bounds(self) -> (u128, u128) {
-        match self {
-            Self::I8 => (1 << 7, i8::MAX as u128),
-            Self::I16 => (1 << 15, i16::MAX as u128),
-            Self::I32 => (1 << 31, i32::MAX as u128),
-            Self::I64 | Self::Arch => (1 << 63, i64::MAX as u128),
-            Self::I128 => (1 << 127, i128::MAX as u128),
-            Self::U8 => (0, u8::MAX as u128),
-            Self::U16 => (0, u16::MAX as u128),
-            Self::U32 => (0, u32::MAX as u128),
-            Self::U64 | Self::UArch => (0, u64::MAX as u128),
-            Self::U128 => (0, u128::MAX),
+    /// The inclusive bounds a constant must fall in to be stored at this width
+    /// on a target with `pointer_width` bits, as magnitudes: `(lowest, highest)`
+    /// means `-lowest ..= highest`.
+    pub const fn constant_bounds_for(self, pointer_width: u16) -> (u128, u128) {
+        let bits = self.bits_for(pointer_width);
+        if self.is_signed() {
+            let lowest = 1u128 << (bits - 1);
+            (lowest, lowest - 1)
+        } else {
+            let highest = if bits == 128 {
+                u128::MAX
+            } else {
+                (1u128 << bits) - 1
+            };
+            (0, highest)
         }
     }
 
-    /// The bounds as text, `("-128", "127")`, for diagnostics.
-    pub fn constant_bounds_text(self) -> (String, String) {
-        let (lowest, highest) = self.constant_bounds();
+    /// The inclusive bounds at the default 64-bit pointer width.
+    pub const fn constant_bounds(self) -> (u128, u128) {
+        self.constant_bounds_for(Self::DEFAULT_POINTER_WIDTH)
+    }
+
+    /// The bounds as text, `("-128", "127")`, for a target pointer width.
+    pub fn constant_bounds_text_for(self, pointer_width: u16) -> (String, String) {
+        let (lowest, highest) = self.constant_bounds_for(pointer_width);
         let low = if lowest == 0 {
             "0".to_string()
         } else {
@@ -137,24 +151,45 @@ impl IntWidth {
         (low, highest.to_string())
     }
 
-    /// Whether every value of `source` is representable at this width. This is
-    /// what makes a conversion a widening: `u8` fits in `i16`, `i32` does not
-    /// fit in `u32`, and neither direction of `i64`/`u64` fits the other.
-    pub const fn contains_range_of(self, source: Self) -> bool {
-        let (lowest, highest) = self.constant_bounds();
-        let (source_lowest, source_highest) = source.constant_bounds();
+    /// The bounds as text at the default 64-bit pointer width.
+    pub fn constant_bounds_text(self) -> (String, String) {
+        self.constant_bounds_text_for(Self::DEFAULT_POINTER_WIDTH)
+    }
+
+    /// Whether every value of `source` is representable at this width on a
+    /// target with `pointer_width` bits.
+    pub const fn contains_range_of_for(self, source: Self, pointer_width: u16) -> bool {
+        let (lowest, highest) = self.constant_bounds_for(pointer_width);
+        let (source_lowest, source_highest) = source.constant_bounds_for(pointer_width);
         lowest >= source_lowest && highest >= source_highest
     }
 
-    /// Whether the constant `-magnitude` (when `negative`) or `magnitude` can be
-    /// stored at this width without losing value.
-    pub const fn accepts_constant(self, negative: bool, magnitude: u128) -> bool {
-        let (lowest, highest) = self.constant_bounds();
+    /// Whether every value of `source` is representable at this width at the
+    /// default 64-bit pointer width.
+    pub const fn contains_range_of(self, source: Self) -> bool {
+        self.contains_range_of_for(source, Self::DEFAULT_POINTER_WIDTH)
+    }
+
+    /// Whether `-magnitude` (when `negative`) or `magnitude` can be stored at
+    /// this width on a target with `pointer_width` bits.
+    pub const fn accepts_constant_for(
+        self,
+        negative: bool,
+        magnitude: u128,
+        pointer_width: u16,
+    ) -> bool {
+        let (lowest, highest) = self.constant_bounds_for(pointer_width);
         if negative {
             magnitude <= lowest
         } else {
             magnitude <= highest
         }
+    }
+
+    /// Whether the constant `-magnitude` (when `negative`) or `magnitude` can be
+    /// stored at this width at the default 64-bit pointer width.
+    pub const fn accepts_constant(self, negative: bool, magnitude: u128) -> bool {
+        self.accepts_constant_for(negative, magnitude, Self::DEFAULT_POINTER_WIDTH)
     }
 }
 
@@ -287,6 +322,40 @@ mod tests {
         assert_eq!(IntWidth::UArch.rust_primitive(), "usize");
         assert_eq!(FloatWidth::F32.rust_primitive(), "f32");
         assert_eq!(FloatWidth::Arch.rust_primitive(), "f64");
+    }
+
+    #[test]
+    fn arch_widths_follow_target_pointer_width_while_fixed_widths_stay_fixed() {
+        assert_eq!(IntWidth::Arch.bits_for(32), 32);
+        assert_eq!(IntWidth::Arch.bits_for(64), 64);
+        assert_eq!(IntWidth::UArch.bits_for(32), 32);
+        assert_eq!(IntWidth::I64.bits_for(32), 64);
+
+        assert!(!IntWidth::Arch.accepts_constant_for(false, 2_147_483_648, 32));
+        assert!(IntWidth::Arch.accepts_constant_for(false, 2_147_483_647, 32));
+        assert!(IntWidth::Arch.accepts_constant_for(true, 2_147_483_648, 32));
+        assert!(IntWidth::Arch.accepts_constant_for(false, 2_147_483_648, 64));
+
+        assert!(IntWidth::UArch.accepts_constant_for(false, u32::MAX as u128, 32));
+        assert!(!IntWidth::UArch.accepts_constant_for(false, u32::MAX as u128 + 1, 32));
+        assert!(IntWidth::UArch.accepts_constant_for(false, u32::MAX as u128 + 1, 64));
+        assert!(IntWidth::I64.accepts_constant_for(false, 2_147_483_648, 32));
+
+        assert_eq!(
+            IntWidth::Arch.constant_bounds_text_for(32),
+            ("-2147483648".to_string(), "2147483647".to_string())
+        );
+        assert_eq!(
+            IntWidth::UArch.constant_bounds_text_for(32),
+            ("0".to_string(), "4294967295".to_string())
+        );
+
+        assert!(IntWidth::I32.contains_range_of_for(IntWidth::Arch, 32));
+        assert!(!IntWidth::I32.contains_range_of_for(IntWidth::Arch, 64));
+        assert!(!IntWidth::Arch.contains_range_of_for(IntWidth::I64, 32));
+        assert!(IntWidth::Arch.contains_range_of_for(IntWidth::I64, 64));
+        assert!(IntWidth::I64.contains_range_of_for(IntWidth::UArch, 32));
+        assert!(!IntWidth::I64.contains_range_of_for(IntWidth::UArch, 64));
     }
 }
 

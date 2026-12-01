@@ -59,7 +59,7 @@ pub(crate) struct SemanticSnapshot {
 }
 
 impl SemanticSnapshot {
-    fn map_analyzed_file_to_source(&self, file: &str) -> String {
+    pub(super) fn map_analyzed_file_to_source(&self, file: &str) -> String {
         let analyzed = Path::new(file);
         analyzed
             .strip_prefix(&self.analyzed_analysis_root)
@@ -1528,7 +1528,7 @@ impl SemanticSnapshot {
             .map(|unit| unit.namespace.clone())
     }
 
-    fn current_resolved_package(
+    pub(super) fn current_resolved_package(
         &self,
     ) -> Option<(
         &fol_resolver::ResolvedPackage,
@@ -2122,7 +2122,7 @@ impl SemanticSnapshot {
         &self,
         reference: &fol_resolver::ResolvedReference,
         new_name: &str,
-    ) -> EditorResult<LspWorkspaceEdit> {
+    ) -> EditorResult<(LspWorkspaceEdit, String)> {
         ensure_renameable_identifier(new_name)?;
         let (program, symbol) = self.validated_rename_target(reference)?;
         let symbol_ids = capture_linked_symbol_ids(program, symbol.id);
@@ -2200,8 +2200,9 @@ impl SemanticSnapshot {
         edits.dedup_by(|left, right| left == right);
         let mut changes = std::collections::BTreeMap::new();
         for (file, edit) in edits {
+            let uri = EditorDocumentUri::from_file_path(PathBuf::from(file))?;
             changes
-                .entry(format!("file://{file}"))
+                .entry(uri.as_str().to_string())
                 .or_insert_with(Vec::new)
                 .push(edit);
         }
@@ -2214,7 +2215,7 @@ impl SemanticSnapshot {
                     .then(left.range.start.character.cmp(&right.range.start.character))
             });
         }
-        Ok(LspWorkspaceEdit { changes })
+        Ok((LspWorkspaceEdit { changes }, symbol.canonical_name.clone()))
     }
 
     fn validated_rename_target<'a>(

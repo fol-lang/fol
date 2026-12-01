@@ -3664,6 +3664,52 @@ fn set_and_map_reject_non_orderable_members_and_keys() {
 }
 
 #[test]
+fn sender_in_nested_records_is_not_an_ordered_container_member() {
+    let errors = typecheck_fixture_folder_errors_with_config(
+        &[(
+            "main.fol",
+            r#"
+typ SenderBox: rec = {channel_out: chn[tx,int]};
+typ Nested: rec = {pipe: SenderBox};
+fun[] main(): int = { var values: set[Nested] = {}; return 0; };
+"#,
+        )],
+        TypecheckConfig {
+            capability_model: TypecheckCapabilityModel::Std,
+        },
+    );
+    assert!(
+        errors.iter().any(|error| {
+            error.message().contains("must be orderable") && error.message().contains("chn[tx, T]")
+        }),
+        "{errors:#?}"
+    );
+}
+
+#[test]
+fn projected_receiver_borrow_checks_the_root_mutability() {
+    let errors = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        r#"
+typ Counter: rec = {count: int};
+typ Holder: rec = {slot: Counter};
+pro (Counter[mut,bor])set(value: int): non = { self.count = value; return; };
+pro[] main(): int = {
+    var[imu] owner: Holder = {slot = {count = 1}};
+    owner.slot.set(9);
+    return 0;
+};
+"#,
+    )]);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.message().contains("mutable receiver for 'set'")),
+        "{errors:#?}"
+    );
+}
+
+#[test]
 fn mutex_handle_cannot_escape_inside_mux_argument() {
     let errors = typecheck_fixture_folder_errors_with_config(
         &[(
@@ -5306,6 +5352,53 @@ fn receiver_acquisition_rejects_late_transmitter_acquisition() {
             "{surface} should report the explicit dfr/edf endpoint boundary, got {deferred_errors:?}"
         );
     }
+}
+
+#[test]
+fn receiver_acquisition_is_per_incarnation_for_loop_local_channels() {
+    let config = TypecheckConfig {
+        capability_model: TypecheckCapabilityModel::Std,
+    };
+    for head in ["loop(n < 2)", "each (i in items)"] {
+        let source = format!(
+            "pro[] main(): int = {{\n\
+                 var[mut] n: int = 0;\n\
+                 var items: vec[int] = {{1, 2}};\n\
+                 {head} {{\n\
+                     var inbox: chn[int];\n\
+                     var sent: err[int] = n | inbox[tx];\n\
+                     var value: int = inbox[rx][];\n\
+                     n = n + 1;\n\
+                 }};\n\
+                 return n;\n\
+             }};\n",
+        );
+        typecheck_fixture_folder_with_config(&[("main.fol", &source)], config.clone());
+    }
+
+    let errors = typecheck_fixture_folder_errors_with_config(
+        &[(
+            "main.fol",
+            "pro[] main(): int = {\n\
+                 var[mut] n: int = 0;\n\
+                 loop(n < 2) {\n\
+                     var inbox: chn[int];\n\
+                     var sent: err[int] = n | inbox[tx];\n\
+                     loop(n == 0) {\n\
+                         var again: err[int] = n | inbox[tx];\n\
+                         var value: int = inbox[rx][];\n\
+                         n = n + 1;\n\
+                     };\n\
+                     n = n + 1;\n\
+                 };\n\
+                 return n;\n\
+             };\n",
+        )],
+        config,
+    );
+    assert!(errors.iter().any(|error| error
+        .message()
+        .contains("is no longer available after receiver acquisition")));
 }
 
 #[test]

@@ -19,8 +19,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use fol_logic::{
-    check, reference, ArithOp, CmpOp, ColumnType, Expr, Functions, Inputs, Literal, Program,
-    ProgramBuilder, RelId, RelationKind, Target, Term, Value,
+    check, evaluate, reference, ArithOp, CmpOp, ColumnType, EvalOptions, Expr, Functions, Inputs,
+    Literal, Program, ProgramBuilder, RelId, RelationKind, Target, Term, Value,
 };
 
 const INT: ColumnType = ColumnType::INT;
@@ -611,8 +611,22 @@ fn reference_answers(
     functions.push(|args: &[Value]| args[0].as_int().and_then(big).map(Value::Int));
     functions.push(|args: &[Value]| args[0].as_int().and_then(hlf).map(Value::Int));
     let roots: Vec<Target> = queries.iter().map(|(target, _)| target.clone()).collect();
-    let database = reference::evaluate(&checked, &Inputs::new(), &functions, &roots)
+    let inputs = Inputs::new();
+    let database = reference::evaluate(&checked, &inputs, &functions, &roots)
         .expect("the reference evaluates a checked program");
+    let indexed = evaluate(
+        &checked,
+        &inputs,
+        &functions,
+        &roots,
+        EvalOptions::default(),
+    )
+    .expect("the indexed evaluator runs the same checked program");
+    assert_eq!(
+        indexed.database(),
+        database,
+        "the indexed and naive evaluators disagreed"
+    );
     Ok(queries
         .iter()
         .map(|(target, pattern)| {
@@ -674,6 +688,11 @@ fn binary_answers(stdout: &str, queries: &[Query]) -> Vec<Vec<String>> {
         if pattern.iter().all(Option::is_some) {
             answers.push(values);
         } else {
+            assert_eq!(
+                values.len() % pattern.len(),
+                0,
+                "incomplete tuple in {marker}"
+            );
             let mut rows: Vec<String> = values
                 .chunks(pattern.len())
                 .map(|chunk| chunk.join(" "))
@@ -682,6 +701,7 @@ fn binary_answers(stdout: &str, queries: &[Query]) -> Vec<Vec<String>> {
             answers.push(rows);
         }
     }
+    assert_eq!(position, lines.len(), "extra query output in:\n{stdout}");
     answers
 }
 
@@ -766,6 +786,247 @@ fn compiled_rule_sets_agree_with_the_reference_evaluator() {
     assert!(
         nils > 0,
         "no generated clause call returned nil, so opt-returning calls went untested"
+    );
+}
+
+struct ShardConfig {
+    start: u64,
+    compiled: u64,
+    target: String,
+    profile: String,
+}
+
+impl ShardConfig {
+    fn read(path: &Path) -> Self {
+        let value: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        assert_eq!(value.as_object().unwrap().len(), 4);
+        Self {
+            start: value["start"].as_u64().unwrap(),
+            compiled: value["compiled"].as_u64().unwrap(),
+            target: value["target"].as_str().unwrap().to_owned(),
+            profile: value["profile"].as_str().unwrap().to_owned(),
+        }
+    }
+}
+
+fn shard_command(
+    compiler: &Path,
+    std_root: &Path,
+    root: &Path,
+    args: &[&str],
+) -> std::process::Output {
+    Command::new(compiler)
+        .args(args)
+        .arg("--std-root")
+        .arg(std_root)
+        .current_dir(root)
+        .output()
+        .expect("run the pinned FOL compiler")
+}
+
+fn record(case: &Path, kind: &str, output: &std::process::Output) {
+    std::fs::write(case.join(format!("{kind}.stdout")), &output.stdout).unwrap();
+    std::fs::write(case.join(format!("{kind}.stderr")), &output.stderr).unwrap();
+}
+
+#[test]
+#[ignore = "the stress runner executes bounded shards with explicit tool selection"]
+fn compiled_rule_campaign_shard() {
+    let input = PathBuf::from(std::env::var_os("FOL_RULE_SHARD_INPUT").expect("shard input"));
+    let compiler = PathBuf::from(std::env::var_os("FOL_RULE_SHARD_COMPILER").expect("compiler"));
+    let std_root = PathBuf::from(std::env::var_os("FOL_RULE_SHARD_STD_ROOT").expect("stdlib"));
+    let output = PathBuf::from(std::env::var_os("FOL_RULE_SHARD_EVIDENCE").expect("evidence"));
+    let config = ShardConfig::read(&input);
+    assert!((1..=64).contains(&config.compiled));
+    assert!(matches!(
+        config.target.as_str(),
+        "x86_64-unknown-linux-gnu" | "x86_64-unknown-linux-musl"
+    ));
+    assert!(matches!(
+        config.profile.as_str(),
+        "debug" | "release-safe" | "release-fast" | "release-small"
+    ));
+    let end = config.start.checked_add(4 * config.compiled).unwrap();
+    let fixture = fol_testkit::TempFixture::new("fol_v5_rule_shard");
+    let root = fixture.path();
+    std::fs::create_dir_all(root.join("src")).unwrap();
+    std::fs::create_dir_all(root.join(".git")).unwrap();
+    std::fs::write(root.join("build.fol"), BUILD_FOL).unwrap();
+    std::fs::write(
+        root.join("src/main.fol"),
+        "pro[] main(): int = { return 0; };\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(&output).unwrap();
+    // Keep this path across candidates so unchanged dependencies stay warm.
+    let fetch = shard_command(
+        &compiler,
+        &std_root,
+        root,
+        &["pack", "fetch", "--offline", "--output", "json"],
+    );
+    record(&output, "fetch", &fetch);
+    assert!(
+        fetch.status.success(),
+        "offline fixture fetch failed: {fetch:?}"
+    );
+
+    let mut compiled = 0;
+    let mut rejected = 0;
+    let mut inventory = String::from("seed\tverdict\tanswer_rows\n");
+    let began = Instant::now();
+    for seed in config.start..end {
+        let (program, rules) = generate(0x5eed_0000_u64.wrapping_add(seed));
+        let (source, queries) = render_program(&program, &rules, &mut Rng(seed));
+        let marker = format!("CASE-SEED {seed}");
+        let source = source.replacen(
+            "pro[] main(): int = {\n",
+            &format!("pro[] main(): int = {{\n    .echo(\"{marker}\");\n"),
+            1,
+        );
+        let case = output.join(format!("case-{seed}"));
+        std::fs::create_dir(&case).unwrap();
+        std::fs::write(case.join("input.fol"), &source).unwrap();
+        std::fs::write(root.join("src/main.fol"), &source).unwrap();
+        match reference_answers(&program, &queries) {
+            Err(error) => {
+                let check = shard_command(
+                    &compiler,
+                    &std_root,
+                    root,
+                    &[
+                        "code",
+                        "check",
+                        "--locked",
+                        "--recheck",
+                        "--target",
+                        &config.target,
+                        "--output",
+                        "json",
+                    ],
+                );
+                record(&case, "check", &check);
+                assert_eq!(
+                    check.status.code(),
+                    Some(1),
+                    "seed {seed}: rejected IR must emit diagnostics"
+                );
+                assert!(check.stdout.is_empty());
+                let expected: BTreeSet<String> =
+                    error.codes().iter().map(ToString::to_string).collect();
+                std::fs::write(
+                    case.join("expected-qcodes.json"),
+                    serde_json::to_vec(&expected).unwrap(),
+                )
+                .unwrap();
+                let reported: serde_json::Value = serde_json::from_slice(&check.stderr).unwrap();
+                let found: BTreeSet<_> = reported["diagnostics"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|row| row["severity"] == "Error")
+                    .filter_map(|row| row["code"].as_str())
+                    .map(str::to_owned)
+                    .collect();
+                assert_eq!(
+                    found, expected,
+                    "seed {seed}: compiler and rule checker disagreed"
+                );
+                inventory.push_str(&format!("{seed}\trejected\t0\n"));
+                rejected += 1;
+            }
+            Ok(expected) => {
+                let build = shard_command(
+                    &compiler,
+                    &std_root,
+                    root,
+                    &[
+                        "code",
+                        "build",
+                        "--locked",
+                        "--recheck",
+                        "--target",
+                        &config.target,
+                        "--optimize",
+                        &config.profile,
+                        "--output",
+                        "json",
+                        if config.profile == "debug" {
+                            "--debug"
+                        } else {
+                            "--release"
+                        },
+                    ],
+                );
+                record(&case, "build", &build);
+                assert!(
+                    build.status.success(),
+                    "seed {seed}: accepted IR must compile: {build:?}"
+                );
+                let json: serde_json::Value = serde_json::from_slice(&build.stdout).unwrap();
+                let binaries = json["artifacts"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|item| item["kind"] == "binary")
+                    .map(|item| item["path"].as_str().unwrap())
+                    .collect::<Vec<_>>();
+                let [path] = binaries.as_slice() else {
+                    panic!("seed {seed}: exactly one executable required")
+                };
+                let binary = Path::new(path).canonicalize().unwrap();
+                assert!(binary.starts_with(root.canonicalize().unwrap()));
+                let digest = Command::new("sha256sum")
+                    .arg("--")
+                    .arg(&binary)
+                    .output()
+                    .unwrap();
+                assert!(digest.status.success());
+                let digest = std::str::from_utf8(&digest.stdout)
+                    .unwrap()
+                    .split_whitespace()
+                    .next()
+                    .unwrap();
+                assert_eq!(digest.len(), 64);
+                std::fs::write(case.join("product.sha256"), format!("{digest}\n")).unwrap();
+                if compiled == 0 {
+                    std::fs::copy(&binary, case.join("sample-product")).unwrap();
+                }
+                let invocation = Command::new(&binary).output().unwrap();
+                record(&case, "run", &invocation);
+                assert!(
+                    invocation.status.success() && invocation.stderr.is_empty(),
+                    "seed {seed}: compiled program failed: {invocation:?}"
+                );
+                let actual = std::str::from_utf8(&invocation.stdout)
+                    .unwrap()
+                    .strip_prefix(&format!("{marker}\n"))
+                    .expect("executed product must identify its compiled seed");
+                let found = binary_answers(actual, &queries);
+                assert_eq!(found, expected, "seed {seed}: compiled execution disagreed");
+                std::fs::write(
+                    case.join("expected.json"),
+                    serde_json::to_vec(&expected).unwrap(),
+                )
+                .unwrap();
+                inventory.push_str(&format!(
+                    "{seed}\tcompiled\t{}\n",
+                    expected.iter().map(Vec::len).sum::<usize>()
+                ));
+                compiled += 1;
+                if compiled == config.compiled {
+                    break;
+                }
+            }
+        }
+    }
+    assert_eq!(compiled, config.compiled);
+    std::fs::write(output.join("inventory.tsv"), inventory).unwrap();
+    println!(
+        "compiled-rule-shard start={} compiled={compiled} rejected={rejected} elapsed_ms={}",
+        config.start,
+        began.elapsed().as_millis()
     );
 }
 

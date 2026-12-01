@@ -45,8 +45,12 @@ impl ProofSummary {
     }
 }
 
-/// The verdict cache file of the package at `package_root`.
-pub fn cache_path(workspace: &FrontendWorkspace, package_root: &Path) -> PathBuf {
+/// The verdict cache file of the package at `package_root` for `pointer_width` bits.
+pub fn cache_path_for(
+    workspace: &FrontendWorkspace,
+    package_root: &Path,
+    pointer_width: u16,
+) -> PathBuf {
     let canonical = package_root
         .canonicalize()
         .unwrap_or_else(|_| package_root.to_path_buf());
@@ -55,16 +59,24 @@ pub fn cache_path(workspace: &FrontendWorkspace, package_root: &Path) -> PathBuf
         .and_then(|n| n.to_str())
         .unwrap_or("package");
     let id = fol_proof::cache::fnv(canonical.display().to_string().as_bytes());
-    workspace
-        .build_root
-        .join("proof")
-        .join(format!("{name}-{id:016x}.verdicts"))
+    let file = if pointer_width == fol_types::IntWidth::DEFAULT_POINTER_WIDTH {
+        format!("{name}-{id:016x}.verdicts")
+    } else {
+        format!("{name}-{id:016x}-p{pointer_width}.verdicts")
+    };
+    workspace.build_root.join("proof").join(file)
 }
 
-fn options(workspace: &FrontendWorkspace, config: &FrontendConfig, root: &Path) -> ProofOptions {
+fn options(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    root: &Path,
+    pointer_width: u16,
+) -> ProofOptions {
     ProofOptions {
-        cache_path: Some(cache_path(workspace, root)),
+        cache_path: Some(cache_path_for(workspace, root, pointer_width)),
         recheck: config.proof_recheck,
+        pointer_width: Some(pointer_width),
     }
 }
 
@@ -82,7 +94,7 @@ pub fn run_proof_pass(
     let outcome = fol_proof::front::check(
         input,
         Some(lowered),
-        &options(workspace, config, package_root),
+        &options(workspace, config, package_root, lowered.pointer_width()),
     );
     if !outcome.is_ok() {
         return Err(FrontendError::from_errors(outcome.diagnostics));
@@ -118,10 +130,13 @@ fn outcomes(
                 workspace,
                 config,
                 &member.root,
-                &scope,
+                &scope.root,
                 fol_model,
+                scope.board,
+                scope.browser_wasm,
+                scope.pointer_width,
             )?;
-            let mut opts = options(workspace, config, &member.root);
+            let mut opts = options(workspace, config, &member.root, lowered.pointer_width());
             opts.recheck |= recheck;
             let outcome = fol_proof::front::check(&input, Some(&lowered), &opts);
             out.push((input, outcome));
@@ -201,8 +216,11 @@ fn show(
                 workspace,
                 config,
                 &member.root,
-                &scope,
+                &scope.root,
                 fol_model,
+                scope.board,
+                scope.browser_wasm,
+                scope.pointer_width,
             )?;
             let measures = fol_proof::front::run::measures(&input, &lowered);
             let mut reflector = fol_proof::reflect::Reflector::new(&lowered, measures);
@@ -214,7 +232,7 @@ fn show(
             else {
                 continue;
             };
-            let mut session = fol_proof::Session::new()
+            let mut session = fol_proof::Session::new_for(lowered.pointer_width())
                 .map_err(|e| FrontendError::new(FrontendErrorKind::Internal, e))?;
             if let Err(e) = reflector.reflect(&mut session, &path) {
                 return Err(FrontendError::new(

@@ -2,6 +2,9 @@ use crate::{git_cache_path, git_store_path, PackageError, PackageErrorKind, Pack
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+const CACHED_DEFAULT_HEAD: &str = "refs/fol/default-head";
+const FETCH_DEFAULT_HEAD: &str = "+HEAD:refs/fol/default-head";
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PackageGitMaterialization {
     pub locator: PackageLocator,
@@ -83,7 +86,7 @@ impl PackageGitSourceSession {
         locator: &PackageLocator,
         options: PackageGitFetchOptions,
     ) -> Result<PathBuf, PackageError> {
-        if locator.git.is_none() {
+        let Some(git) = locator.git.as_ref() else {
             return Err(PackageError::new(
                 PackageErrorKind::InvalidInput,
                 format!(
@@ -91,15 +94,32 @@ impl PackageGitSourceSession {
                     locator.raw
                 ),
             ));
-        }
+        };
+        let uses_default = git.selector.rev.is_none()
+            && git.selector.tag.is_none()
+            && git.selector.branch.is_none();
 
         let cache_root = git_cache_path(&self.cache_base_root, locator);
         let _lock = RepositoryLock::acquire(&cache_root, locator)?;
         if cache_root.is_dir() {
             if !options.offline {
+                let default_fetch = [
+                    "fetch",
+                    "--atomic",
+                    "--tags",
+                    "--prune",
+                    "origin",
+                    "+refs/heads/*:refs/remotes/origin/*",
+                    FETCH_DEFAULT_HEAD,
+                ];
+                let selected_fetch = ["fetch", "--all", "--tags", "--prune"];
                 run_git(
                     Some(&cache_root),
-                    &["fetch", "--all", "--tags", "--prune"],
+                    if uses_default {
+                        &default_fetch
+                    } else {
+                        &selected_fetch
+                    },
                     locator,
                     if options.refresh {
                         "refresh from source cache"
@@ -128,24 +148,23 @@ impl PackageGitSourceSession {
                     )
                 })?;
             }
-            let repository = locator
-                .git
-                .as_ref()
-                .expect("git locator was checked above")
-                .repository
-                .clone();
+            let repository = git.repository.as_str();
             let staging = staging_path(&cache_root);
             remove_stale_staging(&staging, locator)?;
             run_git(
                 None,
-                &[
-                    "clone",
-                    repository.as_str(),
-                    staging.to_string_lossy().as_ref(),
-                ],
+                &["clone", repository, staging.to_string_lossy().as_ref()],
                 locator,
                 "clone into source cache",
             )?;
+            if uses_default {
+                run_git(
+                    Some(&staging),
+                    &["update-ref", CACHED_DEFAULT_HEAD, "HEAD"],
+                    locator,
+                    "record cloned default revision",
+                )?;
+            }
             publish(&staging, &cache_root, locator, "publish source cache")?;
         }
         Ok(cache_root)
@@ -172,6 +191,17 @@ impl PackageGitSourceSession {
         } else if let Some(branch) = &git.selector.branch {
             format!("refs/remotes/origin/{branch}^{{commit}}")
         } else {
+            let cached = format!("{CACHED_DEFAULT_HEAD}^{{commit}}");
+            for candidate in [cached.as_str(), "refs/remotes/origin/HEAD^{commit}"] {
+                if let Ok(revision) = run_git_capture(
+                    Some(cache_root),
+                    &["rev-parse", "--verify", candidate],
+                    locator,
+                    "resolve cached default revision",
+                ) {
+                    return Ok(revision.trim().to_string());
+                }
+            }
             "HEAD^{commit}".to_string()
         };
         run_git_capture(
@@ -534,6 +564,70 @@ mod tests {
         std::fs::remove_dir_all(temp_root).ok();
     }
 
+    #[test]
+    fn default_git_revision_follows_remote_tip_and_head_branch() {
+        let root = temp_root("default_head_refresh");
+        let remote = root.join("remote");
+        create_package_repo(&remote, "0.1.0");
+        let session = PackageGitSourceSession::new(root.join("cache"), root.join("store"));
+        let locator = parse_package_locator(&format!("git+file://{}", remote.display())).unwrap();
+        let first = session.materialize_selected_revision(&locator).unwrap();
+        let change = |value| {
+            std::fs::write(
+                remote.join("src/lib.fol"),
+                format!("var[exp] level: int = {value};\n"),
+            )
+            .unwrap();
+            git(&remote, &["add", "src/lib.fol"]);
+            git(
+                &remote,
+                &["commit", "--no-gpg-sign", "-m", "test: advance provider"],
+            );
+            git_output(&remote, &["rev-parse", "HEAD"])
+                .trim()
+                .to_owned()
+        };
+        let tip = change(2);
+        let refresh = PackageGitFetchOptions {
+            offline: false,
+            refresh: true,
+        };
+        assert_eq!(
+            session
+                .materialize_selected_revision_with_options(&locator, refresh)
+                .unwrap()
+                .selected_revision,
+            tip
+        );
+        git(&remote, &["checkout", "-b", "alternate"]);
+        let default = change(3);
+        let latest = session
+            .materialize_selected_revision_with_options(&locator, refresh)
+            .unwrap();
+        assert_eq!(latest.selected_revision, default);
+        assert_ne!(first.store_root, latest.store_root);
+        let offline = root.join("offline-remote");
+        std::fs::rename(&remote, offline).unwrap();
+        let options = PackageGitFetchOptions {
+            offline: true,
+            refresh: false,
+        };
+        assert_eq!(
+            session
+                .materialize_selected_revision_with_options(&locator, options)
+                .unwrap()
+                .selected_revision,
+            default
+        );
+        assert_eq!(
+            session
+                .materialize_revision_with_options(&locator, &first.selected_revision, options)
+                .unwrap()
+                .store_root,
+            first.store_root
+        );
+    }
+
     /// A fetch killed mid-checkout leaves a staging directory, never a
     /// half-written revision; the next fetch clears it and publishes whole.
     #[test]
@@ -753,7 +847,10 @@ mod tests {
         git(root, &["config", "user.name", "FOL"]);
         git(root, &["config", "user.email", "fol@example.com"]);
         git(root, &["add", "."]);
-        git(root, &["commit", "-m", "init"]);
+        git(
+            root,
+            &["commit", "--no-gpg-sign", "-m", "test: seed fixture"],
+        );
         git(root, &["tag", "v0.1.0"]);
     }
 

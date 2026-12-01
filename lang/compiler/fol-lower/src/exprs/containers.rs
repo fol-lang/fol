@@ -366,6 +366,7 @@ pub(crate) fn apply_expected_shell_wrap(
                 LoweredInstrKind::ConstructBorrow {
                     type_id: expected_type,
                     owner: value.local_id,
+                    fields: Vec::new(),
                     mutable: *mutable,
                 },
             )?;

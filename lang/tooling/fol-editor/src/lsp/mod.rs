@@ -2,6 +2,7 @@ pub(crate) mod analysis;
 pub(crate) mod completion_helpers;
 mod foreign;
 mod proofs;
+mod rename;
 mod semantic;
 mod transport;
 mod types;
@@ -318,10 +319,12 @@ fn selection_range_to_utf16(text: &str, selection: &mut LspSelectionRange) {
     }
 }
 
-use crate::workspace::discover_workspace_roots;
+use crate::workspace::{discover_workspace_roots, overlay_source_path};
 use analysis::analyze_document_semantics;
 use completion_helpers::{completion_context_with_lsp, completion_cursor_is_protected};
+use std::collections::BTreeSet;
 use std::fs;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use transport::from_params;
 
@@ -329,16 +332,15 @@ pub(crate) fn semantic_token_type_names() -> &'static [&'static str] {
     semantic::semantic_token_types()
 }
 
+type DiagnosticGroups = std::collections::BTreeMap<String, Vec<crate::LspDiagnostic>>;
+
 pub struct EditorLspServer {
     pub session: EditorSession,
     /// Last per-URI diagnostic groups contributed by each open document's
     /// compiler analysis. Keeping ownership lets a change/close publish empty
     /// groups for stale dependency diagnostics without clearing a URI that is
     /// still diagnosed by another open document.
-    published_diagnostics_by_document: std::collections::BTreeMap<
-        String,
-        std::collections::BTreeMap<String, Vec<crate::LspDiagnostic>>,
-    >,
+    published_diagnostics_by_document: std::collections::BTreeMap<String, DiagnosticGroups>,
 }
 
 impl EditorLspServer {
@@ -363,6 +365,7 @@ impl EditorLspServer {
                             position_encoding: "utf-16".to_string(),
                             text_document_sync: LspTextDocumentSyncOptions {
                                 open_close: true,
+                                save: Some(true),
                                 change: if self.session.config.full_document_sync {
                                     1
                                 } else {
@@ -704,14 +707,19 @@ impl EditorLspServer {
                     params.text_document.version,
                     params.text_document.text,
                 )?;
+                let path = document.path.as_path().to_owned();
+                let previous = self.session.documents.get(&uri);
+                let same_text = match previous {
+                    Some(previous) => previous.text == document.text,
+                    None => matches!(fs::read_to_string(&path), Ok(disk) if disk == document.text),
+                };
                 let mapping = self.cached_document_mapping(document.path.as_path())?;
                 self.session
                     .mappings
                     .insert(uri.as_str().to_string(), mapping);
                 self.session.documents.open(document);
-                self.session.diagnostic_snapshots.remove(uri.as_str());
-                self.session.semantic_snapshots.remove(uri.as_str());
-                self.publish_analysis_diagnostics(&uri)
+                let changed = (!same_text).then_some(path);
+                self.refresh_analysis(Some(&uri), true, changed.as_slice(), false)
             }
             "textDocument/didChange" => {
                 let params: LspDidChangeTextDocumentParams = from_params(notification.params)?;
@@ -722,34 +730,72 @@ impl EditorLspServer {
                         "didChange requires at least one content change",
                     ));
                 }
+                let original = self.open_document(&uri)?;
+                let mut staged = crate::EditorDocumentStore::default();
+                staged.open(original.clone());
                 for change in params.content_changes {
                     if let Some(range) = change.range {
-                        self.session.documents.apply_incremental_change(
+                        staged.apply_incremental_change(
                             &uri,
                             params.text_document.version,
                             range,
                             change.text,
                         )?;
                     } else {
-                        self.session.documents.apply_full_change(
+                        staged.apply_full_change(
                             &uri,
                             params.text_document.version,
                             change.text,
                         )?;
                     }
                 }
-                self.session.diagnostic_snapshots.remove(uri.as_str());
-                self.session.semantic_snapshots.remove(uri.as_str());
-                self.publish_analysis_diagnostics(&uri)
+                let document = staged
+                    .close(&uri)
+                    .expect("staged document should still exist");
+                let changed =
+                    (document.text != original.text).then(|| document.path.as_path().to_owned());
+                self.session.documents.open(document);
+                self.refresh_analysis(Some(&uri), true, changed.as_slice(), false)
             }
             "textDocument/didClose" => {
                 let params: LspDidCloseTextDocumentParams = from_params(notification.params)?;
                 let uri = EditorDocumentUri::parse(&params.text_document.uri)?;
-                self.session.documents.close(&uri);
+                let had_diagnostics = self
+                    .published_diagnostics_by_document
+                    .get(uri.as_str())
+                    .is_some_and(|groups| {
+                        groups.values().any(|diagnostics| !diagnostics.is_empty())
+                    });
+                let changed = self.session.documents.close(&uri).and_then(|document| {
+                    let path = document.path.as_path();
+                    (had_diagnostics
+                        || !matches!(fs::read_to_string(path), Ok(disk) if disk == document.text))
+                    .then(|| path.to_owned())
+                });
                 self.session.mappings.remove(uri.as_str());
-                self.session.diagnostic_snapshots.remove(uri.as_str());
-                self.session.semantic_snapshots.remove(uri.as_str());
-                Ok(self.remove_analysis_diagnostic_publications(&uri))
+                self.refresh_analysis(Some(&uri), false, changed.as_slice(), false)
+            }
+            "textDocument/didSave" => {
+                let params: LspDidCloseTextDocumentParams = from_params(notification.params)?;
+                let uri = EditorDocumentUri::parse(&params.text_document.uri)?;
+                let path = uri.to_file_path()?;
+                let remap = is_workspace_configuration(&path);
+                let open = self.session.documents.get(&uri).is_some();
+                self.refresh_analysis(open.then_some(&uri), open, &[path], remap)
+            }
+            "workspace/didChangeWatchedFiles" => {
+                let params: types::LspWatchedFilesParams = from_params(notification.params)?;
+                let paths: Vec<_> = params
+                    .changes
+                    .iter()
+                    .filter_map(|change| {
+                        EditorDocumentUri::parse(&change.uri)
+                            .and_then(|uri| uri.to_file_path())
+                            .ok()
+                    })
+                    .collect();
+                let remap = paths.iter().any(|path| is_workspace_configuration(path));
+                self.refresh_analysis(None, false, &paths, remap)
             }
             _ => Ok(Vec::new()),
         }
@@ -767,10 +813,10 @@ impl EditorLspServer {
         })
     }
 
-    fn publish_analysis_diagnostics(
+    fn analysis_diagnostic_groups(
         &mut self,
         uri: &EditorDocumentUri,
-    ) -> EditorResult<Vec<LspPublishDiagnosticsParams>> {
+    ) -> EditorResult<(DiagnosticGroups, bool)> {
         let document = self.open_document(uri)?.clone();
         let current_diagnostics = dedup_lsp_diagnostics(self.diagnostic_snapshot(uri, &document)?);
         let snapshot = self.semantic_snapshot(uri, &document)?;
@@ -786,35 +832,89 @@ impl EditorLspServer {
             }
         }
 
-        let owner = uri.as_str().to_string();
-        let previous = self
-            .published_diagnostics_by_document
-            .insert(owner.clone(), by_uri);
-        let mut affected = previous
-            .into_iter()
-            .flat_map(|groups| groups.into_keys())
-            .collect::<std::collections::BTreeSet<_>>();
-        if let Some(groups) = self.published_diagnostics_by_document.get(&owner) {
-            affected.extend(groups.keys().cloned());
-        }
-        affected.insert(owner.clone());
-
-        Ok(self.aggregate_diagnostic_publications(&owner, affected))
+        let can_share = snapshot.compiler_diagnostics.iter().all(|diagnostic| {
+            diagnostic
+                .primary_location()
+                .and_then(|location| location.file.as_ref())
+                .is_some()
+                || diagnostic
+                    .labels
+                    .first()
+                    .and_then(|label| label.location.file.as_ref())
+                    .is_some()
+        });
+        Ok((by_uri, can_share))
     }
 
-    fn remove_analysis_diagnostic_publications(
+    fn refresh_analysis(
         &mut self,
-        uri: &EditorDocumentUri,
-    ) -> Vec<LspPublishDiagnosticsParams> {
-        let owner = uri.as_str().to_string();
-        let mut affected = self
-            .published_diagnostics_by_document
-            .remove(&owner)
-            .into_iter()
-            .flat_map(|groups| groups.into_keys())
-            .collect::<std::collections::BTreeSet<_>>();
-        affected.insert(owner.clone());
-        self.aggregate_diagnostic_publications(&owner, affected)
+        primary: Option<&EditorDocumentUri>,
+        analyze_primary: bool,
+        changed: &[PathBuf],
+        remap: bool,
+    ) -> EditorResult<Vec<LspPublishDiagnosticsParams>> {
+        let sees_change = |root: &Path| {
+            changed
+                .iter()
+                .any(|path| overlay_source_path(path, root).is_some())
+        };
+        let primary_key = primary.map(EditorDocumentUri::as_str).unwrap_or("");
+        self.session.semantic_snapshots.retain(|uri, cached| {
+            uri != primary_key && !sees_change(&cached.snapshot.source_analysis_root)
+        });
+
+        let mut owners: Vec<_> = self
+            .session
+            .mappings
+            .iter()
+            .filter(|(uri, mapping)| {
+                uri.as_str() != primary_key && sees_change(&mapping.analysis_root)
+            })
+            .map(|(uri, _)| uri.clone())
+            .collect();
+        if primary.is_some() {
+            owners.insert(0, primary_key.to_owned());
+        }
+
+        let mut affected = BTreeSet::new();
+        if primary.is_some() {
+            affected.insert(primary_key.to_owned());
+        }
+        for owner in &owners {
+            self.session.diagnostic_snapshots.remove(owner);
+            if let Some(groups) = self.published_diagnostics_by_document.remove(owner) {
+                affected.extend(groups.into_keys());
+            }
+            if remap {
+                self.session.mappings.remove(owner);
+            }
+        }
+        if remap {
+            self.session.workspace_roots.clear();
+        }
+
+        let mut analyzed = Vec::new();
+        for owner in owners {
+            if owner == primary_key && !analyze_primary {
+                continue;
+            }
+            let uri = EditorDocumentUri::parse(&owner)?;
+            let document = self.open_document(&uri)?.clone();
+            let mapping = self.document_mapping(&document, &uri)?;
+            if analyzed
+                .iter()
+                .any(|other| same_diagnostic_context(other, &mapping))
+            {
+                continue;
+            }
+            let (groups, can_share) = self.analysis_diagnostic_groups(&uri)?;
+            affected.extend(groups.keys().cloned());
+            self.published_diagnostics_by_document.insert(owner, groups);
+            if can_share {
+                analyzed.push(mapping);
+            }
+        }
+        Ok(self.aggregate_diagnostic_publications(primary_key, affected))
     }
 
     fn aggregate_diagnostic_publications(
@@ -1152,8 +1252,14 @@ impl EditorLspServer {
                 ),
             )
         })?;
-        let mut edit = snapshot.rename_for_reference(&reference, new_name)?;
-        workspace_edit_to_utf16(&self.session, &mut edit);
+        let (mut edit, old_key) = snapshot.rename_for_reference(&reference, new_name)?;
+        rename::validate(self, &document, &snapshot, &edit, &old_key)?;
+        for edit in edit.changes.values_mut().flatten() {
+            edit.range = crate::positions::scalar_range_to_utf16(&document.text, edit.range)
+                .ok_or_else(|| {
+                    EditorError::new(EditorErrorKind::Internal, "invalid rename range")
+                })?;
+        }
         Ok(edit)
     }
 
@@ -1419,7 +1525,13 @@ impl EditorLspServer {
         if let Some(mapping) = self.session.mappings.get(uri.as_str()) {
             return Ok(mapping.clone());
         }
-        self.cached_document_mapping(document.path.as_path())
+        let mapping = self.cached_document_mapping(document.path.as_path())?;
+        if self.session.documents.get(uri).is_some() {
+            self.session
+                .mappings
+                .insert(uri.as_str().to_string(), mapping.clone());
+        }
+        Ok(mapping)
     }
 
     fn cached_document_mapping(
@@ -1460,7 +1572,11 @@ impl EditorLspServer {
         }
 
         let mapping = self.document_mapping(document, uri)?;
-        let snapshot = Arc::new(analyze_document_semantics(document, &mapping)?);
+        let snapshot = Arc::new(analyze_document_semantics(
+            document,
+            &mapping,
+            self.session.documents.iter().map(|(_, opened)| opened),
+        )?);
         self.session.semantic_snapshots.insert(
             uri.as_str().to_string(),
             analysis::CachedSemanticSnapshot {
@@ -1500,6 +1616,26 @@ impl EditorLspServer {
         );
         Ok(diagnostics)
     }
+}
+
+fn is_workspace_configuration(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(|name| matches!(name, "build.fol" | "fol.work.yaml" | ".git"))
+}
+
+fn same_diagnostic_context(a: &EditorWorkspaceMapping, b: &EditorWorkspaceMapping) -> bool {
+    a.package_root.is_some()
+        && a.package_root == b.package_root
+        && a.analysis_root == b.analysis_root
+        && a.artifact_source_scope == b.artifact_source_scope
+        && a.active_fol_model == b.active_fol_model
+        && a.active_internal_standard_aliases == b.active_internal_standard_aliases
+        && a.c_import_aliases == b.c_import_aliases
+        && !a.fol_model_scope_unresolved
+        && !b.fol_model_scope_unresolved
+        && !is_workspace_configuration(&a.document_path)
+        && !is_workspace_configuration(&b.document_path)
 }
 
 fn collect_fol_files(root: &std::path::Path) -> Vec<std::path::PathBuf> {

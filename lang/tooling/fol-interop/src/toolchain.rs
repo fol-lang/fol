@@ -10,6 +10,7 @@ use parc::contract::{
 };
 
 use crate::analysis::certification_resource_limits;
+use crate::CORTEX_M_STATIC_IMPORT_TARGET;
 
 /// Exact operational C compiler identity paired with PARC's canonical target
 /// value. GCC and clang are both accepted; LINC observes and fingerprints which.
@@ -32,10 +33,14 @@ impl CertifiedCToolchain {
         compiler_executable: impl Into<PathBuf>,
         dialect: Option<&str>,
     ) -> Result<Self, InteropToolchainError> {
-        if !crate::is_certified_interop_target(selected_target.as_str()) {
+        let cortex_m4 = selected_target.as_str() == CORTEX_M_STATIC_IMPORT_TARGET;
+        if !cortex_m4 && !crate::is_certified_interop_target(selected_target.as_str()) {
             return Err(InteropToolchainError::UnsupportedTarget(
                 selected_target.as_str().to_owned(),
             ));
+        }
+        if cortex_m4 && language_standard(dialect)? != LanguageStandard::C17 {
+            return Err(InteropToolchainError::CortexMRequiresC17);
         }
 
         let supplied = compiler_executable.into();
@@ -62,26 +67,33 @@ impl CertifiedCToolchain {
             Vec::new(),
             certification_resource_limits()?,
         )?;
-        // LINC observes and fingerprints the compiler either way, and its
-        // certification profile already accepts both families.
-        if !matches!(
-            certification.compiler_identity().family(),
-            CompilerFamily::Gcc | CompilerFamily::Clang
-        ) {
-            return Err(InteropToolchainError::CompilerFamilyMismatch(
-                certification.compiler_identity().family(),
-            ));
-        }
-        if let Some(sysroot) = certification.compiler_sysroot() {
-            return Err(InteropToolchainError::CompilerSysrootUnsupported(
-                sysroot.to_owned(),
-            ));
-        }
-        let target = certified_target(
-            selected_target.as_str(),
-            certification.compiler_identity().clone(),
-            dialect,
-        )?;
+        let identity = certification.compiler_identity();
+        let target = if cortex_m4 {
+            if identity.family() != CompilerFamily::Gcc
+                || identity.reported_target() != "arm-none-eabi"
+            {
+                return Err(InteropToolchainError::CortexMCompilerMismatch {
+                    family: identity.family(),
+                    target: identity.reported_target().to_owned(),
+                });
+            }
+            cortex_m4_target(selected_target, identity.clone())?
+        } else {
+            if !matches!(
+                identity.family(),
+                CompilerFamily::Gcc | CompilerFamily::Clang
+            ) {
+                return Err(InteropToolchainError::CompilerFamilyMismatch(
+                    identity.family(),
+                ));
+            }
+            if let Some(sysroot) = certification.compiler_sysroot() {
+                return Err(InteropToolchainError::CompilerSysrootUnsupported(
+                    sysroot.to_owned(),
+                ));
+            }
+            certified_target(selected_target.as_str(), identity.clone(), dialect)?
+        };
 
         Ok(Self {
             certification,
@@ -108,6 +120,11 @@ pub enum InteropToolchainError {
         source: std::io::Error,
     },
     CompilerFamilyMismatch(CompilerFamily),
+    CortexMCompilerMismatch {
+        family: CompilerFamily,
+        target: String,
+    },
+    CortexMRequiresC17,
     CompilerSysrootUnsupported(PathBuf),
     InvalidTarget(String),
     /// A `dialect` the build program declared that is not a C standard.
@@ -136,8 +153,13 @@ impl std::fmt::Display for InteropToolchainError {
             } => write!(formatter, "could not {operation} {}: {source}", path.display()),
             Self::CompilerFamilyMismatch(family) => write!(
                 formatter,
-                "certified FOL interop requires GCC, but LINC observed {family:?}"
+                "certified hosted FOL interop requires GCC or Clang, but LINC observed {family:?}"
             ),
+            Self::CortexMCompilerMismatch { family, target } => write!(
+                formatter,
+                "Cortex-M static imports require arm-none-eabi GCC, not {family:?} for '{target}'"
+            ),
+            Self::CortexMRequiresC17 => formatter.write_str("Cortex-M static imports require C17"),
             Self::CompilerSysrootUnsupported(path) => write!(
                 formatter,
                 "certified FOL interop requires the compiler's default empty sysroot identity, not {}",
@@ -219,6 +241,11 @@ fn certified_target(
     let architecture = match resolved.arch() {
         fol_types::TargetArch::X86_64 => Architecture::X86_64,
         fol_types::TargetArch::Aarch64 => Architecture::Aarch64,
+        other => {
+            return Err(InteropToolchainError::UnsupportedTarget(format!(
+                "{triple}: {other:?} is not a certified interop architecture"
+            )))
+        }
     };
     let operating_system = match resolved.os() {
         fol_types::TargetOs::Linux => OperatingSystem::Linux,
@@ -322,6 +349,51 @@ fn lp64_data_model() -> CDataModel {
     }
 }
 
+fn cortex_m4_target(
+    target: &ResolvedTarget,
+    compiler: CompilerIdentity,
+) -> Result<TargetSpec, InteropToolchainError> {
+    let mut model = lp64_data_model();
+    model.class = CDataModelClass::ILP32;
+    model.char_signedness = CharSignedness::Unsigned;
+    model.long_layout = scalar(32, 32);
+    model.int128_layout = None;
+    model.pointer_layout = scalar(32, 32);
+    model.long_double_layout = model.double_layout.clone();
+    model.wchar_layout = integer(32, 32, Signedness::Unsigned);
+    model.size_t_layout = integer(32, 32, Signedness::Unsigned);
+    model.ptrdiff_t_layout = integer(32, 32, Signedness::Signed);
+    let abi_flags = [
+        "-mcpu=cortex-m4",
+        "-mthumb",
+        "-mfpu=fpv4-sp-d16",
+        "-mfloat-abi=softfp",
+        "-ffreestanding",
+    ]
+    .into_iter()
+    .map(NormalizedCompilerArg::try_new)
+    .collect::<Result<_, _>>()
+    .map_err(|error| InteropToolchainError::InvalidTarget(error.to_string()))?;
+    TargetSpec::try_new(TargetSpecParts {
+        triple: "thumbv7em-unknown-none-eabi".into(),
+        architecture: Architecture::Arm,
+        vendor: Vendor::try_new("unknown")
+            .map_err(|error| InteropToolchainError::InvalidTarget(error.to_string()))?,
+        operating_system: OperatingSystem::None,
+        environment: Environment::Eabi,
+        object_format: ObjectFormat::Elf,
+        endian: Endian::Little,
+        pointer_width: target.pointer_width(),
+        c_data_model: model,
+        language_standard: LanguageStandard::C17,
+        extension_profile: ExtensionProfile::new(ExtensionFamily::Gnu, []),
+        compiler,
+        sysroot: None,
+        abi_flags,
+    })
+    .map_err(|error| InteropToolchainError::InvalidTarget(error.to_string()))
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use std::path::PathBuf;
@@ -359,6 +431,18 @@ pub(crate) mod tests {
         assert!(matches!(
             error,
             InteropToolchainError::InvalidCompilerPath(_)
+        ));
+    }
+
+    #[test]
+    fn cortex_m_static_profile_rejects_other_dialects_before_compiler_io() {
+        let target = ResolvedTarget::resolve(crate::CORTEX_M_STATIC_IMPORT_TARGET).unwrap();
+        let error =
+            CertifiedCToolchain::observe(&target, PathBuf::from("not-absolute"), Some("c11"))
+                .unwrap_err();
+        assert!(matches!(error, InteropToolchainError::CortexMRequiresC17));
+        assert!(!crate::is_certified_interop_target(
+            target.rust_target_triple()
         ));
     }
 

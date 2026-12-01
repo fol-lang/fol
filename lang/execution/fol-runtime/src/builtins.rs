@@ -283,62 +283,9 @@ pub fn checked_div(left: FolInt, right: FolInt) -> FolInt {
     }
 }
 
-/// Bitwise operations on `int`, which is a signed 64-bit value. FOL has no
-/// bitwise operators, so these are the whole surface; emulating them with `/`
-/// and `%` is what the mimicry round was forced into, and it breaks on
-/// negatives.
-pub fn bit_and(left: FolInt, right: FolInt) -> FolInt {
-    left & right
-}
-
-pub fn bit_or(left: FolInt, right: FolInt) -> FolInt {
-    left | right
-}
-
-pub fn bit_xor(left: FolInt, right: FolInt) -> FolInt {
-    left ^ right
-}
-
-pub fn bit_not(value: FolInt) -> FolInt {
-    !value
-}
-
-/// Rust's `<<` panics in debug and wraps in release once the shift reaches the
-/// width. Faulting on both makes the boundary the same in either profile.
-pub fn shl(value: FolInt, shift: FolInt) -> FolInt {
-    match u32::try_from(shift).ok().filter(|shift| *shift < 64) {
-        Some(shift) => value.wrapping_shl(shift),
-        None => panic!("fol runtime fault: shift out of range: {shift}"),
-    }
-}
-
-/// Arithmetic shift: the sign bit is preserved, matching how `int` divides.
-pub fn shr(value: FolInt, shift: FolInt) -> FolInt {
-    match u32::try_from(shift).ok().filter(|shift| *shift < 64) {
-        Some(shift) => value.wrapping_shr(shift),
-        None => panic!("fol runtime fault: shift out of range: {shift}"),
-    }
-}
-
-pub fn rotl(value: FolInt, shift: FolInt) -> FolInt {
-    value.rotate_left((shift.rem_euclid(64)) as u32)
-}
-
-pub fn rotr(value: FolInt, shift: FolInt) -> FolInt {
-    value.rotate_right((shift.rem_euclid(64)) as u32)
-}
-
-pub fn pop_count(value: FolInt) -> FolInt {
-    value.count_ones() as FolInt
-}
-
-pub fn clz(value: FolInt) -> FolInt {
-    value.leading_zeros() as FolInt
-}
-
-pub fn ctz(value: FolInt) -> FolInt {
-    value.trailing_zeros() as FolInt
-}
+pub use crate::portable_bits::{
+    bit_and, bit_not, bit_or, bit_xor, clz, ctz, pop_count, rotl, rotr, shl, shr,
+};
 
 /// Float mathematics. A negative square root faults rather than producing NaN,
 /// so a mistake surfaces where it happened instead of propagating silently.
@@ -393,52 +340,7 @@ pub fn is_inf(value: crate::value::FolFloat) -> crate::value::FolBool {
     value.is_infinite()
 }
 
-/// Integer division with the documented fault semantics (arithmetics
-/// chapter): division by zero faults instead of surfacing a raw Rust panic
-/// that points into generated code.
-pub fn div_int<T: FolDivide>(left: T, right: T) -> T {
-    match left.checked_quotient(right) {
-        Some(value) => value,
-        None if right.is_zero() => panic!("fol runtime fault: division by zero"),
-        None => panic!("fol runtime fault: integer division overflowed"),
-    }
-}
-
-/// Integer remainder; same fault presentation as [`div_int`].
-pub fn mod_int<T: FolDivide>(left: T, right: T) -> T {
-    match left.checked_remainder(right) {
-        Some(value) => value,
-        None if right.is_zero() => panic!("fol runtime fault: modulo by zero"),
-        None => panic!("fol runtime fault: integer remainder overflowed"),
-    }
-}
-
-/// Checked quotient and remainder at every integer width FOL can spell.
-pub trait FolDivide: Copy {
-    fn checked_quotient(self, right: Self) -> Option<Self>;
-    fn checked_remainder(self, right: Self) -> Option<Self>;
-    fn is_zero(self) -> bool;
-}
-
-macro_rules! divide_checked {
-    ($($ty:ty),* $(,)?) => {
-        $(
-            impl FolDivide for $ty {
-                fn checked_quotient(self, right: Self) -> Option<Self> {
-                    self.checked_div(right)
-                }
-                fn checked_remainder(self, right: Self) -> Option<Self> {
-                    self.checked_rem(right)
-                }
-                fn is_zero(self) -> bool {
-                    self == 0
-                }
-            }
-        )*
-    };
-}
-
-divide_checked!(i8, i16, i32, i64, i128, isize, u8, u16, u32, u64, u128, usize);
+pub use crate::portable_int::{div_int, mod_int, FolDivide};
 
 pub fn module_name() -> &'static str {
     "builtins"

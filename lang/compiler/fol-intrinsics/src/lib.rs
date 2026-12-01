@@ -14,8 +14,9 @@ pub const CRATE_NAME: &str = "fol-intrinsics";
 pub use catalog::{
     all_intrinsics, backend_role_for_intrinsic, implemented_intrinsics_for_backend_role,
     intrinsic_by_alias, intrinsic_by_canonical_name, intrinsic_by_id, intrinsic_registry,
-    intrinsics_for_lowering_mode, intrinsics_for_surface, is_reserved_intrinsic_name_for_surface,
-    lowering_mode_for_intrinsic, reserved_intrinsic_for_surface,
+    intrinsics_for_lowering_mode, intrinsics_for_surface, is_browser_device,
+    is_reserved_intrinsic_name_for_surface, is_rv64_user_device, lowering_mode_for_intrinsic,
+    reserved_intrinsic_for_surface,
 };
 pub use diagnostics::{
     unknown_intrinsic_message, unsupported_intrinsic_message, wrong_arity_message,
@@ -35,6 +36,33 @@ pub use validate::{
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn process_pipe_intrinsic_ids_and_runtime_roles_are_stable() {
+        for (name, id, arity) in [
+            ("pipe_open", 237, 0),
+            ("child_spawn_io", 238, 3),
+            ("file_poll_read", 263, 2),
+            ("file_sync", 264, 1),
+        ] {
+            let entry = super::intrinsic_by_canonical_name(name).unwrap();
+            assert_eq!(entry.id, super::IntrinsicId::new(id));
+            assert_eq!(entry.arity, super::IntrinsicArity::Exactly(arity));
+            assert_eq!(entry.category, super::IntrinsicCategory::Host);
+            assert_eq!(
+                super::intrinsic_effect(entry),
+                Some(if name != "child_spawn_io" {
+                    super::IntrinsicEffect::Filesystem
+                } else {
+                    super::IntrinsicEffect::Process
+                })
+            );
+            assert_eq!(
+                super::backend_role_for_intrinsic(entry.id),
+                Some(super::IntrinsicBackendRole::RuntimeHook)
+            );
+        }
+    }
+
     use super::*;
 
     #[test]

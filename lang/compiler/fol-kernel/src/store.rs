@@ -119,8 +119,19 @@ pub struct Store {
     pub(crate) nat_map: FxMap<Nat, NatId>,
     pub(crate) exprs: Vec<ExprNode>,
     pub(crate) expr_map: FxMap<ExprKind, ExprId>,
+    pub(crate) app_map: FxMap<(ExprId, ExprId), ExprId>,
     pub(crate) locals: Vec<LocalDecl>,
     pub wk: WellKnown,
+}
+
+pub struct StoreCheckpoint {
+    strings: usize,
+    names: usize,
+    levels: usize,
+    level_lists: usize,
+    nats: usize,
+    exprs: usize,
+    locals: usize,
 }
 
 impl Default for Store {
@@ -130,6 +141,45 @@ impl Default for Store {
 }
 
 impl Store {
+    pub fn checkpoint(&self) -> StoreCheckpoint {
+        StoreCheckpoint {
+            strings: self.strings.len(),
+            names: self.names.len(),
+            levels: self.levels.len(),
+            level_lists: self.level_lists.len(),
+            nats: self.nats.len(),
+            exprs: self.exprs.len(),
+            locals: self.locals.len(),
+        }
+    }
+
+    /// Discards interned nodes and locals allocated since a checkpoint from this store.
+    /// IDs issued since the checkpoint must not have escaped into retained state.
+    pub fn discard_since(&mut self, mark: StoreCheckpoint) {
+        for node in self.exprs.drain(mark.exprs..) {
+            match node.kind {
+                ExprKind::App(func, arg) => self.app_map.remove(&(func, arg)),
+                kind => self.expr_map.remove(&kind),
+            };
+        }
+        self.locals.truncate(mark.locals);
+        for value in self.nats.drain(mark.nats..) {
+            self.nat_map.remove(&value);
+        }
+        for value in self.level_lists.drain(mark.level_lists..) {
+            self.level_list_map.remove(&value);
+        }
+        for node in self.levels.drain(mark.levels..) {
+            self.level_map.remove(&node.kind);
+        }
+        for value in self.names.drain(mark.names..) {
+            self.name_map.remove(&value);
+        }
+        for value in self.strings.drain(mark.strings..) {
+            self.string_map.remove(&value);
+        }
+    }
+
     pub fn new() -> Store {
         let mut store = Store {
             strings: Vec::new(),
@@ -144,6 +194,7 @@ impl Store {
             nat_map: FxMap::default(),
             exprs: Vec::new(),
             expr_map: FxMap::default(),
+            app_map: FxMap::default(),
             locals: Vec::new(),
             wk: WellKnown::default(),
         };
@@ -285,5 +336,48 @@ impl Store {
 
     pub fn local(&self, id: FVarId) -> Option<&LocalDecl> {
         self.locals.get(id.index())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn discarded_suffix_restores_every_index_without_touching_the_prefix() {
+        let mut store = Store::new();
+        let base = store.name("Base");
+        let base_expr = store.mk_const(base, &[]);
+        let original = store.expr_count();
+        let mark = store.checkpoint();
+        let discarded = store.name("Temporary");
+        let level = store.level_param(discarded);
+        let c = store.mk_const(discarded, &[level]);
+        let nat = store.mk_nat_lit(Nat::from_u64(42));
+        let app = store.mk_app(c, nat);
+        let local = store.mk_local(discarded, c, BinderInfo::Default);
+        assert_eq!(store.kind(app), ExprKind::App(c, nat));
+        assert_eq!(store.expr_count(), original + 4);
+        store.discard_since(mark);
+        assert_eq!(store.name("Base"), base);
+        assert_eq!(store.mk_const(base, &[]), base_expr);
+        assert_eq!(store.expr_count(), original);
+
+        let replacement = store.name("Replacement");
+        let level = store.level_param(replacement);
+        let c2 = store.mk_const(replacement, &[level]);
+        let nat2 = store.mk_nat_lit(Nat::from_u64(43));
+        let app2 = store.mk_app(c2, nat2);
+        let local2 = store.mk_local(replacement, c2, BinderInfo::Default);
+        assert_eq!(
+            (discarded, c, nat, app, local),
+            (replacement, c2, nat2, app2, local2)
+        );
+        let restored = store.name("Temporary");
+        let level = store.level_param(restored);
+        let c3 = store.mk_const(restored, &[level]);
+        let nat3 = store.mk_nat_lit(Nat::from_u64(42));
+        assert_ne!(store.mk_app(c3, nat3), app2);
+        assert_eq!(store.render_name(restored), "Temporary");
     }
 }

@@ -852,8 +852,27 @@ fn validate_endpoint_node(
             }
             return Ok(());
         }
-        AstNode::Loop { .. } => {
-            premark_receiver_acquisitions(resolved, node, aliases, consumed);
+        AstNode::Loop { syntax_id, .. } => {
+            let mut acquired = BTreeMap::new();
+            premark_receiver_acquisitions(resolved, node, aliases, &mut acquired);
+            let loop_scope = syntax_id.and_then(|id| resolved.scope_for_syntax(id));
+            let is_loop_local = |symbol| {
+                loop_scope.is_some_and(|scope| {
+                    resolved
+                        .symbol(symbol)
+                        .is_some_and(|binding| scope_descends_from(resolved, binding.scope, scope))
+                })
+            };
+            let carried: BTreeSet<_> = aliases
+                .iter()
+                .filter(|(binding, _)| !is_loop_local(**binding))
+                .flat_map(|(_, origins)| origins.iter().copied())
+                .collect();
+            for (root, origin) in acquired {
+                if !is_loop_local(root) || carried.contains(&root) {
+                    consumed.entry(root).or_insert(origin);
+                }
+            }
         }
         AstNode::ChannelAccess { channel, endpoint } => {
             if let Some(symbol) = identifier_symbol(resolved, channel) {

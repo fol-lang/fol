@@ -221,6 +221,10 @@ impl BackendConfig {
     pub fn runtime_tier(&self) -> BackendRuntimeTier {
         self.fol_model.into()
     }
+
+    pub fn board(&self) -> Option<fol_types::TargetBoard> {
+        self.artifact_plan.as_ref().and_then(|plan| plan.board)
+    }
 }
 
 #[cfg(test)]
@@ -483,6 +487,7 @@ mod product_kind_config_tests {
             fol_model: Default::default(),
             target: fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-gnu").unwrap(),
             optimize: fol_build::option::BuildOptimizeMode::Debug,
+            board: None,
             abi: Default::default(),
             link_plan: Default::default(),
             native_attachments: Default::default(),

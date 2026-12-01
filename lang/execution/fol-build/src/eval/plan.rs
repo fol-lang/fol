@@ -362,6 +362,7 @@ pub fn evaluate_build_plan(
                         fol_model: operation_request.fol_model,
                         target: Some(target),
                         optimize: Some(optimize),
+                        board: operation_request.board,
                     })
                     .map_err(|error| evaluation_api_error(error, operation.origin.clone()))?;
                 artifact_names.insert(operation_request.name.clone(), handle);

@@ -184,6 +184,22 @@ fn handle_positions(
             handle.domain
         )));
     };
+    let loan = matches!(
+        table.get(params[index].1),
+        Some(LoweredType::Borrowed { .. })
+    );
+    if loan != (handle.role == AbiExportHandleRole::Borrows) {
+        return Err(reject(match handle.role {
+            AbiExportHandleRole::Borrows => format!(
+                "borrower of '{}' must receive a loan of that type",
+                handle.domain
+            ),
+            _ => format!(
+                "consumer of '{}' must receive an owned value",
+                handle.domain
+            ),
+        }));
+    }
     Ok(ExportHandlePositions {
         result: false,
         parameter: Some(index),
@@ -640,7 +656,10 @@ pub fn project_exports(
                     type_id: template
                         .types
                         .intern(AbiType::OpaqueHandle { name: domain }),
-                    direction: AbiDirection::In,
+                    direction: match table.get(*type_id) {
+                        Some(LoweredType::Borrowed { mutable: true, .. }) => AbiDirection::InOut,
+                        _ => AbiDirection::In,
+                    },
                 });
                 continue;
             }

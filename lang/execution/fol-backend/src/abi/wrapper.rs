@@ -6,7 +6,9 @@
 //! return, validation of inbound scalar bit patterns, panic containment, and
 //! the out-parameter initialization rules.
 
-use fol_abi::{AbiErrorContract, AbiScalar, AbiType, AbiTypeId, AbiTypeTable, ForeignRoutine};
+use fol_abi::{
+    AbiDirection, AbiErrorContract, AbiScalar, AbiType, AbiTypeId, AbiTypeTable, ForeignRoutine,
+};
 
 /// The Rust spelling of an ABI type, for a generated wrapper signature.
 ///
@@ -271,6 +273,7 @@ fn handle_inbound_take(
     domain: &str,
     name: &str,
     role: fol_abi::HandleRole,
+    direction: AbiDirection,
     record_paths: &std::collections::BTreeMap<String, String>,
 ) -> String {
     if !record_paths.contains_key(domain) {
@@ -278,12 +281,23 @@ fn handle_inbound_take(
     }
     let registry = handle_registry_name(domain);
     let invalid = super::status::INVALID_ARGUMENT;
+    let panic = super::status::PANIC;
     match role {
         fol_abi::HandleRole::Consumes => format!(
             "    // SAFETY: the header requires one thread at a time per handle.\n\
-             \x20   let Some({name}) = (unsafe {{ {registry}.take({name}) }}) else {{\n\
+             \x20   let Some(({name}, __fol_poisoned_{name})) = (unsafe {{ {registry}.take_with_health({name}) }}) else {{\n\
              \x20       return {invalid};\n\
-             \x20   }};\n"
+             \x20   }};\n\
+             \x20   if __fol_poisoned_{name} {{\n\
+             \x20       let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || drop({name})));\n\
+             \x20       return {panic};\n\
+             \x20   }}\n"
+        ),
+        _ if direction == AbiDirection::InOut => format!(
+            "    let Some(mut __fol_loan_{name}) = (unsafe {{ {registry}.lend_mut({name}) }}) else {{\n\
+             \x20       return {invalid};\n\
+             \x20   }};\n\
+             \x20   let {name} = __fol_loan_{name}.value_mut();\n"
         ),
         _ => format!(
             "    // SAFETY: the header requires one thread at a time per handle.\n\
@@ -292,6 +306,21 @@ fn handle_inbound_take(
              \x20   }};\n\
              \x20   let {name} = __fol_loan_{name}.value();\n"
         ),
+    }
+}
+
+fn inbound_value(
+    table: &AbiTypeTable,
+    id: AbiTypeId,
+    expr: &str,
+    record_paths: &std::collections::BTreeMap<String, String>,
+) -> String {
+    let binding = "__fol_field_value";
+    let convert = inbound_conversion(table, id, binding, record_paths);
+    if convert.is_empty() {
+        expr.to_string()
+    } else {
+        format!("{{ let {binding} = {expr}; {convert} {binding} }}")
     }
 }
 
@@ -354,7 +383,15 @@ fn inbound_conversion(
             let construction = match variant.payload {
                 // The union read is the one place `unsafe` is needed, and it
                 // happens only on the arm whose tag was just matched.
-                Some(_) => format!("{path}::{ident}(unsafe {{ {name}.payload.{ident} }})"),
+                Some(payload) => {
+                    let value = inbound_value(
+                        table,
+                        payload,
+                        &format!("unsafe {{ {name}.payload.{ident} }}"),
+                        record_paths,
+                    );
+                    format!("{path}::{ident}({value})")
+                }
                 None => format!("{path}::{ident}"),
             };
             arms.push_str(&format!(
@@ -383,7 +420,13 @@ fn inbound_conversion(
             .iter()
             .map(|field| {
                 let ident = crate::mangle::escape_rust_field_ident(&field.name);
-                format!("{ident}: {name}.{ident}")
+                let value = inbound_value(
+                    table,
+                    field.type_id,
+                    &format!("{name}.{ident}"),
+                    record_paths,
+                );
+                format!("{ident}: {value}")
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -440,19 +483,22 @@ fn outbound_conversion(
         for variant in variants {
             let ident = crate::mangle::escape_rust_field_ident(&variant.name);
             let tag = variant.discriminant;
-            let arm = match (variant.payload.is_some(), has_payload) {
-                (true, _) => format!(
-                    "{path}::{ident}(__fol_payload) => {struct_name} {{ tag: {tag}, \
-                     payload: {union_name} {{ {ident}: __fol_payload }} }}"
-                ),
+            let arm = match (variant.payload, has_payload) {
+                (Some(payload), _) => {
+                    let value = outbound_conversion(table, payload, "__fol_payload", record_paths);
+                    format!(
+                        "{path}::{ident}(__fol_payload) => {struct_name} {{ tag: {tag}, \
+                         payload: {union_name} {{ {ident}: {value} }} }}"
+                    )
+                }
                 // A tag-only variant of an entry that has payloads still needs
                 // a union value; any member will do, and the tag says it is
                 // not to be read.
-                (false, true) => format!(
+                (None, true) => format!(
                     "{path}::{ident} => {struct_name} {{ tag: {tag}, \
                      payload: unsafe {{ core::mem::zeroed() }} }}"
                 ),
-                (false, false) => format!("{path}::{ident} => {struct_name} {{ tag: {tag} }}"),
+                (None, false) => format!("{path}::{ident} => {struct_name} {{ tag: {tag} }}"),
             };
             arms.push_str(&format!("        {arm},\n"));
         }
@@ -464,7 +510,13 @@ fn outbound_conversion(
             .iter()
             .map(|field| {
                 let ident = crate::mangle::escape_rust_field_ident(&field.name);
-                format!("{ident}: __fol_record.{ident}")
+                let value = outbound_conversion(
+                    table,
+                    field.type_id,
+                    &format!("__fol_record.{ident}"),
+                    record_paths,
+                );
+                format!("{ident}: {value}")
             })
             .collect::<Vec<_>>()
             .join(", ");
@@ -493,6 +545,16 @@ pub fn render_wrapper(
     routine: &ForeignRoutine,
     internal_path: &str,
     record_paths: &std::collections::BTreeMap<String, String>,
+) -> String {
+    render_wrapper_with_policy(table, routine, internal_path, record_paths, false)
+}
+
+pub(super) fn render_wrapper_with_policy(
+    table: &AbiTypeTable,
+    routine: &ForeignRoutine,
+    internal_path: &str,
+    record_paths: &std::collections::BTreeMap<String, String>,
+    freestanding: bool,
 ) -> String {
     let mut out = String::new();
 
@@ -554,14 +616,24 @@ pub fn render_wrapper(
     // A null required out pointer is a caller error, checked before any work
     // so a failing call has no side effects.
     if has_result {
+        let alignment = if freestanding {
+            " || !out_result.is_aligned()"
+        } else {
+            ""
+        };
         out.push_str(&format!(
-            "    if out_result.is_null() {{\n        return {};\n    }}\n",
+            "    if out_result.is_null(){alignment} {{\n        return {};\n    }}\n",
             super::status::INVALID_ARGUMENT
         ));
     }
     if matches!(routine.error, AbiErrorContract::Recoverable { .. }) {
+        let alignment = if freestanding {
+            " || !out_error.is_aligned()"
+        } else {
+            ""
+        };
         out.push_str(&format!(
-            "    if out_error.is_null() {{\n        return {};\n    }}\n",
+            "    if out_error.is_null(){alignment} {{\n        return {};\n    }}\n",
             super::status::INVALID_ARGUMENT
         ));
     }
@@ -602,6 +674,7 @@ pub fn render_wrapper(
                 name,
                 &parameter.name,
                 handle_role,
+                parameter.direction,
                 record_paths,
             ));
         }
@@ -615,12 +688,40 @@ pub fn render_wrapper(
 
     // The call runs inside `catch_unwind`: a FOL panic must not unwind into C,
     // where unwinding across an `extern "C"` frame is undefined.
-    out.push_str("    let __fol_outcome = std::panic::catch_unwind(move || {\n");
+    let mutable_handles: Vec<_> = routine
+        .parameters
+        .iter()
+        .filter(|parameter| {
+            parameter.direction == AbiDirection::InOut
+                && matches!(
+                    table.get(parameter.type_id),
+                    Some(AbiType::OpaqueHandle { .. })
+                )
+        })
+        .map(|parameter| parameter.name.as_str())
+        .collect();
+    if freestanding {
+        out.push_str("    let __fol_outcome: Result<_, core::convert::Infallible> = Ok(\n");
+    } else if mutable_handles.is_empty() {
+        out.push_str("    let __fol_outcome = std::panic::catch_unwind(move || {\n");
+    } else {
+        out.push_str("    let __fol_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {\n");
+    }
     out.push_str(&format!(
         "        {internal_path}({})\n",
         call_args.join(", ")
     ));
-    out.push_str("    });\n");
+    if freestanding {
+        out.push_str("    );\n");
+    } else if mutable_handles.is_empty() {
+        out.push_str("    });\n");
+    } else {
+        out.push_str("    }));\n    if __fol_outcome.is_err() {\n");
+        for name in mutable_handles {
+            out.push_str(&format!("        __fol_loan_{name}.poison();\n"));
+        }
+        out.push_str("    }\n");
+    }
     out.push_str("    match __fol_outcome {\n");
 
     match &routine.error {
@@ -648,8 +749,13 @@ pub fn render_wrapper(
             } else {
                 String::new()
             };
+            let split = if freestanding {
+                "core::result::Result::from"
+            } else {
+                "rt::abi::split_recoverable"
+            };
             out.push_str(&format!(
-                "        Ok(__fol_recover) => match rt::abi::split_recoverable(__fol_recover) {{\n\
+                "        Ok(__fol_recover) => match {split}(__fol_recover) {{\n\
                  \x20           Ok(__fol_ok) => {{\n{write_result}                    {}\n                }}\n\
                  \x20           Err(__fol_error) => {{\n                    unsafe {{ *out_error = {}; }}\n                    {}\n                }}\n        }},\n",
                 super::status::OK,
@@ -659,9 +765,13 @@ pub fn render_wrapper(
         }
     }
 
-    out.push_str(&format!(
-        "        Err(_) => {},\n    }}\n}}\n",
-        super::status::PANIC
-    ));
+    if freestanding {
+        out.push_str("        Err(never) => match never {},\n    }\n}\n");
+    } else {
+        out.push_str(&format!(
+            "        Err(_) => {},\n    }}\n}}\n",
+            super::status::PANIC
+        ));
+    }
     out
 }

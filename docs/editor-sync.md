@@ -27,6 +27,13 @@ The intended split is:
 - repetitive editor registries should be compiler-derived
 - drift should fail tests
 
+For supported same-file rename, the server applies the proposed edits to a
+temporary analysis overlay, including the other open buffers. It refuses
+overlapping or mismatched spans, new compiler diagnostics, changed reference
+bindings, or changed method dispatch where type information is available.
+It does not modify the live session or publish files. It does not validate
+consumers outside the analyzed package, or claim to prove program equivalence.
+
 Current shipped V2-aware coverage is intentionally narrow:
 
 - diagnostics, hover, definition, symbols, and completion are exercised against

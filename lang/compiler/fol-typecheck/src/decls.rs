@@ -4243,8 +4243,8 @@ fn checked_type_references_symbol(
 }
 
 /// Whether `type_id` cannot be a set member or map key because it transitively
-/// contains a value with no Rust `Ord` — a float (`f64: !Ord`) or a weak pointer
-/// (`Weak<T>: !Ord`). Set/map storage is `BTreeSet`/`BTreeMap`-backed, so such a
+/// contains a value with no Rust `Ord`: floats, weak pointers and senders.
+/// Set/map storage is `BTreeSet`/`BTreeMap`-backed, so such a
 /// member/key typechecks but fails the emitted Rust build. The walk descends
 /// through aggregates, nominal bodies, and non-weak pointers (`Rc<T>`/`Box<T>`
 /// are `Ord` only when `T` is), with a `visited` cycle guard.
@@ -4269,7 +4269,7 @@ fn unorderable_container_member_error(
     } else {
         format!(
             "{role} must be orderable, but this type has (or transitively contains) a \
-             'flt' or 'ptr[weak, T]', which have no ordering; sets and maps are \
+             'flt', 'ptr[weak, T]', or 'chn[tx, T]', which have no ordering; sets and maps are \
              'BTreeSet'/'BTreeMap'-backed and require orderable members/keys"
         )
     };
@@ -4338,10 +4338,8 @@ pub(crate) fn checked_type_blocks_ordering(
                 inner.is_some_and(|inner| blocks(inner, visited))
             }
         }
-        // Channels/eventuals/routines are not ordinary set members; leave them to
-        // the emitted-Rust bound rather than over-rejecting here.
+        CheckedType::ChannelSender { .. } => true,
         CheckedType::Channel { .. }
-        | CheckedType::ChannelSender { .. }
         | CheckedType::ChannelReceiver { .. }
         | CheckedType::Eventual { .. }
         | CheckedType::Builtin(_)

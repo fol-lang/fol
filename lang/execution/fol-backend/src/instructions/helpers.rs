@@ -437,7 +437,7 @@ pub fn render_type_default_expr_in_workspace(
             let element_default =
                 render_type_default_expr_in_workspace(workspace, type_table, *element_type)?;
             Ok(format!(
-                "std::array::from_fn(|_| ({element_default}).clone())"
+                "core::array::from_fn(|_| ({element_default}).clone())"
             ))
         }
         LoweredType::Array { size: None, .. } => Err(BackendError::new(
@@ -552,11 +552,15 @@ pub fn render_transfer_expr(
     // "in the previous iteration" as far as rustc can prove, even where FOL
     // has proven the block runs once. The sentinel keeps the slot initialized;
     // typecheck remains the authority that forbids reading a moved slot.
-    Ok(if moves {
-        format!("std::mem::take(&mut {name})")
-    } else {
-        format!("{name}.clone()")
-    })
+    Ok(
+        if matches!(local_type, Some(LoweredType::ForeignHandle { .. })) {
+            format!("core::mem::take(&mut {name})")
+        } else if moves {
+            format!("std::mem::take(&mut {name})")
+        } else {
+            format!("{name}.clone()")
+        },
+    )
 }
 
 pub fn rendered_result_local(

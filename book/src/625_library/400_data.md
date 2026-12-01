@@ -167,6 +167,10 @@ producing a colliding input is trivial.
 <!-- fol: fragment -->
 ```fol
 fun[exp] sha256_hex(text: str): str
+fun[exp] sha256_bytes_hex(bytes[bor]: vec[int]): str
+fun[exp] sha256_start(): Sha256
+fun[exp] sha256_update(state[bor]: Sha256, chunk[bor]: vec[int]): Sha256
+fun[exp] sha256_digest(state[bor]: Sha256): str
 fun[exp] fnv1a(text: str): int
 fun[exp] round_constants(): vec[int]
 ```
@@ -175,6 +179,13 @@ fun[exp] round_constants(): vec[int]
 digest has to resist an adversary — and pair it with `.bytes_equal_ct(...)` when
 comparing digests, since a normal `==` returns early and leaks how much of a
 secret was guessed correctly.
+
+For files and binary protocols, use `sha256_bytes_hex` or feed sequential
+octet vectors from `sha256_start` through `sha256_update`. The state holds
+the chaining words, byte count, and at most 63 pending bytes; it does not
+retain earlier chunks. Finalization returns the lowercase digest without
+altering the state. An octet outside 0–255 or a count above 2⁶⁰−1 makes the
+state invalid; its digest is the empty string.
 
 `fnv1a` is a small non-cryptographic hash for bucketing. For that job the
 `.hash_bytes(...)` intrinsic is usually better: it is SipHash, mixes far more

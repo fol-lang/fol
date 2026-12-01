@@ -27,7 +27,8 @@ pub use interface::project_imported_interface;
 pub use lock::{LOCKED_GERC_REVISION, LOCKED_LINC_REVISION, LOCKED_PARC_REVISION};
 pub use materialization::InteropMaterializationPlanError;
 pub use pipeline::{
-    prepare_h7_interop, H7InteropBuild, H7InteropError, H7InteropReport, H7InteropRequest,
+    is_cortex_m_static_import_artifact, prepare_h7_interop, H7InteropBuild, H7InteropError,
+    H7InteropReport, H7InteropRequest,
 };
 pub use source::{HeaderSearch, InteropSourceError};
 pub use toolchain::InteropToolchainError;
@@ -42,6 +43,8 @@ pub const CERTIFIED_INTEROP_TARGETS: &[&str] =
 pub fn is_certified_interop_target(target: &str) -> bool {
     CERTIFIED_INTEROP_TARGETS.contains(&target)
 }
+
+pub const CORTEX_M_STATIC_IMPORT_TARGET: &str = "thumbv7em-none-eabi";
 
 // The contract versions the pinned components must expose.
 // These replace the deleted runtime git inspection: instead of asking whether a

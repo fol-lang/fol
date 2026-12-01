@@ -119,14 +119,14 @@ fn apply_rustc_profile_args(command: &mut Command, profile: BackendBuildProfile)
     }
 }
 
-fn rustc_extern_assignment(crate_name: &str, rlib_path: &Path) -> OsString {
+pub(super) fn rustc_extern_assignment(crate_name: &str, rlib_path: &Path) -> OsString {
     let mut assignment = OsString::from(crate_name);
     assignment.push("=");
     assignment.push(rlib_path.as_os_str());
     assignment
 }
 
-fn rustc_search_path_assignment(kind: &str, path: &Path) -> OsString {
+pub(super) fn rustc_search_path_assignment(kind: &str, path: &Path) -> OsString {
     let mut assignment = OsString::from(kind);
     assignment.push("=");
     assignment.push(path.as_os_str());
@@ -140,7 +140,13 @@ pub(crate) fn configure_auxiliary_crate_rustc_command(
     profile: BackendBuildProfile,
     dependency_rlibs: &BTreeMap<String, PathBuf>,
 ) -> BackendResult<Command> {
-    let mut command = Command::new("rustc");
+    let cortex_m = machine_target.supports_freestanding_c_archive();
+    let compiler = if cortex_m {
+        crate::preflight::freestanding_rustc()
+    } else {
+        "rustc".into()
+    };
+    let mut command = Command::new(compiler);
     command
         .arg("--crate-name")
         .arg(auxiliary_crate.crate_name())
@@ -174,7 +180,22 @@ pub(crate) fn configure_auxiliary_crate_rustc_command(
             auxiliary_build_dir,
         ));
     }
-    apply_rustc_profile_args(&mut command, profile);
+    if cortex_m {
+        command.args([
+            "-C",
+            "panic=abort",
+            "-C",
+            "overflow-checks=yes",
+            "-C",
+            if profile == BackendBuildProfile::Debug {
+                "opt-level=0"
+            } else {
+                "opt-level=2"
+            },
+        ]);
+    } else {
+        apply_rustc_profile_args(&mut command, profile);
+    }
     Ok(command)
 }
 
@@ -326,6 +347,14 @@ fn configure_generated_crate_rustc_command_impl(
     command
         .arg("--target")
         .arg(machine_target.rust_target_triple());
+    if product_kind == crate::model::BackendProductKind::SharedLibrary
+        && machine_target.env() == fol_types::TargetEnv::Musl
+    {
+        command.arg("-C").arg("target-feature=-crt-static");
+        if let Some(linker) = musl_shared_linker(machine_target)? {
+            command.arg("-C").arg(linker);
+        }
+    }
     // Explicit rather than inferred from the crate root: a `staticlib` and a
     // `cdylib` are both built from `lib.rs`, so the file cannot say which.
     match product_kind.rustc_crate_type() {
@@ -377,6 +406,48 @@ fn configure_generated_crate_rustc_command_impl(
     Ok(command)
 }
 
+fn musl_shared_linker(target: &ResolvedTarget) -> BackendResult<Option<OsString>> {
+    let key = format!(
+        "CARGO_TARGET_{}_LINKER",
+        target
+            .rust_target_triple()
+            .replace('-', "_")
+            .to_ascii_uppercase()
+    );
+    let invalid = |detail: String| BackendError::new(BackendErrorKind::InvalidInput, detail);
+    let Some(configured) = std::env::var_os(&key) else {
+        if target.runs_on_host().unwrap_or(false) {
+            return Ok(None);
+        }
+        return Err(invalid(format!(
+            "building a musl shared library on a non-matching host requires {key} to name the target C linker driver"
+        )));
+    };
+    let path = Path::new(&configured);
+    if !path.is_absolute() || !path.is_file() {
+        return Err(invalid(format!(
+            "{key} must name an absolute linker driver file"
+        )));
+    }
+    let probe = Command::new(path)
+        .arg("-dumpmachine")
+        .output()
+        .map_err(|error| invalid(format!("could not probe the {key} linker driver: {error}")))?;
+    let reported = String::from_utf8_lossy(&probe.stdout);
+    if !probe.status.success()
+        || ResolvedTarget::resolve(reported.trim()).as_ref().ok() != Some(target)
+    {
+        return Err(invalid(format!(
+            "{key} must target {}, but -dumpmachine reported '{}'",
+            target.rust_target_triple(),
+            reported.trim()
+        )));
+    }
+    let mut argument = OsString::from("linker=");
+    argument.push(configured);
+    Ok(Some(argument))
+}
+
 fn auxiliary_rlib_path(auxiliary_build_dir: &Path, crate_name: &str) -> PathBuf {
     auxiliary_build_dir.join(format!("lib{crate_name}.rlib"))
 }
@@ -394,13 +465,13 @@ fn auxiliary_build_dir_for_generated_crate(
 }
 
 #[derive(Debug)]
-struct BuiltAuxiliaryRustPlan {
-    build_dir: PathBuf,
-    entry_crate_name: String,
-    entry_rlib: PathBuf,
+pub(super) struct BuiltAuxiliaryRustPlan {
+    pub(super) build_dir: PathBuf,
+    pub(super) entry_crate_name: String,
+    pub(super) entry_rlib: PathBuf,
 }
 
-fn build_auxiliary_rust_plan(
+pub(super) fn build_auxiliary_rust_plan(
     crate_root: &Path,
     machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
@@ -848,6 +919,9 @@ fn build_generated_crate_with_rustc_impl(
             native_link_args,
         )?,
     };
+    if auxiliary_plan.is_some_and(BackendAuxiliaryRustPlan::has_late_native_objects) {
+        command.args(late_musl_libc_args(machine_target, product_kind)?);
+    }
     let output = command.output().map_err(|error| {
         BackendError::new(
             BackendErrorKind::BuildFailure,
@@ -866,13 +940,13 @@ fn build_generated_crate_with_rustc_impl(
         ));
     }
     if wait_for_emitted_path(&binary_path).is_none() {
+        let diagnostic = String::from_utf8_lossy(&output.stderr);
+        let detail = diagnostic.lines().take(12).collect::<Vec<_>>().join("\n");
         return Err(BackendError::new(
             BackendErrorKind::BuildFailure,
             format!(
-                "rustc reported success but '{}' did not appear within 10s. \
-                 The compile itself succeeded, so this is the filesystem or the \
-                 output path, not the generated code",
-                binary_path.display()
+                "rustc reported success but '{}' did not appear within 10s. rustc stderr:\n{detail}",
+                binary_path.display(),
             ),
         ));
     }
@@ -884,6 +958,36 @@ pub fn emit_backend_artifact(
     config: &BackendConfig,
     output_root: &Path,
 ) -> BackendResult<BackendArtifact> {
+    if config.machine_target.execution() == fol_types::TargetExecution::BrowserWasm {
+        let source = emit_generated_crate_skeleton_for_config(session, config)?;
+        if config.mode != BackendMode::BuildArtifact {
+            return Err(BackendError::new(
+                BackendErrorKind::Unsupported,
+                "browser Wasm requires backend build-artifact mode",
+            ));
+        }
+        return super::wasm::build_module(&source, config, output_root);
+    }
+    if let Some(board) = config.board() {
+        let source = emit_generated_crate_skeleton_for_config(session, config)?;
+        if config.mode != BackendMode::BuildArtifact {
+            return Err(BackendError::new(
+                BackendErrorKind::Unsupported,
+                "board images require backend build-artifact mode",
+            ));
+        }
+        return super::freestanding::build_image(&source, config, board, output_root);
+    }
+    if config.machine_target.supports_freestanding_c_archive() {
+        let source = emit_generated_crate_skeleton_for_config(session, config)?;
+        if config.mode != BackendMode::BuildArtifact {
+            return Err(BackendError::new(
+                BackendErrorKind::Unsupported,
+                "freestanding C archives require backend build-artifact mode",
+            ));
+        }
+        return super::c_archive::build_library(&source, config, output_root);
+    }
     if let Some(plan) = &config.auxiliary_rust_plan {
         if !matches!(config.mode, BackendMode::BuildArtifact) {
             return Err(BackendError::new(
@@ -996,6 +1100,58 @@ pub fn emit_backend_artifact(
     })
 }
 
+fn late_musl_libc_args(
+    target: &ResolvedTarget,
+    product_kind: crate::model::BackendProductKind,
+) -> BackendResult<Vec<OsString>> {
+    if target.os() != fol_types::TargetOs::Linux
+        || target.env() != fol_types::TargetEnv::Musl
+        || !matches!(
+            product_kind,
+            crate::model::BackendProductKind::Executable
+                | crate::model::BackendProductKind::TestExecutable
+        )
+    {
+        return Ok(Vec::new());
+    }
+
+    // Revisit rustc's self-contained musl archive after the exact native input paths.
+    let triple = target.rust_target_triple();
+    let output = Command::new("rustc")
+        .args(["--print", "target-libdir", "--target", triple])
+        .output()
+        .map_err(|error| {
+            BackendError::new(
+                BackendErrorKind::BuildFailure,
+                format!("could not query rustc target-libdir for '{triple}': {error}"),
+            )
+        })?;
+    let target_libdir = String::from_utf8_lossy(&output.stdout);
+    let target_libdir = Path::new(target_libdir.trim());
+    if !output.status.success() || !target_libdir.is_absolute() {
+        return Err(BackendError::new(
+            BackendErrorKind::BuildFailure,
+            format!(
+                "rustc returned no absolute target-libdir for '{triple}': {}",
+                String::from_utf8_lossy(&output.stderr).trim()
+            ),
+        ));
+    }
+    let libc = target_libdir.join("self-contained/libc.a");
+    if !libc.is_file() {
+        return Err(BackendError::new(
+            BackendErrorKind::BuildFailure,
+            format!(
+                "self-contained musl libc archive '{}' is missing",
+                libc.display()
+            ),
+        ));
+    }
+    let mut arg = OsString::from("link-arg=");
+    arg.push(libc);
+    Ok(vec![OsString::from("-C"), arg])
+}
+
 /// The link arguments that carry the configured sanitizer runtimes.
 ///
 /// Only a product rustc links gets them. A static library is linked by its C
@@ -1044,6 +1200,22 @@ pub fn summarize_emitted_artifact(artifact: &BackendArtifact) -> String {
             crate_root,
             binary_path,
         } => format!("compiled backend artifact crate_root={crate_root} binary={binary_path}"),
+        BackendArtifact::FirmwareImage {
+            board,
+            image_path,
+            link_map_path,
+            ..
+        } => format!(
+            "compiled firmware for {} image={image_path} map={link_map_path}",
+            board.as_str()
+        ),
+        BackendArtifact::BrowserModule {
+            module_path,
+            abi_path,
+            ..
+        } => {
+            format!("compiled browser module wasm={module_path} abi={abi_path}")
+        }
     }
 }
 
@@ -1196,6 +1368,7 @@ mod sanitizer_link_tests {
                 fol_model: Default::default(),
                 target,
                 optimize: fol_build::option::BuildOptimizeMode::Debug,
+                board: None,
                 abi: Default::default(),
                 link_plan: Default::default(),
                 native_attachments: Default::default(),

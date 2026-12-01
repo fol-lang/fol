@@ -27,6 +27,7 @@ pub enum IntrinsicCategory {
     Bitwise,
     Introspection,
     NativeAbi,
+    Device,
 }
 
 impl IntrinsicCategory {
@@ -45,6 +46,7 @@ impl IntrinsicCategory {
             Self::Bitwise => "bitwise",
             Self::Introspection => "introspection",
             Self::NativeAbi => "native-abi",
+            Self::Device => "device",
         }
     }
 }

@@ -3,7 +3,7 @@
 mod common;
 
 use common::{core_kernel, term, with_big_stack};
-use fol_kernel::{ExprKind, Kernel, KernelError, Limits, Nat, TypeChecker};
+use fol_kernel::{BinderInfo, ExprKind, Kernel, KernelError, Limits, Nat, TypeChecker};
 
 fn whnf_text(k: &mut Kernel, text: &str) -> String {
     let e = term(&mut k.store, text);
@@ -144,6 +144,57 @@ fn defeq_rules() {
         // Distinct closed values are told apart.
         assert!(!defeq(&mut k, "(Nat.beq 1 2)", "Bool.true"));
     });
+}
+
+#[test]
+fn alpha_equivalent_shared_arguments_fit_the_fuel_budget() {
+    let mut k = core_kernel();
+    let store = &mut k.store;
+    let nat = store.wk.nat_ty;
+    let fn_ty = store.mk_arrow(nat, nat);
+    let result_ty = store.mk_arrow(fn_ty, fn_ty);
+    let combine_ty = store.mk_arrow(fn_ty, result_ty);
+    let name = store.name("combine");
+    let combine = store.mk_local(name, combine_ty, BinderInfo::Default);
+    let bound = store.mk_bvar(0);
+    let x = store.name("x");
+    let y = store.name("y");
+    let a = store.name("a");
+    let b = store.name("b");
+    let body_a = store.mk_let(a, nat, bound, bound);
+    let body_b = store.mk_let(b, nat, bound, bound);
+    let mut left = store.mk_lambda(x, BinderInfo::Default, nat, body_a);
+    let mut right = store.mk_lambda(y, BinderInfo::Implicit, nat, body_b);
+    assert_ne!(left, right);
+    for _ in 0..32 {
+        left = store.mk_apps(combine, &[left, left]);
+        right = store.mk_apps(combine, &[right, right]);
+    }
+    let mut tc = k.checker();
+    assert!(tc.check(left).is_ok());
+    assert!(tc.check(right).is_ok());
+    k.limits.fuel = 80;
+    assert_eq!(k.checker().is_def_eq(left, right), Ok(true));
+}
+
+#[test]
+fn alpha_comparison_keeps_binding_positions_values_and_projection_indices() {
+    let mut k = core_kernel();
+    assert!(!defeq(
+        &mut k,
+        "(fun ((x Nat) (y Nat)) x)",
+        "(fun ((a Nat) (b Nat)) b)",
+    ));
+    assert!(!defeq(
+        &mut k,
+        "(fun ((x Nat)) (let a Nat 1 a))",
+        "(fun ((y Nat)) (let b Nat 2 b))",
+    ));
+    assert!(!defeq(
+        &mut k,
+        "(fun ((p Point)) (proj Point 0 p))",
+        "(fun ((q Point)) (proj Point 1 q))",
+    ));
 }
 
 #[test]

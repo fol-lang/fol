@@ -47,6 +47,32 @@ fn non_host_machine_target() -> String {
     }
 }
 
+fn targeted_test_source(
+    workspace: &FrontendWorkspace,
+    app: &std::path::Path,
+    root_module: &str,
+    model: BackendFolModel,
+    capabilities: Vec<super::DeclaredArtifactCapability>,
+) -> crate::FrontendResult<fol_lower::LoweredWorkspace> {
+    compile_member_workspace_targeted(
+        workspace,
+        &FrontendConfig::default(),
+        &super::FrontendArtifactExecutionSelection {
+            package_root: app.to_path_buf(),
+            label: "app".into(),
+            root_module: Some(root_module.into()),
+            artifact_capabilities: capabilities,
+            capability_model: model,
+            fol_model: model,
+            has_bundled_std: false,
+            target: ResolvedTarget::host().unwrap(),
+            optimize: fol_package::BuildOptimizeMode::Debug,
+            c_imports: vec![],
+            graph_binding: None,
+        },
+    )
+}
+
 #[test]
 fn check_workspace_runs_the_real_pipeline_for_workspace_members() {
     let root = fol_testkit::TempFixture::new("fol_frontend_check");
@@ -951,14 +977,12 @@ fn targeted_mixed_artifacts_compile_only_their_source_directory() {
         install_prefix: root.join(".fol/install"),
     };
 
-    let memo_lowered = compile_member_workspace_targeted(
+    let memo_lowered = targeted_test_source(
         &workspace,
-        &FrontendConfig::default(),
         &app,
-        Some("memo/main.fol"),
+        "memo/main.fol",
         BackendFolModel::Memo,
-        &super::declared_artifact_capabilities_for_package(&app),
-        true,
+        super::declared_artifact_capabilities_for_package(&app),
     )
     .expect("memo artifact must not absorb the unrelated illegal core source");
     assert_eq!(
@@ -967,14 +991,12 @@ fn targeted_mixed_artifacts_compile_only_their_source_directory() {
         "artifact source restriction must preserve the declaring package identity"
     );
 
-    let core_error = compile_member_workspace_targeted(
+    let core_error = targeted_test_source(
         &workspace,
-        &FrontendConfig::default(),
         &app,
-        Some("core/main.fol"),
+        "core/main.fol",
         BackendFolModel::Core,
-        &super::declared_artifact_capabilities_for_package(&app),
-        true,
+        super::declared_artifact_capabilities_for_package(&app),
     )
     .expect_err("the selected core artifact must retain core legality");
     assert!(core_error
@@ -1023,14 +1045,12 @@ fn targeted_mixed_artifacts_reject_overlapping_source_directories() {
         install_prefix: root.join(".fol/install"),
     };
 
-    let error = compile_member_workspace_targeted(
+    let error = targeted_test_source(
         &workspace,
-        &FrontendConfig::default(),
         &app,
-        Some("src/memo.fol"),
+        "src/memo.fol",
         BackendFolModel::Memo,
-        &super::declared_artifact_capabilities_for_package(&app),
-        true,
+        super::declared_artifact_capabilities_for_package(&app),
     )
     .expect_err("different models cannot share one recursively parsed source directory");
     assert!(error.message().contains("overlaps core artifact root"));
@@ -1080,14 +1100,12 @@ fn targeted_entry_filter_uses_the_exact_canonical_root() {
     let capabilities = super::declared_artifact_capabilities_for_package(&app);
 
     for root_spelling in ["src/main.fol", "./src/main.fol"] {
-        let lowered = compile_member_workspace_targeted(
+        let lowered = targeted_test_source(
             &workspace,
-            &FrontendConfig::default(),
             &app,
-            Some(root_spelling),
+            root_spelling,
             BackendFolModel::Memo,
-            &capabilities,
-            true,
+            capabilities.clone(),
         )
         .expect("canonical root spelling must select exactly one entry");
         assert_eq!(

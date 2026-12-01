@@ -15,8 +15,9 @@
 //! cannot close, so this refuses rather than filters: a prefix that contains
 //! backend source is a bug upstream of packaging.
 
+use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Stdio};
 
 use crate::{
     cli::args::AbiPackageCommand, FrontendCommandResult, FrontendConfig, FrontendError,
@@ -303,16 +304,17 @@ fn read_manifest(path: &Path) -> FrontendResult<fol_abi::AbiManifest> {
         .map_err(|error| invalid(format!("{}: {error}", path.display())))
 }
 
-/// Pack the staged tree with `tar`.
-///
-/// Shelled out rather than implemented: an archive format is not something to
-/// hand-roll when every platform FOL certifies ships a `tar` that produces the
-/// format consumers already have a tool for.
+/// Stream the staged tree through tar and gzip, then publish the archive.
 fn pack(root: &Path, out: &Path) -> FrontendResult<()> {
-    if let Some(parent) = out.parent() {
-        std::fs::create_dir_all(parent)
-            .map_err(|error| failed(format!("could not create {}: {error}", parent.display())))?;
-    }
+    let destination = out
+        .parent()
+        .ok_or_else(|| failed("the archive output has no parent".to_string()))?;
+    std::fs::create_dir_all(destination).map_err(|error| {
+        failed(format!(
+            "could not create {}: {error}",
+            destination.display()
+        ))
+    })?;
     let parent = root
         .parent()
         .ok_or_else(|| failed("the staged archive has no parent".to_string()))?;
@@ -320,20 +322,51 @@ fn pack(root: &Path, out: &Path) -> FrontendResult<()> {
         .file_name()
         .ok_or_else(|| failed("the staged archive has no name".to_string()))?;
 
-    let output = Command::new("tar")
-        .arg("-czf")
-        .arg(out)
+    let scratch = TempDirectory::new_in(destination, ".fol-abi-archive")?;
+    let staged = scratch.path().join("archive.tar.gz");
+    let tar_log = scratch.path().join("tar.stderr");
+    let create = |path: &Path| {
+        File::create(path)
+            .map_err(|error| failed(format!("could not create {}: {error}", path.display())))
+    };
+    let archive = create(&staged)?;
+    let mut tar = Command::new("tar")
+        .args(["-cf", "-"])
         .arg("-C")
         .arg(parent)
         .arg(name)
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(create(&tar_log)?)
+        .spawn()
         .map_err(|error| failed(format!("could not run tar: {error}")))?;
+    let stream = tar.stdout.take().expect("piped tar stdout");
+    let output = Command::new("gzip")
+        .args(["-n", "-c"])
+        .stdin(stream)
+        .stdout(archive)
+        .output();
+    if !output.as_ref().is_ok_and(|output| output.status.success()) {
+        let _ = tar.kill();
+    }
+    let status = tar
+        .wait()
+        .map_err(|error| failed(format!("could not wait for tar: {error}")))?;
+    let output = output.map_err(|error| failed(format!("could not run gzip: {error}")))?;
     if !output.status.success() {
         return Err(failed(format!(
-            "tar failed: {}",
+            "gzip failed ({}): {}",
+            output.status,
             String::from_utf8_lossy(&output.stderr).trim()
         )));
     }
+    if !status.success() {
+        return Err(failed(format!(
+            "tar failed ({status}): {}",
+            std::fs::read_to_string(tar_log).unwrap_or_default().trim()
+        )));
+    }
+    std::fs::rename(&staged, out)
+        .map_err(|error| failed(format!("could not publish {}: {error}", out.display())))?;
     Ok(())
 }
 
@@ -366,7 +399,11 @@ struct TempDirectory {
 
 impl TempDirectory {
     fn new(label: &str) -> FrontendResult<Self> {
-        let path = std::env::temp_dir().join(format!(
+        Self::new_in(&std::env::temp_dir(), label)
+    }
+
+    fn new_in(parent: &Path, label: &str) -> FrontendResult<Self> {
+        let path = parent.join(format!(
             "{label}-{}-{}",
             std::process::id(),
             std::time::SystemTime::now()
@@ -374,7 +411,7 @@ impl TempDirectory {
                 .map(|elapsed| elapsed.as_nanos())
                 .unwrap_or_default()
         ));
-        std::fs::create_dir_all(&path)
+        std::fs::create_dir(&path)
             .map_err(|error| failed(format!("could not create a staging directory: {error}")))?;
         Ok(Self { path })
     }

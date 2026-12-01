@@ -23,6 +23,17 @@ pub enum BackendArtifact {
         crate_root: String,
         binary_path: String,
     },
+    FirmwareImage {
+        crate_root: String,
+        image_path: String,
+        link_map_path: String,
+        board: fol_types::TargetBoard,
+    },
+    BrowserModule {
+        crate_root: String,
+        module_path: String,
+        abi_path: String,
+    },
 }
 
 /// What the backend is asked to produce.

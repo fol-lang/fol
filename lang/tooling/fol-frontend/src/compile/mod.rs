@@ -5,6 +5,8 @@ use crate::{
 use fol_build::{evaluate_build_source, BuildEvaluationInputs, BuildEvaluationRequest};
 use std::{fs, path::Path};
 
+mod source_install;
+
 #[cfg(test)]
 mod tests;
 
@@ -98,6 +100,16 @@ fn is_bundled_std_root(root: &std::path::Path) -> bool {
 pub(crate) struct DeclaredArtifactCapability {
     pub root_module: String,
     pub model: fol_backend::BackendFolModel,
+    pub board: Option<fol_types::TargetBoard>,
+    pub browser_wasm: bool,
+    pub pointer_width: u16,
+}
+
+pub(crate) struct MemberCheckScope {
+    pub root: std::path::PathBuf,
+    pub board: Option<fol_types::TargetBoard>,
+    pub browser_wasm: bool,
+    pub pointer_width: u16,
 }
 
 pub(crate) fn build_evaluation_inputs(
@@ -123,9 +135,11 @@ pub(crate) fn build_evaluation_inputs(
         resolved.ensure_buildable().map_err(|error| {
             FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
         })?;
-        fol_backend::preflight::ensure_target_toolchain_available(&resolved).map_err(|error| {
-            FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
-        })?;
+        if resolved.execution() == fol_types::TargetExecution::Hosted {
+            fol_backend::preflight::ensure_target_toolchain_available(&resolved).map_err(
+                |error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()),
+            )?;
+        }
         inputs.target = Some(resolved);
     }
     if let Some(optimize) = &config.build_optimize_override {
@@ -240,6 +254,9 @@ fn evaluated_package_capability_contract(
         .iter()
         .map(|artifact| DeclaredArtifactCapability {
             root_module: artifact.root_module.clone(),
+            board: artifact.board,
+            browser_wasm: artifact.target.execution() == fol_types::TargetExecution::BrowserWasm,
+            pointer_width: artifact.target.pointer_width(),
             model: match artifact.fol_model {
                 fol_package::build_artifact::BuildArtifactFolModel::Core => {
                     fol_backend::BackendFolModel::Core
@@ -638,8 +655,11 @@ pub fn check_workspace_with_config(
                 workspace,
                 config,
                 &member.root,
-                &source_scope,
+                &source_scope.root,
                 fol_model,
+                source_scope.board,
+                source_scope.browser_wasm,
+                source_scope.pointer_width,
             )?;
             proofs.absorb(summary);
         }
@@ -672,7 +692,7 @@ pub fn check_workspace_with_config(
 pub(crate) fn member_check_scopes(
     member_root: &Path,
     config: &FrontendConfig,
-) -> FrontendResult<(fol_backend::BackendFolModel, Vec<std::path::PathBuf>)> {
+) -> FrontendResult<(fol_backend::BackendFolModel, Vec<MemberCheckScope>)> {
     // A declared entry root that names no file is a build-blocking error
     // that check should surface, not defer.
     validate_declared_artifact_roots(member_root, config)?;
@@ -683,7 +703,21 @@ pub(crate) fn member_check_scopes(
     // Check each declared artifact under the same source scope build uses,
     // so namespaces agree between `check` and `build`.
     if declared.artifacts.is_empty() {
-        return Ok((contract.fol_model, vec![member_root.to_path_buf()]));
+        let pointer_width = config
+            .backend_machine_target()
+            .map_err(|error| {
+                FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
+            })?
+            .pointer_width();
+        return Ok((
+            contract.fol_model,
+            vec![MemberCheckScope {
+                root: member_root.to_path_buf(),
+                board: None,
+                browser_wasm: false,
+                pointer_width,
+            }],
+        ));
     }
     let mut scopes = Vec::new();
     for artifact in &declared.artifacts {
@@ -695,7 +729,12 @@ pub(crate) fn member_check_scopes(
             contract.fol_model,
             &declared.artifacts,
         )?;
-        scopes.push(source_scope);
+        scopes.push(MemberCheckScope {
+            root: source_scope,
+            board: artifact.board,
+            browser_wasm: artifact.browser_wasm,
+            pointer_width: artifact.pointer_width,
+        });
     }
     Ok((contract.fol_model, scopes))
 }
@@ -745,7 +784,7 @@ pub fn build_workspace_for_profile_with_config(
             })
         })
         .collect::<FrontendResult<Vec<_>>>()?;
-    build_selected_artifacts_for_profile_with_config(workspace, config, profile, &selections)
+    build_selected_artifacts_for_profile_with_config(workspace, config, profile, &selections, true)
 }
 
 fn parse_build_optimize(raw: &str) -> FrontendResult<fol_package::BuildOptimizeMode> {
@@ -778,11 +817,17 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
     config: &FrontendConfig,
     profile: FrontendProfile,
     selections: &[FrontendArtifactExecutionSelection],
+    install_source_directories: bool,
 ) -> FrontendResult<FrontendCommandResult> {
     let profile = effective_output_profile(profile, selections)?;
     if config.locked_fetch {
         crate::fetch_workspace_with_config(workspace, config)?;
     }
+    let source_installs = if install_source_directories {
+        source_install::plan(selections, config)?
+    } else {
+        Vec::new()
+    };
     let mut result = FrontendCommandResult::new("build", "built 0 workspace package(s)");
     let output_root = profile_build_root(workspace, profile);
     result.artifacts.push(FrontendArtifactSummary::new(
@@ -792,15 +837,7 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
     ));
 
     for selection in selections {
-        let lowered = compile_member_workspace_targeted(
-            workspace,
-            config,
-            &selection.package_root,
-            selection.root_module.as_deref(),
-            selection.fol_model,
-            &selection.artifact_capabilities,
-            selection.requires_entry_point(),
-        )?;
+        let lowered = compile_member_workspace_targeted(workspace, config, selection)?;
         if lowered.entry_candidates().is_empty() && selection.requires_entry_point() {
             continue;
         }
@@ -927,6 +964,58 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
             &selected_backend_config,
             &output_root,
         )?;
+        if let fol_backend::BackendArtifact::FirmwareImage {
+            crate_root,
+            image_path,
+            link_map_path,
+            board,
+        } = artifact
+        {
+            if Path::new(&crate_root).is_dir() {
+                result.artifacts.push(FrontendArtifactSummary::new(
+                    FrontendArtifactKind::EmittedRust,
+                    format!("{}-crate", selection.label),
+                    Some(std::path::PathBuf::from(crate_root)),
+                ));
+            }
+            let label = format!("{}@{}", selection.label, board.as_str());
+            result.artifacts.push(FrontendArtifactSummary::new(
+                FrontendArtifactKind::FirmwareImage,
+                label.clone(),
+                Some(std::path::PathBuf::from(image_path)),
+            ));
+            result.artifacts.push(FrontendArtifactSummary::new(
+                FrontendArtifactKind::LinkMap,
+                label,
+                Some(std::path::PathBuf::from(link_map_path)),
+            ));
+            continue;
+        }
+        if let fol_backend::BackendArtifact::BrowserModule {
+            crate_root,
+            module_path,
+            abi_path,
+        } = artifact
+        {
+            if Path::new(&crate_root).is_dir() {
+                result.artifacts.push(FrontendArtifactSummary::new(
+                    FrontendArtifactKind::EmittedRust,
+                    format!("{}-crate", selection.label),
+                    Some(crate_root.into()),
+                ));
+            }
+            for (kind, path) in [
+                (FrontendArtifactKind::WasmModule, module_path),
+                (FrontendArtifactKind::WasmAbi, abi_path),
+            ] {
+                result.artifacts.push(FrontendArtifactSummary::new(
+                    kind,
+                    selection.label.clone(),
+                    Some(path.into()),
+                ));
+            }
+            continue;
+        }
         let fol_backend::BackendArtifact::CompiledBinary {
             crate_root,
             binary_path,
@@ -1082,6 +1171,15 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
         }
     }
 
+    for install in source_installs {
+        install.publish()?;
+        result.artifacts.push(FrontendArtifactSummary::new(
+            FrontendArtifactKind::Installed,
+            install.name,
+            Some(install.destination),
+        ));
+    }
+
     if result.artifacts.is_empty() {
         return Err(FrontendError::new(
             FrontendErrorKind::InvalidInput,
@@ -1092,7 +1190,12 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
     let binary_count = result
         .artifacts
         .iter()
-        .filter(|artifact| artifact.kind == FrontendArtifactKind::Binary)
+        .filter(|artifact| {
+            matches!(
+                artifact.kind,
+                FrontendArtifactKind::Binary | FrontendArtifactKind::FirmwareImage
+            )
+        })
         .count();
     let output_count = produced_artifact_count(&result);
     result.summary = format!(
@@ -1206,6 +1309,7 @@ pub(crate) fn run_selected_artifact_with_args_and_config(
         config,
         profile,
         std::slice::from_ref(selection),
+        false,
     )?;
     let binaries = built
         .artifacts
@@ -1281,8 +1385,9 @@ pub(crate) fn test_selected_artifacts_with_config(
     for selection in selections {
         ensure_resolved_target_runs_on_host(&selection.target, "test")?;
     }
-    let built =
-        build_selected_artifacts_for_profile_with_config(workspace, config, profile, selections)?;
+    let built = build_selected_artifacts_for_profile_with_config(
+        workspace, config, profile, selections, false,
+    )?;
     let binaries = built
         .artifacts
         .iter()
@@ -1514,38 +1619,61 @@ fn compile_member_source_scope_for_model(
     source_scope: &Path,
     fol_model: fol_backend::BackendFolModel,
 ) -> FrontendResult<fol_lower::LoweredWorkspace> {
+    let pointer_width = config
+        .backend_machine_target()
+        .map_err(|error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()))?
+        .pointer_width();
     compile_member_source_scope_with_proofs(
         workspace,
         config,
         package_root,
         source_scope,
         fol_model,
+        None,
+        false,
+        pointer_width,
     )
     .map(|(lowered, _)| lowered)
 }
 
 /// Compiles one source scope through lowering and checks its proofs.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn compile_member_source_scope_with_proofs(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
     package_root: &Path,
     source_scope: &Path,
     fol_model: fol_backend::BackendFolModel,
+    board: Option<fol_types::TargetBoard>,
+    browser_wasm: bool,
+    pointer_width: u16,
 ) -> FrontendResult<(fol_lower::LoweredWorkspace, crate::proof::ProofSummary)> {
-    let (input, lowered) =
-        front_end_member(workspace, config, package_root, source_scope, fol_model)?;
+    let (input, lowered) = front_end_member(
+        workspace,
+        config,
+        package_root,
+        source_scope,
+        fol_model,
+        board,
+        browser_wasm,
+        pointer_width,
+    )?;
     let summary = crate::proof::run_proof_pass(workspace, config, package_root, &input, &lowered)?;
     Ok((lowered, summary))
 }
 
 /// Parses, resolves, typechecks, and lowers one source scope, collecting the
 /// proof input from the resolved workspace on the way.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn front_end_member(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
     package_root: &Path,
     source_scope: &Path,
     fol_model: fol_backend::BackendFolModel,
+    board: Option<fol_types::TargetBoard>,
+    browser_wasm: bool,
+    pointer_width: u16,
 ) -> FrontendResult<(fol_proof::front::ProofInput, fol_lower::LoweredWorkspace)> {
     validate_build_dependency_queries(workspace, config, package_root)?;
     let display_name = package_root
@@ -1584,6 +1712,12 @@ pub(crate) fn front_end_member(
     // The C imports this package declares are mounted as namespaces before
     // resolution, so ordinary `use ...: pkg` lookup reaches them.
     let c_imports = package_c_import_interfaces(package_root, config)?;
+    if browser_wasm && !c_imports.is_empty() {
+        return Err(FrontendError::new(
+            FrontendErrorKind::InvalidInput,
+            "browser Wasm does not accept native C imports",
+        ));
+    }
     let mut resolver_config = resolver_config(workspace, config);
     resolver_config.c_imports = c_imports.clone();
     let resolved = fol_resolver::resolve_prepared_workspace_with_config(prepared, resolver_config)
@@ -1592,6 +1726,9 @@ pub(crate) fn front_end_member(
     let typed = fol_typecheck::Typechecker::with_config(fol_typecheck::TypecheckConfig {
         capability_model: typecheck_capability_model(fol_model),
     })
+    .with_target_board(board)
+    .with_browser_wasm(browser_wasm)
+    .with_pointer_width(pointer_width)
     .with_c_imports(c_imports)
     .check_resolved_workspace(resolved)
     .map_err(FrontendError::from_errors)?;
@@ -1908,27 +2045,36 @@ fn dependency_query_kind_label(kind: fol_package::BuildRuntimeDependencyQueryKin
 fn compile_member_workspace_targeted(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
-    package_root: &Path,
-    root_module: Option<&str>,
-    fol_model: fol_backend::BackendFolModel,
-    artifact_capabilities: &[DeclaredArtifactCapability],
-    requires_entry: bool,
+    selection: &FrontendArtifactExecutionSelection,
 ) -> FrontendResult<fol_lower::LoweredWorkspace> {
-    let Some(root_module) = root_module else {
+    let package_root = &selection.package_root;
+    let fol_model = selection.fol_model;
+    let Some(root_module) = selection.root_module.as_deref() else {
         return compile_member_workspace_for_model(workspace, config, package_root, fol_model);
     };
     let (source_scope, canonical_root) = isolated_artifact_source_scope(
         package_root,
         root_module,
         fol_model,
-        artifact_capabilities,
+        &selection.artifact_capabilities,
     )?;
-    let lowered = compile_member_source_scope_for_model(
+    let target_artifact = selection
+        .graph_binding
+        .as_ref()
+        .and_then(|binding| binding.graph.artifact(binding.artifact_id));
+    let board = target_artifact.and_then(|artifact| artifact.board);
+    let browser_wasm = target_artifact.is_some_and(|artifact| {
+        artifact.target.execution() == fol_types::TargetExecution::BrowserWasm
+    });
+    let (lowered, _) = compile_member_source_scope_with_proofs(
         workspace,
         config,
         package_root,
         &source_scope,
         fol_model,
+        board,
+        browser_wasm,
+        selection.target.pointer_width(),
     )?;
 
     let matching_candidates = lowered
@@ -1939,7 +2085,7 @@ fn compile_member_workspace_targeted(
         })
         .cloned()
         .collect::<Vec<_>>();
-    if matching_candidates.is_empty() && requires_entry {
+    if matching_candidates.is_empty() && selection.requires_entry_point() {
         return Err(FrontendError::new(
             FrontendErrorKind::InvalidInput,
             format!(

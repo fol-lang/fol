@@ -71,13 +71,21 @@ enum Rewrite<'a> {
 
 impl Store {
     pub(crate) fn intern_expr(&mut self, kind: ExprKind) -> ExprId {
+        if let ExprKind::App(f, a) = kind {
+            return self.mk_app(f, a);
+        }
         if let Some(&id) = self.expr_map.get(&kind) {
             return id;
         }
+        let id = self.push_expr(kind);
+        self.expr_map.insert(kind, id);
+        id
+    }
+
+    fn push_expr(&mut self, kind: ExprKind) -> ExprId {
         let node = self.compute_node(kind);
         let id = ExprId(self.exprs.len() as u32);
         self.exprs.push(node);
-        self.expr_map.insert(kind, id);
         id
     }
 
@@ -166,7 +174,13 @@ impl Store {
     }
 
     pub fn mk_app(&mut self, f: ExprId, a: ExprId) -> ExprId {
-        self.intern_expr(ExprKind::App(f, a))
+        let key = (f, a);
+        if let Some(&id) = self.app_map.get(&key) {
+            return id;
+        }
+        let id = self.push_expr(ExprKind::App(f, a));
+        self.app_map.insert(key, id);
+        id
     }
 
     pub fn mk_apps(&mut self, f: ExprId, args: &[ExprId]) -> ExprId {
@@ -633,6 +647,31 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn applications_share_ids_and_metadata_across_construction_paths() {
+        let mut s = Store::new();
+        let u = s.name("u");
+        let level = s.level_param(u);
+        let sort = s.mk_sort(level);
+        let bound = s.mk_bvar(2);
+        let app = s.mk_app(sort, bound);
+        assert_eq!(s.intern_expr(ExprKind::App(sort, bound)), app);
+        assert_ne!(s.mk_app(bound, sort), app);
+        assert_eq!(s.kind(app), ExprKind::App(sort, bound));
+        assert!(s.has_level_param(app));
+        assert_eq!(s.loose_bvar_range(app), 3);
+        assert_eq!(s.depth(app), s.depth(sort).max(s.depth(bound)) + 1);
+
+        let mut cloned = s.clone();
+        let name = cloned.name("f");
+        let f = cloned.mk_local(name, sort, BinderInfo::Default);
+        let nested = cloned.mk_apps(f, &[app, bound]);
+        assert!(cloned.has_fvar(nested));
+        assert_eq!(cloned.app_args(nested), (f, vec![app, bound]));
+        assert_eq!(cloned.mk_app(sort, bound), app);
+        assert_eq!(cloned.expr_count(), s.expr_count() + 3);
+    }
 
     #[test]
     fn instantiate_and_abstract_are_inverse() {

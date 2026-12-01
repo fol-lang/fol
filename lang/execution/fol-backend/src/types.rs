@@ -432,6 +432,7 @@ fn aggregate_derives(
     let mut has_float = false;
     let mut has_routine = false;
     let mut has_weak = false;
+    let mut has_sender = false;
     let mut has_underivable_array = false;
     // Derive blockers propagate transitively through named/pointer fields (a
     // Rust derive bound on the aggregate reaches every referenced type), so each
@@ -461,6 +462,15 @@ fn aggregate_derives(
         ) {
             has_weak = true;
         }
+        if type_transitively_contains(
+            workspace,
+            type_table,
+            type_id,
+            &|ty| matches!(ty, LoweredType::ChannelSender { .. }),
+            &mut std::collections::BTreeSet::new(),
+        ) {
+            has_sender = true;
+        }
     }
     // A routine field is an `Rc<dyn Fn>` closure handle, which implements
     // neither `Debug` nor `PartialEq`; a `Weak<T>` field implements neither
@@ -480,7 +490,7 @@ fn aggregate_derives(
     // every runtime type reachable as a FOL field that implements `PartialEq`
     // also implements `PartialOrd`. `Rc<dyn Fn>` closures and `Weak<T>` handles
     // implement neither.
-    if !has_weak && !has_routine {
+    if !has_weak && !has_routine && !has_sender {
         derives.push("PartialEq");
         derives.push("PartialOrd");
         if !has_float {

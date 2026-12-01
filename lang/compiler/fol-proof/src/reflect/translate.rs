@@ -360,7 +360,7 @@ impl Tx<'_> {
     fn width_of(&self, t: LoweredTypeId) -> Option<Width> {
         match self.ws.type_table().get(t) {
             Some(LoweredType::Builtin(fol_lower::LoweredBuiltinType::Int(w))) => {
-                Some(crate::widths::width(*w))
+                Some(crate::widths::width_for(*w, self.e.pointer_width))
             }
             _ => None,
         }
@@ -1232,8 +1232,12 @@ impl Tx<'_> {
         result: Option<LoweredLocalId>,
         error_type: LoweredTypeId,
     ) -> R<ExprId> {
-        let int = crate::widths::width(fol_types::IntWidth::I64);
-        if self.width_of(error_type) != Some(int) || !int.int.contains_range_of(from.int) {
+        let int = crate::widths::width_for(fol_types::IntWidth::I64, self.e.pointer_width);
+        if self.width_of(error_type) != Some(int)
+            || !int
+                .int
+                .contains_range_of_for(from.int, self.e.pointer_width)
+        {
             return Err(self.err(
                 format!("`.narrow` from `{}`", from.fol),
                 "it reports the value wrapped to `int`, which is not reflectable",

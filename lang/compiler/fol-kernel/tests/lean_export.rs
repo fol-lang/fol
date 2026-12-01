@@ -259,6 +259,20 @@ fn first_rejection(
         let (name, r) = match item {
             ExportItem::Declaration(d) => (d.name(), k.add(d)),
             ExportItem::Generated(g) => (Some(g.name), k.check_generated(g)),
+            ExportItem::InductiveBlock {
+                declaration,
+                claims,
+            } => match k.check_inductive_export(declaration, claims) {
+                Ok(()) => continue,
+                Err((name, error)) => (name, Err(error)),
+            },
+            ExportItem::UnavailableDefinition { name, safety } => (
+                Some(*name),
+                Err(KernelError::UnavailableDefinition {
+                    name: k.store.render_name(*name),
+                    safety: safety.as_str(),
+                }),
+            ),
         };
         if let Err(e) = r {
             let name = name.map(|n| k.store.render_name(n)).unwrap_or_default();
@@ -438,7 +452,12 @@ fn generated_constant_claims_must_match() {
             let (mut k, mut it) = items(FORMATS[0]);
             let mut hit = false;
             for (_, item) in it.iter_mut() {
-                if let ExportItem::Generated(g) = item {
+                let claims = match item {
+                    ExportItem::Generated(g) => std::slice::from_mut(g),
+                    ExportItem::InductiveBlock { claims, .. } => claims.as_mut_slice(),
+                    _ => continue,
+                };
+                for g in claims {
                     if !hit && k.store.render_name(g.name) == target {
                         let mut kind = g.kind.clone();
                         hit = mutate(&mut k.store, &mut kind, g);
@@ -475,7 +494,7 @@ fn ndjson_indices_may_be_sparse_and_out_of_order() {
 }
 
 #[test]
-fn ill_formed_ndjson_is_rejected_at_its_line() {
+fn ndjson_distinguishes_inductive_rules_from_malformed_input() {
     let head = "{\"in\":1,\"str\":{\"pre\":0,\"str\":\"T\"}}\n\
         {\"in\":2,\"str\":{\"pre\":1,\"str\":\"mk\"}}\n\
         {\"in\":3,\"str\":{\"pre\":1,\"str\":\"other\"}}\n\
@@ -499,7 +518,16 @@ fn ill_formed_ndjson_is_rejected_at_its_line() {
     };
     assert_eq!(check_text(&block(ty("2"), ctor(2))), Ok(1));
     let orphan = block(ty("2"), format!("{},{}", ctor(2), ctor(3)));
-    assert_eq!(check_text(&orphan), Err((7, "export-format")));
+    let (k, result) = check_export(&orphan, Limits::default());
+    let rejection = result.unwrap_err();
+    assert_eq!(rejection.line, 7);
+    assert_eq!(rejection.declaration.as_deref(), Some("T.other"));
+    assert_eq!(rejection.error.rule(), "generated-mismatch");
+    assert!(k.env.is_empty());
+    let duplicate = block(ty("2,2"), format!("{0},{0}", ctor(2)));
+    assert_eq!(check_text(&duplicate), Err((7, "duplicate-constructor")));
+    let extra_copy = block(ty("2"), format!("{0},{0}", ctor(2)));
+    assert_eq!(check_text(&extra_copy), Err((7, "generated-mismatch")));
     let missing = block(ty("2,3"), ctor(2));
     assert_eq!(check_text(&missing), Err((7, "export-format")));
     let redefined = format!("{head}{{\"ie\":1,\"sort\":0}}\n");
@@ -512,11 +540,125 @@ fn ill_formed_ndjson_is_rejected_at_its_line() {
         "{head}{{\"def\":{{\"all\":[3],\"hints\":\"opaque\",\"levelParams\":[],\"name\":3,\
          \"safety\":\"partial\",\"type\":0,\"value\":1}}}}\n"
     );
-    assert_eq!(check_text(&partial), Err((7, "export-format")));
+    assert_eq!(check_text(&partial), Err((7, "unavailable-definition")));
     assert_eq!(
         check_text(&format!("{head}{{\"ie\":5,\"app\":{{\"fn\":1}}}}\n")),
         Err((7, "export-format"))
     );
+}
+
+#[test]
+fn unavailable_definitions_cannot_enter_or_escape_the_safe_prefix() {
+    let head = r#"{"in":1,"str":{"pre":0,"str":"P"}}
+{"in":2,"str":{"pre":0,"str":"excluded"}}
+{"in":3,"str":{"pre":0,"str":"later"}}
+{"in":4,"str":{"pre":0,"str":"claim"}}
+{"ie":0,"sort":0}
+{"ie":1,"const":{"name":1,"us":[]}}
+{"ie":2,"const":{"name":2,"us":[]}}
+{"axiom":{"isUnsafe":false,"levelParams":[],"name":1,"type":0}}
+"#;
+    let later = r#"{"axiom":{"isUnsafe":false,"levelParams":[],"name":3,"type":0}}"#;
+    let dependent = r#"{"thm":{"all":[4],"levelParams":[],"name":4,"type":1,"value":2}}"#;
+    for safety in ["unsafe", "partial"] {
+        let excluded = format!(
+            r#"{{"def":{{"all":[2],"hints":"opaque","levelParams":[],"name":2,"safety":"{safety}","type":1,"value":2}}}}"#
+        );
+        let prefix = format!("{head}{excluded}\n{later}\n");
+        let text = format!("{prefix}{dependent}\n");
+        let (mut k, result) = check_export(&text, Limits::default());
+        let r = result.unwrap_err();
+        assert_eq!(r.line, 11);
+        assert_eq!(r.declaration.as_deref(), Some("claim"));
+        assert_eq!(
+            r.error,
+            KernelError::UnknownConstant {
+                name: "excluded".into()
+            }
+        );
+        assert_eq!(k.env.len(), 1);
+        let p = k.store.name("P");
+        assert!(k.env.contains(p));
+        for forbidden in ["excluded", "later", "claim"] {
+            let n = k.store.name(forbidden);
+            assert!(!k.env.contains(n));
+        }
+
+        let (k, result) = check_export(&prefix, Limits::default());
+        let r = result.unwrap_err();
+        assert_eq!(r.line, 9);
+        assert_eq!(r.error.rule(), "unavailable-definition");
+        assert_eq!(k.env.len(), 1);
+        let invalid = format!(
+            "{head}{}\n",
+            excluded.replace("\"value\":2", "\"value\":99")
+        );
+        assert_eq!(check_text(&invalid), Err((9, "export-format")));
+        let duplicate = later.replace("\"name\":3", "\"name\":2");
+        assert_eq!(
+            check_text(&format!("{head}{excluded}\n{duplicate}\n")),
+            Err((10, "duplicate-declaration"))
+        );
+
+        let mut k = Kernel::new();
+        let mut reader = ExportReader::new(&text);
+        assert!(reader.next_declaration(&mut k.store).unwrap().is_ok());
+        assert_eq!(
+            reader
+                .next_declaration(&mut k.store)
+                .unwrap()
+                .unwrap_err()
+                .rule(),
+            "unavailable-definition"
+        );
+        assert!(reader.next_declaration(&mut k.store).is_none());
+    }
+}
+
+#[test]
+fn failed_inductive_claims_restore_primitive_flags_and_block_scope() {
+    let (mut k, items) = items(FORMATS[0]);
+    let (declaration, claims) = items
+        .iter()
+        .find_map(|(_, item)| match item {
+            ExportItem::InductiveBlock {
+                declaration,
+                claims,
+            } if k.store.render_name(declaration.types[0].name) == "Nat" => {
+                Some((declaration, claims))
+            }
+            _ => None,
+        })
+        .expect("Nat block");
+    let mut wrong = claims.clone();
+    wrong[0].ty = k.store.mk_prop();
+    assert!(k.check_inductive_export(declaration, &wrong).is_err());
+    assert!(k.env.is_empty());
+    assert!(!k.env.primitives().nat);
+
+    k.check_inductive_export(declaration, claims).unwrap();
+    let saved = k.env.names().to_vec();
+    let old = claims
+        .iter()
+        .find(|claim| matches!(claim.kind, GeneratedKind::Constructor { .. }))
+        .unwrap();
+    let type_name = k.store.name("Fresh");
+    let block = fol_kernel::InductiveDecl {
+        level_params: Vec::new(),
+        num_params: 0,
+        types: vec![fol_kernel::InductiveType {
+            name: type_name,
+            ty: k.store.mk_prop(),
+            ctors: Vec::new(),
+        }],
+    };
+    let (name, error) = k
+        .check_inductive_export(&block, std::slice::from_ref(old))
+        .unwrap_err();
+    assert_eq!(name, Some(old.name));
+    assert_eq!(error.rule(), "generated-mismatch");
+    assert_eq!(k.env.names(), saved);
+    assert!(k.env.primitives().nat);
 }
 
 #[test]

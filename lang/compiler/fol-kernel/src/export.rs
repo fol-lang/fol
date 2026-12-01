@@ -108,6 +108,29 @@ impl Default for ReaderLimits {
 pub enum ExportItem {
     Declaration(Declaration),
     Generated(Generated),
+    InductiveBlock {
+        declaration: InductiveDecl,
+        claims: Vec<Generated>,
+    },
+    UnavailableDefinition {
+        name: NameId,
+        safety: DefinitionSafety,
+    },
+}
+
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub enum DefinitionSafety {
+    Unsafe,
+    Partial,
+}
+
+impl DefinitionSafety {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Unsafe => "unsafe",
+            Self::Partial => "partial",
+        }
+    }
 }
 
 /// The export's description of a constant the kernel generates itself.
@@ -196,6 +219,17 @@ impl<'t> ExportReader<'t> {
             match self.next_item(store)? {
                 Ok((line, ExportItem::Declaration(d))) => return Some(Ok((line, d))),
                 Ok((_, ExportItem::Generated(_))) => {}
+                Ok((line, ExportItem::InductiveBlock { declaration, .. })) => {
+                    return Some(Ok((line, Declaration::Inductive(declaration))));
+                }
+                Ok((_, ExportItem::UnavailableDefinition { name, safety })) => {
+                    self.format = Format::Done;
+                    self.queue.clear();
+                    return Some(Err(KernelError::UnavailableDefinition {
+                        name: store.render_name(name),
+                        safety: safety.as_str(),
+                    }));
+                }
                 Err(e) => return Some(Err(e)),
             }
         }

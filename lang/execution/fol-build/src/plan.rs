@@ -62,6 +62,10 @@ pub enum OutputRole {
     AbiManifest,
     NativeLinkInterface,
     DebugSymbols,
+    FirmwareImage,
+    LinkMap,
+    WasmModule,
+    WasmAbi,
 }
 
 impl OutputRole {
@@ -76,6 +80,10 @@ impl OutputRole {
             Self::AbiManifest => "abi-manifest",
             Self::NativeLinkInterface => "native-link-interface",
             Self::DebugSymbols => "debug-symbols",
+            Self::FirmwareImage => "firmware-image",
+            Self::LinkMap => "link-map",
+            Self::WasmModule => "wasm-module",
+            Self::WasmAbi => "wasm-abi",
         }
     }
 }
@@ -172,6 +180,7 @@ pub struct ResolvedArtifactPlan {
     pub fol_model: BuildArtifactFolModel,
     pub target: fol_types::ResolvedTarget,
     pub optimize: BuildOptimizeMode,
+    pub board: Option<fol_types::TargetBoard>,
     pub abi: ResolvedAbiSurface,
     pub link_plan: ResolvedLinkPlan,
     pub native_attachments: BuildArtifactNativeAttachmentSet,
@@ -187,6 +196,15 @@ impl ResolvedArtifactPlan {
 
     /// The role a link step produces as this artifact's primary result.
     pub const fn primary_output_role(&self) -> OutputRole {
+        if self.board.is_some() {
+            return OutputRole::FirmwareImage;
+        }
+        if matches!(
+            self.target.execution(),
+            fol_types::TargetExecution::BrowserWasm
+        ) {
+            return OutputRole::WasmModule;
+        }
         match self.kind {
             ResolvedArtifactKind::Executable => OutputRole::Executable,
             ResolvedArtifactKind::TestExecutable => OutputRole::TestExecutable,
@@ -361,6 +379,9 @@ pub mod identity {
         rendered.push_str(&format!("tier={}\n", plan.target.tier().as_str()));
         rendered.push_str(&format!("model={:?}\n", plan.fol_model));
         rendered.push_str(&format!("profile={:?}\n", plan.optimize));
+        if let Some(board) = plan.board {
+            rendered.push_str(&format!("board={}\n", board.as_str()));
+        }
         rendered.push_str(&format!("inputs={}\n", render_inputs(&plan.inputs)));
         rendered.push_str(&format!(
             "abi={}.{}\n",
@@ -504,6 +525,7 @@ mod tests {
             fol_model: BuildArtifactFolModel::Memo,
             target: fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-gnu").unwrap(),
             optimize: BuildOptimizeMode::Debug,
+            board: None,
             abi: ResolvedAbiSurface::default(),
             link_plan: ResolvedLinkPlan::default(),
             native_attachments: BuildArtifactNativeAttachmentSet::default(),
@@ -526,6 +548,15 @@ mod tests {
     fn identity_is_stable_for_an_unchanged_plan() {
         let plan = sample_plan();
         assert_eq!(identity_of(&plan), identity_of(&plan.clone()));
+    }
+
+    #[test]
+    fn board_changes_plan_identity() {
+        let mut plan = sample_plan();
+        plan.target = fol_types::ResolvedTarget::resolve("thumbv7em-none-eabi").unwrap();
+        let without_board = identity_of(&plan);
+        plan.board = Some(fol_types::TargetBoard::Mps2An386);
+        assert_ne!(identity_of(&plan), without_board);
     }
 
     /// Every fact section 4.3 calls ABI-affecting must move the identity. This
@@ -741,6 +772,7 @@ pub fn resolve_graph_artifacts(
                 fol_model: artifact.fol_model,
                 target: artifact.target.clone(),
                 optimize: artifact.optimize,
+                board: artifact.board,
                 // ABI exports and imports arrive with M5 and M6; the build API
                 // that declares them is frozen in section 4.15 and still
                 // rejected.
@@ -770,6 +802,17 @@ pub fn resolve_graph_artifacts(
                 role: plan.primary_output_role(),
                 relative_path: plan.primary_output_file_name(),
             }];
+            if plan.board.is_some() {
+                plan.outputs.push(ResolvedOutput {
+                    role: OutputRole::LinkMap,
+                    relative_path: format!("{}.map", plan.name),
+                });
+            } else if plan.target.execution() == fol_types::TargetExecution::BrowserWasm {
+                plan.outputs.push(ResolvedOutput {
+                    role: OutputRole::WasmAbi,
+                    relative_path: format!("{}.wasmabi.json", plan.name),
+                });
+            }
             plan.installs = graph
                 .installs()
                 .iter()
@@ -815,9 +858,13 @@ pub fn install_destination_for_role(
         // link, not consumable installed artifacts. Debug symbols follow the
         // binary and are placed by the target's own convention, which V4 has
         // not specified.
-        OutputRole::Object | OutputRole::NativeLinkInterface | OutputRole::DebugSymbols => {
-            return None
-        }
+        OutputRole::Object
+        | OutputRole::NativeLinkInterface
+        | OutputRole::DebugSymbols
+        | OutputRole::FirmwareImage
+        | OutputRole::LinkMap
+        | OutputRole::WasmModule
+        | OutputRole::WasmAbi => return None,
     })
 }
 

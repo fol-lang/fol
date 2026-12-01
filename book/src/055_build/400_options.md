@@ -74,18 +74,21 @@ CLI: `-Doptimize=mode`
 
 Valid modes:
 
-| Mode            | Meaning                              |
-|-----------------|--------------------------------------|
-| `debug`         | No optimization, full debug info     |
-| `release-safe`  | Optimized with safety checks         |
-| `release-fast`  | Maximum speed, no safety checks      |
-| `release-small` | Minimize binary size                 |
+| Mode            | Meaning                                                                 |
+|-----------------|-------------------------------------------------------------------------|
+| `debug`         | No optimization, full debug info                                        |
+| `release-safe`  | Optimized release build with safety checks (required for C ABI, Wasm, freestanding) |
+| `release-fast`  | Optimized release build for pure hosted FOL artifacts; retains FOL safety checks |
+| `release-small` | Optimized release build for pure hosted FOL artifacts; retains FOL safety checks |
 
 Default: `debug`. A `fol code ... --release` request supplies
 `release-safe` when no explicit optimize value is present. An explicit
 `-Doptimize=...` or `--optimize ...` value takes precedence and also determines
 whether the artifact uses the debug or release output/rustc profile, so the
-directory identity cannot disagree with the compiler profile.
+directory identity cannot disagree with the compiler profile. All release
+modes retain FOL runtime and overflow safety checks; artifacts that use C
+imports, C ABI library exports, Wasm, or freestanding targets require `debug`
+or `release-safe`.
 
 To pass the resolved value to an artifact:
 

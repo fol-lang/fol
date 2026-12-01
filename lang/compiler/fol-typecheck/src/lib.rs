@@ -17,6 +17,8 @@ mod linear_analysis;
 pub mod logic;
 mod logic_analysis;
 pub mod model;
+#[cfg(test)]
+mod mutex_scope_tests;
 pub mod session;
 pub mod types;
 
@@ -50,10 +52,19 @@ pub use types::{
 
 pub type TypecheckResult<T> = Result<T, Vec<TypecheckError>>;
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Typechecker {
     config: TypecheckConfig,
     c_imports: Vec<fol_abi::ImportedInterface>,
+    target_board: Option<fol_types::TargetBoard>,
+    browser_wasm: bool,
+    pointer_width: u16,
+}
+
+impl Default for Typechecker {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Typechecker {
@@ -65,6 +76,9 @@ impl Typechecker {
         Self {
             config,
             c_imports: Vec::new(),
+            target_board: None,
+            browser_wasm: false,
+            pointer_width: fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
         }
     }
 
@@ -78,12 +92,30 @@ impl Typechecker {
         self.config
     }
 
+    pub fn with_target_board(mut self, board: Option<fol_types::TargetBoard>) -> Self {
+        self.target_board = board;
+        self
+    }
+
+    pub fn with_browser_wasm(mut self, enabled: bool) -> Self {
+        self.browser_wasm = enabled;
+        self
+    }
+
+    pub fn with_pointer_width(mut self, pointer_width: u16) -> Self {
+        self.pointer_width = pointer_width;
+        self
+    }
+
     pub fn check_resolved_program(
         &mut self,
         resolved: fol_resolver::ResolvedProgram,
     ) -> TypecheckResult<TypedProgram> {
         session::TypecheckSession::with_config(self.config)
             .with_c_imports(self.c_imports.clone())
+            .with_target_board(self.target_board)
+            .with_browser_wasm(self.browser_wasm)
+            .with_pointer_width(self.pointer_width)
             .check_resolved_program(resolved)
     }
 
@@ -93,9 +125,15 @@ impl Typechecker {
     ) -> TypecheckResult<TypedWorkspace> {
         session::TypecheckSession::with_config(self.config)
             .with_c_imports(self.c_imports.clone())
+            .with_target_board(self.target_board)
+            .with_browser_wasm(self.browser_wasm)
+            .with_pointer_width(self.pointer_width)
             .check_resolved_workspace(resolved)
     }
 }
+
+#[cfg(test)]
+mod core_intrinsic_tests;
 
 #[cfg(test)]
 mod tests {
@@ -423,6 +461,17 @@ mod tests {
     }
 
     #[test]
+    fn nonblocking_tcp_write_requires_an_effectful_routine() {
+        let allowed = "pro[] send(fd: int, bytes: vec[int]): int = {\n\
+            return .tcp_try_write_bytes(fd, bytes, 0);\n\
+        };";
+        typecheck_fixture_ok(allowed);
+        let errors = effect_errors(&allowed.replace("pro[]", "fun[]"));
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert!(errors[0].contains("calls '.tcp_try_write_bytes', which uses the network"));
+    }
+
+    #[test]
     fn calling_a_pro_is_an_effect_and_each_offender_is_reported() {
         let errors = effect_errors(
             "pro[] tick(): int = { return .now_ms(); };\n\
@@ -731,5 +780,50 @@ mod tests {
         assert!(errors
             .iter()
             .any(|error| error.message().contains("is declared at file scope")));
+    }
+
+    #[test]
+    fn arch_literals_and_conversions_follow_target_pointer_width() {
+        let check_at = |pointer_width: u16, source: &str| {
+            let path = write_typecheck_fixture(source);
+            let mut stream =
+                FileStream::from_file(path.to_str().expect("utf8 temp path")).expect("open");
+            let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+            let mut parser = AstParser::new();
+            let syntax = parser.parse_package(&mut lexer).expect("parse");
+            let resolved = resolve_package(syntax).expect("resolve");
+            Typechecker::new()
+                .with_pointer_width(pointer_width)
+                .check_resolved_program(resolved)
+        };
+
+        let boundary = "fun[] f(): int = { var x: arch = 2147483648; return .widen(x); };";
+        assert!(check_at(64, boundary).is_ok());
+        let err32 = check_at(32, boundary).expect_err("32-bit arch rejects 2^31");
+        assert!(
+            err32
+                .iter()
+                .any(|e| e.message().contains("-2147483648 to 2147483647")),
+            "{err32:#?}"
+        );
+
+        let min32 = "fun[] f(): int = { var x: arch = -2147483648; return .widen(x); };";
+        assert!(check_at(32, min32).is_ok());
+
+        let u32_over = "fun[] f(): uarch = { var x: uarch = 4294967296; return x; };";
+        assert!(check_at(64, u32_over).is_ok());
+        assert!(check_at(32, u32_over).is_err());
+
+        let arch_to_i32 = "fun[] f(x: arch): i32 = { return .widen(x); };";
+        assert!(check_at(32, arch_to_i32).is_ok());
+        assert!(check_at(64, arch_to_i32).is_err());
+
+        let i64_to_arch = "fun[] f(x: int): arch = { return .widen(x); };";
+        assert!(check_at(64, i64_to_arch).is_ok());
+        assert!(check_at(32, i64_to_arch).is_err());
+
+        let uarch_to_int = "fun[] f(x: uarch): int = { return .widen(x); };";
+        assert!(check_at(32, uarch_to_int).is_ok());
+        assert!(check_at(64, uarch_to_int).is_err());
     }
 }

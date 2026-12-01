@@ -14,6 +14,10 @@ fun[exp] find(text: str, needle: str): int = {
     return .str_find(text, needle);
 };
 
+fun[exp] find_from(text: str, needle: str, start: int): int = {
+    return .str_find_from(text, needle, start);
+};
+
 fun[exp] replace(text: str, from: str, to: str): str = {
     return .str_replace(text, from, to);
 };
@@ -171,15 +175,16 @@ fun[exp] split(text: str, sep: str): vec[str] = {
         return parts;
     } else {
     };
-    var[mut] rest: str = text;
-    var[mut] hit: int = .str_find(rest, sep);
+    var[mut] start: int = 0;
+    var[mut] hit: int = .str_find_from(text, sep, start);
     loop (hit >= 0) {
-        parts.push(.str_sub(rest, 0, hit));
-        var used: int = hit + width;
-        rest = .str_sub(rest, used, .len(rest) - used);
-        hit = .str_find(rest, sep);
+        var count: int = hit - start;
+        parts.push(.str_sub(text, start, count));
+        start = hit + width;
+        hit = .str_find_from(text, sep, start);
     };
-    parts.push(rest);
+    var tail: int = .len(text) - start;
+    parts.push(.str_sub(text, start, tail));
     return parts;
 };
 

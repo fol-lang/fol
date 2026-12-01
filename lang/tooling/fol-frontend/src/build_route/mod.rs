@@ -196,6 +196,7 @@ pub fn execute_workspace_build_route(
                     &effective_config,
                     request.profile,
                     &resolved.selections,
+                    requested_step == FrontendBuildStep::Build.as_str(),
                 )
             }
         }
@@ -837,6 +838,10 @@ fn artifact_selection(
             .iter()
             .map(|candidate| crate::compile::DeclaredArtifactCapability {
                 root_module: candidate.root_module.clone(),
+                board: candidate.board,
+                browser_wasm: candidate.target.execution()
+                    == fol_types::TargetExecution::BrowserWasm,
+                pointer_width: candidate.target.pointer_width(),
                 model: match backend_fol_model(candidate.fol_model) {
                     fol_backend::BackendFolModel::Std => fol_backend::BackendFolModel::Memo,
                     other => other,

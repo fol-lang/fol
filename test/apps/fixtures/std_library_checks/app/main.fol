@@ -344,6 +344,11 @@ pro[] map_and_json(): int = {
         on(v) { bad = bad + want("flat round trip empty value", v, ""); }
         * { bad = bad + want("flat round trip empty value", "missing", "present"); }
     }
+    var special: str = "é漢🌱\n\r\t\"\\" + .byte_to_str(0) + .byte_to_str(31);
+    var encoded: str = std::json::encode_string(special);
+    bad = bad + want("JSON escape preserves UTF-8 and escapes controls", encoded, "\"é漢🌱\\n\\r\\t\\\"\\\\\\u0000\\u001F\"");
+    var parsed: std::jsondoc::Doc = std::jsondoc::parse(encoded);
+    bad = bad + want("JSON string round trip preserves complete scalars", std::jsondoc::text_of([bor]parsed, 0), special);
     return bad;
 };
 
@@ -723,5 +728,22 @@ pro[] unicode_is_never_split(): int = {
     bad = bad + want_int("emoji text is six bytes", .len(emoji), 6);
     bad = bad + want_int("but three characters", .str_char_len(emoji), 3);
     bad = bad + want_int("and four columns", .str_width(emoji), 4);
+    bad = bad + want_int("search after first delimiter",
+        std::strn::find_from("日é日", "日", 3), 5);
+    bad = bad + want_int("search refuses a mid-codepoint start",
+        std::strn::find_from("日é日", "日", 1), -1);
+    var tokens: vec[str] = std::strn::split("日é日日aa日", "日");
+    bad = bad + want_int("split retains empty fields", .len(tokens), 5);
+    bad = bad + want("split leading empty", tokens[0], "");
+    bad = bad + want("split retains accent", tokens[1], "é");
+    bad = bad + want("split adjacent empty", tokens[2], "");
+    bad = bad + want("split ordinary token", tokens[3], "aa");
+    bad = bad + want("split trailing empty", tokens[4], "");
+    var overlapping: vec[str] = std::strn::split("aaaaa", "aa");
+    bad = bad + want_int("split uses non-overlapping delimiters", .len(overlapping), 3);
+    bad = bad + want("non-overlapping suffix", overlapping[2], "a");
+    var unsplit: vec[str] = std::strn::split("é", "");
+    bad = bad + want_int("empty delimiter leaves one token", .len(unsplit), 1);
+    bad = bad + want("empty delimiter preserves text", unsplit[0], "é");
     return bad;
 };

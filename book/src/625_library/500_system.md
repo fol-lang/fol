@@ -61,6 +61,7 @@ con[exp] FROM_HERE: int = 1;
 con[exp] FROM_END: int = 2;
 
 pro[exp] open_read(path: str): int
+pro[exp] pipe(): vec[int]
 pro[exp] open_write(path: str): int
 pro[exp] open_append(path: str): int
 pro[exp] open_update(path: str): int
@@ -70,6 +71,7 @@ pro[exp] write_text(handle: int, text: str): int
 pro[exp] seek(handle: int, offset: int, whence: int): int
 pro[exp] rewind(handle: int): int
 pro[exp] flush(handle: int): int
+pro[exp] sync(handle: int): int
 pro[exp] close(handle: int): int
 ```
 
@@ -78,6 +80,17 @@ A handle is an integer. The `open_*` routines exist because the underlying
 elsewhere on that surface; these give the modes names.
 
 Reads and writes are **bytes**, which keeps the surface binary-safe.
+
+`pipe()` creates an anonymous binary pipe and returns `[read_handle, write_handle]`.
+The handles use the same read/write/close operations as files. Failure returns
+`[-1, -1]` and sets `.os_error_kind()`. Close both handles when finished; a
+reader cannot observe EOF while any copy of the write end remains open.
+Pipe creation requires hosted `std` and is a procedure, not a pure function.
+
+A positive-sized `read_chunk` returning no bytes means EOF only when
+`.os_error_kind()` is zero. Read/write/open/close failures set that error
+channel, and successful operations clear it. Check it immediately, before
+another host operation can replace it. A short nonempty read is not EOF.
 
 `write_chunk` and `write_text` answer the **number of bytes written**, not a
 status code -- `-1` is the failure value, so test for that rather than for zero.
@@ -143,6 +156,13 @@ directory, so writing across a mount boundary falls back to a copy and loses the
 guarantee; when that matters, make the temp file next to the target yourself with
 `temp_path` and call `rename_file`.
 
+Atomic visibility is separate from durable publication. `std::fs::flush`
+flushes buffers; `std::fs::sync(handle)` asks the OS to synchronize data and
+metadata and returns `-1` on error. To publish a staged Linux file durably,
+sync the staged file, rename it, and sync its containing directory using an
+open directory handle. Treat a directory sync failure after rename as an
+unconfirmed publication, not as evidence that the old file remains visible.
+
 `try_lock_exclusive` returns `-1` immediately instead of blocking, which is how a
 program reports "already running" rather than hanging:
 
@@ -193,6 +213,28 @@ text — the message is the operating system's wording, not a contract.
 `ERR_INVALID_INPUT`, `ERR_INVALID_DATA`, `ERR_UNEXPECTED_EOF`,
 `ERR_INTERRUPTED`, `ERR_WRITE_ZERO`, `ERR_OTHER`.
 
+### Byte sockets
+
+<!-- fol: fragment -->
+```fol
+pro[exp] tcp_connect_timeout(address: str, millis: int): int
+pro[exp] tcp_read_bytes(handle: int, count: int): vec[int]
+pro[exp] tcp_try_read_bytes(handle: int, count: int): vec[int]
+pro[exp] tcp_write_bytes(handle: int, bytes: vec[int]): int
+pro[exp] tcp_try_write_bytes(handle: int, bytes: vec[int], offset: int): int
+pro[exp] udp_recv_bytes(handle: int, limit: int): vec[int]
+pro[exp] udp_send_bytes(handle: int, address: str, bytes: vec[int]): int
+```
+
+These `std::os` functions work on the handles returned by the network
+intrinsics. TCP has byte offsets, not message boundaries. A write can be short;
+retry only its unwritten suffix. TCP EOF returns an empty vector and no error.
+The try-read operation reports `ERR_WOULD_BLOCK` when nothing is ready.
+
+UDP receives exactly one datagram per call; an empty datagram is valid, while
+an over-limit datagram is discarded with `ERR_INVALID_DATA`. For these
+functions, inspect `std::os::error_kind()` immediately after the operation.
+
 ### Arguments and environment
 
 <!-- fol: fragment -->
@@ -221,6 +263,7 @@ con[exp] SIGNAL_TERM: int = 15;
 
 fun[exp] still_running(): int          // the -2 sentinel
 pro[exp] spawn(program: str, args: vec[str]): int
+pro[exp] spawn_io(program: str, args: vec[str], streams: vec[int]): int
 pro[exp] child_id(handle: int): int
 pro[exp] child_status(handle: int): int
 pro[exp] child_running(handle: int): bol
@@ -249,6 +292,15 @@ releases the handle -- `child_status` afterwards answers `-1`, the unknown-handl
 value. Poll as often as you like; await once. `signal_child` with `SIGNAL_TERM`
 lets the child clean up;
 `SIGNAL_KILL` cannot be caught.
+
+`spawn_io` takes exactly three stream selectors: `[stdin, stdout, stderr]`.
+Zero inherits the corresponding parent stream, -1 selects the null device,
+and a positive value duplicates an existing file or pipe handle. Invalid
+selectors or a failed spawn return -1 with `.os_error_kind()` set. The caller
+retains its handles; close unused parent pipe ends after spawning. Arguments
+are passed directly, without a shell. Drain output while feeding input to
+avoid backpressure deadlocks. These are direct-child handles, not automatic
+process-group or descendant supervision.
 
 `still_running()` is a routine rather than a constant because a global binding
 needs a *literal* initializer and `-2` is a negation.

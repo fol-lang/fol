@@ -41,12 +41,17 @@ impl Drop for Scratch {
 // link-and-run proof rather than one standing in for the other.
 #[test]
 fn build_fol_c_import_runs_the_locked_typed_pipeline() {
-    run_locked_typed_pipeline("x86_64-unknown-linux-gnu", "FOL_H7_GCC");
+    run_locked_typed_pipeline("x86_64-unknown-linux-gnu", "FOL_H7_GCC", false);
 }
 
 #[test]
 fn build_fol_c_import_runs_the_locked_typed_pipeline_on_musl() {
-    run_locked_typed_pipeline("x86_64-unknown-linux-musl", "FOL_H7_MUSL_CC");
+    run_locked_typed_pipeline("x86_64-unknown-linux-musl", "FOL_H7_MUSL_CC", false);
+}
+
+#[test]
+fn musl_static_c_import_resolves_provider_libc_calls() {
+    run_locked_typed_pipeline("x86_64-unknown-linux-musl", "FOL_H7_MUSL_CC", true);
 }
 
 // GCC and clang are both promoted compiler families, and LINC observes each
@@ -54,10 +59,10 @@ fn build_fol_c_import_runs_the_locked_typed_pipeline_on_musl() {
 // its resource directory instead. The families are proven separately.
 #[test]
 fn build_fol_c_import_runs_the_locked_typed_pipeline_with_clang() {
-    run_locked_typed_pipeline("x86_64-unknown-linux-gnu", "FOL_H7_CLANG");
+    run_locked_typed_pipeline("x86_64-unknown-linux-gnu", "FOL_H7_CLANG", false);
 }
 
-fn run_locked_typed_pipeline(target: &str, compiler_variable: &str) {
+fn run_locked_typed_pipeline(target: &str, compiler_variable: &str, libc_archive: bool) {
     assert!(
         fol_interop::is_certified_interop_target(target),
         "{target} is not a promoted interop platform"
@@ -89,13 +94,20 @@ fn run_locked_typed_pipeline(target: &str, compiler_variable: &str) {
 
     // Select a per-test-process value that cannot be baked into the fixed H7
     // anchor source while retaining 42 as the fixture's standalone default.
-    let expected_value = 1_000_000 + (std::process::id() % 1_000_000) as i32;
+    let base_value = 1_000_000 + (std::process::id() % 1_000_000) as i32;
+    let expected_value = base_value + if libc_archive { 2 } else { 0 };
     let provider = package.join("native/provider.o");
+    let options = if libc_archive {
+        &["-DFOL_H7_REQUIRE_LIBC", "-fno-builtin-strspn"][..]
+    } else {
+        &[]
+    };
     let output = Command::new(&gcc)
         .env_clear()
         .current_dir(&package)
         .args(["-std=gnu17", "-m64", "-fPIC", "-c"])
-        .arg(format!("-DFOL_H7_VALUE={expected_value}"))
+        .arg(format!("-DFOL_H7_VALUE={base_value}"))
+        .args(options)
         .arg("native/provider.c")
         .arg("-o")
         .arg(&provider)
@@ -111,6 +123,27 @@ fn run_locked_typed_pipeline(target: &str, compiler_variable: &str) {
         provider.is_file(),
         "GCC did not produce the selected object"
     );
+    if libc_archive {
+        let output = Command::new("ar")
+            .current_dir(&package)
+            .args(["crD", "native/libprovider.a", "native/provider.o"])
+            .output()
+            .expect("create native static provider");
+        assert!(
+            output.status.success(),
+            "archiver rejected the native object: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let build_file = package.join("build.fol");
+        let build_program = fs::read_to_string(&build_file).expect("read copied build program");
+        fs::write(
+            build_file,
+            build_program
+                .replace("native/provider.o", "native/libprovider.a")
+                .replace("provider_kind = \"object\"", "provider_kind = \"static\""),
+        )
+        .expect("select the static provider in the copied build graph");
+    }
 
     let build_root = scratch.path().join("build");
     let config = FrontendConfig {

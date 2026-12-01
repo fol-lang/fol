@@ -96,6 +96,7 @@ pub fn run_direct_compile(
         &config.input,
         &crate::roots::direct_resolver_config(frontend_config, Path::new(&config.input)),
         fol_model,
+        machine_target.pointer_width(),
         &mut diagnostics,
     ) {
         Ok(lowered) => lowered,
@@ -182,6 +183,13 @@ pub fn run_direct_compile(
 
             result.summary = summarize_emitted_artifact(&artifact);
             match artifact {
+                fol_backend::BackendArtifact::FirmwareImage { .. }
+                | fol_backend::BackendArtifact::BrowserModule { .. } => {
+                    return Err(FrontendError::new(
+                        FrontendErrorKind::Internal,
+                        "direct compilation cannot select a board or browser product",
+                    ));
+                }
                 fol_backend::BackendArtifact::RustSourceCrate { root, .. } => {
                     result.artifacts.push(FrontendArtifactSummary::new(
                         FrontendArtifactKind::EmittedRust,
@@ -428,8 +436,13 @@ pub fn run_direct_compile_with_io(
             return 1;
         }
     };
-    if let Ok(lowered) = compile_file(&config.input, &resolver_config, fol_model, &mut diagnostics)
-    {
+    if let Ok(lowered) = compile_file(
+        &config.input,
+        &resolver_config,
+        fol_model,
+        machine_target.pointer_width(),
+        &mut diagnostics,
+    ) {
         if matches!(
             config.mode,
             DirectCompileMode::EmitLowered
@@ -532,6 +545,7 @@ fn compile_file(
     file_path: &str,
     resolver_config: &ResolverConfig,
     fol_model: fol_backend::BackendFolModel,
+    pointer_width: u16,
     diagnostics: &mut DiagnosticReport,
 ) -> Result<LoweredWorkspace, ()> {
     let path = Path::new(file_path);
@@ -598,6 +612,7 @@ fn compile_file(
                     Typechecker::with_config(fol_typecheck::TypecheckConfig {
                         capability_model: crate::compile::typecheck_capability_model(fol_model),
                     })
+                    .with_pointer_width(pointer_width)
                     .check_resolved_workspace(resolved),
                 ) {
                     (proofs, Ok(typed)) => match Lowerer::new().lower_typed_workspace(typed) {

@@ -13,8 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::helpers::{
     apparent_type_id, describe_type, ensure_assignable, internal_error, is_error_shell_type,
-    merge_recoverable_effects, node_origin, observe_context, origin_for, plain_value_expr,
-    reject_recoverable_error_shell_conversion, strip_comments, unsupported_node_surface,
+    merge_recoverable_effects, node_origin, nominal_aggregate, observe_context, origin_for,
+    plain_value_expr, reject_recoverable_error_shell_conversion, strip_comments,
+    unsupported_node_surface, with_node_origin,
 };
 use super::type_node;
 use super::type_node_with_expectation;
@@ -608,7 +609,16 @@ const CONTAINER_TYPED_INTRINSICS: &[&str] = &[
     "file_write",
     "run_input",
     "child_spawn",
+    "pipe_open",
+    "child_spawn_io",
     "poll_read",
+    "file_poll_read",
+    "tcp_read_bytes",
+    "tcp_try_read_bytes",
+    "tcp_write_bytes",
+    "tcp_try_write_bytes",
+    "udp_recv_bytes",
+    "udp_send_bytes",
 ];
 
 /// Fixed (params, result) signature for a terminal/OS runtime hook, or None
@@ -620,6 +630,21 @@ fn terminal_intrinsic_signature(
 ) -> Option<(Vec<crate::CheckedTypeId>, crate::CheckedTypeId)> {
     let builtins = typed.builtin_types();
     match name {
+        "board_uart_try_read" => Some((vec![], builtins.int)),
+        "board_uart_try_write" => Some((vec![builtins.int], builtins.bool_)),
+        "board_stack_ok" => Some((vec![], builtins.bool_)),
+        "board_user_create" | "board_user_reply" => Some((vec![builtins.int; 3], builtins.bool_)),
+        "board_user_push" => Some((vec![builtins.int; 2], builtins.bool_)),
+        "board_user_run" | "board_user_event" => Some((vec![builtins.int; 2], builtins.int)),
+        "board_user_seal" | "board_user_remove" => Some((vec![builtins.int], builtins.bool_)),
+        "browser_resize" => Some((vec![builtins.int], builtins.bool_)),
+        "browser_len" | "browser_pages" => Some((vec![], builtins.int)),
+        "browser_get" => Some((vec![builtins.int; 2], builtins.int)),
+        "browser_put" => Some((vec![builtins.int; 2], builtins.bool_)),
+        "board_ticks" | "board_idle" => {
+            let ty = CheckedType::Builtin(crate::BuiltinType::Int(fol_types::IntWidth::U32));
+            typed.type_table().find(&ty).map(|id| (vec![], id))
+        }
         "write" => Some((vec![builtins.str_], builtins.str_)),
         "read_key" => Some((Vec::new(), builtins.int)),
         "raw_mode" => Some((vec![builtins.bool_], builtins.bool_)),
@@ -661,6 +686,7 @@ fn terminal_intrinsic_signature(
         "exit_process" => Some((vec![builtins.int], builtins.never)),
         "shell_out" => Some((vec![builtins.str_], builtins.str_)),
         "tcp_listen" | "tcp_connect" => Some((vec![builtins.str_], builtins.int)),
+        "tcp_connect_timeout" => Some((vec![builtins.str_, builtins.int], builtins.int)),
         "tcp_accept" | "tcp_close" => Some((vec![builtins.int], builtins.int)),
         "tcp_read" | "tcp_local_addr" => Some((vec![builtins.int], builtins.str_)),
         "tcp_write" => Some((vec![builtins.int, builtins.str_], builtins.int)),
@@ -728,7 +754,9 @@ fn terminal_intrinsic_signature(
         "chr_width" => Some((vec![builtins.char_], builtins.int)),
         "file_open" => Some((vec![builtins.str_, builtins.int], builtins.int)),
         "file_seek" => Some((vec![builtins.int, builtins.int, builtins.int], builtins.int)),
-        "file_flush" | "file_close" | "signal_trap" => Some((vec![builtins.int], builtins.int)),
+        "file_flush" | "file_sync" | "file_close" | "signal_trap" => {
+            Some((vec![builtins.int], builtins.int))
+        }
         "signal_pending" => Some((Vec::new(), builtins.int)),
         "flt_to_str_exact" => Some((vec![builtins.float], builtins.str_)),
         "bytes_equal_ct" => Some((vec![builtins.str_, builtins.str_], builtins.bool_)),
@@ -753,6 +781,10 @@ fn terminal_intrinsic_signature(
         "write_err" => Some((vec![builtins.str_], builtins.str_)),
         "write_file" => Some((vec![builtins.str_, builtins.str_], builtins.int)),
         "str_find" => Some((vec![builtins.str_, builtins.str_], builtins.int)),
+        "str_find_from" => Some((
+            vec![builtins.str_, builtins.str_, builtins.int],
+            builtins.int,
+        )),
         "str_replace" => Some((
             vec![builtins.str_, builtins.str_, builtins.str_],
             builtins.str_,
@@ -837,7 +869,7 @@ fn type_width_conversion(
         )));
     }
 
-    let widens = target.contains_range_of(source);
+    let widens = target.contains_range_of_for(source, typed.pointer_width);
     if entry.name == "widen" && !widens {
         return Err(fail(format!(
             "'{}' does not hold every '{}', so this is not a widening; use '.narrow(...)', \
@@ -938,16 +970,47 @@ fn type_terminal_intrinsic(
             "file_write" => (vec![int_, ints], int_),
             "run_input" => (vec![str_, strs, str_], strs),
             "child_spawn" => (vec![str_, strs], int_),
-            "poll_read" => (vec![ints, int_], ints),
+            "pipe_open" => (vec![], ints),
+            "child_spawn_io" => (vec![str_, strs, ints], int_),
+            "poll_read" | "file_poll_read" => (vec![ints, int_], ints),
+            "tcp_read_bytes" | "tcp_try_read_bytes" | "udp_recv_bytes" => (vec![int_, int_], ints),
+            "tcp_write_bytes" => (vec![int_, ints], int_),
+            "tcp_try_write_bytes" => (vec![int_, ints, int_], int_),
+            "udp_send_bytes" => (vec![int_, str_, ints], int_),
             other => unreachable!("container-typed intrinsic '{other}' has no signature"),
         }
     } else {
         terminal_intrinsic_signature(typed, entry.name)
             .expect("terminal intrinsic dispatch already matched the name")
     };
-    if typed.capability_model() != crate::TypecheckCapabilityModel::Std {
-        let message =
-            hosted_std_requirement(&format!(".{}(...)", entry.name), typed.capability_model());
+    use fol_intrinsics::IntrinsicCategory::{Bitwise, Device};
+    let message = match entry.category {
+        Device if fol_intrinsics::is_browser_device(entry) => (!typed.browser_wasm).then(|| {
+            format!(
+                ".{}(...) requires target = \"wasm32-unknown-unknown\"",
+                entry.name
+            )
+        }),
+        Device
+            if fol_intrinsics::is_rv64_user_device(entry)
+                && typed.target_board != Some(fol_types::TargetBoard::QemuVirtRv64) =>
+        {
+            Some(format!(
+                ".{}(...) requires board = \"qemu-virt-rv64\"",
+                entry.name
+            ))
+        }
+        Device if typed.target_board.is_none() => Some(format!(
+            ".{}(...) requires board = \"mps2-an386\" or board = \"qemu-virt-rv64\"",
+            entry.name
+        )),
+        Device | Bitwise => None,
+        _ if typed.capability_model() != crate::TypecheckCapabilityModel::Std => Some(
+            hosted_std_requirement(&format!(".{}(...)", entry.name), typed.capability_model()),
+        ),
+        _ => None,
+    };
+    if let Some(message) = message {
         return Err(match origin {
             Some(origin) => {
                 TypecheckError::with_origin(TypecheckErrorKind::Unsupported, message, origin)
@@ -1109,9 +1172,7 @@ fn type_panic_call(
     Ok(TypedExpr::value(typed.builtin_types().never).with_optional_effect(merged))
 }
 
-/// `assert(condition)` or `assert(condition, message)`. Unlike `panic` this is
-/// not a terminator: control continues when the condition holds, so the result
-/// is an ordinary value rather than `never`.
+/// An assertion checks its arguments and produces no value.
 fn type_assert_call(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
@@ -1154,7 +1215,7 @@ fn type_assert_call(
         effects.push(expr.recoverable_effect);
     }
     let merged = merge_recoverable_effects(typed, origin, "assert call", effects)?;
-    Ok(TypedExpr::value(typed.builtin_types().int).with_optional_effect(merged))
+    Ok(TypedExpr::none().with_optional_effect(merged))
 }
 
 pub(crate) fn type_keyword_intrinsic_call(
@@ -1460,6 +1521,42 @@ pub(crate) fn type_method_call(
     let origin = node_origin(resolved, node).or_else(|| node_origin(resolved, object));
     let signature =
         routine_signature_for_method(typed, method, object_type, origin.clone(), node.syntax_id())?;
+    let receiver_borrow = node
+        .syntax_id()
+        .and_then(|id| typed.method_call_target(id))
+        .and_then(|target| typed.typed_symbol(target))
+        .and_then(|target| target.receiver_type)
+        .and_then(|receiver| match typed.type_table().get(receiver) {
+            Some(CheckedType::Borrowed { mutable, .. }) => Some(*mutable),
+            _ => None,
+        });
+    if let (Some(mutable), Some(owner)) = (
+        receiver_borrow,
+        super::bindings::borrow_source_symbol(resolved, object),
+    ) {
+        if mutable && !super::helpers::symbol_allows_mutable_borrow(typed, owner) {
+            return Err(with_node_origin(
+                resolved,
+                node,
+                TypecheckErrorKind::BorrowMutability,
+                format!(
+                    "mutable receiver for '{method}' requires an owner declared with 'var[mut]'"
+                ),
+            ));
+        }
+        if let Some(conflict) = typed
+            .active_borrow_for_owner(owner)
+            .filter(|conflict| mutable || conflict.mutable)
+        {
+            return Err(with_node_origin(
+                resolved,
+                node,
+                TypecheckErrorKind::BorrowConflict,
+                format!("receiver for '{method}' conflicts with an active borrow"),
+            )
+            .with_related_origin(conflict.origin.clone(), "active borrow created here"));
+        }
+    }
     // Method syntax is value-receiver sugar: the receiver is the first value
     // passed to the routine. Record that transfer before checking the explicit
     // arguments so the same move-only binding cannot be used twice in one call.
@@ -1470,9 +1567,6 @@ pub(crate) fn type_method_call(
     // transfer consumed the receiver on the FIRST requirement call and left any
     // standard with two requirements unusable on one value.
     //
-    // A `[bor]` receiver keeps the ordinary transfer rule for now: lifting it
-    // there would only move the rejection into monomorphization, which cannot
-    // yet instantiate a generic loan parameter at all.
     let constraint_call = node
         .syntax_id()
         .is_some_and(|syntax_id| typed.is_constraint_call_site(syntax_id))
@@ -1480,7 +1574,7 @@ pub(crate) fn type_method_call(
             typed.type_table().get(object_type),
             Some(CheckedType::Borrowed { .. })
         );
-    if !constraint_call {
+    if !constraint_call && receiver_borrow.is_none() {
         super::bindings::track_value_transfer(typed, resolved, context, Some(object), object_type)?;
     }
     let (signature, arg_effect) = check_call_arguments(
@@ -2043,7 +2137,7 @@ pub(crate) fn check_call_arguments(
                     ensure_assignable(
                         typed,
                         *expected,
-                        apparent_type_id(typed, actual)?,
+                        actual,
                         format!("call to '{callee}'"),
                         origin.clone(),
                     )?;
@@ -2174,7 +2268,7 @@ pub(crate) fn check_call_arguments(
                         ensure_assignable(
                             typed,
                             element_type,
-                            apparent_type_id(typed, actual)?,
+                            actual,
                             format!("call to '{callee}'"),
                             origin.clone(),
                         )?;
@@ -2605,6 +2699,25 @@ fn infer_generic_bindings_from_argument(
     surface: String,
     origin: Option<SyntaxOrigin>,
 ) -> Result<(), TypecheckError> {
+    if let (Some((left, left_args)), Some((right, right_args))) = (
+        nominal_aggregate(typed, expected),
+        nominal_aggregate(typed, actual),
+    ) {
+        if left != right || left_args.len() != right_args.len() {
+            return ensure_assignable(typed, expected, actual, surface, origin);
+        }
+        for (&formal, &given) in left_args.iter().zip(right_args) {
+            infer_generic_bindings_from_argument(
+                typed,
+                formal,
+                given,
+                bindings,
+                surface.clone(),
+                origin.clone(),
+            )?;
+        }
+        return Ok(());
+    }
     // Nominal fast-path: if the parameter is a generic instantiation like
     // `Box[T]` and the argument is `Box[Rect]` (same base declaration), bind
     // the type parameters by unifying the arguments pairwise, BEFORE stripping
@@ -2669,7 +2782,8 @@ fn infer_generic_bindings_from_argument(
         );
     }
 
-    let expected = apparent_type_id(typed, expected)?;
+    let formal_type = expected;
+    let expected = apparent_type_id(typed, formal_type)?;
     let actual_apparent = apparent_type_id(typed, actual)?;
 
     match (
@@ -2749,7 +2863,7 @@ fn infer_generic_bindings_from_argument(
                 origin,
             ),
             (None, None) => Ok(()),
-            _ => ensure_assignable(typed, expected, actual_apparent, surface, origin),
+            _ => ensure_assignable(typed, formal_type, actual, surface, origin),
         },
         // An instantiated generic named type (`Box[T]`) is a structural
         // record/entry: recurse field-by-field so the concrete argument
@@ -2785,7 +2899,7 @@ fn infer_generic_bindings_from_argument(
                     }
                     Ok(())
                 }
-                None => ensure_assignable(typed, expected, actual_apparent, surface, origin),
+                None => ensure_assignable(typed, formal_type, actual, surface, origin),
             }
         }
         (
@@ -2822,7 +2936,7 @@ fn infer_generic_bindings_from_argument(
                     }
                     Ok(())
                 }
-                None => ensure_assignable(typed, expected, actual_apparent, surface, origin),
+                None => ensure_assignable(typed, formal_type, actual, surface, origin),
             }
         }
         (
@@ -3041,7 +3155,7 @@ fn infer_generic_bindings_from_argument(
             }
             Ok(())
         }
-        _ => ensure_assignable(typed, expected, actual_apparent, surface, origin),
+        _ => ensure_assignable(typed, formal_type, actual, surface, origin),
     }
 }
 

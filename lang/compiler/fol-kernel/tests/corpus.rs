@@ -41,6 +41,34 @@ fn a_rejected_declaration_leaves_the_environment_unchanged() {
     });
 }
 
+#[test]
+fn recursive_inductive_names_are_not_allowed_inside_indices() {
+    for (ctor, expected) in [
+        ("(Indexed (Indexed Token))", "ctor-result"),
+        (
+            "(-> (Indexed (Indexed Token)) (Indexed Token))",
+            "invalid-occurrence",
+        ),
+    ] {
+        let text = export_of_text(&format!(
+            "(axiom Token () Type) (inductive () 0 (Indexed (-> Type Type) (Indexed.mk {ctor})))"
+        ))
+        .unwrap();
+        let (mut kernel, result) = check_export(&text, Limits::default());
+        assert_eq!(result.unwrap_err().error.rule(), expected);
+        assert_eq!(kernel.env.len(), 1);
+        let name = kernel.store.name("Indexed");
+        assert!(!kernel.env.contains(name));
+    }
+
+    let control = export_of_text(
+        "(axiom Token () Type) \
+         (inductive () 0 (Indexed (-> Type Type) (Indexed.mk (-> (Indexed Token) (Indexed Token)))))",
+    )
+    .unwrap();
+    assert!(check_export(&control, Limits::default()).1.is_ok());
+}
+
 fn update_requested() -> bool {
     std::env::var("FOL_KERNEL_CORPUS_UPDATE").is_ok_and(|v| v == "1")
 }

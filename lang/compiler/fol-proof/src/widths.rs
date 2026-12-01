@@ -51,9 +51,9 @@ const fn kernel_name(w: IntWidth) -> &'static str {
     }
 }
 
-/// The model of `w`.
-pub fn width(w: IntWidth) -> Width {
-    let (lowest, highest) = w.constant_bounds();
+/// The model of `w` at `pointer_width` bits.
+pub fn width_for(w: IntWidth, pointer_width: u16) -> Width {
+    let (lowest, highest) = w.constant_bounds_for(pointer_width);
     let lo = match lowest {
         0 => 0,
         m => -((m - 1) as i128) - 1,
@@ -67,19 +67,44 @@ pub fn width(w: IntWidth) -> Width {
     }
 }
 
+/// The model of `w` at the default 64-bit pointer width.
+pub fn width(w: IntWidth) -> Width {
+    width_for(w, IntWidth::DEFAULT_POINTER_WIDTH)
+}
+
+/// Every width at `pointer_width` bits, in `IntWidth::ALL` order.
+pub fn all_for(pointer_width: u16) -> Vec<Width> {
+    IntWidth::ALL
+        .iter()
+        .map(|&w| width_for(w, pointer_width))
+        .collect()
+}
+
 /// Every width, in `IntWidth::ALL` order.
 pub fn all() -> Vec<Width> {
-    IntWidth::ALL.iter().map(|&w| width(w)).collect()
+    all_for(IntWidth::DEFAULT_POINTER_WIDTH)
+}
+
+/// The width whose kernel type is `kernel` at `pointer_width` bits.
+pub fn by_kernel_for(kernel: &str, pointer_width: u16) -> Option<Width> {
+    all_for(pointer_width)
+        .into_iter()
+        .find(|w| w.kernel == kernel)
 }
 
 /// The width whose kernel type is `kernel`.
 pub fn by_kernel(kernel: &str) -> Option<Width> {
-    all().into_iter().find(|w| w.kernel == kernel)
+    by_kernel_for(kernel, IntWidth::DEFAULT_POINTER_WIDTH)
+}
+
+/// The width whose FOL spelling is `fol` at `pointer_width` bits.
+pub fn by_fol_for(fol: &str, pointer_width: u16) -> Option<Width> {
+    all_for(pointer_width).into_iter().find(|w| w.fol == fol)
 }
 
 /// The width whose FOL spelling is `fol`.
 pub fn by_fol(fol: &str) -> Option<Width> {
-    all().into_iter().find(|w| w.fol == fol)
+    by_fol_for(fol, IntWidth::DEFAULT_POINTER_WIDTH)
 }
 
 /// `Int` literal syntax for the raw prelude reader.

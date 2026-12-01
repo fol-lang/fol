@@ -78,12 +78,12 @@ pub struct Source {
     pub instances: Vec<String>,
 }
 
-/// Every source in load order, with the width template expanded per width.
-pub fn sources() -> Vec<Source> {
+/// Every source in load order, with the width template expanded for `pointer_width`.
+pub fn sources_for(pointer_width: u16) -> Vec<Source> {
     let mut out = Vec::new();
     for &(file, text) in SOURCES {
         if file == WIDTH_TEMPLATE {
-            for w in crate::widths::all() {
+            for w in crate::widths::all_for(pointer_width) {
                 out.push(Source {
                     file: format!("{file}[{}]", w.fol),
                     stage_file: file,
@@ -106,6 +106,11 @@ pub fn sources() -> Vec<Source> {
         });
     }
     out
+}
+
+/// Every source in load order at the default 64-bit pointer width.
+pub fn sources() -> Vec<Source> {
+    sources_for(fol_types::IntWidth::DEFAULT_POINTER_WIDTH)
 }
 
 fn add_raw(e: &mut Engine, file: &str, text: &str) -> Result<(), String> {
@@ -171,9 +176,9 @@ fn register_type(e: &mut Engine, n: NameId) {
     );
 }
 
-pub fn build() -> Result<Session, String> {
-    let mut s = Session::empty();
-    for src in sources() {
+pub fn build_for(pointer_width: u16) -> Result<Session, String> {
+    let mut s = Session::empty_for(pointer_width);
+    for src in sources_for(pointer_width) {
         let (file, text) = (src.file.as_str(), src.text.as_str());
         match stage_of(src.stage_file) {
             Stage::Raw => add_raw(&mut s.engine, file, text)?,
@@ -193,4 +198,8 @@ pub fn build() -> Result<Session, String> {
     s.prelude_len = s.engine.emitted.len();
     s.records.clear();
     Ok(s)
+}
+
+pub fn build() -> Result<Session, String> {
+    build_for(fol_types::IntWidth::DEFAULT_POINTER_WIDTH)
 }

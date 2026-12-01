@@ -491,6 +491,7 @@ impl<'w> Reflector<'w> {
         }
         let shown = self.show(s, path)?;
         let mut h = crate::cache::fnv(shown.as_bytes());
+        h = crate::cache::fnv1a(&s.pointer_width().to_le_bytes(), h);
         for c in self.callees(path).to_vec() {
             let fc = self.fingerprint_in(s, &c, visiting).unwrap_or(0);
             h = crate::cache::fnv1a(c.as_bytes(), h);

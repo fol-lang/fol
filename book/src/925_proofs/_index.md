@@ -523,7 +523,11 @@ share one reflected instance.
 are cached per declaration in `.fol/build/proof/`, keyed by a fingerprint of the
 declaration and everything it mentions, including the reflected routines and,
 transitively, the routines they call, so a changed callee proves its callers'
-theorems again; a cached theorem is still re-checked by the kernel.
+theorems again. Cache replay elaborates the source statement, matches its
+declaration kind, universe parameters and kernel type, then kernel-checks the
+cached proof. Malformed or mismatched entries fall back to the source proof.
+Entries with auxiliary declarations also re-run the proof instead of importing
+names that are not bound to a source declaration.
 `--recheck` ignores the cache.
 
 | Code | Meaning |

@@ -455,10 +455,24 @@ pub(crate) fn lower_dot_intrinsic_call(
         }
         _ => [None, None],
     };
+    let strings_observed = match canonical_name {
+        "str_byte" | "str_sub" => 1,
+        "str_find_from" => 2,
+        _ => 0,
+    };
     let lowered_args = args
         .iter()
         .enumerate()
         .map(|(index, arg)| {
+            if index < strings_observed
+                && args[index + 1..]
+                    .iter()
+                    .all(|node| matches!(node, AstNode::Literal(_) | AstNode::Identifier { .. }))
+            {
+                if let Some(value) = direct_local_identifier_value(typed_package, cursor, arg) {
+                    return Ok(value);
+                }
+            }
             lower_expression_expected(
                 typed_package,
                 type_table,

@@ -358,6 +358,27 @@ fn cargo_test_targets() -> Vec<(String, String)> {
     targets
 }
 
+/// `[[test]]` target names that `cargo test` runs only when named, because
+/// they declare `test = false`.
+fn targets_off_by_default() -> BTreeSet<String> {
+    let manifest = read("Cargo.toml");
+    manifest
+        .split("[[test]]")
+        .skip(1)
+        .filter(|block| {
+            block
+                .lines()
+                .any(|line| line.trim().replace(' ', "") == "test=false")
+        })
+        .filter_map(|block| {
+            block.lines().find_map(|line| {
+                let value = line.trim().strip_prefix("name")?.trim().strip_prefix('=')?;
+                Some(value.trim().trim_matches('"').to_string())
+            })
+        })
+        .collect()
+}
+
 /// The Makefile target whose recipe runs `cargo test ... --test <name>`.
 fn make_target_running(makefile: &str, test_target: &str) -> Option<String> {
     let mut current = None;
@@ -506,15 +527,20 @@ fn every_v4_example_is_exercised_by_the_test_its_row_names() {
 fn every_v4_exercising_test_runs_under_make_verify() {
     let makefile = read("Makefile");
     let targets = cargo_test_targets();
+    let off_by_default = targets_off_by_default();
     let verify = verify_prerequisites(&makefile);
     let mut failures = Vec::new();
     for example in V4_EXAMPLES {
+        let in_workspace_test = verify.contains("test")
+            && targets
+                .iter()
+                .any(|(path, name)| path == example.file && !off_by_default.contains(name));
         match lane_for(example.file, &makefile, &targets) {
             Ok(lane) if lane != example.lane => failures.push(format!(
                 "{}: row says `make {}`, but {} runs under `make {lane}`",
                 example.path, example.lane, example.file
             )),
-            Ok(lane) if !verify.contains(&lane) => failures.push(format!(
+            Ok(lane) if !verify.contains(&lane) && !in_workspace_test => failures.push(format!(
                 "{}: `make {lane}` is not a prerequisite of `make verify`",
                 example.path
             )),
@@ -546,4 +572,9 @@ fn the_inventory_guards_detect_what_they_claim() {
         "a prefix of a name is not the name"
     );
     assert!(names_package("\"examples/v4_beta/build.fol\"", "v4_beta"));
+    let off_by_default = targets_off_by_default();
+    assert!(
+        off_by_default.contains("v4_c_sanitize") && !off_by_default.contains("v4_c_buffer"),
+        "`test = false` targets are read from Cargo.toml: {off_by_default:?}"
+    );
 }

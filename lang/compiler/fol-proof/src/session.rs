@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
-use fol_kernel::hash::FxSet;
+use fol_kernel::hash::{FxMap, FxSet};
 use fol_kernel::{ConstantKind, Declaration, ExprKind, NameId};
 
 use crate::cache::{fingerprint_decl, VerdictCache};
@@ -53,21 +53,42 @@ pub struct Session {
     pub prelude_len: usize,
 }
 
-static PRELUDE: OnceLock<Result<Session, String>> = OnceLock::new();
+static PRELUDE_64: OnceLock<Result<Session, String>> = OnceLock::new();
+static PRELUDE_32: OnceLock<Result<Session, String>> = OnceLock::new();
 
 impl Session {
-    /// A session with the prelude loaded (built once per process, then cloned).
+    /// A session with the prelude loaded for the default 64-bit pointer width.
     pub fn new() -> Result<Session, String> {
-        let p = PRELUDE.get_or_init(|| with_big_stack(crate::prelude::build));
-        p.clone()
+        Self::new_for(fol_types::IntWidth::DEFAULT_POINTER_WIDTH)
+    }
+
+    /// A session with the prelude loaded for `pointer_width` bits.
+    pub fn new_for(pointer_width: u16) -> Result<Session, String> {
+        match pointer_width {
+            64 => PRELUDE_64
+                .get_or_init(|| with_big_stack(|| crate::prelude::build_for(64)))
+                .clone(),
+            32 => PRELUDE_32
+                .get_or_init(|| with_big_stack(|| crate::prelude::build_for(32)))
+                .clone(),
+            other => with_big_stack(|| crate::prelude::build_for(other)),
+        }
     }
 
     pub fn empty() -> Session {
+        Self::empty_for(fol_types::IntWidth::DEFAULT_POINTER_WIDTH)
+    }
+
+    pub fn empty_for(pointer_width: u16) -> Session {
         Session {
-            engine: Engine::new(),
+            engine: Engine::new_for(pointer_width),
             records: BTreeMap::new(),
             prelude_len: 0,
         }
+    }
+
+    pub fn pointer_width(&self) -> u16 {
+        self.engine.pointer_width
     }
 
     /// Elaborates and kernel-checks every declaration of `m`, in order.
@@ -106,11 +127,7 @@ impl Session {
             };
             if let (DeclKind::Thm(t), Some(c)) = (&d.kind, cache.as_deref_mut()) {
                 if let Some(text) = c.lookup(&name, fp) {
-                    let saved = self.engine.clone();
-                    let replayed = self.replay_cached(&m.namespace, t, &text).is_ok();
-                    if !replayed {
-                        self.engine = saved;
-                    } else {
+                    if self.replay_cached(&m.namespace, t, &text).is_ok() {
                         record.accepted = true;
                         record.cached = true;
                         record.tactic_count = t
@@ -186,27 +203,25 @@ impl Session {
         }
     }
 
-    /// Re-adds a cached theorem from its exported declaration; the kernel re-checks it.
+    /// Binds a cached declaration to the source statement and kernel-checks its proof.
     fn replay_cached(&mut self, ns: &[String], t: &ThmDecl, text: &str) -> Result<(), String> {
-        let mut reader = fol_kernel::ExportReader::new(text);
-        let mut decls = Vec::new();
-        while let Some(item) = reader.next_declaration(&mut self.engine.k.store) {
-            let (_, decl) = item.map_err(|e| e.to_string())?;
-            decls.push(decl);
-        }
-        let expected = self.engine.decl_name(ns, &t.name.text);
-        if decls
-            .iter()
-            .filter_map(Declaration::name)
-            .all(|n| n != expected)
-        {
-            return Err("cache entry does not declare the theorem".to_string());
-        }
-        for decl in decls {
-            self.engine
-                .add_decl(decl, kernel_limits(t.opts.lim.unwrap_or(DEFAULT_FUEL)))
-                .map_err(|e| e.to_string())?;
-        }
+        let mark = self.engine.statement_checkpoint();
+        let limits = kernel_limits(t.opts.lim.unwrap_or(DEFAULT_FUEL));
+        let checked = self
+            .prepare_cached(ns, t, text, limits)
+            .and_then(|(name, decl)| {
+                self.engine
+                    .add_decl(decl, limits)
+                    .map_err(|e| e.to_string())?;
+                Ok(name)
+            });
+        let expected = match checked {
+            Ok(name) => name,
+            Err(error) => {
+                self.engine.discard_statement(mark);
+                return Err(error);
+            }
+        };
         self.engine
             .globals
             .info
@@ -218,6 +233,57 @@ impl Session {
             self.engine.globals.smp.push(expected);
         }
         Ok(())
+    }
+
+    fn prepare_cached(
+        &mut self,
+        ns: &[String],
+        t: &ThmDecl,
+        text: &str,
+        limits: fol_kernel::Limits,
+    ) -> Result<(NameId, Declaration), String> {
+        if t.opts.axm != t.proof.is_none() {
+            return Err("cache entry has an invalid source proof/axiom contract".to_string());
+        }
+        let statement = self
+            .engine
+            .elab_thm_statement(ns, t)
+            .map_err(|e| e.to_string())?;
+        let mut reader = fol_kernel::ExportReader::new(text);
+        let mut decls = Vec::new();
+        while let Some(item) = reader.next_declaration(&mut self.engine.k.store) {
+            let (_, decl) = item.map_err(|e| e.to_string())?;
+            decls.push(decl);
+        }
+        let expected = self.engine.decl_name(ns, &t.name.text);
+        let [decl] = decls.as_slice() else {
+            return Err("cache entry contains auxiliary or missing declarations".to_string());
+        };
+        let (name, level_params, ty) = match decl {
+            Declaration::Theorem {
+                name,
+                level_params,
+                ty,
+                ..
+            } if !t.opts.axm => (name, level_params, ty),
+            Declaration::Axiom {
+                name,
+                level_params,
+                ty,
+            } if t.opts.axm => (name, level_params, ty),
+            _ => return Err("cached declaration kind differs from source".to_string()),
+        };
+        if *name != expected || *level_params != statement.level_params {
+            return Err("cached name or universe parameters differ from source".to_string());
+        }
+        let same_type =
+            fol_kernel::TypeChecker::new(&mut self.engine.k.store, &self.engine.k.env, limits)
+                .is_def_eq(statement.ty, *ty)
+                .map_err(|e| e.to_string())?;
+        if !same_type {
+            return Err("cached theorem type differs from source".to_string());
+        }
+        Ok((expected, decl.clone()))
     }
 
     /// The goals before the tactic at byte `offset` inside `theorem`'s proof.
@@ -248,12 +314,41 @@ impl Session {
     }
 
     pub fn axioms_of_kernel(&self, root: NameId) -> Vec<String> {
+        self.render_axioms(self.axiom_names(root, &FxMap::default()))
+    }
+
+    pub(crate) fn axioms_of_memoized(
+        &self,
+        theorem: &str,
+        memo: &mut FxMap<NameId, Vec<NameId>>,
+    ) -> Option<Vec<String>> {
+        let root = self.records.get(theorem)?.kernel;
+        let names = self.axiom_names(root, memo);
+        let rendered = self.render_axioms(names.iter().copied());
+        memo.insert(root, names);
+        Some(rendered)
+    }
+
+    fn render_axioms(&self, names: impl IntoIterator<Item = NameId>) -> Vec<String> {
+        let mut out: Vec<_> = names
+            .into_iter()
+            .map(|name| crate::names::fol_path(&self.engine.k.store.render_name(name)))
+            .collect();
+        out.sort();
+        out
+    }
+
+    fn axiom_names(&self, root: NameId, memo: &FxMap<NameId, Vec<NameId>>) -> Vec<NameId> {
         let k = &self.engine.k;
         let mut seen = FxSet::default();
         let mut stack = vec![root];
-        let mut out = Vec::new();
+        let mut out = FxSet::default();
         while let Some(n) = stack.pop() {
             if !seen.insert(n) {
+                continue;
+            }
+            if let Some(names) = memo.get(&n) {
+                out.extend(names.iter().copied());
                 continue;
             }
             let info = match k.env.find(n) {
@@ -261,7 +356,7 @@ impl Session {
                 None => continue,
             };
             if matches!(info.kind, ConstantKind::Axiom) {
-                out.push(crate::names::fol_path(&k.store.render_name(n)));
+                out.insert(n);
             }
             let mut exprs = vec![info.ty];
             match &info.kind {
@@ -285,8 +380,7 @@ impl Session {
                 });
             }
         }
-        out.sort();
-        out
+        out.into_iter().collect()
     }
 
     /// Every declaration this session sent to the kernel, as export text.

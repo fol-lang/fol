@@ -47,6 +47,12 @@ pub struct Snapshot {
     ltrail: usize,
 }
 
+pub(crate) struct AllocationSnapshot {
+    assignments: Snapshot,
+    declarations: usize,
+    levels: usize,
+}
+
 impl MetaCtx {
     pub fn new() -> MetaCtx {
         MetaCtx::default()
@@ -145,6 +151,26 @@ impl MetaCtx {
                 self.lassign[i] = None;
             }
         }
+    }
+
+    pub(crate) fn allocation_snapshot(&self) -> AllocationSnapshot {
+        AllocationSnapshot {
+            assignments: self.snapshot(),
+            declarations: self.decls.len(),
+            levels: self.lnames.len(),
+        }
+    }
+
+    pub(crate) fn discard_since(&mut self, mark: AllocationSnapshot) {
+        self.rollback(mark.assignments);
+        for decl in self.decls.drain(mark.declarations..) {
+            self.by_fvar.remove(&decl.id);
+        }
+        for name in self.lnames.drain(mark.levels..) {
+            self.lby_name.remove(&name);
+        }
+        self.assign.truncate(mark.declarations);
+        self.lassign.truncate(mark.levels);
     }
 
     pub fn level_is_mvar_free(&self, store: &Store, l: LevelId) -> bool {

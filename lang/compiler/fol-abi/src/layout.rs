@@ -6,11 +6,11 @@
 //! compile if it disagrees, so the two are checked against each other in the
 //! consumer's own translation unit rather than trusted to match.
 //!
-//! The rules implemented are the System V AMD64 ones, which the certified
-//! Linux targets use: a scalar is aligned to its own size, a struct's
-//! alignment is the largest of its fields', each field sits at the next
-//! offset satisfying its alignment, and the struct's size is rounded up to its
-//! alignment so that an array of them stays aligned.
+//! Fixed-width scalars use natural alignment in both System V AMD64 and base
+//! AAPCS32. The latter export surface permits only these scalars and their
+//! nested records; pointer and handle layout remains specific to LP64 here.
+//! A struct takes the largest field alignment, pads each field to its
+//! alignment, and rounds its size up to the struct alignment.
 
 use crate::types::{AbiScalar, AbiType, AbiTypeId, AbiTypeTable};
 

@@ -234,6 +234,7 @@ fn render_record_definitions(table: &AbiTypeTable) -> String {
 pub fn render_header(surface: &ResolvedAbiSurface) -> String {
     let guard = include_guard(&surface.artifact);
     let table = &surface.interface.types;
+    let freestanding = surface.interface.target.supports_freestanding_c_archive();
     let mut out = String::new();
 
     out.push_str(&format!(
@@ -245,13 +246,28 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
     ));
     out.push_str(&format!("#ifndef {guard}\n#define {guard}\n\n"));
     out.push_str("#include <stdint.h>\n#include <stddef.h>\n\n");
+    if freestanding {
+        out.push_str(
+            "#if !defined(__thumb__) || !defined(__ARM_ARCH_7EM__) || defined(__ARMEB__) || defined(__ARM_PCS_VFP) || UINTPTR_MAX != UINT32_MAX\n\
+             #error FOL archive requires little-endian Thumbv7E-M with base AAPCS\n\
+             #endif\n\n",
+        );
+    }
     out.push_str("#ifdef __cplusplus\nextern \"C\" {\n#endif\n\n");
 
-    out.push_str(
-        "/* Every exported FOL routine returns this. Ordinary results travel through out\n \
+    if freestanding {
+        out.push_str(
+            "/* Results travel through caller-owned, aligned writable out parameters.\n \
+             * A FOL panic raises a CPU fault instead of returning a status. The linked\n \
+             * firmware owns exception handlers, startup and memory routines. */\n",
+        );
+    } else {
+        out.push_str(
+            "/* Every exported FOL routine returns this. Ordinary results travel through out\n \
          * parameters, so an infallible-looking function still has a panic and\n \
          * validation channel. */\n",
-    );
+        );
+    }
     out.push_str("typedef int32_t fol_status_t;\n\n");
     out.push_str(
         "/* Only 0 and 1 are valid. Imports validate. */\ntypedef uint8_t fol_bool_t;\n\n",
@@ -279,6 +295,11 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
         } else {
             value.to_string()
         };
+        let description = if freestanding && *name == "FOL_STATUS_PANIC" {
+            "Reserved here; a freestanding panic raises a CPU fault."
+        } else {
+            description
+        };
         out.push_str(&format!("/* {description} */\n#define {name} {rendered}\n"));
     }
     out.push('\n');
@@ -301,6 +322,19 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
     routines.sort_by(|left, right| left.symbol.cmp(&right.symbol));
 
     for routine in routines {
+        if routine.parameters.iter().any(|parameter| {
+            parameter.direction == fol_abi::AbiDirection::InOut
+                && matches!(
+                    table.get(parameter.type_id),
+                    Some(AbiType::OpaqueHandle { .. })
+                )
+        }) {
+            out.push_str(
+                "/* Exclusive handle loan for this call. Reentry on that handle is refused.\n\
+                 \x20* After a contained panic, the handle can only be released. Releasing a\n\
+                 \x20* poisoned handle reclaims it, returning FOL_STATUS_PANIC without outputs. */\n",
+            );
+        }
         let mut params: Vec<String> = routine
             .parameters
             .iter()

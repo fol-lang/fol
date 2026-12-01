@@ -1,6 +1,7 @@
+use crate::workspace::materialize_open_documents_overlay;
 use crate::{
-    diagnostic_to_lsp, materialize_analysis_overlay, EditorDocument, EditorError, EditorErrorKind,
-    EditorResult, EditorWorkspaceMapping,
+    diagnostic_to_lsp, EditorDocument, EditorError, EditorErrorKind, EditorResult,
+    EditorWorkspaceMapping,
 };
 use fol_diagnostics::Diagnostic;
 use fol_diagnostics::ToDiagnostic;
@@ -92,9 +93,10 @@ pub(crate) fn analysis_stage_counts() -> AnalysisStageCounts {
     }
 }
 
-pub(super) fn analyze_document_semantics(
+pub(super) fn analyze_document_semantics<'a>(
     document: &EditorDocument,
     mapping: &EditorWorkspaceMapping,
+    open_documents: impl IntoIterator<Item = &'a EditorDocument>,
 ) -> EditorResult<SemanticSnapshot> {
     #[cfg(test)]
     ANALYZE_DOCUMENT_SEMANTICS_CALLS.with(|cell| cell.set(cell.get() + 1));
@@ -131,7 +133,7 @@ pub(super) fn analyze_document_semantics(
 
     #[cfg(test)]
     MATERIALIZE_ANALYSIS_OVERLAY_CALLS.with(|cell| cell.set(cell.get() + 1));
-    let overlay = materialize_analysis_overlay(mapping, document)?;
+    let overlay = materialize_open_documents_overlay(mapping, document, open_documents)?;
     if let Some(package_root) = overlay.package_root() {
         let source_scope = overlay.artifact_source_scope().unwrap_or(package_root);
         let parser_diags = parse_directory_diagnostics(source_scope)?
@@ -223,7 +225,7 @@ pub(super) fn analyze_document_semantics(
                         .active_internal_standard_aliases
                         .clone(),
                     fol_model_scope_unresolved: mapping.fol_model_scope_unresolved,
-                    compiler_diagnostics: vec![diagnostic.clone()],
+                    compiler_diagnostics: parser_diags.into_iter().chain([diagnostic]).collect(),
                     diagnostics: lsp_diags,
                     resolved_workspace: None,
                     typed_workspace: None,

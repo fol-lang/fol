@@ -22,8 +22,27 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # `make verify`, split into lanes that run side by side. Together the lanes
+  # run every target `verify` runs, each test binary once.
   verify:
+    name: verify (${{ matrix.lane }})
     runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: checks
+            targets: fmt-check lint interop-check tree-check book-check
+          - lane: crates
+            targets: test-crates
+          - lane: editor
+            targets: test-editor
+          - lane: integration
+            targets: test-integration
+          - lane: c-boundary
+            targets: test-fol test-v4-sanitize test-interop
+          - lane: logic
+            targets: test-logic
 
     steps:
       - name: Checkout FOL
@@ -40,9 +59,10 @@ jobs:
             experimental-features = nix-command flakes
 
       - name: Cache cargo artifacts
-        uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.5
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fol
+          key: ${{ matrix.lane }}
 
       # The flake is the single toolchain source: pinned Rust, the pinned
       # tree-sitter CLI that fol-editor's build script needs, gcc for the
@@ -50,7 +70,7 @@ jobs:
       # `FOL_H7_REQUIRED` turns every interop and ABI-inspection skip into a
       # failure. This is the certified `x86_64-unknown-linux-gnu` lane, and a
       # lane that skips silently is indistinguishable from one that passed.
-      - name: Run repository verification
+      - name: Run the ${{ matrix.lane }} lane
         working-directory: fol
         env:
           FOL_H7_REQUIRED: "1"
@@ -59,5 +79,5 @@ jobs:
             rustc --version
             cargo --version
             tree-sitter --version
-            make verify
+            make ${{ matrix.targets }}
           '

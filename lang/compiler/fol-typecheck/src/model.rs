@@ -2,7 +2,10 @@ use crate::types::GenericConstraint;
 use crate::{BuiltinTypeIds, CheckedTypeId, RoutineType, TypeTable, TypecheckCapabilityModel};
 use fol_intrinsics::IntrinsicId;
 use fol_parser::ast::{AstNode, ParsedSourceUnitKind, StandardKind, SyntaxNodeId, SyntaxOrigin};
-use fol_resolver::{PackageIdentity, ReferenceKind, ScopeId, SourceUnitId, SymbolId, SymbolKind};
+use fol_resolver::{
+    MountedSymbolProvenance, PackageIdentity, ReferenceKind, ScopeId, SourceUnitId, SymbolId,
+    SymbolKind,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -280,6 +283,9 @@ struct OwnershipEvent {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypedProgram {
     capability_model: TypecheckCapabilityModel,
+    pub(crate) target_board: Option<fol_types::TargetBoard>,
+    pub(crate) browser_wasm: bool,
+    pub(crate) pointer_width: u16,
     resolved: std::sync::Arc<fol_resolver::ResolvedProgram>,
     type_table: TypeTable,
     builtins: BuiltinTypeIds,
@@ -290,6 +296,7 @@ pub struct TypedProgram {
     standards: BTreeMap<SymbolId, TypedStandard>,
     conformances: BTreeMap<SymbolId, TypedConformance>,
     apparent_type_overrides: BTreeMap<CheckedTypeId, CheckedTypeId>,
+    external_declarations: BTreeMap<SymbolId, MountedSymbolProvenance>,
     method_call_targets: BTreeMap<SyntaxNodeId, SymbolId>,
     /// Fully instantiated signatures at direct call sites. Processor boundary
     /// validation needs the concrete parameter types after generic inference,
@@ -378,12 +385,14 @@ impl TypedPackage {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypedWorkspace {
     capability_model: TypecheckCapabilityModel,
+    pointer_width: u16,
     entry_identity: PackageIdentity,
     packages: BTreeMap<PackageIdentity, TypedPackage>,
 }
 
 impl TypedWorkspace {
     pub fn single(entry_identity: PackageIdentity, entry_program: TypedProgram) -> Self {
+        let pointer_width = entry_program.pointer_width;
         let mut packages = BTreeMap::new();
         packages.insert(
             entry_identity.clone(),
@@ -391,6 +400,7 @@ impl TypedWorkspace {
         );
         Self {
             capability_model: TypecheckCapabilityModel::Std,
+            pointer_width,
             entry_identity,
             packages,
         }
@@ -398,11 +408,13 @@ impl TypedWorkspace {
 
     pub(crate) fn new(
         capability_model: TypecheckCapabilityModel,
+        pointer_width: u16,
         entry_identity: PackageIdentity,
         packages: BTreeMap<PackageIdentity, TypedPackage>,
     ) -> Self {
         Self {
             capability_model,
+            pointer_width,
             entry_identity,
             packages,
         }
@@ -410,6 +422,10 @@ impl TypedWorkspace {
 
     pub fn capability_model(&self) -> TypecheckCapabilityModel {
         self.capability_model
+    }
+
+    pub fn pointer_width(&self) -> u16 {
+        self.pointer_width
     }
 
     pub fn entry_identity(&self) -> &PackageIdentity {
@@ -1232,6 +1248,9 @@ impl TypedProgram {
 
         Self {
             capability_model,
+            target_board: None,
+            browser_wasm: false,
+            pointer_width: fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
             resolved: std::sync::Arc::new(resolved),
             type_table,
             builtins,
@@ -1242,6 +1261,7 @@ impl TypedProgram {
             standards: BTreeMap::new(),
             conformances: BTreeMap::new(),
             apparent_type_overrides: BTreeMap::new(),
+            external_declarations: BTreeMap::new(),
             active_instantiations: std::collections::BTreeSet::new(),
             method_call_targets: BTreeMap::new(),
             call_signatures: BTreeMap::new(),
@@ -1632,6 +1652,34 @@ impl TypedProgram {
     pub fn apparent_type_override(&self, type_id: CheckedTypeId) -> Option<CheckedTypeId> {
         self.apparent_type_overrides.get(&type_id).copied()
     }
+
+    pub(crate) fn intern_external_declaration(
+        &mut self,
+        provenance: MountedSymbolProvenance,
+    ) -> SymbolId {
+        if let Some((&symbol, _)) = self
+            .external_declarations
+            .iter()
+            .find(|(_, existing)| **existing == provenance)
+        {
+            return symbol;
+        }
+        let symbol = SymbolId(self.resolved.symbols.len() + self.external_declarations.len());
+        self.external_declarations.insert(symbol, provenance);
+        symbol
+    }
+
+    pub fn external_declaration(&self, symbol: SymbolId) -> Option<&MountedSymbolProvenance> {
+        self.external_declarations.get(&symbol)
+    }
+
+    pub fn declaration_origin(&self, symbol: SymbolId) -> Option<&MountedSymbolProvenance> {
+        self.external_declaration(symbol).or_else(|| {
+            self.resolved()
+                .symbol(symbol)
+                .and_then(|resolved| resolved.mounted_from.as_ref())
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1656,6 +1704,7 @@ mod tests {
         let identity = package_identity("demo");
         let workspace = TypedWorkspace::new(
             TypecheckCapabilityModel::Core,
+            fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
             identity.clone(),
             BTreeMap::new(),
         );

@@ -3,6 +3,7 @@
 use crate::{
     error::{RuntimeError, RuntimeErrorKind},
     memo::{FolMap, FolSeq, FolSet, FolVec},
+    portable_index::{checked_index, slice_bound as normalize_slice_bound},
     shell::FolOption,
     value::FolInt,
 };
@@ -14,41 +15,13 @@ use std::fmt::Display;
 /// rely on stable fixed-size layout without an extra wrapper type.
 pub type FolArray<T, const N: usize> = [T; N];
 
-fn normalize_slice_bound(bound: FolInt, len: usize) -> usize {
-    if bound < 0 {
-        let adjusted = len as FolInt + bound;
-        if adjusted < 0 {
-            0
-        } else {
-            adjusted as usize
-        }
-    } else {
-        let b = bound as usize;
-        if b > len {
-            len
-        } else {
-            b
-        }
-    }
-}
-
 fn normalize_index(index: FolInt, len: usize) -> Result<usize, RuntimeError> {
-    if index < 0 {
-        return Err(RuntimeError::new(
+    checked_index(index, len).ok_or_else(|| {
+        RuntimeError::new(
             RuntimeErrorKind::InvalidInput,
             format!("index out of bounds: the len is {len} but the index is {index}"),
-        ));
-    }
-
-    let index = index as usize;
-    if index >= len {
-        return Err(RuntimeError::new(
-            RuntimeErrorKind::InvalidInput,
-            format!("index out of bounds: the len is {len} but the index is {index}"),
-        ));
-    }
-
-    Ok(index)
+        )
+    })
 }
 
 pub fn index_array<T, const N: usize>(

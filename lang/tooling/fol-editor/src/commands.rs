@@ -700,6 +700,12 @@ fn run_tree_sitter_generate(path: &Path) -> EditorResult<()> {
         .unwrap_or_else(|error| error.into_inner());
 
     let grammar = std::fs::read_to_string(path.join(TREE_SITTER_GRAMMAR_FILE)).unwrap_or_default();
+    // The build script generated this grammar into OUT_DIR with the same CLI.
+    if cache.is_none() && grammar == fol_tree_sitter_grammar() {
+        if let Some(files) = read_generated_files(Path::new(env!("OUT_DIR"))) {
+            *cache = Some((grammar.clone(), files));
+        }
+    }
     if let Some((cached_grammar, files)) = cache.as_ref() {
         if !grammar.is_empty() && cached_grammar == &grammar && write_generated_files(files, path) {
             return Ok(());

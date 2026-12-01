@@ -241,6 +241,44 @@ const GRAPH: &str = r#"
 "#;
 
 #[test]
+fn ground_queries_bind_foreign_named_fact_tables() {
+    let columns = &[("from", INT), ("to", INT)];
+    let mut facts = ProgramBuilder::new();
+    facts.facts("other_direction", columns, ints(&[[4, 3], [3, 1]]));
+    for i in 0..5 {
+        facts.facts(&format!("table{i}"), columns, ints(&[[i, i]]));
+    }
+    facts.facts("connected", columns, ints(&[[1, 2], [2, 4]]));
+    let facts = check(&facts.finish()).expect("foreign facts check");
+    let mut s = mounted(&[("routes", graph())]);
+    let mounted_facts = s
+        .mount_logic(&["facts"], &facts, &LogicFunctions::default())
+        .expect("foreign fact tables mount");
+    assert_eq!(mounted_facts.blocks, 0);
+    let claims = r#"
+(thm reaches () () (routes::reach facts::connected 1 4) evl)
+(thm no_reverse () () (not (routes::reach facts::connected 4 1)) evl)
+(thm reaches_reversed () () (routes::reach facts::other_direction 4 1) evl)
+(thm no_forward () () (not (routes::reach facts::other_direction 1 4)) evl)
+(thm same_named_instance () () (not (routes::reach facts::connected 1 3)) evl)
+"#;
+    let result = run(&mut s, "cross_mount", claims);
+    assert_ok(&result);
+    assert_eq!(result.accepted.len(), 5);
+    for name in &result.accepted {
+        assert!(s.axioms_of(name).unwrap().is_empty());
+    }
+    s.recheck_fresh().expect("fresh kernel re-check");
+    let bad = run(
+        &mut s,
+        "cross_mount",
+        "(thm from_another_snapshot () () (routes::reach facts::other_direction 1 4) evl)",
+    );
+    assert_eq!(bad.errors.len(), 1);
+    assert!(bad.errors[0].to_string().contains("is false"));
+}
+
+#[test]
 fn reachability_ground_queries_and_transitivity() {
     let mut s = mounted(&[("g", graph())]);
     let r = run(&mut s, "graph", GRAPH);

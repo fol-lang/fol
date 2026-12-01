@@ -479,6 +479,10 @@ fn resolve_workspace_fetch(
                         .map_err(FrontendError::from)?;
                     fol_package::parse_package_build(&dependency_build)
                         .map_err(FrontendError::from)?;
+                    project_dependency_into_store(
+                        &package_store_root.join(&dependency.alias),
+                        &dependency_root,
+                    )?;
                     resolved_dependencies.push(ResolvedDependencyPackage {
                         alias: dependency.alias.clone(),
                         root: dependency_root.clone(),
@@ -566,12 +570,12 @@ fn resolve_workspace_fetch(
                     });
                     queued_roots.push(PathBuf::from(loaded.identity.canonical_root.clone()));
 
-                    let lock_key = format!(
-                        "{}@{}",
+                    let lock_key = (
+                        dependency.alias.clone(),
                         locator
                             .normalized_git_identity()
                             .unwrap_or_else(|| locator.raw.clone()),
-                        materialization.selected_revision
+                        materialization.selected_revision.clone(),
                     );
                     if seen_lock_keys.insert(lock_key) {
                         let dependency_alias = dependency.alias.clone();
@@ -955,6 +959,71 @@ mod tests {
     }
 
     #[test]
+    fn fetch_local_dependency_aliases_materialize_and_refresh() {
+        let root = temp_root("local_aliases");
+        let app = root.join("app");
+        let shared = app.join("shared");
+        fs::create_dir_all(shared.join("src")).unwrap();
+        fs::create_dir_all(app.join("src")).unwrap();
+        fs::write(shared.join("build.fol"), semantic_lib_build("shared")).unwrap();
+        fs::write(shared.join("src/lib.fol"), "var[exp] answer: int = 7;\n").unwrap();
+        fs::write(shared.join("src/obsolete.fol"), "var[exp] old: int = 1;\n").unwrap();
+        fs::write(
+            app.join("build.fol"),
+            concat!(
+            "pro[] build(): non = {\n",
+            "var build = .build();\n",
+            "build.meta({ name = \"app\", version = \"0.1.0\" });\n",
+            "build.add_dep({ alias = \"first\", source = \"loc\", target = \"shared\" });\n",
+            "build.add_dep({ alias = \"second\", source = \"loc\", target = \"shared\" });\n",
+            "var graph = build.graph();\n",
+            "graph.add_exe({ name = \"app\", root = \"src/main.fol\", fol_model = \"memo\" });\n",
+            "};\n",
+        ),
+        )
+        .unwrap();
+        fs::write(
+            app.join("src/main.fol"),
+            concat!(
+                "use first: pkg = {\"first\"};\n",
+                "fun[] main(): int = { return first::answer; };\n",
+            ),
+        )
+        .unwrap();
+        let workspace = FrontendWorkspace {
+            root: WorkspaceRoot::new(app.clone()),
+            members: vec![PackageRoot::new(app.clone())],
+            std_root_override: None,
+            package_store_root_override: Some(app.join(".fol/pkg")),
+            build_root: app.join(".fol/build"),
+            cache_root: app.join(".fol/cache"),
+            git_cache_root: app.join(".fol/cache/git"),
+            install_prefix: app.join(".fol/install"),
+        };
+        fetch_workspace(&workspace).unwrap();
+        for alias in ["first", "second"] {
+            let path = app.join(".fol/pkg").join(alias);
+            assert!(path.join("build.fol").is_file(), "missing alias {alias}");
+            assert_eq!(
+                fs::read_to_string(path.join("src/lib.fol")).unwrap(),
+                "var[exp] answer: int = 7;\n"
+            );
+        }
+        fs::write(shared.join("src/lib.fol"), "var[exp] answer: int = 9;\n").unwrap();
+        fs::remove_file(shared.join("src/obsolete.fol")).unwrap();
+        fetch_workspace(&workspace).unwrap();
+        for alias in ["first", "second"] {
+            let path = app.join(".fol/pkg").join(alias);
+            assert_eq!(
+                fs::read_to_string(path.join("src/lib.fol")).unwrap(),
+                "var[exp] answer: int = 9;\n"
+            );
+            assert!(!path.join("src/obsolete.fol").exists());
+        }
+        assert!(shared.join("build.fol").is_file());
+    }
+
+    #[test]
     fn fetch_workspace_materializes_internal_standard_dependencies_under_alias() {
         let root = temp_root("internal_standard");
         let app = root.join("app");
@@ -1087,12 +1156,14 @@ mod tests {
                     "    var build = .build();\n",
                     "    build.meta({{ name = \"app\", version = \"0.1.0\" }});\n",
                     "    build.add_dep({{ alias = \"logtiny\", source = \"git\", target = \"git+file://{}\" }});\n",
+                    "    build.add_dep({{ alias = \"logtiny_alt\", source = \"git\", target = \"git+file://{}\" }});\n",
                     "    var graph = build.graph();\n",
                     "    var app = graph.add_exe({{ name = \"app\", root = \"src/main.fol\" }});\n",
                     "    graph.install(app);\n",
                     "    graph.add_run(app);\n",
                     "}};\n",
                 ),
+                remote.display(),
                 remote.display()
             ),
         )
@@ -1116,8 +1187,37 @@ mod tests {
         assert!(root.join("fol.lock").is_file());
         let lockfile =
             fs::read_to_string(root.join("fol.lock")).expect("lockfile should be readable");
-        assert!(lockfile.contains("alias: logtiny"));
-        assert!(lockfile.contains("source: git"));
+        let parsed = fol_package::parse_package_lockfile(&lockfile).unwrap();
+        assert_eq!(parsed.entries.len(), 2);
+        let [primary, alternate] = parsed.entries.as_slice() else {
+            unreachable!()
+        };
+        assert_eq!(primary.alias, "logtiny");
+        assert_eq!(alternate.alias, "logtiny_alt");
+        assert_eq!(primary.selected_revision, alternate.selected_revision);
+        assert_eq!(primary.materialized_root, alternate.materialized_root);
+        for entry in &parsed.entries {
+            assert_eq!(
+                entry.source_kind,
+                fol_package::PackageDependencySourceKind::Git
+            );
+            assert!(root
+                .join(".fol/pkg")
+                .join(&entry.alias)
+                .join("src/lib.fol")
+                .is_file());
+        }
+        fs::rename(&remote, root.join("offline-remote")).unwrap();
+        fetch_workspace_with_config(
+            &workspace,
+            &FrontendConfig {
+                locked_fetch: true,
+                offline_fetch: true,
+                ..FrontendConfig::default()
+            },
+        )
+        .expect("locked offline fetch must resolve every alias with the upstream absent");
+        assert_eq!(fs::read_to_string(root.join("fol.lock")).unwrap(), lockfile);
         assert!(result.artifacts.iter().any(|artifact| {
             artifact.label == "lockfile" && artifact.path == Some(root.join("fol.lock"))
         }));
@@ -1147,7 +1247,10 @@ mod tests {
         git(root, &["config", "user.name", "FOL"]);
         git(root, &["config", "user.email", "fol@example.com"]);
         git(root, &["add", "."]);
-        git(root, &["commit", "-m", "init"]);
+        git(
+            root,
+            &["commit", "--no-gpg-sign", "-m", "test: seed fixture"],
+        );
     }
 
     fn git(root: &Path, args: &[&str]) {

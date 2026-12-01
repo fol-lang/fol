@@ -858,7 +858,7 @@ impl BuildBodyExecutor {
         args: &[AstNode],
         origin: Option<fol_parser::ast::SyntaxOrigin>,
     ) -> Result<Option<ExecValue>, BuildEvaluationError> {
-        let (name, root_module, fol_model, target, optimize) = match args {
+        let (name, root_module, fol_model, target, optimize, board) = match args {
             [AstNode::RecordInit { fields, .. }] => {
                 self.reject_unknown_config_fields(method, fields)?;
                 let name = self
@@ -877,7 +877,7 @@ impl BuildBodyExecutor {
                         )
                     })?;
                 let root_module = self
-                    .parse_config_value(&root_field.value, &["path", "string"])
+                    .eval_artifact_config_value(&root_field.value, &["path", "string"])?
                     .ok_or_else(|| BuildEvaluationError::new(
                         BuildEvaluationErrorKind::InvalidInput,
                         format!("{method} config is invalid: artifact 'root' must be a string path or path-like option"),
@@ -892,7 +892,7 @@ impl BuildBodyExecutor {
                     .iter()
                     .find(|f| f.name == "target")
                     .map(|f| {
-                        self.parse_config_value(&f.value, &["target", "string"])
+                        self.eval_artifact_config_value(&f.value, &["target", "string"])?
                             .ok_or_else(|| BuildEvaluationError::new(
                                 BuildEvaluationErrorKind::InvalidInput,
                                 format!("{method} config is invalid: artifact 'target' must be a target handle or string triple"),
@@ -927,23 +927,48 @@ impl BuildBodyExecutor {
                     .iter()
                     .find(|f| f.name == "optimize")
                     .map(|f| {
-                        self.parse_config_value(&f.value, &["optimize", "string"])
+                        self.eval_artifact_config_value(&f.value, &["optimize", "string"])?
                             .ok_or_else(|| BuildEvaluationError::new(
                                 BuildEvaluationErrorKind::InvalidInput,
                                 format!("{method} config is invalid: artifact 'optimize' must be an optimize handle or string mode"),
                             ))
                     })
                     .transpose()?;
-                (name, root_module, fol_model, target, optimize)
+                let board = fields
+                    .iter()
+                    .find(|f| f.name == "board")
+                    .map(|field| {
+                        let raw = self.resolve_string(&field.value).ok_or_else(|| {
+                            BuildEvaluationError::new(
+                                BuildEvaluationErrorKind::InvalidInput,
+                                "artifact 'board' must be a string",
+                            )
+                        })?;
+                        fol_types::TargetBoard::parse(&raw).ok_or_else(|| {
+                            BuildEvaluationError::new(
+                                BuildEvaluationErrorKind::InvalidInput,
+                                format!("unsupported artifact board '{raw}'"),
+                            )
+                        })
+                    })
+                    .transpose()?;
+                (name, root_module, fol_model, target, optimize, board)
             }
             [name_arg, root_arg] => {
                 let name = self
                     .resolve_string(name_arg)
                     .ok_or_else(|| self.unsupported(method))?;
                 let root_module = self
-                    .parse_config_value(root_arg, &["path", "string"])
+                    .eval_artifact_config_value(root_arg, &["path", "string"])?
                     .ok_or_else(|| self.unsupported(method))?;
-                (name, root_module, BuildArtifactFolModel::Memo, None, None)
+                (
+                    name,
+                    root_module,
+                    BuildArtifactFolModel::Memo,
+                    None,
+                    None,
+                    None,
+                )
             }
             _ => return Err(self.unsupported(method)),
         };
@@ -965,6 +990,7 @@ impl BuildBodyExecutor {
                         fol_model,
                         target: target.clone(),
                         optimize: optimize.clone(),
+                        board,
                     }),
                 });
             }

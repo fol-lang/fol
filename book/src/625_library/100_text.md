@@ -13,6 +13,7 @@ are kept apart.
 <!-- fol: fragment -->
 ```fol
 fun[exp] find(text: str, needle: str): int
+fun[exp] find_from(text: str, needle: str, start: int): int
 fun[exp] last_index_of(text: str, needle: str): int
 fun[exp] contains(text: str, needle: str): bol
 fun[exp] starts_with(text: str, prefix: str): bol

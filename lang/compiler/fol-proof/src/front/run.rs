@@ -22,6 +22,8 @@ pub struct ProofOptions {
     pub cache_path: Option<PathBuf>,
     /// Ignore cached verdicts (`--recheck`); fresh verdicts are still stored.
     pub recheck: bool,
+    /// Target pointer width in bits; falls back to `lowered` or 64 when `None`.
+    pub pointer_width: Option<u16>,
 }
 
 /// A V-family error with the file position it points at.
@@ -106,7 +108,11 @@ pub fn check(
     if input.decls.is_empty() && input.conformances.is_empty() {
         return out;
     }
-    let mut session = match Session::new() {
+    let pointer_width = opts
+        .pointer_width
+        .or_else(|| lowered.map(LoweredWorkspace::pointer_width))
+        .unwrap_or(fol_types::IntWidth::DEFAULT_POINTER_WIDTH);
+    let mut session = match Session::new_for(pointer_width) {
         Ok(s) => s,
         Err(message) => {
             let err = ProofError {
@@ -159,6 +165,7 @@ pub fn check(
         });
     };
     flush(&mut session, reflector.as_mut(), &mut out, false);
+    let mut axiom_memo = fol_kernel::hash::FxMap::default();
     for d in &input.decls {
         let decl = &d.module.decls[0];
         let theorem = matches!(decl.kind, DeclKind::Thm(_));
@@ -187,7 +194,9 @@ pub fn check(
         verdict.accepted = report.is_ok() && report.accepted.contains(&d.path);
         verdict.cached = report.cached.contains(&d.path);
         if verdict.accepted && theorem {
-            verdict.axioms = session.axioms_of(&d.path).unwrap_or_default();
+            verdict.axioms = session
+                .axioms_of_memoized(&d.path, &mut axiom_memo)
+                .unwrap_or_default();
         }
         for e in report.errors {
             out.diagnostics.push(locate(input, &d.module.file, e));
