@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-02
+
 ### <!-- 0 -->⛰️  Features
 
 - Export a real C ABI: generated headers, status and out-parameter wrappers, contained panics, opaque handles with paired destroy routines, entries with stated discriminants, versioned symbols

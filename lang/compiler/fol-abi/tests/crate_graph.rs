@@ -83,9 +83,9 @@ fn fol_abi_is_a_workspace_default_member() {
         text.contains("\"lang/compiler/fol-abi\""),
         "fol-abi is not a workspace member"
     );
-    // Section 9's primary-files note: registration only, no version change.
+    let expected = format!("version = \"{}\"", env!("CARGO_PKG_VERSION"));
     assert!(
-        text.contains("version = \"0.2.6\""),
-        "the workspace version changed; M4 registers fol-abi without touching it"
+        text.contains(&expected),
+        "workspace version does not match crate version"
     );
 }
