@@ -319,3 +319,77 @@ fn completion_in_an_unfinished_tactic_falls_back_to_declared_theorems() {
 
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn goals_and_hover_support_receiver_theorems_and_clc_completion() {
+    let source = concat!(
+        "std sized: pro = {\n",
+        "    fun size(): int;\n",
+        "    thm floor: self.size() >= 0;\n",
+        "};\n",
+        "\n",
+        "typ Box()(sized): rec = {\n",
+        "    var count: int;\n",
+        "};\n",
+        "\n",
+        "fun (Box)size(): int = {\n",
+        "    if (self.count < 0) {\n",
+        "        return 0;\n",
+        "    } else {\n",
+        "    };\n",
+        "    return self.count;\n",
+        "};\n",
+        "\n",
+        "thm (Box)sized::floor: self.size() >= 0 = prf {\n",
+        "    unf size;\n",
+        "    lia;\n",
+        "};\n",
+    );
+    let (root, uri, mut server) = server_with("proof_receiver_law", source);
+
+    let g = goals(&mut server, &uri, 19, 4).expect("goals inside receiver law proof");
+    assert!(g.theorem.ends_with("floor"), "{g:?}");
+    assert_eq!(g.goals.len(), 1, "{g:?}");
+
+    let names = completion_labels(&mut server, &uri, 19, 4);
+    assert!(
+        names
+            .iter()
+            .any(|(label, detail)| label == "clc" && detail.as_deref() == Some("tactic")),
+        "{names:?}"
+    );
+
+    let h = hover(&mut server, &uri, 17, 17);
+    assert!(
+        h.starts_with("theorem (Box)sized::floor: self.size() >= 0\n"),
+        "{h}"
+    );
+    assert!(h.contains("proved; axioms:"), "{h}");
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn formatting_v5_proof_programs_and_showcases_is_idempotent() {
+    let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+    let mut programs: Vec<_> = fs::read_dir(repo.join("test/proof/accept"))
+        .unwrap()
+        .flatten()
+        .map(|entry| entry.path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "fol"))
+        .collect();
+    programs.push(repo.join("test/apps/showcases/proven_logic/src/main.fol"));
+    programs.push(repo.join("test/apps/showcases/proven_nums/src/main.fol"));
+    programs.sort();
+    assert!(programs.len() >= 8);
+    for program in programs {
+        let source = fs::read_to_string(&program).unwrap();
+        let formatted = crate::format_document(&source);
+        assert_eq!(
+            crate::format_document(&formatted),
+            formatted,
+            "formatting {} should be idempotent",
+            program.display()
+        );
+    }
+}

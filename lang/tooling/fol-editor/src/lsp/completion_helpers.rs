@@ -444,11 +444,50 @@ pub(super) fn tactic_name_completion_items() -> Vec<EditorCompletionItem> {
         .collect()
 }
 
+fn fallback_theorem_name(line: &str) -> Option<String> {
+    let rest = line.strip_prefix("thm")?;
+    let rest = if let Some(after_open) = rest.strip_prefix('[') {
+        let (_, tail) = after_open.split_once(']')?;
+        tail.trim_start()
+    } else if rest.starts_with(char::is_whitespace) {
+        rest.trim_start()
+    } else {
+        return None;
+    };
+    let rest = if let Some(after_paren) = rest.strip_prefix('(') {
+        let mut depth = 1usize;
+        let mut end = None;
+        for (idx, ch) in after_paren.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        end = Some(idx);
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        after_paren[end? + 1..].trim_start()
+    } else {
+        rest
+    };
+    let head = rest
+        .split(|ch: char| ch == '=' || ch == '(' || ch.is_whitespace())
+        .next()
+        .unwrap_or("");
+    let head = head.split_once("::").map_or(head, |(_, name)| name);
+    let name = head.split(':').next().unwrap_or("");
+    (!name.is_empty()).then(|| name.to_string())
+}
+
 /// Theorems declared in `text`, found by scanning lines that start with `thm`.
 pub(super) fn fallback_theorem_items(text: &str) -> Vec<EditorCompletionItem> {
     crate::source_scan::mask_non_code(text)
         .lines()
-        .filter_map(|line| fallback_decl_name(line.trim(), &["thm[", "thm "]))
+        .filter_map(|line| fallback_theorem_name(line.trim()))
         .map(|name| EditorCompletionItem {
             label: name,
             kind: completion_symbol_kind(fol_resolver::SymbolKind::Theorem),
@@ -1081,5 +1120,24 @@ mod tests {
         assert_eq!(items[0].label, "helper");
         assert_eq!(items[0].detail.as_deref(), Some("routine (fallback)"));
         assert_eq!(items[1].detail.as_deref(), Some("fallback"));
+    }
+
+    #[test]
+    fn fallback_theorem_items_handles_plain_receiver_and_qualified_law_theorems() {
+        let source = concat!(
+            "thm plain_a(p: prp): p -> p = prf { fix h; qed h; };\n",
+            "thm[exp] exported_b: 1 == 1 = prf { rfl; };\n",
+            "thm (Money)total: self.cents >= 0 = prf { lia; };\n",
+            "thm (Label)short::fits: self.len() <= 8 = prf { lia; };\n",
+            "thm (Box[T])sized::floor(T)(): self.size() >= 0 = prf { lia; };\n",
+        );
+        let labels: Vec<String> = super::fallback_theorem_items(source)
+            .into_iter()
+            .map(|item| item.label)
+            .collect();
+        assert_eq!(
+            labels,
+            vec!["plain_a", "exported_b", "total", "fits", "floor"]
+        );
     }
 }

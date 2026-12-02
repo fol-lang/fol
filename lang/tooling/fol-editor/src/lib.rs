@@ -10,6 +10,7 @@ mod convert;
 mod documents;
 mod error;
 mod format;
+mod grammar;
 mod lsp;
 mod paths;
 mod positions;

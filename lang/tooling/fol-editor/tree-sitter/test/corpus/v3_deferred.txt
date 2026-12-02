@@ -71,7 +71,7 @@ fun[] deferred(fail: bol): int / int = {
                   (expr
                     (expr_atom
                       (integer_literal))))))))
-        (expr
+        (stmt
           (when_expr
             (expr
               (expr_atom

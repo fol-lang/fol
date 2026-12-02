@@ -128,6 +128,7 @@ pub(super) fn analyze_document_semantics<'a>(
             typed_workspace: None,
             c_imports: Vec::new(),
             proof_input: None,
+            proof_outcome: super::proofs::ProofOutcomeCache::new(),
         });
     }
 
@@ -161,6 +162,7 @@ pub(super) fn analyze_document_semantics<'a>(
                 typed_workspace: None,
                 c_imports: Vec::new(),
                 proof_input: None,
+                proof_outcome: super::proofs::ProofOutcomeCache::new(),
             });
         }
         if !parser_diags.is_empty() {
@@ -189,6 +191,7 @@ pub(super) fn analyze_document_semantics<'a>(
                     typed_workspace: None,
                     c_imports: Vec::new(),
                     proof_input: None,
+                    proof_outcome: super::proofs::ProofOutcomeCache::new(),
                 });
             }
         }
@@ -231,6 +234,7 @@ pub(super) fn analyze_document_semantics<'a>(
                     typed_workspace: None,
                     c_imports: Vec::new(),
                     proof_input: None,
+                    proof_outcome: super::proofs::ProofOutcomeCache::new(),
                 });
             }
         };
@@ -283,6 +287,7 @@ pub(super) fn analyze_document_semantics<'a>(
                     typed_workspace: None,
                     c_imports: Vec::new(),
                     proof_input: None,
+                    proof_outcome: super::proofs::ProofOutcomeCache::new(),
                 });
             }
         };
@@ -315,6 +320,7 @@ pub(super) fn analyze_document_semantics<'a>(
                 typed_workspace: Some(typed_workspace),
                 c_imports,
                 proof_input,
+                proof_outcome: super::proofs::ProofOutcomeCache::new(),
             }),
             Err(errors) => {
                 let diagnostics = errors
@@ -345,6 +351,7 @@ pub(super) fn analyze_document_semantics<'a>(
                     typed_workspace: None,
                     c_imports,
                     proof_input,
+                    proof_outcome: super::proofs::ProofOutcomeCache::new(),
                 })
             }
         }
@@ -370,6 +377,7 @@ pub(super) fn analyze_document_semantics<'a>(
             typed_workspace: None,
             c_imports: Vec::new(),
             proof_input: None,
+            proof_outcome: super::proofs::ProofOutcomeCache::new(),
         })
     }
 }
