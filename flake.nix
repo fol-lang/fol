@@ -142,9 +142,10 @@
         # Built with the pinned toolchain rather than nixpkgs' default rustc:
         # the interop crates require 1.89, and a package that silently used a
         # different compiler than `make verify` did would not be the same build.
+        folRust = pkgs.rust-bin.stable.${rustVersion}.minimal;
         folRustPlatform = pkgs.makeRustPlatform {
-          cargo = rustToolchain;
-          rustc = rustToolchain;
+          cargo = folRust;
+          rustc = folRust;
         };
 
         folPackage = folRustPlatform.buildRustPackage {
@@ -210,7 +211,7 @@
             # means `nix run` works without the caller assembling a toolchain.
             for binary in folc fol; do
               wrapProgram "$out/bin/$binary" \
-                --prefix PATH : "${pkgs.lib.makeBinPath [ rustToolchain pkgs.gcc ]}"
+                --prefix PATH : "${pkgs.lib.makeBinPath [ folRust pkgs.gcc ]}"
             done
           '';
 
