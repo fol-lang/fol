@@ -1,6 +1,13 @@
 {
   description = "FOL development shell";
 
+  nixConfig = {
+    extra-substituters = [ "https://cache.bresilla.com/bresilla" ];
+    extra-trusted-public-keys = [
+      "bresilla:zsecaZYIrjCJQS4AuGPmEVU5PRkiMmB/Mds3KaCzTvE="
+    ];
+  };
+
   inputs = {
     # Pinned to a release branch so the toolchain around Rust (tree-sitter,
     # mdbook, gcc) does not drift under the pinned compiler.
@@ -13,7 +20,13 @@
   };
 
   outputs = { self, nixpkgs, flake-utils, rust-overlay }:
-    flake-utils.lib.eachDefaultSystem (system:
+    let
+      systems = [
+        "x86_64-linux"
+        "aarch64-linux"
+      ];
+    in
+    flake-utils.lib.eachSystem systems (system:
       let
         pkgs = import nixpkgs {
           inherit system;
@@ -163,9 +176,9 @@
             # The interop stack is pinned by git revision rather than published
             # to crates.io, so each git source needs its own fixed-output hash.
             outputHashes = {
-              "follang-gerc-0.1.0" = "sha256-XHAQKb4T3qaQeqAmmy1XxgVIvXdNbGTDL4ZeYPaVoNY=";
-              "follang-linc-0.1.0" = "sha256-ccP8WlRkmTY13H1GWiXPYe70xkK53jDoOGg6eMb0VMk=";
-              "follang-parc-0.16.0" = "sha256-2XC1dyvnFGCUyV5ZbiirLR0l5jpru4VSwhKzFtBYnMU=";
+              "follang-gerc-0.1.0" = "sha256-gL0RSyf8uJ8cneH0p1sjcJXOVJUWlY5NFmIMoTq2XIg=";
+              "follang-linc-0.1.0" = "sha256-Nm4YTkI7HnpwZYQ6zwgByQ5hOVAQ2nBG+kJF2wKiVA4=";
+              "follang-parc-0.16.0" = "sha256-fWOZRx/Pk/Yy4/9xys5YpCCXNHG0xlm4j+PcXO/TvPs=";
             };
           };
 
@@ -201,34 +214,47 @@
             done
           '';
 
+          doInstallCheck = true;
+          installCheckPhase = ''
+            runHook preInstallCheck
+            test "$("$out/bin/folc" --version)" = "fol ${folVersion}"
+            "$out/bin/folc" --help >/dev/null
+            test "$("$out/bin/fol" self version)" = "fol ${folVersion} (toolchain manager)"
+            "$out/bin/fol" self --help >/dev/null
+            test -d "$out/bin/std"
+            test -d "$out/bin/runtime"
+            runHook postInstallCheck
+          '';
+
           meta = with pkgs.lib; {
             description = "The FOL programming language compiler and toolchain";
             homepage = "https://github.com/fol-lang/fol";
             mainProgram = "folc";
-            platforms = platforms.linux;
+            platforms = systems;
           };
         };
       in
       {
-        packages.default = folPackage;
-        packages.fol = folPackage;
+        packages = {
+          default = folPackage;
+          fol = folPackage;
+        };
 
-        # `nix run github:fol-lang/fol` compiles a FOL package; `.#fol` is the
-        # toolchain manager.
         apps.default = {
           type = "app";
           program = "${folPackage}/bin/folc";
+          meta.description = "Run the FOL compiler";
         };
         apps.folc = self.apps.${system}.default;
         apps.fol = {
           type = "app";
           program = "${folPackage}/bin/fol";
+          meta.description = "Run the FOL toolchain manager";
         };
 
-        # `nix build .#checks.<system>.package` builds the toolchain; the real
-        # gate is `make verify` inside `nix develop`, which needs a writable
-        # tree and network-free fixtures a sandboxed check cannot provide.
-        checks.package = folPackage;
+        checks = {
+          fol = folPackage;
+        };
 
         devShells.default = pkgs.mkShell {
           strictDeps = true;

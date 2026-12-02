@@ -110,14 +110,13 @@ fol.url = "git+file:///home/you/src/fol?ref=develop";
 packages.default   the toolchain: folc, fol, std/, runtime/   (= packages.fol)
 apps.default       folc                                       (= apps.folc)
 apps.fol           the toolchain manager (needs FOL_HOME; see above)
-checks.package     builds the toolchain
+checks.fol         builds and verifies the toolchain
 devShells.default  the contributor shell: rustc, tree-sitter, gcc, clang, musl
 devShells.release  the musl static-release shell
 ```
 
-Linux only for now: `meta.platforms` is `platforms.linux`, matching the
-certified lanes in `plan/FINISHED/V4_PLAN.md` section 16.3. The flake still evaluates
-on darwin so `nix flake show` works everywhere.
+Linux only (`x86_64-linux`, `aarch64-linux`), matching the certified lanes in
+`plan/FINISHED/V4_PLAN.md` section 16.3.
 
 #### What the derivation contains
 
