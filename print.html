@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-e22cdc86.js";
+            window.path_to_searchindex_js = "searchindex-44a61fd8.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-8a430c5b.js"></script>
@@ -1443,59 +1443,21 @@ and retired assets.</p>
 <p>Bundle generation is the one public Tree-sitter command that invokes the
 external <code>tree-sitter</code> CLI. The checked-in parser used by ordinary inspection
 commands remains available without that executable.</p>
-<h3 id="the-grammar-is-json"><a class="header" href="#the-grammar-is-json">The grammar is JSON</a></h3>
-<p>The grammar lives at <strong><code>tree-sitter/src/grammar.json</code></strong> and that file is the
-source of truth. There is no <code>grammar.js</code> and no JavaScript anywhere in this
-pipeline: Tree-sitter’s own input format is JSON, and the <code>.js</code> form other
-grammars use is only an authoring convenience that a JavaScript runtime converts
-into exactly this file.</p>
-<p>Nothing in FOL needs Node. Not building, not testing, not the editor, not
-consuming a generated bundle. <code>src/parser.c</code> is not checked in: <code>fol-editor</code>’s
-<code>build.rs</code> runs the pinned <code>tree-sitter generate</code> into the build’s output
-directory and compiles the result with <code>cc</code>, so the tree-sitter CLI (0.26, from
-the dev shell) is a build dependency. Regenerating by hand is JS-free too:</p>
-<pre><code class="language-text">tree-sitter generate src/grammar.json
+<h3 id="the-grammar-is-generated-from-rust"><a class="header" href="#the-grammar-is-generated-from-rust">The grammar is generated from Rust</a></h3>
+<p>The grammar rules live in <strong><code>lang/tooling/fol-editor/src/grammar.rs</code></strong> and render directly to Tree-sitter’s JSON input format (<code>tree-sitter/src/grammar.json</code>). There is no <code>grammar.js</code> and no JavaScript anywhere in this pipeline: Tree-sitter’s own input format is JSON, and <code>grammar.rs</code> constructs and serializes that JSON directly in pure Rust.</p>
+<p>Nothing in FOL needs Node. Not building, not testing, not the editor, not consuming a generated bundle. <code>src/parser.c</code> is not checked in: <code>fol-editor</code>’s <code>build.rs</code> generates <code>$OUT_DIR/src/grammar.json</code> from <code>src/grammar.rs</code>, runs the pinned <code>tree-sitter generate</code> into the build’s output directory, and compiles the result with <code>cc</code>, so the tree-sitter CLI (0.26, from the dev shell) is a build dependency. <code>tree-sitter/src/grammar.json</code> stays checked in as a synced generated artifact for editors and external Tree-sitter tooling, and tests fail if it drifts from <code>src/grammar.rs</code>. Regenerating by hand is JS-free too:</p>
+<pre><code class="language-text">FOL_GRAMMAR_UPDATE=1 cargo test -p fol-editor checked_in_grammar_json_matches_generated_output
+tree-sitter generate src/grammar.json
 </code></pre>
-<p><code>fol tool tree generate &lt;dir&gt;</code> runs exactly that inside a staging directory.</p>
+<p><code>fol tool tree generate &lt;dir&gt;</code> runs the same pipeline inside a staging directory.</p>
 <h3 id="editing-the-grammar"><a class="header" href="#editing-the-grammar">Editing the grammar</a></h3>
-<p>Rules are JSON objects. A rule such as <code>container[start:end]</code> is written as a
-<code>SEQ</code> of parts, where a referenced rule is a <code>SYMBOL</code>, a literal token is a
-<code>STRING</code>, a named child is a <code>FIELD</code>, and an optional part is a <code>CHOICE</code> with a
-<code>BLANK</code> alternative:</p>
-<pre><code class="language-json">"slice_access": {
-  "type": "PREC_LEFT",
-  "value": 4,
-  "content": {
-    "type": "SEQ",
-    "members": [
-      { "type": "FIELD", "name": "container",
-        "content": { "type": "SYMBOL", "name": "identifier" } },
-      { "type": "STRING", "value": "[" },
-      { "type": "CHOICE", "members": [
-        { "type": "FIELD", "name": "start",
-          "content": { "type": "SYMBOL", "name": "expr" } },
-        { "type": "BLANK" } ] },
-      { "type": "STRING", "value": ":" },
-      { "type": "STRING", "value": "]" }
-    ]
-  }
-}
-</code></pre>
-<p>A new rule needs two edits: the rule itself under <code>"rules"</code>, and a reference to
-it from wherever it should be reachable (<code>expr_atom</code> for an expression form).</p>
-<p>Two things about the loop are worth knowing:</p>
+<p>Rules are Rust combinator calls (<code>seq</code>, <code>choice</code>, <code>opt</code>, <code>rep</code>, <code>rep1</code>, <code>field</code>, <code>prec_left</code>, <code>prec_right</code>, <code>s</code>, <code>pat</code>, <code>sym</code>) inside <code>lang/tooling/fol-editor/src/grammar.rs</code>. A new rule needs two edits in <code>src/grammar.rs</code>: the <code>g.rule(...)</code> definition and a reference to it from wherever it should be reachable (<code>expr_atom</code> for an expression form).</p>
+<p>After editing <code>src/grammar.rs</code>:</p>
 <ol>
-<li><strong>Rebuild before generating.</strong> <code>grammar.json</code> is <code>include_str!</code>-embedded into
-the binary, so <code>fol tool tree generate</code> regenerates from the grammar the
-<em>binary</em> was built with, and writes that copy back over the file. Editing and
-generating without rebuilding first silently reverts the edit. The order is:
-edit <code>src/grammar.json</code>, <code>cargo build</code>, then generate.</li>
-<li><strong>Generation is idempotent.</strong> Running it against an unchanged grammar rewrites
-<code>grammar.json</code> byte-for-byte, so a no-op regeneration leaves a clean tree.</li>
+<li><strong>Refresh the checked-in <code>grammar.json</code></strong> with <code>FOL_GRAMMAR_UPDATE=1 cargo test -p fol-editor checked_in_grammar_json_matches_generated_output</code> (or <code>fol tool tree generate</code>).</li>
+<li><strong>Verify corpus and queries</strong> with <code>make tree-check</code>.</li>
 </ol>
-<p>A generation failure prints the conflict Tree-sitter could not resolve. Adding
-the named rule to the top-level <code>"conflicts"</code> array is usually the fix — a
-conflict listing a single rule is an array containing just that one name.</p>
+<p>A generation failure prints the conflict Tree-sitter could not resolve. Adding the named rule to <code>add_conflicts</code> in <code>src/grammar.rs</code> (or specifying precedence/associativity) resolves it.</p>
 <p>The intended consumer path is:</p>
 <ul>
 <li>generate bundle</li>
@@ -1511,8 +1473,8 @@ conflict listing a single rule is an array containing just that one name.</p>
 <tr><th>File</th><th>Purpose</th><th>Owner</th></tr>
 </thead>
 <tbody>
-<tr><td><code>tree-sitter/src/grammar.json</code></td><td>Grammar rules, precedence, conflicts</td><td>Editor/syntax maintainer</td></tr>
-<tr><td><code>queries/fol/highlights.scm</code></td><td>Highlight capture groups and query patterns</td><td>Editor/syntax maintainer</td></tr>
+<tr><td><code>src/grammar.rs</code></td><td>Grammar rules, precedence, conflicts (generates <code>tree-sitter/src/grammar.json</code>)</td><td>Editor/syntax maintainer</td></tr>
+<tr><td><code>queries/fol/highlights.base.scm</code></td><td>Highlight capture groups and query patterns (generates <code>highlights.scm</code>)</td><td>Editor/syntax maintainer</td></tr>
 <tr><td><code>queries/fol/locals.scm</code></td><td>Scope and definition tracking</td><td>Editor/syntax maintainer</td></tr>
 <tr><td><code>queries/fol/symbols.scm</code></td><td>Symbol navigation captures</td><td>Editor/syntax maintainer</td></tr>
 <tr><td><code>test/corpus/*.txt</code></td><td>Corpus programs plus their expected node trees</td><td>Editor/syntax maintainer</td></tr>
@@ -1601,6 +1563,11 @@ these tests fail until the tree-sitter files are updated to match.</p>
 <tr><td><code>v3_channels_select_mutex.txt</code></td><td>spawn, channel endpoints, multi-arm <code>select</code>, and <code>mux[T]</code> parameters</td></tr>
 <tr><td><code>v3_eventuals.txt</code></td><td>spawn plus <code>| async</code> and <code>| await</code> stages</td></tr>
 <tr><td><code>v3_lexical_boundaries.txt</code></td><td>multiline backtick/slash-block comments, exact <code>[doc]</code>, and raw single-quoted character/string boundaries</td></tr>
+<tr><td><code>v4_linear.txt</code></td><td>linear capability types and release obligations</td></tr>
+<tr><td><code>v4_c_import.txt</code></td><td>C-import handles, records, buffers, and failure routes</td></tr>
+<tr><td><code>v4_c_build.txt</code></td><td>C-import and C-export <code>build.fol</code> declarations</td></tr>
+<tr><td><code>v5_logic_proof.txt</code></td><td>relations, queries, logical clauses, ghost decls, theorems, tactics, <code>clc</code>, mutual <code>ind</code>, and loop measures</td></tr>
+<tr><td><code>v5_lawful.txt</code></td><td>lawful standards, default bodies, receiver theorems, qualified law proofs, and bounded law theorems</td></tr>
 </tbody>
 </table>
 </div>
