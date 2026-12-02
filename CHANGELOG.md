@@ -2,6 +2,13 @@
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-02
+
+### <!-- 0 -->⛰️  Features
+
+- Generate the Tree-sitter `grammar.json` directly from pure Rust (`lang/tooling/fol-editor/src/grammar.rs`) with zero JavaScript dependencies, halving parser states and compiling `parser.c` at `-O0` for fast builds
+- Complete V5 coverage in `fol-editor`: proof builtin types (`prp`, `nat`, `big`), outcome dot-intrinsics (`.ret`, `.brk`, `.rpt`), ghost entry variants, qualified/generic law theorem highlighting, cached `ProofOutcome` per snapshot, receiver/law hover and fallback completion, and expanded V5 corpus and book-snippet gates
+
 ## [0.3.0] - 2026-12-02
 
 ### <!-- 0 -->⛰️  Features

@@ -56,6 +56,7 @@ pub(crate) struct SemanticSnapshot {
     /// The proof input of the analyzed package, when it declares erased
     /// declarations; collected during analysis.
     pub(super) proof_input: Option<fol_proof::front::ProofInput>,
+    pub(super) proof_outcome: super::proofs::ProofOutcomeCache,
 }
 
 impl SemanticSnapshot {
@@ -2830,6 +2831,7 @@ mod tests {
             typed_workspace: None,
             c_imports: Vec::new(),
             proof_input: None,
+            proof_outcome: super::super::proofs::ProofOutcomeCache::new(),
         }
     }
 

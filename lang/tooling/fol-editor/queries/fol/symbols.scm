@@ -17,3 +17,5 @@
 (seg_decl name: (identifier) @symbol.namespace)
 (std_decl name: (identifier) @symbol.type)
 (use_decl name: (identifier) @symbol.namespace)
+(entry_variant (typed_binding name: (identifier) @symbol.variable))
+(log_clause label: (identifier) @symbol.variable)

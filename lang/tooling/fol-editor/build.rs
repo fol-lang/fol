@@ -1,15 +1,13 @@
-//! The parser is generated from `tree-sitter/src/grammar.json` at build time
-//! rather than committed. The generated `parser.c` is tens of megabytes and a
-//! fresh blob on every grammar edit, so only the grammar itself is tracked.
+//! Generates `grammar.json` and `parser.c` from `src/grammar.rs` and compiles the tree-sitter parser.
+
+#[allow(dead_code)]
+#[path = "src/grammar.rs"]
+mod grammar;
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// Must match `REQUIRED_TREE_SITTER_VERSION` in `src/commands.rs`; a different
-/// CLI series emits a different parser ABI.
 const REQUIRED_TREE_SITTER_VERSION: &str = "0.26";
-
-const GRAMMAR: &str = "tree-sitter/src/grammar.json";
 const CONFIG: &str = "tree-sitter.json";
 
 fn fail(message: &str) -> ! {
@@ -65,23 +63,35 @@ fn generate(root: &Path) {
     }
 }
 
+fn write_generated(to: &Path, content: &str) {
+    if let Some(parent) = to.parent() {
+        std::fs::create_dir_all(parent)
+            .unwrap_or_else(|error| fail(&format!("cannot create {}: {error}", parent.display())));
+    }
+    std::fs::write(to, content)
+        .unwrap_or_else(|error| fail(&format!("cannot write {}: {error}", to.display())));
+}
+
 fn main() {
     let out = PathBuf::from(
         std::env::var_os("OUT_DIR").unwrap_or_else(|| fail("cargo did not provide OUT_DIR")),
     );
     let staged_src = out.join("src");
 
-    // The CLI reads the grammar and its ABI config from the directory it runs in.
-    stage(Path::new(GRAMMAR), &staged_src.join("grammar.json"));
+    write_generated(
+        &staged_src.join("grammar.json"),
+        &grammar::render_grammar_json(),
+    );
     stage(&Path::new("tree-sitter").join(CONFIG), &out.join(CONFIG));
     generate(&out);
 
     cc::Build::new()
         .include(&staged_src)
         .file(staged_src.join("parser.c"))
+        .opt_level(0)
         .warnings(false)
         .compile("tree-sitter-fol");
 
-    println!("cargo:rerun-if-changed={GRAMMAR}");
+    println!("cargo:rerun-if-changed=src/grammar.rs");
     println!("cargo:rerun-if-changed=tree-sitter/{CONFIG}");
 }

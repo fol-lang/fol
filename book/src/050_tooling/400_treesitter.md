@@ -56,70 +56,29 @@ Bundle generation is the one public Tree-sitter command that invokes the
 external `tree-sitter` CLI. The checked-in parser used by ordinary inspection
 commands remains available without that executable.
 
-### The grammar is JSON
+### The grammar is generated from Rust
 
-The grammar lives at **`tree-sitter/src/grammar.json`** and that file is the
-source of truth. There is no `grammar.js` and no JavaScript anywhere in this
-pipeline: Tree-sitter's own input format is JSON, and the `.js` form other
-grammars use is only an authoring convenience that a JavaScript runtime converts
-into exactly this file.
+The grammar rules live in **`lang/tooling/fol-editor/src/grammar.rs`** and render directly to Tree-sitter's JSON input format (`tree-sitter/src/grammar.json`). There is no `grammar.js` and no JavaScript anywhere in this pipeline: Tree-sitter's own input format is JSON, and `grammar.rs` constructs and serializes that JSON directly in pure Rust.
 
-Nothing in FOL needs Node. Not building, not testing, not the editor, not
-consuming a generated bundle. `src/parser.c` is not checked in: `fol-editor`'s
-`build.rs` runs the pinned `tree-sitter generate` into the build's output
-directory and compiles the result with `cc`, so the tree-sitter CLI (0.26, from
-the dev shell) is a build dependency. Regenerating by hand is JS-free too:
+Nothing in FOL needs Node. Not building, not testing, not the editor, not consuming a generated bundle. `src/parser.c` is not checked in: `fol-editor`'s `build.rs` generates `$OUT_DIR/src/grammar.json` from `src/grammar.rs`, runs the pinned `tree-sitter generate` into the build's output directory, and compiles the result with `cc`, so the tree-sitter CLI (0.26, from the dev shell) is a build dependency. `tree-sitter/src/grammar.json` stays checked in as a synced generated artifact for editors and external Tree-sitter tooling, and tests fail if it drifts from `src/grammar.rs`. Regenerating by hand is JS-free too:
 
 ```text
+FOL_GRAMMAR_UPDATE=1 cargo test -p fol-editor checked_in_grammar_json_matches_generated_output
 tree-sitter generate src/grammar.json
 ```
 
-`fol tool tree generate <dir>` runs exactly that inside a staging directory.
+`fol tool tree generate <dir>` runs the same pipeline inside a staging directory.
 
 ### Editing the grammar
 
-Rules are JSON objects. A rule such as `container[start:end]` is written as a
-`SEQ` of parts, where a referenced rule is a `SYMBOL`, a literal token is a
-`STRING`, a named child is a `FIELD`, and an optional part is a `CHOICE` with a
-`BLANK` alternative:
+Rules are Rust combinator calls (`seq`, `choice`, `opt`, `rep`, `rep1`, `field`, `prec_left`, `prec_right`, `s`, `pat`, `sym`) inside `lang/tooling/fol-editor/src/grammar.rs`. A new rule needs two edits in `src/grammar.rs`: the `g.rule(...)` definition and a reference to it from wherever it should be reachable (`expr_atom` for an expression form).
 
-```json
-"slice_access": {
-  "type": "PREC_LEFT",
-  "value": 4,
-  "content": {
-    "type": "SEQ",
-    "members": [
-      { "type": "FIELD", "name": "container",
-        "content": { "type": "SYMBOL", "name": "identifier" } },
-      { "type": "STRING", "value": "[" },
-      { "type": "CHOICE", "members": [
-        { "type": "FIELD", "name": "start",
-          "content": { "type": "SYMBOL", "name": "expr" } },
-        { "type": "BLANK" } ] },
-      { "type": "STRING", "value": ":" },
-      { "type": "STRING", "value": "]" }
-    ]
-  }
-}
-```
+After editing `src/grammar.rs`:
 
-A new rule needs two edits: the rule itself under `"rules"`, and a reference to
-it from wherever it should be reachable (`expr_atom` for an expression form).
+1. **Refresh the checked-in `grammar.json`** with `FOL_GRAMMAR_UPDATE=1 cargo test -p fol-editor checked_in_grammar_json_matches_generated_output` (or `fol tool tree generate`).
+2. **Verify corpus and queries** with `make tree-check`.
 
-Two things about the loop are worth knowing:
-
-1. **Rebuild before generating.** `grammar.json` is `include_str!`-embedded into
-   the binary, so `fol tool tree generate` regenerates from the grammar the
-   *binary* was built with, and writes that copy back over the file. Editing and
-   generating without rebuilding first silently reverts the edit. The order is:
-   edit `src/grammar.json`, `cargo build`, then generate.
-2. **Generation is idempotent.** Running it against an unchanged grammar rewrites
-   `grammar.json` byte-for-byte, so a no-op regeneration leaves a clean tree.
-
-A generation failure prints the conflict Tree-sitter could not resolve. Adding
-the named rule to the top-level `"conflicts"` array is usually the fix — a
-conflict listing a single rule is an array containing just that one name.
+A generation failure prints the conflict Tree-sitter could not resolve. Adding the named rule to `add_conflicts` in `src/grammar.rs` (or specifying precedence/associativity) resolves it.
 
 The intended consumer path is:
 
@@ -135,8 +94,8 @@ These files are human-authored and should remain so:
 
 | File | Purpose | Owner |
 |------|---------|-------|
-| `tree-sitter/src/grammar.json` | Grammar rules, precedence, conflicts | Editor/syntax maintainer |
-| `queries/fol/highlights.scm` | Highlight capture groups and query patterns | Editor/syntax maintainer |
+| `src/grammar.rs` | Grammar rules, precedence, conflicts (generates `tree-sitter/src/grammar.json`) | Editor/syntax maintainer |
+| `queries/fol/highlights.base.scm` | Highlight capture groups and query patterns (generates `highlights.scm`) | Editor/syntax maintainer |
 | `queries/fol/locals.scm` | Scope and definition tracking | Editor/syntax maintainer |
 | `queries/fol/symbols.scm` | Symbol navigation captures | Editor/syntax maintainer |
 | `test/corpus/*.txt` | Corpus programs plus their expected node trees | Editor/syntax maintainer |
@@ -225,6 +184,11 @@ Corpus fixtures live in `tree-sitter/test/corpus/` and cover syntax families:
 | `v3_channels_select_mutex.txt` | spawn, channel endpoints, multi-arm `select`, and `mux[T]` parameters |
 | `v3_eventuals.txt` | spawn plus `\| async` and `\| await` stages |
 | `v3_lexical_boundaries.txt` | multiline backtick/slash-block comments, exact `[doc]`, and raw single-quoted character/string boundaries |
+| `v4_linear.txt` | linear capability types and release obligations |
+| `v4_c_import.txt` | C-import handles, records, buffers, and failure routes |
+| `v4_c_build.txt` | C-import and C-export `build.fol` declarations |
+| `v5_logic_proof.txt` | relations, queries, logical clauses, ghost decls, theorems, tactics, `clc`, mutual `ind`, and loop measures |
+| `v5_lawful.txt` | lawful standards, default bodies, receiver theorems, qualified law proofs, and bounded law theorems |
 
 Every file in this directory is a real Tree-sitter corpus case: the FOL source
 appears before `---`, and the exact expected node tree appears after it. A raw

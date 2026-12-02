@@ -1,7 +1,6 @@
-//! Proof support for the language server: the `fol/goals` request and the
-//! statement and axioms a theorem hover shows. Both run the proof pass of the
-//! document's package on demand, without a verdict cache.
+//! Proof support for the language server: `fol/goals` and theorem hover.
 
+use fol_parser::ast::AstNode;
 use fol_proof::front::{ProofDecl, ProofInput, ProofOptions, ProofOutcome, SourceText};
 use fol_proof::pre::DeclKind;
 
@@ -9,8 +8,38 @@ use super::semantic::SemanticSnapshot;
 use super::types::{LspProofGoal, LspProofGoals, LspProofHypothesis};
 use crate::LspPosition;
 
-/// The proof input of `resolved`, when its entry package declares any
-/// erased declaration; source files are read from disk.
+#[derive(Default)]
+pub(super) struct ProofOutcomeCache(std::sync::OnceLock<ProofOutcome>);
+
+impl std::fmt::Debug for ProofOutcomeCache {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("ProofOutcomeCache")
+            .field(&self.0.get().is_some())
+            .finish()
+    }
+}
+
+impl ProofOutcomeCache {
+    pub(super) fn new() -> Self {
+        Self(std::sync::OnceLock::new())
+    }
+
+    fn get_or_init(&self, init: impl FnOnce() -> ProofOutcome) -> &ProofOutcome {
+        self.0.get_or_init(init)
+    }
+}
+
+fn item_triggers_proof_collection(node: &AstNode) -> bool {
+    match node {
+        AstNode::Commented { node, .. } => item_triggers_proof_collection(node),
+        AstNode::StdDecl { body, .. } => body.iter().any(AstNode::is_erased_declaration),
+        AstNode::TypeDecl { contracts, .. } => !contracts.is_empty(),
+        _ => node.is_erased_declaration(),
+    }
+}
+
+/// Collects the proof input of `resolved` when its entry package declares any
+/// erased item, lawful standard, or contract claim.
 pub(super) fn collect_proof_input(
     resolved: &fol_resolver::ResolvedWorkspace,
 ) -> Option<ProofInput> {
@@ -22,7 +51,7 @@ pub(super) fn collect_proof_input(
         .any(|unit| {
             unit.items
                 .iter()
-                .any(|item| item.node.is_erased_declaration())
+                .any(|item| item_triggers_proof_collection(&item.node))
         });
     if !declares {
         return None;
@@ -32,14 +61,15 @@ pub(super) fn collect_proof_input(
 }
 
 impl SemanticSnapshot {
-    /// Checks every erased declaration, reflecting exec routines from a
-    /// fresh lowering of the typed workspace when it lowers.
-    fn run_proof_pass(&self, input: &ProofInput) -> ProofOutcome {
-        let lowered = self
-            .typed_workspace
-            .clone()
-            .and_then(|typed| fol_lower::Lowerer::new().lower_typed_workspace(typed).ok());
-        fol_proof::front::check(input, lowered.as_ref(), &ProofOptions::default())
+    /// Checks every erased declaration once per snapshot, caching the outcome.
+    fn proof_outcome(&self, input: &ProofInput) -> &ProofOutcome {
+        self.proof_outcome.get_or_init(|| {
+            let lowered = self
+                .typed_workspace
+                .clone()
+                .and_then(|typed| fol_lower::Lowerer::new().lower_typed_workspace(typed).ok());
+            fol_proof::front::check(input, lowered.as_ref(), &ProofOptions::default())
+        })
     }
 
     /// The goals before the tactic at `position` (0-based line, character
@@ -56,7 +86,7 @@ impl SemanticSnapshot {
                         matches!(d.kind, DeclKind::Thm(_)) && d.span.contains(offset)
                     })
             })?;
-        let outcome = self.run_proof_pass(input);
+        let outcome = self.proof_outcome(input);
         let goals = outcome
             .session
             .as_ref()?
@@ -86,22 +116,35 @@ impl SemanticSnapshot {
         symbol: &fol_resolver::ResolvedSymbol,
     ) -> Option<String> {
         let input = self.proof_input.as_ref()?;
-        let file = symbol.origin.as_ref()?.file.as_deref()?;
-        let decl = input.decls.iter().find(|decl| {
-            decl.module.file == file
-                && decl.module.decls.first().is_some_and(|d| {
-                    matches!(d.kind, DeclKind::Thm(_)) && d.name().text == symbol.name
-                })
-        })?;
+        let origin = symbol.origin.as_ref()?;
+        let file = origin.file.as_deref()?;
         let source = input.sources.get(file)?;
+        let offset = source.offset(origin.line, origin.column);
+        let decl = input
+            .decls
+            .iter()
+            .find(|decl| {
+                decl.module.file == file
+                    && decl.module.decls.first().is_some_and(|d| {
+                        matches!(d.kind, DeclKind::Thm(_)) && d.span.contains(offset)
+                    })
+            })
+            .or_else(|| {
+                input.decls.iter().find(|decl| {
+                    decl.module.file == file
+                        && decl.module.decls.first().is_some_and(|d| {
+                            matches!(d.kind, DeclKind::Thm(_)) && d.name().text == symbol.name
+                        })
+                })
+            })?;
         let header = theorem_header(source, decl)?;
-        let outcome = self.run_proof_pass(input);
+        let outcome = self.proof_outcome(input);
         let verdict = outcome.theorems().find(|v| v.path == decl.path);
         let status = match verdict {
             Some(v) if v.accepted && v.assumed => "assumed (`thm[axm]`)".to_string(),
             Some(v) if v.accepted && v.axioms.is_empty() => "proved; axioms: none".to_string(),
             Some(v) if v.accepted => format!("proved; axioms: {}", v.axioms.join(", ")),
-            _ => match first_error(&outcome, decl) {
+            _ => match first_error(outcome, decl) {
                 Some(message) => format!("not proved: {message}"),
                 None => "not proved".to_string(),
             },
@@ -120,13 +163,13 @@ fn first_error(outcome: &ProofOutcome, decl: &ProofDecl) -> Option<String> {
         .map(|d| d.error.to_string())
 }
 
-/// `name(params): statement` of a theorem, from its source text with
-/// layout collapsed to single spaces.
+/// Header and statement of a theorem from its source text, collapsed to single spaces.
 fn theorem_header(source: &SourceText, decl: &ProofDecl) -> Option<String> {
     let d = decl.module.decls.first()?;
-    let start = d.name().span.start as usize;
+    let start = (d.span.start as usize).min(source.text.len());
     let end = (d.span.end as usize).min(source.text.len());
-    let text = source.text.get(start..end)?;
+    let raw = source.text.get(start..end)?;
+    let text = strip_thm_head_prefix(raw);
     let colon = top_level_colon(text)?;
     let statement = &text[colon + 1..statement_end(text, colon + 1)];
     Some(format!(
@@ -134,6 +177,27 @@ fn theorem_header(source: &SourceText, decl: &ProofDecl) -> Option<String> {
         collapse_layout(&text[..colon]),
         collapse_layout(statement)
     ))
+}
+
+fn strip_thm_head_prefix(raw: &str) -> &str {
+    let rest = raw.trim_start();
+    let rest = rest.strip_prefix("thm").unwrap_or(rest).trim_start();
+    if let Some(after_open) = rest.strip_prefix('[') {
+        let mut depth = 1usize;
+        for (idx, ch) in after_open.char_indices() {
+            match ch {
+                '[' => depth += 1,
+                ']' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        return after_open[idx + 1..].trim_start();
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    rest
 }
 
 /// The byte index of the first `:` outside brackets that is not part of `::`.

@@ -40,6 +40,7 @@
 (std_decl "std" @keyword.type)
 (std_decl name: (identifier) @type.definition)
 (std_decl generics: (generic_params "(" @punctuation.bracket ")" @punctuation.bracket))
+(standard_requirement ["fun" "pro"] @keyword.function)
 (standard_requirement (identifier) @function)
 (standard_field_requirement "var" @keyword)
 (standard_field_requirement name: (identifier) @property)
@@ -100,8 +101,11 @@ __FOL_SOURCE_KIND_LINES__
 (fun_decl declaration: (plain_fun_decl name: (identifier) @function))
 (pro_decl declaration: (plain_pro_decl name: (identifier) @function))
 (fun_decl declaration: (method_decl name: (identifier) @function.method))
+(pro_decl declaration: (method_decl name: (identifier) @function.method))
 (log_decl declaration: (plain_log_decl name: (identifier) @function))
+(thm_decl standard: (identifier) @type)
 (thm_decl name: (identifier) @function)
+(thm_decl generics: (generic_params "(" @punctuation.bracket ")" @punctuation.bracket))
 (anonymous_fun_expr "fun" @keyword.function)
 (anonymous_pro_expr "pro" @keyword.function)
 (function_type kind: _ @keyword.function)
@@ -142,6 +146,9 @@ __FOL_SHELL_TYPE_LINES__
 (pointer_type "sync" @attribute)
 (record_type) @type.builtin
 (entry_type) @type.builtin
+(object_type) @type.builtin
+(entry_variant "con" @keyword)
+(entry_variant (typed_binding name: (identifier) @constant))
 (generic_type_expr base: (identifier) @type.builtin
   (#match? @type.builtin "__FOL_BUILTIN_TYPE_REGEX__"))
 (generic_type_expr base: (identifier) @type
@@ -151,6 +158,8 @@ __FOL_SHELL_TYPE_LINES__
   (#match? @type.builtin "__FOL_BUILTIN_TYPE_REGEX__"))
 (type_expr (identifier) @type
   (#not-match? @type "__FOL_BUILTIN_TYPE_REGEX__"))
+((type_expr (identifier) @type.builtin)
+  (#any-of? @type.builtin "prp" "nat" "big"))
 (type_expr (qualified_path) @type)
 (error_type "/" @operator)
 (param name: (identifier) @variable.parameter)
@@ -169,6 +178,8 @@ __FOL_SHELL_TYPE_LINES__
 (dot_intrinsic "." @operator)
 (dot_intrinsic name: (identifier) @function.builtin
   (#match? @function.builtin "__FOL_DOT_INTRINSIC_REGEX__"))
+((dot_intrinsic name: (identifier) @function.builtin)
+  (#any-of? @function.builtin "ret" "brk" "rpt"))
 (binary_expr operator: "^" @operator)
 (range_expr ".." @operator)
 (range_expr "..." @operator)
@@ -204,6 +215,7 @@ __FOL_SHELL_TYPE_LINES__
 (string_literal) @string
 (raw_string_literal) @string
 (integer_literal) @number
+(float_literal) @number
 (plain_fun_decl generics: (generic_params "(" @punctuation.bracket ")" @punctuation.bracket))
 (plain_pro_decl generics: (generic_params "(" @punctuation.bracket ")" @punctuation.bracket))
 (plain_log_decl generics: (generic_params "(" @punctuation.bracket ")" @punctuation.bracket))

@@ -6,6 +6,8 @@
 (anonymous_fun_expr) @local.scope
 (anonymous_pro_expr) @local.scope
 (thm_decl) @local.scope
+(tactic_arm) @local.scope
+(tactic_block) @local.scope
 (quantified_expr) @local.scope
 (select_arm) @local.scope
 (block) @local.scope
@@ -28,5 +30,8 @@
 (select_arm binding: (identifier) @local.definition)
 (iteration_header binding: (identifier) @local.definition)
 (tactic_binding name: (identifier) @local.definition)
+(log_clause label: (identifier) @local.definition)
+(entry_variant (typed_binding name: (identifier) @local.definition))
+(generic_param name: (identifier) @local.definition)
 
 (identifier) @local.reference

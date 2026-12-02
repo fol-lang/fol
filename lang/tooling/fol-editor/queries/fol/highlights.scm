@@ -40,6 +40,7 @@
 (std_decl "std" @keyword.type)
 (std_decl name: (identifier) @type.definition)
 (std_decl generics: (generic_params "(" @punctuation.bracket ")" @punctuation.bracket))
+(standard_requirement ["fun" "pro"] @keyword.function)
 (standard_requirement (identifier) @function)
 (standard_field_requirement "var" @keyword)
 (standard_field_requirement name: (identifier) @property)
@@ -101,8 +102,11 @@
 (fun_decl declaration: (plain_fun_decl name: (identifier) @function))
 (pro_decl declaration: (plain_pro_decl name: (identifier) @function))
 (fun_decl declaration: (method_decl name: (identifier) @function.method))
+(pro_decl declaration: (method_decl name: (identifier) @function.method))
 (log_decl declaration: (plain_log_decl name: (identifier) @function))
+(thm_decl standard: (identifier) @type)
 (thm_decl name: (identifier) @function)
+(thm_decl generics: (generic_params "(" @punctuation.bracket ")" @punctuation.bracket))
 (anonymous_fun_expr "fun" @keyword.function)
 (anonymous_pro_expr "pro" @keyword.function)
 (function_type kind: _ @keyword.function)
@@ -149,6 +153,9 @@
 (pointer_type "sync" @attribute)
 (record_type) @type.builtin
 (entry_type) @type.builtin
+(object_type) @type.builtin
+(entry_variant "con" @keyword)
+(entry_variant (typed_binding name: (identifier) @constant))
 (generic_type_expr base: (identifier) @type.builtin
   (#match? @type.builtin "^(int|flt|bol|chr|str|never|utf8|utf16|utf32|i8|i16|i32|i64|i128|arch|u8|u16|u32|u64|u128|uarch|f32|f64)$"))
 (generic_type_expr base: (identifier) @type
@@ -158,6 +165,8 @@
   (#match? @type.builtin "^(int|flt|bol|chr|str|never|utf8|utf16|utf32|i8|i16|i32|i64|i128|arch|u8|u16|u32|u64|u128|uarch|f32|f64)$"))
 (type_expr (identifier) @type
   (#not-match? @type "^(int|flt|bol|chr|str|never|utf8|utf16|utf32|i8|i16|i32|i64|i128|arch|u8|u16|u32|u64|u128|uarch|f32|f64)$"))
+((type_expr (identifier) @type.builtin)
+  (#any-of? @type.builtin "prp" "nat" "big"))
 (type_expr (qualified_path) @type)
 (error_type "/" @operator)
 (param name: (identifier) @variable.parameter)
@@ -176,6 +185,8 @@
 (dot_intrinsic "." @operator)
 (dot_intrinsic name: (identifier) @function.builtin
   (#match? @function.builtin "^(eq|nq|lt|gt|ge|le|not|len|echo|min|max|abs|sqrt|bit_and|bit_or|bit_xor|shl|shr|rotl|rotr|pop_count|clz|ctz|checked_add|checked_sub|wrapping_add|wrapping_sub|saturating_add|saturating_sub|write|read_key|raw_mode|sleep_ms|now_ms|term_cols|term_rows|int_to_str|str_sub|str_byte|byte_to_str|read_key_ms|env_var|shell|dir_list|read_file|arg_count|arg_at|write_err|write_file|str_find|str_replace|parse_int|float_to_str|int_to_flt|flt_to_int|flt_floor|flt_ceil|flt_round|chr_to_int|int_to_chr|chr_to_str|parse_flt|flt_abs|sin|cos|tan|atan2|ln|log10|exp|hypot|is_nan|is_inf|read_line|read_all|file_exists|is_file|is_dir|file_mtime|file_size|make_dir|remove_file|rename_file|copy_file|append_file|current_dir|exit_process|shell_out|asin|acos|atan|log2|tcp_listen|tcp_accept|tcp_connect|tcp_read|tcp_write|tcp_close|tcp_local_addr|str_char_len|str_char|str_char_index|str_chars|str_from_chars|str_byte_len|str_valid_utf8|chr_upper|chr_lower|str_upper|str_lower|chr_is_alpha|chr_is_digit|chr_is_space|str_trim|random_bytes|random_int|random_flt|now_ns|mono_ns|sleep_ns|time_parts|time_from_parts|read_bytes|write_bytes|dir_entries|remove_dir_all|file_is_link|read_link|permissions|set_permissions|temp_dir|home_dir|set_current_dir|env_vars|set_env_var|process_id|run_capture|run_status|flt_bits|flt_from_bits|flt_is_finite|flt_copysign|flt_rem|flt_mul_add|flt_next_after|checked_mul|wrapping_mul|saturating_mul|checked_div|tcp_set_timeout|tcp_set_nodelay|tcp_try_read|tcp_peer_addr|tcp_shutdown|udp_bind|udp_send_to|udp_recv_from|dns_resolve|cpu_count|thread_yield|thread_id|atomic_new|atomic_load|atomic_store|atomic_add|atomic_cas|bytes_equal_ct|hash_bytes|backtrace|type_name|size_of|str_from_bytes|str_bytes|bytes_valid_utf8|str_width|chr_width|file_open|file_read|file_write|file_seek|file_flush|file_close|run_input|signal_trap|signal_pending|flt_to_str_exact|utf8_prefix_len|str_normalize|str_is_normalized|os_error|os_error_kind|tz_offset_sec|realpath|temp_file|file_lock|file_unlock|make_symlink|unset_env_var|arg_program|child_spawn|child_pid|child_try_wait|child_wait|child_kill|poll_read|bit_not|widen|narrow|pipe_open|child_spawn_io|tcp_read_bytes|tcp_try_read_bytes|tcp_write_bytes|udp_recv_bytes|udp_send_bytes|board_uart_try_read|board_uart_try_write|board_ticks|board_stack_ok|board_idle|board_user_create|board_user_push|board_user_seal|board_user_run|board_user_event|board_user_reply|board_user_remove|browser_resize|browser_len|browser_pages|browser_get|browser_put|tcp_try_write_bytes|tcp_connect_timeout|file_poll_read|file_sync|str_find_from)$"))
+((dot_intrinsic name: (identifier) @function.builtin)
+  (#any-of? @function.builtin "ret" "brk" "rpt"))
 (binary_expr operator: "^" @operator)
 (range_expr ".." @operator)
 (range_expr "..." @operator)
@@ -211,6 +222,7 @@
 (string_literal) @string
 (raw_string_literal) @string
 (integer_literal) @number
+(float_literal) @number
 (plain_fun_decl generics: (generic_params "(" @punctuation.bracket ")" @punctuation.bracket))
 (plain_pro_decl generics: (generic_params "(" @punctuation.bracket ")" @punctuation.bracket))
 (plain_log_decl generics: (generic_params "(" @punctuation.bracket ")" @punctuation.bracket))

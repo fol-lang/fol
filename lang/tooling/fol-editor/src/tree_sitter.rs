@@ -89,9 +89,8 @@ unsafe extern "C" {
     fn tree_sitter_fol() -> *const tree_sitter::ffi::TSLanguage;
 }
 
-/// The grammar itself. Tree-sitter's input is JSON; the `grammar.js` authoring
-/// form is gone, so nothing here needs a JavaScript runtime.
-const GRAMMAR_SOURCE: &str = include_str!("../tree-sitter/src/grammar.json");
+#[cfg(test)]
+const CHECKED_IN_GRAMMAR_SOURCE: &str = include_str!("../tree-sitter/src/grammar.json");
 const TREE_SITTER_CONFIG: &str = include_str!("../tree-sitter/tree-sitter.json");
 const HIGHLIGHTS_QUERY_BASE: &str = include_str!("../queries/fol/highlights.base.scm");
 #[cfg(test)]
@@ -118,11 +117,14 @@ const CORPUS_V5_LOGIC_PROOF: &str = include_str!("../tree-sitter/test/corpus/v5_
 const CORPUS_V5_LAWFUL: &str = include_str!("../tree-sitter/test/corpus/v5_lawful.txt");
 const SHOWCASE_FIXTURE: &str =
     include_str!("../../../../test/apps/showcases/full_v1_showcase/app/main.fol");
+static GENERATED_GRAMMAR_SOURCE: OnceLock<String> = OnceLock::new();
 static GENERATED_HIGHLIGHTS_QUERY: OnceLock<String> = OnceLock::new();
 static QUERY_SNAPSHOTS: OnceLock<[TreeSitterQuerySnapshot; 3]> = OnceLock::new();
 
 pub fn fol_tree_sitter_grammar() -> &'static str {
-    GRAMMAR_SOURCE
+    GENERATED_GRAMMAR_SOURCE
+        .get_or_init(crate::grammar::render_grammar_json)
+        .as_str()
 }
 
 pub fn fol_tree_sitter_config() -> &'static str {
@@ -407,7 +409,8 @@ mod tests {
         execute_fol_tree_sitter_parse, execute_fol_tree_sitter_query, fol_tree_sitter_config,
         fol_tree_sitter_corpus, fol_tree_sitter_grammar, fol_tree_sitter_highlights_query,
         fol_tree_sitter_locals_query, fol_tree_sitter_query_snapshots,
-        fol_tree_sitter_symbols_query, CHECKED_IN_HIGHLIGHTS_QUERY, HIGHLIGHTS_QUERY_BASE,
+        fol_tree_sitter_symbols_query, CHECKED_IN_GRAMMAR_SOURCE, CHECKED_IN_HIGHLIGHTS_QUERY,
+        HIGHLIGHTS_QUERY_BASE,
     };
     use fol_lexer::token::buildin::{
         CONTROL_KEYWORDS, DECLARATION_KEYWORDS, DIAGNOSTIC_KEYWORDS, LITERAL_KEYWORDS,
@@ -766,6 +769,7 @@ mod tests {
             payloads(&rules["std_decl"], "STRING", "value").contains("std"),
             "a standard declaration starts with the `std` keyword"
         );
+        let expr_aliases = payloads(&rules["expr"], "ALIAS", "value");
         for needle in [
             "source_kind",
             "decl_modifiers",
@@ -796,7 +800,7 @@ mod tests {
             "do_expr",
         ] {
             assert!(
-                rules.contains_key(needle),
+                rules.contains_key(needle) || expr_aliases.contains(needle),
                 "missing v1 grammar rule: {needle}"
             );
         }
@@ -814,8 +818,7 @@ mod tests {
             !grammar["extras"].as_array().unwrap().is_empty(),
             "extras carry whitespace and comments"
         );
-        // A routine header admits an optional `/ ErrorType`.
-        assert!(payloads(&rules["plain_fun_decl"], "SYMBOL", "name").contains("error_type"));
+        assert!(visible_symbols(rules, &rules["plain_fun_decl"]).contains("error_type"));
         for rule in ["field_access", "boolean_literal"] {
             assert!(rules.contains_key(rule), "missing rule: {rule}");
         }
@@ -903,11 +906,50 @@ mod tests {
     }
 
     #[test]
-    fn checked_in_highlight_query_matches_generated_output() {
+    fn grammar_registries_match_compiler_metadata() {
         assert_eq!(
-            CHECKED_IN_HIGHLIGHTS_QUERY,
-            fol_tree_sitter_highlights_query()
+            crate::grammar::SOURCE_KIND_NAMES,
+            fol_typecheck::editor_source_kind_names()
         );
+        assert_eq!(
+            crate::grammar::CONTAINER_TYPE_NAMES,
+            fol_typecheck::editor_container_type_names()
+        );
+        assert_eq!(
+            crate::grammar::SHELL_TYPE_NAMES,
+            fol_typecheck::editor_shell_type_names()
+        );
+    }
+
+    #[test]
+    fn checked_in_grammar_json_matches_generated_output() {
+        let generated = fol_tree_sitter_grammar();
+        if std::env::var_os("FOL_GRAMMAR_UPDATE").is_some() {
+            let target = Path::new(env!("CARGO_MANIFEST_DIR")).join("tree-sitter/src/grammar.json");
+            std::fs::write(&target, generated).expect("grammar.json should be written");
+            return;
+        }
+        assert_eq!(
+            CHECKED_IN_GRAMMAR_SOURCE, generated,
+            "tree-sitter/src/grammar.json is out of sync with src/grammar.rs; rerun with FOL_GRAMMAR_UPDATE=1"
+        );
+    }
+
+    #[test]
+    fn checked_in_highlight_query_matches_generated_output() {
+        let generated = fol_tree_sitter_highlights_query();
+        if std::env::var_os("FOL_HIGHLIGHTS_UPDATE").is_some() {
+            let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+            std::fs::write(root.join("queries/fol/highlights.scm"), generated)
+                .expect("queries/fol/highlights.scm should be written");
+            std::fs::write(
+                root.join("tree-sitter/queries/fol/highlights.scm"),
+                generated,
+            )
+            .expect("tree-sitter/queries/fol/highlights.scm should be written");
+            return;
+        }
+        assert_eq!(CHECKED_IN_HIGHLIGHTS_QUERY, generated);
     }
 
     /// The tree-sitter bundle's copy is what editors load. A capture added to
@@ -915,9 +957,13 @@ mod tests {
     /// the bundle is regenerated, so it must match the generator too.
     #[test]
     fn bundled_highlight_query_matches_generated_output() {
+        let generated = fol_tree_sitter_highlights_query();
+        if std::env::var_os("FOL_HIGHLIGHTS_UPDATE").is_some() {
+            return;
+        }
         assert_eq!(
             include_str!("../tree-sitter/queries/fol/highlights.scm"),
-            fol_tree_sitter_highlights_query()
+            generated
         );
     }
 
@@ -2791,5 +2837,132 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
+    }
+
+    #[test]
+    fn dedicated_v5_corpus_cases_parse_without_error_nodes() {
+        for (name, cases) in [("v5_logic_proof", 9), ("v5_lawful", 3)] {
+            let case = fol_tree_sitter_corpus()
+                .iter()
+                .find(|case| case.name == name)
+                .unwrap_or_else(|| panic!("missing dedicated V5 corpus '{name}'"));
+            let programs = corpus_programs(case.source);
+            assert_eq!(programs.len(), cases, "V5 corpus '{name}' case count");
+            for program in programs {
+                let parse = execute_fol_tree_sitter_parse(&program)
+                    .expect("native generated parser should load");
+                assert!(
+                    !parse.has_error(),
+                    "V5 corpus '{name}' should parse without ERROR or MISSING nodes:\n{program}\n{parse:#?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn v5_proof_book_snippets_and_acceptance_sources_parse_without_error_nodes() {
+        let repo = repo_root();
+        let mut snippets = Vec::new();
+        for chapter in [
+            "book/src/925_proofs/_index.md",
+            "book/src/500_items/200_routines/400_logicals.md",
+        ] {
+            let text = std::fs::read_to_string(repo.join(chapter))
+                .unwrap_or_else(|e| panic!("failed to read '{chapter}': {e}"));
+            let mut in_fol = false;
+            let mut current = String::new();
+            let mut index = 0usize;
+            for line in text.lines() {
+                if !in_fol && line.trim() == "```fol" {
+                    in_fol = true;
+                    current.clear();
+                    index += 1;
+                } else if in_fol && line.trim() == "```" {
+                    in_fol = false;
+                    snippets.push((format!("{chapter}#{index}"), current.clone()));
+                } else if in_fol {
+                    current.push_str(line);
+                    current.push('\n');
+                }
+            }
+        }
+        assert!(
+            snippets.len() >= 25,
+            "expected at least 25 V5 book snippets, found {}",
+            snippets.len()
+        );
+        for (label, source) in snippets {
+            let parse = execute_fol_tree_sitter_parse(&source)
+                .expect("native generated parser should load");
+            assert!(
+                !parse.has_error(),
+                "V5 book snippet '{label}' should parse without ERROR or MISSING nodes:\n{source}\n{parse:#?}"
+            );
+        }
+
+        let mut sources = BTreeSet::new();
+        for dir in ["test/proof/accept", "test/logic/accept"] {
+            collect_fol_sources(&repo.join(dir), &mut sources);
+        }
+        assert!(sources.len() >= 10);
+        for path in sources {
+            let source = std::fs::read_to_string(&path).expect("V5 source should read");
+            let parse = execute_fol_tree_sitter_parse(&source)
+                .expect("native generated parser should load");
+            assert!(
+                !parse.has_error(),
+                "V5 source '{}' should parse without ERROR or MISSING nodes:\n{parse:#?}",
+                path.display()
+            );
+        }
+    }
+
+    #[test]
+    fn v5_highlights_cover_proof_types_outcomes_variants_and_lawful_theorems() {
+        let source = concat!(
+            "typ[gho] lst(T): ent = {\n",
+            "    con nil;\n",
+            "    con cons(head: T, tail: lst[T]);\n",
+            "};\n",
+            "std ord_like(T): pro = {\n",
+            "    fun le(other: T): bol;\n",
+            "    thm refl: self.le(self);\n",
+            "};\n",
+            "pro (Num)bump(): flt = {\n",
+            "    return 3.14;\n",
+            "};\n",
+            "thm (Num)ord_like::refl(n: nat, k: big, p: prp): .ret(n) or .brk(k) or .rpt(k, 1) = prf {\n",
+            "    clc n <= n, k == k;\n",
+            "};\n",
+        );
+        let result = execute_fol_tree_sitter_query(source, fol_tree_sitter_highlights_query())
+            .expect("highlight query should execute");
+        assert!(!result.parse.has_error(), "{:#?}", result.parse);
+        for (capture, text) in [
+            ("keyword", "con"),
+            ("constant", "nil"),
+            ("constant", "cons"),
+            ("keyword.function", "fun"),
+            ("function.method", "bump"),
+            ("number", "3.14"),
+            ("type", "ord_like"),
+            ("function", "refl"),
+            ("type.builtin", "nat"),
+            ("type.builtin", "big"),
+            ("type.builtin", "prp"),
+            ("function.builtin", "ret"),
+            ("function.builtin", "brk"),
+            ("function.builtin", "rpt"),
+            ("keyword", "clc"),
+        ] {
+            assert!(
+                result
+                    .captures
+                    .iter()
+                    .any(|c| c.name == capture && c.text == text),
+                "missing @{capture} for '{text}': {:#?}",
+                result.captures
+            );
+        }
     }
 }

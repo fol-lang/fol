@@ -116,7 +116,7 @@ fun[] classify(value: int, maybe: opt[int]): int = {
                       (expr
                         (expr_atom
                           (integer_literal))))))))))
-        (expr
+        (stmt
           (when_expr
             (expr
               (expr_atom

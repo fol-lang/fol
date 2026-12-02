@@ -283,7 +283,7 @@ fun demo(flag: bol, items: seq[int]): int = {
                       (expr
                         (expr_atom
                           (integer_literal))))))))))
-        (expr
+        (stmt
           (loop_expr
             (expr
               (expr_atom
