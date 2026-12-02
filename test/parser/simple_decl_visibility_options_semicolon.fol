@@ -1,6 +1,6 @@
-std[export;] geometry: pro = {
+std[exp;] geometry: pro = {
     fun area(side: int): int;
 };
 
-def[export;] mark: blk[];
-seg[export;] core: mod = { };
+def[exp;] mark: blk[];
+seg[exp;] core: mod = { };

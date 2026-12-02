@@ -50,18 +50,47 @@ fun[] main(): int = {
 
 ## What can own a `fin` value
 
-A finalizer runs only for a value that a binding, a parameter or a `dfr`/`edf`
-capture owns directly. A `fin` value nested inside another value — a record
-field, a `vec`/`arr`/`seq` element, a `set`/`map` member, an `opt` or `err`
-payload — has no such owner, so nothing would ever call its finalizer. The
-compiler rejects those positions instead of skipping the cleanup silently:
+A finalizer runs for a value that a binding, a parameter or a `dfr`/`edf`
+capture owns — directly, or through a record field. A record names what it
+holds, so at scope exit its owner walks the field path and runs each contained
+finalizer, deepest field first:
 
 ```fol
-var handles: vec[File] = { { descriptor = 3 } };
-// rejected: a nested 'fin' value would never be finalized
+typ Pair: rec = { left: File, right: File };
+
+var pair: Pair = { left = { descriptor = 1 }, right = { descriptor = 2 } };
+// at scope exit: right is finalized, then left
 ```
 
-Give each `fin` value its own binding and transfer it with `[mov]`.
+Ownership still decides who finalizes. Moving the holder moves the duty with it,
+so the receiving routine releases the fields at *its* scope exit and the
+original owner does not.
+
+A container finalizes what it holds too. It has no field name for each value,
+so at scope exit it hands out its elements one by one instead:
+
+```fol
+var pool: vec[File] = { { descriptor = 1 }, { descriptor = 2 } };
+// at scope exit: every element is finalized, in order
+```
+
+That covers `vec`/`arr`/`seq` elements, `set` members, `map` keys and values,
+and `opt`/`err` payloads — including a container reached through a record field.
+
+What is still refused is a `fin` value buried *below* one of those positions:
+inside a container's element, an entry variant, or a generic argument. Reaching
+those would need a field walk per element at scope exit, which the compiler
+cannot emit, so the program is rejected rather than skipping the cleanup:
+
+```fol
+typ Holder: rec = { file: File };
+
+var many: vec[Holder] = { { file = { descriptor = 3 } } };
+// rejected: the 'fin' value sits below the element, out of reach
+```
+
+Hold such a value directly, or give it its own binding and transfer it with
+`[mov]`.
 
 ## Early finalization
 

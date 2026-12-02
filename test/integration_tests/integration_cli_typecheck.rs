@@ -422,7 +422,7 @@ fn test_cli_typecheck_accepts_blueprint_and_extended_standards_for_m2() {
     assert!(
         !stdout.contains("blueprint standards are planned for a future release")
             && !stdout.contains("extended standards are planned for a future release"),
-        "Blueprint and extended standards are now supported in V2"
+        "Blueprint and extended standards are now supported"
     );
 
     fs::remove_dir_all(&temp_root).ok();
@@ -858,8 +858,7 @@ fn test_cli_json_typecheck_nil_shell_errors_keep_exact_locations() {
     );
     assert!(
         first["message"].as_str().is_some_and(|message| {
-            message
-                .contains("nil literals require an expected opt[...] or err[...] shell type in V1")
+            message.contains("nil literals require an expected opt[...] or err[...] shell type")
         }),
         "CLI JSON diagnostics should preserve the nil shell message"
     );

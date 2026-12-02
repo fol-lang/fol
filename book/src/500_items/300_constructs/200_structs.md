@@ -30,6 +30,7 @@ objects with hidden behavior, inheritance, or class-owned method bodies. If a
 record has operations associated with it, those operations are still declared
 as ordinary receiver-qualified routines outside the record body.
 
+<!-- fol: design -->
 ```fol
 typ computer: rec = {
     brand: str;
@@ -79,6 +80,25 @@ typ aUnion: ent = {
     var BLUE, RED, BLACK, WHITE: int[8] = {..3}
 }
 ```
+
+#### ABI discriminants
+
+A variant is numbered by its declaration position, which is fine inside FOL and
+cannot be promised to anyone outside it: inserting a variant renumbers every
+later one. An entry that crosses the C boundary states each tag instead.
+```
+typ[exp] Lookup: ent = {
+    con[tag = 4] MISSING;
+    con[tag = 1] FOUND;
+    con[tag = 9] DENIED;
+};
+```
+
+`[tag = N]` is not a default value. `con NAME: int = 7` gives the variant a
+default payload; the tag is a separate thing with a separate spelling. Either
+every variant states one or none does, tags cannot repeat, and a tag lives in
+the 32-bit range the discriminant carries. See
+[the interop chapter](../../950_interop/_index.md) for what crosses.
 
 ## Initializaion
 

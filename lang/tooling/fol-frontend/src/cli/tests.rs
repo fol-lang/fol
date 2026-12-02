@@ -4,9 +4,9 @@ use super::args::{
     EditorPathCommand, EditorReferenceCommand, EditorRenameCommand, EmitCommand,
     EmitLoweredCommand, EmitRustCommand, EmitSubcommand, ExplainCommand, FetchCommand,
     FrontendCommand, FrontendOutputArgs, FrontendProfile, FrontendProfileArgs, InitCommand,
-    NewCommand, PackCommand, PackSubcommand, RunCommand, TestCommand, ToolCommand, ToolSubcommand,
-    TreeCommand, TreeGenerateCommand, TreeSubcommand, UnitCommand, UpdateCommand, WorkCommand,
-    WorkSubcommand,
+    NewCommand, PackCommand, PackSubcommand, ProofSubcommand, RunCommand, TestCommand, ToolCommand,
+    ToolSubcommand, TreeCommand, TreeGenerateCommand, TreeSubcommand, UnitCommand, UpdateCommand,
+    WorkCommand, WorkSubcommand,
 };
 use super::parser::{FrontendCli, ParseErrorKind};
 use crate::test_env::EnvironmentGuard;
@@ -722,10 +722,12 @@ fn build_commands_parse_build_option_overrides() {
                     build_optimize: Some("release-fast".to_string()),
                     build_options: vec!["jobs=16".to_string(), "strip=true".to_string()],
                     define: Vec::new(),
+                    sanitize: None,
                 },
                 step: BuildStepArgs::default(),
                 locked: false,
                 keep_build_dir: false,
+                recheck: false,
             }),
         }))
     );
@@ -994,6 +996,7 @@ fn build_command_owns_direct_compile_flags() {
                 step: BuildStepArgs::default(),
                 locked: false,
                 keep_build_dir: true,
+                recheck: false,
             }),
         }))
     );
@@ -1034,6 +1037,7 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
                 step: BuildStepArgs::default(),
                 locked: true,
                 keep_build_dir: false,
+                recheck: false,
             }),
         }))
     );
@@ -1083,6 +1087,7 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
                 options: BuildOptionArgs::default(),
                 step: BuildStepArgs::default(),
                 locked: true,
+                recheck: false,
             }),
         }))
     );
@@ -1304,4 +1309,54 @@ fn root_flags_may_still_follow_a_direct_input() {
         .expect("flags after the input should still parse");
     assert_eq!(cli.input.as_deref(), Some("main.fol"));
     assert!(cli.release);
+}
+
+#[test]
+fn recheck_flag_reaches_check_and_build() {
+    for command in ["check", "build"] {
+        let cli = parse_clean(&["fol", "code", command, "--recheck"]);
+        let recheck = match cli.command {
+            Some(FrontendCommand::Code(CodeCommand {
+                command: CodeSubcommand::Check(c),
+                ..
+            })) => c.recheck,
+            Some(FrontendCommand::Code(CodeCommand {
+                command: CodeSubcommand::Build(c),
+                ..
+            })) => c.recheck,
+            other => panic!("unexpected parse: {other:?}"),
+        };
+        assert!(recheck, "`code {command} --recheck` sets recheck");
+    }
+}
+
+#[test]
+fn proof_tool_parses_axioms_show_and_goals() {
+    let parse = |args: &[&str]| match parse_clean(args).command {
+        Some(FrontendCommand::Tool(ToolCommand {
+            command: ToolSubcommand::Proof(p),
+            ..
+        })) => p.command,
+        other => panic!("unexpected parse: {other:?}"),
+    };
+    assert_eq!(
+        parse(&["fol", "tool", "proof", "axioms", "even_four"]),
+        ProofSubcommand::Axioms {
+            path: "even_four".to_string()
+        }
+    );
+    assert_eq!(
+        parse(&["fol", "tool", "proof", "show", "std::nums::gcd"]),
+        ProofSubcommand::Show {
+            path: "std::nums::gcd".to_string()
+        }
+    );
+    assert_eq!(
+        parse(&["fol", "tool", "proof", "goals", "src/main.fol:12:5"]),
+        ProofSubcommand::Goals {
+            file: "src/main.fol".to_string(),
+            line: 12,
+            column: 5
+        }
+    );
 }

@@ -1,0 +1,31 @@
+// C calling back into a FOL closure whose context comes last.
+//
+//     int tally_range(int upto,
+//                     int (*step)(const char *label, int accumulator, int value,
+//                                 void *context),
+//                     void *context);
+//
+// libgit2 and curl hand their context back as the callback's last parameter.
+// The context is the parameter of the context argument's own type -- here the
+// trailing `void *` -- so the leading `const char *` is an argument the closure
+// receives, not a pointer to be mistaken for the context.
+
+use std: pkg = {"std"};
+use tal: pkg = {"tally"};
+
+pro[] main(): int = {
+    // C loops 1..4 and calls back once per step with a label. 1+4+9+16 is 30,
+    // which needs every value delivered in its own position.
+    var total: int[32] = tal::tally_range(4, pro(label: str, a: int[32], v: int[32]): int[32] = {
+        std::io::echo_str(label);
+        return a + v * v;
+    });
+
+    var marker: int = 0;
+    when(total) {
+        is(30) { marker = 7; }
+        * { marker = 1; }
+    };
+    var shown: int = std::io::echo_int(marker);
+    return 0;
+};

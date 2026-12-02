@@ -98,7 +98,10 @@ impl Element {
         self.con.push(code.curr()?.0);
         self.bump(code)?;
         if code.curr()?.0 == '/' {
-            self.bump(code)?;
+            // No unconditional bump past the second slash. An empty `//` has
+            // nothing after it, so that bump would consume the newline and the
+            // loop below -- which tests the character *after* the cursor --
+            // would then run on and swallow the following line.
             while !is_eol(&code.peek(0)?.0) {
                 if is_eof(&code.peek(0)?.0) || code.peek(0)?.0 == stage0::SOURCE_BOUNDARY_CHAR {
                     break;
@@ -139,7 +142,7 @@ impl Element {
     }
 
     pub fn backtick_comment(&mut self, code: &mut stage0::Elements) -> Vod {
-        // Backticks are the authoritative comment delimiters from the book.
+        // A backtick comment, which is also the documentation-comment form.
         self.push(code)?;
         while code.peek(0)?.0 != '`' {
             if code.peek(0)?.0 == '\0' || code.peek(0)?.0 == stage0::SOURCE_BOUNDARY_CHAR {
@@ -419,6 +422,10 @@ impl Element {
             "seg" => self.set_key(Keyword(BUILDIN::Seg)),
             "var" => self.set_key(Keyword(BUILDIN::Var)),
             "log" => self.set_key(Keyword(BUILDIN::Log)),
+            "thm" => self.set_key(Keyword(BUILDIN::Thm)),
+            "prf" => self.set_key(Keyword(BUILDIN::Prf)),
+            "all" => self.set_key(Keyword(BUILDIN::All)),
+            "exi" => self.set_key(Keyword(BUILDIN::Exi)),
             "con" => self.set_key(Keyword(BUILDIN::Con)),
             "fun" => self.set_key(Keyword(BUILDIN::Fun)),
             "pro" => self.set_key(Keyword(BUILDIN::Pro)),
@@ -432,7 +439,6 @@ impl Element {
             "and" => self.set_key(Keyword(BUILDIN::And)),
             "nand" => self.set_key(Keyword(BUILDIN::Nand)),
             "as" => self.set_key(Keyword(BUILDIN::As)),
-            "cast" => self.set_key(Keyword(BUILDIN::Cast)),
             "if" => self.set_key(Keyword(BUILDIN::If)),
             "else" => self.set_key(Keyword(BUILDIN::Else)),
             "while" => self.set_key(Keyword(BUILDIN::While)),

@@ -10,6 +10,8 @@
 //! This crate intentionally does not perform name resolution for ordinary source code.
 
 pub mod build;
+pub mod build_action;
+pub mod build_action_graph;
 pub mod build_api;
 pub mod build_artifact;
 pub mod build_codegen;
@@ -17,8 +19,11 @@ pub mod build_dependency;
 pub mod build_entry;
 pub mod build_eval;
 pub mod build_graph;
+pub mod build_link_plan;
+pub mod build_materialize;
 pub mod build_native;
 pub mod build_option;
+pub mod build_plan;
 pub mod build_runtime;
 pub mod build_semantic;
 pub mod build_step;
@@ -46,7 +51,7 @@ pub use build_api::{
     StepHandle, StepRequest, TestArtifactRequest, UserOption, UserOptionRequest,
 };
 pub use build_artifact::{
-    project_graph_artifacts, BuildArtifactDefinition, BuildArtifactLinkage, BuildArtifactModelKind,
+    BuildArtifactDefinition, BuildArtifactLinkage, BuildArtifactModelKind,
     BuildArtifactModuleConfig, BuildArtifactOutput, BuildArtifactPipelinePlan,
     BuildArtifactPipelineStage, BuildArtifactReport, BuildArtifactRootSource, BuildArtifactSet,
     BuildArtifactTargetConfig, BuildArtifactTargetConfigError,
@@ -84,21 +89,31 @@ pub use build_eval::{
 };
 pub use build_graph::{
     BuildArtifact, BuildArtifactDependency, BuildArtifactId, BuildArtifactInput, BuildArtifactKind,
-    BuildCImportAttachment, BuildCImportAttachmentError, BuildCImportProviderKind,
-    BuildGeneratedFile, BuildGeneratedFileId, BuildGeneratedFileKind, BuildGraph,
-    BuildGraphValidationError, BuildGraphValidationErrorKind, BuildInstall, BuildInstallId,
-    BuildInstallKind, BuildInstallTarget, BuildModule, BuildModuleId, BuildModuleKind, BuildOption,
-    BuildOptionId, BuildOptionKind, BuildStep, BuildStepDependency, BuildStepId, BuildStepKind,
+    BuildCImportAttachment, BuildCImportAttachmentError, BuildCImportDeclaration,
+    BuildCImportProviderKind, BuildGeneratedFile, BuildGeneratedFileId, BuildGeneratedFileKind,
+    BuildGraph, BuildGraphValidationError, BuildGraphValidationErrorKind, BuildInstall,
+    BuildInstallId, BuildInstallKind, BuildInstallTarget, BuildModule, BuildModuleId,
+    BuildModuleKind, BuildOption, BuildOptionId, BuildOptionKind, BuildStep, BuildStepDependency,
+    BuildStepId, BuildStepKind,
+};
+pub use build_link_plan::{
+    order_dependents_before_providers, resolve_link_plan, DependencyArtifactExport, LinkAtomOrigin,
+    LinkPlanError, LinkPlanErrorKind, NativeLinkAtom, NativeLinkPlan,
 };
 pub use build_native::{
     NativeArtifactDefinition, NativeArtifactKind, NativeArtifactSet, NativeIncludePath,
-    NativeLibraryPath, NativeLinkDirective, NativeLinkInput, NativeLinkMode, NativePlatform,
+    NativeLibraryPath, NativeLinkDirective, NativeLinkInput, NativeLinkMode,
     NativeSearchPathOrigin,
 };
 pub use build_option::{
     BuildOptimizeMode, BuildOptionDeclaration, BuildOptionDeclarationSet, BuildOptionOverride,
-    BuildOptionOverrideParseError, BuildTargetTriple, ResolvedBuildOptionSet,
+    BuildOptionOverrideParseError, ResolvedBuildOptionSet, ResolvedTarget,
     StandardOptimizeDeclaration, StandardTargetDeclaration, UserOptionDeclaration,
+};
+pub use build_plan::{
+    resolve_graph_artifacts, OutputRole, ResolvedAbiExport, ResolvedAbiSurface, ResolvedAbiVersion,
+    ResolvedArtifactKind, ResolvedArtifactPlan, ResolvedInput, ResolvedInstall, ResolvedLinkPlan,
+    ResolvedOutput, ResolvedProvenance,
 };
 pub use build_runtime::{
     find_record_field, BuildExecutionRepresentation, BuildRuntimeDependency,
@@ -127,9 +142,10 @@ pub use build_step::{
 };
 pub use config::{
     available_bundled_std_root, available_bundled_store_root, bundled_std_root,
-    effective_package_store_root, effective_std_root, effective_std_root_path, home_root,
-    home_store_root, package_store_root_chain, package_store_write_root, project_store_root,
-    toolchain_sibling_root, PackageConfig, StdRootLayers, StoreRootLayers, PROJECT_DOT_DIR,
+    effective_package_store_root, effective_std_root, effective_std_root_path, home_git_cache_root,
+    home_git_store_root, home_root, home_store_root, package_store_root_chain,
+    package_store_write_root, project_store_root, toolchain_sibling_root, PackageConfig,
+    StdRootLayers, StoreRootLayers, GIT_STORE_DIR_NAME, PROJECT_DOT_DIR, SHARED_CACHE_DIR_NAME,
     STORE_DIR_NAME,
 };
 pub use errors::{PackageError, PackageErrorKind};
@@ -139,8 +155,8 @@ pub use git::{
 };
 pub use identity::{PackageIdentity, PackageSourceKind};
 pub use locator::{
-    parse_package_locator, PackageGitLocator, PackageGitSelector, PackageGitTransport,
-    PackageLocator, PackageLocatorKind,
+    is_unsafe_path_segment, parse_package_locator, PackageGitLocator, PackageGitSelector,
+    PackageGitTransport, PackageLocator, PackageLocatorKind,
 };
 pub use lockfile::{
     parse_package_lockfile, render_package_lockfile, PackageLockEntry, PackageLockfile,
@@ -170,10 +186,10 @@ mod tests {
         BuildRuntimeExpr, BuildRuntimeGeneratedFileKind, BuildRuntimeHandle,
         BuildRuntimeHandleKind, BuildRuntimeLocalId, BuildRuntimeMethodCall,
         BuildRuntimeReceiverKind, BuildRuntimeRecordField, BuildRuntimeStmt, BuildRuntimeValue,
-        BuildSemanticChainKind, BuildSemanticType, BuildSemanticTypeFamily, BuildTargetTriple,
+        BuildSemanticChainKind, BuildSemanticType, BuildSemanticTypeFamily,
         DependencyBuildEvaluationMode, ForbiddenBuildTimeOperation, NativeArtifactDefinition,
         NativeArtifactKind, NativeArtifactSet, NativeLinkDirective, NativeLinkInput,
-        NativeLinkMode, PackageBuildMode, ParsedSourceUnitKind,
+        NativeLinkMode, PackageBuildMode, ParsedSourceUnitKind, ResolvedTarget,
     };
     use std::fs;
     use std::path::PathBuf;
@@ -500,7 +516,7 @@ mod tests {
         let (package_root, build_path) = temp_build_package(source);
         let mut inputs = BuildEvaluationInputs {
             working_directory: package_root.display().to_string(),
-            target: BuildTargetTriple::parse("aarch64-macos-gnu"),
+            target: ResolvedTarget::parse("aarch64-macos-gnu"),
             optimize: BuildOptimizeMode::parse("release-small"),
             ..BuildEvaluationInputs::default()
         };

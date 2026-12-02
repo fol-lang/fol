@@ -1,0 +1,80 @@
+// Character classification, written in FOL over `.chr_to_int`. ASCII only —
+// the code-point ranges below say so plainly rather than pretending to cover
+// Unicode categories.
+
+fun[exp] code(value: chr): int = {
+    return .chr_to_int(value);
+};
+
+fun[exp] from_code(value: int): chr = {
+    return .int_to_chr(value);
+};
+
+fun[exp] is_digit(value: chr): bol = {
+    return .chr_is_digit(value);
+};
+
+// Unicode-correct: a character is upper when it is a letter that changes under
+// lowercasing. The old ASCII range test disagreed with `is_alpha` for every
+// non-English alphabet.
+fun[exp] is_upper(value: chr): bol = {
+    return .chr_is_alpha(value) and .chr_lower(value) != value;
+};
+
+fun[exp] is_lower(value: chr): bol = {
+    return .chr_is_alpha(value) and .chr_upper(value) != value;
+};
+
+fun[exp] is_alpha(value: chr): bol = {
+    return .chr_is_alpha(value);
+};
+
+fun[exp] is_alnum(value: chr): bol = {
+    return is_alpha(value) or is_digit(value);
+};
+
+fun[exp] is_space(value: chr): bol = {
+    return .chr_is_space(value);
+};
+
+// Deliberately ASCII-only: hex notation is ASCII, so a Unicode digit such as an
+// Arabic-Indic seven is NOT a hex digit even though `is_digit` accepts it.
+fun[exp] is_hex_digit(value: chr): bol = {
+    var point: int = .chr_to_int(value);
+    if (point >= 48 and point <= 57) {
+        return true;
+    } else {
+    };
+    if (point >= 65 and point <= 70) {
+        return true;
+    } else {
+    };
+    return point >= 97 and point <= 102;
+};
+
+fun[exp] to_upper(value: chr): chr = {
+    return .chr_upper(value);
+};
+
+fun[exp] to_lower(value: chr): chr = {
+    return .chr_lower(value);
+};
+
+// The numeric value of a digit character, or -1 when it is not one. Hex letters
+// count, so this also reads `a`-`f`.
+fun[exp] digit_value(value: chr): int = {
+    var point: int = .chr_to_int(value);
+    if (point >= 48 and point <= 57) {
+        return point - 48;
+    } else {
+    };
+    if (point >= 65 and point <= 70) {
+        return point - 55;
+    } else {
+    };
+    if (point >= 97 and point <= 102) {
+        return point - 87;
+    } else {
+    };
+    return 0 - 1;
+};

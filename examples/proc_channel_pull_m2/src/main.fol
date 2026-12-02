@@ -1,6 +1,6 @@
 use std: pkg = {"std"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var channel: chn[int];
     var sent: err[int] = 41 | channel[tx];
     var received: opt[int] = channel[rx];

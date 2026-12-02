@@ -19,11 +19,11 @@ use crate::emit::{
 use crate::{
     testing::{
         lowered_workspace_from_entry_path, lowered_workspace_from_entry_path_with_config,
-        sample_lowered_workspace,
+        sample_local_module_name, sample_lowered_workspace,
     },
     BackendArtifact, BackendAuxiliaryRustCrate, BackendAuxiliaryRustPlan, BackendBuildProfile,
-    BackendConfig, BackendFolModel, BackendMachineTarget, BackendMainEntryCall,
-    BackendMainEntryResultObservation, BackendMode, BackendSession,
+    BackendConfig, BackendFolModel, BackendMainEntryCall, BackendMainEntryResultObservation,
+    BackendMode, BackendSession, ResolvedTarget,
 };
 use fol_package::PackageConfig;
 use fol_resolver::ResolverConfig;
@@ -58,7 +58,7 @@ fn write_auxiliary_source(root: &Path, file_name: &str, source: &str) -> PathBuf
 
 fn test_auxiliary_plan(
     root: &Path,
-    target: BackendMachineTarget,
+    target: ResolvedTarget,
     profile: BackendBuildProfile,
     final_rustc_argv: Vec<OsString>,
 ) -> BackendAuxiliaryRustPlan {
@@ -73,7 +73,7 @@ fn test_auxiliary_plan(
 
 fn test_auxiliary_plan_with_observation(
     root: &Path,
-    target: BackendMachineTarget,
+    target: ResolvedTarget,
     profile: BackendBuildProfile,
     final_rustc_argv: Vec<OsString>,
     result_observation: BackendMainEntryResultObservation,
@@ -102,12 +102,14 @@ fn test_auxiliary_plan_with_observation(
         target,
         profile,
         vec![raw, anchor],
-        BackendMainEntryCall::try_new_with_result_observation(
-            "fol_test_anchor",
-            vec!["invoke".to_string()],
-            result_observation,
-        )
-        .expect("safe auxiliary entry call"),
+        Some(
+            BackendMainEntryCall::try_new_with_result_observation(
+                "fol_test_anchor",
+                vec!["invoke".to_string()],
+                result_observation,
+            )
+            .expect("safe auxiliary entry call"),
+        ),
         final_rustc_argv,
     )
     .expect("auxiliary Rust plan")
@@ -212,8 +214,10 @@ fn build_and_run_fixture_with_rustc(source: &str) -> std::process::Output {
     let binary = build_generated_crate_with_rustc(
         &crate_root,
         &paths,
-        &BackendMachineTarget::host().unwrap(),
+        &ResolvedTarget::host().unwrap(),
         BackendBuildProfile::Release,
+        crate::model::BackendProductKind::Executable,
+        &[],
     )
     .expect("rustc build");
     let output = Command::new(&binary)
@@ -382,6 +386,58 @@ fn recoverable_main_emission_uses_capability_neutral_process_adapter() {
     let _ = fs::remove_dir_all(&fixture_root);
 }
 
+/// A `con` relation read by a rule and loaded as a global, a clause call that
+/// breaks on one tuple, and an `each` over the loaded relation.
+const CON_RELATION_FOL: &str = "fun[] double(n: int): int = {\n    return n * 2;\n};\n\ncon sizes: rel[int, int] = { { 9137, 1 }, { 9138, 2 }, { 4611686018427387904, 3 } };\n\nlog doubled(n, m: int) = {\n    exi k: int, sizes(n, k) and m == double(n);\n};\n\npro[] main(): int = {\n    var rows: rel[int, int] = sizes;\n    var[mut] total: int = 0;\n    each (t in rows) {\n        total = total + t.c1;\n    };\n    var twins: rel[int, int] = doubled(_, _);\n    return total + twins.len();\n};\n";
+
+#[test]
+fn con_relation_tuples_are_emitted_once_for_the_rules_and_the_global() {
+    let fixture_root = temp_root("con_relation_once");
+    let fixture = write_fixture(&fixture_root, CON_RELATION_FOL);
+    let session = BackendSession::new(lowered_workspace_from_entry_path(&fixture));
+    let BackendArtifact::RustSourceCrate { files, .. } =
+        emit_generated_crate_skeleton(&session).expect("generated crate")
+    else {
+        panic!("expected a Rust source crate");
+    };
+    let emitted = files
+        .iter()
+        .map(|file| file.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    assert_eq!(
+        emitted.matches("9137").count(),
+        1,
+        "the tuples of `sizes` are emitted more than once:\n{emitted}"
+    );
+    let facts = emitted
+        .split("/// `sizes`, a fact base.\npub(crate) fn ")
+        .nth(1)
+        .and_then(|rest| rest.split('(').next())
+        .expect("`sizes` is a fact base");
+    let global_load = format!("::fol_logic::{facts}().clone()");
+    for expected in [
+        global_load.as_str(),
+        "fol_runtime::logic::attempt(||",
+        "fol_runtime::logic::Walk::new()",
+    ] {
+        assert!(
+            emitted.contains(expected),
+            "missing `{expected}` in:\n{emitted}"
+        );
+    }
+    let _ = fs::remove_dir_all(&fixture_root);
+
+    let output = build_and_run_fixture(CON_RELATION_FOL);
+    assert_eq!(
+        output.status.code(),
+        Some(8),
+        "stderr:\n{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(output.stderr.is_empty());
+}
+
 #[test]
 fn main_rs_emission_parses_bool_entry_params_from_cli_args() {
     let fixture_root = temp_root("bool_entry_signature");
@@ -527,11 +583,16 @@ fn package_module_emission_keeps_package_and_namespace_module_tree() {
     assert_eq!(emitted.len(), 3);
     assert_eq!(emitted[0].path, "src/packages/mod.rs");
     assert!(emitted[0].contents.contains("pub mod pkg__entry__app;"));
-    assert!(emitted[0].contents.contains("pub mod pkg__local__shared;"));
+    assert!(emitted[0]
+        .contents
+        .contains(&format!("pub mod {};", sample_local_module_name())));
     assert_eq!(emitted[1].path, "src/packages/pkg__entry__app/mod.rs");
     assert!(emitted[1].contents.contains("pub mod root;"));
     assert!(emitted[1].contents.contains("pub mod math;"));
-    assert_eq!(emitted[2].path, "src/packages/pkg__local__shared/mod.rs");
+    assert_eq!(
+        emitted[2].path,
+        format!("src/packages/{}/mod.rs", sample_local_module_name())
+    );
     assert!(emitted[2].contents.contains("pub mod root;"));
     assert!(emitted[2].contents.contains("pub mod util;"));
 }
@@ -558,10 +619,39 @@ fn namespace_module_shell_emission_keeps_runtime_imports_and_namespace_markers()
     assert!(emitted[1]
         .contents
         .contains("NAMESPACE_NAME: &str = \"app::math\""));
-    assert_eq!(emitted[3].path, "src/packages/pkg__local__shared/util.rs");
+    assert_eq!(
+        emitted[3].path,
+        format!("src/packages/{}/util.rs", sample_local_module_name())
+    );
     assert!(emitted[3]
         .contents
         .contains("NAMESPACE_NAME: &str = \"shared::util\""));
+}
+
+#[test]
+fn straight_line_routines_omit_the_dispatcher_but_branching_routines_keep_it() {
+    let root = temp_root("straight_line_routine");
+    let path = write_fixture(
+        &root,
+        concat!(
+            "fun constant(): int = { return 17; };\n",
+            "fun branch(value: bol): int = { if (value) { return 22; }; return constant(); };\n",
+            "fun[] main(): int = { return branch(false); };\n",
+        ),
+    );
+    let workspace = lowered_workspace_from_entry_path(&path);
+    let pkg = workspace.entry_package();
+    let render = |name| {
+        let routine = pkg.routine_decls.values().find(|r| r.name == name).unwrap();
+        crate::render_routine_definition(&workspace, &pkg.identity, routine, workspace.type_table())
+            .unwrap()
+    };
+    let code = render("constant");
+    assert!(code.contains("17"));
+    assert!(code.contains("return "));
+    assert!(!code.contains("__fol_next_block"));
+    assert!(render("branch").contains("__fol_next_block"));
+    let _ = fs::remove_dir_all(&root);
 }
 
 #[test]
@@ -719,7 +809,10 @@ fn generated_crate_skeleton_snapshot_stays_stable_for_foundation_backend_shape()
     assert!(snapshot.contains("== src/main.rs =="));
     assert!(snapshot.contains("== src/packages/mod.rs =="));
     assert!(snapshot.contains("== src/packages/pkg__entry__app/mod.rs =="));
-    assert!(snapshot.contains("== src/packages/pkg__local__shared/root.rs =="));
+    assert!(snapshot.contains(&format!(
+        "== src/packages/{}/root.rs ==",
+        sample_local_module_name()
+    )));
     assert!(snapshot.contains("use fol_runtime::std as rt;"));
     assert!(snapshot.contains("use fol_runtime::std as rt_model;"));
     assert!(snapshot.contains("pub mod pkg__entry__app;"));
@@ -948,24 +1041,24 @@ fn runtime_build_dir_helpers_keep_profile_scoped_runtime_outputs() {
 
     let debug_dir = backend_runtime_build_dir(
         &paths,
-        &BackendMachineTarget::host().unwrap(),
+        &ResolvedTarget::host().unwrap(),
         BackendBuildProfile::Debug,
     )
     .expect("debug runtime dir");
     let release_dir = backend_runtime_build_dir(
         &paths,
-        &BackendMachineTarget::host().unwrap(),
+        &ResolvedTarget::host().unwrap(),
         BackendBuildProfile::Release,
     )
     .expect("release runtime dir");
     let prepared_release = prepare_backend_runtime_build_dir(
         &paths,
-        &BackendMachineTarget::host().unwrap(),
+        &ResolvedTarget::host().unwrap(),
         BackendBuildProfile::Release,
     )
     .expect("prepare runtime dir");
 
-    let host = BackendMachineTarget::host().unwrap();
+    let host = ResolvedTarget::host().unwrap();
     assert!(debug_dir.ends_with(format!("fol-backend/runtime/{}/debug", host.as_str())));
     assert!(release_dir.ends_with(format!("fol-backend/runtime/{}/release", host.as_str())));
     assert_eq!(prepared_release, release_dir);
@@ -981,7 +1074,7 @@ fn runtime_rustc_command_uses_target_for_cross_builds() {
     let command = configure_runtime_rustc_command(
         &runtime_source,
         &runtime_build_dir,
-        &BackendMachineTarget::resolve("aarch64-macos-gnu").unwrap(),
+        &ResolvedTarget::resolve("aarch64-macos-gnu").unwrap(),
         BackendBuildProfile::Release,
     )
     .expect("cross-target runtime command");
@@ -996,13 +1089,32 @@ fn runtime_rustc_command_uses_target_for_cross_builds() {
 }
 
 #[test]
+fn a_windows_target_is_refused_before_the_runtime_is_compiled() {
+    // The runtime calls POSIX directly; on Windows it used to fail inside
+    // rustc with an unresolved `std::os::unix` path instead of naming why.
+    for triple in ["x86_64-pc-windows-gnu", "x86_64-pc-windows-msvc"] {
+        let error = configure_runtime_rustc_command(
+            &PathBuf::from("/tmp/runtime/src/lib.rs"),
+            &PathBuf::from("/tmp/runtime/out"),
+            &ResolvedTarget::resolve(triple).unwrap(),
+            BackendBuildProfile::Debug,
+        )
+        .expect_err("a Windows runtime build must be refused");
+        assert!(
+            error.to_string().contains("supports only Unix targets"),
+            "{triple}: {error}"
+        );
+    }
+}
+
+#[test]
 fn runtime_rustc_command_uses_concrete_target_for_host_builds() {
     let runtime_source = PathBuf::from("/tmp/runtime/src/lib.rs");
     let runtime_build_dir = PathBuf::from("/tmp/runtime/out");
     let command = configure_runtime_rustc_command(
         &runtime_source,
         &runtime_build_dir,
-        &BackendMachineTarget::host().unwrap(),
+        &ResolvedTarget::host().unwrap(),
         BackendBuildProfile::Debug,
     )
     .expect("host runtime command");
@@ -1011,7 +1123,7 @@ fn runtime_rustc_command_uses_concrete_target_for_host_builds() {
         .map(|arg: &std::ffi::OsStr| arg.to_string_lossy().to_string())
         .collect::<Vec<_>>();
 
-    let host = BackendMachineTarget::host().unwrap();
+    let host = ResolvedTarget::host().unwrap();
     assert!(args
         .windows(2)
         .any(|pair| pair == ["--target", host.as_str()]));
@@ -1028,8 +1140,10 @@ fn generated_crate_rustc_command_uses_target_for_cross_builds() {
         &main_rs,
         &runtime_rlib,
         &binary_path,
-        &BackendMachineTarget::resolve("x86_64-linux-gnu").unwrap(),
+        &ResolvedTarget::resolve("x86_64-linux-gnu").unwrap(),
         BackendBuildProfile::Release,
+        crate::model::BackendProductKind::Executable,
+        &[],
     )
     .expect("generated rustc command");
     let args = command
@@ -1053,8 +1167,10 @@ fn generated_crate_rustc_command_uses_concrete_target_for_host_builds() {
         &main_rs,
         &runtime_rlib,
         &binary_path,
-        &BackendMachineTarget::host().unwrap(),
+        &ResolvedTarget::host().unwrap(),
         BackendBuildProfile::Debug,
+        crate::model::BackendProductKind::Executable,
+        &[],
     )
     .expect("generated rustc command");
     let args = command
@@ -1062,7 +1178,7 @@ fn generated_crate_rustc_command_uses_concrete_target_for_host_builds() {
         .map(|arg: &std::ffi::OsStr| arg.to_string_lossy().to_string())
         .collect::<Vec<_>>();
 
-    let host = BackendMachineTarget::host().unwrap();
+    let host = ResolvedTarget::host().unwrap();
     assert!(args
         .windows(2)
         .any(|pair| pair == ["--target", host.as_str()]));
@@ -1087,9 +1203,11 @@ fn generated_crate_rustc_command_appends_typed_link_argv_without_reparsing() {
         &main_rs,
         &runtime_rlib,
         &binary_path,
-        &BackendMachineTarget::host().unwrap(),
+        &ResolvedTarget::host().unwrap(),
         BackendBuildProfile::Debug,
         &link_args,
+        crate::model::BackendProductKind::Executable,
+        &[],
     )
     .expect("generated rustc command with typed native argv");
     let actual = command
@@ -1116,9 +1234,11 @@ fn generated_crate_rustc_command_preserves_non_utf8_native_argv_units() {
         &main_rs,
         &runtime_rlib,
         &binary_path,
-        &BackendMachineTarget::host().unwrap(),
+        &ResolvedTarget::host().unwrap(),
         BackendBuildProfile::Debug,
         &link_args,
+        crate::model::BackendProductKind::Executable,
+        &[],
     )
     .expect("generated rustc command with non-UTF8 native argv");
     let actual = command
@@ -1146,7 +1266,7 @@ fn auxiliary_rustc_command_uses_exact_target_profile_and_dependency_order() {
     let mut dependency_rlibs = BTreeMap::new();
     dependency_rlibs.insert("fol_test_raw".to_string(), raw_rlib.clone());
     let build_dir = root.join("out");
-    let target = BackendMachineTarget::host().unwrap();
+    let target = ResolvedTarget::host().unwrap();
     let command = configure_auxiliary_crate_rustc_command(
         &anchor,
         &build_dir,
@@ -1173,7 +1293,69 @@ fn auxiliary_rustc_command_uses_exact_target_profile_and_dependency_order() {
     assert!(args
         .windows(2)
         .any(|pair| { pair == [OsString::from("-C"), OsString::from("opt-level=3")] }));
+    // Overflow must fault in release exactly as it does in debug: rustc turns
+    // its own checks off above opt-level=0, so the flag is carried explicitly.
+    assert!(args
+        .windows(2)
+        .any(|pair| { pair == [OsString::from("-C"), OsString::from("overflow-checks=yes"),] }));
     let _ = fs::remove_dir_all(root);
+}
+
+#[test]
+fn bundled_auxiliary_archive_excludes_hosted_argv_and_uses_portable_profile() {
+    let root = temp_root("auxiliary_archive");
+    let raw = BackendAuxiliaryRustCrate::try_new(
+        "fol_test_raw",
+        write_auxiliary_source(&root, "raw.rs", "#![no_std]\n"),
+        vec![],
+    )
+    .unwrap();
+    let path = root.join("libprovider.a");
+    let digest = [3; 32];
+    let target = ResolvedTarget::resolve("thumbv7em-none-eabi").unwrap();
+    let plan_for = |target, argv| {
+        BackendAuxiliaryRustPlan::try_new(
+            target,
+            BackendBuildProfile::Release,
+            vec![raw.clone()],
+            None,
+            argv,
+        )
+        .unwrap()
+    };
+    assert!(plan_for(ResolvedTarget::host().unwrap(), vec![])
+        .with_bundled_static_archive(path.clone(), digest)
+        .is_err());
+    assert!(plan_for(target.clone(), vec!["opaque".into()])
+        .with_bundled_static_archive(path.clone(), digest)
+        .is_err());
+    let plan = plan_for(target.clone(), vec![])
+        .with_bundled_static_archive(path.clone(), digest)
+        .unwrap();
+    assert_eq!(
+        plan.bundled_static_archive(),
+        Some((path.as_path(), digest))
+    );
+    assert!(plan.final_rustc_argv().is_empty());
+
+    let command = configure_auxiliary_crate_rustc_command(
+        &raw,
+        &root,
+        &target,
+        BackendBuildProfile::Release,
+        &BTreeMap::new(),
+    )
+    .unwrap();
+    let args = command.get_args().collect::<Vec<_>>();
+    for pair in [
+        ["--target", "thumbv7em-none-eabi"],
+        ["-C", "panic=abort"],
+        ["-C", "overflow-checks=yes"],
+        ["-C", "opt-level=2"],
+    ] {
+        assert!(args.windows(2).any(|actual| actual == pair));
+    }
+    fs::remove_dir_all(root).unwrap();
 }
 
 #[test]
@@ -1195,12 +1377,14 @@ fn final_rustc_command_adds_exact_anchor_extern_before_opaque_argv() {
         &main_rs,
         &runtime_rlib,
         &binary_path,
-        &BackendMachineTarget::host().unwrap(),
+        &ResolvedTarget::host().unwrap(),
         BackendBuildProfile::Debug,
         "fol_test_anchor",
         &anchor_rlib,
         &auxiliary_dir,
         &opaque_argv,
+        crate::model::BackendProductKind::Executable,
+        &[],
     )
     .expect("generated command with auxiliary entry");
     let args = command
@@ -1221,7 +1405,7 @@ fn final_rustc_command_adds_exact_anchor_extern_before_opaque_argv() {
 #[test]
 fn emitted_main_calls_and_black_boxes_validated_auxiliary_entry() {
     let root = temp_root("auxiliary_main");
-    let target = BackendMachineTarget::host().unwrap();
+    let target = ResolvedTarget::host().unwrap();
     let plan = test_auxiliary_plan(&root, target.clone(), BackendBuildProfile::Debug, vec![]);
     let session = BackendSession::new(sample_lowered_workspace());
     let emitted = emit_main_rs_for_config(
@@ -1250,7 +1434,7 @@ fn auxiliary_plan_builds_ordered_rlibs_and_runnable_final_binary() {
     let root = temp_root("auxiliary_link");
     let source_root = root.join("auxiliary-sources");
     let output_root = root.join("output");
-    let target = BackendMachineTarget::host().unwrap();
+    let target = ResolvedTarget::host().unwrap();
     let profile = BackendBuildProfile::Debug;
     let plan = test_auxiliary_plan_with_observation(
         &source_root,
@@ -1325,6 +1509,8 @@ fn auxiliary_plan_builds_ordered_rlibs_and_runnable_final_binary() {
         &target,
         profile,
         &plan,
+        crate::model::BackendProductKind::Executable,
+        &[],
     )
     .unwrap()
     .is_file());
@@ -1336,7 +1522,7 @@ fn stale_or_mismatched_auxiliary_plan_fails_before_backend_output_creation() {
     let root = temp_root("auxiliary_fail_closed");
     let source_root = root.join("sources");
     let output_root = root.join("must-not-exist");
-    let target = BackendMachineTarget::host().unwrap();
+    let target = ResolvedTarget::host().unwrap();
     let plan = test_auxiliary_plan(
         &source_root,
         target.clone(),
@@ -1381,7 +1567,7 @@ fn stale_or_mismatched_auxiliary_plan_fails_before_backend_output_creation() {
 fn rustc_runtime_builder_produces_release_runtime_rlib() {
     let temp_root = temp_root("runtime_rlib_release");
     let paths = prepare_backend_build_paths(&temp_root).expect("prepare paths");
-    let host = BackendMachineTarget::host().unwrap();
+    let host = ResolvedTarget::host().unwrap();
 
     let rlib = build_runtime_rlib_with_rustc(&paths, &host, BackendBuildProfile::Release)
         .expect("build runtime rlib");
@@ -1403,17 +1589,26 @@ fn rustc_generated_crate_builder_produces_runnable_release_binary() {
     let paths = prepare_backend_build_paths(&temp_root).expect("prepare paths");
     let crate_root =
         write_generated_crate(Path::new(&paths.build_root), &artifact).expect("write crate");
-    let host = BackendMachineTarget::host().unwrap();
+    let host = ResolvedTarget::host().unwrap();
 
-    let binary =
-        build_generated_crate_with_rustc(&crate_root, &paths, &host, BackendBuildProfile::Release)
-            .expect("rustc build");
+    let binary = build_generated_crate_with_rustc(
+        &crate_root,
+        &paths,
+        &host,
+        BackendBuildProfile::Release,
+        crate::model::BackendProductKind::Executable,
+        &[],
+    )
+    .expect("rustc build");
     let output = Command::new(&binary).output().expect("run rustc binary");
 
     assert!(binary.exists());
+    // The output directory is keyed by product kind as well as target and
+    // profile, so a static and a shared library built from one source for one
+    // target cannot overwrite each other's intermediate output.
     assert!(binary
         .to_string_lossy()
-        .contains(&format!("/target/{}/release/", host.as_str())));
+        .contains(&format!("/target/executable/{}/release/", host.as_str())));
     assert!(output.status.code().is_some());
 
     let _ = fs::remove_dir_all(&temp_root);
@@ -1436,8 +1631,10 @@ fn rustc_generated_crate_builder_sanitizes_hyphenated_crate_dir_names() {
     let binary = build_generated_crate_with_rustc(
         &renamed_root,
         &paths,
-        &BackendMachineTarget::host().unwrap(),
+        &ResolvedTarget::host().unwrap(),
         BackendBuildProfile::Release,
+        crate::model::BackendProductKind::Executable,
+        &[],
     )
     .expect("rustc build");
 
@@ -1474,7 +1671,7 @@ fn rustc_and_cargo_drivers_keep_recoverable_entry_behavior_in_sync() {
 #[test]
 fn rustc_and_cargo_drivers_keep_runtime_helper_behavior_in_sync() {
     let source = concat!(
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    var values: seq[int] = {1, 2, 3};\n",
         "    return .echo(.len(values));\n",
         "};\n",
@@ -1491,7 +1688,7 @@ fn rustc_and_cargo_drivers_keep_runtime_helper_behavior_in_sync() {
 #[test]
 fn rustc_backend_build_mode_runs_runtime_helper_programs() {
     let output = build_and_run_fixture(concat!(
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    var values: seq[int] = {1, 2, 3};\n",
         "    return .echo(.len(values));\n",
         "};\n",
@@ -1541,7 +1738,7 @@ fn target_scoped_runtime_and_binary_outputs_use_resolved_machine_target_dirs() {
     let paths = prepare_backend_build_paths(&temp_root).expect("prepare paths");
     let crate_root =
         write_generated_crate(Path::new(&paths.build_root), &artifact).expect("write crate");
-    let machine_target = BackendMachineTarget::resolve("x86_64-linux-gnu").unwrap();
+    let machine_target = ResolvedTarget::resolve("x86_64-linux-gnu").unwrap();
 
     let runtime_dir =
         backend_runtime_build_dir(&paths, &machine_target, BackendBuildProfile::Release)
@@ -1551,6 +1748,8 @@ fn target_scoped_runtime_and_binary_outputs_use_resolved_machine_target_dirs() {
         &paths,
         &machine_target,
         BackendBuildProfile::Release,
+        crate::model::BackendProductKind::Executable,
+        &[],
     )
     .expect("rustc build");
     let emitted = emit_backend_artifact(
@@ -1568,7 +1767,7 @@ fn target_scoped_runtime_and_binary_outputs_use_resolved_machine_target_dirs() {
     assert!(runtime_dir.ends_with("fol-backend/runtime/x86_64-unknown-linux-gnu/release"));
     assert!(binary
         .to_string_lossy()
-        .contains("/target/x86_64-unknown-linux-gnu/release/"));
+        .contains("/target/executable/x86_64-unknown-linux-gnu/release/"));
     let BackendArtifact::CompiledBinary { binary_path, .. } = emitted else {
         panic!("expected compiled binary artifact");
     };
@@ -1843,7 +2042,7 @@ fn executable_backend_handles_explicit_recoverable_report_between_zero_arg_routi
 #[test]
 fn executable_backend_runs_container_length_programs() {
     let output = build_and_run_fixture(concat!(
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    var values: seq[int] = {1, 2, 3};\n",
         "    return .echo(.len(values));\n",
         "};\n",
@@ -1855,7 +2054,7 @@ fn executable_backend_runs_container_length_programs() {
 
 #[test]
 fn executable_backend_runs_echo_programs() {
-    let output = build_and_run_fixture("fun[] main(): int = {\n    return .echo(0);\n};\n");
+    let output = build_and_run_fixture("pro[] main(): int = {\n    return .echo(0);\n};\n");
 
     assert!(output.status.success());
     assert!(String::from_utf8_lossy(&output.stdout).contains("0"));
@@ -1866,7 +2065,7 @@ fn bare_generic_forwarding_moves_unknowns_but_clones_copy_safe_callers() {
     let source = concat!(
         "fun forward(T)(value: T): T = { return value; };\n",
         "typ Item: rec = { value: int };\n",
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    @var owned: Item = { value = 7 };\n",
         "    @var forwarded_owned: Item = forward([mov]owned);\n",
         "    var seed: int = 11;\n",
@@ -1967,20 +2166,20 @@ fn bare_generic_forwarding_moves_unknowns_but_clones_copy_safe_callers() {
 fn executable_backend_preserves_move_only_mux_identity_when_forwarded() {
     let output = build_and_run_fixture(concat!(
         "typ Counter: rec = { marker: ptr[int], value: int };\n",
-        "fun[] update(counter: mux[Counter]): int = {\n",
+        "pro[] update(counter: mux[Counter]): int = {\n",
         "    counter.lock();\n",
         "    counter.value = 42;\n",
         "    counter.unlock();\n",
         "    return 0;\n",
         "};\n",
-        "fun[] forward(counter: mux[Counter]): int = {\n",
+        "pro[] forward(counter: mux[Counter]): int = {\n",
         "    update(counter);\n",
         "    counter.lock();\n",
         "    var value: int = counter.value;\n",
         "    counter.unlock();\n",
         "    return value;\n",
         "};\n",
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    var seed: int = 7;\n",
         "    var marker: ptr[int] = [ref]seed;\n",
         "    var counter: Counter = { marker = [mov]marker, value = 1 };\n",
@@ -2001,7 +2200,7 @@ fn executable_backend_preserves_move_only_mux_identity_when_forwarded() {
 fn executable_backend_reinitializes_move_only_aggregates_in_loops() {
     let output = build_and_run_fixture(concat!(
         "typ Holder: rec = { pointer: ptr[int] };\n",
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    var[mut] total: int = 0;\n",
         "    for (value in {1, 2}) {\n",
         "        var pointer: ptr[int] = [ref]value;\n",
@@ -2027,7 +2226,7 @@ fn executable_backend_std_tier_main_runs_hosted_entry_after_runtime_move() {
     let fixture = write_fixture(
         &fixture_root,
         concat!(
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var shown: str = .echo(\"std-hosted\");\n",
             "    return 0;\n",
             "};\n",

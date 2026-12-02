@@ -98,7 +98,9 @@ pub(crate) fn monomorphize_generic_receiver_routines(
 
     for template in templates.values() {
         if let Some(package) = packages.get_mut(&template.owner) {
-            package.routine_decls.remove(&template.routine.id);
+            if let Some(routine) = package.routine_decls.remove(&template.routine.id) {
+                package.generic_routines.insert(routine.id, routine);
+            }
         }
     }
 
@@ -144,7 +146,74 @@ fn collect_templates(
                 || routine.signature.is_some_and(|signature| {
                     type_table.contains_generic_structural_type(signature)
                 });
-            if generic_receiver || has_constraint_calls || uses_generic_structural {
+            // Reading an element out of a generic container cannot ride the
+            // Rust-generics path either: the backend classifies a still-generic
+            // element type as move-only and refuses the index. Template it so
+            // the element type is concrete before emission, the same reason
+            // `uses_generic_structural` templates structural types.
+            let indexes_generic_element = routine.instructions.iter().any(|instr| {
+                matches!(instr.kind, LoweredInstrKind::IndexAccess { .. })
+                    && instr
+                        .result
+                        .and_then(|result| routine.locals.get(result))
+                        .and_then(|local| local.type_id)
+                        .is_some_and(|type_id| type_contains_generic_parameter(type_table, type_id))
+            });
+            // Same reason for container mutation: the runtime helper behind
+            // `.sort()` needs `PartialOrd` on the element, and the Rust-generics
+            // path emits no such bound. Templating makes the element concrete.
+            let mutates_generic_container = routine.instructions.iter().any(|instr| {
+                let LoweredInstrKind::ContainerMutate { base, .. } = instr.kind else {
+                    return false;
+                };
+                routine
+                    .locals
+                    .get(base)
+                    .and_then(|local| local.type_id)
+                    .is_some_and(|type_id| type_contains_generic_parameter(type_table, type_id))
+            });
+            // `.type_name(x)` is resolved at emission from the operand's type,
+            // so on the Rust-generics path it would answer "T" for every
+            // caller — the one question nobody asked. Templating makes the
+            // answer the caller's own type.
+            //
+            // `.size_of(x)` deliberately does NOT force templating: it emits
+            // `size_of_val`, a real call that Rust resolves per instantiation,
+            // so it is already correct on the generics path. Templating for it
+            // would only duplicate code. Verified by removing this condition:
+            // the names collapsed to "T" while every size stayed right.
+            let names_generic_operand = routine.instructions.iter().any(|instr| {
+                let LoweredInstrKind::TypeNameOf { operand } = instr.kind else {
+                    return false;
+                };
+                routine
+                    .locals
+                    .get(operand)
+                    .and_then(|local| local.type_id)
+                    .is_some_and(|type_id| type_contains_generic_parameter(type_table, type_id))
+            });
+            // Writing an element of a generic container has the same problem as
+            // reading one: the backend classifies a still-generic element type
+            // as move-only and refuses the store. `std::grid::put` is the case
+            // that found this.
+            let writes_generic_element = routine.instructions.iter().any(|instr| {
+                let LoweredInstrKind::StoreIndex { base, .. } = instr.kind else {
+                    return false;
+                };
+                routine
+                    .locals
+                    .get(base)
+                    .and_then(|local| local.type_id)
+                    .is_some_and(|type_id| type_contains_generic_parameter(type_table, type_id))
+            });
+            if generic_receiver
+                || has_constraint_calls
+                || uses_generic_structural
+                || indexes_generic_element
+                || writes_generic_element
+                || mutates_generic_container
+                || names_generic_operand
+            {
                 templates.insert(
                     routine.id,
                     Template {
@@ -377,6 +446,80 @@ fn unify_template_type(
             bindings.insert(name.clone(), concrete_type);
             Ok(())
         }
+        // Shells and handles carry one element each, like a vector. Without
+        // these, `ptr[T]` against `ptr[int]` failed to unify and the template's
+        // `T` reached the backend unsubstituted.
+        (
+            LoweredType::Owned {
+                inner: template_inner,
+            },
+            LoweredType::Owned {
+                inner: concrete_inner,
+            },
+        )
+        | (
+            LoweredType::Borrowed {
+                inner: template_inner,
+                ..
+            },
+            LoweredType::Borrowed {
+                inner: concrete_inner,
+                ..
+            },
+        )
+        | (
+            LoweredType::Pointer {
+                target: template_inner,
+                ..
+            },
+            LoweredType::Pointer {
+                target: concrete_inner,
+                ..
+            },
+        )
+        | (
+            LoweredType::Channel {
+                element_type: template_inner,
+            },
+            LoweredType::Channel {
+                element_type: concrete_inner,
+            },
+        )
+        | (
+            LoweredType::ChannelSender {
+                element_type: template_inner,
+            },
+            LoweredType::ChannelSender {
+                element_type: concrete_inner,
+            },
+        )
+        | (
+            LoweredType::ChannelReceiver {
+                element_type: template_inner,
+            },
+            LoweredType::ChannelReceiver {
+                element_type: concrete_inner,
+            },
+        ) => unify_template_type(type_table, *template_inner, *concrete_inner, bindings),
+        (
+            LoweredType::Eventual {
+                value_type: template_value,
+                error_type: template_error,
+            },
+            LoweredType::Eventual {
+                value_type: concrete_value,
+                error_type: concrete_error,
+            },
+        ) => {
+            unify_template_type(type_table, *template_value, *concrete_value, bindings)?;
+            match (template_error, concrete_error) {
+                (Some(template_error), Some(concrete_error)) => {
+                    unify_template_type(type_table, *template_error, *concrete_error, bindings)
+                }
+                (None, None) => Ok(()),
+                _ => Err("eventuals disagree about their error type".to_string()),
+            }
+        }
         (
             LoweredType::Array {
                 element_type: template_element,
@@ -586,6 +729,7 @@ fn instantiate_template(
             | LoweredInstrKind::ConstructEntry { type_id, .. }
             | LoweredInstrKind::ConstructLinear { type_id, .. }
             | LoweredInstrKind::ConstructSet { type_id, .. }
+            | LoweredInstrKind::ConstructRelation { type_id, .. }
             | LoweredInstrKind::ConstructMap { type_id, .. }
             | LoweredInstrKind::ConstructOptional { type_id, .. }
             | LoweredInstrKind::ConstructOwned { type_id, .. }
@@ -650,7 +794,11 @@ fn substitute_type(
                 ),
             )
         })?,
-        LoweredType::Builtin(_) | LoweredType::Named { .. } => type_id,
+        // An opaque handle has nothing to substitute.
+        LoweredType::ForeignRecord { .. }
+        | LoweredType::ForeignHandle { .. }
+        | LoweredType::Builtin(_)
+        | LoweredType::Named { .. } => type_id,
         LoweredType::Owned { inner } => {
             let inner = substitute_type(type_table, bindings, memo, inner)?;
             type_table.intern(LoweredType::Owned { inner })
@@ -664,6 +812,8 @@ fn substitute_type(
             shared,
             weak,
             sync,
+            raw,
+            mutable,
         } => {
             let target = substitute_type(type_table, bindings, memo, target)?;
             type_table.intern(LoweredType::Pointer {
@@ -671,6 +821,8 @@ fn substitute_type(
                 shared,
                 weak,
                 sync,
+                raw,
+                mutable,
             })
         }
         LoweredType::Array { element_type, size } => {
@@ -717,6 +869,13 @@ fn substitute_type(
                 .collect::<Result<Vec<_>, _>>()?;
             type_table.intern(LoweredType::Set { member_types })
         }
+        LoweredType::Relation { columns } => {
+            let columns = columns
+                .into_iter()
+                .map(|column| substitute_type(type_table, bindings, memo, column))
+                .collect::<Result<Vec<_>, _>>()?;
+            type_table.intern(LoweredType::Relation { columns })
+        }
         LoweredType::Map {
             key_type,
             value_type,
@@ -738,7 +897,11 @@ fn substitute_type(
                 .transpose()?;
             type_table.intern(LoweredType::Error { inner })
         }
-        LoweredType::Record { fields, finalized } => {
+        LoweredType::Record {
+            fields,
+            finalized,
+            nominal,
+        } => {
             let fields = fields
                 .into_iter()
                 .map(|(field_name, field_type)| {
@@ -746,7 +909,24 @@ fn substitute_type(
                         .map(|field_type| (field_name, field_type))
                 })
                 .collect::<Result<BTreeMap<_, _>, _>>()?;
-            type_table.intern(LoweredType::Record { fields, finalized })
+            let args = type_table
+                .record_instance_args(type_id)
+                .map(<[LoweredTypeId]>::to_vec)
+                .map(|args| {
+                    args.into_iter()
+                        .map(|arg| substitute_type(type_table, bindings, memo, arg))
+                        .collect::<Result<Vec<_>, _>>()
+                })
+                .transpose()?;
+            let instance = type_table.intern(LoweredType::Record {
+                fields,
+                finalized,
+                nominal,
+            });
+            if let Some(args) = args {
+                type_table.note_record_instance(instance, args);
+            }
+            instance
         }
         LoweredType::Entry { variants } => {
             let variants = variants
@@ -792,9 +972,40 @@ fn substitute_type(
 /// into an ordinary direct call: the receiver argument's substituted type is
 /// now concrete, so the conformer's receiver routine (or the standard's
 /// default body) can be looked up directly.
+/// True when the generic receiver `template` (`Box[T]`) has `concrete`
+/// (`Box[int]`) as an instance: the same declared record, with its generic
+/// parameters bound to concrete types.
+fn receiver_instantiates(
+    type_table: &LoweredTypeTable,
+    template: LoweredTypeId,
+    concrete: LoweredTypeId,
+) -> bool {
+    if !type_contains_generic_parameter(type_table, template) {
+        return false;
+    }
+    let nominal = |id: LoweredTypeId| {
+        let id = match type_table.get(id) {
+            Some(LoweredType::Borrowed { inner, .. }) => *inner,
+            _ => id,
+        };
+        match type_table.get(id) {
+            Some(LoweredType::Record { nominal, .. }) => nominal.clone(),
+            _ => None,
+        }
+    };
+    if nominal(template) != nominal(concrete) {
+        return false;
+    }
+    let mut bindings = GenericBindings::new();
+    unify_template_type(type_table, template, concrete, &mut bindings).is_ok()
+        && bindings
+            .values()
+            .all(|bound| !type_contains_generic_parameter(type_table, *bound))
+}
+
 fn resolve_constraint_calls(
     packages: &BTreeMap<PackageIdentity, LoweredPackage>,
-    _type_table: &LoweredTypeTable,
+    type_table: &LoweredTypeTable,
     template: &Template,
     routine: &mut LoweredRoutine,
 ) -> Result<(), LoweringError> {
@@ -840,6 +1051,7 @@ fn resolve_constraint_calls(
         // standard's default body (a receiver-less routine) is the fallback
         // and takes the call without the receiver argument.
         let mut explicit_target: Option<LoweredRoutineId> = None;
+        let mut generic_target: Option<LoweredRoutineId> = None;
         let mut default_target: Option<LoweredRoutineId> = None;
         for package in packages.values() {
             for candidate in package.routine_decls.values() {
@@ -850,6 +1062,11 @@ fn resolve_constraint_calls(
                     Some(candidate_receiver) if candidate_receiver == receiver_type => {
                         explicit_target = Some(candidate.id);
                     }
+                    Some(candidate_receiver)
+                        if receiver_instantiates(type_table, candidate_receiver, receiver_type) =>
+                    {
+                        generic_target.get_or_insert(candidate.id);
+                    }
                     None => {
                         default_target.get_or_insert(candidate.id);
                     }
@@ -857,6 +1074,7 @@ fn resolve_constraint_calls(
                 }
             }
         }
+        let explicit_target = explicit_target.or(generic_target);
         let (callee, call_args) = match (explicit_target, default_target) {
             (Some(callee), _) => (callee, args.clone()),
             (None, Some(callee)) => (callee, args[1..].to_vec()),
@@ -947,10 +1165,17 @@ fn synthesize_missing_structural_decls(
                 LoweredTypeDeclKind::Entry {
                     variants: variants
                         .iter()
-                        .map(|(variant_name, variant_type)| LoweredVariantLayout {
-                            name: variant_name.clone(),
-                            payload_type: *variant_type,
-                        })
+                        .enumerate()
+                        .map(
+                            |(index, (variant_name, variant_type))| LoweredVariantLayout {
+                                name: variant_name.clone(),
+                                payload_type: *variant_type,
+                                // A monomorphized entry is synthesized rather than
+                                // declared, so there is no source tag to preserve.
+                                discriminant: index as i64,
+                                explicit: false,
+                            },
+                        )
                         .collect(),
                 },
             ),
@@ -1029,7 +1254,10 @@ fn collect_named_structural_types(
                 collect_named_structural_types(type_table, *error_type, out);
             }
         }
-        LoweredType::Set { member_types } => {
+        LoweredType::Set { member_types }
+        | LoweredType::Relation {
+            columns: member_types,
+        } => {
             for member_type in member_types {
                 collect_named_structural_types(type_table, *member_type, out);
             }
@@ -1052,7 +1280,9 @@ fn collect_named_structural_types(
                 collect_named_structural_types(type_table, error_type, out);
             }
         }
-        LoweredType::Builtin(_)
+        LoweredType::ForeignRecord { .. }
+        | LoweredType::ForeignHandle { .. }
+        | LoweredType::Builtin(_)
         | LoweredType::Named { .. }
         | LoweredType::GenericParameter { .. } => {}
     }
@@ -1086,7 +1316,10 @@ fn type_contains_generic_parameter(type_table: &LoweredTypeTable, type_id: Lower
     };
     match lowered_type {
         LoweredType::GenericParameter { .. } => true,
-        LoweredType::Builtin(_) | LoweredType::Named { .. } => false,
+        LoweredType::ForeignRecord { .. }
+        | LoweredType::ForeignHandle { .. }
+        | LoweredType::Builtin(_)
+        | LoweredType::Named { .. } => false,
         LoweredType::Array { element_type, .. }
         | LoweredType::Vector { element_type }
         | LoweredType::Sequence { element_type }
@@ -1119,7 +1352,10 @@ fn type_contains_generic_parameter(type_table: &LoweredTypeTable, type_id: Lower
                     type_contains_generic_parameter(type_table, error_type)
                 })
         }
-        LoweredType::Set { member_types } => member_types
+        LoweredType::Set { member_types }
+        | LoweredType::Relation {
+            columns: member_types,
+        } => member_types
             .iter()
             .any(|member_type| type_contains_generic_parameter(type_table, *member_type)),
         LoweredType::Map {

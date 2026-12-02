@@ -1,3 +1,0 @@
-fun likes_pair(likes: any): bol = {
-    return likes:["bob", "alice"];
-};

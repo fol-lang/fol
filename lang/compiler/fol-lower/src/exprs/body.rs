@@ -6,7 +6,7 @@ use super::calls::{
 use super::cursor::{DeferScopeKind, LoweredValue, RoutineCursor, WorkspaceDeclIndex};
 use super::expressions::{
     direct_local_identifier_value, lower_channel_send, lower_expression, lower_expression_expected,
-    lower_invoke, method_receiver_place,
+    lower_invoke, lower_method_receiver,
 };
 use super::flow::{
     lower_loop_statement, lower_when_statement, when_always_terminates, when_has_statement_branch,
@@ -38,7 +38,11 @@ pub(crate) fn lower_routine_bodies(
             continue;
         }
         let source_unit_id = SourceUnitId(source_unit_index);
-        for item in &source_unit.items {
+        for item in source_unit
+            .items
+            .iter()
+            .filter(|item| !item.node.is_erased_declaration())
+        {
             // Collect routine bodies to lower. Most come from top-level
             // routine decls, but standard default bodies are nested inside
             // `std` decls and need the same treatment so method resolution
@@ -61,12 +65,6 @@ pub(crate) fn lower_routine_bodies(
                         syntax_id,
                         body,
                         ..
-                    }
-                    | AstNode::LogDecl {
-                        name,
-                        syntax_id,
-                        body,
-                        ..
                     } => (name.as_str(), *syntax_id, body.as_slice()),
                     AstNode::Commented { node, .. } => match node.as_ref() {
                         AstNode::FunDecl {
@@ -76,12 +74,6 @@ pub(crate) fn lower_routine_bodies(
                             ..
                         }
                         | AstNode::ProDecl {
-                            name,
-                            syntax_id,
-                            body,
-                            ..
-                        }
-                        | AstNode::LogDecl {
                             name,
                             syntax_id,
                             body,
@@ -195,6 +187,13 @@ fn lower_body_nodes(
         DeferScopeKind::Ordinary,
     )?
     .map(|value| value.local_id);
+    let returns_unit = matches!(
+        cursor.routine.signature.and_then(|id| type_table.get(id)),
+        Some(crate::LoweredType::Routine(signature)) if signature.return_type.is_none()
+    );
+    if returns_unit && !cursor.current_block_terminated()? {
+        cursor.terminate_current_block(crate::LoweredTerminator::Return { value: None })?;
+    }
 
     *next_routine_index = cursor.next_routine_index;
     Ok(cursor.anonymous_routines)
@@ -269,7 +268,13 @@ pub(crate) fn lower_body_sequence(
                 false,
             )?;
             lower_mutex_unlocks(cursor, deferred.mutex_guards)?;
-            lower_finalizations(typed_package, cursor, deferred.finalizations)?;
+            lower_finalizations(
+                typed_package,
+                type_table,
+                decl_index,
+                cursor,
+                deferred.finalizations,
+            )?;
             lower_lexical_drops(cursor, deferred.lexical_drops)?;
         }
     }
@@ -365,7 +370,60 @@ fn register_fin_params(
             local: param,
             symbol,
             callee,
+            path: Vec::new(),
+            form: None,
         })?;
+    }
+
+    // A parameter that merely *holds* `fin` values finalizes them through their
+    // field paths, exactly as a local does. Ownership moved with the value, so
+    // the callee is the one that must release them.
+    let holder_params: Vec<(crate::ids::LoweredLocalId, fol_resolver::SymbolId)> = cursor
+        .routine
+        .params
+        .iter()
+        .skip(param_start)
+        .filter_map(|param| {
+            let symbol = cursor
+                .routine
+                .local_symbols
+                .iter()
+                .find_map(|(symbol, local)| (*local == *param).then_some(*symbol))?;
+            Some((*param, symbol))
+        })
+        .collect();
+    for (param, symbol) in holder_params {
+        let Some(checked) = typed_package
+            .program
+            .typed_symbol(symbol)
+            .and_then(|symbol| symbol.declared_type)
+        else {
+            continue;
+        };
+        if typed_package.program.type_resolves_to_fin(checked) {
+            continue;
+        }
+        for fin_path in super::fin_paths::fin_field_paths(typed_package, checked) {
+            let Some(lowered_field) = checked_type_map.get(&fin_path.type_id) else {
+                continue;
+            };
+            let (_callee_identity, callee) = super::calls::resolve_method_target(
+                typed_package,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                "finalize",
+                *lowered_field,
+                None,
+            )?;
+            cursor.register_finalization(super::cursor::FinalizeEntry {
+                local: param,
+                symbol,
+                callee,
+                path: fin_path.path,
+                form: fin_path.form,
+            })?;
+        }
     }
     Ok(())
 }
@@ -377,12 +435,18 @@ fn register_fin_params(
 /// would run the finalizer on a stale value.
 fn lower_finalizations(
     typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
     cursor: &mut RoutineCursor<'_>,
     finalizations: Vec<super::cursor::FinalizeEntry>,
 ) -> Result<(), LoweringError> {
     for entry in finalizations.into_iter().rev() {
         if cursor.current_block_terminated()? {
             break;
+        }
+        // Already spent by an explicit `[fin]` on this path.
+        if cursor.early_finalized.contains(&entry.symbol) {
+            continue;
         }
         // A `[mov]` capture into a dfr/edf block reads as a move but keeps the
         // value in this frame: the block's environment dies at this same scope
@@ -397,14 +461,55 @@ fn lower_finalizations(
         {
             continue;
         }
-        cursor.push_instr(
-            None,
-            crate::LoweredInstrKind::Call {
-                callee: entry.callee,
-                args: vec![entry.local],
-                error_type: None,
-            },
-        )?;
+        // A field path walks from the holder down to the `fin` value, reading
+        // each step into a temp; the last one is what the finalizer consumes.
+        let mut target = entry.local;
+        for field in &entry.path {
+            let base_type = cursor
+                .routine
+                .locals
+                .get(target)
+                .and_then(|local| local.type_id);
+            let field_type = base_type
+                .and_then(|base_type| {
+                    super::containers::field_access_type(type_table, decl_index, base_type, field)
+                })
+                .ok_or_else(|| {
+                    LoweringError::with_kind(
+                        LoweringErrorKind::InvalidInput,
+                        format!("finalizer path field '.{field}' does not map to a lowered record field"),
+                    )
+                })?;
+            let step = cursor.allocate_local(field_type, None);
+            cursor.push_instr(
+                Some(step),
+                crate::LoweredInstrKind::FieldAccess {
+                    base: target,
+                    field: field.clone(),
+                },
+            )?;
+            target = step;
+        }
+        match entry.form {
+            // A container holds a runtime number of values, so its elements are
+            // released by iteration rather than one named call.
+            Some(form) => drop(cursor.push_instr(
+                None,
+                crate::LoweredInstrKind::FinalizeEach {
+                    container: target,
+                    callee: entry.callee,
+                    form,
+                },
+            )?),
+            None => drop(cursor.push_instr(
+                None,
+                crate::LoweredInstrKind::Call {
+                    callee: entry.callee,
+                    args: vec![target],
+                    error_type: None,
+                },
+            )?),
+        }
     }
     Ok(())
 }
@@ -504,7 +609,13 @@ fn lower_all_active_defers(
             break;
         }
         lower_mutex_unlocks(cursor, scope.mutex_guards)?;
-        lower_finalizations(typed_package, cursor, scope.finalizations)?;
+        lower_finalizations(
+            typed_package,
+            type_table,
+            decl_index,
+            cursor,
+            scope.finalizations,
+        )?;
         lower_lexical_drops(cursor, scope.lexical_drops)?;
     }
     Ok(())
@@ -537,7 +648,13 @@ fn lower_defers_until_loop_exit(
             return Ok(());
         }
         lower_mutex_unlocks(cursor, scope.mutex_guards)?;
-        lower_finalizations(typed_package, cursor, scope.finalizations)?;
+        lower_finalizations(
+            typed_package,
+            type_table,
+            decl_index,
+            cursor,
+            scope.finalizations,
+        )?;
         lower_lexical_drops(cursor, scope.lexical_drops)?;
     }
     Ok(())
@@ -654,7 +771,9 @@ pub(crate) fn lower_body_node(
                 single => vec![single],
             };
             let int_type = type_table
-                .find(&crate::LoweredType::Builtin(crate::LoweredBuiltinType::Int))
+                .find(&crate::LoweredType::Builtin(
+                    crate::LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT),
+                ))
                 .ok_or_else(|| {
                     LoweringError::with_kind(
                         LoweringErrorKind::InvalidInput,
@@ -695,7 +814,7 @@ pub(crate) fn lower_body_node(
                 let index_local = cursor.allocate_local(int_type, None);
                 cursor.push_instr(
                     Some(index_local),
-                    crate::LoweredInstrKind::Const(crate::LoweredOperand::Int(position as i64)),
+                    crate::LoweredInstrKind::Const(crate::LoweredOperand::Int(position as i128)),
                 )?;
                 let element_local = cursor.allocate_local(binding_type, Some(name.clone()));
                 cursor.push_instr(
@@ -777,12 +896,7 @@ pub(crate) fn lower_body_node(
             let symbol = typed_package
                 .program
                 .resolved()
-                .references
-                .iter()
-                .find(|reference| {
-                    reference.syntax_id == Some(*syntax_id)
-                        && reference.kind == ReferenceKind::Identifier
-                })
+                .reference_at(*syntax_id, ReferenceKind::Identifier)
                 .and_then(|reference| reference.resolved)
                 .ok_or_else(|| {
                     LoweringError::with_kind(
@@ -925,7 +1039,11 @@ pub(crate) fn lower_body_node(
             )?;
             Ok(None)
         }
-        AstNode::Select { arms, default, .. } => {
+        AstNode::Select {
+            syntax_id,
+            arms,
+            default,
+        } => {
             super::flow::lower_select_statement(
                 typed_package,
                 type_table,
@@ -935,6 +1053,7 @@ pub(crate) fn lower_body_node(
                 cursor,
                 source_unit_id,
                 scope_id,
+                *syntax_id,
                 arms,
                 default.as_deref(),
             )?;
@@ -1048,6 +1167,8 @@ pub(crate) fn lower_body_node(
             syntax_id,
             condition,
             body,
+            // The measure is proof-only and erased here.
+            decreases: _,
         } => {
             lower_loop_statement(
                 typed_package,
@@ -1162,6 +1283,31 @@ pub(crate) fn lower_body_node(
                 )?;
                 return Ok(None);
             }
+            match super::helpers::lower_container_method_call(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                *syntax_id,
+                object,
+                method,
+                args,
+            )? {
+                // A value-yielding container call in statement position is a
+                // discarded read; typecheck already rejects that, so either arm
+                // simply ends the statement.
+                super::helpers::ContainerCallOutcome::Statement
+                | super::helpers::ContainerCallOutcome::Value(_) => return Ok(None),
+                super::helpers::ContainerCallOutcome::NotContainer => {}
+            }
+            // The callee is only known after the object is lowered, so the
+            // object's value is computed before anyone can say whether it is
+            // needed. Remember where it starts in case it is not.
+            let receiver_mark = cursor.instruction_mark();
             let receiver = lower_expression(
                 typed_package,
                 type_table,
@@ -1246,37 +1392,16 @@ pub(crate) fn lower_body_node(
                     )
                 })?
                 .to_vec();
-            // An ownership-annotated receiver (`fun (Type[bor])m()` /
-            // `pro (Type[mut, bor])m()`) auto-borrows the object (V3_MEM §4.2/
-            // §8.3). Borrow the object's PLACE (binding local), not a value copy,
-            // so a `[mut, bor]` receiver's mutations reach the original binding.
-            let receiver_arg = match param_types
-                .first()
-                .and_then(|type_id| type_table.get(*type_id))
-            {
-                Some(crate::LoweredType::Borrowed { mutable, .. }) => {
-                    let borrow_type = param_types[0];
-                    let mutable = *mutable;
-                    let owner = direct_local_identifier_value(
-                        typed_package,
-                        cursor,
-                        method_receiver_place(object),
-                    )
-                    .map(|value| value.local_id)
-                    .unwrap_or(receiver.local_id);
-                    let borrow_local = cursor.allocate_local(borrow_type, None);
-                    cursor.push_instr(
-                        Some(borrow_local),
-                        crate::LoweredInstrKind::ConstructBorrow {
-                            type_id: borrow_type,
-                            owner,
-                            mutable,
-                        },
-                    )?;
-                    borrow_local
-                }
-                _ => receiver.local_id,
-            };
+            let (receiver_arg, deferred_receiver_borrow) = lower_method_receiver(
+                typed_package,
+                type_table,
+                decl_index,
+                cursor,
+                receiver_mark,
+                object,
+                receiver.local_id,
+                param_types.first().copied(),
+            )?;
             let mut lowered_args = vec![receiver_arg];
             let param_names = decl_index
                 .routine_param_names(&callee_identity, callee)
@@ -1374,6 +1499,9 @@ pub(crate) fn lower_body_node(
                     })
                     .collect::<Result<Vec<_>, _>>()?,
             );
+            if let Some((borrow_local, instruction)) = deferred_receiver_borrow {
+                cursor.push_instr(Some(borrow_local), instruction)?;
+            }
             match result_type {
                 Some(result_type) => {
                     let result_local = cursor.allocate_local(result_type, None);

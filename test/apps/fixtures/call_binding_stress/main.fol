@@ -6,7 +6,7 @@ fun[] score(base: int, step: int = 2, extras: ... int): int = {
     return base + step + extras[0] + extras[1] + .len(extras);
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var extras: seq[int] = {4, 5};
     var free_named_reordered: int = pair(right = 7, left = 3);
     var free_default_only: int = pair(8);

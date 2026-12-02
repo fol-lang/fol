@@ -3,7 +3,7 @@ use super::super::{
     BuildEvaluationOperationKind, BuildEvaluationRequest,
 };
 use crate::artifact::BuildArtifactFolModel;
-use crate::option::{BuildOptimizeMode, BuildTargetTriple};
+use crate::option::{BuildOptimizeMode, ResolvedTarget};
 use crate::runtime::{BuildRuntimeDependencyQueryKind, BuildRuntimeGeneratedFileKind};
 use std::{fs, path::PathBuf};
 
@@ -905,7 +905,7 @@ fn build_source_evaluator_resolves_deferred_artifact_option_values_into_runtime_
         package_root: package_root.display().to_string(),
         inputs: BuildEvaluationInputs {
             working_directory: package_root.display().to_string(),
-            target: BuildTargetTriple::parse("x86_64-linux-gnu"),
+            target: ResolvedTarget::parse("x86_64-linux-gnu"),
             optimize: BuildOptimizeMode::parse("release-fast"),
             ..BuildEvaluationInputs::default()
         },
@@ -929,6 +929,64 @@ fn build_source_evaluator_resolves_deferred_artifact_option_values_into_runtime_
 }
 
 #[test]
+fn build_source_evaluator_resolves_inline_artifact_option_expressions() {
+    let source = concat!(
+        "pro[] build(): non = {\n",
+        "    var graph = .build().graph();\n",
+        "    graph.add_exe({ name = \"demo\",\n",
+        "        root = graph.option({ name = \"root\", kind = \"path\", default = \"src/default.fol\" }),\n",
+        "        target = graph.standard_target(), optimize = graph.standard_optimize() });\n",
+        "    return;\n",
+        "};\n",
+    );
+    let (package_root, build_path) = temp_build_package(source);
+    let request = BuildEvaluationRequest {
+        package_root: package_root.display().to_string(),
+        inputs: BuildEvaluationInputs {
+            working_directory: package_root.display().to_string(),
+            target: ResolvedTarget::parse("x86_64-linux-musl"),
+            optimize: BuildOptimizeMode::parse("release-small"),
+            options: std::collections::BTreeMap::from([("root".into(), "src/selected.fol".into())]),
+            ..BuildEvaluationInputs::default()
+        },
+        operations: Vec::new(),
+    };
+    let evaluated = evaluate_build_source(&request, &build_path, source)
+        .expect("inline option expressions should evaluate as their bound form does")
+        .expect("build body should produce operations");
+    let artifact = &evaluated.evaluated.artifacts[0];
+    assert_eq!(artifact.root_module, "src/selected.fol");
+    assert_eq!(artifact.target.as_str(), "x86_64-unknown-linux-musl");
+    assert_eq!(artifact.optimize, BuildOptimizeMode::ReleaseSmall);
+}
+
+#[test]
+fn build_source_evaluator_rejects_wrong_inline_artifact_handle() {
+    let source = concat!(
+        "pro[] build(): non = {\n",
+        "    var graph = .build().graph();\n",
+        "    graph.add_exe({ name = \"demo\", root = \"src/main.fol\", target = graph.standard_optimize() });\n",
+        "    return;\n",
+        "};\n",
+    );
+    let (package_root, build_path) = temp_build_package(source);
+    let request = BuildEvaluationRequest {
+        package_root: package_root.display().to_string(),
+        inputs: BuildEvaluationInputs {
+            working_directory: package_root.display().to_string(),
+            ..BuildEvaluationInputs::default()
+        },
+        operations: Vec::new(),
+    };
+    let error = evaluate_build_source(&request, &build_path, source)
+        .expect_err("an optimize handle is not a target");
+    assert_eq!(
+        error.message(),
+        "add_exe config is invalid: artifact 'target' must be a target handle or string triple"
+    );
+}
+
+#[test]
 fn build_source_evaluator_applies_build_inputs_and_option_overrides_to_artifact_metadata() {
     let source = concat!(
         "pro[] build(): non = {\n",
@@ -944,7 +1002,7 @@ fn build_source_evaluator_applies_build_inputs_and_option_overrides_to_artifact_
     let (package_root, build_path) = temp_build_package(source);
     let mut inputs = BuildEvaluationInputs {
         working_directory: package_root.display().to_string(),
-        target: BuildTargetTriple::parse("aarch64-macos-gnu"),
+        target: ResolvedTarget::parse("aarch64-macos-gnu"),
         optimize: BuildOptimizeMode::parse("release-small"),
         ..BuildEvaluationInputs::default()
     };
@@ -1047,7 +1105,7 @@ fn explicit_cli_target_and_optimize_override_literal_artifact_values() {
         package_root: package_root.display().to_string(),
         inputs: BuildEvaluationInputs {
             working_directory: package_root.display().to_string(),
-            target: BuildTargetTriple::parse("x86_64-linux-musl"),
+            target: ResolvedTarget::parse("x86_64-linux-musl"),
             optimize: Some(BuildOptimizeMode::ReleaseSmall),
             ..BuildEvaluationInputs::default()
         },

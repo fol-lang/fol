@@ -186,7 +186,9 @@ fn shell_typing_accepts_optional_and_error_payload_lifting() {
             .typed_node(fail_syntax)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -299,7 +301,10 @@ fn operator_typing_accepts_v1_scalar_operator_families() {
     )]);
 
     for (name, expected) in [
-        ("math", CheckedType::Builtin(BuiltinType::Int)),
+        (
+            "math",
+            CheckedType::Builtin(BuiltinType::Int(fol_types::IntWidth::DEFAULT)),
+        ),
         ("text", CheckedType::Builtin(BuiltinType::Str)),
         ("compare", CheckedType::Builtin(BuiltinType::Bool)),
         ("invert", CheckedType::Builtin(BuiltinType::Bool)),
@@ -557,7 +562,9 @@ fn intrinsic_query_typing_accepts_len_for_v1_length_queries() {
                 .typed_node(syntax_id)
                 .and_then(|node| node.inferred_type)
                 .and_then(|type_id| typed.type_table().get(type_id)),
-            Some(&CheckedType::Builtin(BuiltinType::Int)),
+            Some(&CheckedType::Builtin(BuiltinType::Int(
+                fol_types::IntWidth::DEFAULT
+            ))),
             "Expected {name} to lower to int through .len(...)",
         );
     }
@@ -632,7 +639,9 @@ fn intrinsic_query_typing_covers_full_v1_length_family_matrix() {
                 .typed_node(syntax_id)
                 .and_then(|node| node.inferred_type)
                 .and_then(|type_id| typed.type_table().get(type_id)),
-            Some(&CheckedType::Builtin(BuiltinType::Int)),
+            Some(&CheckedType::Builtin(BuiltinType::Int(
+                fol_types::IntWidth::DEFAULT
+            ))),
             "Expected {name} to lower to int through .len(...)",
         );
     }
@@ -660,7 +669,9 @@ fn core_model_keeps_array_length_queries_available() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int)),
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        ))),
         "Expected array .len(...) to remain available in 'fol_model = core'",
     );
 }
@@ -691,7 +702,9 @@ fn mem_model_accepts_dynamic_length_queries() {
                 .typed_node(syntax_id)
                 .and_then(|node| node.inferred_type)
                 .and_then(|type_id| typed.type_table().get(type_id)),
-            Some(&CheckedType::Builtin(BuiltinType::Int)),
+            Some(&CheckedType::Builtin(BuiltinType::Int(
+                fol_types::IntWidth::DEFAULT
+            ))),
             "Expected {name} to retain dynamic .len(...) support in 'fol_model = memo'",
         );
     }
@@ -728,7 +741,7 @@ fn intrinsic_query_typing_rejects_non_query_receiver_families() {
 }
 
 #[test]
-fn intrinsic_query_typing_distinguishes_implemented_and_deferred_families() {
+fn intrinsic_query_typing_accepts_len_and_refuses_unknown_queries() {
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
         "fun[] count(items: seq[int]): int = {\n\
@@ -741,8 +754,10 @@ fn intrinsic_query_typing_distinguishes_implemented_and_deferred_families() {
             .typed_node(count_syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int)),
-        "Expected .len(...) to remain the implemented V1 query intrinsic",
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        ))),
+        "Expected .len(...) to type as the query intrinsic",
     );
 
     let errors = typecheck_fixture_folder_errors(&[(
@@ -753,22 +768,22 @@ fn intrinsic_query_typing_distinguishes_implemented_and_deferred_families() {
          fun[] low_bound(items: seq[int]): int = {\n\
              return .low(items);\n\
          };\n\
-         fun[] minimum(left: int, right: int): int = {\n\
-             return .min(left, right);\n\
+         fun[] limited(value: int, low: int, high: int): int = {\n\
+             return .clamp(value, low, high);\n\
          };\n",
     )]);
 
     for expected in [
-        ".cap(...) is not yet supported",
-        ".low(...) is not yet supported",
-        ".min(...) is not yet supported",
+        "unknown dot-root intrinsic '.cap(...)'",
+        "unknown dot-root intrinsic '.low(...)'",
+        "unknown dot-root intrinsic '.clamp(...)'",
     ] {
         assert!(
             errors.iter().any(|error| {
-                error.kind() == TypecheckErrorKind::Unsupported
+                error.kind() == TypecheckErrorKind::InvalidInput
                     && error.message().contains(expected)
             }),
-            "Expected deferred intrinsic diagnostic containing '{expected}', got: {errors:?}"
+            "Expected unknown intrinsic diagnostic containing '{expected}', got: {errors:?}"
         );
     }
 }
@@ -777,17 +792,20 @@ fn intrinsic_query_typing_distinguishes_implemented_and_deferred_families() {
 fn intrinsic_diagnostic_typing_accepts_echo_as_a_value_preserving_tap() {
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
-        "fun[] log_flag(flag: bol): bol = {\n\
+        "pro[] log_flag(flag: bol): bol = {\n\
              return .echo(flag);\n\
          };\n\
-         fun[] log_count(items: seq[int]): int = {\n\
+         pro[] log_count(items: seq[int]): int = {\n\
              return .echo(.len(items));\n\
          };\n",
     )]);
 
     for (name, expected) in [
         ("log_flag", CheckedType::Builtin(BuiltinType::Bool)),
-        ("log_count", CheckedType::Builtin(BuiltinType::Int)),
+        (
+            "log_count",
+            CheckedType::Builtin(BuiltinType::Int(fol_types::IntWidth::DEFAULT)),
+        ),
     ] {
         let syntax_id = find_named_routine_syntax_id(&typed, name);
         assert_eq!(
@@ -822,7 +840,7 @@ fn intrinsic_diagnostic_typing_rejects_wrong_arity_for_echo() {
 }
 
 #[test]
-fn retired_memory_intrinsics_are_unknown_and_deallocation_is_v4_only() {
+fn retired_memory_intrinsics_are_unknown_including_deallocation() {
     let errors = typecheck_fixture_folder_errors(&[(
         "main.fol",
         "fun[] free_value(value: int): int = {\n\
@@ -843,7 +861,8 @@ fn retired_memory_intrinsics_are_unknown_and_deallocation_is_v4_only() {
     )]);
 
     for intrinsic in [
-        ".de_alloc(...) is a V4/FFI boundary and is not part of V3",
+        // `de_alloc` is now retired like the rest rather than deferred to V4.
+        "unknown dot-root intrinsic '.de_alloc(...)'",
         "unknown dot-root intrinsic '.give_back(...)'",
         "unknown dot-root intrinsic '.address_of(...)'",
         "unknown dot-root intrinsic '.pointer_value(...)'",
@@ -1002,4 +1021,356 @@ fn coercion_policy_rejects_implicit_int_float_cross_family_conversions() {
         }),
         "Expected a report coercion diagnostic, got: {errors:?}"
     );
+}
+
+#[test]
+fn indexed_element_assignment_is_accepted_for_positional_containers() {
+    for (shape, source) in [
+        (
+            "array local",
+            "pro[] main(): int = {\n\
+                 var[mut] cells: arr[int, 4] = { 0, 0, 0, 0 };\n\
+                 cells[2] = 7;\n\
+                 return cells[2];\n\
+             };\n",
+        ),
+        (
+            "vector local",
+            "pro[] main(): str = {\n\
+                 var[mut] names: vec[str] = { \"a\", \"b\" };\n\
+                 names[1] = \"beta\";\n\
+                 return names[1];\n\
+             };\n",
+        ),
+        (
+            "container in a field, through a mutable receiver",
+            "typ Machine: rec = { ram: arr[int, 4] };\n\
+             pro[exp] (Machine[mut, bor]) poke(slot: int, value: int): non = {\n\
+                 self.ram[slot] = value;\n\
+                 return;\n\
+             };\n\
+             pro[] main(): int = {\n\
+                 var[mut] m: Machine = { ram = { 0, 0, 0, 0 } };\n\
+                 m.poke(1, 9);\n\
+                 return m.ram[1];\n\
+             };\n",
+        ),
+    ] {
+        // Panics with the diagnostics if the shape does not typecheck.
+        let typed = typecheck_fixture_folder(&[("main.fol", source)]);
+        assert!(
+            typed
+                .typed_node(find_named_routine_syntax_id(&typed, "main"))
+                .is_some(),
+            "{shape} must typecheck"
+        );
+    }
+}
+
+#[test]
+fn indexed_element_assignment_rejects_the_shapes_it_cannot_honour() {
+    // Each rejection exists for its own reason, so each carries its own text —
+    // a shared message would hide which rule was hit.
+    for (shape, needle, source) in [
+        (
+            "immutable binding",
+            "immutable binding",
+            "fun[] main(): int = {\n\
+                 var[imu] cells: arr[int, 4] = { 0, 0, 0, 0 };\n\
+                 cells[0] = 1;\n\
+                 return 0;\n\
+             };\n",
+        ),
+        (
+            "map is growth, not replacement",
+            "container growth",
+            "fun[] main(): int = {\n\
+                 var[mut] ages: map[str, int] = { {\"ada\", 1} };\n\
+                 ages[\"ada\"] = 2;\n\
+                 return 0;\n\
+             };\n",
+        ),
+        (
+            "seq is a persistent list",
+            "persistent linked-list",
+            "fun[] main(): int = {\n\
+                 var[mut] items: seq[int] = { 1, 2 };\n\
+                 items[0] = 9;\n\
+                 return 0;\n\
+             };\n",
+        ),
+        (
+            "set is the tuple-member form",
+            "tuple-member form",
+            "fun[] main(): int = {\n\
+                 var[mut] members: set[int] = { 1 };\n\
+                 members[0] = 9;\n\
+                 return 0;\n\
+             };\n",
+        ),
+        (
+            "a fin element would skip its finalizer",
+            "finalized by a scope-exit walk",
+            "typ Handle()(fin): rec = { id: int };\n\
+             pro (Handle)finalize(): non = { return; };\n\
+             fun[] main(): int = {\n\
+                 var[mut] slots: arr[Handle, 2] = { { id = 1 }, { id = 2 } };\n\
+                 slots[0] = { id = 3 };\n\
+                 return 0;\n\
+             };\n",
+        ),
+        (
+            "a move-only element would be dropped",
+            "move-only element",
+            "fun[] main(): int = {\n\
+                 var seed: int = 1;\n\
+                 var[mut] links: arr[ptr[int], 2] = { [ref]seed, [ref]seed };\n\
+                 links[0] = [ref]seed;\n\
+                 return 0;\n\
+             };\n",
+        ),
+        (
+            "more than one field hop",
+            "nested indexed assignment",
+            "typ Inner: rec = { ram: arr[int, 2] };\n\
+             typ Outer: rec = { inner: Inner };\n\
+             fun[] main(): int = {\n\
+                 var[mut] o: Outer = { inner = { ram = { 0, 0 } } };\n\
+                 o.inner.ram[0] = 1;\n\
+                 return 0;\n\
+             };\n",
+        ),
+    ] {
+        let errors = typecheck_fixture_folder_errors(&[("main.fol", source)]);
+        assert!(
+            errors.iter().any(|error| error.message().contains(needle)),
+            "{shape} should be rejected with '{needle}': {errors:#?}"
+        );
+    }
+}
+
+#[test]
+fn a_value_binding_does_not_hide_an_entry_type_it_case_folds_with() {
+    // Name lookup folds case and underscores, so `var node` and `typ Node`
+    // share one key and the binding wins. An instance field read must stay on
+    // the instance; a variant read must still find the type.
+    let typed = typecheck_fixture_folder(&[(
+        "main.fol",
+        "typ Node: ent = { var LEAF: int = 3; };\n\
+         typ Point: rec = { node: int };\n\
+         fun[] main(): int = {\n\
+             var node: int = 5;\n\
+             var point: Point = { node = 9 };\n\
+             return Node.LEAF + node + point.node;\n\
+         };\n",
+    )]);
+    assert!(typed
+        .typed_node(find_named_routine_syntax_id(&typed, "main"))
+        .is_some());
+
+    // The fallback is narrow: a same-named type without that member must not
+    // capture a genuine field read.
+    let unrelated = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        "typ Node: ent = { var LEAF: int = 3; };\n\
+         fun[] main(): int = {\n\
+             var node: int = 5;\n\
+             return node.missing;\n\
+         };\n",
+    )]);
+    assert!(
+        !unrelated.is_empty(),
+        "a field the entry does not declare must still be rejected"
+    );
+}
+
+#[test]
+fn type_declarations_accept_the_hidden_option() {
+    // `fun[hid]` was accepted while `typ[hid]` was an "Unknown type option".
+    let typed = typecheck_fixture_folder(&[(
+        "main.fol",
+        "typ[hid] Secret: rec = { n: int };\n\
+         typ[exp] Open: rec = { n: int };\n\
+         fun[] main(): int = {\n\
+             var s: Secret = { n = 7 };\n\
+             var o: Open = { n = 1 };\n\
+             return s.n + o.n;\n\
+         };\n",
+    )]);
+    assert!(typed
+        .typed_node(find_named_routine_syntax_id(&typed, "main"))
+        .is_some());
+}
+
+// A container method reaches a place, so its receiver carries the same
+// ownership obligations as any other read: `.push` must not be a way around
+// them.
+#[test]
+fn container_methods_reject_a_moved_receiver() {
+    let errors = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        "fun[] take(v: vec[int]): int = {\n\
+             return .len(v);\n\
+         };\n\
+         fun[] bad(): int = {\n\
+             var[mut] cells: vec[int] = {1, 2};\n\
+             var seen: int = take([mov]cells);\n\
+             cells.push(3);\n\
+             return seen;\n\
+         };\n",
+    )]);
+
+    assert!(
+        errors.iter().any(|error| {
+            error.kind() == TypecheckErrorKind::Ownership
+                && error.message() == "use of moved binding 'cells'"
+        }),
+        "Expected a moved-receiver diagnostic, got: {errors:?}"
+    );
+}
+
+#[test]
+fn container_methods_reject_a_moved_receiver_field() {
+    let errors = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        "typ Holder(): rec = { cells: vec[int] };\n\
+         fun[] take(v: vec[int]): int = {\n\
+             return .len(v);\n\
+         };\n\
+         fun[] bad(): int = {\n\
+             var[mut] holder: Holder = { cells = {1, 2} };\n\
+             var seen: int = take([mov]holder.cells);\n\
+             holder.cells.push(3);\n\
+             return seen;\n\
+         };\n",
+    )]);
+
+    assert!(
+        errors.iter().any(|error| {
+            error.kind() == TypecheckErrorKind::Ownership
+                && error.message() == "use of moved field 'holder.cells'"
+        }),
+        "Expected a moved-field diagnostic, got: {errors:?}"
+    );
+}
+
+#[test]
+fn container_methods_reject_a_borrowed_receiver() {
+    let errors = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        "fun[] bad(): int = {\n\
+             var[mut] cells: vec[int] = {1, 2};\n\
+             var[bor] view: vec[int] = cells;\n\
+             cells.push(3);\n\
+             return .len(view);\n\
+         };\n",
+    )]);
+
+    assert!(
+        errors.iter().any(|error| {
+            error.kind() == TypecheckErrorKind::OwnerBorrowed
+                && error.message() == "owner 'cells' is inaccessible while borrowed"
+        }),
+        "Expected an owner-borrowed diagnostic, got: {errors:?}"
+    );
+}
+
+// The rejections above must not cost the ordinary shapes: a live container, a
+// receiver moved only after its last method call, and a borrow whose last use
+// precedes the mutation.
+#[test]
+fn container_methods_accept_receivers_that_are_still_owned() {
+    let typed = typecheck_fixture_folder(&[(
+        "main.fol",
+        "fun[] take(v: vec[int]): int = {\n\
+             return .len(v);\n\
+         };\n\
+         fun[] main(): int = {\n\
+             var[mut] cells: vec[int] = {1};\n\
+             cells.push(2);\n\
+             var[bor] view: vec[int] = cells;\n\
+             var seen: int = .len(view);\n\
+             cells.push(3);\n\
+             return seen + take([mov]cells);\n\
+         };\n",
+    )]);
+
+    assert!(typed
+        .typed_node(find_named_routine_syntax_id(&typed, "main"))
+        .is_some());
+}
+
+// A `[bor]` capture is a read-only loan, and a container method is the other
+// way to write through one: `.push` must be refused where assignment is.
+#[test]
+fn deferred_borrow_captures_reject_container_mutation() {
+    let errors = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        "fun[] bad(): int = {\n\
+             var[mut] cells: vec[int] = {1};\n\
+             dfr[cells[bor]] { cells.push(2); };\n\
+             return 0;\n\
+         };\n",
+    )]);
+
+    assert!(
+        errors.iter().any(|error| {
+            error.kind() == TypecheckErrorKind::Ownership
+                && error.message().contains("read-only loan")
+                && error.message().contains("cells[mut, bor]")
+        }),
+        "Expected a read-only capture diagnostic, got: {errors:?}"
+    );
+}
+
+// A routine value may not take the composite mutable loan at all, so it is told
+// what it cannot do rather than pointed at a capture form it may not use.
+#[test]
+fn routine_value_borrow_captures_reject_writes_without_offering_a_mutable_loan() {
+    let errors = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        "fun[] bad(): int = {\n\
+             var[mut] total: int = 0;\n\
+             var bump: {fun (): int} = fun()[total[bor]]: int = {\n\
+                 total = total + 1;\n\
+                 return total;\n\
+             };\n\
+             return bump();\n\
+         };\n",
+    )]);
+
+    assert!(
+        errors.iter().any(|error| {
+            error.kind() == TypecheckErrorKind::Ownership
+                && error.message().contains("a routine value cannot assign")
+                && !error.message().contains("[mut, bor]")
+        }),
+        "Expected a routine-value capture diagnostic, got: {errors:?}"
+    );
+}
+
+// Observing through the loan stays legal, and a value capture owns its copy, so
+// neither may be caught by the rejection above.
+#[test]
+fn borrow_captures_still_admit_reads_and_value_captures() {
+    let typed = typecheck_fixture_folder(&[(
+        "main.fol",
+        "fun[] main(): int = {\n\
+             var[mut] cells: vec[int] = {1};\n\
+             var owned: vec[int] = {1};\n\
+             var seen: {fun (): int} = fun()[cells[bor]]: int = {\n\
+                 return .len(cells);\n\
+             };\n\
+             var grown: {fun (): int} = fun()[owned[mov]]: int = {\n\
+                 owned.push(2);\n\
+                 return .len(owned);\n\
+             };\n\
+             dfr[cells[mut, bor]] { cells.push(3); };\n\
+             return seen() + grown();\n\
+         };\n",
+    )]);
+
+    assert!(typed
+        .typed_node(find_named_routine_syntax_id(&typed, "main"))
+        .is_some());
 }

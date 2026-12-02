@@ -1,0 +1,10 @@
+// expect: check
+// A routine over `arr[int, 3]`, which reflects as a list of its elements.
+
+fun[exp] middle(xs: arr[int, 3]): int = {
+    return xs[1] * 2;
+};
+
+thm middle_value: middle({7, 8, 9}) == 16 = prf { evl; };
+
+thm middle_overflows: .brk(middle({0, 9223372036854775807, 0})) = prf { evl; };

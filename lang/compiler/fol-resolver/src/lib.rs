@@ -21,6 +21,7 @@
 //! - ownership/borrowing analysis
 //! - runtime lowering or code generation
 
+pub mod c_import;
 pub mod collect;
 pub mod errors;
 pub mod ids;
@@ -30,15 +31,16 @@ pub mod model;
 pub mod session;
 pub mod traverse;
 
+pub use c_import::{inject_c_import_namespaces, synthetic_source_path};
 pub use errors::{ResolverError, ResolverErrorKind};
 pub use fol_package::PreparedPackage;
 pub use fol_parser::ast::ParsedSourceUnitKind;
 pub use ids::{IdTable, ImportId, ReferenceId, ScopeId, SourceUnitId, SymbolId};
 pub use inject::inject_build_stdlib_types;
 pub use model::{
-    MountedSymbolProvenance, ReferenceKind, ResolvedImport, ResolvedPackage, ResolvedProgram,
-    ResolvedReference, ResolvedScope, ResolvedSourceUnit, ResolvedSymbol, ResolvedWorkspace,
-    ScopeKind, SymbolKind,
+    ForeignConstantBinding, ForeignHandleBinding, ForeignRoutineBinding, MountedSymbolProvenance,
+    ReferenceKind, ResolvedImport, ResolvedPackage, ResolvedProgram, ResolvedReference,
+    ResolvedScope, ResolvedSourceUnit, ResolvedSymbol, ResolvedWorkspace, ScopeKind, SymbolKind,
 };
 pub use session::{PackageIdentity, PackageSourceKind, ResolverConfig, ResolverSession};
 

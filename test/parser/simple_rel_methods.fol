@@ -1,0 +1,11 @@
+pro[] main(): int = {
+    var[mut] edges: rel[int, int] = {};
+    edges.add(1, 2);
+    edges.remove(1, 2);
+    var known: bol = edges.has(2, 3);
+    var size: int = edges.len();
+    each (edge in edges) {
+        size = size + edge.c0;
+    };
+    return size;
+};

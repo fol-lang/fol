@@ -1,3 +1,0 @@
-log[] ready: bol = (value: int)[state]{
-    return value > 0;
-};

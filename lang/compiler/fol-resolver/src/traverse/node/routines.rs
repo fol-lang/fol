@@ -2,11 +2,177 @@ use crate::{
     model::{ResolvedProgram, ScopeKind, SymbolKind},
     ResolverError, ResolverSession, ScopeId, SourceUnitId,
 };
-use fol_parser::ast::{AstNode, FolType, Generic, Parameter, RoutineCapture, SyntaxNodeId};
+use fol_parser::ast::{
+    AstNode, FolType, Generic, LogClause, Parameter, RoutineCapture, SyntaxNodeId,
+};
 
 use super::super::scope::{insert_generic_symbols, insert_local_symbol_with_origin};
 use super::types::resolve_type_reference;
 use super::RoutineContext;
+
+/// Resolves each parameter type, then binds each name in `scope` as a
+/// parameter. A parameter without its own name token takes `fallback_origin`.
+pub fn declare_parameters(
+    session: &mut ResolverSession,
+    program: &mut ResolvedProgram,
+    source_unit_id: SourceUnitId,
+    scope: ScopeId,
+    params: &[Parameter],
+    fallback_origin: Option<fol_parser::ast::SyntaxOrigin>,
+) -> Result<(), ResolverError> {
+    for param in params {
+        resolve_type_reference(session, program, source_unit_id, scope, &param.param_type)?;
+    }
+    for param in params {
+        let origin = param
+            .syntax_id
+            .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
+            .cloned()
+            .or_else(|| fallback_origin.clone());
+        insert_local_symbol_with_origin(
+            program,
+            source_unit_id,
+            scope,
+            &param.name,
+            SymbolKind::Parameter,
+            format!(
+                "symbol#{}",
+                fol_types::canonical_identifier_key(&param.name)
+            ),
+            origin,
+        )?;
+    }
+    Ok(())
+}
+
+fn declare_generics(
+    session: &mut ResolverSession,
+    program: &mut ResolvedProgram,
+    source_unit_id: SourceUnitId,
+    scope: ScopeId,
+    generics: &[Generic],
+) -> Result<(), ResolverError> {
+    insert_generic_symbols(program, source_unit_id, scope, generics)?;
+    for generic in generics {
+        for constraint in &generic.constraints {
+            if super::types::constraint_is_capability_standard(constraint) {
+                continue;
+            }
+            let constraint = fol_parser::ast::declared_standard_of_constraint(constraint)
+                .unwrap_or_else(|| constraint.clone());
+            resolve_type_reference(session, program, source_unit_id, scope, &constraint)?;
+        }
+    }
+    Ok(())
+}
+
+/// A `log` declaration: generics and parameters scope over every clause.
+#[allow(clippy::too_many_arguments)]
+pub fn traverse_log_decl(
+    session: &mut ResolverSession,
+    program: &mut ResolvedProgram,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    syntax_id: &Option<SyntaxNodeId>,
+    generics: &[Generic],
+    params: &[Parameter],
+    clauses: &[LogClause],
+) -> Result<(), ResolverError> {
+    let routine_scope = program.add_scope(ScopeKind::Routine, scope_id, source_unit_id);
+    program.record_scope_for_syntax(*syntax_id, routine_scope);
+    let header_origin = syntax_id
+        .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
+        .cloned();
+    declare_generics(session, program, source_unit_id, routine_scope, generics)?;
+    declare_parameters(
+        session,
+        program,
+        source_unit_id,
+        routine_scope,
+        params,
+        header_origin,
+    )?;
+    // Labels live in a scope of their own, so no clause expression sees them.
+    let label_scope = program.add_scope(ScopeKind::Block, routine_scope, source_unit_id);
+    for clause in clauses {
+        if let Some(label) = &clause.label {
+            let origin = clause
+                .syntax_id
+                .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
+                .cloned();
+            insert_local_symbol_with_origin(
+                program,
+                source_unit_id,
+                label_scope,
+                label,
+                SymbolKind::ClauseLabel,
+                format!("clause#{}", fol_types::canonical_identifier_key(label)),
+                origin,
+            )?;
+        }
+        super::traverse_node(
+            session,
+            program,
+            source_unit_id,
+            routine_scope,
+            &clause.body,
+            false,
+            None,
+        )?;
+    }
+    Ok(())
+}
+
+/// A `thm` declaration: generics and parameters scope over the statement.
+/// Tactic arguments are not resolved here: the names they use (hypotheses a
+/// tactic introduces) exist only while the elaborator runs the proof. A
+/// receiver theorem and a law in a `std` body also bind `self`.
+#[allow(clippy::too_many_arguments)]
+pub fn traverse_theorem(
+    session: &mut ResolverSession,
+    program: &mut ResolvedProgram,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    syntax_id: &Option<SyntaxNodeId>,
+    receiver_type: Option<&FolType>,
+    generics: &[Generic],
+    params: &[Parameter],
+    statement: &AstNode,
+) -> Result<(), ResolverError> {
+    let law = program
+        .scope(scope_id)
+        .is_some_and(|scope| scope.kind == ScopeKind::StandardDeclaration);
+    let theorem_scope = program.add_scope(ScopeKind::Routine, scope_id, source_unit_id);
+    program.record_scope_for_syntax(*syntax_id, theorem_scope);
+    let header_origin = syntax_id
+        .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
+        .cloned();
+    if let Some(receiver) = receiver_type {
+        resolve_type_reference(session, program, source_unit_id, theorem_scope, receiver)?;
+    }
+    if law || receiver_type.is_some() {
+        insert_local_symbol_with_origin(
+            program,
+            source_unit_id,
+            theorem_scope,
+            "self",
+            SymbolKind::Parameter,
+            format!("symbol#{}", fol_types::canonical_identifier_key("self")),
+            header_origin.clone(),
+        )?;
+    }
+    declare_generics(session, program, source_unit_id, theorem_scope, generics)?;
+    declare_parameters(
+        session,
+        program,
+        source_unit_id,
+        theorem_scope,
+        params,
+        header_origin,
+    )?;
+    super::proofs::best_effort(session, program, source_unit_id, theorem_scope, statement);
+    Ok(())
+}
 
 // Traversal parameters mirror the routine AST fields plus resolver context;
 // grouping them would add a second, duplicative routine representation.
@@ -43,7 +209,9 @@ pub fn traverse_named_routine(
             if super::types::constraint_is_capability_standard(constraint) {
                 continue;
             }
-            resolve_type_reference(session, program, source_unit_id, routine_scope, constraint)?;
+            let constraint = fol_parser::ast::declared_standard_of_constraint(constraint)
+                .unwrap_or_else(|| constraint.clone());
+            resolve_type_reference(session, program, source_unit_id, routine_scope, &constraint)?;
         }
     }
     if let Some(receiver_type) = receiver_type {
@@ -286,7 +454,7 @@ fn record_capture_source_reference(
     ) else {
         return;
     };
-    let reference_id = program.references.push(crate::model::ResolvedReference {
+    program.push_reference(crate::model::ResolvedReference {
         id: crate::ReferenceId(0),
         kind: crate::model::ReferenceKind::Identifier,
         syntax_id: Some(syntax_id),
@@ -296,7 +464,4 @@ fn record_capture_source_reference(
         source_unit: source_unit_id,
         resolved: Some(outer_symbol),
     });
-    if let Some(reference) = program.references.get_mut(reference_id) {
-        reference.id = reference_id;
-    }
 }

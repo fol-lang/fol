@@ -3,7 +3,7 @@
 // allocation alive. Each clone upgrades on its own through `[upg]`, which
 // yields `opt[ptr[shared, T]]` while the shared owner is still live.
 
-fun[] main(): int = {
+pro[] main(): int = {
     var value: int = 7;
     var strong: ptr[shared, int] = [ref]value;
     var handle: ptr[weak, int] = [weak]strong;

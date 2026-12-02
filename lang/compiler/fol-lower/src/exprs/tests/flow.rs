@@ -5,7 +5,7 @@ use fol_resolver::resolve_package_workspace;
 use fol_stream::FileStream;
 use fol_typecheck::Typechecker;
 
-fn collect_echoed_ints(routine: &crate::LoweredRoutine) -> Vec<i64> {
+fn collect_echoed_ints(routine: &crate::LoweredRoutine) -> Vec<i128> {
     let echo_id = fol_intrinsics::intrinsic_by_canonical_name("echo")
         .expect("echo intrinsic should exist")
         .id;
@@ -30,7 +30,9 @@ fn collect_echoed_ints(routine: &crate::LoweredRoutine) -> Vec<i64> {
                     local_ints.insert(result, known);
                 }
             }
-            LoweredInstrKind::RuntimeHook { intrinsic, args } if *intrinsic == echo_id => {
+            LoweredInstrKind::RuntimeHook {
+                intrinsic, args, ..
+            } if *intrinsic == echo_id => {
                 let value = args
                     .first()
                     .and_then(|local| local_ints.get(local))
@@ -166,7 +168,7 @@ fn return_lowering_emits_explicit_return_terminators_and_skips_trailing_body_nod
 #[test]
 fn dfr_lowering_runs_registered_bodies_before_return_in_reverse_order() {
     let lowered = lower_fixture_workspace(concat!(
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    dfr { var first: int = .echo(1); };\n",
         "    dfr { var second: int = .echo(2); };\n",
         "    return 7;\n",
@@ -201,7 +203,7 @@ fn dfr_lowering_runs_registered_bodies_before_return_in_reverse_order() {
 #[test]
 fn dfr_lowering_keeps_local_bindings_inside_deferred_blocks() {
     let lowered = lower_fixture_workspace(concat!(
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    dfr {\n",
         "        var done: int = 1;\n",
         "        var shown: int = .echo(done);\n",
@@ -227,7 +229,7 @@ fn dfr_lowering_keeps_local_bindings_inside_deferred_blocks() {
 #[test]
 fn dfr_lowering_runs_inner_scope_cleanup_before_outer_scope_cleanup() {
     let lowered = lower_fixture_workspace(concat!(
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    dfr { var outer: int = .echo(1); };\n",
         "    {\n",
         "        dfr { var inner: int = .echo(2); };\n",
@@ -254,7 +256,7 @@ fn dfr_lowering_runs_inner_scope_cleanup_before_outer_scope_cleanup() {
 #[test]
 fn dfr_lowering_runs_loop_cleanup_before_break_and_outer_cleanup_before_return() {
     let lowered = lower_fixture_workspace(concat!(
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    dfr { var outer: int = .echo(1); };\n",
         "    loop(true) {\n",
         "        dfr { var inner: int = .echo(2); };\n",
@@ -282,7 +284,7 @@ fn dfr_lowering_runs_loop_cleanup_before_break_and_outer_cleanup_before_return()
 #[test]
 fn dfr_lowering_runs_cleanup_before_report_terminators() {
     let lowered = lower_fixture_workspace(concat!(
-        "fun[] main(): int / str = {\n",
+        "pro[] main(): int / str = {\n",
         "    dfr { var cleanup: int = .echo(1); };\n",
         "    report \"bad\";\n",
         "    return 7;\n",
@@ -317,7 +319,7 @@ fn dfr_lowering_runs_cleanup_before_report_terminators() {
 #[test]
 fn dfr_lowering_runs_cleanup_before_panic_terminators() {
     let lowered = lower_fixture_workspace(concat!(
-        "fun[] main(): int = {\n",
+        "pro[] main(): int = {\n",
         "    dfr { var cleanup: int = .echo(1); };\n",
         "    panic \"boom\";\n",
         "};\n",
@@ -465,7 +467,7 @@ fn when_statement_lowering_emits_branch_blocks_and_falls_through_afterward() {
 fn when_statement_lowering_accepts_void_call_arms() {
     let lowered = lower_fixture_workspace(concat!(
         "pro[] touch(): non = { return; };\n",
-        "fun[] main(flag: bol): int = {\n",
+        "pro[] main(flag: bol): int = {\n",
         "    when(flag) {\n",
         "        case(true) { touch(); }\n",
         "        * { touch(); }\n",
@@ -736,7 +738,7 @@ fn when_expression_lowering_keeps_branch_default_and_join_block_shape() {
             .blocks
             .get(crate::LoweredBlockId(1))
             .and_then(|block| block.terminator.clone()),
-        None
+        Some(LoweredTerminator::Return { value: None })
     );
     assert_eq!(routine.body_result, Some(crate::LoweredLocalId(5)));
 }
@@ -810,6 +812,39 @@ fn loop_condition_lowering_keeps_header_body_and_exit_blocks() {
             .and_then(|block| block.terminator.clone()),
         Some(LoweredTerminator::Return { .. })
     ));
+}
+
+#[test]
+fn unit_procedure_fallthrough_terminates_the_loop_exit_after_defers() {
+    let lowered = lower_fixture_workspace(
+        "pro[] observe(): non = { return; };\n\
+         pro[] run(flag: bol): non = {\n\
+             dfr { observe(); };\n\
+             loop(flag) { break; };\n\
+         };",
+    );
+    let routine = lowered
+        .entry_package()
+        .routine_decls
+        .values()
+        .find(|routine| routine.name == "run")
+        .expect("named unit procedure");
+    let exit = routine
+        .blocks
+        .get(crate::LoweredBlockId(3))
+        .expect("loop exit");
+    assert_eq!(
+        exit.terminator,
+        Some(LoweredTerminator::Return { value: None })
+    );
+    assert!(exit.instructions.iter().any(|id| matches!(
+        &routine
+            .instructions
+            .get(*id)
+            .expect("exit instruction")
+            .kind,
+        LoweredInstrKind::Call { .. }
+    )));
 }
 
 #[test]

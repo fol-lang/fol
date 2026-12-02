@@ -1,0 +1,40 @@
+// A C library that keeps a callback and hands it user data set separately.
+//
+// `relay_on` installs the handler and `relay_set_user` installs what the
+// handler will be handed; the relay keeps both. expat's parser is this shape,
+// with `XML_SetUserData` beside every handler setter. The overlay says the
+// slot belongs to FOL:
+//
+//     [handle.relay]
+//     context_setter = "relay_set_user"
+//
+//     [routine.relay_on]
+//     callback_context = "keeper"
+//     callback_kept_by = "r"
+//
+// Installing the handler installs the relay's own address as its user data,
+// and the trampoline finds the closure by that address. The setter is not a
+// routine a program can call: the slot is spoken for.
+
+use std: pkg = {"std"};
+use rl: pkg = {"relay"};
+
+pro[] main(): int = {
+    var relay: rl::relay = rl::relay_open();
+    var base: int[32] = 100;
+    rl::relay_on([bor]relay, fun(v: int[32])[base[cpy]]: int[32] = {
+        return base + v;
+    });
+
+    var first: int[32] = rl::relay_signal([bor]relay, 1);
+    var second: int[32] = rl::relay_signal([bor]relay, 2);
+    rl::relay_close([mov]relay);
+
+    var marker: int = 0;
+    when(first + second) {
+        is(203) { marker = 7; }
+        * { marker = 1; }
+    };
+    var shown: int = std::io::echo_int(marker);
+    return 0;
+};

@@ -201,6 +201,82 @@ fn structured_artifact_requests_keep_name_and_root_module_fields() {
 }
 
 #[test]
+fn board_executable_requires_matching_target_core_and_checked_profile() {
+    use crate::artifact::BuildArtifactFolModel::{Core, Memo};
+    use fol_types::TargetBoard::Mps2An386;
+
+    let mut graph = BuildGraph::new();
+    let mut api = BuildApi::new(&mut graph);
+    let request = ExecutableRequest {
+        name: "firmware".to_string(),
+        root_module: "firmware/main.fol".into(),
+        fol_model: Core,
+        target: Some(Mps2An386.rust_target_triple().into()),
+        optimize: Some("release-safe".into()),
+        board: Some(Mps2An386),
+    };
+    for (invalid, diagnostic) in [
+        (
+            ExecutableRequest {
+                board: None,
+                ..request.clone()
+            },
+            "explicit board",
+        ),
+        (
+            ExecutableRequest {
+                target: Some("x86_64-unknown-linux-gnu".into()),
+                ..request.clone()
+            },
+            "requires target 'thumbv7em-none-eabi'",
+        ),
+        (
+            ExecutableRequest {
+                fol_model: Memo,
+                ..request.clone()
+            },
+            "requires fol_model",
+        ),
+        (
+            ExecutableRequest {
+                optimize: Some("release-fast".into()),
+                ..request.clone()
+            },
+            "only debug and release-safe",
+        ),
+    ] {
+        let err = api.add_exe(invalid).unwrap_err().to_string();
+        assert!(err.contains(diagnostic), "{err}");
+        assert!(api.graph().artifacts().is_empty());
+        assert!(api.graph().modules().is_empty());
+    }
+    let firmware = api.add_exe(request).unwrap();
+    assert_eq!(
+        api.graph().artifact(firmware.artifact_id).unwrap().board,
+        Some(Mps2An386)
+    );
+    let run = api.add_run(RunRequest {
+        name: "run".to_string(),
+        artifact: firmware.clone(),
+        depends_on: vec![],
+    });
+    assert!(run
+        .unwrap_err()
+        .to_string()
+        .contains("cannot run board artifact"));
+    let install = api.install(InstallArtifactRequest {
+        name: "install".to_string(),
+        artifact: firmware,
+        depends_on: vec![],
+    });
+    assert!(install
+        .unwrap_err()
+        .to_string()
+        .contains("cannot install board artifact"));
+    assert!(api.graph().steps().is_empty());
+}
+
+#[test]
 fn build_api_add_exe_and_lib_methods_create_graph_artifacts_and_modules() {
     let mut graph = BuildGraph::new();
     let mut api = BuildApi::new(&mut graph);
@@ -322,6 +398,7 @@ fn build_api_add_c_import_records_an_authoritative_typed_graph_attachment() {
         .add_c_import(
             app.artifact_id,
             BuildCImportRequest {
+                alias: "widget".to_string(),
                 header: SourceFileHandle {
                     relative_path: "native/widget.h".to_string(),
                 },
@@ -329,6 +406,7 @@ fn build_api_add_c_import_records_an_authoritative_typed_graph_attachment() {
                     relative_path: "native/widget.o".to_string(),
                 },
                 provider_kind: BuildCImportProviderKind::Object,
+                ..BuildCImportRequest::default()
             },
         )
         .expect("local package-relative files should attach");
@@ -341,6 +419,41 @@ fn build_api_add_c_import_records_an_authoritative_typed_graph_attachment() {
             .c_imports_for(app.artifact_id)
             .collect::<Vec<_>>(),
         vec![&attachment]
+    );
+}
+
+/// A provider may be a file a dependency exports; the graph keeps the
+/// `$dep/<alias>/<export>` reference for the frontend to resolve.
+#[test]
+fn build_api_add_c_import_accepts_a_dependency_file_provider() {
+    let mut graph = BuildGraph::new();
+    let mut api = BuildApi::new(&mut graph);
+    let app = api
+        .add_exe(ExecutableRequest {
+            name: "app".to_string(),
+            root_module: "src/main.fol".into(),
+            ..ExecutableRequest::default()
+        })
+        .expect("executable should be created");
+    let attachment = api
+        .add_c_import(
+            app.artifact_id,
+            BuildCImportRequest {
+                alias: "widget".to_string(),
+                header: SourceFileHandle {
+                    relative_path: "native/widget.h".to_string(),
+                },
+                provider: SourceFileHandle {
+                    relative_path: "$dep/cvendor/archive".to_string(),
+                },
+                provider_kind: BuildCImportProviderKind::Static,
+                ..BuildCImportRequest::default()
+            },
+        )
+        .expect("a dependency-file provider should attach");
+    assert_eq!(
+        attachment.provider_dependency_file(),
+        Some(("cvendor", "archive"))
     );
 }
 
@@ -379,13 +492,21 @@ fn build_api_add_c_import_rejects_unsafe_or_dependency_paths_without_mutation() 
             "provider",
             "native/widget.h",
             "$dep/native/widget.o",
-            "C import provider must be a local source-file path, not a dependency path",
+            "C import provider '$dep/native/widget.o' is not a dependency file; name one as \
+             $dep/<alias>/<export>, where both match [a-z][a-z0-9_-]*",
+        ),
+        (
+            "header",
+            "$dep/native/widget-header",
+            "native/widget.o",
+            "C import header must be a local source-file path, not a dependency path",
         ),
     ] {
         let error = api
             .add_c_import(
                 app.artifact_id,
                 BuildCImportRequest {
+                    alias: "widget".to_string(),
                     header: SourceFileHandle {
                         relative_path: header.to_string(),
                     },
@@ -393,6 +514,7 @@ fn build_api_add_c_import_rejects_unsafe_or_dependency_paths_without_mutation() 
                         relative_path: provider.to_string(),
                     },
                     provider_kind: BuildCImportProviderKind::Object,
+                    ..BuildCImportRequest::default()
                 },
             )
             .expect_err("invalid C import paths must fail closed");
@@ -417,6 +539,7 @@ fn build_api_add_c_import_rejects_duplicate_and_unknown_artifact_attachments() {
         })
         .expect("executable should be created");
     let request = BuildCImportRequest {
+        alias: "widget".to_string(),
         header: SourceFileHandle {
             relative_path: "native/widget.h".to_string(),
         },
@@ -424,6 +547,7 @@ fn build_api_add_c_import_rejects_duplicate_and_unknown_artifact_attachments() {
             relative_path: "native/widget.o".to_string(),
         },
         provider_kind: BuildCImportProviderKind::Object,
+        ..BuildCImportRequest::default()
     };
     api.add_c_import(app.artifact_id, request.clone())
         .expect("first attachment should succeed");
@@ -440,7 +564,7 @@ fn build_api_add_c_import_rejects_duplicate_and_unknown_artifact_attachments() {
     );
     assert_eq!(api.graph().c_imports().len(), 1);
 
-    let multiple = api
+    let reused_alias = api
         .add_c_import(
             app.artifact_id,
             BuildCImportRequest {
@@ -450,14 +574,14 @@ fn build_api_add_c_import_rejects_duplicate_and_unknown_artifact_attachments() {
                 provider: SourceFileHandle {
                     relative_path: "native/other.o".to_string(),
                 },
-                provider_kind: BuildCImportProviderKind::Object,
+                ..request.clone()
             },
         )
-        .expect_err("more than one C import per artifact must fail closed");
+        .expect_err("two namespaces cannot share one alias");
     assert_eq!(
-        multiple,
+        reused_alias,
         BuildApiError::InvalidArtifactConfig(
-            "artifact 'artifact:0' cannot attach more than one C import".to_string()
+            "artifact 'artifact:0' already imports a C namespace aliased 'widget'".to_string()
         )
     );
     assert_eq!(api.graph().c_imports().len(), 1);

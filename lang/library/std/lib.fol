@@ -3,3 +3,19 @@
 // dumped here.
 use os: loc = {"os"};
 use fs: loc = {"fs"};
+use vecs: loc = {"vecs"};
+use chars: loc = {"chars"};
+use path: loc = {"path"};
+use iter: loc = {"iter"};
+use sets: loc = {"sets"};
+use codec: loc = {"codec"};
+use hash: loc = {"hash"};
+use nums: loc = {"nums"};
+use grid: loc = {"grid"};
+use heap: loc = {"heap"};
+use csv: loc = {"csv"};
+use json: loc = {"json"};
+use maps: loc = {"maps"};
+use jsondoc: loc = {"jsondoc"};
+use rand: loc = {"rand"};
+use sync: loc = {"sync"};

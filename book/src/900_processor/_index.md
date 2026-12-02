@@ -46,12 +46,14 @@ Positive:
 - `examples/proc_spawn_detached_m1`
 - `examples/proc_shared_sync_ptr_m1`
 - `examples/proc_spawn_borrow_m1`
+- `examples/proc_generic_send_spawn_m1`
 
 Negative:
 
 - `examples/fail_proc_spawn_detached_borrow_m1`
 - `examples/fail_proc_spawn_fin_m1`
 - `examples/fail_proc_spawn_borrow_mutate_m1`
+- `examples/fail_proc_generic_capture_send_m1`
 - `examples/fail_proc_spawn_weak_m3`
 - `examples/fail_proc_spawn_heap_use_after_move_m1`
 - `examples/fail_proc_spawn_in_core_m1`
@@ -88,6 +90,7 @@ Positive:
 
 - `examples/proc_mutex_explicit_unlock_m3`
 - `examples/proc_mutex_local_m3`
+- `examples/proc_mutex_local_loop_m3`
 - `examples/proc_mutex_guard_m3`
 - `examples/proc_mutex_guard_end_m3`
 - `examples/proc_mutex_m3`
@@ -101,7 +104,6 @@ Negative:
 - `examples/fail_proc_mutex_deferred_forward_m3`
 - `examples/fail_proc_mutex_deferred_lock_m3`
 - `examples/fail_proc_mutex_deferred_unlock_m3`
-- `examples/fail_proc_mutex_double_paren_m3`
 - `examples/fail_proc_mutex_guard_await_m3`
 - `examples/fail_proc_mutex_guard_move_m3`
 - `examples/fail_proc_mutex_in_core_m3`
@@ -109,7 +111,6 @@ Negative:
 - `examples/fail_proc_select_empty_m3`
 - `examples/fail_proc_select_in_core_m3`
 - `examples/fail_proc_select_in_memo_m3`
-- `examples/fail_proc_select_old_form_m3`
 
 ### P4: eventuals
 

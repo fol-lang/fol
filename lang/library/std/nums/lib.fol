@@ -1,0 +1,125 @@
+// Numeric helpers that need no intrinsic. `PI` and `E` live here as constants
+// rather than as zero-argument intrinsics: a constant is not an operation, and
+// putting them in the catalog would spend permanent compiler surface on two
+// literals.
+
+con[exp] PI: flt = 3.141592653589793;
+con[exp] E: flt = 2.718281828459045;
+con[exp] TAU: flt = 6.283185307179586;
+
+// Bounds handed over the wrong way round are swapped rather than answered with a
+// value outside both. `min(max(v, low), high)` yields `high` when low > high while
+// a low-first ladder yields `low`, so the int and flt spellings used to disagree
+// on the same input. Swapping makes each total and makes the two agree.
+fun[exp] clamp_int(value: int, low: int, high: int): int = {
+    var lo: int = .min(low, high);
+    var hi: int = .max(low, high);
+    return .min(.max(value, lo), hi);
+};
+
+fun[exp] clamp_flt(value: flt, low: flt, high: flt): flt = {
+    var[mut] lo: flt = low;
+    var[mut] hi: flt = high;
+    if (low > high) {
+        lo = high;
+        hi = low;
+    } else {
+    };
+    if (value < lo) {
+        return lo;
+    } else {
+    };
+    if (value > hi) {
+        return hi;
+    } else {
+    };
+    return value;
+};
+
+fun[exp] sign_int(value: int): int = {
+    if (value > 0) {
+        return 1;
+    } else {
+    };
+    if (value < 0) {
+        return 0 - 1;
+    } else {
+    };
+    return 0;
+};
+
+fun[exp] is_even(value: int): bol = {
+    return value % 2 == 0;
+};
+
+fun[exp] is_odd(value: int): bol = {
+    return value % 2 != 0;
+};
+
+// Euclid's algorithm on absolute values, so a negative operand still yields a
+// non-negative divisor. `|b|` falls every round, which is the loop's measure.
+fun[exp] gcd(left: int, right: int): int = {
+    var[mut] a: int = .abs(left);
+    var[mut] b: int = .abs(right);
+    loop[dec = big::nat_abs(b)](b != 0) {
+        var hold: int = b;
+        b = a % b;
+        a = hold;
+    };
+    return a;
+};
+
+fun[exp] lcm(left: int, right: int): int = {
+    if (left == 0 or right == 0) {
+        return 0;
+    } else {
+    };
+    return .abs(left / gcd(left, right) * right);
+};
+
+fun[exp] pow_int(base: int, exponent: int): int = {
+    if (exponent < 0) {
+        return 0;
+    } else {
+    };
+    var[mut] out: int = 1;
+    var[mut] left: int = exponent;
+    loop (left > 0) {
+        out = out * base;
+        left = left - 1;
+    };
+    return out;
+};
+
+con[exp] INT_MAX: int = 9223372036854775807;
+
+// Overflow reported as a value plus a flag. The intrinsic surface cannot return
+// two things, but a record can — no tuple type is needed. `.checked_add` faults
+// on overflow, so the condition is tested BEFORE the addition and the result
+// comes from `.wrapping_add`.
+typ[exp] Overflowed: rec = {
+    value: int,
+    overflowed: bol,
+};
+
+fun[exp] overflowing_add(left: int, right: int): Overflowed = {
+    var low: int = 0 - INT_MAX - 1;
+    var over: bol = (right > 0 and left > INT_MAX - right)
+    or (right < 0 and left < low - right);
+    return { value = .wrapping_add(left, right), overflowed = over };
+};
+
+fun[exp] overflowing_sub(left: int, right: int): Overflowed = {
+    var low: int = 0 - INT_MAX - 1;
+    var over: bol = (right < 0 and left > INT_MAX + right)
+    or (right > 0 and left < low + right);
+    return { value = .wrapping_sub(left, right), overflowed = over };
+};
+
+fun[exp] degrees_to_radians(value: flt): flt = {
+    return value * PI / 180.0;
+};
+
+fun[exp] radians_to_degrees(value: flt): flt = {
+    return value * 180.0 / PI;
+};

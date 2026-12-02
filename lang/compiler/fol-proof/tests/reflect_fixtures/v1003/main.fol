@@ -1,0 +1,25 @@
+fun[exp] bump(x: flt): flt = {
+    return x + 1.0;
+};
+
+pro[exp] shout(x: int): int = {
+    .echo(x);
+    return x;
+};
+
+fun[exp] counts(n: int): int = {
+    var[mut] i: int = 0;
+    loop (i < n) {
+        i = i + 1;
+    };
+    return i;
+};
+
+fun[exp] uses_bump(x: int): int = {
+    var y: flt = bump(1.0);
+    return x;
+};
+
+pro[] main(): int = {
+    return counts(3) + uses_bump(1) + shout(0);
+};

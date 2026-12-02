@@ -1,0 +1,28 @@
+// expect: check
+// A member of a mutual block taken apart: `even` and `odd` are one inductive
+// block, so `cas` eliminates through the block's recursor, with a motive for
+// each member.
+
+con succ: rel[int, int] = { { 0, 1 }, { 1, 2 }, { 2, 3 }, { 3, 4 } };
+
+log even(n: int) = {
+    zero => n == 0;
+    step => exi m: int, succ(m, n) and odd(m);
+};
+
+log odd(n: int) = {
+    step => exi m: int, succ(m, n) and even(m);
+};
+
+thm even_cases(n: big): even(n) -> n == 0 or (exi m: big, succ(m, n) and odd(m)) = prf {
+    fix h;
+    cas h {
+        is zero(k, z) -> { lft; qed z; };
+        is step(k, m, s, o) -> { rgt; wit m; };
+    };
+};
+
+thm odd_has_pred(n: big): odd(n) -> exi m: big, succ(m, n) = prf {
+    fix h;
+    cas h { is step(k, m, s, e) -> { wit m; }; };
+};

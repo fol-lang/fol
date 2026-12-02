@@ -573,7 +573,7 @@ fun[exp] logger_accepts(l: Logger, level: Level): bol = {
     return level_allows(level, l.min_level);
 };
 
-fun[exp] logger_log(l: Logger, level: Level, message: str): int / str = {
+pro[exp] logger_log(l: Logger, level: Level, message: str): int / str = {
     when(logger_accepts(l, level)) {
         case(true) {
             .echo(l.name);
@@ -585,31 +585,31 @@ fun[exp] logger_log(l: Logger, level: Level, message: str): int / str = {
     }
 };
 
-fun[exp] logger_log_safe(l: Logger, level: Level, message: str): int = {
+pro[exp] logger_log_safe(l: Logger, level: Level, message: str): int = {
     return logger_log(l, level, message) || 0;
 };
 
-fun[exp] logger_trace(l: Logger, message: str): int = {
+pro[exp] logger_trace(l: Logger, message: str): int = {
     return logger_log_safe(l, TRACE, message);
 };
 
-fun[exp] logger_debug_msg(l: Logger, message: str): int = {
+pro[exp] logger_debug_msg(l: Logger, message: str): int = {
     return logger_log_safe(l, DEBUG, message);
 };
 
-fun[exp] logger_info(l: Logger, message: str): int = {
+pro[exp] logger_info(l: Logger, message: str): int = {
     return logger_log_safe(l, INFO, message);
 };
 
-fun[exp] logger_warn(l: Logger, message: str): int = {
+pro[exp] logger_warn(l: Logger, message: str): int = {
     return logger_log_safe(l, WARN, message);
 };
 
-fun[exp] logger_error(l: Logger, message: str): int = {
+pro[exp] logger_error(l: Logger, message: str): int = {
     return logger_log_safe(l, ERROR, message);
 };
 
-fun[exp] logger_fatal(l: Logger, message: str): int = {
+pro[exp] logger_fatal(l: Logger, message: str): int = {
     return logger_log_safe(l, FATAL, message);
 };
 
@@ -912,7 +912,7 @@ fun[exp] config_describe(c: LogConfig): str = {
 // Smoke test
 // ---------------------------------------------------------------------------
 
-fun[exp] logger_smoke_test(): int = {
+pro[exp] logger_smoke_test(): int = {
     var l1: Logger = logger_new("app");
     var l2: Logger = logger_debug("dev");
     var l3: Logger = logger_verbose("trace");

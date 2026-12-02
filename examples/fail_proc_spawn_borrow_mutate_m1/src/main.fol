@@ -3,9 +3,9 @@
 
 use std: pkg = {"std"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var[mut] state: int = 41;
-    [>]fun()[state[bor]] = {
+    [>]pro()[state[bor]] = {
         std::io::echo_int(state + 1);
     };
     state = 50;

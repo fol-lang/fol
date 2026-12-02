@@ -1,14 +1,17 @@
 use crate::{
-    instructions::{render_mutex_guard_name, validate_global_storage_type},
-    mangle_global_name, mangle_local_name, mangle_routine_name,
-    render_core_instruction_in_workspace, render_rust_type_in_workspace, render_terminator,
-    BackendError, BackendErrorKind, BackendResult,
+    instructions::{
+        reads_relation_position, relation_walk_name, render_core_instruction_for_execution,
+        render_mutex_guard_name, validate_global_storage_type,
+    },
+    mangle_global_name, mangle_local_name, mangle_routine_name, render_rust_type_in_workspace,
+    render_terminator, BackendError, BackendErrorKind, BackendResult,
 };
 use fol_lower::{
-    LoweredBlockId, LoweredGlobal, LoweredRoutine, LoweredRoutineType, LoweredType, LoweredTypeId,
-    LoweredTypeTable, LoweredWorkspace,
+    LoweredGlobal, LoweredRoutine, LoweredRoutineType, LoweredTerminator, LoweredType,
+    LoweredTypeId, LoweredTypeTable, LoweredWorkspace,
 };
 use fol_resolver::PackageIdentity;
+use fol_types::TargetExecution;
 
 fn collect_generic_params_from_type(
     type_table: &LoweredTypeTable,
@@ -19,6 +22,7 @@ fn collect_generic_params_from_type(
         return;
     };
     match ty {
+        LoweredType::ForeignRecord { .. } => {}
         LoweredType::GenericParameter { name } => {
             if !params.iter().any(|existing| existing == name) {
                 params.push(name.clone());
@@ -67,7 +71,10 @@ fn collect_generic_params_from_type(
                 collect_generic_params_from_type(type_table, *error_type, params);
             }
         }
-        LoweredType::Set { member_types } => {
+        LoweredType::Set { member_types }
+        | LoweredType::Relation {
+            columns: member_types,
+        } => {
             for member in member_types {
                 collect_generic_params_from_type(type_table, *member, params);
             }
@@ -93,7 +100,8 @@ fn collect_generic_params_from_type(
                 collect_generic_params_from_type(type_table, err, params);
             }
         }
-        LoweredType::Builtin(_) | LoweredType::Named { .. } => {}
+        LoweredType::ForeignHandle { .. } | LoweredType::Builtin(_) | LoweredType::Named { .. } => {
+        }
     }
 }
 
@@ -130,7 +138,24 @@ fn signature_contains_borrow(
             .is_some_and(|id| type_table.contains_borrowed(id))
 }
 
+/// FOL capabilities restated as the Rust bound that means the same thing, so a
+/// routine emitted as generic code carries the obligation its FOL signature
+/// declares. `copy`/`clone` need no entry: every generic parameter already
+/// carries `Clone`.
+///
+/// `send` carries `'static` because it is *owned* access crossing a task
+/// boundary (V3_MEM 4.1) -- a borrowed value cannot satisfy it, which the
+/// call-site check enforces -- and the runtime's `spawn_task` needs the value to
+/// outlive the spawning frame. `share` is the shared-access counterpart and
+/// promises no such thing, so it maps to `Sync` alone.
+const CAPABILITY_TRAIT_BOUNDS: &[(&str, &str)] = &[
+    ("ord", "Ord"),
+    ("send", "Send + 'static"),
+    ("share", "Sync"),
+];
+
 fn render_generic_clause(
+    routine: &LoweredRoutine,
     signature: &LoweredRoutineType,
     type_table: &LoweredTypeTable,
     has_borrow: bool,
@@ -149,51 +174,27 @@ fn render_generic_clause(
     if has_borrow {
         entries.push(SIGNATURE_LIFETIME.to_string());
     }
-    entries.extend(
-        params
-            .iter()
-            .map(|name| format!("{}: Clone + Default", crate::sanitize_backend_ident(name))),
-    );
+    entries.extend(params.iter().map(|name| {
+        let mut traits = vec!["Clone", "Default"];
+        if let Some(capabilities) = routine.generic_bounds.get(name) {
+            traits.extend(
+                CAPABILITY_TRAIT_BOUNDS
+                    .iter()
+                    .filter(|(capability, _)| capabilities.contains(*capability))
+                    .map(|(_, bound)| *bound),
+            );
+        }
+        format!(
+            "{}: {}",
+            crate::sanitize_backend_ident(name),
+            traits.join(" + ")
+        )
+    }));
     if entries.is_empty() {
         String::new()
     } else {
         format!("<{}>", entries.join(", "))
     }
-}
-
-fn recoverable_error_type_for_local(
-    routine: &LoweredRoutine,
-    local_id: fol_lower::LoweredLocalId,
-) -> Option<LoweredTypeId> {
-    recoverable_error_type_for_local_inner(routine, local_id, 0)
-}
-
-fn recoverable_error_type_for_local_inner(
-    routine: &LoweredRoutine,
-    local_id: fol_lower::LoweredLocalId,
-    depth: usize,
-) -> Option<LoweredTypeId> {
-    if depth > 8 {
-        return None;
-    }
-    routine
-        .instructions
-        .iter()
-        .find_map(|instruction| match &instruction.kind {
-            fol_lower::LoweredInstrKind::Call { error_type, .. }
-            | fol_lower::LoweredInstrKind::CallIndirect { error_type, .. }
-            | fol_lower::LoweredInstrKind::AwaitEventual { error_type, .. }
-                if instruction.result == Some(local_id) =>
-            {
-                *error_type
-            }
-            // Chained fallbacks join a still-wrapped recoverable through a
-            // StoreLocal; the join local carries the same FolRecover shape.
-            fol_lower::LoweredInstrKind::StoreLocal { local, value } if *local == local_id => {
-                recoverable_error_type_for_local_inner(routine, *value, depth + 1)
-            }
-            _ => None,
-        })
 }
 
 pub fn render_global_declaration(
@@ -270,14 +271,19 @@ pub fn render_routine_signature(
     )?);
 
     let mut return_type = render_routine_return_type(workspace, signature, type_table)?;
-    let has_borrow = signature_contains_borrow(routine, signature, type_table);
+    // One region only where it matters: a borrow coming back, or a parameter
+    // whose own type holds a loan. Otherwise each loan keeps its own elided
+    // lifetime -- a routine taking two loans ties them to one region, and a
+    // closure made of it is then no `dyn Fn(&T, &T)` at all.
+    let has_borrow = signature_contains_borrow(routine, signature, type_table)
+        && (return_type.contains('&') || params.iter().any(|param| param.matches('&').count() > 1));
     if has_borrow {
         for param in &mut params {
             *param = annotate_signature_lifetime(param);
         }
         return_type = annotate_signature_lifetime(&return_type);
     }
-    let generic_clause = render_generic_clause(signature, type_table, has_borrow);
+    let generic_clause = render_generic_clause(routine, signature, type_table, has_borrow);
 
     Ok(format!(
         "pub fn {}{}({}){}",
@@ -307,6 +313,7 @@ pub fn render_routine_shell(
                 local_id,
                 local,
                 type_table,
+                TargetExecution::Hosted,
             )
         })
         .collect::<BackendResult<Vec<_>>>()?
@@ -329,6 +336,22 @@ pub fn render_routine_definition(
     routine: &LoweredRoutine,
     type_table: &LoweredTypeTable,
 ) -> BackendResult<String> {
+    render_routine_definition_for_execution(
+        workspace,
+        package_identity,
+        routine,
+        type_table,
+        TargetExecution::Hosted,
+    )
+}
+
+pub(crate) fn render_routine_definition_for_execution(
+    workspace: &LoweredWorkspace,
+    package_identity: &PackageIdentity,
+    routine: &LoweredRoutine,
+    type_table: &LoweredTypeTable,
+    execution: TargetExecution,
+) -> BackendResult<String> {
     let header = render_routine_signature(workspace, package_identity, routine, type_table)?;
     let local_decls = routine
         .locals
@@ -342,6 +365,7 @@ pub fn render_routine_definition(
                 local_id,
                 local,
                 type_table,
+                execution,
             )
         })
         .collect::<BackendResult<Vec<_>>>()?
@@ -377,23 +401,21 @@ pub fn render_routine_definition(
         })
         .collect::<BackendResult<Vec<_>>>()?
         .join("\n");
-    let rendered_blocks = routine
+    let walk_decls = routine
         .blocks
         .iter_with_ids()
-        .map(|(block_id, block)| {
-            render_block(
-                workspace,
-                package_identity,
-                routine,
-                block_id,
-                block,
-                type_table,
+        .flat_map(|(_, block)| block.instructions.iter())
+        .filter_map(|instruction_id| routine.instructions.get(*instruction_id))
+        .filter(|instruction| reads_relation_position(type_table, routine, instruction))
+        .map(|instruction| {
+            format!(
+                "    let mut {} = fol_runtime::logic::Walk::new();",
+                relation_walk_name(instruction)
             )
         })
-        .collect::<BackendResult<Vec<_>>>()?
+        .collect::<Vec<_>>()
         .join("\n");
-
-    let local_section = [local_decls, mutex_guard_decls]
+    let local_section = [local_decls, mutex_guard_decls, walk_decls]
         .into_iter()
         .filter(|section| !section.is_empty())
         .collect::<Vec<_>>()
@@ -403,6 +425,47 @@ pub fn render_routine_definition(
     } else {
         format!("{local_section}\n")
     };
+
+    if routine.blocks.len() == 1 {
+        if let Some(block) = routine.blocks.get(routine.entry_block) {
+            if matches!(
+                block.terminator.as_ref(),
+                Some(
+                    LoweredTerminator::Return { .. }
+                        | LoweredTerminator::Report { .. }
+                        | LoweredTerminator::Panic { .. }
+                        | LoweredTerminator::Unreachable
+                )
+            ) {
+                let body = render_block_body(
+                    workspace,
+                    package_identity,
+                    routine,
+                    block,
+                    type_table,
+                    "    ",
+                    execution,
+                )?;
+                return Ok(format!("{header} {{\n{local_section}{body}\n}}\n"));
+            }
+        }
+    }
+
+    let rendered_blocks = routine
+        .blocks
+        .iter()
+        .map(|block| {
+            render_block(
+                workspace,
+                package_identity,
+                routine,
+                block,
+                type_table,
+                execution,
+            )
+        })
+        .collect::<BackendResult<Vec<_>>>()?
+        .join("\n");
 
     Ok(format!(
         "{header} {{\n{local_section}    let mut __fol_next_block: usize = {};\n    loop {{\n        match __fol_next_block {{\n{rendered_blocks}\n            _ => unreachable!(\"invalid lowered block {{}}\", __fol_next_block),\n        }}\n    }}\n}}\n",
@@ -506,11 +569,27 @@ fn render_local_declaration(
     local_id: fol_lower::LoweredLocalId,
     local: &fol_lower::LoweredLocal,
     type_table: &LoweredTypeTable,
+    execution: TargetExecution,
 ) -> BackendResult<String> {
-    let mut rendered_type = match (
-        local.type_id,
-        recoverable_error_type_for_local(routine, local_id),
-    ) {
+    if execution == TargetExecution::Freestanding {
+        if let Some(LoweredType::Routine(signature)) =
+            local.type_id.and_then(|id| type_table.get(id))
+        {
+            let ty = crate::instructions::portable_callback::inline_type(
+                Some(workspace),
+                type_table,
+                signature,
+            )?;
+            let name = mangle_local_name(
+                package_identity,
+                routine.id,
+                local_id,
+                local.name.as_deref(),
+            );
+            return Ok(format!("    let mut {name}: {ty} = Default::default();"));
+        }
+    }
+    let mut rendered_type = match (local.type_id, routine.recoverable_error_type(local_id)) {
         (Some(type_id), Some(error_type)) => format!(
             "rt::FolRecover<{}, {}>",
             render_rust_type_in_workspace(Some(workspace), type_table, type_id)?,
@@ -522,7 +601,7 @@ fn render_local_declaration(
         (None, _) => "_".to_string(),
     };
     if routine.mutex_params.contains(&local_id)
-        && recoverable_error_type_for_local(routine, local_id).is_none()
+        && routine.recoverable_error_type(local_id).is_none()
     {
         rendered_type = format!("rt::FolMutex<{rendered_type}>");
     }
@@ -541,20 +620,37 @@ fn render_local_declaration(
         }
         // A slot that reaches a routine value has no `Default` to fall back on
         // (`Rc<dyn Fn>` implements none), so it is built from its type's own
-        // zero expression instead.
+        // zero expression instead. A foreign handle deliberately has no
+        // `Default` either: a default-constructible handle would be a forgeable
+        // one, so it uses the same path and gets an explicit null placeholder.
         Some(_)
             if local.type_id.is_some_and(|type_id| {
-                crate::types::type_transitively_contains_routine(workspace, type_table, type_id)
+                matches!(
+                    type_table.get(type_id),
+                    Some(LoweredType::ForeignHandle { .. })
+                ) || crate::types::type_transitively_contains_routine(
+                    workspace, type_table, type_id,
+                ) || crate::types::type_transitively_contains_underivable_array(
+                    workspace, type_table, type_id,
+                )
             }) =>
         {
             let type_id = local
                 .type_id
                 .expect("routine-bearing local retains its lowered type");
-            crate::instructions::render_type_default_expr_in_workspace(
+            let inner = crate::instructions::render_type_default_expr_in_workspace(
                 Some(workspace),
                 type_table,
                 type_id,
-            )?
+            )?;
+            // The declared type carries the recoverable shell, so the
+            // placeholder has to sit inside it. A fallible handle producer --
+            // `sqlite3_open` and every `thing_create(&out)` -- is the shape
+            // that reaches here with both a handle and an error channel.
+            match routine.recoverable_error_type(local_id) {
+                Some(_) => format!("rt::FolRecover::Ok({inner})"),
+                None => inner,
+            }
         }
         _ => "Default::default()".to_string(),
     };
@@ -575,9 +671,33 @@ fn render_block(
     workspace: &LoweredWorkspace,
     package_identity: &PackageIdentity,
     routine: &LoweredRoutine,
-    block_id: LoweredBlockId,
     block: &fol_lower::LoweredBlock,
     type_table: &LoweredTypeTable,
+    execution: TargetExecution,
+) -> BackendResult<String> {
+    let body = render_block_body(
+        workspace,
+        package_identity,
+        routine,
+        block,
+        type_table,
+        "                ",
+        execution,
+    )?;
+    Ok(format!(
+        "            {} => {{\n{body}\n            }},",
+        block.id.0
+    ))
+}
+
+fn render_block_body(
+    workspace: &LoweredWorkspace,
+    package_identity: &PackageIdentity,
+    routine: &LoweredRoutine,
+    block: &fol_lower::LoweredBlock,
+    type_table: &LoweredTypeTable,
+    indentation: &str,
+    execution: TargetExecution,
 ) -> BackendResult<String> {
     let instructions = block
         .instructions
@@ -590,13 +710,14 @@ fn render_block(
                 )
             })?;
             Ok(format!(
-                "                {}",
-                render_core_instruction_in_workspace(
+                "{indentation}{}",
+                render_core_instruction_for_execution(
                     Some(workspace),
                     package_identity,
                     type_table,
                     routine,
                     instruction,
+                    execution,
                 )?
             ))
         })
@@ -605,23 +726,18 @@ fn render_block(
     let terminator = block.terminator.as_ref().ok_or_else(|| {
         BackendError::new(
             BackendErrorKind::InvalidInput,
-            format!("lowered block {:?} is missing a terminator", block_id),
+            format!("lowered block {:?} is missing a terminator", block.id),
         )
     })?;
     let rendered_terminator = format!(
-        "                {}",
+        "{indentation}{}",
         render_terminator(package_identity, type_table, routine, terminator)?
     );
-    let body = if instructions.is_empty() {
+    Ok(if instructions.is_empty() {
         rendered_terminator
     } else {
         format!("{instructions}\n{rendered_terminator}")
-    };
-
-    Ok(format!(
-        "            {} => {{\n{body}\n            }},",
-        block_id.0
-    ))
+    })
 }
 
 fn render_routine_return_type(
@@ -661,7 +777,7 @@ mod tests {
     #[test]
     fn global_declaration_rendering_emits_lazy_shells_for_mutable_and_immutable_globals() {
         let mut table = LoweredTypeTable::new();
-        let int_id = table.intern_builtin(LoweredBuiltinType::Int);
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
         let package_identity = package_identity("app", PackageSourceKind::Entry, "/workspace/app");
         let immutable = LoweredGlobal {
             id: LoweredGlobalId(0),
@@ -700,6 +816,8 @@ mod tests {
             shared: false,
             weak: false,
             sync: false,
+            raw: false,
+            mutable: false,
         });
         let borrowed = table.intern(LoweredType::Borrowed {
             inner: int_id,
@@ -710,6 +828,8 @@ mod tests {
             shared: true,
             weak: false,
             sync: false,
+            raw: false,
+            mutable: false,
         });
         for (type_id, expected) in [
             (unique, "move-only values"),
@@ -730,7 +850,7 @@ mod tests {
     #[test]
     fn routine_signature_rendering_covers_plain_and_receiver_qualified_routines() {
         let mut table = LoweredTypeTable::new();
-        let int_id = table.intern_builtin(LoweredBuiltinType::Int);
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
         let bool_id = table.intern_builtin(LoweredBuiltinType::Bool);
         let signature_id = table.intern(LoweredType::Routine(LoweredRoutineType {
             params: vec![bool_id],
@@ -781,12 +901,14 @@ mod tests {
     #[test]
     fn routine_signatures_make_move_only_parameters_replaceable() {
         let mut table = LoweredTypeTable::new();
-        let int_id = table.intern_builtin(LoweredBuiltinType::Int);
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
         let pointer_id = table.intern(LoweredType::Pointer {
             target: int_id,
             shared: false,
             weak: false,
             sync: false,
+            raw: false,
+            mutable: false,
         });
         let signature_id = table.intern(LoweredType::Routine(LoweredRoutineType {
             params: vec![pointer_id],
@@ -812,7 +934,7 @@ mod tests {
     #[test]
     fn routine_signature_rendering_wraps_recoverable_returns_in_runtime_abi() {
         let mut table = LoweredTypeTable::new();
-        let int_id = table.intern_builtin(LoweredBuiltinType::Int);
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
         let str_id = table.intern_builtin(LoweredBuiltinType::Str);
         let signature_id = table.intern(LoweredType::Routine(LoweredRoutineType {
             params: vec![],
@@ -834,7 +956,7 @@ mod tests {
     #[test]
     fn routine_shell_rendering_adds_non_param_locals_as_backend_frame_slots() {
         let mut table = LoweredTypeTable::new();
-        let int_id = table.intern_builtin(LoweredBuiltinType::Int);
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
         let bool_id = table.intern_builtin(LoweredBuiltinType::Bool);
         let signature_id = table.intern(LoweredType::Routine(LoweredRoutineType {
             params: vec![bool_id],
@@ -874,7 +996,7 @@ mod tests {
     #[test]
     fn combined_global_and_routine_signature_snapshot_stays_stable() {
         let mut table = LoweredTypeTable::new();
-        let int_id = table.intern_builtin(LoweredBuiltinType::Int);
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
         let bool_id = table.intern_builtin(LoweredBuiltinType::Bool);
         let str_id = table.intern_builtin(LoweredBuiltinType::Str);
         let signature_id = table.intern(LoweredType::Routine(LoweredRoutineType {
@@ -929,7 +1051,7 @@ mod tests {
     #[test]
     fn routine_shell_rendering_emits_unreachable_stub_for_function_pointer_locals() {
         let mut table = LoweredTypeTable::new();
-        let int_id = table.intern_builtin(LoweredBuiltinType::Int);
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
         let fn_type_id = table.intern(LoweredType::Routine(LoweredRoutineType {
             params: vec![int_id],
             return_type: Some(int_id),
@@ -961,7 +1083,7 @@ mod tests {
     #[test]
     fn routine_shell_rendering_builds_routine_bearing_aggregates_without_default() {
         let mut table = LoweredTypeTable::new();
-        let int_id = table.intern_builtin(LoweredBuiltinType::Int);
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
         let fn_type_id = table.intern(LoweredType::Routine(LoweredRoutineType {
             params: vec![int_id],
             return_type: Some(int_id),
@@ -1002,7 +1124,7 @@ mod tests {
             "let mut l__pkg__entry__app__r6__l0__hooks: rt_model::FolVec<std::rc::Rc<dyn Fn(rt::FolInt) -> rt::FolInt>> = rt_model::FolVec::new(vec![]);"
         ));
         assert!(rendered.contains("l__pkg__entry__app__r6__l1__slots"));
-        assert!(rendered.contains("std::array::from_fn"));
+        assert!(rendered.contains("core::array::from_fn"));
         assert!(!rendered.contains("__slots: rt::FolArray<std::rc::Rc<dyn Fn(rt::FolInt) -> rt::FolInt>, 1> = Default::default();"));
         // The array element coerces to the named handle type on the way in.
         // The placeholder is a closure, not a nested `fn`: an inner item cannot

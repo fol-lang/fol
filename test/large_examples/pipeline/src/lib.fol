@@ -1064,7 +1064,7 @@ fun[exp] worker_describe(w: Worker): str = {
 // Smoke test
 // ---------------------------------------------------------------------------
 
-fun[exp] pipeline_smoke_test(): int = {
+pro[exp] pipeline_smoke_test(): int = {
     var s1: Stage = stage_new("parse", KIND_TRANSFORM);
     var s2: Stage = stage_new("validate", KIND_VALIDATE);
     var s3: Stage = stage_critical("output", KIND_OUTPUT);

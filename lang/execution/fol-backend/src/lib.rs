@@ -7,6 +7,7 @@
 //! host-compatible artifact can run without that dependency, while executing
 //! a cross-target artifact requires an external runner.
 
+pub mod abi;
 mod auxiliary;
 mod config;
 mod control;
@@ -15,8 +16,10 @@ mod error;
 mod identity;
 mod instructions;
 mod layout;
+mod logic;
 mod mangle;
 mod model;
+pub mod preflight;
 mod session;
 mod signatures;
 mod trace;
@@ -45,8 +48,8 @@ pub use auxiliary::{
     BackendMainEntryResultObservation,
 };
 pub use config::{
-    BackendBuildProfile, BackendConfig, BackendFolModel, BackendMachineTarget, BackendMode,
-    BackendRuntimeTier, BackendTarget,
+    AbiExportRequestSet, BackendBuildProfile, BackendConfig, BackendFolModel, BackendMode,
+    BackendRuntimeTier, BackendSanitizer, BackendTarget, ResolvedTarget,
 };
 pub use control::render_terminator;
 pub use emit::{
@@ -63,7 +66,9 @@ pub use emit::{
     ENTRY_ARG_USAGE_EXIT_STATUS,
 };
 pub use error::{BackendError, BackendErrorKind};
-pub use identity::{stable_workspace_hash, BackendWorkspaceIdentity};
+pub use identity::{
+    build_fingerprint, cache_segment, stable_workspace_hash, BackendWorkspaceIdentity,
+};
 pub use instructions::{render_core_instruction, render_core_instruction_in_workspace};
 pub use layout::{
     plan_generated_crate_layout, plan_namespace_layouts, plan_package_layouts,
@@ -73,7 +78,10 @@ pub use mangle::{
     escape_rust_field_ident, mangle_global_name, mangle_local_name, mangle_package_module_name,
     mangle_routine_name, mangle_type_name, sanitize_backend_ident,
 };
-pub use model::{BackendArtifact, BackendBuildPaths, EmittedRustFile};
+pub use model::{
+    BackendArtifact, BackendBuildPaths, BackendProductKind, EmittedRustFile, ProducedArtifact,
+    ProducedOutput,
+};
 pub use session::BackendSession;
 pub use signatures::{
     render_global_declaration, render_routine_definition, render_routine_shell,
@@ -94,8 +102,8 @@ pub type BackendResult<T> = Result<T, BackendError>;
 mod tests {
     use super::{
         Backend, BackendArtifact, BackendBuildProfile, BackendConfig, BackendError,
-        BackendErrorKind, BackendFolModel, BackendMachineTarget, BackendMode, BackendResult,
-        BackendRuntimeTier, BackendSession, BackendTarget, EmittedRustFile,
+        BackendErrorKind, BackendFolModel, BackendMode, BackendResult, BackendRuntimeTier,
+        BackendSession, BackendTarget, EmittedRustFile, ResolvedTarget,
     };
     use crate::testing::sample_lowered_workspace;
 
@@ -119,7 +127,7 @@ mod tests {
         assert_eq!(config.target, BackendTarget::Rust);
         assert_eq!(config.fol_model, BackendFolModel::Std);
         assert_eq!(config.runtime_tier(), BackendRuntimeTier::Std);
-        assert_eq!(config.machine_target, BackendMachineTarget::host().unwrap());
+        assert_eq!(config.machine_target, ResolvedTarget::host().unwrap());
         assert_eq!(config.build_profile, BackendBuildProfile::Release);
         assert_eq!(config.mode, BackendMode::BuildArtifact);
         assert_eq!(session.workspace().package_count(), 2);

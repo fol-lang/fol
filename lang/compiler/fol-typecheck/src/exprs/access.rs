@@ -27,11 +27,7 @@ fn reject_moved_field_projection(
         return Ok(());
     };
     let Some(symbol) = resolved
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(*syntax_id) && reference.kind == ReferenceKind::Identifier
-        })
+        .reference_at(*syntax_id, ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved)
     else {
         return Ok(());
@@ -65,7 +61,7 @@ pub(crate) fn type_inner_place_access(
             resolved,
             container,
             TypecheckErrorKind::Unsupported,
-            "pattern-list access 'container[pattern, ...]' is not supported in V3; use the uniform inner access 'container[]'",
+            "pattern-list access 'container[pattern, ...]' is not supported; use the uniform inner access 'container[]'",
         ));
     }
     let container_raw = type_node(typed, resolved, context, container)?;
@@ -104,6 +100,44 @@ pub(crate) fn type_inner_place_access(
     }
 }
 
+/// The entry type an identifier names when a value binding shadows it.
+///
+/// `Some` only when the identifier resolves to a type whose entry exposes
+/// `field` as a variant — never for an arbitrary same-named type, so a genuine
+/// field read on an instance is never redirected.
+fn shadowed_entry_type(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    object: &AstNode,
+    field: &str,
+) -> Option<crate::CheckedTypeId> {
+    let AstNode::Identifier { name, .. } = strip_comments(object) else {
+        return None;
+    };
+    let declared = [
+        fol_resolver::SymbolKind::Type,
+        fol_resolver::SymbolKind::Alias,
+    ]
+    .into_iter()
+    .find_map(|kind| {
+        super::helpers::find_symbol_in_scope_chain(
+            resolved,
+            context.source_unit_id,
+            context.scope_id,
+            name,
+            kind,
+        )
+    })
+    .and_then(|symbol| typed.typed_symbol(symbol))
+    .and_then(|symbol| symbol.declared_type)?;
+    let apparent = apparent_type_id(typed, declared).ok()?;
+    match typed.type_table().get(apparent) {
+        Some(CheckedType::Entry { variants }) if variants.contains_key(field) => Some(apparent),
+        _ => None,
+    }
+}
+
 pub(crate) fn type_field_access(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
@@ -120,7 +154,7 @@ pub(crate) fn type_field_access(
                 object,
                 TypecheckErrorKind::Unsupported,
                 format!(
-                    "mutex field access through '{name}' is not allowed inside dfr/edf in V3; delayed mutex guard effects are not modeled"
+                    "mutex field access through '{name}' is not allowed inside dfr/edf; delayed mutex guard effects are not modeled"
                 ),
             ));
         }
@@ -167,7 +201,7 @@ pub(crate) fn type_field_access(
             resolved,
             object,
             TypecheckErrorKind::Ownership,
-            "nested field access through a move-only intermediate is not supported in V3; partial moves are not supported",
+            "nested field access through a move-only intermediate is not supported; partial moves are not supported",
         ));
     }
     let resolved_type = apparent_type_id(typed, object_type)?;
@@ -184,9 +218,8 @@ pub(crate) fn type_field_access(
         } = strip_comments(object)
         {
             let names_type_symbol = resolved
-                .references
-                .iter()
-                .find(|reference| reference.syntax_id == Some(*object_syntax))
+                .references_at(*object_syntax)
+                .next()
                 .and_then(|reference| reference.resolved)
                 .and_then(|symbol| resolved.symbol(symbol))
                 .is_some_and(|symbol| {
@@ -207,6 +240,19 @@ pub(crate) fn type_field_access(
             }
         }
     }
+    // Name lookup folds case and underscores, so a `var node` binding and a
+    // `typ Node` share one key and the binding wins. For an instance field read
+    // that is right; but when the value has no such field and a TYPE of that
+    // name exposes it as a member, the author meant the type. Falling back only
+    // in that order keeps `node.field` on a real instance untouched.
+    let resolved_type = shadowed_entry_type(typed, resolved, context, object, field)
+        .filter(|_| {
+            !matches!(
+                typed.type_table().get(resolved_type),
+                Some(CheckedType::Record { .. }) | Some(CheckedType::Entry { .. })
+            )
+        })
+        .unwrap_or(resolved_type);
     match typed.type_table().get(resolved_type) {
         Some(CheckedType::Record { fields }) => fields
             .get(field)
@@ -269,11 +315,7 @@ fn direct_mutex_identifier(
         return None;
     };
     let symbol = resolved
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(*syntax_id) && reference.kind == ReferenceKind::Identifier
-        })?
+        .reference_at(*syntax_id, ReferenceKind::Identifier)?
         .resolved?;
     typed
         .typed_symbol(symbol)
@@ -397,7 +439,7 @@ fn reject_move_only_index_projection(
         node,
         TypecheckErrorKind::Ownership,
         format!(
-            "index {role} observation through a move-only field projection is not supported in V3; lookup must not partially move its source"
+            "index {role} observation through a move-only field projection is not supported; lookup must not partially move its source"
         ),
     ))
 }
@@ -412,7 +454,7 @@ fn reject_move_only_index_result(
     if !super::bindings::ownership_moves_on_transfer(typed, result_type) {
         return Ok(());
     }
-    let message = "move-only indexed projection cannot be read in V3; partial moves are not supported and clone-based reads would duplicate ownership";
+    let message = "move-only indexed projection cannot be read; partial moves are not supported and clone-based reads would duplicate ownership";
     Err(node_origin(resolved, container)
         .or_else(|| node_origin(resolved, index))
         .map_or_else(
@@ -516,6 +558,6 @@ fn reject_move_only_slice_element(
         resolved,
         container,
         TypecheckErrorKind::Ownership,
-        "slices of move-only elements are not supported in V3; slice creation would clone unique ownership",
+        "slices of move-only elements are not supported; slice creation would clone unique ownership",
     ))
 }

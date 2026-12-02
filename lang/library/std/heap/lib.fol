@@ -1,0 +1,118 @@
+// A binary min-heap over a vector, plus the queue and stack shapes that fall
+// straight out of `vec`.
+//
+// The heap is the only one of the three that needs real code: a stack is
+// `push`/`pop`, and a queue is `push`/`remove_at(0)`. They are named here anyway
+// so a caller reaches for a queue by name instead of rediscovering the idiom.
+//
+// Generic over the element type. The heap needs `ord` because it compares;
+// the stack and queue only need `clone`.
+
+fun[exp] stack_push(T: clone)(values: vec[T], value: T): vec[T] = {
+    var[mut] out: vec[T] = [mov]values;
+    out.push([cln]value);
+    return out;
+};
+
+fun[exp] queue_push(T: clone)(values: vec[T], value: T): vec[T] = {
+    var[mut] out: vec[T] = [mov]values;
+    out.push([cln]value);
+    return out;
+};
+
+// Removing the front is O(n) because the tail shifts down. For a hot queue,
+// hold a read index into a growing vector instead.
+fun[exp] queue_pop(T: clone)(values: vec[T]): vec[T] = {
+    var[mut] out: vec[T] = [mov]values;
+    if (.len(out) == 0) {
+        return out;
+    } else {
+    };
+    out.remove_at(0);
+    return out;
+};
+
+fun[exp] queue_front(T: clone)(values: vec[T], fallback: T): T = {
+    if (.len(values) == 0) {
+        return [cln]fallback;
+    } else {
+    };
+    return [cln]values[0];
+};
+
+// Sifts the new element up by swapping, which keeps the element moves inside
+// the container rather than routing values back through FOL.
+fun[exp] heap_push(T: ord + clone)(values: vec[T], value: T): vec[T] = {
+    var[mut] out: vec[T] = [mov]values;
+    out.push([cln]value);
+    var[mut] child: int = .len(out) - 1;
+    loop (child > 0) {
+        var parent: int = (child - 1) / 2;
+        if (out[parent] <= out[child]) {
+            return out;
+        } else {
+        };
+        out.swap(parent, child);
+        child = parent;
+    };
+    return out;
+};
+
+// The smallest element, since this is a MIN-heap.
+fun[exp] heap_peek(T: ord + clone)(values: vec[T], fallback: T): T = {
+    if (.len(values) == 0) {
+        return [cln]fallback;
+    } else {
+    };
+    return [cln]values[0];
+};
+
+// Drop the smallest element: move the last element to the root and sift it down.
+fun[exp] heap_pop(T: ord + clone)(values: vec[T]): vec[T] = {
+    var[mut] out: vec[T] = [mov]values;
+    var total: int = .len(out);
+    if (total == 0) {
+        return out;
+    } else {
+    };
+    if (total == 1) {
+        out.remove_at(0);
+        return out;
+    } else {
+    };
+    out.swap(0, total - 1);
+    out.remove_at(total - 1);
+    var size: int = .len(out);
+    var[mut] parent: int = 0;
+    loop (true) {
+        var left: int = parent * 2 + 1;
+        var right: int = left + 1;
+        var[mut] smallest: int = parent;
+        if (left < size and out[left] < out[smallest]) {
+            smallest = left;
+        } else {
+        };
+        if (right < size and out[right] < out[smallest]) {
+            smallest = right;
+        } else {
+        };
+        if (smallest == parent) {
+            return out;
+        } else {
+        };
+        out.swap(parent, smallest);
+        parent = smallest;
+    };
+    return out;
+};
+
+// Everything in ascending order, which is what makes the heap a sort.
+fun[exp] heap_drain(T: ord + clone)(values: vec[T]): vec[T] = {
+    var[mut] source: vec[T] = [mov]values;
+    var[mut] out: vec[T] = {};
+    loop (.len(source) > 0) {
+        out.push([cln]source[0]);
+        source = heap_pop([mov]source);
+    };
+    return out;
+};

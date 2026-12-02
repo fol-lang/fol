@@ -1,0 +1,288 @@
+//! The proof pass of `code check` and `code build`, and `fol tool proof`.
+
+use std::path::{Path, PathBuf};
+
+use fol_proof::front::{ProofInput, ProofOptions, ProofOutcome};
+
+use crate::cli::{ProofCommand, ProofSubcommand};
+use crate::{
+    FrontendCommandResult, FrontendConfig, FrontendError, FrontendErrorKind, FrontendResult,
+    FrontendWorkspace,
+};
+
+/// What the proof pass of one or more source scopes found.
+#[derive(Debug, Clone, Default)]
+pub struct ProofSummary {
+    pub theorems: usize,
+    pub cached: usize,
+    pub axioms: Vec<String>,
+}
+
+impl ProofSummary {
+    pub fn absorb(&mut self, other: ProofSummary) {
+        self.theorems += other.theorems;
+        self.cached += other.cached;
+        for a in other.axioms {
+            if !self.axioms.contains(&a) {
+                self.axioms.push(a);
+            }
+        }
+    }
+
+    /// The summary suffix: theorem counts, then one line per axiom use.
+    pub fn render(&self) -> String {
+        if self.theorems == 0 && self.axioms.is_empty() {
+            return String::new();
+        }
+        let mut out = format!("; {} theorem(s) proved", self.theorems);
+        if self.cached > 0 {
+            out.push_str(&format!(" ({} from the verdict cache)", self.cached));
+        }
+        for a in &self.axioms {
+            out.push_str(&format!("\naxiom: {a}"));
+        }
+        out
+    }
+}
+
+/// The verdict cache file of the package at `package_root` for `pointer_width` bits.
+pub fn cache_path_for(
+    workspace: &FrontendWorkspace,
+    package_root: &Path,
+    pointer_width: u16,
+) -> PathBuf {
+    let canonical = package_root
+        .canonicalize()
+        .unwrap_or_else(|_| package_root.to_path_buf());
+    let name = package_root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or("package");
+    let id = fol_proof::cache::fnv(canonical.display().to_string().as_bytes());
+    let file = if pointer_width == fol_types::IntWidth::DEFAULT_POINTER_WIDTH {
+        format!("{name}-{id:016x}.verdicts")
+    } else {
+        format!("{name}-{id:016x}-p{pointer_width}.verdicts")
+    };
+    workspace.build_root.join("proof").join(file)
+}
+
+fn options(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    root: &Path,
+    pointer_width: u16,
+) -> ProofOptions {
+    ProofOptions {
+        cache_path: Some(cache_path_for(workspace, root, pointer_width)),
+        recheck: config.proof_recheck,
+        pointer_width: Some(pointer_width),
+    }
+}
+
+/// Checks every erased declaration of `input`; a failing proof fails the command.
+pub fn run_proof_pass(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    package_root: &Path,
+    input: &ProofInput,
+    lowered: &fol_lower::LoweredWorkspace,
+) -> FrontendResult<ProofSummary> {
+    if input.is_empty() {
+        return Ok(ProofSummary::default());
+    }
+    let outcome = fol_proof::front::check(
+        input,
+        Some(lowered),
+        &options(workspace, config, package_root, lowered.pointer_width()),
+    );
+    if !outcome.is_ok() {
+        return Err(FrontendError::from_errors(outcome.diagnostics));
+    }
+    Ok(summary_of(&outcome))
+}
+
+fn summary_of(outcome: &ProofOutcome) -> ProofSummary {
+    ProofSummary {
+        theorems: outcome
+            .theorems()
+            .filter(|v| v.accepted && !v.assumed)
+            .count(),
+        cached: outcome
+            .theorems()
+            .filter(|v| v.cached && !v.assumed)
+            .count(),
+        axioms: outcome.axiom_lines(),
+    }
+}
+
+/// Every source scope of the workspace with its proof input and outcome.
+fn outcomes(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    recheck: bool,
+) -> FrontendResult<Vec<(ProofInput, ProofOutcome)>> {
+    let mut out = Vec::new();
+    for member in &workspace.members {
+        let (fol_model, scopes) = crate::compile::member_check_scopes(&member.root, config)?;
+        for scope in scopes {
+            let (input, lowered) = crate::compile::front_end_member(
+                workspace,
+                config,
+                &member.root,
+                &scope.root,
+                fol_model,
+                scope.board,
+                scope.browser_wasm,
+                scope.pointer_width,
+            )?;
+            let mut opts = options(workspace, config, &member.root, lowered.pointer_width());
+            opts.recheck |= recheck;
+            let outcome = fol_proof::front::check(&input, Some(&lowered), &opts);
+            out.push((input, outcome));
+        }
+    }
+    Ok(out)
+}
+
+/// Whether the full path `path` is what the user named by `query`.
+fn names(path: &str, query: &str) -> bool {
+    path == query || path.ends_with(&format!("::{query}"))
+}
+
+pub fn proof_tool_command(
+    command: &ProofCommand,
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+) -> FrontendResult<FrontendCommandResult> {
+    match &command.command {
+        ProofSubcommand::Axioms { path } => axioms(workspace, config, path),
+        ProofSubcommand::Show { path } => show(workspace, config, path),
+        ProofSubcommand::Goals { file, line, column } => {
+            goals(workspace, config, file, *line, *column)
+        }
+    }
+}
+
+fn axioms(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    query: &str,
+) -> FrontendResult<FrontendCommandResult> {
+    let mut lines = Vec::new();
+    let mut found = 0;
+    for (_, outcome) in outcomes(workspace, config, false)? {
+        let Some(session) = &outcome.session else {
+            continue;
+        };
+        for v in outcome.theorems().filter(|v| names(&v.path, query)) {
+            found += 1;
+            if !v.accepted {
+                lines.push(format!("{}: not proved", v.path));
+                continue;
+            }
+            let axioms = session
+                .axioms_of(&v.path)
+                .unwrap_or_else(|| v.axioms.clone());
+            if v.assumed {
+                lines.push(format!("{}: assumed (`thm[axm]`)", v.path));
+            } else if axioms.is_empty() {
+                lines.push(format!("{}: no axioms", v.path));
+            } else {
+                lines.push(format!("{}: {}", v.path, axioms.join(", ")));
+            }
+        }
+    }
+    if found == 0 {
+        return Err(no_theorem(query));
+    }
+    let mut result = FrontendCommandResult::new(
+        "proof axioms",
+        format!("{found} theorem(s) named `{query}`"),
+    );
+    result.payload = Some(lines.join("\n") + "\n");
+    Ok(result)
+}
+
+fn show(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    query: &str,
+) -> FrontendResult<FrontendCommandResult> {
+    for member in &workspace.members {
+        let (fol_model, scopes) = crate::compile::member_check_scopes(&member.root, config)?;
+        for scope in scopes {
+            let (input, lowered) = crate::compile::front_end_member(
+                workspace,
+                config,
+                &member.root,
+                &scope.root,
+                fol_model,
+                scope.board,
+                scope.browser_wasm,
+                scope.pointer_width,
+            )?;
+            let measures = fol_proof::front::run::measures(&input, &lowered);
+            let mut reflector = fol_proof::reflect::Reflector::new(&lowered, measures);
+            let Some(path) = reflector
+                .routines()
+                .into_iter()
+                .map(|(p, _)| p)
+                .find(|p| names(p, query))
+            else {
+                continue;
+            };
+            let mut session = fol_proof::Session::new_for(lowered.pointer_width())
+                .map_err(|e| FrontendError::new(FrontendErrorKind::Internal, e))?;
+            if let Err(e) = reflector.reflect(&mut session, &path) {
+                return Err(FrontendError::new(
+                    FrontendErrorKind::CommandFailed,
+                    e.to_proof_error().to_string(),
+                ));
+            }
+            let text = reflector.show(&mut session, &path).unwrap_or_default();
+            let mut result =
+                FrontendCommandResult::new("proof show", format!("reflected `{path}`"));
+            result.payload = Some(text);
+            return Ok(result);
+        }
+    }
+    Err(FrontendError::new(
+        FrontendErrorKind::InvalidInput,
+        format!("no exec routine named `{query}` in this workspace"),
+    ))
+}
+
+fn goals(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    file: &str,
+    line: usize,
+    column: usize,
+) -> FrontendResult<FrontendCommandResult> {
+    let wanted = config.working_directory.join(file);
+    for (input, outcome) in outcomes(workspace, config, true)? {
+        let Some((decl, goals)) =
+            fol_proof::front::goals_at(&input, &outcome, &wanted, line, column)
+        else {
+            continue;
+        };
+        let mut result = FrontendCommandResult::new(
+            "proof goals",
+            format!("goals of `{decl}` at {file}:{line}:{column}"),
+        );
+        result.payload = Some(fol_proof::tactic::render_goals(&goals) + "\n");
+        return Ok(result);
+    }
+    Err(FrontendError::new(
+        FrontendErrorKind::InvalidInput,
+        format!("no theorem proof at {file}:{line}:{column}"),
+    ))
+}
+
+fn no_theorem(query: &str) -> FrontendError {
+    FrontendError::new(
+        FrontendErrorKind::InvalidInput,
+        format!("no theorem named `{query}` in this workspace"),
+    )
+}

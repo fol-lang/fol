@@ -25,6 +25,17 @@ pub(crate) fn type_identifier_reference(
         .reference(reference_id)
         .and_then(|reference| reference.resolved)
     {
+        if typed.log_signature(symbol).is_some() {
+            let message = format!(
+                "'{name}' is a 'log'; query it with one argument per column, '_' for an output column"
+            );
+            return Err(match origin_for(resolved, syntax_id) {
+                Some(origin) => {
+                    TypecheckError::with_origin(TypecheckErrorKind::InvalidInput, message, origin)
+                }
+                None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+            });
+        }
         if context.inside_error_deferred_block
             && typed
                 .typed_symbol(symbol)
@@ -37,7 +48,7 @@ pub(crate) fn type_identifier_reference(
                     TypecheckError::new(
                         TypecheckErrorKind::Unsupported,
                         format!(
-                            "eventual binding '{name}' cannot be accessed inside edf in V3; await or transfer it in ordinary control flow"
+                            "eventual binding '{name}' cannot be accessed inside edf; await or transfer it in ordinary control flow"
                         ),
                     )
                 },
@@ -45,7 +56,7 @@ pub(crate) fn type_identifier_reference(
                     TypecheckError::with_origin(
                         TypecheckErrorKind::Unsupported,
                         format!(
-                            "eventual binding '{name}' cannot be accessed inside edf in V3; await or transfer it in ordinary control flow"
+                            "eventual binding '{name}' cannot be accessed inside edf; await or transfer it in ordinary control flow"
                         ),
                         origin,
                     )

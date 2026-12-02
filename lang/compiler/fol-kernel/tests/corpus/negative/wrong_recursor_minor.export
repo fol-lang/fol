@@ -1,0 +1,21 @@
+1 #NS 0 bad_pred
+2 #NS 0 Nat
+0 #EC 2
+1 #EP #BD 0 0 0
+3 #NS 2 rec
+1 #US 0
+2 #EC 3 1
+4 #NS 0 _
+3 #EL #BD 4 0 0
+4 #EA 2 3
+5 #NS 2 zero
+5 #EC 5
+6 #EA 4 5
+7 #EV 0
+6 #NS 0 k
+8 #EL #BD 6 0 7
+9 #EA 6 8
+10 #EA 9 7
+7 #NS 0 n
+11 #EL #BD 7 0 10
+#DEF 1 1 11 R 1

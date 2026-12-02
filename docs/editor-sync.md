@@ -27,6 +27,13 @@ The intended split is:
 - repetitive editor registries should be compiler-derived
 - drift should fail tests
 
+For supported same-file rename, the server applies the proposed edits to a
+temporary analysis overlay, including the other open buffers. It refuses
+overlapping or mismatched spans, new compiler diagnostics, changed reference
+bindings, or changed method dispatch where type information is available.
+It does not modify the live session or publish files. It does not validate
+consumers outside the analyzed package, or claim to prove program equivalence.
+
 Current shipped V2-aware coverage is intentionally narrow:
 
 - diagnostics, hover, definition, symbols, and completion are exercised against
@@ -140,7 +147,8 @@ These encode editor UX or structural syntax intent, not language-name facts:
 
 | Area | Location | Why it stays manual |
 |------|----------|---------------------|
-| tree-sitter grammar structure | `lang/tooling/fol-editor/tree-sitter/grammar.js` | grammar shape is structural and cannot be usefully derived from compiler registries |
+| tree-sitter grammar structure | `lang/tooling/fol-editor/tree-sitter/src/grammar.json` | grammar shape is structural and cannot be usefully derived from compiler registries |
+| generated parser | not tracked — `build.rs` runs `tree-sitter generate` into `OUT_DIR` | `parser.c` is tens of megabytes and a fresh blob per grammar edit, so only the grammar is committed. Building the workspace therefore needs the pinned `tree-sitter` CLI, which `flake.nix` pins and `nix develop` supplies |
 | structural highlight captures | `lang/tooling/fol-editor/queries/fol/highlights.base.scm` | capture layout is editor-facing presentation logic |
 | locals/symbols query structure | `lang/tooling/fol-editor/queries/fol/locals.scm`, `lang/tooling/fol-editor/queries/fol/symbols.scm` | scope/symbol capture shapes are structural tree-sitter authoring |
 | completion ranking and tie-breaking | `lang/tooling/fol-editor/src/lsp/completion_helpers.rs` | ordering and UX priority are editor policy |
@@ -290,7 +298,7 @@ When you add or change a language feature, the editor sync bar is:
    - generation or compiler-backed helpers should cover the editor surface
    - avoid hand-editing duplicate completion/highlight name lists
 5. If the feature changes syntax shape:
-   - update `tree-sitter/grammar.js`
+   - update `tree-sitter/src/grammar.json`
    - update structural query files such as `highlights.base.scm`, `locals.scm`,
      or `symbols.scm`
    - keep structural edits minimal and covered by tests

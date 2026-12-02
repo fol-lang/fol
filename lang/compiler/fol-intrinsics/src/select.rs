@@ -25,7 +25,6 @@ pub fn select_intrinsic(
         IntrinsicSurface::DotRootCall,
         IntrinsicSurface::KeywordCall,
         IntrinsicSurface::Postfix,
-        IntrinsicSurface::OperatorAlias,
     ]
     .into_iter()
     .filter(|candidate| *candidate != surface)

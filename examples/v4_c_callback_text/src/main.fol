@@ -1,0 +1,31 @@
+// A C library calling back with text.
+//
+// `label_each` invokes the callback once per label with the label's name, as a
+// parser reports element names. A function pointer's parameters have no
+// names, so the overlay names the text position:
+//
+//     [routine.label_each]
+//     callback = "f"
+//     callback_context = "context"
+//     callback_strings = [1]
+//
+// The closure receives a `str` of its own. The provider's bytes are valid only
+// during the callback -- this one overwrites the first name before the second
+// call -- so a copy is the only text the closure could safely hold.
+
+use std: pkg = {"std"};
+use lb: pkg = {"label"};
+
+pro[] main(): int = {
+    var seen: int[32] = lb::label_each(pro(name: str): int[32] = {
+        std::io::echo_str(name);
+        return 1;
+    });
+    var marker: int = 0;
+    when(seen) {
+        is(2) { marker = 7; }
+        * { marker = 1; }
+    };
+    var shown: int = std::io::echo_int(marker);
+    return 0;
+};

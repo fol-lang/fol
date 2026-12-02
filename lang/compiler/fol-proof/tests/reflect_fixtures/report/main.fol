@@ -1,0 +1,11 @@
+fun[exp] main(a: int, b: int): int / int = {
+    if (b == 0) {
+        report a;
+    } else {
+    };
+    if (a % b != 0) {
+        report a % b;
+    } else {
+    };
+    return 0;
+};

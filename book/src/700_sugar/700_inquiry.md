@@ -2,8 +2,8 @@
 
 Current boundary:
 
-- inquiry `where(...)` clauses parse, but no inquiry body typechecks today; the
-  `is` operator used inside them is gated
+- inquiry `where(...)` clauses parse, and the checker refuses every one of
+  them: nothing lowers an inquiry, so an accepted clause would never run
 - everything below describes intended design, not current behavior; inquiries
   are later design work, not part of the current compiler surface
 

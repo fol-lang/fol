@@ -10,12 +10,6 @@ pro build(): int = {
     };
 };
 
-log check_it(): bool = {
-    return log[](x: int)[ready;]: bool = {
-        return ready;
-    };
-};
-
 fun outer(): any = {
     return ()[left; right;] {
         return left;

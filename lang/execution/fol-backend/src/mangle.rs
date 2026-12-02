@@ -27,21 +27,12 @@ pub fn sanitize_backend_ident(raw: &str) -> String {
         "_".to_string()
     } else if output.chars().next().is_some_and(|ch| ch.is_ascii_digit()) {
         format!("_{output}")
-    } else if RUST_KEYWORDS.contains(&output.as_str()) {
+    } else {
         // Namespace/module segments become Rust identifiers verbatim, so a
         // FOL name that collides with a Rust keyword must be escaped.
-        format!("{output}_kw")
-    } else {
-        output
+        fol_types::rust_ident::escape_rust_module_segment(&output)
     }
 }
-
-const RUST_KEYWORDS: &[&str] = &[
-    "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern",
-    "false", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub",
-    "ref", "return", "self", "static", "struct", "super", "trait", "true", "type", "union",
-    "unsafe", "use", "where", "while", "yield",
-];
 
 /// Escape a FOL field or entry-variant name for a Rust IDENTIFIER position
 /// (struct field, enum variant, field access). FOL's keyword set does not
@@ -51,19 +42,41 @@ const RUST_KEYWORDS: &[&str] = &[
 /// `_kw` suffix (the same escape module names use). String-literal positions
 /// (runtime field labels) must keep the raw FOL name and NOT use this.
 pub fn escape_rust_field_ident(name: &str) -> String {
-    match name {
-        "crate" | "self" | "super" | "Self" => format!("{name}_kw"),
-        _ if RUST_KEYWORDS.contains(&name) => format!("r#{name}"),
-        _ => name.to_string(),
-    }
+    fol_types::rust_ident::escape_rust_identifier(name)
+}
+
+/// The auxiliary crate that carries every import's generated safe adapters.
+///
+/// One crate holds them all, each import in its own module, because the
+/// auxiliary plan's last crate is the one generated `main` links directly.
+/// `fol-interop` writes it under the same name; the two are checked against
+/// each other by `the_adapter_crate_name_matches_the_interop_spelling`.
+pub const FOREIGN_ADAPTER_CRATE: &str = "fol_h7_anchor";
+
+/// The private module holding one C import's FOL-owned safe adapters.
+///
+/// Named from the import alias, which the build layer already constrains to
+/// `[a-z][a-z0-9_]*`, so no sanitizing is needed -- but it is prefixed, so an
+/// import cannot collide with a package module or a generated type.
+pub fn foreign_adapter_module_name(alias: &str) -> String {
+    format!("cimp__{}", sanitize_backend_ident(alias))
 }
 
 pub fn mangle_package_module_name(identity: &PackageIdentity) -> String {
-    format!(
-        "pkg__{}__{}",
-        package_kind_tag(identity.source_kind),
-        sanitize_backend_ident(&identity.display_name)
-    )
+    let name = sanitize_backend_ident(&identity.display_name);
+    let tag = package_kind_tag(identity.source_kind);
+    // Local basenames and package metadata names may repeat across roots.
+    match identity.source_kind {
+        PackageSourceKind::Local => format!(
+            "pkg__{tag}__{name}__{:08x}",
+            crate::identity::fnv1a64(identity.canonical_root.as_bytes()) as u32
+        ),
+        PackageSourceKind::Package => format!(
+            "pkg__{tag}__{name}__{:016x}",
+            crate::identity::fnv1a64(identity.canonical_root.as_bytes())
+        ),
+        _ => format!("pkg__{tag}__{name}"),
+    }
 }
 
 pub fn mangle_type_name(identity: &PackageIdentity, type_id: LoweredTypeId, name: &str) -> String {
@@ -184,6 +197,24 @@ mod tests {
                 None
             ),
             "l__pkg__entry__shared__r0__l1__tmp"
+        );
+    }
+
+    #[test]
+    fn same_display_name_packages_receive_distinct_modules_and_symbols() {
+        let east = package_identity("provider", PackageSourceKind::Package, "/store/east");
+        let west = package_identity("provider", PackageSourceKind::Package, "/store/west");
+        assert_ne!(
+            mangle_package_module_name(&east),
+            mangle_package_module_name(&west)
+        );
+        assert_ne!(
+            mangle_routine_name(&east, LoweredRoutineId(0), "value"),
+            mangle_routine_name(&west, LoweredRoutineId(0), "value")
+        );
+        assert_ne!(
+            mangle_type_name(&east, LoweredTypeId(0), "Value"),
+            mangle_type_name(&west, LoweredTypeId(0), "Value")
         );
     }
 }

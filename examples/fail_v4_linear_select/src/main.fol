@@ -1,0 +1,25 @@
+// One select arm releases the handle; the default arm does not.
+//
+// A select runs exactly one arm, so at the join the resource is held on some
+// paths and released on others. FOL requires every arm to agree, exactly as it
+// does for the arms of a when.
+use std: pkg = {"std"};
+
+typ Handle()(lin, fin): rec = { descriptor: int };
+
+pro (Handle)finalize(): non = {
+    var discarded: int = std::io::echo_int(0);
+    return;
+};
+
+fun[] main(): int = {
+    var handle: Handle = { descriptor = 3 };
+    var first: chn[int];
+    select {
+        when first as value {
+            [fin]handle;
+        }
+        * { }
+    };
+    return std::io::echo_int(1);
+};

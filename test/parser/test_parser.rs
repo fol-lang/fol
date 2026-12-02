@@ -176,9 +176,6 @@ fn fol_type_origin<'a>(package: &'a ParsedPackage, typ: &FolType) -> &'a SyntaxO
 }
 
 #[cfg(test)]
-#[path = "test_parser_parts/access_pattern_captures.rs"]
-mod access_pattern_captures;
-#[cfg(test)]
 #[path = "test_parser_parts/alternative_routine_headers.rs"]
 mod alternative_routine_headers;
 #[cfg(test)]
@@ -191,14 +188,8 @@ mod anonymous_capture_separators;
 #[path = "test_parser_parts/anonymous_function_expressions.rs"]
 mod anonymous_function_expressions;
 #[cfg(test)]
-#[path = "test_parser_parts/anonymous_logical_diagnostics.rs"]
-mod anonymous_logical_diagnostics;
-#[cfg(test)]
 #[path = "test_parser_parts/assignments_and_logical_expressions.rs"]
 mod assignments_and_logical_expressions;
-#[cfg(test)]
-#[path = "test_parser_parts/availability_access_expressions.rs"]
-mod availability_access_expressions;
 #[cfg(test)]
 #[path = "test_parser_parts/basic_declarations_core.rs"]
 mod basic_declarations_core;
@@ -566,6 +557,9 @@ mod v2_generics_m1;
 #[path = "test_parser_parts/v2_standards_m2.rs"]
 mod v2_standards_m2;
 #[cfg(test)]
+#[path = "test_parser_parts/v5_logic_proof_surface.rs"]
+mod v5_logic_proof_surface;
+#[cfg(test)]
 #[path = "test_parser_parts/variadic_parameters.rs"]
 mod variadic_parameters;
 #[cfg(test)]
@@ -587,6 +581,66 @@ fn parse_inline_program(src: &str) -> AstNode {
     parser
         .parse(&mut lexer)
         .expect("inline snippet should parse")
+}
+
+#[test]
+fn large_root_parse_checks_all_declarations_and_the_final_error() {
+    use std::fmt::Write;
+
+    let mut source = String::new();
+    for i in 0..8_300 {
+        writeln!(
+            source,
+            "thm node_{i:05}(p: prp): p -> p = prf {{ fix h; qed h; }};"
+        )
+        .unwrap();
+    }
+    let stream = |data: &str| {
+        FileStream::from_preloaded(vec![fol_stream::Source {
+            call: "large.fol".into(),
+            path: "large.fol".into(),
+            data: data.into(),
+            namespace: String::new(),
+            package: "large".into(),
+        }])
+        .unwrap()
+    };
+    for script in [false, true] {
+        let mut lexer = Elements::init(&mut stream(&source));
+        let mut parser = AstParser::new();
+        let parsed = if script {
+            parser.parse_script_package(&mut lexer)
+        } else {
+            parser.parse_package(&mut lexer)
+        }
+        .unwrap();
+        let items: Vec<_> = parsed
+            .source_units
+            .iter()
+            .flat_map(|unit| &unit.items)
+            .collect();
+        assert_eq!(items.len(), 8_300, "script={script}");
+        assert!(
+            matches!(&items[8_299].node, AstNode::ThmDecl { name, .. } if name == "node_08299")
+        );
+    }
+    source.push_str("thm invalid_tail(: prp): false;\n");
+    for script in [false, true] {
+        let mut lexer = Elements::init(&mut stream(&source));
+        let mut parser = AstParser::new();
+        let failure = if script {
+            parser.parse_script_package(&mut lexer)
+        } else {
+            parser.parse_package(&mut lexer)
+        }
+        .expect_err("neither parser may skip the malformed tail");
+        assert!(failure
+            .iter()
+            .any(|diagnostic| diagnostic
+                .primary_location()
+                .is_some_and(|location| location.line == 8_301
+                    && location.file.as_deref() == Some("large.fol"))));
+    }
 }
 
 /// A prefix ownership op (`[mut, bor]`) and a unary bracket op (`[drf]`) both
@@ -632,5 +686,25 @@ fn prefix_ops_rebase_onto_method_call_receiver() {
         ),
         "[drf]p.act() should group as ([drf]p).act(), got {:?}",
         receivers[1]
+    );
+}
+
+/// An assignment whose target is longer than the old nine-token lookahead is
+/// still an assignment. Whitespace takes window slots, so `a.b.c.d.e = 5` used
+/// to run out of lookahead before its `=` and parse as an expression.
+#[test]
+fn a_long_dotted_assignment_target_parses_as_an_assignment() {
+    let AstNode::Program { declarations } =
+        parse_inline_program("fun[] main(): non = { a.b.c.d.e.f.g = 5; return; };")
+    else {
+        panic!("inline snippet should parse to a program");
+    };
+    let Some(AstNode::FunDecl { body, .. }) = declarations.first() else {
+        panic!("expected the routine");
+    };
+    assert!(
+        body.iter()
+            .any(|node| matches!(node, AstNode::Assignment { .. })),
+        "the long target must parse as an assignment, got: {body:?}"
     );
 }

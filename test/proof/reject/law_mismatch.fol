@@ -1,0 +1,21 @@
+// expect: V1008
+// `thm (Cell)nonneg` proves a true statement, but not the law: the kernel
+// refuses it as the proof of `pos`'s `nonneg` at `Cell`.
+
+std pos: pro = {
+    fun size(): int;
+    thm nonneg: self.size() >= 0;
+};
+
+typ Cell()(pos): rec = {
+    var v: int;
+};
+
+fun (Cell)size(): int = {
+    return 0;
+};
+
+thm (Cell)nonneg: self.size() <= 1 = prf {
+    unf size;
+    lia;
+};

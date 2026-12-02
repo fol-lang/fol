@@ -172,7 +172,9 @@ impl BuildBodyExecutor {
                 Ok(Some(WhenValue::String(value.to_string())))
             }
             AstNode::Literal(Literal::Boolean(value)) => Ok(Some(WhenValue::Bool(*value))),
-            AstNode::Literal(Literal::Integer(value)) => Ok(Some(WhenValue::Int(*value))),
+            AstNode::Literal(Literal::Integer(value)) => {
+                Ok(i64::try_from(*value).ok().map(WhenValue::Int))
+            }
             AstNode::Literal(Literal::Nil) => Ok(Some(WhenValue::Nil)),
             AstNode::Identifier { name, .. } => {
                 let Some(value) = self.scope.get(name.as_str()) else {

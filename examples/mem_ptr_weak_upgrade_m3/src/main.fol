@@ -3,7 +3,7 @@
 // gone. The failed-upgrade arm must be handled explicitly; the present arm
 // binds a fresh shared loan that can be dereferenced while it is live.
 
-fun[] main(): int = {
+pro[] main(): int = {
     var value: int = 20;
     var strong: ptr[shared, int] = [ref]value;
     var observer: ptr[weak, int] = [weak]strong;

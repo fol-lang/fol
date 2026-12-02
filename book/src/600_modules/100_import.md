@@ -89,7 +89,6 @@ Today that means:
 
 - `fol code build/run/test/check` starts from `build.fol`
 - the canonical entry is `pro[] build(): non`
-- old `def root: loc = ...` and `def build(...)` forms are not the build model
 
 So:
 
@@ -131,15 +130,15 @@ Then import from the `std` dependency alias with `pkg`:
 use std: pkg = {"std"};
 
 fun[] main(): int = {
-    return std::fmt::answer();
+    return std::fmt::digit_count(1234567);
 };
 ```
-To use only one namespace of `fmt`:
+One import reaches every module of `std`; name the one you want after the alias:
 ```
 use std: pkg = {"std"};
 
 fun[] main(): int = {
-    return std::fmt::math::answer();
+    return std::nums::gcd(84, 36);
 };
 ```
 
@@ -147,7 +146,7 @@ Using the bundled `std.io` bootstrap surface:
 ```
 use std: pkg = {"std"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var shown: str = std::io::echo_str("hello");
     return 7;
 };
@@ -180,12 +179,6 @@ Nested installed package paths use the same quoted target rule:
 
 ```
 use nested: pkg = {"other/package/nested"};
-```
-
-Old unquoted targets are invalid and should fail in the parser:
-
-```fol
-use std: pkg = {std};
 ```
 
 `pkg` imports are different from `loc`:

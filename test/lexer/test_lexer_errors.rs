@@ -78,7 +78,10 @@ fn test_stage0_window_stays_bounded_while_draining() {
         }
     }
 
-    assert!(saw_eof, "Stage0 should drain through its explicit EOF marker");
+    assert!(
+        saw_eof,
+        "Stage0 should drain through its explicit EOF marker"
+    );
     assert_eq!(chars.prev_vec().len(), SLIDER);
     assert_eq!(chars.next_vec().len(), SLIDER);
     assert!(
@@ -116,7 +119,11 @@ fn test_stage0_emits_explicit_file_boundaries_with_real_second_file_locations() 
         }
     }
 
-    assert_eq!(seen.len(), 3, "Stage0 should expose first char, boundary, second char");
+    assert_eq!(
+        seen.len(),
+        3,
+        "Stage0 should expose first char, boundary, second char"
+    );
 
     assert_eq!(seen[0].0, 'a');
     assert_eq!(seen[0].1.row(), 1);
@@ -178,7 +185,10 @@ fn test_stage1_window_stays_bounded_while_draining() {
         }
     }
 
-    assert!(saw_eof, "Stage1 should drain through its explicit EOF token");
+    assert!(
+        saw_eof,
+        "Stage1 should drain through its explicit EOF token"
+    );
     assert_eq!(elements.prev_vec().len(), SLIDER);
     assert_eq!(elements.next_vec().len(), SLIDER);
     assert!(
@@ -207,7 +217,10 @@ fn test_stage2_window_stays_bounded_while_draining() {
         }
     }
 
-    assert!(saw_eof, "Stage2 should drain through its explicit EOF token");
+    assert!(
+        saw_eof,
+        "Stage2 should drain through its explicit EOF token"
+    );
     assert_eq!(elements.prev_vec().len(), SLIDER);
     assert_eq!(elements.next_vec().len(), SLIDER);
     assert!(
@@ -293,8 +306,14 @@ fn test_stage3_window_stays_bounded_while_draining() {
     let mut saw_eof = false;
 
     for _ in 0..10_000 {
-        assert_eq!(elements.prev_vec().len(), SLIDER);
-        assert_eq!(elements.next_vec().len(), SLIDER);
+        assert_eq!(
+            elements.prev_vec().len(),
+            fol_lexer::lexer::stage3::LOOKAHEAD
+        );
+        assert_eq!(
+            elements.next_vec().len(),
+            fol_lexer::lexer::stage3::LOOKAHEAD
+        );
 
         let Some(part) = elements.bump() else {
             break;
@@ -305,9 +324,18 @@ fn test_stage3_window_stays_bounded_while_draining() {
         }
     }
 
-    assert!(saw_eof, "Stage3 should drain through its explicit EOF token");
-    assert_eq!(elements.prev_vec().len(), SLIDER);
-    assert_eq!(elements.next_vec().len(), SLIDER);
+    assert!(
+        saw_eof,
+        "Stage3 should drain through its explicit EOF token"
+    );
+    assert_eq!(
+        elements.prev_vec().len(),
+        fol_lexer::lexer::stage3::LOOKAHEAD
+    );
+    assert_eq!(
+        elements.next_vec().len(),
+        fol_lexer::lexer::stage3::LOOKAHEAD
+    );
     assert!(
         elements.bump().is_none(),
         "Stage3 should terminate cleanly once its bounded window is fully drained"
@@ -404,9 +432,9 @@ fn test_unrecognized_non_ascii_character_returns_lexer_error() {
     .expect("Should open malformed lexer fixture");
     let lexer = Elements::init(&mut file_stream);
 
-    let error = lexer
-        .curr(false)
-        .expect_err("Non-ASCII characters outside the supported lexer classes should stay hard errors");
+    let error = lexer.curr(false).expect_err(
+        "Non-ASCII characters outside the supported lexer classes should stay hard errors",
+    );
     let message = error.to_string();
 
     assert!(
@@ -436,9 +464,9 @@ fn test_unrecognized_ascii_control_character_returns_lexer_error() {
     .expect("Should open malformed ascii-control lexer fixture");
     let lexer = Elements::init(&mut file_stream);
 
-    let error = lexer.curr(false).expect_err(
-        "Unsupported ASCII control characters should stay hard lexer errors",
-    );
+    let error = lexer
+        .curr(false)
+        .expect_err("Unsupported ASCII control characters should stay hard lexer errors");
     let message = error.to_string();
 
     assert!(
@@ -507,8 +535,8 @@ fn test_unterminated_slash_block_comment_becomes_illegal_token() {
     let path_str = temp_path
         .to_str()
         .expect("Unterminated block-comment fixture path should be valid utf-8");
-    let mut file_stream = FileStream::from_file(path_str)
-        .expect("Should open unterminated block-comment fixture");
+    let mut file_stream =
+        FileStream::from_file(path_str).expect("Should open unterminated block-comment fixture");
     let mut lexer = Elements::init(&mut file_stream);
     let mut found_error = false;
     for _ in 0..10_000 {

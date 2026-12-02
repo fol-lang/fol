@@ -1,6 +1,4 @@
-use crate::{
-    IntrinsicAvailability, IntrinsicCategory, IntrinsicId, IntrinsicStatus, IntrinsicSurface,
-};
+use crate::{IntrinsicCategory, IntrinsicId, IntrinsicSurface};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
 pub enum IntrinsicArity {
@@ -14,8 +12,6 @@ pub enum IntrinsicLoweringMode {
     GeneralIr,
     DedicatedIr,
     RuntimeHook,
-    Reject,
-    Deferred,
 }
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, Hash)]
@@ -25,8 +21,6 @@ pub struct IntrinsicEntry {
     pub aliases: &'static [&'static str],
     pub category: IntrinsicCategory,
     pub surface: IntrinsicSurface,
-    pub availability: IntrinsicAvailability,
-    pub status: IntrinsicStatus,
     pub arity: IntrinsicArity,
     pub lowering_mode: IntrinsicLoweringMode,
     pub doc_summary: &'static str,
@@ -40,8 +34,6 @@ impl IntrinsicEntry {
         aliases: &'static [&'static str],
         category: IntrinsicCategory,
         surface: IntrinsicSurface,
-        availability: IntrinsicAvailability,
-        status: IntrinsicStatus,
         arity: IntrinsicArity,
         lowering_mode: IntrinsicLoweringMode,
         doc_summary: &'static str,
@@ -52,8 +44,6 @@ impl IntrinsicEntry {
             aliases,
             category,
             surface,
-            availability,
-            status,
             arity,
             lowering_mode,
             doc_summary,

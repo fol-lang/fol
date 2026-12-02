@@ -4,7 +4,7 @@ use crate::{
 };
 use fol_parser::ast::{AstNode, LoopCondition, WhenCase};
 
-use super::super::scope::insert_local_symbol;
+use super::super::scope::{insert_local_symbol, insert_local_symbol_with_origin};
 use super::RoutineContext;
 
 // These parameters mirror the statement AST fields plus resolver context.
@@ -50,6 +50,39 @@ pub fn traverse_when_node(
                     routine_context,
                 )?;
             }
+            WhenCase::Is {
+                value: AstNode::Pattern(pattern),
+                body,
+            } => {
+                // Every bare name in a ghost constructor pattern is bound for
+                // the arm body; constructor names resolve in the elaborator.
+                let arm_scope = program.add_scope(ScopeKind::Block, scope_id, source_unit_id);
+                for (name, syntax_id) in pattern.names() {
+                    let origin = syntax_id
+                        .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
+                        .cloned();
+                    insert_local_symbol_with_origin(
+                        program,
+                        source_unit_id,
+                        arm_scope,
+                        name,
+                        SymbolKind::Parameter,
+                        format!("symbol#{}", fol_types::canonical_identifier_key(name)),
+                        origin,
+                    )?;
+                }
+                for statement in body {
+                    super::traverse_node(
+                        session,
+                        program,
+                        source_unit_id,
+                        arm_scope,
+                        statement,
+                        false,
+                        routine_context,
+                    )?;
+                }
+            }
             WhenCase::Is { value, body }
             | WhenCase::In { range: value, body }
             | WhenCase::Has {
@@ -88,6 +121,13 @@ pub fn traverse_when_node(
                     _ => None,
                 };
                 if let Some((name, syntax_id)) = binder {
+                    // The payload binding shares the arm body's own block scope
+                    // rather than opening one above it. Nesting a second scope
+                    // made this arm the only one where a body statement lived
+                    // two levels below the enclosing scope, and every lookup
+                    // downstream that walks to the body's scope landed on the
+                    // wrapper instead -- so a local declared in an `on` arm
+                    // could not be found at all.
                     let on_scope = program.add_scope(ScopeKind::Block, scope_id, source_unit_id);
                     program.record_scope_for_syntax(Some(syntax_id), on_scope);
                     insert_local_symbol(
@@ -98,15 +138,17 @@ pub fn traverse_when_node(
                         SymbolKind::ValueBinding,
                         format!("symbol#{}", fol_types::canonical_identifier_key(name)),
                     )?;
-                    super::traverse_block_body(
-                        session,
-                        program,
-                        source_unit_id,
-                        on_scope,
-                        None,
-                        body,
-                        routine_context,
-                    )?;
+                    for statement in body {
+                        super::traverse_node(
+                            session,
+                            program,
+                            source_unit_id,
+                            on_scope,
+                            statement,
+                            false,
+                            routine_context,
+                        )?;
+                    }
                 } else {
                     super::traverse_node(
                         session,

@@ -58,10 +58,224 @@ pub fn pow_float(base: f64, exponent: f64) -> f64 {
     base.powf(exponent)
 }
 
-/// Integer division with the documented fault semantics (arithmetics
-/// chapter): division by zero faults instead of surfacing a raw Rust panic
-/// that points into generated code.
-pub fn div_int(left: FolInt, right: FolInt) -> FolInt {
+/// Numeric and character conversions. FOL has no implicit coercion and no cast
+/// operator, so every crossing between `int`, `flt` and `chr` is one of these.
+pub fn int_to_flt(value: FolInt) -> crate::value::FolFloat {
+    value as crate::value::FolFloat
+}
+
+/// Truncates toward zero, matching what integer `/` already does, so the two
+/// roundings in the language agree.
+pub fn flt_to_int(value: crate::value::FolFloat) -> FolInt {
+    value.trunc() as FolInt
+}
+
+pub fn flt_floor(value: crate::value::FolFloat) -> FolInt {
+    value.floor() as FolInt
+}
+
+pub fn flt_ceil(value: crate::value::FolFloat) -> FolInt {
+    value.ceil() as FolInt
+}
+
+/// Halves go away from zero, which is what `f64::round` does.
+pub fn flt_round(value: crate::value::FolFloat) -> FolInt {
+    value.round() as FolInt
+}
+
+pub fn chr_to_int(value: crate::value::FolChar) -> FolInt {
+    value as u32 as FolInt
+}
+
+/// Not every integer is a code point, and there is no `opt[chr]` on the
+/// intrinsic surface, so an invalid value faults the way a bad index does.
+pub fn int_to_chr(value: FolInt) -> crate::value::FolChar {
+    u32::try_from(value)
+        .ok()
+        .and_then(char::from_u32)
+        .unwrap_or_else(|| {
+            panic!("fol runtime fault: {value} is not a Unicode code point");
+        })
+}
+
+pub fn chr_to_str(value: crate::value::FolChar) -> FolStr {
+    FolStr::new(value.to_string())
+}
+
+pub fn parse_flt(text: FolStr, fallback: crate::value::FolFloat) -> crate::value::FolFloat {
+    text.as_str()
+        .trim()
+        .parse::<crate::value::FolFloat>()
+        .unwrap_or(fallback)
+}
+
+/// Integer helpers. `checked_*` faults on overflow in EVERY build profile,
+/// which is the point: plain `+` traps in debug and wraps in release, so a
+/// program that must not wrap needs a spelling that behaves the same either way.
+/// `wrapping_*` and `saturating_*` are the two explicit alternatives.
+pub fn min(left: FolInt, right: FolInt) -> FolInt {
+    if left < right {
+        left
+    } else {
+        right
+    }
+}
+
+pub fn max(left: FolInt, right: FolInt) -> FolInt {
+    if left > right {
+        left
+    } else {
+        right
+    }
+}
+
+pub fn abs(value: FolInt) -> FolInt {
+    match value.checked_abs() {
+        Some(value) => value,
+        None => panic!("fol runtime fault: absolute value overflowed"),
+    }
+}
+
+pub fn checked_add(left: FolInt, right: FolInt) -> FolInt {
+    match left.checked_add(right) {
+        Some(value) => value,
+        None => panic!("fol runtime fault: integer addition overflowed"),
+    }
+}
+
+pub fn checked_sub(left: FolInt, right: FolInt) -> FolInt {
+    match left.checked_sub(right) {
+        Some(value) => value,
+        None => panic!("fol runtime fault: integer subtraction overflowed"),
+    }
+}
+
+pub fn wrapping_add(left: FolInt, right: FolInt) -> FolInt {
+    left.wrapping_add(right)
+}
+
+pub fn wrapping_sub(left: FolInt, right: FolInt) -> FolInt {
+    left.wrapping_sub(right)
+}
+
+pub fn saturating_add(left: FolInt, right: FolInt) -> FolInt {
+    left.saturating_add(right)
+}
+
+pub fn saturating_sub(left: FolInt, right: FolInt) -> FolInt {
+    left.saturating_sub(right)
+}
+
+pub fn asin(value: crate::value::FolFloat) -> crate::value::FolFloat {
+    value.asin()
+}
+
+pub fn acos(value: crate::value::FolFloat) -> crate::value::FolFloat {
+    value.acos()
+}
+
+pub fn atan(value: crate::value::FolFloat) -> crate::value::FolFloat {
+    value.atan()
+}
+
+pub fn log2(value: crate::value::FolFloat) -> crate::value::FolFloat {
+    value.log2()
+}
+
+/// The IEEE-754 bit pattern, and back. Nothing else in the language can observe
+/// a float's representation, which is what exact serialization, hashing and
+/// bit-level comparison all need.
+pub fn flt_bits(value: crate::value::FolFloat) -> FolInt {
+    value.to_bits() as FolInt
+}
+
+pub fn flt_from_bits(bits: FolInt) -> crate::value::FolFloat {
+    crate::value::FolFloat::from_bits(bits as u64)
+}
+
+pub fn flt_is_finite(value: crate::value::FolFloat) -> crate::value::FolBool {
+    value.is_finite()
+}
+
+/// The sign of `sign` applied to the magnitude of `value`. This is the only way
+/// to observe the sign of a zero: `-0.0 == 0.0` is true, so a comparison cannot
+/// tell them apart.
+pub fn flt_copysign(
+    value: crate::value::FolFloat,
+    sign: crate::value::FolFloat,
+) -> crate::value::FolFloat {
+    value.copysign(sign)
+}
+
+/// Floating remainder. `%` is integer-only, so this is the float counterpart;
+/// the result takes the sign of the dividend, like C's `fmod`.
+pub fn flt_rem(
+    left: crate::value::FolFloat,
+    right: crate::value::FolFloat,
+) -> crate::value::FolFloat {
+    left % right
+}
+
+/// Fused multiply-add: computed with ONE rounding instead of two, so it is not
+/// the same as `a * b + c` in the last bit. That difference is the point —
+/// it is what keeps error from accumulating in dot products and polynomials.
+pub fn flt_mul_add(
+    value: crate::value::FolFloat,
+    multiplier: crate::value::FolFloat,
+    addend: crate::value::FolFloat,
+) -> crate::value::FolFloat {
+    value.mul_add(multiplier, addend)
+}
+
+/// The next representable float from `value` toward `target` — one ULP step.
+/// Tolerance-based tests need it, and there is no way to express "the smallest
+/// possible increment" arithmetically, because it changes with magnitude.
+pub fn flt_next_after(
+    value: crate::value::FolFloat,
+    target: crate::value::FolFloat,
+) -> crate::value::FolFloat {
+    if value.is_nan() || target.is_nan() {
+        return crate::value::FolFloat::NAN;
+    }
+    if value == target {
+        return target;
+    }
+    if value == 0.0 {
+        // Both zeros compare equal, so step off zero explicitly toward the
+        // target's sign rather than trying to read the sign of the zero.
+        return crate::value::FolFloat::from_bits(1).copysign(target);
+    }
+    let bits = value.to_bits();
+    let stepped = if (target > value) == (value > 0.0) {
+        bits + 1
+    } else {
+        bits - 1
+    };
+    crate::value::FolFloat::from_bits(stepped)
+}
+
+/// The multiplication and division that complete the checked/wrapping/
+/// saturating family. `checked_*` faults in EVERY build profile; plain `*`
+/// traps in debug and wraps in release, so a program that must not wrap needs a
+/// spelling that behaves the same either way.
+pub fn checked_mul(left: FolInt, right: FolInt) -> FolInt {
+    match left.checked_mul(right) {
+        Some(value) => value,
+        None => panic!("fol runtime fault: integer multiplication overflowed"),
+    }
+}
+
+pub fn wrapping_mul(left: FolInt, right: FolInt) -> FolInt {
+    left.wrapping_mul(right)
+}
+
+pub fn saturating_mul(left: FolInt, right: FolInt) -> FolInt {
+    left.saturating_mul(right)
+}
+
+/// Division that faults on overflow as well as by zero. `div_int` already
+/// faults; this exists so the checked family is complete and callable by name.
+pub fn checked_div(left: FolInt, right: FolInt) -> FolInt {
     match left.checked_div(right) {
         Some(value) => value,
         None if right == 0 => panic!("fol runtime fault: division by zero"),
@@ -69,14 +283,64 @@ pub fn div_int(left: FolInt, right: FolInt) -> FolInt {
     }
 }
 
-/// Integer remainder; same fault presentation as [`div_int`].
-pub fn mod_int(left: FolInt, right: FolInt) -> FolInt {
-    match left.checked_rem(right) {
-        Some(value) => value,
-        None if right == 0 => panic!("fol runtime fault: modulo by zero"),
-        None => panic!("fol runtime fault: integer remainder overflowed"),
+pub use crate::portable_bits::{
+    bit_and, bit_not, bit_or, bit_xor, clz, ctz, pop_count, rotl, rotr, shl, shr,
+};
+
+/// Float mathematics. A negative square root faults rather than producing NaN,
+/// so a mistake surfaces where it happened instead of propagating silently.
+pub fn sqrt(value: crate::value::FolFloat) -> crate::value::FolFloat {
+    if value < 0.0 {
+        panic!("fol runtime fault: sqrt of a negative number: {value}");
     }
+    value.sqrt()
 }
+
+pub fn flt_abs(value: crate::value::FolFloat) -> crate::value::FolFloat {
+    value.abs()
+}
+
+pub fn sin(value: crate::value::FolFloat) -> crate::value::FolFloat {
+    value.sin()
+}
+
+pub fn cos(value: crate::value::FolFloat) -> crate::value::FolFloat {
+    value.cos()
+}
+
+pub fn tan(value: crate::value::FolFloat) -> crate::value::FolFloat {
+    value.tan()
+}
+
+pub fn atan2(y: crate::value::FolFloat, x: crate::value::FolFloat) -> crate::value::FolFloat {
+    y.atan2(x)
+}
+
+pub fn ln(value: crate::value::FolFloat) -> crate::value::FolFloat {
+    value.ln()
+}
+
+pub fn log10(value: crate::value::FolFloat) -> crate::value::FolFloat {
+    value.log10()
+}
+
+pub fn exp(value: crate::value::FolFloat) -> crate::value::FolFloat {
+    value.exp()
+}
+
+pub fn hypot(x: crate::value::FolFloat, y: crate::value::FolFloat) -> crate::value::FolFloat {
+    x.hypot(y)
+}
+
+pub fn is_nan(value: crate::value::FolFloat) -> crate::value::FolBool {
+    value.is_nan()
+}
+
+pub fn is_inf(value: crate::value::FolFloat) -> crate::value::FolBool {
+    value.is_infinite()
+}
+
+pub use crate::portable_int::{div_int, mod_int, FolDivide};
 
 pub fn module_name() -> &'static str {
     "builtins"
@@ -123,5 +387,34 @@ mod tests {
         assert_eq!(len(&sequence), 4);
         assert_eq!(len(&set), 3);
         assert_eq!(len(&map), 2);
+    }
+
+    #[test]
+    fn division_and_remainder_work_at_every_width() {
+        use super::{div_int, mod_int};
+        assert_eq!(div_int(100i8, 2), 50);
+        assert_eq!(mod_int(-7i8, 3), -1);
+        assert_eq!(mod_int(30u16, 7), 2);
+        assert_eq!(div_int(i128::MAX, 2), i128::MAX / 2);
+        assert_eq!(div_int(u128::MAX, 3), u128::MAX / 3);
+        assert_eq!(div_int(-9i64, 2), -4);
+    }
+
+    #[test]
+    #[should_panic(expected = "fol runtime fault: division by zero")]
+    fn a_zero_divisor_faults_at_a_sized_width() {
+        super::div_int(7u16, 0);
+    }
+
+    #[test]
+    #[should_panic(expected = "fol runtime fault: integer division overflowed")]
+    fn the_lowest_value_over_minus_one_faults_at_a_sized_width() {
+        super::div_int(i8::MIN, -1);
+    }
+
+    #[test]
+    #[should_panic(expected = "fol runtime fault: modulo by zero")]
+    fn a_zero_modulus_faults_at_a_sized_width() {
+        super::mod_int(5u8, 0);
     }
 }

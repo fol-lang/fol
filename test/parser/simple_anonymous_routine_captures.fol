@@ -9,9 +9,3 @@ pro build(): int = {
         return x;
     };
 };
-
-log check_it(): bool = {
-    return log[](x: int)[ready]: bool = {
-        return ready;
-    };
-};

@@ -14,10 +14,13 @@ pub(crate) struct PreparedH7Interop {
 ///
 /// The graph identity, target, optimization, compiler, and temporary parent
 /// are checked before `interop-generated` creation or any external process.
+/// `dependency_provider` is the provider a dependency exports, already
+/// resolved and checked inside that dependency.
 pub(crate) fn prepare_h7_interop_for_selection(
     selection: &FrontendArtifactExecutionSelection,
     config: &FrontendConfig,
     output_root: &Path,
+    dependency_provider: Option<&Path>,
 ) -> FrontendResult<Option<PreparedH7Interop>> {
     let Some(binding) = selection.graph_binding.as_ref() else {
         if selection.c_imports.is_empty() {
@@ -69,11 +72,13 @@ pub(crate) fn prepare_h7_interop_for_selection(
             "selected C import artifact identity drifted from its authoritative graph",
         ));
     }
-    if selection.target.as_str() != fol_interop::CERTIFIED_INTEROP_TARGET {
+    if !fol_interop::is_certified_interop_target(selection.target.as_str())
+        && !fol_interop::is_cortex_m_static_import_artifact(artifact)
+    {
         return Err(invalid_input(format!(
-            "C import target '{}' is not certified; expected {}",
+            "C import target '{}' is not certified; expected one of {}",
             selection.target,
-            fol_interop::CERTIFIED_INTEROP_TARGET
+            fol_interop::CERTIFIED_INTEROP_TARGETS.join(", ")
         )));
     }
     if !matches!(
@@ -110,15 +115,18 @@ pub(crate) fn prepare_h7_interop_for_selection(
     })?;
 
     let generated_output_root = output_root.join("interop-generated");
-    let build = fol_interop::prepare_h7_interop(fol_interop::H7InteropRequest::new(
+    let mut request = fol_interop::H7InteropRequest::new(
         &binding.graph,
         binding.artifact_id,
         &selection.package_root,
         compiler,
         temporary_parent,
         &generated_output_root,
-    ))
-    .map_err(|error| {
+    );
+    if let Some(provider) = dependency_provider {
+        request = request.with_resolved_provider(provider);
+    }
+    let build = fol_interop::prepare_h7_interop(request).map_err(|error| {
         FrontendError::new(
             FrontendErrorKind::CommandFailed,
             format!("certified C import pipeline failed: {error}"),
@@ -138,20 +146,35 @@ pub(crate) fn prepare_h7_interop_for_selection(
         vec![build.raw_crate_name().to_owned()],
     )
     .map_err(backend_plan_error)?;
-    let entry_call = fol_backend::BackendMainEntryCall::try_new_with_result_observation(
-        build.anchor_crate_name(),
-        vec![build.anchor_function_name().to_owned()],
-        fol_backend::BackendMainEntryResultObservation::StdoutI32,
-    )
-    .map_err(backend_plan_error)?;
-    let backend_plan = fol_backend::BackendAuxiliaryRustPlan::try_new(
+    // The H7 smoke's binary exists to call the anchor and print what it read,
+    // so it replaces `main`. A real import must not: the FOL program has its
+    // own `main`, and the adapters are simply a crate it calls into.
+    let entry_call = if build.is_anchor_smoke() {
+        Some(
+            fol_backend::BackendMainEntryCall::try_new_with_result_observation(
+                build.anchor_crate_name(),
+                vec![build.anchor_function_name().to_owned()],
+                fol_backend::BackendMainEntryResultObservation::StdoutI32,
+            )
+            .map_err(backend_plan_error)?,
+        )
+    } else {
+        None
+    };
+    let mut backend_plan = fol_backend::BackendAuxiliaryRustPlan::try_new(
         selection.target.clone(),
         profile,
         vec![raw_crate, anchor_crate],
         entry_call,
         build.rustc_link_arguments().to_vec(),
     )
-    .map_err(backend_plan_error)?;
+    .map_err(backend_plan_error)?
+    .with_late_native_objects(build.has_late_native_objects());
+    if let Some((provider, sha256)) = build.bundled_archive() {
+        backend_plan = backend_plan
+            .with_bundled_static_archive(provider.to_path_buf(), sha256)
+            .map_err(backend_plan_error)?;
+    }
 
     Ok(Some(PreparedH7Interop {
         backend_plan,
@@ -203,6 +226,16 @@ mod tests {
     use crate::FrontendConfig;
     use std::path::{Path, PathBuf};
 
+    fn provider_declaration() -> fol_package::BuildCImportDeclaration {
+        fol_package::BuildCImportDeclaration {
+            alias: "provider".to_owned(),
+            header: "native/provider.h".to_owned(),
+            provider: "native/provider.o".to_owned(),
+            provider_kind: Some(fol_package::BuildCImportProviderKind::Object),
+            ..fol_package::BuildCImportDeclaration::default()
+        }
+    }
+
     #[test]
     fn interop_configuration_paths_are_normalized_absolute() {
         assert!(normalized_absolute(Path::new("/tmp/fol-interop")));
@@ -214,7 +247,7 @@ mod tests {
     #[test]
     fn target_mismatch_fails_before_output_or_tool_io() {
         let mut graph = fol_package::BuildGraph::new();
-        let target = fol_types::ResolvedTarget::resolve("x86_64-unknown-linux-musl").unwrap();
+        let target = fol_types::ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap();
         let artifact_id = graph.add_configured_artifact(
             fol_package::BuildArtifactKind::Executable,
             "app",
@@ -224,12 +257,7 @@ mod tests {
             fol_package::BuildOptimizeMode::Debug,
         );
         let c_import = graph
-            .add_c_import(
-                artifact_id,
-                "native/provider.h",
-                "native/provider.o",
-                fol_package::BuildCImportProviderKind::Object,
-            )
+            .add_c_import(artifact_id, provider_declaration())
             .unwrap();
         let selection = FrontendArtifactExecutionSelection {
             package_root: PathBuf::from("/definitely/missing/fol-h7-package"),
@@ -249,7 +277,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&output);
 
         let error =
-            prepare_h7_interop_for_selection(&selection, &FrontendConfig::default(), &output)
+            prepare_h7_interop_for_selection(&selection, &FrontendConfig::default(), &output, None)
                 .err()
                 .expect("unsupported target must fail");
 
@@ -265,7 +293,8 @@ mod tests {
         ] {
             let mut graph = fol_package::BuildGraph::new();
             let target =
-                fol_types::ResolvedTarget::resolve(fol_interop::CERTIFIED_INTEROP_TARGET).unwrap();
+                fol_types::ResolvedTarget::resolve(fol_interop::CERTIFIED_INTEROP_TARGETS[0])
+                    .unwrap();
             let artifact_id = graph.add_configured_artifact(
                 fol_package::BuildArtifactKind::Executable,
                 "app",
@@ -275,12 +304,7 @@ mod tests {
                 fol_package::BuildOptimizeMode::Debug,
             );
             let c_import = graph
-                .add_c_import(
-                    artifact_id,
-                    "native/provider.h",
-                    "native/provider.o",
-                    fol_package::BuildCImportProviderKind::Object,
-                )
+                .add_c_import(artifact_id, provider_declaration())
                 .unwrap();
             let selection = FrontendArtifactExecutionSelection {
                 package_root: PathBuf::from("/definitely/missing/fol-h7-package"),
@@ -301,10 +325,14 @@ mod tests {
             ));
             let _ = std::fs::remove_dir_all(&output);
 
-            let error =
-                prepare_h7_interop_for_selection(&selection, &FrontendConfig::default(), &output)
-                    .err()
-                    .expect("graph identity mismatch must fail");
+            let error = prepare_h7_interop_for_selection(
+                &selection,
+                &FrontendConfig::default(),
+                &output,
+                None,
+            )
+            .err()
+            .expect("graph identity mismatch must fail");
 
             assert!(
                 error

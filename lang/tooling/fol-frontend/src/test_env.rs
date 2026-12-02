@@ -15,6 +15,7 @@ pub(crate) const FRONTEND_ENV_KEYS: &[&str] = &[
     "FOL_BUILD_STEP",
     "FOL_INTEROP_GCC",
     "FOL_INTEROP_TEMP",
+    "FOL_SANITIZE",
     "FOL_BUILD_OPTIONS",
     "FOL_KEEP_BUILD_DIR",
     "FOL_LOCKED",

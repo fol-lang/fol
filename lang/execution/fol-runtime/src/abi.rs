@@ -1,104 +1,182 @@
 //! Recoverable ABI and entrypoint-facing runtime contracts.
 
-use crate::value::FolBool;
+include!("portable_recover.rs");
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum FolRecover<T, E> {
-    Ok(T),
-    Err(E),
-}
-
-impl<T: Default, E> Default for FolRecover<T, E> {
-    fn default() -> Self {
-        Self::Ok(T::default())
-    }
-}
-
-impl<T, E> FolRecover<T, E> {
-    pub fn ok(value: T) -> Self {
-        Self::Ok(value)
-    }
-
-    pub fn err(error: E) -> Self {
-        Self::Err(error)
-    }
-
-    pub fn is_ok(&self) -> bool {
-        matches!(self, Self::Ok(_))
-    }
-
-    pub fn is_err(&self) -> bool {
-        matches!(self, Self::Err(_))
-    }
-
-    pub fn value_ref(&self) -> Option<&T> {
-        match self {
-            Self::Ok(value) => Some(value),
-            Self::Err(_) => None,
-        }
-    }
-
-    pub fn error_ref(&self) -> Option<&E> {
-        match self {
-            Self::Ok(_) => None,
-            Self::Err(error) => Some(error),
-        }
-    }
-
-    pub fn into_value(self) -> Option<T> {
-        match self {
-            Self::Ok(value) => Some(value),
-            Self::Err(_) => None,
-        }
-    }
-
-    pub fn into_error(self) -> Option<E> {
-        match self {
-            Self::Ok(_) => None,
-            Self::Err(error) => Some(error),
-        }
-    }
-
-    pub fn into_result(self) -> Result<T, E> {
-        self.into()
-    }
-
-    pub fn as_ref(&self) -> FolRecover<&T, &E> {
-        match self {
-            Self::Ok(value) => FolRecover::Ok(value),
-            Self::Err(error) => FolRecover::Err(error),
-        }
-    }
-}
-
-impl<T, E> From<Result<T, E>> for FolRecover<T, E> {
-    fn from(value: Result<T, E>) -> Self {
-        match value {
-            Ok(success) => Self::Ok(success),
-            Err(error) => Self::Err(error),
-        }
-    }
-}
-
-impl<T, E> From<FolRecover<T, E>> for Result<T, E> {
-    fn from(value: FolRecover<T, E>) -> Self {
-        match value {
-            FolRecover::Ok(success) => Ok(success),
-            FolRecover::Err(error) => Err(error),
-        }
-    }
-}
-
-/// Runtime helper for the `check(...)` intrinsic.
+/// A foreign resource FOL owns but cannot look inside.
 ///
-/// Returns `true` when the recoverable value represents a failure path.
-pub fn check_recoverable<T, E>(value: &FolRecover<T, E>) -> FolBool {
-    value.is_err()
+/// The address comes from a provider and goes back to that provider's destroy;
+/// nothing between those two points may read it. The type carries no `Clone`,
+/// no `Copy`, and no `Drop`:
+///
+/// - duplicating it would create a second release obligation nothing tracks,
+///   which is why the FOL type that wraps it claims `lin`;
+/// - dropping it silently is exactly what the linear capability exists to
+///   prevent, so there is no destructor to run at the wrong moment. A handle
+///   that is never consumed is a compile error, not a leak at run time.
+///
+/// It is deliberately neither `Send` nor `Sync`. Whether a particular C
+/// resource may cross a thread is a fact about that provider, and the raw
+/// pointer inside makes the auto-traits opt out for us.
+#[derive(Debug, PartialEq, Eq)]
+#[repr(transparent)]
+pub struct FolHandle(*mut core::ffi::c_void);
+
+/// A null handle, and only as the residue a move leaves behind.
+///
+/// Moving a value out of a place is emitted as `std::mem::take`, which needs
+/// something to put back. Null is the one value that cannot be mistaken for a
+/// live resource. Nothing in FOL can construct a handle this way: there is no
+/// syntax for one, and the linear analysis has already proven the moved-from
+/// binding is never read again -- so if this value is ever observed, the bug is
+/// upstream and null is what makes it visible rather than silent.
+impl Default for FolHandle {
+    fn default() -> Self {
+        Self(core::ptr::null_mut())
+    }
 }
 
-/// Explicit success-side mirror of [`check_recoverable`].
-pub fn recoverable_succeeded<T, E>(value: &FolRecover<T, E>) -> FolBool {
-    value.is_ok()
+impl FolHandle {
+    /// Adopt an address a provider just returned.
+    pub fn from_raw(address: *mut core::ffi::c_void) -> Self {
+        Self(address)
+    }
+
+    /// Hand the address back, consuming the handle.
+    ///
+    /// By value on purpose: the caller must give up the handle to get the
+    /// address, so there is no way to keep one and release the other.
+    pub fn into_raw(self) -> *mut core::ffi::c_void {
+        self.0
+    }
+
+    /// Lend the address for the duration of a call.
+    pub fn as_raw(&self) -> *mut core::ffi::c_void {
+        self.0
+    }
+
+    pub fn is_null(&self) -> bool {
+        self.0.is_null()
+    }
+}
+
+impl crate::aggregate::FolEchoFormat for FolHandle {
+    /// Prints the domain, never the address.
+    ///
+    /// An address is not a program's output: it varies between runs, so
+    /// echoing one would make any test that touched a handle unstable.
+    fn fol_echo_format(&self) -> String {
+        "<foreign handle>".to_string()
+    }
+}
+
+/// End the process because a FOL callback panicked inside a C call.
+///
+/// Unwinding out of an `extern "C"` function is undefined behaviour, so the
+/// panic has to stop here. A callback has no status channel -- the provider is
+/// mid-call and takes only a return value -- so the alternative would be
+/// returning a made-up value and letting the provider continue on it. That is
+/// the silent wrong answer this boundary exists to prevent, so the process ends
+/// instead, loudly and with the symbol named.
+pub fn callback_panicked(symbol: &str) -> ! {
+    eprintln!(
+        "fol runtime fault: a FOL callback passed to '{symbol}' panicked. A callback has no \
+         channel to report a failure through, and unwinding into C is undefined, so the process \
+         is ending here rather than returning a value nobody computed."
+    );
+    std::process::abort()
+}
+
+/// Refuse a callback invocation that is not inside the call that passed it.
+///
+/// FOL hands a provider a callback for the duration of one call. A provider
+/// that stashes it and invokes it later, or invokes it from another thread, is
+/// reaching for a closure whose frame is gone -- the context pointer it kept
+/// points at a stack slot that has since been reused.
+///
+/// There is nothing to return that would be true, and no channel to report a
+/// failure through, so this ends here with the symbol named. A provider that
+/// needs a callback to outlive the call needs an ownership contract FOL does
+/// not yet have a way to state.
+pub fn callback_invoked_out_of_scope(symbol: &str) -> ! {
+    eprintln!(
+        "fol runtime fault: a FOL callback passed to '{symbol}' was invoked outside the call \
+         that passed it -- either after that call returned, or from another thread. A callback \
+         is valid for the duration of one call and nothing else."
+    );
+    std::process::abort()
+}
+
+/// Refuse a null handle from a routine declared to produce one.
+///
+/// A producer that returns `NULL` is reporting a failure through the one
+/// channel C has for it. Adopting it would make a FOL value that owes a release
+/// on nothing, and the release would be called on `NULL` later -- at which
+/// point the provider is entitled to do anything at all. There is no value to
+/// return that would be true, so this ends here with the symbol named.
+///
+/// A provider whose `NULL` is *meaningful* declares a status convention
+/// instead; then the failure travels on FOL's recoverable channel and the
+/// handle is only adopted on success.
+pub fn handle_produced_null(symbol: &str) -> ! {
+    eprintln!(
+        "fol runtime fault: '{symbol}' is declared to produce an opaque handle but returned \
+         NULL. Adopting it would owe a release on nothing. If NULL is how this routine reports \
+         failure, declare a status convention for it in the annotation overlay."
+    );
+    std::process::abort()
+}
+
+/// Narrow a FOL container's length to the width the provider declared.
+///
+/// C spells a buffer length either way -- `size_t` in zlib, `int` in expat --
+/// and the pairing accepts both, so the conversion is the place where a length
+/// that does not fit has to be caught. A bare cast would wrap: a `vec` past
+/// `INT_MAX` handed to an `int` parameter arrives as a *negative* count, and a
+/// provider reading that walks off the front of memory FOL owns.
+///
+/// The generic target is what makes one helper serve every width; the caller
+/// is the adapter's own signature, so the type is the provider's.
+pub fn require_buffer_length<T>(length: usize, symbol: &str) -> T
+where
+    T: TryFrom<usize>,
+{
+    match T::try_from(length) {
+        Ok(value) => value,
+        Err(_) => {
+            eprintln!(
+                "fol runtime fault: a buffer of {length} element(s) does not fit the length type \
+                 '{symbol}' declares. Passing it would hand C a count it cannot represent."
+            );
+            std::process::abort()
+        }
+    }
+}
+
+/// Refuse a callback invocation whose context pointer is not the one FOL gave.
+///
+/// Same reasoning as the panic path: there is nothing to return that would be
+/// true. A null context means the provider called back after FOL's frame was
+/// gone, or called with a context it invented.
+pub fn callback_context_invalid(symbol: &str) -> ! {
+    eprintln!(
+        "fol runtime fault: '{symbol}' invoked a FOL callback with a null context. The context is \
+         the closure FOL lent for the duration of the call; a null one means the callback was \
+         invoked outside that call."
+    );
+    std::process::abort()
+}
+
+/// Text that cannot become a C string.
+///
+/// A C string ends at its first NUL, so text containing one would reach the
+/// provider truncated -- a shorter string than FOL holds, silently. There is
+/// no correct value to pass, so the call does not happen.
+pub fn foreign_string_has_interior_nul(symbol: &str) -> ! {
+    eprintln!(
+        "fol runtime fault: text passed to '{symbol}' contains a NUL byte, and a C string ends \
+         at its first NUL. The provider would read a shorter string than FOL holds."
+    );
+    std::process::abort()
 }
 
 pub fn module_name() -> &'static str {
@@ -168,5 +246,440 @@ mod tests {
             failure.error_ref().map(|error| error.as_ref().as_str()),
             Some("bad")
         );
+    }
+}
+
+/// Split a recoverable result for a generated C wrapper.
+///
+/// The stable substrate a wrapper is allowed to call. `FolRecover` itself stays
+/// internal -- section 4.7 says the internal tagged result never crosses the
+/// boundary -- so a wrapper gets a plain `Result` and writes exactly one out
+/// parameter from it.
+pub fn split_recoverable<T, E>(value: FolRecover<T, E>) -> Result<T, E> {
+    match value {
+        FolRecover::Ok(value) => Ok(value),
+        FolRecover::Err(error) => Err(error),
+    }
+}
+
+#[cfg(test)]
+mod abi_split_tests {
+    use super::{split_recoverable, FolRecover};
+
+    #[test]
+    fn a_recoverable_result_splits_into_one_side_only() {
+        let ok: FolRecover<i64, i64> = FolRecover::Ok(7);
+        assert_eq!(split_recoverable(ok), Ok(7));
+
+        let err: FolRecover<i64, i64> = FolRecover::Err(9);
+        assert_eq!(split_recoverable(err), Err(9));
+    }
+}
+
+/// The next token an exported handle registry issues. Zero is never issued.
+static NEXT_EXPORTED_HANDLE: std::sync::atomic::AtomicUsize =
+    std::sync::atomic::AtomicUsize::new(1);
+
+/// The live values of one exported handle domain, keyed by the token C holds.
+///
+/// Tokens are issued once per library and never reused: a released, forged, or
+/// other-domain token finds nothing. Addresses are stored complemented: a leak
+/// checker scanning this table finds no pointer to an unreleased value.
+pub struct ExportedHandles<T> {
+    live: std::sync::Mutex<std::collections::BTreeMap<usize, ExportedSlot>>,
+    domain: core::marker::PhantomData<fn() -> T>,
+}
+
+struct ExportedSlot {
+    hidden_address: usize,
+    loans: usize,
+    writes: bool,
+    poisoned: bool,
+}
+
+impl<T> Default for ExportedHandles<T> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<T> ExportedHandles<T> {
+    pub const fn new() -> Self {
+        Self {
+            live: std::sync::Mutex::new(std::collections::BTreeMap::new()),
+            domain: core::marker::PhantomData,
+        }
+    }
+
+    fn slots(&self) -> std::sync::MutexGuard<'_, std::collections::BTreeMap<usize, ExportedSlot>> {
+        self.live
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    /// Box `value` and return its new token, or `None` once tokens run out.
+    pub fn adopt(&self, value: T) -> Option<*mut core::ffi::c_void> {
+        let token = NEXT_EXPORTED_HANDLE
+            .fetch_update(
+                std::sync::atomic::Ordering::Relaxed,
+                std::sync::atomic::Ordering::Relaxed,
+                |next| next.checked_add(1),
+            )
+            .ok()?;
+        let address = Box::into_raw(Box::new(value)).expose_provenance();
+        self.slots().insert(
+            token,
+            ExportedSlot {
+                hidden_address: !address,
+                loans: 0,
+                writes: false,
+                poisoned: false,
+            },
+        );
+        Some(core::ptr::without_provenance_mut(token))
+    }
+
+    /// Lend the value behind `token` until the loan drops, or `None` if not live.
+    ///
+    /// # Safety
+    ///
+    /// No other thread uses a value of this domain while the loan is held,
+    /// unless `T` may be shared between threads.
+    pub unsafe fn lend(&self, token: *mut core::ffi::c_void) -> Option<ExportedHandleLoan<'_, T>> {
+        let mut slots = self.slots();
+        let slot = slots.get_mut(&token.addr())?;
+        if slot.writes || slot.poisoned {
+            return None;
+        }
+        slot.loans = slot.loans.checked_add(1)?;
+        Some(ExportedHandleLoan {
+            handles: self,
+            token: token.addr(),
+            value: core::ptr::with_exposed_provenance::<T>(!slot.hidden_address),
+        })
+    }
+
+    /// Lend an exclusive mutable value until the loan drops.
+    ///
+    /// # Safety
+    /// The value stays on its owning thread unless T may be sent.
+    pub unsafe fn lend_mut(
+        &self,
+        token: *mut core::ffi::c_void,
+    ) -> Option<ExportedHandleWrite<'_, T>> {
+        let mut slots = self.slots();
+        let slot = slots.get_mut(&token.addr())?;
+        if slot.loans != 0 || slot.writes || slot.poisoned {
+            return None;
+        }
+        slot.writes = true;
+        Some(ExportedHandleWrite {
+            handles: self,
+            token: token.addr(),
+            value: core::ptr::with_exposed_provenance_mut(!slot.hidden_address),
+        })
+    }
+
+    /// Take the value behind `token` back, or `None` if not live or still lent.
+    ///
+    /// # Safety
+    ///
+    /// The value is not moved to another thread unless `T` may be sent.
+    pub unsafe fn take(&self, token: *mut core::ffi::c_void) -> Option<T> {
+        unsafe { self.take_with_health(token) }.map(|(value, _)| value)
+    }
+
+    /// Reclaim a value and report whether an earlier mutable call poisoned it.
+    ///
+    /// # Safety
+    /// The value is not moved to another thread unless it may be sent.
+    pub unsafe fn take_with_health(&self, token: *mut core::ffi::c_void) -> Option<(T, bool)> {
+        let mut slots = self.slots();
+        let slot = slots.get(&token.addr())?;
+        if slot.loans != 0 || slot.writes {
+            return None;
+        }
+        let slot = slots.remove(&token.addr())?;
+        drop(slots);
+        // SAFETY: the slot held the only record of a `Box<T>` that `adopt`
+        // leaked, and removing it under the lock makes this the only take.
+        let value = unsafe {
+            Box::from_raw(core::ptr::with_exposed_provenance_mut::<T>(
+                !slot.hidden_address,
+            ))
+        };
+        Some((*value, slot.poisoned))
+    }
+}
+
+/// A shared borrow of one live exported handle; releasing it is refused meanwhile.
+pub struct ExportedHandleLoan<'a, T> {
+    handles: &'a ExportedHandles<T>,
+    token: usize,
+    value: *const T,
+}
+
+impl<T> ExportedHandleLoan<'_, T> {
+    pub fn value(&self) -> &T {
+        // SAFETY: the slot counts this loan, so `take` refuses to free the
+        // value until the loan drops.
+        unsafe { &*self.value }
+    }
+}
+
+impl<T> Drop for ExportedHandleLoan<'_, T> {
+    fn drop(&mut self) {
+        if let Some(slot) = self.handles.slots().get_mut(&self.token) {
+            slot.loans -= 1;
+        }
+    }
+}
+
+pub struct ExportedHandleWrite<'a, T> {
+    handles: &'a ExportedHandles<T>,
+    token: usize,
+    value: *mut T,
+}
+
+impl<T> ExportedHandleWrite<'_, T> {
+    pub fn value_mut(&mut self) -> &mut T {
+        // SAFETY: the slot has an exclusive loan, returned only by this guard.
+        unsafe { &mut *self.value }
+    }
+
+    pub fn poison(&mut self) {
+        if let Some(slot) = self.handles.slots().get_mut(&self.token) {
+            slot.poisoned = true;
+        }
+    }
+}
+
+impl<T> Drop for ExportedHandleWrite<'_, T> {
+    fn drop(&mut self) {
+        if let Some(slot) = self.handles.slots().get_mut(&self.token) {
+            slot.writes = false;
+            slot.poisoned |= std::thread::panicking();
+        }
+    }
+}
+
+#[cfg(test)]
+mod exported_handle_tests {
+    use super::ExportedHandles;
+
+    #[test]
+    fn mutable_loan_is_exclusive_persists_and_releases_after_unwind() {
+        let handles = ExportedHandles::new();
+        let token = handles.adopt(1_u32).unwrap();
+        let reader = unsafe { handles.lend(token) }.unwrap();
+        assert!(unsafe { handles.lend_mut(token) }.is_none());
+        assert_eq!(*reader.value(), 1);
+        drop(reader);
+        let unwound = std::panic::catch_unwind(|| {
+            let mut writer = unsafe { handles.lend_mut(token) }.unwrap();
+            assert!(unsafe { handles.lend(token) }.is_none());
+            assert!(unsafe { handles.lend_mut(token) }.is_none());
+            assert!(unsafe { handles.take(token) }.is_none());
+            *writer.value_mut() = 29;
+            panic!("control");
+        });
+        assert!(unwound.is_err());
+        assert!(unsafe { handles.lend(token) }.is_none());
+        assert!(unsafe { handles.lend_mut(token) }.is_none());
+        assert_eq!(unsafe { handles.take_with_health(token) }, Some((29, true)));
+        assert!(unsafe { handles.lend_mut(token) }.is_none());
+    }
+
+    #[test]
+    fn a_taken_handle_is_refused_on_every_later_use() {
+        let handles = ExportedHandles::<String>::new();
+        let token = handles.adopt("open".to_string()).expect("a token");
+        assert!(!token.is_null());
+        assert_eq!(
+            unsafe { handles.lend(token) }.map(|loan| loan.value().clone()),
+            Some("open".to_string())
+        );
+        assert_eq!(unsafe { handles.take(token) }, Some("open".to_string()));
+        assert!(unsafe { handles.take(token) }.is_none());
+        assert!(unsafe { handles.lend(token) }.is_none());
+    }
+
+    #[test]
+    fn tokens_are_never_reissued_across_domains_or_releases() {
+        let first = ExportedHandles::<u8>::new();
+        let second = ExportedHandles::<u8>::new();
+        let released = first.adopt(1).expect("a token");
+        assert_eq!(unsafe { first.take(released) }, Some(1));
+        let fresh = first.adopt(2).expect("a token");
+        let other = second.adopt(3).expect("a token");
+        assert_ne!(released, fresh);
+        assert!(unsafe { first.take(released) }.is_none());
+        assert!(unsafe { second.take(fresh) }.is_none());
+        assert!(unsafe { first.take(other) }.is_none());
+        assert!(unsafe { first.take(core::ptr::null_mut()) }.is_none());
+        assert_eq!(unsafe { first.take(fresh) }, Some(2));
+        assert_eq!(unsafe { second.take(other) }, Some(3));
+    }
+
+    #[test]
+    fn a_lent_handle_cannot_be_taken_until_every_loan_ends() {
+        let handles = ExportedHandles::<u32>::new();
+        let token = handles.adopt(7).expect("a token");
+        let outer = unsafe { handles.lend(token) }.expect("a loan");
+        let inner = unsafe { handles.lend(token) }.expect("a nested loan");
+        assert!(unsafe { handles.take(token) }.is_none());
+        drop(inner);
+        assert!(unsafe { handles.take(token) }.is_none());
+        assert_eq!(*outer.value(), 7);
+        drop(outer);
+        assert_eq!(unsafe { handles.take(token) }, Some(7));
+    }
+
+    #[test]
+    fn the_table_keeps_no_plain_address_of_a_live_value() {
+        let handles = ExportedHandles::<u64>::new();
+        let token = handles.adopt(11).expect("a token");
+        let address = unsafe { handles.lend(token) }
+            .map(|loan| loan.value() as *const u64 as usize)
+            .expect("a loan");
+        let stored: Vec<usize> = handles
+            .slots()
+            .values()
+            .map(|slot| slot.hidden_address)
+            .collect();
+        assert!(!stored.contains(&address));
+        assert_ne!(token.addr(), address);
+        assert_eq!(unsafe { handles.take(token) }, Some(11));
+    }
+}
+
+/// Closures a provider keeps, owned by the handle that keeps them.
+///
+/// A kept callback outlives the call that installed it, so it cannot live on
+/// that call's stack. It is boxed under the keeper's address, and the box's
+/// own address is what the provider is handed as the context: stable for as
+/// long as the entry exists, which is until the keeper is released.
+///
+/// Thread-local on purpose. The trampoline reads the closure through the
+/// context, so this table is consulted only to release; per-thread means a
+/// handle released on another thread leaks its closures rather than freeing
+/// them under a callback still running here.
+mod kept_callbacks {
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+
+    thread_local! {
+        static KEPT: RefCell<HashMap<(usize, usize), Box<dyn std::any::Any>>> =
+            RefCell::new(HashMap::new());
+    }
+
+    pub(super) fn keep(keeper: usize, site: usize, closure: Box<dyn std::any::Any>) {
+        KEPT.with(|kept| kept.borrow_mut().insert((keeper, site), closure));
+    }
+
+    pub(super) fn find<F: Clone + 'static>(keeper: usize, site: usize) -> Option<F> {
+        KEPT.with(|kept| {
+            kept.borrow()
+                .get(&(keeper, site))
+                .and_then(|closure| closure.downcast_ref::<F>())
+                .cloned()
+        })
+    }
+
+    pub(super) fn release(keeper: usize) {
+        let dropped: Vec<_> = KEPT.with(|kept| {
+            let mut kept = kept.borrow_mut();
+            let sites: Vec<_> = kept.keys().filter(|(k, _)| *k == keeper).copied().collect();
+            sites
+                .into_iter()
+                .filter_map(|key| kept.remove(&key))
+                .collect()
+        });
+        drop(dropped);
+    }
+}
+
+/// Keep a closure for a provider that will invoke it after this call returns.
+///
+/// The keeper is the handle the closure lives as long as; the site is the
+/// installing call, so one handle keeps one closure per site and a second
+/// install through the same site replaces the first. The provider is handed
+/// the keeper's address as the context, and the trampoline looks the closure
+/// up by both -- an address that is not a live keeper finds nothing.
+pub fn callback_keep_at<F: 'static>(keeper: *mut core::ffi::c_void, site: usize, closure: F) {
+    kept_callbacks::keep(keeper as usize, site, Box::new(closure));
+}
+
+/// The closure a keeper holds for a site, if it still does.
+pub fn callback_kept_at<F: Clone + 'static>(
+    keeper: *mut core::ffi::c_void,
+    site: usize,
+) -> Option<F> {
+    kept_callbacks::find(keeper as usize, site)
+}
+
+/// Drop every closure a handle kept. Called after the handle's destroy, so a
+/// destroy that invokes the handler one last time still finds it.
+pub fn callback_release_kept(keeper: *mut core::ffi::c_void) {
+    kept_callbacks::release(keeper as usize);
+}
+
+/// Text a provider hands a callback, copied for the invocation.
+///
+/// The provider's bytes are its own and may not outlive the call, so the
+/// closure is handed a string FOL owns. Lossy for the same reason a returned
+/// string is: C guarantees no encoding, and one bad byte in an element name is
+/// not a reason to end the process. A null is: the overlay declared this
+/// position text, and there is no text a null stands for.
+///
+/// # Safety
+///
+/// `text` must be null or point at a NUL-terminated string that stays valid
+/// for the duration of this call, which is what the overlay declared of the
+/// position and what a provider mid-callback guarantees.
+pub unsafe fn callback_text(text: *const core::ffi::c_char, symbol: &str) -> String {
+    if text.is_null() {
+        eprintln!(
+            "fol runtime fault: '{symbol}' invoked a FOL callback with a null where the overlay \
+             declared text; a `callback_strings` position must never be NULL"
+        );
+        std::process::abort()
+    }
+    // SAFETY: non-null, and the caller upholds the NUL-terminated, live
+    // string this function requires, so the terminator bounds the read.
+    let bytes = unsafe { core::ffi::CStr::from_ptr(text) };
+    bytes.to_string_lossy().into_owned()
+}
+
+/// A NULL-terminated list of text a provider hands a callback, copied.
+///
+/// Each element is copied the way `callback_text` copies one, and a null list
+/// is an empty one: expat hands a start handler an attribute list that is
+/// merely empty when the element has none.
+///
+/// # Safety
+///
+/// `list` must be null or point at a NULL-terminated array of pointers, each
+/// null-free and NUL-terminated, all live for the duration of this call.
+pub unsafe fn callback_text_list(
+    list: *const *const core::ffi::c_char,
+    symbol: &str,
+) -> Vec<String> {
+    let mut items = Vec::new();
+    if list.is_null() {
+        return items;
+    }
+    let mut cursor = list;
+    loop {
+        // SAFETY: the caller upholds that the array is NULL-terminated, so
+        // every read up to and including the terminator is in bounds.
+        let element = unsafe { *cursor };
+        if element.is_null() {
+            return items;
+        }
+        // SAFETY: a non-null element the caller guarantees NUL-terminated.
+        items.push(unsafe { callback_text(element, symbol) });
+        // SAFETY: still within the array, since the terminator was not seen.
+        cursor = unsafe { cursor.add(1) };
     }
 }

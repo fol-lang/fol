@@ -1,0 +1,20 @@
+// expect: check
+// Routines over `vec[int]`: an index read, its bounds break, and a length.
+
+fun[exp] item(xs: vec[int], i: int): int = {
+    return xs[i];
+};
+
+fun[exp] count(xs: vec[int]): int = {
+    return .len(xs);
+};
+
+thm item_second: item({3, 4, 5}, 1) == 4 = prf { evl; };
+
+thm item_past_end: .brk(item({3, 4}, 2)) = prf { evl; };
+
+thm item_negative(xs: vec[int]): .brk(item(xs, -1)) = prf {
+    unf item;
+};
+
+thm count_three: count({3, 4, 5}) == 3 = prf { evl; };

@@ -1,3 +1,3 @@
-std geometry: pro[export] = {
+std geometry: pro[exp] = {
     fun area(): flt[64];
 };

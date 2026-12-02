@@ -13,7 +13,7 @@ fun[] worker(): int = {
     return 1;
 };
 
-fun[] bump(state: mux[Counter]): int = {
+pro[] bump(state: mux[Counter]): int = {
     var[mut, bor] guard: Counter = ([bor]state).lock();
     guard.value = guard.value + 1;
     var snapshot: int = guard.value;
@@ -23,7 +23,7 @@ fun[] bump(state: mux[Counter]): int = {
     return std::io::echo_int(snapshot + got);
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var counter: Counter = { value = 41 };
     return bump([mov]counter);
 };

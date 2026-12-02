@@ -19,10 +19,10 @@ use super::completion_helpers::{
     completion_builtin_type_item, completion_intrinsic_item, completion_item_from_symbol,
     completion_namespace_item, completion_symbol_is_plain_top_level_candidate,
     completion_symbol_is_root_visible, current_routine_name, dedupe_completion_items,
-    fallback_decl_name, fallback_items_from_package_dir, mark_fallback_completion_items,
-    position_to_offset, render_checked_type, render_symbol_kind, symbol_kind_code,
-    symbol_visibility_matches_namespace_root, CompletionContext, FALLBACK_ALIAS_PREFIXES,
-    FALLBACK_ROUTINE_PREFIXES, FALLBACK_TYPE_PREFIXES,
+    fallback_decl_name, fallback_items_from_package_dir, fallback_theorem_items,
+    mark_fallback_completion_items, position_to_offset, render_checked_type, render_symbol_kind,
+    symbol_kind_code, symbol_visibility_matches_namespace_root, tactic_name_completion_items,
+    CompletionContext, FALLBACK_ALIAS_PREFIXES, FALLBACK_ROUTINE_PREFIXES, FALLBACK_TYPE_PREFIXES,
 };
 use super::types::{
     EditorCompletionItem, LspDocumentHighlight, LspDocumentSymbol, LspFoldingRange, LspHover,
@@ -51,10 +51,15 @@ pub(crate) struct SemanticSnapshot {
     pub(super) diagnostics: Vec<LspDiagnostic>,
     pub(super) resolved_workspace: Option<fol_resolver::ResolvedWorkspace>,
     pub(super) typed_workspace: Option<fol_typecheck::TypedWorkspace>,
+    /// The checked C-import interfaces the workspace was resolved against.
+    pub(super) c_imports: Vec<fol_abi::ImportedInterface>,
+    /// The proof input of the analyzed package, when it declares erased
+    /// declarations; collected during analysis.
+    pub(super) proof_input: Option<fol_proof::front::ProofInput>,
 }
 
 impl SemanticSnapshot {
-    fn map_analyzed_file_to_source(&self, file: &str) -> String {
+    pub(super) fn map_analyzed_file_to_source(&self, file: &str) -> String {
         let analyzed = Path::new(file);
         analyzed
             .strip_prefix(&self.analyzed_analysis_root)
@@ -571,6 +576,18 @@ impl SemanticSnapshot {
                 }
                 return self.dot_intrinsic_fallback_completion_items();
             }
+            CompletionContext::ProofTactic {
+                name_position: true,
+            } => return tactic_name_completion_items(),
+            CompletionContext::ProofTactic {
+                name_position: false,
+            } => {
+                let mut items = self.local_completion_items(position);
+                items.extend(self.current_package_top_level_completion_items());
+                items.extend(self.current_package_theorem_completion_items());
+                items.extend(self.import_alias_completion_items(position));
+                return dedupe_completion_items(items);
+            }
         }
         let mut items = self.local_completion_items(position);
         items.extend(self.current_package_top_level_completion_items());
@@ -605,27 +622,14 @@ impl SemanticSnapshot {
         let cursor = (position.character as usize).min(line.len());
         let prefix = &line[..cursor];
 
-        // Field completions inside a git dependency declaration.
-        if prefix.contains("add_dep(") && prefix.contains("\"git") {
-            let items = fol_package::canonical_build_context_config_shapes()
-                .into_iter()
-                .find(|shape| shape.name == "BuildDependencyConfig")
-                .map(|shape| {
-                    shape
-                        .fields
-                        .into_iter()
-                        .map(|field| EditorCompletionItem {
-                            label: field.name,
-                            kind: 5,
-                            detail: Some(if field.required {
-                                "required dependency field".to_string()
-                            } else {
-                                "optional dependency field".to_string()
-                            }),
-                            insert_text: None,
-                        })
-                        .collect::<Vec<_>>()
-                })?;
+        // Field completions inside a `method({ ... })` config record.
+        //
+        // The shape comes from the same registry the build executor validates
+        // against, so a field the executor would reject is never offered and a
+        // field it requires is never missing. Previously only git dependencies
+        // completed, through a hardcoded string test, and every other config
+        // record -- including `add_c_import` -- offered nothing.
+        if let Some(items) = config_field_completions(prefix) {
             return Some(items);
         }
 
@@ -724,6 +728,18 @@ impl SemanticSnapshot {
                 dedupe_completion_items(items)
             }
             CompletionContext::HeapBinding => self.heap_binding_completion_items(),
+            CompletionContext::ProofTactic {
+                name_position: true,
+            } => tactic_name_completion_items(),
+            CompletionContext::ProofTactic {
+                name_position: false,
+            } => {
+                let mut items = self.fallback_local_scope_items(document, position);
+                items.extend(self.fallback_current_package_top_level_items(document, position));
+                items.extend(fallback_theorem_items(&document.text));
+                items.extend(self.fallback_import_alias_items(document));
+                dedupe_completion_items(items)
+            }
             CompletionContext::Plain
             | CompletionContext::PipeStage
             | CompletionContext::BracketAccess { .. } => {
@@ -1150,42 +1166,43 @@ impl SemanticSnapshot {
 
     // COMPILER-BACKED: reads from resolved program namespace/source-unit scopes
     fn current_package_top_level_completion_items(&self) -> Vec<EditorCompletionItem> {
+        self.current_namespace_completion_items(completion_symbol_is_plain_top_level_candidate)
+    }
+
+    /// The theorems of the current namespace, which only proofs may name.
+    fn current_package_theorem_completion_items(&self) -> Vec<EditorCompletionItem> {
+        self.current_namespace_completion_items(|program, symbol| {
+            symbol.kind == fol_resolver::SymbolKind::Theorem
+                && completion_symbol_is_root_visible(program, symbol)
+        })
+    }
+
+    fn current_namespace_completion_items(
+        &self,
+        keep: impl Fn(&fol_resolver::ResolvedProgram, &fol_resolver::ResolvedSymbol) -> bool,
+    ) -> Vec<EditorCompletionItem> {
         let Some(program) = self.current_program() else {
             return Vec::new();
         };
         let Some(namespace) = self.current_namespace() else {
             return Vec::new();
         };
-        let mut items = Vec::new();
-        if let Some(scope_id) = program.namespace_scope(namespace.as_str()) {
-            items.extend(
-                program
-                    .symbols_in_scope(scope_id)
-                    .into_iter()
-                    .filter(|symbol| symbol.mounted_from.is_none())
-                    .filter(|symbol| {
-                        completion_symbol_is_plain_top_level_candidate(program, symbol)
-                    })
-                    .map(completion_item_from_symbol),
-            );
-        }
-        for source_unit in program
-            .source_units
-            .iter()
-            .filter(|unit| unit.namespace == namespace)
-        {
-            items.extend(
-                program
-                    .symbols_in_scope(source_unit.scope_id)
-                    .into_iter()
-                    .filter(|symbol| symbol.mounted_from.is_none())
-                    .filter(|symbol| {
-                        completion_symbol_is_plain_top_level_candidate(program, symbol)
-                    })
-                    .map(completion_item_from_symbol),
-            );
-        }
-        items
+        let mut scopes = Vec::new();
+        scopes.extend(program.namespace_scope(namespace.as_str()));
+        scopes.extend(
+            program
+                .source_units
+                .iter()
+                .filter(|unit| unit.namespace == namespace)
+                .map(|unit| unit.scope_id),
+        );
+        scopes
+            .into_iter()
+            .flat_map(|scope_id| program.symbols_in_scope(scope_id))
+            .filter(|symbol| symbol.mounted_from.is_none())
+            .filter(|symbol| keep(program, symbol))
+            .map(completion_item_from_symbol)
+            .collect()
     }
 
     // COMPILER-BACKED: reads from resolver scope chain
@@ -1511,7 +1528,7 @@ impl SemanticSnapshot {
             .map(|unit| unit.namespace.clone())
     }
 
-    fn current_resolved_package(
+    pub(super) fn current_resolved_package(
         &self,
     ) -> Option<(
         &fol_resolver::ResolvedPackage,
@@ -1672,7 +1689,15 @@ impl SemanticSnapshot {
                     .expect("typed package should exist when declared type is available");
                 render_checked_type(typed_package.program.type_table(), type_id)
             })
+            .or_else(|| self.foreign_type_name(program, symbol_id))
             .unwrap_or_else(|| "unknown".to_string());
+        let foreign_summary = self
+            .foreign_hover_summary(
+                program,
+                typed_package.map(|typed_package| &typed_package.program),
+                symbol_id,
+            )
+            .unwrap_or_default();
         let ownership_summary = typed_package
             .and_then(|typed_package| {
                 let file = self.analyzed_path.as_ref()?.to_str()?;
@@ -1772,16 +1797,33 @@ impl SemanticSnapshot {
                 })
             })
             .unwrap_or_default();
+        let logic_summary = typed_package
+            .and_then(|typed_package| relation_hover_summary(&typed_package.program, symbol_id))
+            .unwrap_or_default();
+        let kind_label = if typed_package
+            .is_some_and(|typed_package| typed_package.program.log_signature(symbol_id).is_some())
+        {
+            "log"
+        } else {
+            render_symbol_kind(symbol.kind)
+        };
+        let theorem = (symbol.kind == fol_resolver::SymbolKind::Theorem)
+            .then(|| self.hover_for_theorem(symbol))
+            .flatten();
         Some(LspHover {
-            contents: format!(
-                "{} {}: {}{}{}{}",
-                render_symbol_kind(symbol.kind),
-                symbol.name,
-                type_summary,
-                ownership_summary,
-                borrow_summary,
-                pointer_summary
-            ),
+            contents: theorem.unwrap_or_else(|| {
+                format!(
+                    "{} {}: {}{}{}{}{}{}",
+                    kind_label,
+                    symbol.name,
+                    type_summary,
+                    ownership_summary,
+                    borrow_summary,
+                    pointer_summary,
+                    foreign_summary,
+                    logic_summary
+                )
+            }),
             range: origin.map(|origin| {
                 location_to_range(&fol_diagnostics::DiagnosticLocation {
                     file: origin
@@ -2080,7 +2122,7 @@ impl SemanticSnapshot {
         &self,
         reference: &fol_resolver::ResolvedReference,
         new_name: &str,
-    ) -> EditorResult<LspWorkspaceEdit> {
+    ) -> EditorResult<(LspWorkspaceEdit, String)> {
         ensure_renameable_identifier(new_name)?;
         let (program, symbol) = self.validated_rename_target(reference)?;
         let symbol_ids = capture_linked_symbol_ids(program, symbol.id);
@@ -2158,8 +2200,9 @@ impl SemanticSnapshot {
         edits.dedup_by(|left, right| left == right);
         let mut changes = std::collections::BTreeMap::new();
         for (file, edit) in edits {
+            let uri = EditorDocumentUri::from_file_path(PathBuf::from(file))?;
             changes
-                .entry(format!("file://{file}"))
+                .entry(uri.as_str().to_string())
                 .or_insert_with(Vec::new)
                 .push(edit);
         }
@@ -2172,7 +2215,7 @@ impl SemanticSnapshot {
                     .then(left.range.start.character.cmp(&right.range.start.character))
             });
         }
-        Ok(LspWorkspaceEdit { changes })
+        Ok((LspWorkspaceEdit { changes }, symbol.canonical_name.clone()))
     }
 
     fn validated_rename_target<'a>(
@@ -2223,12 +2266,14 @@ impl SemanticSnapshot {
                 | fol_resolver::SymbolKind::DestructureBinding
                 | fol_resolver::SymbolKind::Parameter
                 | fol_resolver::SymbolKind::Routine
+                | fol_resolver::SymbolKind::Theorem
                 | fol_resolver::SymbolKind::Type
                 | fol_resolver::SymbolKind::Alias
                 | fol_resolver::SymbolKind::Definition
                 | fol_resolver::SymbolKind::Capture
                 | fol_resolver::SymbolKind::LoopBinder
                 | fol_resolver::SymbolKind::RollingBinder
+                | fol_resolver::SymbolKind::ClauseLabel
         ) {
             return Err(EditorError::new(
                     EditorErrorKind::InvalidInput,
@@ -2646,13 +2691,125 @@ fn declared_bundled_standard_root(package_root: &Path, alias: &str) -> Option<Pa
         .flatten()
 }
 
+/// Which config record a `method({` prefix is inside, if any.
+///
+/// One table, matching the executor's own method-to-shape mapping. A method
+/// missing here completes nothing rather than completing the wrong record.
+const CONFIG_METHOD_SHAPES: &[(&str, &str)] = &[
+    ("add_dep", "BuildDependencyConfig"),
+    ("meta", "BuildMetaConfig"),
+    ("add_exe", "ExeConfig"),
+    ("add_static_lib", "StaticLibConfig"),
+    ("add_shared_lib", "SharedLibConfig"),
+    ("add_test", "TestConfig"),
+    ("set_abi_version", "AbiVersionConfig"),
+    ("add_abi_export", "AbiExportConfig"),
+    ("add_c_import", "CImportConfig"),
+];
+
+/// Complete the fields of the config record the cursor is inside.
+fn config_field_completions(prefix: &str) -> Option<Vec<EditorCompletionItem>> {
+    // The innermost unclosed `method({` before the cursor. Scanning from the
+    // right means a nested record completes for itself, not for its parent.
+    let (method, shape_name) = CONFIG_METHOD_SHAPES
+        .iter()
+        .filter_map(|(method, shape)| {
+            let open = format!("{method}(");
+            prefix.rfind(&open).map(|at| (at, *method, *shape))
+        })
+        .max_by_key(|(at, _, _)| *at)
+        // Still inside the call: nothing has closed it since.
+        .filter(|(at, _, _)| !prefix[*at..].contains(')'))
+        .map(|(_, method, shape)| (method, shape))?;
+
+    let shape = fol_package::canonical_build_context_config_shapes()
+        .into_iter()
+        .chain(fol_package::canonical_artifact_config_shapes())
+        .find(|shape| shape.name == shape_name)?;
+
+    Some(
+        shape
+            .fields
+            .into_iter()
+            .map(|field| EditorCompletionItem {
+                label: field.name,
+                kind: 5,
+                detail: Some(format!(
+                    "{} {method} field",
+                    if field.required {
+                        "required"
+                    } else {
+                        "optional"
+                    }
+                )),
+                insert_text: None,
+            })
+            .collect(),
+    )
+}
+
 #[cfg(test)]
 mod tests {
+    use super::config_field_completions;
     use super::{
         direct_channel_receiver_precedes, direct_endpoint_occurs, fallback_visible_binding_kind,
         position_is_inside_deferred_block, FallbackBindingKind, SemanticSnapshot,
     };
     use crate::{EditorDocument, EditorDocumentUri, LspPosition};
+
+    /// Every config record completes from the registry the executor validates
+    /// against, not from a hardcoded list that can drift from it.
+    #[test]
+    fn config_records_complete_from_the_shared_registry() {
+        // `add_c_import` completed nothing at all before: only git
+        // dependencies had a completion path, behind a string test.
+        let items = config_field_completions("    app.add_c_import({ ")
+            .expect("add_c_import should complete");
+        let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+        for required in ["alias", "header", "provider", "provider_kind"] {
+            assert!(
+                labels.contains(&required),
+                "missing {required} in {labels:?}"
+            );
+        }
+
+        // The registry is the authority on which fields exist, so a field the
+        // executor would reject must not be offered.
+        assert!(!labels.contains(&"headers"), "{labels:?}");
+
+        // And required-ness comes from the registry too.
+        let alias = items
+            .iter()
+            .find(|item| item.label == "alias")
+            .expect("alias");
+        assert_eq!(alias.detail.as_deref(), Some("required add_c_import field"));
+    }
+
+    /// The innermost open call wins, so a nested record completes for itself.
+    #[test]
+    fn the_innermost_open_config_call_decides_the_shape() {
+        let items = config_field_completions("var lib = graph.add_static_lib({ ")
+            .expect("add_static_lib should complete");
+        let labels: Vec<&str> = items.iter().map(|item| item.label.as_str()).collect();
+        assert!(
+            labels.contains(&"name") && labels.contains(&"root"),
+            "{labels:?}"
+        );
+        assert!(!labels.contains(&"alias"), "{labels:?}");
+    }
+
+    /// A call that has already closed is not completed into.
+    #[test]
+    fn a_closed_config_call_does_not_complete() {
+        assert!(config_field_completions("graph.add_exe({ name = \"a\" });  ").is_none());
+    }
+
+    /// A method with no config record completes nothing here.
+    #[test]
+    fn a_method_without_a_config_record_completes_nothing() {
+        assert!(config_field_completions("    graph.install(app").is_none());
+    }
+
     use std::fs;
     use std::path::PathBuf;
 
@@ -2671,6 +2828,8 @@ mod tests {
             diagnostics: Vec::new(),
             resolved_workspace: None,
             typed_workspace: None,
+            c_imports: Vec::new(),
+            proof_input: None,
         }
     }
 
@@ -3423,12 +3582,20 @@ fn reference_at_position_in_program(
         if file != &path_text {
             continue;
         }
-        if !origin_contains(origin, line, column) {
+        // A qualified type's origin is its first segment; the reference spans
+        // the whole path as written.
+        let length = match reference.kind {
+            fol_resolver::ReferenceKind::QualifiedTypeName => {
+                origin.length.max(reference.name.chars().count())
+            }
+            _ => origin.length,
+        };
+        if !span_contains(origin, length, line, column) {
             continue;
         }
         match best_reference {
-            Some((_, best_len)) if best_len <= origin.length => {}
-            _ => best_reference = Some((reference, origin.length.max(1))),
+            Some((_, best_len)) if best_len <= length => {}
+            _ => best_reference = Some((reference, length.max(1))),
         }
     }
     if let Some((reference, _)) = best_reference {
@@ -3563,10 +3730,18 @@ fn classify_build_receiver(
 }
 
 fn origin_contains(origin: &fol_parser::ast::SyntaxOrigin, line: usize, column: usize) -> bool {
-    let start_line = origin.line;
-    let start_column = origin.column;
-    let end_column = start_column + origin.length.max(1);
-    line == start_line && column >= start_column && column <= end_column
+    span_contains(origin, origin.length, line, column)
+}
+
+/// Whether `length` characters from `origin`'s start contain the position.
+fn span_contains(
+    origin: &fol_parser::ast::SyntaxOrigin,
+    length: usize,
+    line: usize,
+    column: usize,
+) -> bool {
+    let end_column = origin.column + length.max(1);
+    line == origin.line && column >= origin.column && column <= end_column
 }
 
 /// Heuristic: does the binding whose name ends at `origin` carry an explicit
@@ -3614,6 +3789,47 @@ fn keyword_category(keyword: &str) -> Option<&'static str> {
     } else {
         None
     }
+}
+
+/// Arity, column types, relation parameters, and stratum of a `log` or of a
+/// `rel[...]` binding, for hover.
+fn relation_hover_summary(
+    program: &fol_typecheck::TypedProgram,
+    symbol_id: fol_resolver::SymbolId,
+) -> Option<String> {
+    let table = program.type_table();
+    let declared = program.typed_symbol(symbol_id)?.declared_type?;
+    let fol_typecheck::CheckedType::Relation { columns } = table.get(declared)? else {
+        return None;
+    };
+    let rendered = columns
+        .iter()
+        .map(|column| render_checked_type(table, *column))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let mut summary = format!(
+        " (relation of arity {}, columns ({rendered})",
+        columns.len()
+    );
+    if let Some(signature) = program.log_signature(symbol_id) {
+        let params = signature
+            .relation_params()
+            .map(|param| param.name().to_string())
+            .collect::<Vec<_>>();
+        if !params.is_empty() {
+            summary.push_str(&format!(", relation parameters {}", params.join(", ")));
+        }
+    }
+    let stratum = program
+        .logic()
+        .and_then(|logic| logic.relation_of(symbol_id))
+        .zip(program.logic())
+        .map(|(relation, logic)| logic.checked().stratum(relation));
+    if let Some(stratum) = stratum {
+        summary.push_str(&format!(", stratum {stratum}"));
+    }
+    summary.push(')');
+    Some(summary)
 }
 
 fn pointer_type_info(
@@ -3888,7 +4104,7 @@ fn semantic_token_type_for_symbol_kind(kind: fol_resolver::SymbolKind) -> Option
     match kind {
         fol_resolver::SymbolKind::ImportAlias => Some(0),
         fol_resolver::SymbolKind::Type | fol_resolver::SymbolKind::Alias => Some(1),
-        fol_resolver::SymbolKind::Routine => Some(2),
+        fol_resolver::SymbolKind::Routine | fol_resolver::SymbolKind::Theorem => Some(2),
         fol_resolver::SymbolKind::Parameter | fol_resolver::SymbolKind::GenericParameter => Some(3),
         fol_resolver::SymbolKind::ValueBinding
         | fol_resolver::SymbolKind::LabelBinding
@@ -3897,7 +4113,9 @@ fn semantic_token_type_for_symbol_kind(kind: fol_resolver::SymbolKind) -> Option
         | fol_resolver::SymbolKind::LoopBinder
         | fol_resolver::SymbolKind::RollingBinder
         | fol_resolver::SymbolKind::Definition => Some(4),
-        fol_resolver::SymbolKind::Segment | fol_resolver::SymbolKind::Standard => None,
+        fol_resolver::SymbolKind::Segment
+        | fol_resolver::SymbolKind::Standard
+        | fol_resolver::SymbolKind::ClauseLabel => None,
     }
 }
 
@@ -3947,6 +4165,9 @@ fn syntax_document_symbol_for_node(
             name, syntax_id, ..
         }
         | AstNode::LogDecl {
+            name, syntax_id, ..
+        }
+        | AstNode::ThmDecl {
             name, syntax_id, ..
         } => (name.clone(), 12, (*syntax_id)?),
         _ => return None,

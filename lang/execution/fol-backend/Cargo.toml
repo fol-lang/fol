@@ -11,11 +11,14 @@ path = "src/lib.rs"
 
 [dependencies]
 fol-intrinsics = { path = "../../compiler/fol-intrinsics" }
+fol-logic = { path = "../../compiler/fol-logic" }
 fol-lower = { path = "../../compiler/fol-lower" }
 fol-parser = { path = "../../compiler/fol-parser" }
 fol-resolver = { path = "../../compiler/fol-resolver" }
 fol-runtime = { path = "../fol-runtime" }
+fol-abi = { path = "../../compiler/fol-abi" }
 fol-types = { path = "../../compiler/fol-types" }
+fol-build = { path = "../fol-build" }
 
 [dev-dependencies]
 fol-testkit = { path = "../../tooling/fol-testkit" }

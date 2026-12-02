@@ -820,50 +820,50 @@ fun[exp] user_input(username: str, email: str, age: int, agreed: bol): UserInput
 fun[exp] validate_username(input: UserInput): ValidationResult = {
     var name_err: opt[str] = validate_not_empty(input.username, "username");
     when(name_err) {
-        case(nil) {
+        on(found) { return result_fail("username", {"empty"}); }
+        * {
             var len_err: opt[str] = validate_min_length(input.username, 3, "username");
             when(len_err) {
-                case(nil) {
+                on(found) { return result_fail("username", {"too-short"}); }
+                * {
                     var max_err: opt[str] = validate_max_length(input.username, 64, "username");
                     when(max_err) {
-                        case(nil) { return result_pass("username"); }
-                        * { return result_fail("username", {"too-long"}); }
+                        on(found) { return result_fail("username", {"too-long"}); }
+                        * { return result_pass("username"); }
                     }
                 }
-                * { return result_fail("username", {"too-short"}); }
             }
         }
-        * { return result_fail("username", {"empty"}); }
     }
 };
 
 fun[exp] validate_email(input: UserInput): ValidationResult = {
     var empty_err: opt[str] = validate_not_empty(input.email, "email");
     when(empty_err) {
-        case(nil) {
+        on(found) { return result_fail("email", {"empty"}); }
+        * {
             var len_err: opt[str] = validate_min_length(input.email, 5, "email");
             when(len_err) {
-                case(nil) { return result_pass("email"); }
-                * { return result_fail("email", {"too-short"}); }
+                on(found) { return result_fail("email", {"too-short"}); }
+                * { return result_pass("email"); }
             }
         }
-        * { return result_fail("email", {"empty"}); }
     }
 };
 
 fun[exp] validate_age(input: UserInput): ValidationResult = {
     var range_err: opt[str] = validate_in_range(input.age, 13, 150, "age");
     when(range_err) {
-        case(nil) { return result_pass("age"); }
-        * { return result_fail("age", {[uwp]range_err}); }
+        on(found) { return result_fail("age", {[uwp]range_err}); }
+        * { return result_pass("age"); }
     }
 };
 
 fun[exp] validate_terms(input: UserInput): ValidationResult = {
     var terms_err: opt[str] = validate_is_true(input.agreed_terms, "terms");
     when(terms_err) {
-        case(nil) { return result_pass("terms"); }
-        * { return result_fail("terms", {"must-agree"}); }
+        on(found) { return result_fail("terms", {"must-agree"}); }
+        * { return result_pass("terms"); }
     }
 };
 
@@ -920,46 +920,46 @@ fun[exp] config_input(host: str, port: int, timeout: int, max_conn: int, debug: 
 fun[exp] validate_config_host(cfg: ConfigInput): ValidationResult = {
     var err: opt[str] = validate_not_empty(cfg.host, "host");
     when(err) {
-        case(nil) { return result_pass("host"); }
-        * { return result_fail("host", {"empty-host"}); }
+        on(found) { return result_fail("host", {"empty-host"}); }
+        * { return result_pass("host"); }
     }
 };
 
 fun[exp] validate_config_port(cfg: ConfigInput): ValidationResult = {
     var err: opt[str] = validate_in_range(cfg.port, 1, 65535, "port");
     when(err) {
-        case(nil) { return result_pass("port"); }
-        * { return result_fail("port", {[uwp]err}); }
+        on(found) { return result_fail("port", {[uwp]err}); }
+        * { return result_pass("port"); }
     }
 };
 
 fun[exp] validate_config_timeout(cfg: ConfigInput): ValidationResult = {
     var err: opt[str] = validate_in_range(cfg.timeout, 1, 300, "timeout");
     when(err) {
-        case(nil) { return result_pass("timeout"); }
-        * { return result_fail("timeout", {[uwp]err}); }
+        on(found) { return result_fail("timeout", {[uwp]err}); }
+        * { return result_pass("timeout"); }
     }
 };
 
 fun[exp] validate_config_connections(cfg: ConfigInput): ValidationResult = {
     var err: opt[str] = validate_in_range(cfg.max_connections, 1, 10000, "connections");
     when(err) {
-        case(nil) { return result_pass("connections"); }
-        * { return result_fail("connections", {[uwp]err}); }
+        on(found) { return result_fail("connections", {[uwp]err}); }
+        * { return result_pass("connections"); }
     }
 };
 
 fun[exp] validate_config_name(cfg: ConfigInput): ValidationResult = {
     var err: opt[str] = validate_not_empty(cfg.name, "name");
     when(err) {
-        case(nil) {
+        on(found) { return result_fail("name", {"empty"}); }
+        * {
             var len_err: opt[str] = validate_max_length(cfg.name, 128, "name");
             when(len_err) {
-                case(nil) { return result_pass("name"); }
-                * { return result_fail("name", {"too-long"}); }
+                on(found) { return result_fail("name", {"too-long"}); }
+                * { return result_pass("name"); }
             }
         }
-        * { return result_fail("name", {"empty"}); }
     }
 };
 
@@ -999,7 +999,7 @@ fun[exp] validate_config(cfg: ConfigInput): ValidationResult = {
 // Smoke test
 // ---------------------------------------------------------------------------
 
-fun[exp] validation_smoke_test(): int = {
+pro[exp] validation_smoke_test(): int = {
     var good_user: UserInput = user_input("alice", "alice@example.com", 30, true);
     var bad_user: UserInput = user_input("", "a", 5, false);
 

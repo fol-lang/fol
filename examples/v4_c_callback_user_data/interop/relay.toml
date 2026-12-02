@@ -1,0 +1,35 @@
+version = 1
+
+# The relay hands its handlers whatever `relay_set_user` installed. That slot
+# is FOL's: it holds the relay's own address, and every kept handler on the
+# relay is found through it. A program cannot call the setter.
+[handle.relay]
+destroy = "relay_close"
+context_setter = "relay_set_user"
+
+[routine.relay_open]
+error = "infallible"
+handle = "relay"
+handle_role = "produces"
+
+[routine.relay_set_user]
+error = "infallible"
+handle_borrows = ["r"]
+
+# No context parameter of its own: the handler's first argument is the user
+# data, so the keeper is the key and the setter is how it gets there.
+[routine.relay_on]
+error = "infallible"
+handle_borrows = ["r"]
+callback = "handler"
+callback_context = "keeper"
+callback_kept_by = "r"
+
+[routine.relay_signal]
+error = "infallible"
+handle_borrows = ["r"]
+
+[routine.relay_close]
+error = "infallible"
+handle = "relay"
+handle_role = "consumes"

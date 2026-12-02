@@ -1,0 +1,34 @@
+con[exp] parent: rel[str, str] = {
+    { "albert", "bob" },
+    { "albert", "betty" },
+    { "bob", "carl" },
+};
+
+var[mut] edges: rel[int, int] = {};
+
+log[exp] grandparent(g, c: str) = {
+    exi p: str, parent(g, p) and parent(p, c);
+};
+
+log[exp] ancestor(a, d: str) = {
+    direct => parent(a, d);
+    step => exi m: str, parent(a, m) and ancestor(m, d);
+};
+
+log lonely(people: rel[str]; likes: rel[str, str]; a: str) = {
+    people(a) and not likes(a, _);
+};
+
+log reach(edges: rel[int, int]; a, b: int) = {
+    edges(a, b);
+    exi m: int, edges(a, m) and reach(edges, m, b);
+};
+
+log empty(a: int) = {};
+
+pro[] main(): int = {
+    var yes: bol = grandparent("albert", "carl");
+    var kids: set[str] = parent("albert", _);
+    var pairs: rel[str, str] = ancestor(_, _);
+    return 0;
+};

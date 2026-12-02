@@ -108,6 +108,14 @@ pub struct LoweredFieldLayout {
 pub struct LoweredVariantLayout {
     pub name: String,
     pub payload_type: Option<LoweredTypeId>,
+    /// The stable tag this variant carries.
+    ///
+    /// Explicit rather than positional: inserting a variant would otherwise
+    /// renumber every variant after it, silently changing the meaning of a
+    /// value already written to a file or sent over a wire.
+    pub discriminant: i64,
+    /// Whether the tag was written down rather than taken from the position.
+    pub explicit: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +132,14 @@ pub struct LoweredTypeDecl {
     pub name: String,
     pub runtime_type: LoweredTypeId,
     pub kind: LoweredTypeDeclKind,
+}
+
+/// A generic record declaration, `typ Box(T): rec`, over its generic
+/// parameters. Only its instances reach the backend.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoweredGenericType {
+    pub decl: LoweredTypeDecl,
+    pub generics: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,6 +195,86 @@ pub enum LoweredGlobalInit {
         package: fol_resolver::PackageIdentity,
         symbol: SymbolId,
     },
+    /// A relation literal of scalar literals, one operand per column.
+    Relation {
+        tuples: Vec<Vec<crate::control::LoweredOperand>>,
+    },
+}
+
+/// A package's relation table: the checked rule IR, its components in
+/// evaluation order, and the clause plans the backend emits Rust for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoweredLogic {
+    pub program: fol_logic::CheckedProgram,
+    pub strata: Vec<LoweredLogicStratum>,
+    /// The routine each clause-callable function (`FunId`) lowers to.
+    pub functions: Vec<LoweredRoutineId>,
+    /// The namespace each relation (`RelId`) is declared in, `::`-separated.
+    pub namespaces: Vec<String>,
+    /// The dependency relation each imported relation reads.
+    pub imports: BTreeMap<fol_logic::RelId, LoweredLogicImport>,
+}
+
+/// A relation of a dependency that a rule reads: the dependency, and the
+/// relation in its table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoweredLogicImport {
+    pub package: PackageIdentity,
+    pub relation: fol_logic::RelId,
+    /// The relation is a rule set, not a fact base.
+    pub rules: bool,
+}
+
+/// One component of rule sets, evaluated to a fixpoint as a unit.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoweredLogicStratum {
+    /// Index into `CheckedProgram::components`.
+    pub component: usize,
+    pub stratum: usize,
+    pub relations: Vec<fol_logic::RelId>,
+    pub recursive: bool,
+    /// No member takes relation parameters, so the component is computed once
+    /// per process.
+    pub cached: bool,
+    /// The full plan of every clause without a recursive goal, then one delta
+    /// plan per recursive goal of every other clause.
+    pub plans: Vec<fol_logic::plan::ClausePlan>,
+}
+
+impl LoweredLogicStratum {
+    pub fn new(checked: &fol_logic::CheckedProgram, component: usize) -> Self {
+        let members = &checked.components()[component];
+        let mut plans = Vec::new();
+        for relation in &members.relations {
+            let clauses = checked
+                .program()
+                .relation(*relation)
+                .rules()
+                .map_or(0, |rules| rules.clauses.len());
+            for clause in 0..clauses {
+                let recursive = checked.recursive_goals(*relation, clause);
+                if recursive.is_empty() {
+                    plans.push(checked.plan(*relation, clause, None));
+                } else {
+                    for delta in recursive {
+                        plans.push(checked.plan(*relation, clause, Some(delta)));
+                    }
+                }
+            }
+        }
+        let cached = members
+            .relations
+            .iter()
+            .all(|relation| checked.program().relation(*relation).params().is_empty());
+        Self {
+            component,
+            stratum: members.stratum,
+            relations: members.relations.clone(),
+            recursive: members.recursive,
+            cached,
+            plans,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -237,6 +333,13 @@ pub struct LoweredPackage {
     pub type_decls: BTreeMap<SymbolId, LoweredTypeDecl>,
     pub global_decls: BTreeMap<LoweredGlobalId, LoweredGlobal>,
     pub routine_decls: BTreeMap<LoweredRoutineId, crate::LoweredRoutine>,
+    /// The relation table, when the package declares an exec `log`.
+    pub logic: Option<LoweredLogic>,
+    /// Generic record declarations, by type symbol.
+    pub generic_types: BTreeMap<SymbolId, LoweredGenericType>,
+    /// The generic routines that monomorphization replaced by their instances
+    /// in `routine_decls`; each instance keeps its template's symbol.
+    pub generic_routines: BTreeMap<LoweredRoutineId, crate::LoweredRoutine>,
 }
 
 impl LoweredPackage {
@@ -257,6 +360,9 @@ impl LoweredPackage {
             type_decls: BTreeMap::new(),
             global_decls: BTreeMap::new(),
             routine_decls: BTreeMap::new(),
+            logic: None,
+            generic_types: BTreeMap::new(),
+            generic_routines: BTreeMap::new(),
         }
     }
 }
@@ -269,6 +375,7 @@ pub struct LoweredWorkspace {
     type_table: LoweredTypeTable,
     source_map: LoweredSourceMap,
     recoverable_abi: LoweredRecoverableAbi,
+    pointer_width: u16,
 }
 
 impl LoweredWorkspace {
@@ -287,7 +394,17 @@ impl LoweredWorkspace {
             type_table,
             source_map,
             recoverable_abi,
+            pointer_width: fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
         }
+    }
+
+    pub fn pointer_width(&self) -> u16 {
+        self.pointer_width
+    }
+
+    pub fn with_pointer_width(mut self, pointer_width: u16) -> Self {
+        self.pointer_width = pointer_width;
+        self
     }
 
     pub fn entry_identity(&self) -> &PackageIdentity {
@@ -324,6 +441,7 @@ impl LoweredWorkspace {
             type_table: self.type_table.clone(),
             source_map: self.source_map.clone(),
             recoverable_abi: self.recoverable_abi.clone(),
+            pointer_width: self.pointer_width,
         }
     }
 

@@ -56,6 +56,71 @@ Bundle generation is the one public Tree-sitter command that invokes the
 external `tree-sitter` CLI. The checked-in parser used by ordinary inspection
 commands remains available without that executable.
 
+### The grammar is JSON
+
+The grammar lives at **`tree-sitter/src/grammar.json`** and that file is the
+source of truth. There is no `grammar.js` and no JavaScript anywhere in this
+pipeline: Tree-sitter's own input format is JSON, and the `.js` form other
+grammars use is only an authoring convenience that a JavaScript runtime converts
+into exactly this file.
+
+Nothing in FOL needs Node. Not building, not testing, not the editor, not
+consuming a generated bundle. `src/parser.c` is not checked in: `fol-editor`'s
+`build.rs` runs the pinned `tree-sitter generate` into the build's output
+directory and compiles the result with `cc`, so the tree-sitter CLI (0.26, from
+the dev shell) is a build dependency. Regenerating by hand is JS-free too:
+
+```text
+tree-sitter generate src/grammar.json
+```
+
+`fol tool tree generate <dir>` runs exactly that inside a staging directory.
+
+### Editing the grammar
+
+Rules are JSON objects. A rule such as `container[start:end]` is written as a
+`SEQ` of parts, where a referenced rule is a `SYMBOL`, a literal token is a
+`STRING`, a named child is a `FIELD`, and an optional part is a `CHOICE` with a
+`BLANK` alternative:
+
+```json
+"slice_access": {
+  "type": "PREC_LEFT",
+  "value": 4,
+  "content": {
+    "type": "SEQ",
+    "members": [
+      { "type": "FIELD", "name": "container",
+        "content": { "type": "SYMBOL", "name": "identifier" } },
+      { "type": "STRING", "value": "[" },
+      { "type": "CHOICE", "members": [
+        { "type": "FIELD", "name": "start",
+          "content": { "type": "SYMBOL", "name": "expr" } },
+        { "type": "BLANK" } ] },
+      { "type": "STRING", "value": ":" },
+      { "type": "STRING", "value": "]" }
+    ]
+  }
+}
+```
+
+A new rule needs two edits: the rule itself under `"rules"`, and a reference to
+it from wherever it should be reachable (`expr_atom` for an expression form).
+
+Two things about the loop are worth knowing:
+
+1. **Rebuild before generating.** `grammar.json` is `include_str!`-embedded into
+   the binary, so `fol tool tree generate` regenerates from the grammar the
+   *binary* was built with, and writes that copy back over the file. Editing and
+   generating without rebuilding first silently reverts the edit. The order is:
+   edit `src/grammar.json`, `cargo build`, then generate.
+2. **Generation is idempotent.** Running it against an unchanged grammar rewrites
+   `grammar.json` byte-for-byte, so a no-op regeneration leaves a clean tree.
+
+A generation failure prints the conflict Tree-sitter could not resolve. Adding
+the named rule to the top-level `"conflicts"` array is usually the fix — a
+conflict listing a single rule is an array containing just that one name.
+
 The intended consumer path is:
 
 - generate bundle
@@ -70,7 +135,7 @@ These files are human-authored and should remain so:
 
 | File | Purpose | Owner |
 |------|---------|-------|
-| `tree-sitter/grammar.js` | Grammar rules, precedence, conflicts | Editor/syntax maintainer |
+| `tree-sitter/src/grammar.json` | Grammar rules, precedence, conflicts | Editor/syntax maintainer |
 | `queries/fol/highlights.scm` | Highlight capture groups and query patterns | Editor/syntax maintainer |
 | `queries/fol/locals.scm` | Scope and definition tracking | Editor/syntax maintainer |
 | `queries/fol/symbols.scm` | Symbol navigation captures | Editor/syntax maintainer |
@@ -88,9 +153,9 @@ to stay in sync with compiler-owned constants:
 |------|---------------------|-----------------|
 | Builtin type names | `highlights.scm` regex `^(int\|bol\|...)$` | `BuiltinType::ALL_NAMES` in `fol-typecheck` |
 | Dot-call intrinsic names | `highlights.scm` regex `^(len\|echo\|...)$` | Implemented `DotRootCall` entries in `fol-intrinsics` |
-| Container type names | `highlights.scm` node labels + `grammar.js` choice | `CONTAINER_TYPE_NAMES` in `fol-parser` |
-| Shell type names | `highlights.scm` node labels + `grammar.js` choice | `SHELL_TYPE_NAMES` in `fol-parser` |
-| Source kind names | `highlights.scm` node labels + `grammar.js` choice | `SOURCE_KIND_NAMES` in `fol-parser` |
+| Container type names | `highlights.scm` node labels + `grammar.json` choice | `CONTAINER_TYPE_NAMES` in `fol-parser` |
+| Shell type names | `highlights.scm` node labels + `grammar.json` choice | `SHELL_TYPE_NAMES` in `fol-parser` |
+| Source kind names | `highlights.scm` node labels + `grammar.json` choice | `SOURCE_KIND_NAMES` in `fol-parser` |
 
 The sync tests live in `test/run_tests.rs` under `treesitter_sync`. If you add
 a new builtin type, intrinsic, container, shell, or source kind to the compiler,
@@ -98,7 +163,7 @@ these tests fail until the tree-sitter files are updated to match.
 
 ## When To Update Tree-sitter Files
 
-### grammar.js
+### src/grammar.json
 
 Update when:
 
@@ -152,7 +217,7 @@ Corpus fixtures live in `tree-sitter/test/corpus/` and cover syntax families:
 | Corpus File | Covers |
 |-------------|--------|
 | `declarations.txt` | `use`, `ali`, `typ`, `fun`, `log`, `var` declarations |
-| `expressions.txt` | Intrinsic calls, `when`/`loop` control flow, `break`/`return` |
+| `expressions.txt` | Intrinsic calls, `when`/`loop` control flow, `break`/`return`, index and slice access |
 | `recoverable.txt` | Error propagation (`/`), `report`, pipe-or (`\|\|`) |
 | `v3_ownership.txt` | owned allocation, borrow options, `~var`, and give-back |
 | `v3_pointers.txt` | nested `ptr[...]` / `chn[...]` types, `@` types, address-of, and dereference |
@@ -201,12 +266,6 @@ backtick, exact `` `[doc]...` `` documentation comments, `//`, and non-nested
 `/* ... */`. Backtick, documentation, and slash-block comments may span lines.
 Single quotes remain raw: backslashes do not introduce escapes, one Unicode
 scalar is a character, and empty or multi-scalar payloads are raw strings.
-
-The removed single-header `select(channel as value) { ... }` and
-double-parenthesis mutex-parameter forms are not alternate current syntax.
-Their `fail_proc_*` examples guard rejection; if either spelling appears in a
-tree-sitter corpus, it must be an explicit parse-error expectation rather than
-a second accepted grammar path.
 
 ## What Tree-sitter Is For
 

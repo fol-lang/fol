@@ -9,7 +9,7 @@ use crate::api::{
     StandardOptimizeRequest, StandardTargetRequest, UserOptionRequest, WriteFileRequest,
 };
 use crate::codegen::{CodegenKind, CodegenRequest, SystemToolRequest};
-use crate::option::{BuildOptimizeMode, BuildOptionDeclaration, BuildTargetTriple};
+use crate::option::{BuildOptimizeMode, BuildOptionDeclaration, ResolvedTarget};
 use fol_parser::ast::SyntaxOrigin;
 use std::collections::BTreeMap;
 
@@ -260,7 +260,7 @@ fn build_evaluator_replays_option_declarations_and_input_overrides() {
     assert!(matches!(
         &result.option_declarations.declarations()[0],
         BuildOptionDeclaration::StandardTarget(declaration)
-        if declaration.default == BuildTargetTriple::parse("x86_64-linux-gnu")
+        if declaration.default == ResolvedTarget::parse("x86_64-linux-gnu")
     ));
     assert_eq!(
         result.resolved_options.get("target"),
@@ -278,7 +278,7 @@ fn build_evaluator_uses_typed_target_and_optimize_inputs_without_duplicate_optio
         package_root: "/pkg".to_string(),
         inputs: BuildEvaluationInputs {
             working_directory: "/tmp/pkg".to_string(),
-            target: BuildTargetTriple::parse("x86_64-linux-gnu"),
+            target: ResolvedTarget::parse("x86_64-linux-gnu"),
             optimize: BuildOptimizeMode::parse("release-safe"),
             ..BuildEvaluationInputs::default()
         },

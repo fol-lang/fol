@@ -1,5 +1,5 @@
 use crate::{FrontendOutputConfig, FrontendProfile, OutputMode};
-use fol_backend::BackendMachineTarget;
+use fol_backend::ResolvedTarget;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -22,10 +22,14 @@ pub struct FrontendConfig {
     pub interop_compiler_override: Option<PathBuf>,
     /// Existing parent used by LINC's bounded compiler probes.
     pub interop_temporary_parent_override: Option<PathBuf>,
+    /// Comma-separated C sanitizer runtimes to link, parsed at build time.
+    pub sanitize_override: Option<String>,
     pub keep_build_dir: bool,
     pub locked_fetch: bool,
     pub offline_fetch: bool,
     pub refresh_fetch: bool,
+    /// Ignore cached proof verdicts (`--recheck`).
+    pub proof_recheck: bool,
 }
 
 impl Default for FrontendConfig {
@@ -46,10 +50,12 @@ impl Default for FrontendConfig {
             build_step_override: None,
             interop_compiler_override: None,
             interop_temporary_parent_override: None,
+            sanitize_override: None,
             keep_build_dir: false,
             locked_fetch: false,
             offline_fetch: false,
             refresh_fetch: false,
+            proof_recheck: false,
         }
     }
 }
@@ -59,12 +65,10 @@ impl FrontendConfig {
         fol_types::ResolvedTarget::host_rust_triple().ok()
     }
 
-    pub fn backend_machine_target(
-        &self,
-    ) -> Result<BackendMachineTarget, fol_types::ResolveTargetError> {
+    pub fn backend_machine_target(&self) -> Result<ResolvedTarget, fol_types::ResolveTargetError> {
         match self.build_target_override.as_deref() {
-            Some(target) => BackendMachineTarget::resolve(target),
-            None => BackendMachineTarget::host(),
+            Some(target) => ResolvedTarget::resolve(target),
+            None => ResolvedTarget::host(),
         }
     }
 
@@ -97,6 +101,7 @@ impl FrontendConfig {
         config.interop_compiler_override = std::env::var_os("FOL_INTEROP_GCC").map(PathBuf::from);
         config.interop_temporary_parent_override =
             std::env::var_os("FOL_INTEROP_TEMP").map(PathBuf::from);
+        config.sanitize_override = std::env::var("FOL_SANITIZE").ok();
         config.build_option_overrides = std::env::var("FOL_BUILD_OPTIONS")
             .ok()
             .map(|value| {
@@ -128,7 +133,7 @@ mod tests {
     use super::FrontendConfig;
     use crate::test_env::EnvironmentGuard;
     use crate::{FrontendProfile, OutputMode};
-    use fol_backend::BackendMachineTarget;
+    use fol_backend::ResolvedTarget;
 
     #[test]
     fn frontend_config_defaults_to_current_working_defaults() {
@@ -238,7 +243,7 @@ mod tests {
 
         assert_eq!(
             config.backend_machine_target().unwrap(),
-            BackendMachineTarget::host().unwrap()
+            ResolvedTarget::host().unwrap()
         );
     }
 

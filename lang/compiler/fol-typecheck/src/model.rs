@@ -2,7 +2,10 @@ use crate::types::GenericConstraint;
 use crate::{BuiltinTypeIds, CheckedTypeId, RoutineType, TypeTable, TypecheckCapabilityModel};
 use fol_intrinsics::IntrinsicId;
 use fol_parser::ast::{AstNode, ParsedSourceUnitKind, StandardKind, SyntaxNodeId, SyntaxOrigin};
-use fol_resolver::{PackageIdentity, ReferenceKind, ScopeId, SourceUnitId, SymbolId, SymbolKind};
+use fol_resolver::{
+    MountedSymbolProvenance, PackageIdentity, ReferenceKind, ScopeId, SourceUnitId, SymbolId,
+    SymbolKind,
+};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +59,9 @@ pub struct TypedSymbol {
     /// Parameter positions that perform a receive through `c[rx]`. Direct
     /// spawn rejects these routines so the owning receiver stays single.
     pub channel_receiver_params: BTreeSet<usize>,
+    /// A routine that may perform effects: a `pro`, or a C import. Calling one
+    /// from a `fun` is an effect.
+    pub is_procedure: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -65,6 +71,14 @@ pub struct TypedNode {
     pub inferred_type: Option<CheckedTypeId>,
     pub recoverable_effect: Option<RecoverableCallEffect>,
     pub intrinsic_id: Option<IntrinsicId>,
+    /// The intrinsic's parameter types, recorded on the CALL node.
+    ///
+    /// A literal argument has to be shaped by the parameter it fills, and
+    /// lowering cannot ask typecheck for a literal's type: `AstNode::Literal`
+    /// carries no syntax id, so it has no typed-node entry. The call node does,
+    /// so the signature travels here and lowering reads the expectation per
+    /// argument from it.
+    pub intrinsic_param_types: Vec<CheckedTypeId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,6 +153,26 @@ pub struct RecordFieldLayout {
     pub name: String,
     pub type_id: CheckedTypeId,
     pub default: Option<AstNode>,
+}
+
+/// One variant of an entry type, in source declaration order, with the
+/// discriminant its tag takes.
+///
+/// `CheckedType::Entry` stores variants in an order-losing map for identity, so
+/// this side table is where order lives. The discriminant is explicit rather
+/// than derived from position, because inserting a variant would otherwise
+/// renumber every variant after it -- silently changing the meaning of a value
+/// already written to a file or sent over a wire.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EntryVariantLayout {
+    pub name: String,
+    pub payload: Option<CheckedTypeId>,
+    pub discriminant: i64,
+    /// Whether the tag was written down rather than taken from the position.
+    ///
+    /// The C boundary needs the difference: a positional tag is fine inside
+    /// FOL and cannot be promised to anyone holding a stored value.
+    pub explicit: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -249,7 +283,10 @@ struct OwnershipEvent {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypedProgram {
     capability_model: TypecheckCapabilityModel,
-    resolved: fol_resolver::ResolvedProgram,
+    pub(crate) target_board: Option<fol_types::TargetBoard>,
+    pub(crate) browser_wasm: bool,
+    pub(crate) pointer_width: u16,
+    resolved: std::sync::Arc<fol_resolver::ResolvedProgram>,
     type_table: TypeTable,
     builtins: BuiltinTypeIds,
     source_units: Vec<TypedSourceUnit>,
@@ -259,13 +296,16 @@ pub struct TypedProgram {
     standards: BTreeMap<SymbolId, TypedStandard>,
     conformances: BTreeMap<SymbolId, TypedConformance>,
     apparent_type_overrides: BTreeMap<CheckedTypeId, CheckedTypeId>,
+    external_declarations: BTreeMap<SymbolId, MountedSymbolProvenance>,
     method_call_targets: BTreeMap<SyntaxNodeId, SymbolId>,
     /// Fully instantiated signatures at direct call sites. Processor boundary
     /// validation needs the concrete parameter types after generic inference,
     /// including parameters filled by omitted defaults.
     call_signatures: BTreeMap<SyntaxNodeId, RoutineType>,
     constraint_call_sites: std::collections::BTreeSet<SyntaxNodeId>,
+    procedure_invokes: std::collections::BTreeSet<SyntaxNodeId>,
     record_layouts: BTreeMap<CheckedTypeId, Vec<RecordFieldLayout>>,
+    entry_layouts: BTreeMap<CheckedTypeId, Vec<EntryVariantLayout>>,
     /// Generic instantiations whose structural shape is currently being
     /// computed. Recursive value instantiation reaches its own node while
     /// expanding; this guard breaks the cycle so the checker can issue the
@@ -285,6 +325,8 @@ pub struct TypedProgram {
     deferred_binding_uses: BTreeMap<SymbolId, Vec<DeferredBindingUse>>,
     task_borrowed_bindings: BTreeMap<SymbolId, Vec<TaskBorrow>>,
     bor_env_closures: BTreeSet<SymbolId>,
+    /// Symbols of ghost and proof declarations, which exec typechecking skips.
+    erased_symbols: BTreeSet<SymbolId>,
     /// Bindings whose ownership was transferred into a `dfr`/`edf` environment
     /// by a `[mov]` capture. The delayed block runs in-frame at scope exit, so
     /// the value never leaves the routine: its finalizer still runs here, after
@@ -303,6 +345,20 @@ pub struct TypedProgram {
     /// (`fin`). Kept keyed by CheckedTypeId so containment checks (e.g. rejecting
     /// a top-level `fin` value) do not need to reverse a type back to its symbol.
     fin_types: std::collections::BTreeSet<CheckedTypeId>,
+    /// Type ids whose declaration claims the linear capability (`lin`): a value
+    /// that must be consumed exactly once on every path. Kept separate from
+    /// `fin_types` because the two are opposites -- `fin` is consumed at most
+    /// once and implicitly, `lin` exactly once and explicitly.
+    lin_types: std::collections::BTreeSet<CheckedTypeId>,
+    /// The header of every exec `log`, by its routine symbol.
+    log_signatures: BTreeMap<SymbolId, crate::logic::LogSignature>,
+    /// The dependency relation each mounted `log` or `con` relation stands
+    /// for, by its mounted symbol.
+    imported_relations: BTreeMap<SymbolId, crate::logic::ImportedRelation>,
+    /// Relation queries from ordinary code, by call syntax.
+    logic_queries: BTreeMap<SyntaxNodeId, crate::logic::TypedLogicQuery>,
+    /// The package's rule sets as checked rule IR, once every clause checked.
+    logic: Option<crate::logic::TypedLogic>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -329,12 +385,14 @@ impl TypedPackage {
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypedWorkspace {
     capability_model: TypecheckCapabilityModel,
+    pointer_width: u16,
     entry_identity: PackageIdentity,
     packages: BTreeMap<PackageIdentity, TypedPackage>,
 }
 
 impl TypedWorkspace {
     pub fn single(entry_identity: PackageIdentity, entry_program: TypedProgram) -> Self {
+        let pointer_width = entry_program.pointer_width;
         let mut packages = BTreeMap::new();
         packages.insert(
             entry_identity.clone(),
@@ -342,6 +400,7 @@ impl TypedWorkspace {
         );
         Self {
             capability_model: TypecheckCapabilityModel::Std,
+            pointer_width,
             entry_identity,
             packages,
         }
@@ -349,11 +408,13 @@ impl TypedWorkspace {
 
     pub(crate) fn new(
         capability_model: TypecheckCapabilityModel,
+        pointer_width: u16,
         entry_identity: PackageIdentity,
         packages: BTreeMap<PackageIdentity, TypedPackage>,
     ) -> Self {
         Self {
             capability_model,
+            pointer_width,
             entry_identity,
             packages,
         }
@@ -361,6 +422,10 @@ impl TypedWorkspace {
 
     pub fn capability_model(&self) -> TypecheckCapabilityModel {
         self.capability_model
+    }
+
+    pub fn pointer_width(&self) -> u16 {
+        self.pointer_width
     }
 
     pub fn entry_identity(&self) -> &PackageIdentity {
@@ -387,6 +452,11 @@ impl TypedWorkspace {
 
     pub fn package_count(&self) -> usize {
         self.packages.len()
+    }
+
+    /// The checked rule IR of one package's exec `log` declarations.
+    pub fn logic(&self, identity: &PackageIdentity) -> Option<&crate::logic::TypedLogic> {
+        self.packages.get(identity)?.program.logic()
     }
 }
 
@@ -688,6 +758,17 @@ impl TypedProgram {
         self.bor_env_closures.contains(&symbol)
     }
 
+    /// Mark `symbol` as declared by a ghost or proof declaration.
+    pub(crate) fn mark_erased_symbol(&mut self, symbol: SymbolId) {
+        self.erased_symbols.insert(symbol);
+    }
+
+    /// Whether `symbol` was declared by a ghost or proof declaration, which
+    /// carries no exec type.
+    pub fn is_erased_symbol(&self, symbol: SymbolId) -> bool {
+        self.erased_symbols.contains(&symbol)
+    }
+
     /// Record that a `[mov]` capture handed `symbol` to a `dfr`/`edf`
     /// environment. The block replays in-frame, so lowering keeps the
     /// scope-exit finalizer for the binding instead of treating the move as a
@@ -784,6 +865,82 @@ impl TypedProgram {
         resolve(self, type_id, 0)
     }
 
+    /// Record that a type claims the linear capability.
+    pub(crate) fn record_lin_type(&mut self, type_id: CheckedTypeId) {
+        self.lin_types.insert(type_id);
+    }
+
+    /// Whether the type's own declaration claims `lin` (non-transitive).
+    ///
+    /// A foreign handle is linear *structurally*, not by a recorded claim.
+    /// Its checked type is interned in several places -- import hydration,
+    /// cross-package translation, and lowering a written `alias::Domain` -- and
+    /// a registry any one of them forgot to update would silently drop the
+    /// release obligation. Reading it off the type cannot go out of sync. Only
+    /// a domain with a release is linear; the type carries which it is.
+    pub fn type_claims_lin(&self, type_id: CheckedTypeId) -> bool {
+        if let Some(crate::CheckedType::ForeignHandle { released, .. }) =
+            self.type_table().get(type_id)
+        {
+            return *released;
+        }
+        self.lin_types.contains(&type_id)
+    }
+
+    /// Whether `type_id` resolves to a `lin`-claiming type after peeling owned
+    /// shells and following `Declared` references, mirroring
+    /// `type_resolves_to_fin`.
+    ///
+    /// A borrow is deliberately **not** peeled: a loan of a linear resource
+    /// carries no obligation, because the obligation stayed with the owner.
+    pub fn type_resolves_to_lin(&self, type_id: CheckedTypeId) -> bool {
+        fn resolve(program: &TypedProgram, type_id: CheckedTypeId, depth: u8) -> bool {
+            if depth > 8 {
+                return false;
+            }
+            if program.type_claims_lin(type_id) {
+                return true;
+            }
+            match program.type_table().get(type_id) {
+                Some(crate::CheckedType::Owned { inner }) => resolve(program, *inner, depth + 1),
+                // A value that owns a linear value owes its release, as a
+                // record holding a linear field does: a vector a handle was
+                // moved into, dropped at scope end, would otherwise take the
+                // handle's release with it unseen. A loan owes nothing.
+                Some(
+                    crate::CheckedType::Array { element_type, .. }
+                    | crate::CheckedType::Vector { element_type }
+                    | crate::CheckedType::Sequence { element_type },
+                ) => resolve(program, *element_type, depth + 1),
+                Some(crate::CheckedType::Optional { inner }) => resolve(program, *inner, depth + 1),
+                Some(crate::CheckedType::Set { member_types })
+                | Some(crate::CheckedType::Relation {
+                    columns: member_types,
+                }) => member_types
+                    .iter()
+                    .any(|member| resolve(program, *member, depth + 1)),
+                Some(crate::CheckedType::Map {
+                    key_type,
+                    value_type,
+                }) => {
+                    resolve(program, *key_type, depth + 1)
+                        || resolve(program, *value_type, depth + 1)
+                }
+                Some(crate::CheckedType::Pointer {
+                    target, weak, raw, ..
+                }) if !*weak && !*raw => resolve(program, *target, depth + 1),
+                Some(crate::CheckedType::Declared { symbol, .. }) => program
+                    .typed_symbol(*symbol)
+                    .and_then(|declared| declared.declared_type)
+                    .is_some_and(|declared| {
+                        declared != type_id && resolve(program, declared, depth + 1)
+                    }),
+                _ => false,
+            }
+        }
+        resolve(self, type_id, 0)
+    }
+
     /// A deferred (`dfr`/`edf`) block that reads a binding pins that binding's
     /// lifetime to the scope exit where the block runs. Used to reject an early
     /// give-back of a borrow the deferred block still needs.
@@ -852,10 +1009,6 @@ impl TypedProgram {
 
     pub fn borrow_for_binding(&self, binding: SymbolId) -> Option<&ActiveBorrow> {
         self.borrow_history.get(&binding)
-    }
-
-    pub fn borrow_for_owner(&self, owner: SymbolId) -> Option<&ActiveBorrow> {
-        self.owner_borrow_history.get(&owner)
     }
 
     pub fn borrows_for_owner(&self, owner: SymbolId) -> impl Iterator<Item = &ActiveBorrow> {
@@ -1054,6 +1207,7 @@ impl TypedProgram {
                         is_mutex_guard: false,
                         is_channel_sender_capture: false,
                         channel_receiver_params: BTreeSet::new(),
+                        is_procedure: false,
                     },
                 )
             })
@@ -1070,14 +1224,14 @@ impl TypedProgram {
                             inferred_type: None,
                             recoverable_effect: None,
                             intrinsic_id: None,
+                            intrinsic_param_types: Vec::new(),
                         },
                     )
                 })
             })
             .collect::<BTreeMap<_, _>>();
         let references = resolved
-            .references
-            .iter_with_ids()
+            .references_with_ids()
             .map(|(reference_id, reference)| {
                 (
                     reference_id,
@@ -1094,7 +1248,10 @@ impl TypedProgram {
 
         Self {
             capability_model,
-            resolved,
+            target_board: None,
+            browser_wasm: false,
+            pointer_width: fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
+            resolved: std::sync::Arc::new(resolved),
             type_table,
             builtins,
             source_units,
@@ -1104,11 +1261,14 @@ impl TypedProgram {
             standards: BTreeMap::new(),
             conformances: BTreeMap::new(),
             apparent_type_overrides: BTreeMap::new(),
+            external_declarations: BTreeMap::new(),
             active_instantiations: std::collections::BTreeSet::new(),
             method_call_targets: BTreeMap::new(),
             call_signatures: BTreeMap::new(),
             constraint_call_sites: std::collections::BTreeSet::new(),
+            procedure_invokes: std::collections::BTreeSet::new(),
             record_layouts: BTreeMap::new(),
+            entry_layouts: BTreeMap::new(),
             moved_bindings: BTreeMap::new(),
             moved_fields: BTreeMap::new(),
             eventual_moves: BTreeMap::new(),
@@ -1123,12 +1283,73 @@ impl TypedProgram {
             deferred_binding_uses: BTreeMap::new(),
             task_borrowed_bindings: BTreeMap::new(),
             bor_env_closures: BTreeSet::new(),
+            erased_symbols: BTreeSet::new(),
             deferred_owned_bindings: BTreeSet::new(),
             deferred_transfer_conflict: None,
             capability_claims: BTreeMap::new(),
             generic_capability_constraints: BTreeMap::new(),
             fin_types: std::collections::BTreeSet::new(),
+            lin_types: std::collections::BTreeSet::new(),
+            log_signatures: BTreeMap::new(),
+            imported_relations: BTreeMap::new(),
+            logic_queries: BTreeMap::new(),
+            logic: None,
         }
+    }
+
+    pub(crate) fn record_imported_relation(
+        &mut self,
+        symbol: SymbolId,
+        relation: crate::logic::ImportedRelation,
+    ) {
+        self.imported_relations.insert(symbol, relation);
+    }
+
+    /// The dependency relation a mounted `log` or `con` relation stands for.
+    pub fn imported_relation(&self, symbol: SymbolId) -> Option<&crate::logic::ImportedRelation> {
+        self.imported_relations.get(&symbol)
+    }
+
+    pub(crate) fn record_log_signature(
+        &mut self,
+        symbol: SymbolId,
+        signature: crate::logic::LogSignature,
+    ) {
+        self.log_signatures.insert(symbol, signature);
+    }
+
+    /// The header of the exec `log` declared as `symbol`.
+    pub fn log_signature(&self, symbol: SymbolId) -> Option<&crate::logic::LogSignature> {
+        self.log_signatures.get(&symbol)
+    }
+
+    pub fn log_signatures(&self) -> impl Iterator<Item = (SymbolId, &crate::logic::LogSignature)> {
+        self.log_signatures
+            .iter()
+            .map(|(symbol, signature)| (*symbol, signature))
+    }
+
+    pub(crate) fn record_logic_query(
+        &mut self,
+        syntax_id: SyntaxNodeId,
+        query: crate::logic::TypedLogicQuery,
+    ) {
+        self.logic_queries.insert(syntax_id, query);
+    }
+
+    /// The relation query at a call site, when the call is one.
+    pub fn logic_query(&self, syntax_id: SyntaxNodeId) -> Option<&crate::logic::TypedLogicQuery> {
+        self.logic_queries.get(&syntax_id)
+    }
+
+    pub(crate) fn set_logic(&mut self, logic: crate::logic::TypedLogic) {
+        self.logic = Some(logic);
+    }
+
+    /// The package's rule sets and relation constants as the checked rule IR
+    /// (`fol_logic`), or `None` when the package declares neither.
+    pub fn logic(&self) -> Option<&crate::logic::TypedLogic> {
+        self.logic.as_ref()
     }
 
     /// Store the ordered field layout (with defaults) for a record type. Keyed
@@ -1140,6 +1361,22 @@ impl TypedProgram {
         layout: Vec<RecordFieldLayout>,
     ) {
         self.record_layouts.insert(type_id, layout);
+    }
+
+    /// Record an entry's variants in declaration order with their tags.
+    pub(crate) fn set_entry_layout(
+        &mut self,
+        type_id: CheckedTypeId,
+        layout: Vec<EntryVariantLayout>,
+    ) {
+        self.entry_layouts.insert(type_id, layout);
+    }
+
+    /// The ordered variant layout for an entry type, if one was recorded.
+    pub fn entry_layout(&self, type_id: CheckedTypeId) -> Option<&[EntryVariantLayout]> {
+        self.entry_layouts
+            .get(&type_id)
+            .map(|variants| variants.as_slice())
     }
 
     /// The ordered field layout for a record type, if one was recorded.
@@ -1180,6 +1417,15 @@ impl TypedProgram {
         self.constraint_call_sites.contains(&syntax_id)
     }
 
+    /// Record an invocation of a `{pro ...}` value, keyed by its callee anchor.
+    pub(crate) fn record_procedure_invoke(&mut self, callee: SyntaxNodeId) {
+        self.procedure_invokes.insert(callee);
+    }
+
+    pub(crate) fn is_procedure_invoke(&self, callee: SyntaxNodeId) -> bool {
+        self.procedure_invokes.contains(&callee)
+    }
+
     pub fn method_call_targets(&self) -> impl Iterator<Item = (SyntaxNodeId, SymbolId)> + '_ {
         self.method_call_targets
             .iter()
@@ -1196,6 +1442,12 @@ impl TypedProgram {
 
     pub fn resolved(&self) -> &fol_resolver::ResolvedProgram {
         &self.resolved
+    }
+
+    /// A shared handle on the resolved program, for a pass that reads it while
+    /// mutating this one.
+    pub fn shared_resolved(&self) -> std::sync::Arc<fol_resolver::ResolvedProgram> {
+        std::sync::Arc::clone(&self.resolved)
     }
 
     pub fn type_table(&self) -> &TypeTable {
@@ -1249,10 +1501,6 @@ impl TypedProgram {
         self.symbols.values()
     }
 
-    pub fn all_typed_references(&self) -> impl Iterator<Item = &TypedReference> {
-        self.references.values()
-    }
-
     pub fn typed_standard(&self, symbol_id: SymbolId) -> Option<&TypedStandard> {
         self.standards.get(&symbol_id)
     }
@@ -1299,6 +1547,7 @@ impl TypedProgram {
                 inferred_type: None,
                 recoverable_effect: None,
                 intrinsic_id: None,
+                intrinsic_param_types: Vec::new(),
             })
             .inferred_type = Some(type_id);
         Ok(())
@@ -1318,9 +1567,31 @@ impl TypedProgram {
                 inferred_type: None,
                 recoverable_effect: None,
                 intrinsic_id: None,
+                intrinsic_param_types: Vec::new(),
             })
             .recoverable_effect = Some(effect);
         Ok(())
+    }
+
+    /// Records the intrinsic's parameter types on its call node, so lowering can
+    /// shape each literal argument by the parameter it fills.
+    pub(crate) fn record_node_intrinsic_params(
+        &mut self,
+        syntax_id: SyntaxNodeId,
+        source_unit_id: SourceUnitId,
+        params: Vec<CheckedTypeId>,
+    ) {
+        self.nodes
+            .entry(syntax_id)
+            .or_insert(TypedNode {
+                syntax_id,
+                source_unit_id,
+                inferred_type: None,
+                recoverable_effect: None,
+                intrinsic_id: None,
+                intrinsic_param_types: Vec::new(),
+            })
+            .intrinsic_param_types = params;
     }
 
     pub(crate) fn record_node_intrinsic(
@@ -1337,6 +1608,7 @@ impl TypedProgram {
                 inferred_type: None,
                 recoverable_effect: None,
                 intrinsic_id: None,
+                intrinsic_param_types: Vec::new(),
             })
             .intrinsic_id = Some(intrinsic_id);
         Ok(())
@@ -1380,6 +1652,34 @@ impl TypedProgram {
     pub fn apparent_type_override(&self, type_id: CheckedTypeId) -> Option<CheckedTypeId> {
         self.apparent_type_overrides.get(&type_id).copied()
     }
+
+    pub(crate) fn intern_external_declaration(
+        &mut self,
+        provenance: MountedSymbolProvenance,
+    ) -> SymbolId {
+        if let Some((&symbol, _)) = self
+            .external_declarations
+            .iter()
+            .find(|(_, existing)| **existing == provenance)
+        {
+            return symbol;
+        }
+        let symbol = SymbolId(self.resolved.symbols.len() + self.external_declarations.len());
+        self.external_declarations.insert(symbol, provenance);
+        symbol
+    }
+
+    pub fn external_declaration(&self, symbol: SymbolId) -> Option<&MountedSymbolProvenance> {
+        self.external_declarations.get(&symbol)
+    }
+
+    pub fn declaration_origin(&self, symbol: SymbolId) -> Option<&MountedSymbolProvenance> {
+        self.external_declaration(symbol).or_else(|| {
+            self.resolved()
+                .symbol(symbol)
+                .and_then(|resolved| resolved.mounted_from.as_ref())
+        })
+    }
 }
 
 #[cfg(test)]
@@ -1404,6 +1704,7 @@ mod tests {
         let identity = package_identity("demo");
         let workspace = TypedWorkspace::new(
             TypecheckCapabilityModel::Core,
+            fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
             identity.clone(),
             BTreeMap::new(),
         );

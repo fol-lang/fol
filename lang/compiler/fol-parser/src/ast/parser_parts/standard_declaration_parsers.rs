@@ -161,7 +161,9 @@ impl AstParser {
         };
 
         Ok(AstNode::StdDecl {
-            syntax_id: self.record_syntax_origin(&std_token),
+            // The NAME token, not the `std` keyword: the symbol origin is derived
+            // from this id, and tooling locates a declaration by its name.
+            syntax_id: self.record_syntax_origin(&name_token),
             options,
             name,
             generics,
@@ -201,9 +203,7 @@ impl AstParser {
 
             if matches!(
                 token.key(),
-                KEYWORD::Keyword(BUILDIN::Fun)
-                    | KEYWORD::Keyword(BUILDIN::Log)
-                    | KEYWORD::Keyword(BUILDIN::Pro)
+                KEYWORD::Keyword(BUILDIN::Fun) | KEYWORD::Keyword(BUILDIN::Pro)
             ) {
                 let member_anchor = self.peek_standard_member_anchor_token(tokens);
                 let member = self.parse_standard_requirement_signature(tokens)?;
@@ -212,6 +212,12 @@ impl AstParser {
                 if !seen_members.insert(self.standard_member_comparison_key(&member)) {
                     return Err(self.duplicate_standard_member_error(member_anchor, &token, &key));
                 }
+                body.push(member);
+                continue;
+            }
+
+            if matches!(token.key(), KEYWORD::Keyword(BUILDIN::Thm)) {
+                let member = self.parse_standard_law_member(tokens, &token, &mut seen_members)?;
                 body.push(member);
                 continue;
             }
@@ -265,7 +271,7 @@ impl AstParser {
 
             return Err(ParseError::from_token(
                 &token,
-                "Protocol standards currently support only routine, alias, type, and constant declarations"
+                "Protocol standards currently support only routine, law, alias, type, and constant declarations"
                     .to_string(),
             ));
         }
@@ -382,9 +388,7 @@ impl AstParser {
 
             if matches!(
                 token.key(),
-                KEYWORD::Keyword(BUILDIN::Fun)
-                    | KEYWORD::Keyword(BUILDIN::Log)
-                    | KEYWORD::Keyword(BUILDIN::Pro)
+                KEYWORD::Keyword(BUILDIN::Fun) | KEYWORD::Keyword(BUILDIN::Pro)
             ) {
                 let member_anchor = self.peek_standard_member_anchor_token(tokens);
                 let member = self.parse_standard_requirement_signature(tokens)?;
@@ -444,9 +448,15 @@ impl AstParser {
                 continue;
             }
 
+            if matches!(token.key(), KEYWORD::Keyword(BUILDIN::Thm)) {
+                let member = self.parse_standard_law_member(tokens, &token, &mut seen_members)?;
+                body.push(member);
+                continue;
+            }
+
             return Err(ParseError::from_token(
                 &token,
-                "Blueprint standards currently support only field, routine, alias, and type declarations"
+                "Blueprint standards currently support only field, routine, law, alias, and type declarations"
                     .to_string(),
             ));
         }
@@ -491,9 +501,7 @@ impl AstParser {
 
             if matches!(
                 token.key(),
-                KEYWORD::Keyword(BUILDIN::Fun)
-                    | KEYWORD::Keyword(BUILDIN::Log)
-                    | KEYWORD::Keyword(BUILDIN::Pro)
+                KEYWORD::Keyword(BUILDIN::Fun) | KEYWORD::Keyword(BUILDIN::Pro)
             ) {
                 let member_anchor = self.peek_standard_member_anchor_token(tokens);
                 let member = self.parse_standard_requirement_signature(tokens)?;
@@ -607,9 +615,15 @@ impl AstParser {
                 continue;
             }
 
+            if matches!(token.key(), KEYWORD::Keyword(BUILDIN::Thm)) {
+                let member = self.parse_standard_law_member(tokens, &token, &mut seen_members)?;
+                body.push(member);
+                continue;
+            }
+
             return Err(ParseError::from_token(
                 &token,
-                "Extended standards currently support only routine, field, alias, and type declarations"
+                "Extended standards currently support only routine, field, law, alias, and type declarations"
                     .to_string(),
             ));
         }
@@ -638,12 +652,6 @@ impl AstParser {
                 ..
             }
             | AstNode::ProDecl {
-                generics,
-                receiver_type,
-                captures,
-                ..
-            }
-            | AstNode::LogDecl {
                 generics,
                 receiver_type,
                 captures,
@@ -749,19 +757,6 @@ impl AstParser {
                 body,
                 inquiries,
             },
-            KEYWORD::Keyword(BUILDIN::Log) => AstNode::LogDecl {
-                syntax_id: self.record_syntax_origin(&routine_token),
-                options,
-                generics,
-                name,
-                receiver_type,
-                captures,
-                params,
-                return_type,
-                error_type,
-                body,
-                inquiries,
-            },
             _ => AstNode::FunDecl {
                 syntax_id: self.record_syntax_origin(&routine_token),
                 options,
@@ -778,13 +773,28 @@ impl AstParser {
         })
     }
 
+    /// A `thm` law member, its `;`, and its duplicate check.
+    fn parse_standard_law_member(
+        &self,
+        tokens: &mut fol_lexer::lexer::stage3::Elements,
+        token: &fol_lexer::lexer::stage3::element::Element,
+        seen_members: &mut HashSet<String>,
+    ) -> Result<AstNode, ParseError> {
+        let member = self.parse_standard_law(tokens)?;
+        self.consume_required_semicolon(tokens)?;
+        let key = self.standard_member_key(&member);
+        if !seen_members.insert(self.standard_member_comparison_key(&member)) {
+            return Err(self.duplicate_standard_member_error(None, token, &key));
+        }
+        Ok(member)
+    }
+
     fn standard_member_key(&self, node: &AstNode) -> String {
         match node {
-            AstNode::FunDecl { name, params, .. }
-            | AstNode::LogDecl { name, params, .. }
-            | AstNode::ProDecl { name, params, .. } => {
+            AstNode::FunDecl { name, params, .. } | AstNode::ProDecl { name, params, .. } => {
                 format!("{}#{}", name, params.len())
             }
+            AstNode::ThmDecl { name, .. } => name.clone(),
             AstNode::AliasDecl { name, .. } => name.clone(),
             AstNode::TypeDecl { name, .. } => name.clone(),
             AstNode::VarDecl { name, .. } | AstNode::LabDecl { name, .. } => name.clone(),
@@ -794,15 +804,14 @@ impl AstParser {
 
     fn standard_member_comparison_key(&self, node: &AstNode) -> String {
         match node {
-            AstNode::FunDecl { name, params, .. }
-            | AstNode::LogDecl { name, params, .. }
-            | AstNode::ProDecl { name, params, .. } => {
+            AstNode::FunDecl { name, params, .. } | AstNode::ProDecl { name, params, .. } => {
                 format!(
                     "routine#{}#{}",
                     canonical_identifier_key(name),
                     params.len()
                 )
             }
+            AstNode::ThmDecl { name, .. } => format!("law#{}", canonical_identifier_key(name)),
             AstNode::AliasDecl { name, .. } => format!("alias#{}", canonical_identifier_key(name)),
             AstNode::TypeDecl { name, .. } => format!("type#{}", canonical_identifier_key(name)),
             AstNode::VarDecl { name, .. } | AstNode::LabDecl { name, .. } => {
@@ -868,9 +877,7 @@ impl AstParser {
                 )?;
                 self.find_named_label_in_window(&significant, index)
             }
-            KEYWORD::Keyword(BUILDIN::Fun)
-            | KEYWORD::Keyword(BUILDIN::Log)
-            | KEYWORD::Keyword(BUILDIN::Pro) => {
+            KEYWORD::Keyword(BUILDIN::Fun) | KEYWORD::Keyword(BUILDIN::Pro) => {
                 index += 1;
                 index = self.skip_balanced_window(
                     &significant,

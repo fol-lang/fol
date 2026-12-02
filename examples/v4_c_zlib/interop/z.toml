@@ -1,0 +1,38 @@
+version = 1
+
+[routine.crc32]
+error = "infallible"
+buffer = "buf"
+buffer_length = "len"
+
+[routine.adler32]
+error = "infallible"
+buffer = "buf"
+buffer_length = "len"
+
+# `compress(dest, &destLen, source, sourceLen)`: `destLen` enters holding the
+# room in `dest` and comes back holding how much was written, and the result is
+# a status. The written count is the success value.
+[routine.compress]
+error = "status"
+status_ok = [0]
+status_error = [-2, -4, -5]
+out = "destLen"
+written_buffer = "dest"
+written_length = "destLen"
+written_length_in = "capacity"
+written_capacity = 1
+buffer = "source"
+buffer_length = "sourceLen"
+
+[routine.uncompress]
+error = "status"
+status_ok = [0]
+status_error = [-2, -3, -4, -5]
+out = "destLen"
+written_buffer = "dest"
+written_length = "destLen"
+written_length_in = "capacity"
+written_capacity = 1
+buffer = "source"
+buffer_length = "sourceLen"

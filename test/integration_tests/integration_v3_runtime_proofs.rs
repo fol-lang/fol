@@ -8,6 +8,48 @@ struct TimedOutput {
     timed_out: bool,
 }
 
+#[test]
+fn process_pipes_compile_and_preserve_binary_data() {
+    let source = r#"
+use std: pkg = {"std"};
+pro[] main(): int = {
+    var input: vec[int] = std::fs::pipe();
+    var link: vec[int] = .pipe_open();
+    var output: vec[int] = .pipe_open();
+    var args: vec[str] = {};
+    var first_streams: vec[int] = { input[0], link[1], 0 - 1 };
+    var second_streams: vec[int] = { link[0], output[1], 0 - 1 };
+    var first: int = std::os::spawn_io("cat", args, first_streams);
+    var second: int = .child_spawn_io("cat", args, second_streams);
+    assert first > 0 and second > 0 and first != second;
+    .file_close(input[0]); .file_close(link[0]); .file_close(link[1]); .file_close(output[1]);
+    var bytes: vec[int] = { 0, 255, 206, 187, 10 };
+    assert .file_write(input[1], bytes) == 5;
+    assert .file_close(input[1]) == 0;
+    var[mut] result: vec[int] = {};
+    var[mut] reading: bol = true;
+    loop (reading) {
+        var part: vec[int] = .file_read(output[0], 3);
+        assert .os_error_kind() == 0;
+        if (.len(part) == 0) { reading = false; } else {
+            each (value in part) { result.push(value); };
+        };
+    };
+    assert .len(result) == 5;
+    assert result[0] == 0 and result[1] == 255 and result[2] == 206 and result[3] == 187 and result[4] == 10;
+    assert .child_wait(first) == 0 and .child_wait(second) == 0;
+    assert .file_close(output[0]) == 0;
+    var invalid: vec[int] = { 0 - 2, 0, 0 };
+    assert .child_spawn_io("cat", args, invalid) == 0 - 1;
+    assert .os_error_kind() == 13;
+    .write("pipes-ok\n");
+    return 0;
+};
+"#;
+    let root = write_hosted_app("process_pipes_compile", source);
+    assert_successful_stdout(&root, "pipes-ok\n");
+}
+
 fn strip_ansi(value: &str) -> String {
     let mut stripped = String::with_capacity(value.len());
     let mut chars = value.chars().peekable();
@@ -26,6 +68,117 @@ fn strip_ansi(value: &str) -> String {
     }
 
     stripped
+}
+
+#[test]
+fn string_byte_observation_preserves_order_and_large_scans() {
+    let source = r#"
+use std: pkg = {"std"};
+pro text(): str = { .write("text\n"); return "aλ"; };
+pro index(): int = { .write("index\n"); return 1; };
+pro[] main(): int = {
+    assert .str_byte(text(), index()) == 206;
+    assert .str_byte("aλ", 2) == 187;
+    assert .str_byte("aλ", 3) == 0 - 1;
+    assert .str_byte("aλ", 0 - 1) == 0 - 1;
+    assert std::hash::fnv1a("hello") == 1335831723;
+    var[mut] data: str = "a";
+    var[mut] i: int = 0;
+    loop (i < 20) { data = data + data; i = i + 1; };
+    var[mut] sum: int = 0;
+    i = 0;
+    loop (i < .len(data)) { sum = sum + .str_byte(data, i); i = i + 1; };
+    assert sum == 101711872;
+    assert .len(data) == 1048576;
+    .write("byte-scan-ok\n");
+    return 0;
+};
+"#;
+    let root = write_hosted_app("string_byte_observation", source);
+    assert_successful_stdout(&root, "text\nindex\nbyte-scan-ok\n");
+}
+
+#[test]
+fn mutex_scope_survives_branches_at_runtime() {
+    let source = r#"
+use std: pkg = {"std"};
+typ State: rec = { value: int; };
+pro work(state: mux[State], flag: bol): int = {
+    state.lock();
+    state.value = 1;
+    if (flag) { state.value = state.value + 2; } else { state.value = state.value + 3; };
+    if (flag) { };
+    var n: int = when(flag) { is true -> 4; * -> 5; };
+    state.value = state.value + n;
+    when(flag) { case(true) { state.value = state.value + 10; } * { } };
+    state.unlock();
+    var[mut,bor] guard: State = ([bor]state).lock();
+    if (flag) { guard.value = guard.value + 1; };
+    var result: int = guard.value;
+    [end]guard;
+    return result;
+};
+pro local(state: mux[State], flag: bol): int = {
+    if (flag) { state.lock(); state.value = 11; } else { state.lock(); state.value = 22; };
+    state.lock();
+    var result: int = state.value;
+    state.unlock();
+    return result;
+};
+pro[] main(): int = {
+    assert work({ value = 0 }, true) == 18;
+    assert work({ value = 0 }, false) == 9;
+    assert local({ value = 0 }, true) == 11;
+    assert local({ value = 0 }, false) == 22;
+    .write("mutex-scopes-ok\n");
+    return 0;
+};
+"#;
+    let root = write_hosted_app("mutex_scopes", source);
+    assert_successful_stdout(&root, "mutex-scopes-ok\n");
+}
+
+#[test]
+fn core_bitwise_runtime_needs_no_hosted_dependency() {
+    let source = r#"
+fun[] main(): int = {
+    assert .bit_and(240, 60) == 48;
+    assert .bit_or(240, 60) == 252;
+    assert .bit_xor(240, 60) == 204;
+    assert .bit_not(0) == -1;
+    assert .shl(1, 63) == -9223372036854775808;
+    assert .shr(-8, 2) == -2;
+    assert .rotl(1, -1) == -9223372036854775808;
+    assert .rotr(-9223372036854775808, 63) == 1;
+    assert .pop_count(-1) == 64;
+    assert .clz(0) == 64;
+    assert .ctz(0) == 64;
+    return 0;
+};
+"#;
+    for model in ["core", "memo"] {
+        let root = write_hosted_app(&format!("core_bitwise_{model}"), source);
+        let build_path = root.join("build.fol");
+        let build_source = std::fs::read_to_string(&build_path).unwrap();
+        let build_source = build_source
+            .lines()
+            .filter(|line| !line.contains("build.add_dep"))
+            .collect::<Vec<_>>()
+            .join("\n")
+            .replace("fol_model = \"memo\"", &format!("fol_model = \"{model}\""));
+        std::fs::write(build_path, build_source).unwrap();
+        let build = assert_build_succeeds(&root);
+        let binary = built_binary_path(&build);
+        let run = run_with_timeout(&binary, Duration::from_secs(5));
+        assert!(!run.timed_out);
+        assert!(
+            run.output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&run.output.stderr)
+        );
+        assert!(run.output.stdout.is_empty());
+        assert!(run.output.stderr.is_empty());
+    }
 }
 
 fn write_hosted_app(name: &str, source: &str) -> crate::fixture::TempFixture {
@@ -208,7 +361,7 @@ fn unawaited_eventual_is_joined_at_process_exit() {
         "fun[] fail_after_main(): int = {\n\
              \x20   panic(\"unawaited eventual joined\");\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var pending = fail_after_main() | async;\n\
              \x20   return 0;\n\
              };\n",
@@ -235,7 +388,7 @@ fn blocking_select_completes_when_every_channel_is_closed() {
     let root = write_hosted_app(
         "v3_select_all_closed",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var closed: chn[int];\n\
              \x20   var[mut] observed: int = 42;\n\
              \x20   select {\n\
@@ -249,11 +402,35 @@ fn blocking_select_completes_when_every_channel_is_closed() {
 }
 
 #[test]
+fn loop_local_channel_endpoints_are_fresh_in_the_built_program() {
+    let root = write_hosted_app(
+        "v3_loop_local_channel_endpoints",
+        "use std: pkg = {\"std\"};\n\
+             pro[] main(): int = {\n\
+                 var[mut] n: int = 0;\n\
+                 var[mut] result: int = 0;\n\
+                 loop(n < 3) {\n\
+                     var inbox: chn[int];\n\
+                     var sender: chn[tx, int] = inbox[tx];\n\
+                     var receiver: chn[rx, int] = inbox[rx];\n\
+                     var sent: err[int] = n + 4 | sender;\n\
+                     when (sent) { on (unsent) { return 1; } * {} };\n\
+                     result = result * 10 + receiver[rx][];\n\
+                     n = n + 1;\n\
+                 };\n\
+                 return std::io::echo_int(result);\n\
+             };\n",
+    );
+    assert_successful_stdout(&root, "456\n");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
 fn simultaneously_ready_select_arms_prefer_source_order() {
     let root = write_hosted_app(
         "v3_select_source_order",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var first: chn[int];\n\
              \x20   var second: chn[int];\n\
              \x20   var sent_first: err[int] = 19 | first[tx];\n\
@@ -271,11 +448,122 @@ fn simultaneously_ready_select_arms_prefer_source_order() {
 }
 
 #[test]
+fn select_preserves_nested_and_sibling_branch_scopes() {
+    let root = write_hosted_app(
+        "v3_select_nested_scopes",
+        r#"
+use std: pkg = {"std"};
+pro[] main(): int = {
+    var first: chn[int];
+    var second: chn[int];
+    var empty: chn[int];
+    var sent_first: err[int] = 19 | first[tx];
+    var sent_second: err[int] = 23 | second[tx];
+    var[mut] seen: int = 0;
+    loop (seen == 0) {
+        if (seen == 0) {
+            select {
+                when first as value { seen = value; }
+                * { seen = 1; }
+            };
+            select {
+                when second as value { seen = seen + value; }
+                * { seen = 2; }
+            };
+            select {
+                when empty as value { seen = value; }
+                * {
+                    var extra: int = 3;
+                    seen = seen + extra;
+                }
+            };
+        };
+    };
+    return std::io::echo_int(seen);
+};
+"#,
+    );
+    assert_successful_stdout(&root, "45\n");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn sender_in_nested_records_keeps_transport_without_rust_comparison_derives() {
+    let root = write_hosted_app(
+        "v3_nested_sender_record",
+        r#"
+use std: pkg = {"std"};
+typ Mailbox: rec = {outbox: chn[tx,int]};
+typ Connection: rec = {tag: str, mailbox: Mailbox};
+
+pro[] main(): int = {
+    var channel: chn[int];
+    var sender: chn[tx,int] = channel[tx];
+    var model: Connection = {tag = "test", mailbox = {outbox = [mov]sender}};
+    var wire: chn[tx,int] = [cln]model.mailbox.outbox;
+    var sent: err[int] = 42 | wire;
+    when (sent) { on (unsent) { return 65; } * {} };
+    var[mut] observed: int = 0;
+    select { when channel as value { observed = value; } * {} };
+    assert observed == 42;
+    .write("nested-sender-ok\n");
+    return 0;
+};
+"#,
+    );
+    assert_successful_stdout(&root, "nested-sender-ok\n");
+}
+
+#[test]
+fn projected_receiver_borrows_mutate_the_original_place() {
+    let root = write_hosted_app(
+        "v3_projected_receiver",
+        r#"
+use std: pkg = {"std"};
+typ Counter: rec = {count: int};
+typ Holder: rec = {slot: Counter, amount: int};
+typ Tree: rec = {leaf: Holder};
+
+pro (Counter[mut,bor])set(value: int): non = {
+    self.count = value;
+    return;
+};
+pro (Counter[mut,bor])add(value: int): int = {
+    self.count = self.count + value;
+    return self.count;
+};
+fun (Counter[bor])get(): int = { return self.count; };
+
+pro (Tree[mut,bor])advance(): int = {
+    self.leaf.slot.set(self.leaf.amount);
+    return self.leaf.slot.add(self.leaf.slot.get());
+};
+
+pro[] main(): int = {
+    var[mut] direct: Counter = {count = 1};
+    var[mut] owner: Tree = {leaf = {slot = {count = 1}, amount = 4}};
+    direct.set(9);
+    assert direct.count == 9;
+    assert owner.advance() == 8;
+    assert owner.leaf.slot.count == 8;
+    var[mut,bor] field: Counter = [mut,bor]owner.leaf.slot;
+    field.set(12);
+    [end]field;
+    assert owner.leaf.slot.get() == 12;
+    .write("projected-receiver-ok\n");
+    return 0;
+};
+"#,
+    );
+    assert_successful_stdout(&root, "projected-receiver-ok\n");
+}
+
+#[test]
 fn move_only_pointer_payload_crosses_a_channel() {
     let root = write_hosted_app(
         "v3_channel_move_only_payload",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var seed: int = 42;\n\
              \x20   var pointer: ptr[int] = [ref]seed;\n\
              \x20   var channel: chn[ptr[int]];\n\
@@ -293,12 +581,12 @@ fn move_only_pointer_result_crosses_an_eventual() {
     let root = write_hosted_app(
         "v3_eventual_move_only_result",
         "use std: pkg = {\"std\"};\n\
-             fun[] make_pointer(value: int): ptr[int] = {\n\
+             pro[] make_pointer(value: int): ptr[int] = {\n\
              \x20   var copy: int = value;\n\
              \x20   var pointer: ptr[int] = [ref]copy;\n\
              \x20   return [mov]pointer;\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var pending = make_pointer(42) | async;\n\
              \x20   var received: ptr[int] = pending | await;\n\
              \x20   return std::io::echo_int([drf]received);\n\
@@ -319,7 +607,7 @@ fn global_constants_read_their_declared_initializers() {
              typ Counter: rec = { total: int };\n\
              con LIMIT: int = 4;\n\
              con BASE: Counter = { total = 9 };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   std::io::echo_int(LIMIT);\n\
              \x20   return std::io::echo_int([cpy]BASE.total);\n\
              };\n",
@@ -335,7 +623,7 @@ fn destructuring_binds_positional_elements() {
     let root = write_hosted_app(
         "v3_destructuring",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var first, second = { 7, 8 };\n\
              \x20   std::io::echo_int(first * 10 + second);\n\
              \x20   var xs: vec[int] = { 5, 6, 7 };\n\
@@ -360,7 +648,7 @@ fn entry_members_resolve_through_dot_access() {
              \x20   con RED: int = 2,\n\
              \x20   con BLUE: int = 5,\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   std::io::echo_int(Color.RED);\n\
              \x20   var red: int = Color.RED;\n\
              \x20   var blue: int = Color.BLUE;\n\
@@ -380,7 +668,7 @@ fn whole_reassignment_restores_a_partially_moved_binding() {
         "v3_partial_move_restore",
         "use std: pkg = {\"std\"};\n\
              typ Pair: rec = { a: str, b: int };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var pair: Pair = { a = \"x\", b = 1 };\n\
              \x20   var taken: str = [mov]pair.a;\n\
              \x20   std::io::echo_int(pair.b);\n\
@@ -404,7 +692,7 @@ fn if_statements_branch_on_the_condition_value() {
     let root = write_hosted_app(
         "v3_if_branching",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var x: int = 1;\n\
              \x20   if (x > 3) {\n\
              \x20       std::io::echo_int(99);\n\
@@ -439,11 +727,11 @@ fn move_capture_carries_an_owned_pointer_into_a_spawned_task() {
     let root = write_hosted_app(
         "v3_spawn_move_capture",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var seed: int = 7;\n\
              \x20   var pointer: ptr[int] = [ref]seed;\n\
              \x20   var channel: chn[int];\n\
-             \x20   [>]fun()[pointer[mov], channel[tx]] = {\n\
+             \x20   [>]pro()[pointer[mov], channel[tx]] = {\n\
              \x20       var sent: err[int] = [drf]pointer | channel[tx];\n\
              \x20   };\n\
              \x20   var received: opt[int] = channel[rx];\n\
@@ -463,10 +751,10 @@ fn copy_capture_duplicates_a_value_into_a_task_and_keeps_the_source_live() {
     let root = write_hosted_app(
         "v3_spawn_copy_capture",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var amount: int = 9;\n\
              \x20   var channel: chn[int];\n\
-             \x20   [>]fun()[amount[cpy], channel[tx]] = {\n\
+             \x20   [>]pro()[amount[cpy], channel[tx]] = {\n\
              \x20       var sent: err[int] = amount | channel[tx];\n\
              \x20   };\n\
              \x20   var received: opt[int] = channel[rx];\n\
@@ -491,10 +779,10 @@ fn clone_capture_duplicates_a_clonable_record_and_keeps_the_source_live() {
              \x20   value: int,\n\
              \x20   tag: str\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var item: Item = { value = 9, tag = \"hi\" };\n\
              \x20   var channel: chn[int];\n\
-             \x20   [>]fun()[item[cln], channel[tx]] = {\n\
+             \x20   [>]pro()[item[cln], channel[tx]] = {\n\
              \x20       var sent: err[int] = item.value | channel[tx];\n\
              \x20   };\n\
              \x20   var received: opt[int] = channel[rx];\n\
@@ -516,17 +804,17 @@ fn mux_wrap_transfers_the_owner_into_one_mutex() {
         "v3_mux_wrap_transfer",
         "use std: pkg = {\"std\"};\n\
              typ Counter: rec = { value: int };\n\
-             fun[] coordinate(counter: mux[Counter]): int = {\n\
+             pro[] coordinate(counter: mux[Counter]): int = {\n\
              \x20   [>]bump(counter);\n\
              \x20   [>]bump(counter);\n\
              \x20   return 0;\n\
              };\n\
-             fun[] bump(counter: mux[Counter]): int = {\n\
+             pro[] bump(counter: mux[Counter]): int = {\n\
              \x20   counter.lock();\n\
              \x20   counter.value = counter.value + 1;\n\
              \x20   return std::io::echo_int(counter.value);\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var counter: Counter = { value = 0 };\n\
              \x20   coordinate([mov]counter);\n\
              \x20   return 0;\n\
@@ -547,7 +835,7 @@ fn captured_closures_are_callable_inside_closure_bodies() {
     let root = write_hosted_app(
         "v3_closure_captures_closure",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var base: int = 3;\n\
              \x20   var inner: {fun (): int} = fun()[base[cpy]]: int = { return base; };\n\
              \x20   var outer: {fun (): int} = fun()[inner[mov]]: int = { return inner() + 1; };\n\
@@ -579,7 +867,7 @@ fn else_less_if_guards_fall_through_and_terminate() {
              \x20   }\n\
              \x20   return 8;\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   std::io::echo_int(pick(1));\n\
              \x20   std::io::echo_int(pick(0));\n\
              \x20   std::io::echo_int(risky(1) || 3);\n\
@@ -598,7 +886,7 @@ fn integer_division_faults_present_as_fol_runtime_faults() {
     let root = write_hosted_app(
         "v3_div_zero_fault",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var a: int = 10;\n\
              \x20   var b: int = 0;\n\
              \x20   return std::io::echo_int(a / b);\n\
@@ -631,10 +919,10 @@ fn lifetime_spelled_eventuals_flow_through_signatures_and_await() {
              fun forward(L: lif)(pending: evt[L, int]): evt[L, int] = {\n\
              \x20   return [mov]pending;\n\
              };\n\
-             fun consume(L: lif)(pending: evt[L, int]): int = {\n\
+             pro consume(L: lif)(pending: evt[L, int]): int = {\n\
              \x20   return pending | await;\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var pending: evt[int] = work(40) | async;\n\
              \x20   var routed: evt[int] = forward([mov]pending);\n\
              \x20   return std::io::echo_int(consume([mov]routed) + 1);\n\
@@ -652,7 +940,7 @@ fn terminal_primitives_write_convert_and_keep_time() {
     let root = write_hosted_app(
         "v3_terminal_primitives",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var left: str = std::io::write(\"4\");\n\
              \x20   var right: str = std::io::write(\"2\\n\");\n\
              \x20   var rendered: str = std::fmt::int_to_str(-137);\n\
@@ -677,7 +965,7 @@ fn string_primitives_slice_index_and_absorb_chars() {
     let root = write_hosted_app(
         "v3_string_primitives",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var text: str = \"hello world\";\n\
              \x20   var head: str = std::strn::sub(text, 0, 5);\n\
              \x20   var echoed: str = std::io::echo_str(head + \"!\");\n\
@@ -701,7 +989,7 @@ fn env_and_shell_hooks_read_the_host() {
     let root = write_hosted_app(
         "v3_env_shell",
         "use std: pkg = {\"std\"};\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var missing: str = std::os::env(\"FOL_DEFINITELY_UNSET_VAR\");\n\
              \x20   std::io::echo_int(.len(missing));\n\
              \x20   var home: str = std::os::env(\"HOME\");\n\
@@ -728,7 +1016,7 @@ fn filesystem_hooks_list_and_read() {
         "v3_fs_hooks",
         &("use std: pkg = {\"std\"};\n".to_string()
             + &format!(
-                "fun[] main(): int = {{\n\
+                "pro[] main(): int = {{\n\
              \x20   var entries: str = std::fs::dir_list(\"{dir}\");\n\
              \x20   var shown: str = std::io::echo_str(entries);\n\
              \x20   var source: str = std::fs::read_file(\"{dir}/note.txt\");\n\
@@ -756,7 +1044,7 @@ fn cli_run_hands_the_terminal_to_the_program_it_launches() {
         "v3_run_stdin_forwarding",
         "use std: pkg = {\"std\"};\n\
          \n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
          \x20   var key: int = std::io::read_key();\n\
          \x20   std::io::echo_int(key);\n\
          \x20   return 0;\n\
@@ -809,7 +1097,7 @@ fn string_number_and_write_hooks_back_real_cli_work() {
         "v3_cli_hooks",
         &("use std: pkg = {\"std\"};\n".to_string()
             + &format!(
-                "fun[] main(): int = {{\n\
+                "pro[] main(): int = {{\n\
              \x20   std::io::echo_int(std::strn::find(\"hello world\", \"world\"));\n\
              \x20   std::io::echo_int(std::strn::find(\"hello\", \"absent\"));\n\
              \x20   std::io::echo_str(std::strn::replace(\"a-b-c\", \"-\", \"+\"));\n\
@@ -837,7 +1125,7 @@ fn command_line_arguments_reach_the_program() {
         "v3_argv_hooks",
         "use std: pkg = {\"std\"};\n\
          \n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
          \x20   std::io::echo_int(std::os::arg_count());\n\
          \x20   std::io::echo_str(std::os::arg(0));\n\
          \x20   std::io::echo_str(std::os::arg(1));\n\
@@ -866,7 +1154,7 @@ fn standard_error_stays_separate_from_standard_output() {
         "v3_stderr_hook",
         "use std: pkg = {\"std\"};\n\
          \n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
          \x20   std::io::echo_str(\"out\");\n\
          \x20   std::io::write_err(\"err\");\n\
          \x20   return 0;\n\
@@ -923,7 +1211,7 @@ fn deferred_blocks_run_inside_when_and_select_arms() {
          \x20   return;\n\
          };\n\
          \n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
          \x20   guarded(true);\n\
          \x20   std::io::echo_str(\"--\");\n\
          \x20   guarded(false);\n\
@@ -947,21 +1235,21 @@ fn mux_guard_binding_reads_a_non_record_payload_through_the_lock() {
         "v3_mux_guard_scalar_payload",
         "use std: pkg = {\"std\"};\n\
              typ Counter: rec = { n: int };\n\
-             fun[] peek_int(state: mux[int]): int = {\n\
+             pro[] peek_int(state: mux[int]): int = {\n\
              \x20   var[mut, bor] guard: int = ([bor]state).lock();\n\
              \x20   return std::io::echo_int(guard + guard);\n\
              };\n\
-             fun[] peek_str(state: mux[str]): int = {\n\
+             pro[] peek_str(state: mux[str]): int = {\n\
              \x20   var[bor] guard: str = ([bor]state).lock();\n\
              \x20   std::io::echo_str(guard + \"!\");\n\
              \x20   return 0;\n\
              };\n\
-             fun[] peek_rec(state: mux[Counter]): int = {\n\
+             pro[] peek_rec(state: mux[Counter]): int = {\n\
              \x20   var[mut, bor] guard: Counter = ([bor]state).lock();\n\
              \x20   guard.n = guard.n + 1;\n\
              \x20   return std::io::echo_int(guard.n);\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var v: int = 41;\n\
              \x20   var s: str = \"guarded\";\n\
              \x20   var c: Counter = { n = 7 };\n\
@@ -993,7 +1281,7 @@ fn borrowed_scalars_read_by_value_at_operators() {
              fun[] shout(text: str[bor]): str = {\n\
              \x20   return text + \"!\";\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var v: int = 41;\n\
              \x20   var t: str = \"hi\";\n\
              \x20   std::io::echo_int(bump([bor]v));\n\
@@ -1017,7 +1305,7 @@ fn aggregates_holding_routine_values_build_and_run() {
         "v3_routine_value_aggregates",
         "use std: pkg = {\"std\"};\n\
              typ Boxx: rec = { tag: str, f: {fun (n: int): int} };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
              \x20   var hooks: vec[{fun (n: int): int}];\n\
              \x20   var pending: seq[{fun (n: int): int}];\n\
              \x20   var b: Boxx = { tag = \"hi\", f = fun(n: int)[]: int = { return n + 1; } };\n\
@@ -1027,7 +1315,10 @@ fn aggregates_holding_routine_values_build_and_run() {
              \x20   return std::io::echo_int(.len(hooks) + .len(pending) + .len(slots));\n\
              };\n",
     );
-    assert_successful_stdout(&root, "Boxx { f: <routine>, tag: hi }\n1\n");
+    // Declared `{ tag, f }`, and that is the order it prints: M4 made record
+    // field order follow the source rather than the alphabet, because field
+    // order decides every C struct offset.
+    assert_successful_stdout(&root, "Boxx { tag: hi, f: <routine> }\n1\n");
     std::fs::remove_dir_all(root).ok();
 }
 
@@ -1050,7 +1341,7 @@ fn higher_order_generic_routines_can_be_called() {
          \x20   return f();\n\
          };\n\
          \n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
          \x20   var g: {fun (): int} = [mov]seven;\n\
          \x20   std::io::echo_int(apply([mov]g));\n\
          \x20   return 0;\n\
@@ -1067,7 +1358,7 @@ fn json_mode_keeps_stdout_parseable_when_the_program_prints() {
         "v3_json_run_stream",
         "use std: pkg = {\"std\"};\n\
          \n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
          \x20   std::io::echo_int(41);\n\
          \x20   return 0;\n\
          };\n",
@@ -1091,4 +1382,363 @@ fn json_mode_keeps_stdout_parseable_when_the_program_prints() {
         String::from_utf8_lossy(&output.stderr).contains("41"),
         "the program's output must not be discarded"
     );
+}
+
+#[test]
+fn fin_values_held_in_record_fields_are_finalized_through_their_owner() {
+    // Containment used to be rejected outright, because finalization was
+    // registered only for a value a binding named directly. A field path names
+    // it just as well, so the holder now finalizes what it owns -- and moving
+    // the holder hands that duty to the receiving routine rather than running
+    // it twice or not at all.
+    let root = write_hosted_app(
+        "v3_fin_record_field",
+        "use std: pkg = {\"std\"};\n\
+         \n\
+         typ File()(fin): rec = { descriptor: int };\n\
+         \n\
+         pro (File)finalize(): non = {\n\
+         \x20   var shown: int = std::io::echo_int(self.descriptor);\n\
+         \x20   return;\n\
+         };\n\
+         \n\
+         typ Pair: rec = { left: File, right: File, tag: int };\n\
+         \n\
+         pro[] consume(taken: Pair): non = {\n\
+         \x20   var shown: int = std::io::echo_int(taken.tag);\n\
+         \x20   return;\n\
+         };\n\
+         \n\
+         pro[] main(): int = {\n\
+         \x20   var pair: Pair = { left = { descriptor = 1 }, right = { descriptor = 2 }, tag = 9 };\n\
+         \x20   consume([mov]pair);\n\
+         \x20   var held: Pair = { left = { descriptor = 3 }, right = { descriptor = 4 }, tag = 8 };\n\
+         \x20   var shown: int = std::io::echo_int(held.tag);\n\
+         \x20   return 0;\n\
+         };\n",
+    );
+    // The moved holder is released by the callee (2, 1); main's own holder at
+    // its scope exit (4, 3). Reverse field order in both, per V3_MEM 6.2.
+    assert_successful_stdout(&root, "9\n2\n1\n8\n4\n3\n");
+}
+
+#[test]
+fn fin_values_held_in_containers_are_finalized_at_scope_exit() {
+    // A container holds a runtime number of values, so releasing them needs
+    // iteration rather than a named call -- the reason this was rejected
+    // outright until the IR grew a scope-exit finalize-each instruction.
+    let root = write_hosted_app(
+        "v3_fin_container",
+        "use std: pkg = {\"std\"};\n\
+         \n\
+         typ File()(fin): rec = { descriptor: int };\n\
+         \n\
+         pro (File)finalize(): non = {\n\
+         \x20   var shown: int = std::io::echo_int(self.descriptor);\n\
+         \x20   return;\n\
+         };\n\
+         \n\
+         typ Bag: rec = { files: vec[File] };\n\
+         \n\
+         pro[] main(): int = {\n\
+         \x20   var pool: vec[File] = { { descriptor = 1 }, { descriptor = 2 } };\n\
+         \x20   var lookup: map[int, File] = {{7, { descriptor = 3 }}};\n\
+         \x20   var bag: Bag = { files = { { descriptor = 4 } } };\n\
+         \x20   std::io::echo_str(\"scope end\");\n\
+         \x20   return 0;\n\
+         };\n",
+    );
+    // Owners release in reverse declaration order; a container hands out its
+    // elements in order. The bag proves a container reached through a field
+    // path works too.
+    assert_successful_stdout(&root, "scope end\n4\n3\n1\n2\n");
+}
+
+#[test]
+fn and_or_do_not_evaluate_the_operand_they_do_not_need() {
+    // Both operands were lowered into locals before the operator ran, so
+    // `false and f()` still called `f` -- which breaks the guard idiom the
+    // operators exist for (`p != nil and p.field > 0`).
+    let root = write_hosted_app(
+        "v3_short_circuit",
+        "use std: pkg = {\"std\"};\n\
+         \n\
+         pro[] loud(tag: int, answer: bol): bol = {\n\
+         \x20   std::io::echo_int(tag);\n\
+         \x20   return answer;\n\
+         };\n\
+         \n\
+         pro[] main(): int = {\n\
+         \x20   std::io::echo_bool(false and true);\n\
+         \x20   std::io::echo_bool(true and false);\n\
+         \x20   std::io::echo_bool(false or true);\n\
+         \x20   var a: bol = loud(1, false) and loud(2, true);\n\
+         \x20   var b: bol = loud(3, true) or loud(4, false);\n\
+         \x20   var c: bol = loud(5, true) and loud(6, true);\n\
+         \x20   return 0;\n\
+         };\n",
+    );
+    // The skipped operands (2 and 4) never print; 5 and 6 both do, because
+    // there the right side still decides the answer.
+    assert_successful_stdout(&root, "false\nfalse\ntrue\n1\n3\n5\n6\n");
+}
+
+#[test]
+fn constrained_generic_dispatch_reaches_each_conformer_not_a_structural_twin() {
+    // Records interned structurally, so two declarations with the same field
+    // list collapsed to one lowered type -- and constraint dispatch, which
+    // matches a conformer by its receiver's lowered type, then called whichever
+    // one it found first. Alpha's method never ran, silently: no diagnostic,
+    // wrong answer. Distinct field names made the same program work, which is
+    // what pinned it to interning rather than to dispatch.
+    let root = write_hosted_app(
+        "v3_conformer_identity",
+        "use std: pkg = {\"std\"};\n\
+         \n\
+         std geometry: pro = {\n\
+         \x20   fun size(): int;\n\
+         };\n\
+         \n\
+         typ Alpha()(geometry): rec = { w: int };\n\
+         typ Beta()(geometry): rec = { w: int };\n\
+         \n\
+         fun (Alpha)size(): int = {\n\
+         \x20   return 111;\n\
+         };\n\
+         \n\
+         fun (Beta)size(): int = {\n\
+         \x20   return 222;\n\
+         };\n\
+         \n\
+         fun[] show(T: geometry)(part: T): int = {\n\
+         \x20   return part.size();\n\
+         };\n\
+         \n\
+         pro[] main(): int = {\n\
+         \x20   var a: Alpha = { w = 1 };\n\
+         \x20   var b: Beta = { w = 2 };\n\
+         \x20   std::io::echo_int(show([mov]a));\n\
+         \x20   std::io::echo_int(show([mov]b));\n\
+         \x20   return 0;\n\
+         };\n",
+    );
+    assert_successful_stdout(&root, "111\n222\n");
+}
+
+#[test]
+fn global_constants_accept_a_negated_number() {
+    // `-1` parses as a negation OVER a literal, not as a literal, so a global
+    // `con` refused it while the same text inside a routine was accepted. This
+    // runs rather than only typechecking, because the initializer is emitted
+    // straight into the generated Rust and a wrong sign there is silent.
+    let root = write_hosted_app(
+        "v3_negative_global_const",
+        "use std: pkg = {\"std\"};\n\
+         \n\
+         con MISSING: int = -1;\n\
+         con DEEPER: int = -2;\n\
+         con SCALE: flt = -1.5;\n\
+         con PRESENT: int = 7;\n\
+         \n\
+         pro[] main(): int = {\n\
+         \x20   std::io::echo_int(MISSING);\n\
+         \x20   std::io::echo_int(DEEPER);\n\
+         \x20   std::io::echo_int(PRESENT);\n\
+         \x20   std::io::echo_bool(SCALE < 0.0);\n\
+         \x20   return 0;\n\
+         };\n",
+    );
+    assert_successful_stdout(&root, "-1\n-2\n7\ntrue\n");
+}
+
+#[test]
+fn a_literal_argument_is_shaped_by_the_parameter_it_fills() {
+    // A one-character text literal is a `chr` on its own, and a container
+    // literal is an array, so both were rejected against a `str` or `vec`
+    // parameter -- while the same literal passed to a user routine was accepted.
+    //
+    // This RUNS rather than only typechecking. An earlier attempt made
+    // typecheck agree while lowering still emitted a Rust `char`, which no
+    // typecheck-only test could have caught.
+    let root = write_hosted_app(
+        "v3_literal_argument_shape",
+        "use std: pkg = {\"std\"};\n\
+         \n\
+         pro[] main(): int = {\n\
+         \x20   std::io::echo_str(.str_upper(\"a\"));\n\
+         \x20   std::io::echo_int(.str_find(\"banana\", \"n\"));\n\
+         \x20   std::io::echo_str(.str_from_bytes({104, 105}));\n\
+         \x20   std::io::echo_int(.len(.run_capture(\"echo\", {\"hi\"})));\n\
+         \x20   return 0;\n\
+         };\n",
+    );
+    assert_successful_stdout(&root, "A\n2\nhi\n3\n");
+}
+
+#[test]
+fn a_literal_operand_is_shaped_by_the_other_side_of_the_comparison() {
+    // `text == "a"` compared a `str` against a `chr` and was rejected, though
+    // `text + "a"` had always been accepted. Runs for the same reason as above:
+    // shaping it in typecheck alone emitted a `char` against a `FolStr`.
+    let root = write_hosted_app(
+        "v3_literal_operand_shape",
+        "use std: pkg = {\"std\"};\n\
+         \n\
+         pro[] main(): int = {\n\
+         \x20   var text: str = \"a\";\n\
+         \x20   var letter: chr = 'a';\n\
+         \x20   std::io::echo_bool(text == \"a\");\n\
+         \x20   std::io::echo_bool(\"a\" == text);\n\
+         \x20   std::io::echo_bool(text != \"b\");\n\
+         \x20   std::io::echo_bool(.str_upper(\"a\") == \"A\");\n\
+         \x20   std::io::echo_bool(letter == 'a');\n\
+         \x20   std::io::echo_bool((text + \"b\") == \"ab\");\n\
+         \x20   return 0;\n\
+         };\n",
+    );
+    assert_successful_stdout(&root, "true\ntrue\ntrue\ntrue\ntrue\ntrue\n");
+}
+
+#[test]
+fn index_faults_present_as_branded_fol_runtime_faults() {
+    // The index fault used to read "fol runtime fault: InvalidInput: index out
+    // of bounds", leaking the Rust error-kind name into the one fault a program
+    // is most likely to hit. Every other fault is plain prose.
+    let root = write_hosted_app(
+        "v3_index_fault",
+        "use std: pkg = {\"std\"};\n\
+             pro[] main(): int = {\n\
+             \x20   var xs: vec[int] = { 1, 2, 3 };\n\
+             \x20   var n: int = 5;\n\
+             \x20   return std::io::echo_int(xs[n]);\n\
+             };\n",
+    );
+    let build = assert_build_succeeds(&root);
+    let run = run_with_timeout(&built_binary_path(&build), Duration::from_secs(5));
+    assert!(!run.timed_out, "the faulting index should not hang");
+    assert!(!run.output.status.success());
+    let stderr = String::from_utf8_lossy(&run.output.stderr);
+    assert!(
+        stderr.contains("fol runtime fault: index out of bounds: the len is 3 but the index is 5"),
+        "stderr should carry the branded fault: {stderr}"
+    );
+    assert!(
+        !stderr.contains("InvalidInput"),
+        "the Rust error-kind name should not reach the reader: {stderr}"
+    );
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn negative_literals_reach_the_backend_at_their_declared_width() {
+    // Typecheck and lowering both have to carry the width to the operand.
+    // Fixing only the first left `-1: int[32]` lowered 64 bits wide and rustc
+    // refused the assignment, so the proof is that it runs, not that it checks.
+    let root = write_hosted_app(
+        "v3_negative_width_literals",
+        "use std: pkg = {\"std\"};\n\
+             pro[] main(): int = {\n\
+             \x20   var a: int[32] = -1;\n\
+             \x20   var b: int[16] = -300;\n\
+             \x20   var c: int[64] = -70000;\n\
+             \x20   var zero32: int[32] = 0;\n\
+             \x20   var zero16: int[16] = 0;\n\
+             \x20   var zero64: int[64] = 0;\n\
+             \x20   var sum: int = 0;\n\
+             \x20   when(.lt(a, zero32)) {\n\
+             \x20       case(true) { sum = sum + 1; }\n\
+             \x20       * { sum = sum; }\n\
+             \x20   };\n\
+             \x20   when(.lt(b, zero16)) {\n\
+             \x20       case(true) { sum = sum + 2; }\n\
+             \x20       * { sum = sum; }\n\
+             \x20   };\n\
+             \x20   when(.lt(c, zero64)) {\n\
+             \x20       case(true) { sum = sum + 4; }\n\
+             \x20       * { sum = sum; }\n\
+             \x20   };\n\
+             \x20   return std::io::echo_int(sum);\n\
+             };\n",
+    );
+    assert_successful_stdout(&root, "7\n");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn float_literals_reach_the_backend_at_their_declared_width() {
+    // The backend rendered every float constant as `f64::from_bits(..)`, which
+    // is the wrong type for an `f32` local -- so no `flt[32]` literal, positive
+    // or negative, compiled at all. The proof is that it runs.
+    let root = write_hosted_app(
+        "v3_narrow_float_literals",
+        "use std: pkg = {\"std\"};\n\
+             pro[] main(): int = {\n\
+             \x20   var narrow: flt[32] = 1.5;\n\
+             \x20   var below: flt[32] = -2.5;\n\
+             \x20   var zero32: flt[32] = 0.0;\n\
+             \x20   var wide: flt = 3.25;\n\
+             \x20   var zero: flt = 0.0;\n\
+             \x20   var sum: int = 0;\n\
+             \x20   when(.lt(zero32, narrow)) {\n\
+             \x20       case(true) { sum = sum + 1; }\n\
+             \x20       * { sum = sum; }\n\
+             \x20   };\n\
+             \x20   when(.lt(below, zero32)) {\n\
+             \x20       case(true) { sum = sum + 2; }\n\
+             \x20       * { sum = sum; }\n\
+             \x20   };\n\
+             \x20   when(.lt(zero, wide)) {\n\
+             \x20       case(true) { sum = sum + 4; }\n\
+             \x20       * { sum = sum; }\n\
+             \x20   };\n\
+             \x20   std::io::echo_int(sum);\n\
+             \x20   return 0;\n\
+             };\n",
+    );
+    assert_successful_stdout(&root, "7\n");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn a_declared_type_inside_a_closure_body_is_honoured() {
+    // The nested-declaration walk has an explicit arm for `var`, and that arm
+    // shadowed the generic child walk below it -- so a closure in an
+    // initializer was never descended into, and a `var` inside one never had
+    // its annotation recorded. `var n: int[32]` there typed as plain `int`,
+    // silently, and only surfaced where the width met something that had one.
+    //
+    // Nested one level further because the fix has two halves: reaching the
+    // closure at all, and then walking its body rather than only its
+    // signature.
+    let root = write_hosted_app(
+        "v3_closure_declared_types",
+        "use std: pkg = {\"std\"};\n\
+             pro[] main(): int = {\n\
+             \x20   var outer = fun(a: int[32]): int[32] = {\n\
+             \x20       var here: int[32] = 3;\n\
+             \x20       var inner = fun(b: int[32]): int[32] = {\n\
+             \x20           var deeper: int[32] = 4;\n\
+             \x20           when(.eq(b, deeper)) {\n\
+             \x20               case(true) { return 4; }\n\
+             \x20               * { return 0; }\n\
+             \x20           };\n\
+             \x20       };\n\
+             \x20       var four: int[32] = 4;\n\
+             \x20       when(.eq(a, here)) {\n\
+             \x20           case(true) { return inner(four); }\n\
+             \x20           * { return 0; }\n\
+             \x20       };\n\
+             \x20   };\n\
+             \x20   var three: int[32] = 3;\n\
+             \x20   var got: int[32] = outer(three);\n\
+             \x20   var want: int[32] = 4;\n\
+             \x20   when(.eq(got, want)) {\n\
+             \x20       case(true) { std::io::echo_int(4); }\n\
+             \x20       * { std::io::echo_int(0); }\n\
+             \x20   };\n\
+             \x20   return 0;\n\
+             };\n",
+    );
+    assert_successful_stdout(&root, "4\n");
+    std::fs::remove_dir_all(root).ok();
 }

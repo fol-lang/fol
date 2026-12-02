@@ -106,6 +106,16 @@ impl LoweringSession {
         let decl_index = exprs::WorkspaceDeclIndex::from_workspace(&self.typed, &packages);
 
         for package in self.typed.packages() {
+            let Some(logic) = package.program.logic() else {
+                continue;
+            };
+            let lowered_logic = lower_logic(package, logic, &decl_index)?;
+            if let Some(lowered) = packages.get_mut(&package.identity) {
+                lowered.logic = Some(lowered_logic);
+            }
+        }
+
+        for package in self.typed.packages() {
             let Some(lowered) = packages.get_mut(&package.identity) else {
                 continue;
             };
@@ -151,10 +161,78 @@ impl LoweringSession {
             type_table,
             source_map,
             recoverable_abi,
-        );
+        )
+        .with_pointer_width(self.typed.pointer_width());
         verify::verify_workspace(&workspace)?;
         Ok(workspace)
     }
+}
+
+/// The relation table of one package: its checked rule IR, one stratum per
+/// component with the clause plans to emit, and the routine behind each
+/// clause-callable `fun`.
+fn lower_logic(
+    package: &fol_typecheck::TypedPackage,
+    logic: &fol_typecheck::TypedLogic,
+    decl_index: &exprs::WorkspaceDeclIndex,
+) -> LoweringResult<crate::LoweredLogic> {
+    let checked = logic.checked().clone();
+    let strata = (0..checked.components().len())
+        .map(|component| crate::LoweredLogicStratum::new(&checked, component))
+        .collect();
+    let mut functions = Vec::new();
+    for symbol in logic.function_symbols() {
+        let resolved = package.program.resolved().symbol(*symbol);
+        let (identity, owning) = exprs::canonical_symbol_key(
+            &package.identity,
+            resolved.and_then(|symbol| symbol.mounted_from.as_ref()),
+            *symbol,
+        );
+        let routine = decl_index
+            .routine_id_for_symbol(&identity, owning)
+            .ok_or_else(|| {
+                vec![LoweringError::with_kind(
+                    LoweringErrorKind::InvalidInput,
+                    format!(
+                        "clause function '{}' has no lowered routine",
+                        resolved.map(|symbol| symbol.name.as_str()).unwrap_or("?")
+                    ),
+                )]
+            })?;
+        functions.push(routine);
+    }
+    let resolved = package.program.resolved();
+    let namespaces = (0..checked.program().relations.len())
+        .map(|index| {
+            logic
+                .symbol_of(fol_logic::RelId(index as u32))
+                .and_then(|symbol| resolved.symbol(symbol))
+                .and_then(|symbol| resolved.source_unit(symbol.source_unit))
+                .map(|unit| unit.namespace.clone())
+                .unwrap_or_default()
+        })
+        .collect();
+    let imports = logic
+        .imports()
+        .iter()
+        .map(|(relation, imported)| {
+            (
+                *relation,
+                crate::LoweredLogicImport {
+                    package: imported.package.clone(),
+                    relation: imported.relation,
+                    rules: imported.rules,
+                },
+            )
+        })
+        .collect();
+    Ok(crate::LoweredLogic {
+        program: checked,
+        strata,
+        functions,
+        namespaces,
+        imports,
+    })
 }
 
 fn build_workspace_source_map(
@@ -233,28 +311,96 @@ fn translate_checked_type(
 
     let lowered_type_id = match checked_type {
         CheckedType::Builtin(builtin) => lowered_types.intern_builtin(lower_builtin(builtin)),
+        CheckedType::ForeignHandle { alias, domain, .. } => {
+            lowered_types.intern(LoweredType::ForeignHandle { alias, domain })
+        }
         CheckedType::Declared {
-            symbol, name, kind, ..
+            symbol,
+            name,
+            kind,
+            args,
         } => {
+            // A mounted C record: FOL emits its own struct for it, and the
+            // provider's own struct is built inside the adapter. The distinct
+            // lowered type is what lets the call boundary tell the two apart.
+            if let Some(binding) = program.resolved().foreign_record(symbol) {
+                let alias = binding.alias.clone();
+                let record_name = binding.name.clone();
+                let align = binding.align;
+                let mut fields = Vec::new();
+                if let Some(CheckedType::Record { fields: declared }) = program
+                    .typed_symbol(symbol)
+                    .and_then(|typed_symbol| typed_symbol.declared_type)
+                    .and_then(|id| program.type_table().get(id))
+                    .cloned()
+                {
+                    for (field_name, field_type) in declared {
+                        let lowered = translate_checked_type(
+                            lowered_types,
+                            cache,
+                            package_identity,
+                            program,
+                            field_type,
+                        )?;
+                        fields.push((field_name, lowered));
+                    }
+                }
+                let lowered = lowered_types.intern(LoweredType::ForeignRecord {
+                    alias,
+                    name: record_name,
+                    fields,
+                    align,
+                });
+                cache.insert(cache_key.clone(), Some(lowered));
+                return Ok(lowered);
+            }
             if kind == DeclaredTypeKind::GenericParameter {
                 let lowered = lowered_types.intern(LoweredType::GenericParameter { name });
                 cache.insert(cache_key.clone(), Some(lowered));
                 return Ok(lowered);
             }
-            // Apparent overrides are authoritative structural shapes. They
-            // cover generic instantiations and declared types imported through
-            // another package without mounting the declaration itself. The
-            // latter intentionally carries only a nominal shell in the target
-            // type table; its foreign SymbolId is not valid in the importing
-            // program and may collide with an unrelated local symbol.
+            // Apparent overrides carry the layout of generic instances and hidden imports.
             if let Some(apparent) = program.apparent_type_override(checked_type_id) {
-                let lowered = translate_checked_type(
+                let mut lowered = translate_checked_type(
                     lowered_types,
                     cache,
                     package_identity,
                     program,
                     apparent,
                 )?;
+                if kind == DeclaredTypeKind::Type
+                    && (!args.is_empty() || program.external_declaration(symbol).is_some())
+                {
+                    if let Some(LoweredType::Record {
+                        fields,
+                        finalized,
+                        nominal: None,
+                    }) = lowered_types.get(lowered).cloned()
+                    {
+                        let mut lowered_args = Vec::new();
+                        for arg in &args {
+                            lowered_args.push(translate_checked_type(
+                                lowered_types,
+                                cache,
+                                package_identity,
+                                program,
+                                *arg,
+                            )?);
+                        }
+                        let declaring_root = program
+                            .declaration_origin(symbol)
+                            .map(|provenance| provenance.package_identity.canonical_root.clone())
+                            .unwrap_or_else(|| package_identity.canonical_root.clone());
+                        lowered = lowered_types.intern(LoweredType::Record {
+                            fields,
+                            finalized,
+                            nominal: Some(format!("{declaring_root}::{name}")),
+                        });
+                        if !lowered_args.is_empty() {
+                            lowered_types.note_record_instance(lowered, lowered_args);
+                        }
+                    }
+                }
                 cache.insert(cache_key.clone(), Some(lowered));
                 return Ok(lowered);
             }
@@ -284,6 +430,8 @@ fn translate_checked_type(
                                     fol_resolver::SymbolKind::Capture => "capture",
                                     fol_resolver::SymbolKind::LoopBinder => "loop-binder",
                                     fol_resolver::SymbolKind::RollingBinder => "rolling-binder",
+                                    fol_resolver::SymbolKind::Theorem => "theorem",
+                                    fol_resolver::SymbolKind::ClauseLabel => "clause-label",
                                 },
                                 resolved_symbol.name,
                                 resolved_symbol.scope.0
@@ -297,13 +445,46 @@ fn translate_checked_type(
                         ),
                     )]
                 })?;
-            translate_checked_type(
+            let lowered = translate_checked_type(
                 lowered_types,
                 cache,
                 package_identity,
                 program,
                 runtime_type,
-            )?
+            )?;
+            // This is the only point that still knows which declaration the
+            // record came from. Without stamping it on, two declared types with
+            // the same field list intern to one id, and constraint dispatch --
+            // which matches a conformer by its receiver's lowered type -- calls
+            // whichever one it happens to find first.
+            let declaring_root = program
+                .declaration_origin(symbol)
+                .map(|provenance| provenance.package_identity.canonical_root.clone())
+                .unwrap_or_else(|| package_identity.canonical_root.clone());
+            match lowered_types.get(lowered) {
+                Some(LoweredType::Record {
+                    fields,
+                    finalized,
+                    nominal: None,
+                }) => {
+                    let (fields, finalized) = (fields.clone(), *finalized);
+                    lowered_types.intern(LoweredType::Record {
+                        fields,
+                        finalized,
+                        // Key on the package that *declares* the type, not the
+                        // one doing the lowering: an imported record must come
+                        // out as the same type in every package that sees it.
+                        nominal: Some(format!("{}::{name}", declaring_root)),
+                    })
+                }
+                // Entries keep their structural identity; the declared name is
+                // recorded beside the table so `.type_name` can report it.
+                Some(LoweredType::Entry { .. }) => {
+                    lowered_types.note_declared_entry_name(lowered, name);
+                    lowered
+                }
+                _ => lowered,
+            }
         }
         CheckedType::Array { element_type, size } => {
             let element_type = translate_checked_type(
@@ -394,13 +575,8 @@ fn translate_checked_type(
         }
         CheckedType::Owned { inner } => {
             let inner = match program.type_table().get(inner).cloned() {
-                Some(CheckedType::Declared { symbol, name, .. }) => {
-                    lowered_types.intern(LoweredType::Named {
-                        package: package_identity.clone(),
-                        symbol,
-                        name,
-                    })
-                }
+                Some(CheckedType::Declared { symbol, name, .. }) => lowered_types
+                    .intern(declared_reference(package_identity, program, symbol, name)),
                 _ => {
                     translate_checked_type(lowered_types, cache, package_identity, program, inner)?
                 }
@@ -417,24 +593,31 @@ fn translate_checked_type(
             shared,
             weak,
             sync,
+            raw,
+            mutable,
         } => {
+            // A pointer to a declared type is a nominal reference, which is what
+            // lets a record point at itself. A generic parameter is not a
+            // declaration: naming it would hide it from monomorphization and
+            // leave `T` for the backend to find no declaration behind.
             let target = match program.type_table().get(target).cloned() {
-                Some(CheckedType::Declared { symbol, name, .. }) => {
-                    lowered_types.intern(LoweredType::Named {
-                        package: package_identity.clone(),
-                        symbol,
-                        name,
-                    })
-                }
+                Some(CheckedType::Declared {
+                    symbol, name, kind, ..
+                }) if kind != DeclaredTypeKind::GenericParameter => lowered_types
+                    .intern(declared_reference(package_identity, program, symbol, name)),
                 _ => {
                     translate_checked_type(lowered_types, cache, package_identity, program, target)?
                 }
             };
+            // Raw-ness and mutability cross with the type. Defaulting them
+            // here would erase an ABI fact the checked type had recorded.
             lowered_types.intern(LoweredType::Pointer {
                 target,
                 shared,
                 weak,
                 sync,
+                raw,
+                mutable,
             })
         }
         CheckedType::Set { member_types } => {
@@ -451,6 +634,15 @@ fn translate_checked_type(
                 })
                 .collect::<Result<Vec<_>, _>>()?;
             lowered_types.intern(LoweredType::Set { member_types })
+        }
+        CheckedType::Relation { columns } => {
+            let columns = columns
+                .into_iter()
+                .map(|column| {
+                    translate_checked_type(lowered_types, cache, package_identity, program, column)
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            lowered_types.intern(LoweredType::Relation { columns })
         }
         CheckedType::Map {
             key_type,
@@ -498,7 +690,13 @@ fn translate_checked_type(
                 })
                 .collect::<Result<BTreeMap<_, _>, _>>()?;
             let finalized = program.type_resolves_to_fin(checked_type_id);
-            lowered_types.intern(LoweredType::Record { fields, finalized })
+            // Structural on its own; the declaring name is attached by the
+            // `Declared` arm, which is the only place that knows it.
+            lowered_types.intern(LoweredType::Record {
+                fields,
+                finalized,
+                nominal: None,
+            })
         }
         CheckedType::Entry { variants } => {
             let variants = variants
@@ -570,12 +768,29 @@ fn translate_checked_type(
     Ok(lowered_type_id)
 }
 
+fn declared_reference(
+    package: &PackageIdentity,
+    program: &fol_typecheck::TypedProgram,
+    symbol: fol_resolver::SymbolId,
+    name: String,
+) -> LoweredType {
+    let (package, symbol) = program
+        .declaration_origin(symbol)
+        .map(|origin| (origin.package_identity.clone(), origin.foreign_symbol))
+        .unwrap_or_else(|| (package.clone(), symbol));
+    LoweredType::Named {
+        package,
+        symbol,
+        name,
+    }
+}
+
 fn lower_builtin(builtin: BuiltinType) -> LoweredBuiltinType {
     match builtin {
-        BuiltinType::Int => LoweredBuiltinType::Int,
-        BuiltinType::Float => LoweredBuiltinType::Float,
+        BuiltinType::Int(width) => LoweredBuiltinType::Int(width),
+        BuiltinType::Float(width) => LoweredBuiltinType::Float(width),
         BuiltinType::Bool => LoweredBuiltinType::Bool,
-        BuiltinType::Char => LoweredBuiltinType::Char,
+        BuiltinType::Char(encoding) => LoweredBuiltinType::Char(encoding),
         BuiltinType::Str => LoweredBuiltinType::Str,
         BuiltinType::Never => LoweredBuiltinType::Never,
     }
@@ -635,6 +850,9 @@ mod tests {
             .check_resolved_workspace(resolved)
             .expect("Lowering fixture should typecheck");
 
+        // Capture the int id before the typed workspace is moved: the builtin
+        // table interns one type per width, so slot 0 is no longer `int`.
+        let int_checked = typed.entry_package().program.builtin_types().int;
         let lowered = LoweringSession::new(typed)
             .lower_workspace()
             .expect("Lowering shell should now translate workspace shells");
@@ -651,11 +869,11 @@ mod tests {
                 .get(
                     *entry
                         .checked_type_map
-                        .get(&fol_typecheck::CheckedTypeId(0))
+                        .get(&int_checked)
                         .expect("int builtin should translate")
                 )
                 .expect("lowered builtin type should exist"),
-            &LoweredType::Builtin(LoweredBuiltinType::Int)
+            &LoweredType::Builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT))
         );
     }
 
@@ -973,6 +1191,7 @@ mod tests {
             ResolverConfig {
                 std_root: None,
                 package_store_root: Some(store_root.to_string_lossy().into_owned()),
+                ..ResolverConfig::default()
             },
         )
         .expect("Lowering folder fixture should resolve");

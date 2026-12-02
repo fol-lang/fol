@@ -181,30 +181,6 @@ fn test_protocol_standard_accepts_default_procedure_implementations() {
 }
 
 #[test]
-fn test_protocol_standard_accepts_default_logical_implementations() {
-    let mut file_stream = FileStream::from_file("test/parser/simple_std_protocol_default_log.fol")
-        .expect("Should read protocol default-logical standard fixture");
-
-    let mut lexer = Elements::init(&mut file_stream);
-    let mut parser = AstParser::new();
-    let ast = parser
-        .parse(&mut lexer)
-        .expect("Parser should parse default logical implementations in protocol standards");
-
-    match ast {
-        AstNode::Program { declarations } => {
-            assert!(declarations.iter().any(|node| matches!(
-                node,
-                AstNode::StdDecl { name, kind: StandardKind::Protocol, body, .. }
-                if name == "geometry"
-                    && body.iter().any(|stmt| matches!(stmt, AstNode::LogDecl { name, body, .. } if name == "valid" && !body.is_empty()))
-            )));
-        }
-        _ => panic!("Expected program node"),
-    }
-}
-
-#[test]
 fn test_blueprint_standard_declaration_parsing() {
     let mut file_stream = FileStream::from_file("test/parser/simple_std_blueprint.fol")
         .expect("Should read blueprint standard test file");
@@ -446,30 +422,6 @@ fn test_extended_standard_accepts_default_procedure_implementations() {
 }
 
 #[test]
-fn test_extended_standard_accepts_default_logical_implementations() {
-    let mut file_stream = FileStream::from_file("test/parser/simple_std_extended_default_log.fol")
-        .expect("Should read extended default-logical standard fixture");
-
-    let mut lexer = Elements::init(&mut file_stream);
-    let mut parser = AstParser::new();
-    let ast = parser
-        .parse(&mut lexer)
-        .expect("Parser should parse default logical implementations in extended standards");
-
-    match ast {
-        AstNode::Program { declarations } => {
-            assert!(declarations.iter().any(|node| matches!(
-                node,
-                AstNode::StdDecl { name, kind: StandardKind::Extended, body, .. }
-                if name == "geometry"
-                    && body.iter().any(|stmt| matches!(stmt, AstNode::LogDecl { name, body, .. } if name == "valid" && !body.is_empty()))
-            )));
-        }
-        _ => panic!("Expected program node"),
-    }
-}
-
-#[test]
 fn test_standard_declaration_visibility_options_parse() {
     let mut file_stream = FileStream::from_file("test/parser/simple_std_visibility_options.fol")
         .expect("Should read visibility-option standard test file");
@@ -505,7 +457,6 @@ fn test_standard_declaration_rejects_conflicting_visibility_options() {
 
     let parse_error = errors
         .first()
-        
         .expect("First parser error should be ParseError");
 
     assert!(

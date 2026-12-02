@@ -1,0 +1,31 @@
+// expect: V1008
+// `small` and `paired` both state a law named `fits`, so `Tally`, which
+// claims both, cannot prove it as `thm (Tally)fits`: it must name the
+// standard, `thm (Tally)small::fits` and `thm (Tally)paired::fits`.
+
+std small: pro = {
+    fun count(): int;
+    thm fits: self.count() <= 10;
+};
+
+std paired: pro = {
+    fun twice(): int;
+    thm fits: self.twice() % 2 == 0;
+};
+
+typ Tally()(small, paired): rec = {
+    var n: int;
+};
+
+fun (Tally)count(): int = {
+    return 4;
+};
+
+fun (Tally)twice(): int = {
+    return 8;
+};
+
+thm (Tally)fits: self.count() <= 10 = prf {
+    unf count;
+    lia;
+};

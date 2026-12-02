@@ -14,9 +14,22 @@ use std::collections::{BTreeMap, HashMap};
 
 type LoweredRoutineGenerics = (Vec<SymbolId>, BTreeMap<SymbolId, Vec<GenericConstraint>>);
 
+/// Locates an error that carries no origin of its own at the top-level item it
+/// came from.
+pub(crate) fn locate_at_item(
+    resolved: &ResolvedProgram,
+    item: &fol_parser::ast::ParsedTopLevel,
+    error: TypecheckError,
+) -> TypecheckError {
+    match resolved.syntax_index().origin(item.node_id) {
+        Some(origin) => error.with_fallback_origin(origin.clone()),
+        None => error,
+    }
+}
+
 pub fn lower_declaration_signatures(typed: &mut TypedProgram) -> TypecheckResult<()> {
-    let resolved = typed.resolved().clone();
-    let syntax = resolved.syntax().clone();
+    let resolved = typed.shared_resolved();
+    let syntax = resolved.syntax();
     let mut errors = Vec::new();
 
     // Type declarations are lowered for every source unit before any other
@@ -33,16 +46,20 @@ pub fn lower_declaration_signatures(typed: &mut TypedProgram) -> TypecheckResult
                 if is_type_decl_item(&item.node) != type_decls_only {
                     continue;
                 }
+                if item.node.is_erased_declaration() {
+                    mark_erased_item(typed, &resolved, source_unit_id, item);
+                    continue;
+                }
                 if let Err(error) =
                     lower_top_level_declaration(typed, &resolved, source_unit_id, item)
                 {
-                    errors.push(error);
+                    errors.push(locate_at_item(&resolved, item, error));
                 }
             }
         }
     }
 
-    if let Err(mut conformance_errors) = check_standard_conformance(typed, &resolved, &syntax) {
+    if let Err(mut conformance_errors) = check_standard_conformance(typed, &resolved, syntax) {
         errors.append(&mut conformance_errors);
     }
 
@@ -56,6 +73,33 @@ pub fn lower_declaration_signatures(typed: &mut TypedProgram) -> TypecheckResult
         Ok(())
     } else {
         Err(errors)
+    }
+}
+
+/// Records the top-level symbols a ghost or proof declaration introduced.
+fn mark_erased_item(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    source_unit_id: SourceUnitId,
+    item: &ParsedTopLevel,
+) {
+    let origin = resolved.syntax_index().origin(item.node_id);
+    let symbols = resolved
+        .symbols
+        .iter_with_ids()
+        .filter(|(_, symbol)| {
+            symbol.source_unit == source_unit_id
+                && symbol.mounted_from.is_none()
+                && symbol.origin.as_ref() == origin
+                && matches!(
+                    symbol.kind,
+                    SymbolKind::Routine | SymbolKind::Type | SymbolKind::Theorem
+                )
+        })
+        .map(|(symbol_id, _)| symbol_id)
+        .collect::<Vec<_>>();
+    for symbol_id in symbols {
+        typed.mark_erased_symbol(symbol_id);
     }
 }
 
@@ -396,18 +440,6 @@ fn lower_top_level_declaration(
             body,
             inquiries,
             ..
-        }
-        | AstNode::LogDecl {
-            syntax_id,
-            name,
-            generics,
-            receiver_type,
-            params,
-            return_type,
-            error_type,
-            body,
-            inquiries,
-            ..
         } => {
             let signature_scope = lower_named_routine_signature(
                 typed,
@@ -420,6 +452,7 @@ fn lower_top_level_declaration(
                 params,
                 return_type.as_ref(),
                 error_type.as_ref(),
+                matches!(item.node, AstNode::ProDecl { .. }),
             )?;
             reject_fun_finalizer(
                 typed,
@@ -449,6 +482,23 @@ fn lower_top_level_declaration(
                 source_unit_id,
                 signature_scope,
                 inquiries,
+            )?;
+        }
+        AstNode::LogDecl {
+            syntax_id,
+            name,
+            generics,
+            params,
+            ..
+        } => {
+            lower_log_signature(
+                typed,
+                resolved,
+                source_unit_id,
+                name,
+                *syntax_id,
+                generics,
+                params,
             )?;
         }
         AstNode::TypeDecl {
@@ -521,20 +571,56 @@ fn lower_top_level_declaration(
                     )?;
                     record_type_id
                 }
-                TypeDefinition::Entry { variants, .. } => {
+                TypeDefinition::Entry {
+                    variants,
+                    variant_meta,
+                    variant_order,
+                    ..
+                } => {
                     let mut lowered = BTreeMap::new();
-                    for (variant_name, variant_type) in variants {
-                        lowered.insert(
-                            variant_name.clone(),
-                            variant_type
-                                .as_ref()
-                                .map(|variant| lower_type(typed, resolved, type_scope, variant))
-                                .transpose()?,
-                        );
+                    let mut layout = Vec::new();
+                    // Source declaration order, so a variant's tag follows
+                    // where it was written rather than where a hash map put it.
+                    let ordered: Vec<&String> = if variant_order.len() == variants.len() {
+                        variant_order.iter().collect()
+                    } else {
+                        variants.keys().collect()
+                    };
+                    for (index, variant_name) in ordered.into_iter().enumerate() {
+                        let variant_type = variants.get(variant_name).and_then(|t| t.as_ref());
+                        let payload = variant_type
+                            .map(|variant| lower_type(typed, resolved, type_scope, variant))
+                            .transpose()?;
+                        lowered.insert(variant_name.clone(), payload);
+                        // The tag a variant carries: what `con[tag = N]`
+                        // wrote down, or its declaration position when the
+                        // entry states none.
+                        //
+                        // Position is assigned at first sight and then
+                        // recorded, so it is a stored fact rather than
+                        // something re-derived from whatever order a later map
+                        // iteration happens to produce. It is also not
+                        // ABI-stable, which is why `explicit` travels beside it
+                        // and the C boundary refuses an entry without it.
+                        //
+                        // The default is *not* a tag. `con NAME: int = 7`
+                        // records 7 as the variant's default payload, and
+                        // `var Ok: int = 1` beside `var Err: str = "broken"`
+                        // shows why reading it as one cannot work: both
+                        // variants would land on 1.
+                        let declared = variant_meta.get(variant_name).and_then(|meta| meta.tag);
+                        layout.push(crate::model::EntryVariantLayout {
+                            name: variant_name.clone(),
+                            payload,
+                            discriminant: declared.unwrap_or(index as i64),
+                            explicit: declared.is_some(),
+                        });
                     }
-                    typed
+                    let entry_type_id = typed
                         .type_table_mut()
-                        .intern(CheckedType::Entry { variants: lowered })
+                        .intern(CheckedType::Entry { variants: lowered });
+                    typed.set_entry_layout(entry_type_id, layout);
+                    entry_type_id
                 }
             };
             crate::exprs::helpers::reject_embedded_full_channel(
@@ -614,6 +700,48 @@ fn lower_top_level_declaration(
                     .is_some_and(|capabilities| capabilities.contains("fin"))
                 {
                     typed.record_fin_type(type_id);
+                }
+                if typed
+                    .capability_claims(symbol_id)
+                    .is_some_and(|capabilities| capabilities.contains("lin"))
+                {
+                    typed.record_lin_type(type_id);
+                }
+                // `lin` is must-consume-exactly-once, so a duplicate would
+                // create a second obligation nothing tracks. `fin` is
+                // deliberately *not* excluded: it supplies the finalizer that
+                // `[fin]handle` runs, which is the record's explicit
+                // discard-the-failure consumer. Linearity is what keeps that
+                // finalizer from ever being the silent scope-exit default,
+                // because there is no path on which the value goes unconsumed.
+                if let Some(capabilities) = typed.capability_claims(symbol_id) {
+                    if capabilities.contains("lin") {
+                        let conflict = ["copy", "clone"]
+                            .into_iter()
+                            .find(|other| capabilities.contains(*other));
+                        if let Some(conflict) = conflict {
+                            let message = format!(
+                                "a type cannot claim both 'lin' and '{conflict}'; duplicating a linear resource would create a release obligation nothing tracks"
+                            );
+                            let origin = node_origin(resolved, &item.node)
+                                .or_else(|| resolved.syntax_index().origin(item.node_id).cloned());
+                            return Err(origin.map_or_else(
+                                || {
+                                    TypecheckError::new(
+                                        TypecheckErrorKind::InvalidInput,
+                                        message.clone(),
+                                    )
+                                },
+                                |origin| {
+                                    TypecheckError::with_origin(
+                                        TypecheckErrorKind::InvalidInput,
+                                        message.clone(),
+                                        origin,
+                                    )
+                                },
+                            ));
+                        }
+                    }
                 }
                 if let Some(capabilities) = typed.capability_claims(symbol_id) {
                     if capabilities.contains("copy") && capabilities.contains("fin") {
@@ -741,6 +869,11 @@ fn lower_top_level_declaration(
             }
             let mut required_routines = Vec::new();
             let mut required_fields = Vec::new();
+            // Laws are proof obligations: the prover checks them, not this pass.
+            let body: Vec<&AstNode> = body
+                .iter()
+                .filter(|member| !matches!(member, AstNode::ThmDecl { .. }))
+                .collect();
             match kind {
                 StandardKind::Protocol => {
                     for member in body {
@@ -774,9 +907,7 @@ fn lower_top_level_declaration(
                     // matching its AST shape.
                     for member in body {
                         match member {
-                            AstNode::FunDecl { .. }
-                            | AstNode::ProDecl { .. }
-                            | AstNode::LogDecl { .. } => {
+                            AstNode::FunDecl { .. } | AstNode::ProDecl { .. } => {
                                 let required = lower_protocol_standard_member(
                                     typed,
                                     resolved,
@@ -898,14 +1029,30 @@ fn lower_nested_declarations_in_node(
             name,
             type_hint,
             options,
+            value,
             ..
         }
         | AstNode::LabDecl {
             name,
             type_hint,
             options,
+            value,
             ..
         } => {
+            // The initializer is walked too. This arm shadows the generic
+            // child walk at the bottom of the match, so a closure written as
+            // `var f = fun(..) = { .. }` was never descended into -- and a
+            // `var` inside it never had its annotation recorded, so
+            // `var n: int[32]` there typed as plain `int`.
+            if let Some(value) = value {
+                lower_nested_declarations_in_node(
+                    typed,
+                    resolved,
+                    source_unit_id,
+                    current_scope,
+                    value,
+                )?;
+            }
             if let Some(type_hint) = type_hint {
                 let symbol_id = find_symbol_id_in_scope(
                     resolved,
@@ -991,18 +1138,6 @@ fn lower_nested_declarations_in_node(
             body,
             inquiries,
             ..
-        }
-        | AstNode::LogDecl {
-            syntax_id,
-            name,
-            generics,
-            receiver_type,
-            params,
-            return_type,
-            error_type,
-            body,
-            inquiries,
-            ..
         } => {
             let routine_scope = lower_named_routine_signature(
                 typed,
@@ -1015,6 +1150,7 @@ fn lower_nested_declarations_in_node(
                 params,
                 return_type.as_ref(),
                 error_type.as_ref(),
+                matches!(node, AstNode::ProDecl { .. }),
             )?;
             reject_fun_finalizer(
                 typed,
@@ -1024,6 +1160,53 @@ fn lower_nested_declarations_in_node(
                 name,
                 receiver_type.as_ref(),
             )?;
+            if !inquiries.is_empty() {
+                return Err(crate::exprs::helpers::unsupported_node_surface(
+                    resolved,
+                    node,
+                    crate::exprs::helpers::INQUIRY_BOUNDARY,
+                ));
+            }
+            lower_nested_declarations_in_nodes(
+                typed,
+                resolved,
+                source_unit_id,
+                routine_scope,
+                body,
+            )?;
+        }
+        AstNode::AnonymousFun {
+            syntax_id,
+            params,
+            return_type,
+            error_type,
+            body,
+            inquiries,
+            ..
+        }
+        | AstNode::AnonymousPro {
+            syntax_id,
+            params,
+            return_type,
+            error_type,
+            body,
+            inquiries,
+            ..
+        } => {
+            for param in params {
+                let _ = lower_type(typed, resolved, current_scope, &param.param_type)?;
+            }
+            if let Some(return_type) = return_type {
+                let _ = lower_type(typed, resolved, current_scope, return_type)?;
+            }
+            if let Some(error_type) = error_type {
+                let _ = lower_type(typed, resolved, current_scope, error_type)?;
+            }
+            // And into the body, in the routine's own scope. Only the
+            // signature was walked before, so declarations inside a closure
+            // were invisible to this pass.
+            let routine_scope =
+                nested_scope_for_syntax(resolved, current_scope, *syntax_id, "anonymous routine")?;
             lower_nested_declarations_in_nodes(
                 typed,
                 resolved,
@@ -1038,34 +1221,6 @@ fn lower_nested_declarations_in_node(
                 routine_scope,
                 inquiries,
             )?;
-        }
-        AstNode::AnonymousFun {
-            params,
-            return_type,
-            error_type,
-            ..
-        }
-        | AstNode::AnonymousPro {
-            params,
-            return_type,
-            error_type,
-            ..
-        }
-        | AstNode::AnonymousLog {
-            params,
-            return_type,
-            error_type,
-            ..
-        } => {
-            for param in params {
-                let _ = lower_type(typed, resolved, current_scope, &param.param_type)?;
-            }
-            if let Some(return_type) = return_type {
-                let _ = lower_type(typed, resolved, current_scope, return_type)?;
-            }
-            if let Some(error_type) = error_type {
-                let _ = lower_type(typed, resolved, current_scope, error_type)?;
-            }
         }
         AstNode::Dfr {
             syntax_id, body, ..
@@ -1181,6 +1336,7 @@ fn lower_nested_declarations_in_node(
             syntax_id,
             condition,
             body,
+            ..
         } => {
             // Every loop body is a lexical scope. Iteration loops use that
             // same scope for their binder; condition loops use an ordinary
@@ -1322,6 +1478,121 @@ fn require_signature_eventual_lifetime(
     }
 }
 
+/// Types a `log` header: relation parameters are `rel[...]` input fact bases,
+/// every other parameter is a column, and the symbol's type is the relation
+/// the columns form.
+fn lower_log_signature(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    source_unit_id: SourceUnitId,
+    name: &str,
+    syntax_id: Option<SyntaxNodeId>,
+    generics: &[Generic],
+    params: &[Parameter],
+) -> Result<(), TypecheckError> {
+    let symbol_id = find_routine_symbol_id(resolved, source_unit_id, name, None, params)?;
+    let header_origin = syntax_id.and_then(|id| resolved.syntax_index().origin(id).cloned());
+    let located =
+        |kind: TypecheckErrorKind, message: String, origin: Option<SyntaxOrigin>| match origin
+            .or_else(|| header_origin.clone())
+        {
+            Some(origin) => TypecheckError::with_origin(kind, message, origin),
+            None => TypecheckError::new(kind, message),
+        };
+    if !generics.is_empty() {
+        return Err(located(
+            TypecheckErrorKind::Unsupported,
+            format!("logical '{name}' cannot be generic: relation columns have fixed types"),
+            None,
+        ));
+    }
+    let scope = syntax_id
+        .and_then(|id| resolved.scope_for_syntax(id))
+        .ok_or_else(|| internal_error("resolved logical scope disappeared", None))?;
+    let mut lowered = Vec::new();
+    let mut columns = Vec::new();
+    for param in params {
+        let origin = param
+            .syntax_id
+            .and_then(|id| resolved.syntax_index().origin(id).cloned());
+        if param.is_borrowable || param.is_mutex || param.is_variadic || param.default.is_some() {
+            return Err(located(
+                TypecheckErrorKind::InvalidInput,
+                format!(
+                    "parameter '{}' of logical '{name}' is a plain column or relation; options, defaults, and variadics do not apply",
+                    param.name
+                ),
+                origin,
+            ));
+        }
+        let type_id = lower_type(typed, resolved, scope, &param.param_type)?;
+        let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
+        let param_symbol = find_symbol_id_in_scope(
+            resolved,
+            source_unit_id,
+            scope,
+            &[SymbolKind::Parameter],
+            &param.name,
+        )?;
+        record_symbol_type(typed, param_symbol, type_id)?;
+        if matches!(
+            typed.type_table().get(apparent),
+            Some(CheckedType::Relation { .. })
+        ) {
+            lowered.push(crate::logic::LogParam::Relation {
+                symbol: param_symbol,
+                name: param.name.clone(),
+                type_id: apparent,
+            });
+            continue;
+        }
+        if crate::logic::column_type(typed.type_table(), apparent).is_none() {
+            return Err(located(
+                TypecheckErrorKind::LogicUnorderedColumn,
+                unordered_column_message(typed, type_id, &format!("column '{}'", param.name)),
+                origin,
+            ));
+        }
+        columns.push(apparent);
+        lowered.push(crate::logic::LogParam::Column {
+            symbol: param_symbol,
+            name: param.name.clone(),
+            type_id: apparent,
+        });
+    }
+    let relation_type = typed
+        .type_table_mut()
+        .intern(CheckedType::Relation { columns });
+    record_symbol_type(typed, symbol_id, relation_type)?;
+    typed.record_log_signature(
+        symbol_id,
+        crate::logic::LogSignature {
+            name: name.to_string(),
+            params: lowered,
+            relation_type,
+        },
+    );
+    Ok(())
+}
+
+/// The Q1006 message for a type that cannot be a relation column.
+pub(crate) fn unordered_column_message(
+    typed: &TypedProgram,
+    type_id: CheckedTypeId,
+    role: &str,
+) -> String {
+    let rendered = typed.type_table().render_type(type_id);
+    if checked_type_blocks_ordering(typed, type_id, &mut std::collections::BTreeSet::new()) {
+        format!(
+            "{role} has type '{rendered}', which does not satisfy 'ord'; relation columns need a total order"
+        )
+    } else {
+        format!(
+            "{role} has type '{rendered}', which is not an ordered scalar; relation columns are 'int' widths up to 64 bits and 'i128', 'bol', 'chr', or 'str'"
+        )
+    }
+}
+
 // Signature lowering receives the routine AST fields alongside its semantic
 // context; bundling them would duplicate the parser's routine representation.
 #[allow(clippy::too_many_arguments)]
@@ -1336,8 +1607,12 @@ fn lower_named_routine_signature(
     params: &[fol_parser::ast::Parameter],
     return_type: Option<&FolType>,
     error_type: Option<&FolType>,
+    procedure: bool,
 ) -> Result<ScopeId, TypecheckError> {
     let symbol_id = find_routine_symbol_id(resolved, source_unit_id, name, receiver_type, params)?;
+    if let Some(symbol) = typed.typed_symbol_mut(symbol_id) {
+        symbol.is_procedure = procedure;
+    }
     let signature_scope = syntax_id
         .and_then(|id| resolved.scope_for_syntax(id))
         .or_else(|| resolved.symbol(symbol_id).map(|symbol| symbol.scope))
@@ -1476,6 +1751,7 @@ fn lower_named_routine_signature(
             return_type: lowered_return,
             error_type: lowered_error,
             env_lifetime: false,
+            procedure,
         }));
     record_symbol_generic_constraints(typed, symbol_id, generic_constraints)?;
     record_symbol_type(typed, symbol_id, routine_type)?;
@@ -1525,19 +1801,6 @@ fn lower_protocol_standard_member(
             body,
             inquiries,
             ..
-        }
-        | AstNode::LogDecl {
-            name,
-            syntax_id,
-            generics,
-            receiver_type,
-            captures,
-            params,
-            return_type,
-            error_type,
-            body,
-            inquiries,
-            ..
         } => {
             let _ = (generics, receiver_type, captures);
             let has_default_body = !body.is_empty() || !inquiries.is_empty();
@@ -1560,7 +1823,11 @@ fn lower_protocol_standard_member(
                 params,
                 return_type.as_ref(),
                 error_type.as_ref(),
+                matches!(member, AstNode::ProDecl { .. }),
             )?;
+            if let Some(symbol) = typed.typed_symbol_mut(symbol_id) {
+                symbol.is_procedure = matches!(member, AstNode::ProDecl { .. });
+            }
             let signature = typed
                 .typed_symbol(symbol_id)
                 .and_then(|symbol| symbol.declared_type)
@@ -1699,6 +1966,10 @@ fn lower_standard_constraint_for_contract(
     scope_id: ScopeId,
     constraint: &FolType,
 ) -> Result<GenericConstraint, TypecheckError> {
+    // A joined bound carries its declared standard alongside compiler-owned
+    // capabilities; only the standard half names a symbol to look up.
+    let narrowed = fol_parser::ast::declared_standard_of_constraint(constraint);
+    let constraint = narrowed.as_ref().unwrap_or(constraint);
     let standard = lower_standard_symbol_for_contract(resolved, constraint)?;
     let args = extract_contract_type_args(typed, resolved, scope_id, constraint)?;
     Ok(GenericConstraint { standard, args })
@@ -1783,6 +2054,9 @@ fn check_standard_conformance(
         }
         let source_unit_id = SourceUnitId(source_unit_index);
         for item in &source_unit.items {
+            if item.node.is_erased_declaration() {
+                continue;
+            }
             let AstNode::TypeDecl {
                 name,
                 explicit_contracts,
@@ -1791,6 +2065,16 @@ fn check_standard_conformance(
             else {
                 continue;
             };
+            // The linear containment rule applies to every type, including one
+            // that declares no contracts at all -- that is precisely the case
+            // where a record would otherwise swallow a linear field and the
+            // release obligation would vanish with it.
+            if let Err(error) =
+                reject_unclaimed_linear_field(typed, resolved, source_unit_id, item, name)
+            {
+                errors.push(error);
+                continue;
+            }
             if explicit_contracts.is_empty() {
                 continue;
             }
@@ -1987,7 +2271,7 @@ fn check_standard_conformance(
                         Some(origin) => TypecheckError::with_origin(
                             TypecheckErrorKind::Unsupported,
                             format!(
-                                "type '{}' claims standard '{}' whose kind is not part of the shipped V2 contract",
+                                "type '{}' claims standard '{}' whose kind has no conformance check",
                                 name, standard_name
                             ),
                             origin,
@@ -1995,7 +2279,7 @@ fn check_standard_conformance(
                         None => TypecheckError::new(
                             TypecheckErrorKind::Unsupported,
                             format!(
-                                "type '{}' claims standard '{}' whose kind is not part of the shipped V2 contract",
+                                "type '{}' claims standard '{}' whose kind has no conformance check",
                                 name, standard_name
                             ),
                         ),
@@ -2108,42 +2392,27 @@ fn check_standard_conformance(
                     .collect::<Result<Vec<_>, _>>()
                     .unwrap_or_default();
 
+                let generic_self = match generic_self_type(typed, resolved, type_symbol_id) {
+                    Ok(generic_self) => generic_self,
+                    Err(error) => {
+                        errors.push(error);
+                        continue;
+                    }
+                };
                 for requirement in &substituted_routines {
-                    let candidates = typed
-                        .all_typed_symbols()
-                        .filter(|symbol| {
-                            // A standard requirement is satisfied by a method on
-                            // the conforming type regardless of its receiver
-                            // ownership: `fun (T[bor])size()` and
-                            // `pro (T[mut, bor])clear()` are the canonical V3
-                            // method forms and must count alongside `(T)`.
-                            let receiver_matches =
-                                symbol.receiver_type.is_some_and(|declared_receiver| {
-                                    declared_receiver == receiver_type
-                                        || matches!(
-                                            typed.type_table().get(declared_receiver),
-                                            Some(CheckedType::Borrowed { inner, .. })
-                                                if *inner == receiver_type
-                                        )
-                                });
-                            symbol.kind == SymbolKind::Routine
-                                && receiver_matches
-                                && resolved.symbol(symbol.symbol_id).is_some_and(
-                                    |resolved_symbol| resolved_symbol.name == requirement.name,
-                                )
-                        })
-                        .filter_map(|symbol| {
-                            symbol
-                                .declared_type
-                                .and_then(|type_id| typed.type_table().get(type_id))
-                                .and_then(|checked| match checked {
-                                    CheckedType::Routine(signature) => {
-                                        Some((symbol.symbol_id, signature.clone()))
-                                    }
-                                    _ => None,
-                                })
-                        })
-                        .collect::<Vec<_>>();
+                    let candidates = match conforming_candidates(
+                        typed,
+                        resolved,
+                        receiver_type,
+                        generic_self,
+                        &requirement.name,
+                    ) {
+                        Ok(candidates) => candidates,
+                        Err(error) => {
+                            errors.push(error);
+                            continue;
+                        }
+                    };
                     let exact_matches = candidates
                         .iter()
                         .filter(|(_, signature)| {
@@ -2428,8 +2697,18 @@ pub(crate) fn validate_generic_bindings_against_constraints(
                 .map(|symbol| symbol.name.as_str())
                 .unwrap_or("T");
             let actual_name = typed.type_table().render_type(*actual_type);
+            // A structurally copy-safe record that never declared `copy` is the
+            // usual way to land here, and the bare wording does not say what to
+            // add.
+            let hint = if capability == "copy"
+                && type_is_nominal_aggregate_lacking_copy(typed, *actual_type)?
+            {
+                "; add a '(copy)' conformance header to it, or bound the parameter with 'clone'"
+            } else {
+                ""
+            };
             let message = format!(
-                "{surface} requires type '{actual_name}' to satisfy the '{capability}' capability for generic parameter '{generic_name}'; the type does not"
+                "{surface} requires type '{actual_name}' to satisfy the '{capability}' capability for generic parameter '{generic_name}'; the type does not{hint}"
             );
             return Err(match origin.clone() {
                 Some(origin) => TypecheckError::with_origin(
@@ -2456,21 +2735,57 @@ fn type_satisfies_capability(
     // Generic capability bounds are verified at call sites, after every type is
     // lowered, so the `clone`/`send`/`share` checks recurse transitively through
     // nested aggregate fields (V3_MEM §4.1) — mirroring the recursive claim
-    // verification. (`copy` stays structural here, matching the still-structural
-    // `[cpy]` operand check; requiring the declared claim is a later step.)
+    // verification. `copy` additionally requires the DECLARED claim, exactly as
+    // the `[cpy]` operand check does: without that, routing a value through a
+    // `T: copy` bound copied a type that `[cpy]` refuses directly.
+    // A `fin` value owns a finalizable resource and is affine by construction:
+    // duplicating it would run the finalizer twice or not at all, so it can
+    // never satisfy `copy` or `clone` however copy-safe its fields look
+    // structurally (V3_MEM §4.1: `copy` and `fin` cannot coexist). The
+    // structural checks below do not see the claim, so it is tested first.
+    let claims_fin = {
+        let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
+        typed.type_resolves_to_fin(apparent)
+    };
+    // A linear resource is under the same duplication ban, for the stronger
+    // reason: a copy would carry a release obligation the analysis never sees.
+    let claims_lin = {
+        let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
+        typed.type_resolves_to_lin(apparent)
+    };
     Ok(match capability {
-        "copy" => !type_lacks_copy(typed, type_id)?,
+        "copy" => {
+            !claims_lin
+                && !claims_fin
+                && !type_lacks_copy(typed, type_id)?
+                && !type_is_nominal_aggregate_lacking_copy(typed, type_id)?
+        }
         "clone" => {
-            !type_is_known_non_clone(typed, type_id)?
+            !claims_lin
+                && !claims_fin
+                && !type_is_known_non_clone(typed, type_id)?
                 && first_field_transitively_non_clone(typed, type_id)?.is_none()
         }
-        "send" | "share" => {
+        // `send` is *owned/exclusive* access crossing a task boundary (§4.1),
+        // and a detached task "accepts only owned `send` inputs, cannot borrow"
+        // (§8.1). A borrowed value is tied to its owner's scope, so it can never
+        // satisfy `send` however thread-safe the pointee is. `share` is the
+        // shared-access counterpart and stays borrow-agnostic.
+        "send" => {
+            !crate::exprs::helpers::type_contains_borrowed(typed, type_id)
+                && !type_is_known_non_thread_safe(typed, type_id)?
+                && first_field_transitively_non_thread_safe(typed, type_id)?.is_none()
+        }
+        "share" => {
             !type_is_known_non_thread_safe(typed, type_id)?
                 && first_field_transitively_non_thread_safe(typed, type_id)?.is_none()
         }
-        "fin" => {
-            let apparent = crate::exprs::helpers::apparent_type_id(typed, type_id)?;
-            typed.type_resolves_to_fin(apparent)
+        "fin" => claims_fin,
+        "lin" => claims_lin,
+        // Orderable when nothing blocks a total order — the same predicate that
+        // gates `set[T]` members and `map[K,_]` keys.
+        "ord" => {
+            !checked_type_blocks_ordering(typed, type_id, &mut std::collections::BTreeSet::new())
         }
         _ => true,
     })
@@ -2507,13 +2822,152 @@ fn checked_type_satisfies_standard(
     };
     // The conformer must claim this exact standard at these exact arguments:
     // a type claiming `Holder[str]` does not satisfy a `Holder[int]` bound.
+    // An instance `Box[int]` of `typ Box(T)(Holder[T])` claims `Holder[int]`.
+    let generics = typed
+        .typed_symbol(type_symbol_id)
+        .map(|symbol| symbol.generic_params.clone())
+        .unwrap_or_default();
+    let instance: BTreeMap<SymbolId, CheckedTypeId> = match typed.type_table().get(checked_type_id)
+    {
+        Some(CheckedType::Declared { args, .. }) if args.len() == generics.len() => {
+            generics.iter().copied().zip(args.iter().copied()).collect()
+        }
+        _ => BTreeMap::new(),
+    };
     typed
         .typed_conformance(type_symbol_id)
         .is_some_and(|conformance| {
             conformance.claims.iter().any(|claim| {
-                claim.standard_symbol_id == standard_symbol_id && claim.type_args == standard_args
+                if claim.standard_symbol_id != standard_symbol_id {
+                    return false;
+                }
+                if instance.is_empty() || claim.type_args.len() != standard_args.len() {
+                    return claim.type_args == standard_args;
+                }
+                claim
+                    .type_args
+                    .iter()
+                    .zip(standard_args.iter())
+                    .all(|(claimed, wanted)| {
+                        let mut bindings = instance.clone();
+                        unify_checked_type(typed, *claimed, *wanted, &generics, &mut bindings)
+                            && bindings.len() == instance.len()
+                    })
             })
         })
+}
+
+/// `Box[T]` for a generic type `Box(T)`: the type applied to its own generic
+/// parameters, or `None` for a type without generics.
+fn generic_self_type(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    type_symbol_id: SymbolId,
+) -> Result<Option<CheckedTypeId>, TypecheckError> {
+    let generics = typed
+        .typed_symbol(type_symbol_id)
+        .map(|symbol| symbol.generic_params.clone())
+        .unwrap_or_default();
+    if generics.is_empty() {
+        return Ok(None);
+    }
+    let args = generics
+        .iter()
+        .map(|generic| lower_declared_symbol(typed.type_table_mut(), resolved, *generic))
+        .collect::<Result<Vec<_>, _>>()?;
+    let name = resolved
+        .symbol(type_symbol_id)
+        .map(|symbol| symbol.name.clone())
+        .unwrap_or_default();
+    Ok(Some(typed.type_table_mut().intern(CheckedType::Declared {
+        symbol: type_symbol_id,
+        name,
+        kind: DeclaredTypeKind::Type,
+        args,
+    })))
+}
+
+/// The routines named `method` whose receiver is the conforming type, owned or
+/// borrowed, with their signatures. For a generic type, a generic receiver
+/// routine `fun (Box[U])m(U)` counts when its receiver binds its generics to
+/// the type's own, one to one; its signature is read with that binding.
+fn conforming_candidates(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    receiver_type: CheckedTypeId,
+    generic_self: Option<CheckedTypeId>,
+    method: &str,
+) -> Result<Vec<(SymbolId, RoutineType)>, TypecheckError> {
+    let named = typed
+        .all_typed_symbols()
+        .filter(|symbol| {
+            symbol.kind == SymbolKind::Routine
+                && resolved
+                    .symbol(symbol.symbol_id)
+                    .is_some_and(|resolved_symbol| resolved_symbol.name == method)
+        })
+        .filter_map(|symbol| {
+            let receiver = symbol.receiver_type?;
+            let signature = match typed.type_table().get(symbol.declared_type?)? {
+                CheckedType::Routine(signature) => signature.clone(),
+                _ => return None,
+            };
+            let inner = match typed.type_table().get(receiver) {
+                Some(CheckedType::Borrowed { inner, .. }) => *inner,
+                _ => receiver,
+            };
+            Some((symbol.symbol_id, inner, signature))
+        })
+        .collect::<Vec<_>>();
+    let mut out = Vec::new();
+    for (symbol_id, inner, signature) in named {
+        if inner == receiver_type {
+            out.push((symbol_id, signature));
+            continue;
+        }
+        let Some(generic_self) = generic_self else {
+            continue;
+        };
+        if signature.generic_params.is_empty() {
+            continue;
+        }
+        let Some(bindings) =
+            unify_receiver_with_object(typed, inner, generic_self, &signature.generic_params)
+        else {
+            continue;
+        };
+        let targets = bindings.values().collect::<std::collections::BTreeSet<_>>();
+        let generic_args = match typed.type_table().get(generic_self) {
+            Some(CheckedType::Declared { args, .. }) => args.len(),
+            _ => 0,
+        };
+        if targets.len() != bindings.len() || bindings.len() != generic_args {
+            continue;
+        }
+        let params = signature
+            .params
+            .iter()
+            .map(|t| substitute_generic_checked_type(typed, *t, &bindings, None))
+            .collect::<Result<Vec<_>, _>>()?;
+        let return_type = signature
+            .return_type
+            .map(|t| substitute_generic_checked_type(typed, t, &bindings, None))
+            .transpose()?;
+        let error_type = signature
+            .error_type
+            .map(|t| substitute_generic_checked_type(typed, t, &bindings, None))
+            .transpose()?;
+        out.push((
+            symbol_id,
+            RoutineType {
+                params,
+                return_type,
+                error_type,
+                ..signature
+            },
+        ));
+    }
+    Ok(out)
 }
 
 pub(crate) fn conformance_subject_symbol(
@@ -2590,11 +3044,13 @@ fn lower_routine_generic_params(
         // `share`/`fin`) so call sites can verify the actual type (V3_MEM §4.1).
         for constraint in &generic.constraints {
             if let FolType::Named { name, .. } = constraint {
-                let base = name.split('[').next().unwrap_or(name);
-                if fol_parser::ast::is_compiler_owned_generic_constraint(base)
-                    && fol_parser::ast::is_capability_standard(base)
-                {
-                    typed.record_generic_capability_constraint(symbol_id, base.to_string());
+                for part in name.split('+') {
+                    let base = part.split('[').next().unwrap_or(part);
+                    if fol_parser::ast::is_compiler_owned_generic_constraint(base)
+                        && fol_parser::ast::is_capability_standard(base)
+                    {
+                        typed.record_generic_capability_constraint(symbol_id, base.to_string());
+                    }
                 }
             }
         }
@@ -2604,8 +3060,10 @@ fn lower_routine_generic_params(
             // Compiler-owned capability standards carry no standard symbol.
             .filter(|constraint| {
                 !matches!(constraint, FolType::Named { name, .. }
-                    if fol_parser::ast::is_compiler_owned_generic_constraint(
-                        name.split('[').next().unwrap_or(name)))
+                if name.split('+').all(|part| {
+                    fol_parser::ast::is_compiler_owned_generic_constraint(
+                        part.split('[').next().unwrap_or(part))
+                }))
             })
             .map(|constraint| {
                 lower_standard_constraint_for_contract(typed, resolved, signature_scope, constraint)
@@ -2631,20 +3089,50 @@ fn lower_routine_generic_params(
     Ok((generic_params, generic_constraints))
 }
 
+/// Whether the type mentions any generic parameter at all.
 pub(crate) fn checked_type_contains_generic_param(
     typed: &TypedProgram,
+    type_id: CheckedTypeId,
+) -> bool {
+    contains_generic_param_where(typed, &|_typed, _symbol| true, type_id)
+}
+
+/// Whether the type mentions a generic parameter that has NOT promised `send`.
+/// One that has is a verified obligation: `send` is owned access (so the actual
+/// carries no borrow), every call site is checked against the actual type, and
+/// the emitted Rust carries `Send + 'static`. Such a value may cross a task
+/// boundary like any concrete owned thread-safe one.
+pub(crate) fn checked_type_contains_unsendable_generic_param(
+    typed: &TypedProgram,
+    type_id: CheckedTypeId,
+) -> bool {
+    contains_generic_param_where(
+        typed,
+        &|typed, symbol| {
+            !typed
+                .generic_capability_constraints(symbol)
+                .is_some_and(|bounds| bounds.contains("send"))
+        },
+        type_id,
+    )
+}
+
+fn contains_generic_param_where(
+    typed: &TypedProgram,
+    predicate: &dyn Fn(&TypedProgram, fol_resolver::SymbolId) -> bool,
     type_id: CheckedTypeId,
 ) -> bool {
     match typed.type_table().get(type_id) {
         Some(CheckedType::Declared {
             kind: DeclaredTypeKind::GenericParameter,
+            symbol,
             ..
-        }) => true,
+        }) => predicate(typed, *symbol),
         // A generic instantiation like `Box[T]` mentions a generic parameter
         // when any of its type arguments does.
         Some(CheckedType::Declared { args, .. }) => args
             .iter()
-            .any(|arg| checked_type_contains_generic_param(typed, *arg)),
+            .any(|arg| contains_generic_param_where(typed, predicate, *arg)),
         Some(CheckedType::Array { element_type, .. })
         | Some(CheckedType::Vector { element_type })
         | Some(CheckedType::Sequence { element_type })
@@ -2663,45 +3151,49 @@ pub(crate) fn checked_type_contains_generic_param(
         | Some(CheckedType::Pointer {
             target: element_type,
             ..
-        }) => checked_type_contains_generic_param(typed, *element_type),
+        }) => contains_generic_param_where(typed, predicate, *element_type),
         Some(CheckedType::Eventual {
             value_type,
             error_type,
         }) => {
-            checked_type_contains_generic_param(typed, *value_type)
-                || error_type.is_some_and(|error| checked_type_contains_generic_param(typed, error))
+            contains_generic_param_where(typed, predicate, *value_type)
+                || error_type
+                    .is_some_and(|error| contains_generic_param_where(typed, predicate, error))
         }
         Some(CheckedType::Error { inner }) => {
-            inner.is_some_and(|inner| checked_type_contains_generic_param(typed, inner))
+            inner.is_some_and(|inner| contains_generic_param_where(typed, predicate, inner))
         }
-        Some(CheckedType::Set { member_types }) => member_types
+        Some(CheckedType::Set { member_types })
+        | Some(CheckedType::Relation {
+            columns: member_types,
+        }) => member_types
             .iter()
-            .any(|member| checked_type_contains_generic_param(typed, *member)),
+            .any(|member| contains_generic_param_where(typed, predicate, *member)),
         Some(CheckedType::Map {
             key_type,
             value_type,
         }) => {
-            checked_type_contains_generic_param(typed, *key_type)
-                || checked_type_contains_generic_param(typed, *value_type)
+            contains_generic_param_where(typed, predicate, *key_type)
+                || contains_generic_param_where(typed, predicate, *value_type)
         }
         Some(CheckedType::Record { fields }) => fields
             .values()
-            .any(|field| checked_type_contains_generic_param(typed, *field)),
+            .any(|field| contains_generic_param_where(typed, predicate, *field)),
         Some(CheckedType::Entry { variants }) => variants
             .values()
             .flatten()
-            .any(|variant| checked_type_contains_generic_param(typed, *variant)),
+            .any(|variant| contains_generic_param_where(typed, predicate, *variant)),
         Some(CheckedType::Routine(signature)) => {
             signature
                 .params
                 .iter()
-                .any(|param| checked_type_contains_generic_param(typed, *param))
+                .any(|param| contains_generic_param_where(typed, predicate, *param))
                 || signature
                     .return_type
-                    .is_some_and(|ret| checked_type_contains_generic_param(typed, ret))
+                    .is_some_and(|ret| contains_generic_param_where(typed, predicate, ret))
                 || signature
                     .error_type
-                    .is_some_and(|err| checked_type_contains_generic_param(typed, err))
+                    .is_some_and(|err| contains_generic_param_where(typed, predicate, err))
         }
         _ => false,
     }
@@ -2765,10 +3257,34 @@ fn lower_type_inner(
     typ: &FolType,
 ) -> Result<CheckedTypeId, TypecheckError> {
     match typ {
-        FolType::Int { .. } => Ok(typed.builtin_types().int),
-        FolType::Float { .. } => Ok(typed.builtin_types().float),
+        // The parser already read the width and the sign; keep them. Dropping
+        // them here is what made every sized spelling a synonym for `i64`.
+        FolType::Int { size, signed } => {
+            let width = crate::exprs::helpers::int_width_of(size.as_ref(), *signed);
+            Ok(typed
+                .type_table_mut()
+                .intern_builtin(crate::BuiltinType::Int(width)))
+        }
+        FolType::Float { size } => {
+            let width = crate::exprs::helpers::float_width_of(size.as_ref());
+            Ok(typed
+                .type_table_mut()
+                .intern_builtin(crate::BuiltinType::Float(width)))
+        }
         FolType::Bool => Ok(typed.builtin_types().bool_),
-        FolType::Char { .. } => Ok(typed.builtin_types().char_),
+        FolType::Char { encoding } => {
+            // The encoding survives, for the same reason integer width does: a
+            // `chr` that silently changes encoding at a boundary is a promise
+            // the compiler does not keep.
+            let encoding = match encoding {
+                fol_parser::ast::options::CharEncoding::Utf8 => fol_types::CharEncoding::Utf8,
+                fol_parser::ast::options::CharEncoding::Utf16 => fol_types::CharEncoding::Utf16,
+                fol_parser::ast::options::CharEncoding::Utf32 => fol_types::CharEncoding::Utf32,
+            };
+            Ok(typed
+                .type_table_mut()
+                .intern_builtin(crate::BuiltinType::Char(encoding)))
+        }
         typ if typ.is_builtin_str() => {
             reject_heap_backed_type_in_core(typed, resolved, typ, "str", None)?;
             Ok(typed.builtin_types().str_)
@@ -2966,6 +3482,38 @@ fn lower_type_inner(
             }
             lower_type(typed, resolved, scope_id, inner)
         }
+        FolType::Relation { columns } => {
+            reject_heap_backed_type_in_core(typed, resolved, typ, "rel[...]", None)?;
+            let mut lowered = Vec::with_capacity(columns.len());
+            for (index, column) in columns.iter().enumerate() {
+                let column_type = lower_type(typed, resolved, scope_id, column)?;
+                let apparent = crate::exprs::helpers::apparent_type_id(typed, column_type)?;
+                if crate::logic::column_type(typed.type_table(), apparent).is_none() {
+                    let message = unordered_column_message(
+                        typed,
+                        column_type,
+                        &format!("relation column {index}"),
+                    );
+                    return Err(
+                        match type_origin(resolved, column).or_else(|| type_origin(resolved, typ)) {
+                            Some(origin) => TypecheckError::with_origin(
+                                TypecheckErrorKind::LogicUnorderedColumn,
+                                message,
+                                origin,
+                            ),
+                            None => TypecheckError::new(
+                                TypecheckErrorKind::LogicUnorderedColumn,
+                                message,
+                            ),
+                        },
+                    );
+                }
+                lowered.push(apparent);
+            }
+            Ok(typed
+                .type_table_mut()
+                .intern(CheckedType::Relation { columns: lowered }))
+        }
         FolType::ChannelSender { element_type } => {
             // `chn[tx, T]` names a first-class, clone-capable sender endpoint
             // value (V3_MEM §8.2). Like channels, it requires hosted std.
@@ -3024,28 +3572,36 @@ fn lower_type_inner(
             }))
         }
         FolType::Pointer { qualifier, target } => {
-            if matches!(qualifier, fol_parser::ast::PointerQualifier::Raw) {
+            use fol_parser::ast::PointerQualifier;
+            // The checked and lowered types can *represent* a raw pointer, so
+            // the ABI model can describe one, and the backend refuses to render
+            // one. Writing `ptr[raw, ...]` in ordinary FOL source stays
+            // rejected: section 4.8 permits a raw address token only inside a
+            // foreign declaration, and no foreign surface exists until M6.
+            if matches!(qualifier, PointerQualifier::Raw | PointerQualifier::RawMut) {
+                let message = "raw pointers are a V4 interop surface";
                 return Err(match type_origin(resolved, typ) {
                     Some(origin) => TypecheckError::with_origin(
                         TypecheckErrorKind::Unsupported,
-                        "raw pointers are a V4 interop surface",
+                        message,
                         origin,
                     ),
-                    None => TypecheckError::new(
-                        TypecheckErrorKind::Unsupported,
-                        "raw pointers are a V4 interop surface",
-                    ),
+                    None => TypecheckError::new(TypecheckErrorKind::Unsupported, message),
                 });
             }
-            let weak = matches!(qualifier, fol_parser::ast::PointerQualifier::Weak);
-            let sync = matches!(qualifier, fol_parser::ast::PointerQualifier::SharedSync);
-            let shared = sync || matches!(qualifier, fol_parser::ast::PointerQualifier::Shared);
+            let raw = matches!(qualifier, PointerQualifier::Raw | PointerQualifier::RawMut);
+            let mutable = matches!(qualifier, PointerQualifier::RawMut);
+            let weak = matches!(qualifier, PointerQualifier::Weak);
+            let sync = matches!(qualifier, PointerQualifier::SharedSync);
+            let shared = sync || matches!(qualifier, PointerQualifier::Shared);
             let target = lower_type(typed, resolved, scope_id, target)?;
             Ok(typed.type_table_mut().intern(CheckedType::Pointer {
                 target,
                 weak,
                 shared,
                 sync,
+                raw,
+                mutable,
             }))
         }
         FolType::Set { types } => {
@@ -3061,6 +3617,8 @@ fn lower_type_inner(
                     &mut std::collections::BTreeSet::new(),
                 ) {
                     return Err(unorderable_container_member_error(
+                        typed,
+                        *member,
                         "a set member",
                         type_origin(resolved, typ),
                     ));
@@ -3081,6 +3639,8 @@ fn lower_type_inner(
             if checked_type_blocks_ordering(typed, key_type, &mut std::collections::BTreeSet::new())
             {
                 return Err(unorderable_container_member_error(
+                    typed,
+                    key_type,
                     "a map key",
                     type_origin(resolved, typ),
                 ));
@@ -3155,6 +3715,7 @@ fn lower_type_inner(
             params,
             return_type,
             env_lifetime,
+            procedure,
         } => {
             // §5.3: the environment lifetime must name a declared generic
             // parameter (`L: lif`) reachable from this signature scope.
@@ -3201,6 +3762,7 @@ fn lower_type_inner(
                     return_type: lowered_return,
                     error_type: None,
                     env_lifetime: env_lifetime.is_some(),
+                    procedure: *procedure,
                 })))
         }
         unsupported => Err(unsupported_type_error(
@@ -3660,6 +4222,7 @@ fn checked_type_references_symbol(
         CheckedType::Set { member_types } => {
             member_types.iter().any(|member| refers(*member, visited))
         }
+        CheckedType::Relation { .. } => false,
         CheckedType::Map {
             key_type,
             value_type,
@@ -3672,22 +4235,44 @@ fn checked_type_references_symbol(
         CheckedType::Pointer { .. } => false,
         CheckedType::Borrowed { inner, .. } => refers(inner, visited),
         CheckedType::Error { inner } => inner.is_some_and(|inner| refers(inner, visited)),
-        CheckedType::Builtin(_) | CheckedType::Routine(_) => false,
+        // An opaque handle has no inner type to reach through.
+        CheckedType::ForeignHandle { .. } | CheckedType::Builtin(_) | CheckedType::Routine(_) => {
+            false
+        }
     }
 }
 
 /// Whether `type_id` cannot be a set member or map key because it transitively
-/// contains a value with no Rust `Ord` — a float (`f64: !Ord`) or a weak pointer
-/// (`Weak<T>: !Ord`). Set/map storage is `BTreeSet`/`BTreeMap`-backed, so such a
+/// contains a value with no Rust `Ord`: floats, weak pointers and senders.
+/// Set/map storage is `BTreeSet`/`BTreeMap`-backed, so such a
 /// member/key typechecks but fails the emitted Rust build. The walk descends
 /// through aggregates, nominal bodies, and non-weak pointers (`Rc<T>`/`Box<T>`
 /// are `Ord` only when `T` is), with a `visited` cycle guard.
-fn unorderable_container_member_error(role: &str, origin: Option<SyntaxOrigin>) -> TypecheckError {
-    let message = format!(
-        "{role} must be orderable, but this type has (or transitively contains) a \
-         'flt' or 'ptr[weak, T]', which have no ordering; sets and maps are \
-         'BTreeSet'/'BTreeMap'-backed and require orderable members/keys"
-    );
+fn unorderable_container_member_error(
+    typed: &TypedProgram,
+    type_id: CheckedTypeId,
+    role: &str,
+    origin: Option<SyntaxOrigin>,
+) -> TypecheckError {
+    // An unbounded generic parameter is a different fix from a `flt` member:
+    // the author declares the promise rather than changing the type.
+    let message = if let Some(CheckedType::Declared {
+        name,
+        kind: crate::DeclaredTypeKind::GenericParameter,
+        ..
+    }) = typed.type_table().get(type_id)
+    {
+        format!(
+            "{role} must be orderable, but the generic parameter '{name}' promises no ordering; \
+             declare it as '({name}: ord)' so each call site is checked"
+        )
+    } else {
+        format!(
+            "{role} must be orderable, but this type has (or transitively contains) a \
+             'flt', 'ptr[weak, T]', or 'chn[tx, T]', which have no ordering; sets and maps are \
+             'BTreeSet'/'BTreeMap'-backed and require orderable members/keys"
+        )
+    };
     match origin {
         Some(origin) => {
             TypecheckError::with_origin(TypecheckErrorKind::InvalidInput, message, origin)
@@ -3696,7 +4281,7 @@ fn unorderable_container_member_error(role: &str, origin: Option<SyntaxOrigin>) 
     }
 }
 
-fn checked_type_blocks_ordering(
+pub(crate) fn checked_type_blocks_ordering(
     typed: &TypedProgram,
     type_id: CheckedTypeId,
     visited: &mut std::collections::BTreeSet<CheckedTypeId>,
@@ -3711,7 +4296,7 @@ fn checked_type_blocks_ordering(
         checked_type_blocks_ordering(typed, inner, visited)
     };
     match checked {
-        CheckedType::Builtin(crate::BuiltinType::Float) => true,
+        CheckedType::Builtin(crate::BuiltinType::Float(_)) => true,
         CheckedType::Pointer { weak: true, .. } => true,
         CheckedType::Pointer { target, .. } => blocks(target, visited),
         CheckedType::Owned { inner }
@@ -3723,6 +4308,7 @@ fn checked_type_blocks_ordering(
         CheckedType::Set { member_types } => {
             member_types.iter().any(|member| blocks(*member, visited))
         }
+        CheckedType::Relation { columns } => columns.iter().any(|column| blocks(*column, visited)),
         CheckedType::Map {
             key_type,
             value_type,
@@ -3733,6 +4319,17 @@ fn checked_type_blocks_ordering(
             .values()
             .filter_map(|variant| *variant)
             .any(|variant| blocks(variant, visited)),
+        // A generic parameter is orderable only if it promises to be. Without
+        // the bound the routine may be instantiated with a `flt` and the
+        // `BTreeSet`/`BTreeMap` requirement surfaces as a rustc error against
+        // generated code the author never wrote.
+        CheckedType::Declared {
+            symbol,
+            kind: crate::DeclaredTypeKind::GenericParameter,
+            ..
+        } => !typed
+            .generic_capability_constraints(symbol)
+            .is_some_and(|bounds| bounds.contains("ord")),
         CheckedType::Declared { symbol, args, .. } => {
             args.iter().any(|arg| blocks(*arg, visited)) || {
                 let inner = typed
@@ -3741,13 +4338,14 @@ fn checked_type_blocks_ordering(
                 inner.is_some_and(|inner| blocks(inner, visited))
             }
         }
-        // Channels/eventuals/routines are not ordinary set members; leave them to
-        // the emitted-Rust bound rather than over-rejecting here.
+        CheckedType::ChannelSender { .. } => true,
         CheckedType::Channel { .. }
-        | CheckedType::ChannelSender { .. }
         | CheckedType::ChannelReceiver { .. }
         | CheckedType::Eventual { .. }
         | CheckedType::Builtin(_)
+        // Two handles compare as the addresses they are, which is a total
+        // order; nothing about an opaque resource blocks one.
+        | CheckedType::ForeignHandle { .. }
         | CheckedType::Routine(_) => false,
     }
 }
@@ -3826,7 +4424,13 @@ pub(crate) fn substitute_generic_checked_type(
             }
             Ok(instance)
         }
-        CheckedType::Declared { .. } | CheckedType::Builtin(_) => Ok(type_id),
+        // A foreign handle carries no type parameter, so substitution is
+        // identity: `Widget` is `Widget` under every binding.
+        // Relation columns are concrete ordered scalars.
+        CheckedType::Declared { .. }
+        | CheckedType::ForeignHandle { .. }
+        | CheckedType::Relation { .. }
+        | CheckedType::Builtin(_) => Ok(type_id),
         CheckedType::Array { element_type, size } => {
             let element_type =
                 substitute_generic_checked_type(typed, element_type, bindings, origin)?;
@@ -3901,6 +4505,8 @@ pub(crate) fn substitute_generic_checked_type(
                     &mut std::collections::BTreeSet::new(),
                 ) {
                     return Err(unorderable_container_member_error(
+                        typed,
+                        *member,
                         "a set member",
                         origin.clone(),
                     ));
@@ -3921,7 +4527,12 @@ pub(crate) fn substitute_generic_checked_type(
             // Only the key must be orderable (BTreeMap); re-check the concrete key.
             if checked_type_blocks_ordering(typed, key_type, &mut std::collections::BTreeSet::new())
             {
-                return Err(unorderable_container_member_error("a map key", origin));
+                return Err(unorderable_container_member_error(
+                    typed,
+                    key_type,
+                    "a map key",
+                    origin,
+                ));
             }
             Ok(typed.type_table_mut().intern(CheckedType::Map {
                 key_type,
@@ -3949,6 +4560,8 @@ pub(crate) fn substitute_generic_checked_type(
             shared,
             weak,
             sync,
+            raw,
+            mutable,
         } => {
             let target = substitute_generic_checked_type(typed, target, bindings, origin)?;
             Ok(typed.type_table_mut().intern(CheckedType::Pointer {
@@ -3956,6 +4569,8 @@ pub(crate) fn substitute_generic_checked_type(
                 shared,
                 weak,
                 sync,
+                raw,
+                mutable,
             }))
         }
         CheckedType::Error { inner } => {
@@ -4032,6 +4647,7 @@ pub(crate) fn substitute_generic_checked_type(
                     return_type,
                     error_type,
                     env_lifetime: signature.env_lifetime,
+                    procedure: signature.procedure,
                 })))
         }
     }
@@ -4222,6 +4838,17 @@ fn lower_declared_symbol(
     let symbol = resolved
         .symbol(symbol_id)
         .ok_or_else(|| internal_error("resolved type symbol disappeared", None))?;
+    // An imported handle domain has no FOL declaration behind it, so it never
+    // becomes a `Declared` reference: the alias and the domain are the whole
+    // type. Asked before the kind match, because a `Declared` shell pointing at
+    // nothing would be the wrong answer rather than a slower one.
+    if let Some(binding) = resolved.foreign_handle(symbol_id) {
+        return Ok(table.intern(CheckedType::ForeignHandle {
+            alias: binding.alias.clone(),
+            domain: binding.domain.clone(),
+            released: binding.released,
+        }));
+    }
     let kind = match symbol.kind {
         SymbolKind::Type => DeclaredTypeKind::Type,
         SymbolKind::Alias => DeclaredTypeKind::Alias,
@@ -4274,20 +4901,12 @@ fn resolved_symbol_for_syntax(
         )
     })?;
 
+    let kind = match shape {
+        SymbolReferenceShape::Named => fol_resolver::ReferenceKind::TypeName,
+        SymbolReferenceShape::Qualified => fol_resolver::ReferenceKind::QualifiedTypeName,
+    };
     resolved
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(syntax_id)
-                && match shape {
-                    SymbolReferenceShape::Named => {
-                        reference.kind == fol_resolver::ReferenceKind::TypeName
-                    }
-                    SymbolReferenceShape::Qualified => {
-                        reference.kind == fol_resolver::ReferenceKind::QualifiedTypeName
-                    }
-                }
-        })
+        .reference_at(syntax_id, kind)
         .and_then(|reference| reference.resolved)
         .ok_or_else(|| {
             invalid_input_error(
@@ -4542,6 +5161,79 @@ fn record_symbol_generic_constraints(
 /// The first record field whose type is a known move-only/heap type, and thus
 /// cannot satisfy a `copy` claim. Record/entry fields are treated as acceptable
 /// here; their own `copy` obligation is verified on their own declaration.
+/// A type holding a linear field must itself be linear.
+///
+/// Without this rule a record is a hole in the analysis: wrapping a handle in
+/// an ordinary struct would hide it from the flow walk, and the release
+/// obligation would disappear at the moment the field was assigned. Propagating
+/// `lin` outward keeps the obligation attached to whatever now owns the
+/// resource -- the containing value has to be consumed, and its finalizer
+/// reaches the field.
+fn reject_unclaimed_linear_field(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    source_unit_id: SourceUnitId,
+    item: &fol_parser::ast::ParsedTopLevel,
+    name: &str,
+) -> Result<(), TypecheckError> {
+    let Ok(type_symbol_id) = find_symbol_id(resolved, source_unit_id, &[SymbolKind::Type], name)
+    else {
+        return Ok(());
+    };
+    if typed
+        .capability_claims(type_symbol_id)
+        .is_some_and(|caps| caps.contains("lin"))
+    {
+        return Ok(());
+    }
+    // Read the already-lowered type rather than lowering it again. Lowering
+    // here would intern a `Declared` shell for every type in the program,
+    // including the ones this pass previously skipped, and record identity in
+    // the backend depends on which interned id a declaration ends up carrying.
+    let Some(declared) = typed
+        .typed_symbol(type_symbol_id)
+        .and_then(|symbol| symbol.declared_type)
+    else {
+        return Ok(());
+    };
+    let Ok(apparent) = crate::exprs::helpers::apparent_type_id(typed, declared) else {
+        return Ok(());
+    };
+
+    let members: Vec<(String, CheckedTypeId)> = match typed.type_table().get(apparent) {
+        Some(CheckedType::Record { fields }) => fields
+            .iter()
+            .map(|(field, type_id)| (field.clone(), *type_id))
+            .collect(),
+        Some(CheckedType::Entry { variants }) => variants
+            .iter()
+            .filter_map(|(variant, payload)| payload.map(|type_id| (variant.clone(), type_id)))
+            .collect(),
+        _ => return Ok(()),
+    };
+
+    for (member, member_type) in members {
+        if typed.type_resolves_to_lin(member_type) {
+            let message = format!(
+                "'{name}' holds the linear resource '{member}' but does not claim 'lin'; a type containing a linear resource owes the same release, so declare it 'lin'"
+            );
+            let origin = node_origin(resolved, &item.node)
+                .or_else(|| resolved.syntax_index().origin(item.node_id).cloned());
+            return Err(origin.map_or_else(
+                || TypecheckError::new(TypecheckErrorKind::InvalidInput, message.clone()),
+                |origin| {
+                    TypecheckError::with_origin(
+                        TypecheckErrorKind::InvalidInput,
+                        message.clone(),
+                        origin,
+                    )
+                },
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn first_known_non_copy_field(
     typed: &TypedProgram,
     type_id: CheckedTypeId,
@@ -4648,6 +5340,15 @@ pub(crate) fn type_is_known_non_copy(
             let inner = *inner;
             type_is_known_non_copy(typed, inner)?
         }
+        // A relation copies exactly when every column does.
+        Some(CheckedType::Relation { columns }) => {
+            let columns = columns.clone();
+            let mut any = false;
+            for column in columns {
+                any |= type_is_known_non_copy(typed, column)?;
+            }
+            any
+        }
         _ => false,
     })
 }
@@ -4706,7 +5407,10 @@ fn type_transitively_non_thread_safe(
         | Some(CheckedType::Optional {
             inner: element_type,
         }) => nested.push(*element_type),
-        Some(CheckedType::Set { member_types }) => nested.extend(member_types.iter().copied()),
+        Some(CheckedType::Set { member_types })
+        | Some(CheckedType::Relation {
+            columns: member_types,
+        }) => nested.extend(member_types.iter().copied()),
         Some(CheckedType::Map {
             key_type,
             value_type,
@@ -4873,7 +5577,10 @@ fn type_transitively_non_clone(
         | Some(CheckedType::Optional {
             inner: element_type,
         }) => nested.push(*element_type),
-        Some(CheckedType::Set { member_types }) => nested.extend(member_types.iter().copied()),
+        Some(CheckedType::Set { member_types })
+        | Some(CheckedType::Relation {
+            columns: member_types,
+        }) => nested.extend(member_types.iter().copied()),
         Some(CheckedType::Map {
             key_type,
             value_type,
@@ -4926,9 +5633,11 @@ fn lower_generic_constraints_for_params(
         // capability (V3_MEM §4.1), then drop them from the symbol-based list.
         for constraint in &generic.constraints {
             if let FolType::Named { name, .. } = constraint {
-                let base = name.split('[').next().unwrap_or(name);
-                if fol_parser::ast::is_compiler_owned_generic_constraint(base) {
-                    typed.record_generic_capability_constraint(symbol_id, base.to_string());
+                for part in name.split('+') {
+                    let base = part.split('[').next().unwrap_or(part);
+                    if fol_parser::ast::is_compiler_owned_generic_constraint(base) {
+                        typed.record_generic_capability_constraint(symbol_id, base.to_string());
+                    }
                 }
             }
         }
@@ -4937,8 +5646,10 @@ fn lower_generic_constraints_for_params(
             .iter()
             .filter(|constraint| {
                 !matches!(constraint, FolType::Named { name, .. }
-                    if fol_parser::ast::is_compiler_owned_generic_constraint(
-                        name.split('[').next().unwrap_or(name)))
+                if name.split('+').all(|part| {
+                    fol_parser::ast::is_compiler_owned_generic_constraint(
+                        part.split('[').next().unwrap_or(part))
+                }))
             })
             .map(|constraint| {
                 lower_standard_constraint_for_contract(typed, resolved, scope_id, constraint)
@@ -5024,9 +5735,7 @@ fn unsupported_v1_decl_with_origin(
         AstNode::VarDecl { options, .. } | AstNode::LabDecl { options, .. } => {
             unsupported_binding_surface_message(options)
         }
-        AstNode::FunDecl { params, .. }
-        | AstNode::ProDecl { params, .. }
-        | AstNode::LogDecl { params, .. } => {
+        AstNode::FunDecl { params, .. } | AstNode::ProDecl { params, .. } => {
             unsupported_routine_param_surface_message(params, model)
         }
         AstNode::TypeDecl { options, .. }
@@ -5035,6 +5744,12 @@ fn unsupported_v1_decl_with_origin(
                 .any(|option| matches!(option, TypeOption::Extension)) =>
         {
             Some("type extension declarations are planned for a future release")
+        }
+        AstNode::TypeDecl {
+            type_def: TypeDefinition::Entry { variant_meta, .. },
+            ..
+        } if variant_meta.values().any(|meta| !meta.fields.is_empty()) => {
+            Some("constructor fields on entry variants belong to ghost types; declare the type 'typ[gho]'")
         }
         AstNode::DefDecl { .. } => {
             Some("definition/meta declarations are planned for a future release")

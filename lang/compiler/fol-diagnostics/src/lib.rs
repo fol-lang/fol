@@ -99,19 +99,6 @@ impl DiagnosticReport {
         self.add_diagnostic(diagnostic);
     }
 
-    pub fn add_coded_warning(
-        &mut self,
-        code: impl Into<DiagnosticCode>,
-        message: impl Into<String>,
-        location: Option<DiagnosticLocation>,
-    ) {
-        let mut diagnostic = Diagnostic::warning(code, message);
-        if let Some(location) = location {
-            diagnostic = diagnostic.with_primary_label(location);
-        }
-        self.add_diagnostic(diagnostic);
-    }
-
     pub fn add_coded_info(
         &mut self,
         code: impl Into<DiagnosticCode>,
@@ -149,16 +136,7 @@ pub trait ToDiagnosticLocation {
     fn to_diagnostic_location(&self, file: Option<String>) -> DiagnosticLocation;
 }
 
-impl DiagnosticLocation {
-    pub fn from_point_location(loc: &impl PointLocationLike) -> Self {
-        Self {
-            file: loc.get_file_path(),
-            line: loc.get_row(),
-            column: loc.get_col(),
-            length: Some(loc.get_len()),
-        }
-    }
-}
+impl DiagnosticLocation {}
 
 /// Trait to abstract over point::Location without importing fol-lexer
 pub trait PointLocationLike {

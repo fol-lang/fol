@@ -11,8 +11,11 @@ fn test_resolver_workspace_keeps_direct_loaded_packages() {
         .expect("Should create the importing package root fixture directory");
     fs::create_dir_all(temp_root.join("shared"))
         .expect("Should create the imported package root fixture directory");
-    fs::write(temp_root.join("shared/lib.fol"), "var[exp] answer: int = 42;\n")
-        .expect("Should write the imported package fixture");
+    fs::write(
+        temp_root.join("shared/lib.fol"),
+        "var[exp] answer: int = 42;\n",
+    )
+    .expect("Should write the imported package fixture");
     fs::write(
         temp_root.join("app/main.fol"),
         "use shared: loc = {\"../shared\"};\nfun[] main(): int = {\n    return answer;\n};\n",
@@ -36,15 +39,11 @@ fn test_resolver_workspace_keeps_direct_loaded_packages() {
         "Workspace should retain the directly imported package"
     );
     assert!(
-        workspace
-            .entry_program()
-            .references
-            .iter()
-            .any(|reference| {
-                reference.kind == ReferenceKind::Identifier
-                    && reference.name == "answer"
-                    && reference.resolved.is_some()
-            }),
+        workspace.entry_program().all_references().any(|reference| {
+            reference.kind == ReferenceKind::Identifier
+                && reference.name == "answer"
+                && reference.resolved.is_some()
+        }),
         "Workspace handoff should preserve the existing resolved entry reference"
     );
 
@@ -59,8 +58,11 @@ fn test_resolver_workspace_dedupes_repeated_loaded_packages() {
         .expect("Should create the importing package root fixture directory");
     fs::create_dir_all(temp_root.join("shared"))
         .expect("Should create the imported package root fixture directory");
-    fs::write(temp_root.join("shared/lib.fol"), "var[exp] answer: int = 42;\n")
-        .expect("Should write the imported package fixture");
+    fs::write(
+        temp_root.join("shared/lib.fol"),
+        "var[exp] answer: int = 42;\n",
+    )
+    .expect("Should write the imported package fixture");
     fs::write(
         temp_root.join("app/main.fol"),
         concat!(
@@ -132,8 +134,11 @@ fn test_resolver_workspace_keeps_transitive_loaded_packages() {
         "pro[] build(): non = {\n    var build = .build();\n    build.meta({\n        name = \"core\",\n        version = \"1.0.0\",\n    });\n};\n",
     )
         .expect("Should write core build definition");
-    fs::write(store_root.join("core/src/lib.fol"), "var[exp] shared: int = 7;\n")
-        .expect("Should write core package sources");
+    fs::write(
+        store_root.join("core/src/lib.fol"),
+        "var[exp] shared: int = 7;\n",
+    )
+    .expect("Should write core package sources");
 
     fs::write(
         app_root.join("main.fol"),
@@ -153,6 +158,7 @@ fn test_resolver_workspace_keeps_transitive_loaded_packages() {
                     .expect("Temporary package-store fixture path should be valid UTF-8")
                     .to_string(),
             ),
+            ..ResolverConfig::default()
         },
     );
 
@@ -170,15 +176,11 @@ fn test_resolver_workspace_keeps_transitive_loaded_packages() {
         "Workspace should retain transitive imported packages as well"
     );
     assert!(
-        workspace
-            .entry_program()
-            .references
-            .iter()
-            .any(|reference| {
-                reference.kind == ReferenceKind::QualifiedIdentifier
-                    && reference.name == "json::src::answer"
-                    && reference.resolved.is_some()
-            }),
+        workspace.entry_program().all_references().any(|reference| {
+            reference.kind == ReferenceKind::QualifiedIdentifier
+                && reference.name == "json::src::answer"
+                && reference.resolved.is_some()
+        }),
         "Workspace handoff should preserve existing entry-package resolution"
     );
 
@@ -193,8 +195,11 @@ fn test_resolver_legacy_program_api_matches_workspace_entry_program() {
         .expect("Should create the importing package root fixture directory");
     fs::create_dir_all(temp_root.join("shared"))
         .expect("Should create the imported package root fixture directory");
-    fs::write(temp_root.join("shared/lib.fol"), "var[exp] answer: int = 42;\n")
-        .expect("Should write the imported package fixture");
+    fs::write(
+        temp_root.join("shared/lib.fol"),
+        "var[exp] answer: int = 42;\n",
+    )
+    .expect("Should write the imported package fixture");
     fs::write(
         temp_root.join("app/main.fol"),
         "use shared: loc = {\"../shared\"};\nfun[] main(): int = {\n    return answer;\n};\n",
@@ -212,10 +217,10 @@ fn test_resolver_legacy_program_api_matches_workspace_entry_program() {
 
     assert_eq!(legacy.package_name(), entry.package_name());
     assert_eq!(legacy.source_units.len(), entry.source_units.len());
-    assert_eq!(legacy.references.len(), entry.references.len());
+    assert_eq!(legacy.reference_count(), entry.reference_count());
     assert_eq!(legacy.imports.len(), entry.imports.len());
     assert!(
-        entry.references.iter().any(|reference| {
+        entry.all_references().any(|reference| {
             reference.kind == ReferenceKind::Identifier
                 && reference.name == "answer"
                 && reference.resolved.is_some()

@@ -1,1 +1,1 @@
-use[export, hidden] math: loc = {"core::math"};
+use[exp, hid] math: loc = {"core::math"};

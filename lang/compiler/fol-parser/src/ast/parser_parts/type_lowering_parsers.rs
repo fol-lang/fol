@@ -37,10 +37,16 @@ impl AstParser {
                 size: None,
                 signed: true,
             }),
-            "flt" | "float" => Some(FolType::Float { size: None }),
-            "bol" | "bool" => Some(FolType::Bool),
-            "chr" | "char" => Some(FolType::Char {
-                encoding: CharEncoding::Utf8,
+            "flt" => Some(FolType::Float { size: None }),
+            "bol" => Some(FolType::Bool),
+            // A bare `chr` is a Unicode scalar value, which is UTF-32: the
+            // runtime maps `FolChar` to Rust's `char`, and section 4.6 projects
+            // `chr[utf32]` to `uint32_t`. The previous UTF-8 default named a
+            // code unit, which is not what the runtime stores; nothing could
+            // observe the difference while every encoding collapsed to one
+            // type.
+            "chr" => Some(FolType::Char {
+                encoding: CharEncoding::Utf32,
             }),
             "i8" => Some(FolType::Int {
                 size: Some(IntSize::I8),
@@ -296,7 +302,7 @@ impl AstParser {
             FolType::Any
         } else if name == "nev" {
             FolType::Never
-        } else if matches!(name.as_str(), "non" | "none") {
+        } else if name == "non" {
             FolType::None
         } else if let Some(lowered) = Self::lower_bare_scalar_type_name(&name) {
             lowered

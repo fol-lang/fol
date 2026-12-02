@@ -5,7 +5,7 @@
 
 use std: pkg = {"std"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var base: int = 30;
     var adder: {fun (n: int): int} = fun(n: int)[base[cpy]]: int = { return n + base; };
     var first: int = adder(12);

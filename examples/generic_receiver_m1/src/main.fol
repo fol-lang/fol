@@ -13,7 +13,7 @@ fun (Box[T])swap(T)(next: T): T = {
     return previous;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var numbers: Box[int] = { value = 42 };
     var words: Box[str] = { value = "boxed" };
     var shown: int = std::io::echo_int(numbers.get());

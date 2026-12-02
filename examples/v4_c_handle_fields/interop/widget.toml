@@ -1,0 +1,28 @@
+version = 1
+
+# The widget's public fields, read through a borrowed widget: two scalars, the
+# part it owns, and the point embedded in it.
+[handle.widget_t]
+destroy = "widget_free"
+record = "widget_s"
+fields = ["sides", "area", "part", "origin"]
+
+# What the widget holds is the widget's to free, so these domains have no
+# destroy: FOL borrows them and never owes a release.
+[handle.widget_part]
+record = "widget_part_s"
+fields = ["weight"]
+
+[handle.widget_point]
+record = "widget_point"
+fields = ["x", "y"]
+
+[routine.widget_new]
+error = "infallible"
+handle = "widget_t"
+handle_role = "produces"
+
+[routine.widget_free]
+error = "infallible"
+handle = "widget_t"
+handle_role = "consumes"

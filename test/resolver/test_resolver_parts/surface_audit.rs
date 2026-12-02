@@ -73,7 +73,9 @@ fn test_resolver_select_bindings_do_not_leak_outside_select_bodies() {
     assert!(
         errors.iter().any(|error| {
             error.kind() == ResolverErrorKind::UnresolvedName
-                && error.to_string().contains("could not resolve name 'current'")
+                && error
+                    .to_string()
+                    .contains("could not resolve name 'current'")
         }),
         "Resolver should keep select bindings local to the select body scope"
     );
@@ -103,8 +105,7 @@ fn test_resolver_audit_surfaces_resolve_type_hints_and_when_of_types() {
         .find(|symbol| symbol.name == "Item" && symbol.kind == SymbolKind::Type)
         .expect("Program scope should keep the Item type symbol");
     let type_reference_count = resolved
-        .references
-        .iter()
+        .all_references()
         .filter(|reference| {
             reference.kind == ReferenceKind::TypeName
                 && reference.name == "Item"
@@ -141,7 +142,9 @@ fn test_resolver_audit_surfaces_reject_missing_types_in_when_of_cases() {
     assert!(
         errors.iter().any(|error| {
             error.kind() == ResolverErrorKind::UnresolvedName
-                && error.to_string().contains("could not resolve type 'Missing'")
+                && error
+                    .to_string()
+                    .contains("could not resolve type 'Missing'")
         }),
         "Resolver should no longer skip when-of type references during traversal"
     );

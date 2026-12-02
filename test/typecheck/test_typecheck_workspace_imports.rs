@@ -10,14 +10,14 @@ fn imported_channel_receiver_effect_reaches_local_spawn_wrappers() {
         &[
             (
                 "shared/lib.fol",
-                "fun[exp] consume(channel: chn[int]): int = { return channel[rx][]; };\n",
+                "pro[exp] consume(channel: chn[int]): int = { return channel[rx][]; };\n",
             ),
             (
                 "app/main.fol",
                 concat!(
                     "use shared: loc = {\"../shared\"};\n",
-                    "fun[] wrapper(channel: chn[int]): int = { return consume(channel); };\n",
-                    "fun[] main(): int = {\n",
+                    "pro[] wrapper(channel: chn[int]): int = { return consume(channel); };\n",
+                    "pro[] main(): int = {\n",
                     "    var channel: chn[int];\n",
                     "    [>]wrapper(channel);\n",
                     "    return 0;\n",
@@ -51,7 +51,7 @@ fn imported_sender_only_channel_routine_stays_spawnable() {
             (
                 "shared/lib.fol",
                 concat!(
-                    "fun[exp] produce(channel: chn[int]): int = {\n",
+                    "pro[exp] produce(channel: chn[int]): int = {\n",
                     "    var sent: err[int] = 42 | channel[tx];\n",
                     "    return 42;\n",
                     "};\n",
@@ -61,8 +61,8 @@ fn imported_sender_only_channel_routine_stays_spawnable() {
                 "app/main.fol",
                 concat!(
                     "use shared: loc = {\"../shared\"};\n",
-                    "fun[] wrapper(channel: chn[int]): int = { return produce(channel); };\n",
-                    "fun[] main(): int = {\n",
+                    "pro[] wrapper(channel: chn[int]): int = { return produce(channel); };\n",
+                    "pro[] main(): int = {\n",
                     "    var channel: chn[int];\n",
                     "    [>]wrapper(channel);\n",
                     "    return channel[rx][];\n",
@@ -94,7 +94,7 @@ fn imported_mux_signature_allows_mux_handle_forwarding() {
                 "shared/lib.fol",
                 concat!(
                     "typ[exp] Counter: rec = { value: int };\n",
-                    "fun[exp] read(counter: mux[Counter]): int = {\n",
+                    "pro[exp] read(counter: mux[Counter]): int = {\n",
                     "    counter.lock();\n",
                     "    return counter.value;\n",
                     "};\n",
@@ -104,8 +104,8 @@ fn imported_mux_signature_allows_mux_handle_forwarding() {
                 "app/main.fol",
                 concat!(
                     "use shared: loc = {\"../shared\"};\n",
-                    "fun[] forward(counter: mux[Counter]): int = { return read(counter); };\n",
-                    "fun[] main(): int = {\n",
+                    "pro[] forward(counter: mux[Counter]): int = { return read(counter); };\n",
+                    "pro[] main(): int = {\n",
                     "    var counter: Counter = { value = 42 };\n",
                     "    return forward([mov]counter);\n",
                     "};\n",
@@ -174,7 +174,7 @@ fn qualified_imported_spawns_keep_receiver_and_rc_boundaries() {
                 "shared/lib.fol",
                 concat!(
                     "typ[exp] Shared: rec = { value: ptr[shared, int] };\n",
-                    "fun[exp] consume_channel(channel: chn[int]): int = { return channel[rx][]; };\n",
+                    "pro[exp] consume_channel(channel: chn[int]): int = { return channel[rx][]; };\n",
                     "fun[exp] consume_shared(value: Shared): int = { return 0; };\n",
                 ),
             ),
@@ -182,12 +182,12 @@ fn qualified_imported_spawns_keep_receiver_and_rc_boundaries() {
                 "app/main.fol",
                 concat!(
                     "use shared: loc = {\"../shared\"};\n",
-                    "fun[] bad_channel(): int = {\n",
+                    "pro[] bad_channel(): int = {\n",
                     "    var channel: chn[int];\n",
                     "    [>]shared::consume_channel(channel);\n",
                     "    return 0;\n",
                     "};\n",
-                    "fun[] bad_shared(): int = {\n",
+                    "pro[] bad_shared(): int = {\n",
                     "    var value: int = 1;\n",
                     "    var shared_value: shared::Shared = { value = [ref]value };\n",
                     "    [>]shared::consume_shared(shared_value);\n",
@@ -233,7 +233,7 @@ fn qualified_imported_spawn_is_accepted_before_lowering() {
                 "app/main.fol",
                 concat!(
                     "use shared: loc = {\"../shared\"};\n",
-                    "fun[] main(): int = {\n",
+                    "pro[] main(): int = {\n",
                     "    [>]shared::work(42);\n",
                     "    return 0;\n",
                     "};\n",
@@ -268,7 +268,7 @@ fn qualified_imported_async_is_accepted_before_lowering() {
                 "app/main.fol",
                 concat!(
                     "use shared: loc = {\"../shared\"};\n",
-                    "fun[] main(): int = {\n",
+                    "pro[] main(): int = {\n",
                     "    var pending = shared::work(42) | async;\n",
                     "    return 0;\n",
                     "};\n",
@@ -369,7 +369,9 @@ fn workspace_expression_typing_keeps_qualified_imported_value_and_call_types() {
                 .resolved_type
                 .expect("qualified imported value references should keep a resolved type"),
         ),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
     assert_eq!(
         typed.type_table().get(
@@ -377,7 +379,9 @@ fn workspace_expression_typing_keeps_qualified_imported_value_and_call_types() {
                 .resolved_type
                 .expect("qualified imported call references should keep a resolved type"),
         ),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -427,7 +431,9 @@ fn workspace_expression_typing_types_plain_imported_method_calls() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -471,7 +477,9 @@ fn workspace_expression_typing_accepts_named_imported_method_calls() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -515,7 +523,9 @@ fn workspace_expression_typing_accepts_imported_default_parameters_for_method_ca
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -555,7 +565,9 @@ fn workspace_expression_typing_accepts_imported_variadic_free_calls() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -596,7 +608,9 @@ fn workspace_expression_typing_accepts_imported_unpack_for_variadic_free_calls()
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -637,7 +651,9 @@ fn workspace_expression_typing_accepts_named_imported_unpack_for_variadic_free_c
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -681,7 +697,9 @@ fn workspace_expression_typing_accepts_imported_variadic_method_calls() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -726,7 +744,9 @@ fn workspace_expression_typing_accepts_named_imported_unpack_for_variadic_method
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -771,7 +791,9 @@ fn workspace_expression_typing_accepts_imported_unpack_for_variadic_method_calls
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -811,7 +833,9 @@ fn workspace_expression_typing_accepts_imported_default_parameters_for_free_call
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -946,7 +970,7 @@ fn workspace_expression_typing_rejects_unpack_for_imported_non_variadic_free_cal
             error.kind() == TypecheckErrorKind::InvalidInput
                 && error
                     .message()
-                    .contains("call-site unpack is only supported for variadic calls in V1")
+                    .contains("call-site unpack is only supported for variadic calls")
         }),
         "Expected an imported non-variadic unpack diagnostic, got: {errors:?}"
     );
@@ -992,7 +1016,9 @@ fn workspace_expression_typing_types_qualified_imported_method_calls() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1050,7 +1076,9 @@ fn workspace_expression_typing_selects_imported_method_overloads_by_record_recei
             .typed_node(counter_syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
     assert_eq!(
         typed
@@ -1102,7 +1130,9 @@ fn workspace_expression_typing_expands_imported_alias_record_shells_for_field_ac
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1142,7 +1172,7 @@ fn reopened_v1_imported_missing_method_diagnostics_keep_call_site_locations() {
         .find(|error| {
             error
                 .message()
-                .contains("method 'bump' is not available for the receiver type in V1")
+                .contains("method 'bump' is not available for the receiver type")
         })
         .expect("Expected missing imported-method diagnostic");
 
@@ -1180,7 +1210,7 @@ fn legacy_single_package_typecheck_rejects_imported_loc_values_explicitly() {
             error.kind() == TypecheckErrorKind::Unsupported
                 && error
                     .message()
-                    .contains("requires workspace-aware typechecking in V1")
+                    .contains("requires workspace-aware typechecking")
                 && error.diagnostic_location().is_some()
         }),
         "Expected the explicit legacy loc-import diagnostic, got: {errors:?}"
@@ -1218,6 +1248,7 @@ fn legacy_single_package_typecheck_rejects_imported_std_values_explicitly() {
                     .expect("package store root should be utf8")
                     .to_string(),
             ),
+            ..ResolverConfig::default()
         },
     )
     .expect_err("legacy single-package typechecking should still reject imported std values");
@@ -1227,7 +1258,7 @@ fn legacy_single_package_typecheck_rejects_imported_std_values_explicitly() {
             error.kind() == TypecheckErrorKind::Unsupported
                 && error
                     .message()
-                    .contains("requires workspace-aware typechecking in V1")
+                    .contains("requires workspace-aware typechecking")
                 && error.diagnostic_location().is_some()
         }),
         "Expected the explicit legacy std-import diagnostic, got: {errors:?}"
@@ -1266,6 +1297,7 @@ fn legacy_single_package_typecheck_rejects_imported_pkg_values_explicitly() {
                     .expect("package store fixture path should be utf8")
                     .to_string(),
             ),
+            ..ResolverConfig::default()
         },
     )
     .expect_err("legacy single-package typechecking should still reject imported pkg values");
@@ -1275,7 +1307,7 @@ fn legacy_single_package_typecheck_rejects_imported_pkg_values_explicitly() {
             error.kind() == TypecheckErrorKind::Unsupported
                 && error
                     .message()
-                    .contains("requires workspace-aware typechecking in V1")
+                    .contains("requires workspace-aware typechecking")
                 && error.diagnostic_location().is_some()
         }),
         "Expected the explicit legacy pkg-import diagnostic, got: {errors:?}"
@@ -1310,7 +1342,7 @@ fn legacy_single_package_typecheck_rejects_imported_routine_calls_explicitly() {
             error.kind() == TypecheckErrorKind::Unsupported
                 && error
                     .message()
-                    .contains("requires workspace-aware typechecking in V1")
+                    .contains("requires workspace-aware typechecking")
                 && error.diagnostic_location().is_some()
         }),
         "Expected the explicit legacy imported-call diagnostic, got: {errors:?}"
@@ -1360,9 +1392,9 @@ fn typecheck_reports_explicit_top_level_binding_type_requirements() {
     assert!(
         errors.iter().any(|error| {
             error.kind() == TypecheckErrorKind::InvalidInput
-                && error.message().contains(
-                    "binding 'mystery' needs a declared type or an inferable initializer in V1",
-                )
+                && error
+                    .message()
+                    .contains("binding 'mystery' needs a declared type or an inferable initializer")
         }),
         "Expected the explicit top-level binding type diagnostic, got: {errors:?}"
     );
@@ -1378,9 +1410,9 @@ fn typecheck_reports_explicit_local_binding_type_requirements() {
     assert!(
         errors.iter().any(|error| {
             error.kind() == TypecheckErrorKind::InvalidInput
-                && error.message().contains(
-                    "binding 'mystery' needs a declared type or an inferable initializer in V1",
-                )
+                && error
+                    .message()
+                    .contains("binding 'mystery' needs a declared type or an inferable initializer")
         }),
         "Expected the explicit local binding type diagnostic, got: {errors:?}"
     );
@@ -1563,7 +1595,7 @@ fn reopened_v1_nil_diagnostics_keep_binding_site_locations() {
         .find(|error| {
             error
                 .message()
-                .contains("nil literals require an expected opt[...] or err[...] shell type in V1")
+                .contains("nil literals require an expected opt[...] or err[...] shell type")
         })
         .expect("Expected nil expected-shell diagnostic");
     let location = error
@@ -1659,7 +1691,7 @@ fn reopened_v1_unwrap_diagnostics_keep_receiver_site_locations() {
         .find(|error| {
             error
                 .message()
-                .contains("unwrap requires an opt[...] or err[...] shell with a value type in V1")
+                .contains("unwrap requires an opt[...] or err[...] shell with a value type")
         })
         .expect("Expected unwrap shell diagnostic");
     let location = error
@@ -1685,9 +1717,9 @@ fn nil_typing_rejects_missing_expected_shell_contexts() {
     assert!(
         errors.iter().any(|error| {
             error.kind() == TypecheckErrorKind::InvalidInput
-                && error.message().contains(
-                    "nil literals require an expected opt[...] or err[...] shell type in V1",
-                )
+                && error
+                    .message()
+                    .contains("nil literals require an expected opt[...] or err[...] shell type")
         }),
         "Expected the nil expected-shell diagnostic, got: {errors:?}"
     );
@@ -1813,7 +1845,9 @@ fn declaration_signature_lowering_checks_local_bindings() {
         typed
             .type_table()
             .get(local.declared_type.expect("local binding should lower")),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1849,7 +1883,9 @@ fn declaration_signature_lowering_checks_nested_routine_signatures() {
                 .return_type
                 .expect("nested routine return should lower")
         ),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1981,10 +2017,12 @@ fn declaration_signature_lowering_allows_cross_file_named_type_references_in_rou
 }
 
 #[test]
-fn imported_generic_routines_reject_with_the_wrapper_hint() {
-    // Imported signatures drop their generic parameter list, so instantiation
-    // is impossible; the call must stop with the boundary instead of leaking
-    // a bare 'T' mismatch to the caller.
+fn imported_generic_routines_instantiate_at_the_call_site() {
+    // Imported signatures keep their generic parameter list, so a generic
+    // routine is instantiable across a package boundary. The parameter symbols
+    // stay foreign, which is why `apparent_type_id` must never expand a generic
+    // parameter: the foreign id can collide with an unrelated local symbol and
+    // the call would then be checked against that symbol's type.
     let root = unique_temp_dir("workspace_imported_generic_routine");
     create_dir_all(&root).expect("Fixture root should be creatable");
     write_fixture_files(
@@ -2012,14 +2050,66 @@ fn imported_generic_routines_reject_with_the_wrapper_hint() {
             capability_model: TypecheckCapabilityModel::Std,
         },
     );
+    if let Err(errors) = result {
+        panic!("imported generic call should instantiate: {errors:?}");
+    }
+}
+
+#[test]
+fn imported_generic_bounds_are_enforced_at_the_call_site() {
+    // Carrying the parameter list across the boundary without its capability
+    // bounds would accept the call here and fail later in rustc. `flt` has no
+    // total order, so it cannot satisfy `ord`.
+    let root = unique_temp_dir("workspace_imported_generic_bound");
+    create_dir_all(&root).expect("Fixture root should be creatable");
+    write_fixture_files(
+        &root,
+        &[
+            (
+                "shared/lib.fol",
+                "fun[exp] biggest(T: ord + clone)(values: vec[T], fallback: T): T = {\n\
+                 \x20   var[mut] best: T = [cln]fallback;\n\
+                 \x20   var[mut] i: int = 0;\n\
+                 \x20   loop (i < .len(values)) {\n\
+                 \x20       if (values[i] > best) {\n\
+                 \x20           best = [cln]values[i];\n\
+                 \x20       } else {\n\
+                 \x20       };\n\
+                 \x20       i = i + 1;\n\
+                 \x20   };\n\
+                 \x20   return best;\n\
+                 };\n",
+            ),
+            (
+                "app/main.fol",
+                concat!(
+                    "use shared: loc = {\"../shared\"};\n",
+                    "fun[] main(): int = {\n",
+                    "    var values: vec[flt] = {1.5, 2.5};\n",
+                    "    var best: flt = shared::biggest(values, 0.0);\n",
+                    "    return 0;\n",
+                    "};\n",
+                ),
+            ),
+        ],
+    );
+
+    let result = typecheck_fixture_workspace_with_models(
+        &root,
+        "app",
+        ResolverConfig::default(),
+        TypecheckConfig {
+            capability_model: TypecheckCapabilityModel::Std,
+        },
+    );
     match result {
         Err(errors) => assert!(
-            errors.iter().any(|error| error
-                .message()
-                .contains("cross-package generic instantiation is not supported yet")),
-            "imported generic call should carry the wrapper hint: {errors:?}"
+            errors
+                .iter()
+                .any(|error| error.message().contains("satisfy the 'ord' capability")),
+            "imported generic bound should be enforced: {errors:?}"
         ),
-        Ok(_) => panic!("imported generic call must not typecheck"),
+        Ok(_) => panic!("an unordered element must not satisfy an imported 'ord' bound"),
     }
 }
 

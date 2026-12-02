@@ -3,14 +3,26 @@
 //! freestanding: backend-only process adaptation remains separate, and a
 //! host-compatible core binary may still be launched by the frontend.
 
-pub use crate::abi::{check_recoverable, recoverable_succeeded, FolRecover};
+pub use crate::abi::{
+    callback_context_invalid, callback_invoked_out_of_scope, callback_keep_at, callback_kept_at,
+    callback_panicked, callback_release_kept, callback_text, callback_text_list, check_recoverable,
+    foreign_string_has_interior_nul, handle_produced_null, recoverable_succeeded,
+    require_buffer_length, FolHandle, FolRecover,
+};
 pub use crate::aggregate::{
     render_echo, render_entry, render_entry_debug, render_record, render_record_debug,
     FolEchoFormat, FolEntry, FolNamedValue, FolRecord,
 };
-pub use crate::builtins::{div_int, len, mod_int, pow, pow_float, FolLength};
-pub use crate::containers::{index_array, render_array, FolArray};
-pub use crate::error::require;
+pub use crate::builtins::{
+    abs, acos, asin, atan, atan2, bit_and, bit_not, bit_or, bit_xor, checked_add, checked_div,
+    checked_mul, checked_sub, chr_to_int, clz, cos, ctz, div_int, exp, flt_abs, flt_bits, flt_ceil,
+    flt_copysign, flt_floor, flt_from_bits, flt_is_finite, flt_mul_add, flt_next_after, flt_rem,
+    flt_round, flt_to_int, hypot, int_to_chr, int_to_flt, is_inf, is_nan, len, ln, log10, log2,
+    max, min, mod_int, pop_count, pow, pow_float, rotl, rotr, saturating_add, saturating_mul,
+    saturating_sub, shl, shr, sin, sqrt, tan, wrapping_add, wrapping_mul, wrapping_sub, FolLength,
+};
+pub use crate::containers::{index_array, render_array, store_array, FolArray};
+pub use crate::error::{assert_that, require};
 pub use crate::shell::{
     unwrap_error_shell, unwrap_error_shell_ref, unwrap_optional_shell, unwrap_optional_shell_ref,
     FolError, FolOption,

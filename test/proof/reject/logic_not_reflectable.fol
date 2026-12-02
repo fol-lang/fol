@@ -1,0 +1,19 @@
+// expect: V1003
+// A rule calls an exec `fun` whose loop has no `[dec = m]` measure, so the
+// prover cannot model the call and cannot read the relation.
+
+fun[exp] count(n: int): int = {
+    var[mut] i: int = 0;
+    loop(i < n) {
+        i = i + 1;
+    };
+    return i;
+};
+
+con nums: rel[int] = { 1, 2 };
+
+log counted(n, m: int) = {
+    nums(n) and m == count(n);
+};
+
+thm one: counted(1, 1) = prf { evl; };

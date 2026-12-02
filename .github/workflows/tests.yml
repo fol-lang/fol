@@ -1,10 +1,11 @@
 name: tests
 
 on:
+  # Milestone branches (`v4-c-abi`, ...) carry the work long before it merges,
+  # so they are verified on every push, not only once they reach main.
   push:
-    branches: ["main", "develop"]
-  pull_request:
-    branches: ["main", "develop"]
+    branches: ["main", "develop", "v*"]
+  pull_request: {}
   # Lets the release workflow gate a tag on exactly this verification.
   workflow_call: {}
   workflow_dispatch: {}
@@ -21,8 +22,27 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  # `make verify`, split into lanes that run side by side. Together the lanes
+  # run every target `verify` runs, each test binary once.
   verify:
-    runs-on: ubuntu-latest
+    name: verify (${{ matrix.lane }})
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - lane: checks
+            targets: fmt-check lint interop-check tree-check book-check
+          - lane: crates
+            targets: test-crates
+          - lane: editor
+            targets: test-editor
+          - lane: integration
+            targets: test-integration
+          - lane: c-boundary
+            targets: test-fol test-v4-sanitize test-interop
+          - lane: logic
+            targets: test-logic
 
     steps:
       - name: Checkout FOL
@@ -32,42 +52,32 @@ jobs:
           # `make fmt-check` diffs against an audited baseline commit.
           fetch-depth: 0
 
-      # rust-toolchain.toml pins the version for CI, the nix shell, and local
-      # rustup alike, so there is one source of truth.
-      - name: Show Rust toolchain
-        working-directory: fol
-        run: |
-          rustup show
-          rustc --version
-          cargo --version
+      - name: Install Nix
+        uses: cachix/install-nix-action@08dcb3a5e62fa31e2da3d490afc4176ef55ecd72 # v30
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
 
       - name: Cache cargo artifacts
-        uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.5
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: fol
+          key: ${{ matrix.lane }}
 
-      # Same build the nix dev shell pins in flake.nix, verified by checksum
-      # rather than rebuilt from source: fol-editor regenerates the grammar
-      # with this CLI and asserts against the bytes it emits, so the version
-      # is exact and the download must be the exact artifact it claims to be.
-      - name: Install tree-sitter CLI
-        run: |
-          set -euo pipefail
-          version=0.26.8
-          digest=9754a32800f0b970152782df177b4a47c711e34e651a7aceb384d8bd29fa136e
-          curl -fL --proto '=https' --tlsv1.2 --connect-timeout 10 --max-time 300 --retry 2 \
-            -o tree-sitter.gz \
-            "https://github.com/tree-sitter/tree-sitter/releases/download/v$version/tree-sitter-linux-x64.gz"
-          echo "$digest  tree-sitter.gz" | sha256sum --check --strict -
-          mkdir -p "$HOME/.cargo/bin"
-          gzip -dc tree-sitter.gz > "$HOME/.cargo/bin/tree-sitter"
-          chmod +x "$HOME/.cargo/bin/tree-sitter"
-          rm tree-sitter.gz
-          tree-sitter --version
-
-      - name: Install native prerequisites
-        run: sudo apt-get update && sudo apt-get install --yes binutils build-essential
-
-      - name: Run repository verification
+      # The flake is the single toolchain source: pinned Rust, the pinned
+      # tree-sitter CLI that fol-editor's build script needs, gcc for the
+      # interop smoke, and mdbook for the docs target.
+      # `FOL_H7_REQUIRED` turns every interop and ABI-inspection skip into a
+      # failure. This is the certified `x86_64-unknown-linux-gnu` lane, and a
+      # lane that skips silently is indistinguishable from one that passed.
+      - name: Run the ${{ matrix.lane }} lane
         working-directory: fol
-        run: make verify
+        env:
+          FOL_H7_REQUIRED: "1"
+        run: |
+          nix develop --command sh -euc '
+            rustc --version
+            cargo --version
+            tree-sitter --version
+            make ${{ matrix.targets }}
+          '

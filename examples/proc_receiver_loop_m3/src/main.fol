@@ -7,7 +7,7 @@ use std: pkg = {"std"};
 // This example is build-only: draining an endpoint blocks until every sender is
 // gone, and the surrounding channel binding still holds one, so running it
 // would wait forever by design.
-fun[] main(): int = {
+pro[] main(): int = {
     var channel: chn[int];
     var sent_first: err[int] = 19 | channel[tx];
     var sent_second: err[int] = 23 | channel[tx];

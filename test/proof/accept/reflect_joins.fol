@@ -1,0 +1,24 @@
+// expect: check
+// A routine whose second `if` follows a join: the join is reflected once, and
+// `lia` reads through it after `unf`.
+
+fun[exp] fold_abs(a: int): int = {
+    var[mut] x: int = a;
+    if (x < 0) {
+        x = 0 - x;
+    } else {
+    };
+    if (x > 100) {
+        return 100;
+    } else {
+    };
+    return x;
+};
+
+thm fold_abs_range(a: int): -1000 <= a and a <= 1000 -> 0 <= fold_abs(a) and fold_abs(a) <= 100 = prf {
+    fix h;
+    unf fold_abs;
+    lia;
+};
+
+thm fold_abs_neg: fold_abs(-7) == 7 = prf { evl; };

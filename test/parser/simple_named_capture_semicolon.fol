@@ -6,10 +6,6 @@ fun[] add(n: int): int = {
     return added(5);
 };
 
-log[] matches(item: str)[rule; value;]: bol = {
-    return item == value;
-};
-
 pro[] emit(item: str)[sink;]: non = {
     return sink;
 };

@@ -1,4 +1,4 @@
-use crate::config::{BackendBuildProfile, BackendMachineTarget};
+use crate::config::{BackendBuildProfile, ResolvedTarget};
 use crate::error::{BackendError, BackendErrorKind};
 use crate::BackendResult;
 use std::collections::BTreeSet;
@@ -160,19 +160,27 @@ impl BackendMainEntryCall {
 /// command; the backend never parses, joins, normalizes, or deduplicates them.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BackendAuxiliaryRustPlan {
-    machine_target: BackendMachineTarget,
+    machine_target: ResolvedTarget,
     build_profile: BackendBuildProfile,
     crates: Vec<BackendAuxiliaryRustCrate>,
-    entry_call: BackendMainEntryCall,
+    /// A function generated `main` calls before the FOL entry point.
+    ///
+    /// `None` for an ordinary C import: the auxiliary crates are linked and
+    /// the FOL program calls into them itself, so nothing needs prepending to
+    /// `main`. The H7 smoke is the case that has one, because its binary's
+    /// only job is to call the anchor and print what it read.
+    entry_call: Option<BackendMainEntryCall>,
     final_rustc_argv: Vec<OsString>,
+    has_late_native_objects: bool,
+    bundled_static_archive: Option<(PathBuf, [u8; 32])>,
 }
 
 impl BackendAuxiliaryRustPlan {
     pub fn try_new(
-        machine_target: BackendMachineTarget,
+        machine_target: ResolvedTarget,
         build_profile: BackendBuildProfile,
         crates: Vec<BackendAuxiliaryRustCrate>,
-        entry_call: BackendMainEntryCall,
+        entry_call: Option<BackendMainEntryCall>,
         final_rustc_argv: Vec<OsString>,
     ) -> BackendResult<Self> {
         let plan = Self {
@@ -181,12 +189,48 @@ impl BackendAuxiliaryRustPlan {
             crates,
             entry_call,
             final_rustc_argv,
+            has_late_native_objects: false,
+            bundled_static_archive: None,
         };
         plan.validate_structure_and_sources()?;
         Ok(plan)
     }
 
-    pub fn machine_target(&self) -> &BackendMachineTarget {
+    pub fn with_late_native_objects(mut self, present: bool) -> Self {
+        self.has_late_native_objects = present;
+        self
+    }
+
+    pub(crate) fn has_late_native_objects(&self) -> bool {
+        self.has_late_native_objects
+    }
+
+    pub fn with_bundled_static_archive(
+        mut self,
+        source: PathBuf,
+        sha256: [u8; 32],
+    ) -> BackendResult<Self> {
+        if !self.machine_target.supports_freestanding_c_archive()
+            || self.entry_call.is_some()
+            || self.has_late_native_objects
+            || !self.final_rustc_argv.is_empty()
+            || self.bundled_static_archive.is_some()
+        {
+            return Err(invalid_plan(
+                "bundled static input requires a freestanding archive plan without executable link arguments",
+            ));
+        }
+        self.bundled_static_archive = Some((source, sha256));
+        Ok(self)
+    }
+
+    pub(crate) fn bundled_static_archive(&self) -> Option<(&Path, [u8; 32])> {
+        self.bundled_static_archive
+            .as_ref()
+            .map(|(path, sha256)| (path.as_path(), *sha256))
+    }
+
+    pub fn machine_target(&self) -> &ResolvedTarget {
         &self.machine_target
     }
 
@@ -198,8 +242,8 @@ impl BackendAuxiliaryRustPlan {
         &self.crates
     }
 
-    pub fn entry_call(&self) -> &BackendMainEntryCall {
-        &self.entry_call
+    pub fn entry_call(&self) -> Option<&BackendMainEntryCall> {
+        self.entry_call.as_ref()
     }
 
     pub fn final_rustc_argv(&self) -> &[OsString] {
@@ -211,7 +255,7 @@ impl BackendAuxiliaryRustPlan {
     /// execution when a generated source has been moved or removed.
     pub fn validate_for_build(
         &self,
-        machine_target: &BackendMachineTarget,
+        machine_target: &ResolvedTarget,
         build_profile: BackendBuildProfile,
     ) -> BackendResult<()> {
         if &self.machine_target != machine_target {
@@ -263,12 +307,16 @@ impl BackendAuxiliaryRustPlan {
             .crates
             .last()
             .expect("non-empty auxiliary plan checked above");
-        if self.entry_call.crate_name() != final_crate.crate_name() {
-            return Err(invalid_plan(format!(
-                "auxiliary main entry crate '{}' is not the final plan crate '{}'",
-                self.entry_call.crate_name(),
-                final_crate.crate_name()
-            )));
+        // Only meaningful when there is an entry call: it has to name the last
+        // crate, because that is the one generated `main` can see.
+        if let Some(entry_call) = self.entry_call.as_ref() {
+            if entry_call.crate_name() != final_crate.crate_name() {
+                return Err(invalid_plan(format!(
+                    "auxiliary main entry crate '{}' is not the final plan crate '{}'",
+                    entry_call.crate_name(),
+                    final_crate.crate_name()
+                )));
+            }
         }
         Ok(())
     }
@@ -334,67 +382,7 @@ fn validate_rust_identifier(value: &str, role: &str) -> BackendResult<()> {
 }
 
 fn is_reserved_rust_identifier(value: &str) -> bool {
-    matches!(
-        value,
-        "Self"
-            | "abstract"
-            | "alignof"
-            | "as"
-            | "async"
-            | "await"
-            | "become"
-            | "box"
-            | "break"
-            | "const"
-            | "continue"
-            | "crate"
-            | "do"
-            | "dyn"
-            | "else"
-            | "enum"
-            | "extern"
-            | "false"
-            | "final"
-            | "fn"
-            | "for"
-            | "gen"
-            | "if"
-            | "impl"
-            | "in"
-            | "let"
-            | "loop"
-            | "macro"
-            | "match"
-            | "mod"
-            | "move"
-            | "mut"
-            | "override"
-            | "offsetof"
-            | "priv"
-            | "proc"
-            | "pub"
-            | "pure"
-            | "ref"
-            | "return"
-            | "self"
-            | "sizeof"
-            | "static"
-            | "struct"
-            | "super"
-            | "trait"
-            | "true"
-            | "try"
-            | "type"
-            | "typeof"
-            | "union"
-            | "unsafe"
-            | "unsized"
-            | "use"
-            | "virtual"
-            | "where"
-            | "while"
-            | "yield"
-    )
+    fol_types::rust_ident::is_rust_keyword(value)
 }
 
 fn invalid_plan(message: impl Into<String>) -> BackendError {
@@ -407,7 +395,7 @@ mod tests {
         BackendAuxiliaryRustCrate, BackendAuxiliaryRustPlan, BackendMainEntryCall,
         BackendMainEntryResultObservation,
     };
-    use crate::{BackendBuildProfile, BackendMachineTarget};
+    use crate::{BackendBuildProfile, ResolvedTarget};
     use std::ffi::OsString;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -468,10 +456,10 @@ mod tests {
             OsString::from("link-arg=/tmp/provider with spaces.o"),
         ];
         let plan = BackendAuxiliaryRustPlan::try_new(
-            BackendMachineTarget::host().unwrap(),
+            ResolvedTarget::host().unwrap(),
             BackendBuildProfile::Debug,
             vec![raw, anchor],
-            BackendMainEntryCall::try_new("fol_anchor", vec!["invoke".to_string()]).unwrap(),
+            Some(BackendMainEntryCall::try_new("fol_anchor", vec!["invoke".to_string()]).unwrap()),
             argv.clone(),
         )
         .unwrap();
@@ -515,7 +503,7 @@ mod tests {
         let root = temp_root("structure");
         let raw_path = write_source(&root, "raw.rs");
         let anchor_path = write_source(&root, "anchor.rs");
-        let target = BackendMachineTarget::host().unwrap();
+        let target = ResolvedTarget::host().unwrap();
         let duplicate = BackendAuxiliaryRustPlan::try_new(
             target.clone(),
             BackendBuildProfile::Debug,
@@ -523,7 +511,7 @@ mod tests {
                 BackendAuxiliaryRustCrate::try_new("fol_raw", raw_path.clone(), vec![]).unwrap(),
                 BackendAuxiliaryRustCrate::try_new("fol_raw", anchor_path.clone(), vec![]).unwrap(),
             ],
-            BackendMainEntryCall::try_new("fol_raw", vec!["invoke".to_string()]).unwrap(),
+            Some(BackendMainEntryCall::try_new("fol_raw", vec!["invoke".to_string()]).unwrap()),
             vec![],
         );
         assert!(duplicate.is_err());
@@ -540,7 +528,7 @@ mod tests {
                 .unwrap(),
                 BackendAuxiliaryRustCrate::try_new("fol_raw", raw_path.clone(), vec![]).unwrap(),
             ],
-            BackendMainEntryCall::try_new("fol_raw", vec!["invoke".to_string()]).unwrap(),
+            Some(BackendMainEntryCall::try_new("fol_raw", vec!["invoke".to_string()]).unwrap()),
             vec![],
         );
         assert!(forward.is_err());
@@ -557,7 +545,7 @@ mod tests {
                 )
                 .unwrap(),
             ],
-            BackendMainEntryCall::try_new("fol_raw", vec!["invoke".to_string()]).unwrap(),
+            Some(BackendMainEntryCall::try_new("fol_raw", vec!["invoke".to_string()]).unwrap()),
             vec![],
         );
         assert!(wrong_entry.is_err());
@@ -568,12 +556,12 @@ mod tests {
     fn plan_revalidates_target_profile_and_removed_sources() {
         let root = temp_root("revalidate");
         let source = write_source(&root, "anchor.rs");
-        let target = BackendMachineTarget::host().unwrap();
+        let target = ResolvedTarget::host().unwrap();
         let plan = BackendAuxiliaryRustPlan::try_new(
             target.clone(),
             BackendBuildProfile::Debug,
             vec![BackendAuxiliaryRustCrate::try_new("fol_anchor", source.clone(), vec![]).unwrap()],
-            BackendMainEntryCall::try_new("fol_anchor", vec!["invoke".to_string()]).unwrap(),
+            Some(BackendMainEntryCall::try_new("fol_anchor", vec!["invoke".to_string()]).unwrap()),
             vec![],
         )
         .unwrap();
@@ -582,9 +570,9 @@ mod tests {
             .validate_for_build(&target, BackendBuildProfile::Release)
             .is_err());
         let other_target = if target.as_str() == "aarch64-unknown-linux-gnu" {
-            BackendMachineTarget::resolve("x86_64-unknown-linux-gnu").unwrap()
+            ResolvedTarget::resolve("x86_64-unknown-linux-gnu").unwrap()
         } else {
-            BackendMachineTarget::resolve("aarch64-unknown-linux-gnu").unwrap()
+            ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap()
         };
         assert!(plan
             .validate_for_build(&other_target, BackendBuildProfile::Debug)

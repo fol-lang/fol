@@ -17,11 +17,11 @@ program joins all outstanding tasks before its entry point exits.
 ```fol
 use std: pkg = {"std"};
 
-fun[] worker(): int = {
+pro[] worker(): int = {
     return std::io::echo_int(17);
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     [>]worker();
     return 0;
 };
@@ -67,7 +67,8 @@ The exact positive and negative spawn examples are maintained in the
 ## Channels
 
 Channels are an implemented processor surface. The contract is an unbounded
-MPSC `chn[T]` backed by `std::sync::mpsc`: `c[tx]` sends without blocking,
+MPSC `chn[T]` backed by Rust's `std::sync::mpsc` — not FOL's own `std::sync`,
+which is the atomic-counter module: `c[tx]` sends without blocking,
 `c[rx]` performs a blocking pull that yields `opt[T]` — its present branch owns
 a fresh payload and `nil` means every sender has closed — and receiver iteration
 runs until all sender handles are dropped. Unwrap the result with `c[rx][]` or
@@ -162,7 +163,7 @@ The mutex is the first-class managed type `mux[T]`. The direct handle surface
 locks and unlocks through the handle itself:
 
 ```fol
-fun[] update(value: mux[Counter]): int = {
+pro[] update(value: mux[Counter]): int = {
     value.lock();
     value.total = value.total + 1;
     var result: int = value.total;
@@ -176,7 +177,7 @@ guarded fields are accessible only while that guard is active. The guard is
 released automatically at the end of the lexical scope that acquired it, or
 early with `.unlock()` in that same scope. Locking the same parameter twice is
 rejected, as is unlocking without a guard acquired in the current lexical
-scope. The historical `((name))` parameter spelling is not retained.
+scope.
 
 Mutex field access and `.lock()`/`.unlock()` are not allowed inside `dfr` or
 `edf` bodies in `V3`. Guard transitions are tracked for immediate lexical
@@ -211,7 +212,7 @@ bound with `var[mut, bor]`. Field access goes through the guard while the lock
 is held:
 
 ```fol
-fun[] bump(state: mux[Counter]): int = {
+pro[] bump(state: mux[Counter]): int = {
     var[mut, bor] guard: Counter = ([bor]state).lock();
     guard.value = guard.value + 1;
     var snapshot: int = guard.value;

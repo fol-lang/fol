@@ -1,8 +1,8 @@
-fun[] show(value: int): int = {
+pro[] show(value: int): int = {
     return .echo(value);
 };
 
-fun[] loop_demo(): int = {
+pro[] loop_demo(): int = {
     dfr {
         show(10);
     };
@@ -16,7 +16,7 @@ fun[] loop_demo(): int = {
     return show(40);
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     dfr {
         show(50);
     };

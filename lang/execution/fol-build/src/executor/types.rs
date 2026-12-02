@@ -4,15 +4,13 @@ use crate::runtime::BuildRuntimeGeneratedFileKind;
 
 // ---- Extraction output types (public so eval.rs can build EvaluatedBuildProgram) ---
 
-pub type ExecConfigValue = BuildArtifactConfigValue;
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExecArtifact {
     pub name: String,
-    pub root_module: ExecConfigValue,
+    pub root_module: BuildArtifactConfigValue,
     pub fol_model: BuildArtifactFolModel,
-    pub target: Option<ExecConfigValue>,
-    pub optimize: Option<ExecConfigValue>,
+    pub target: Option<BuildArtifactConfigValue>,
+    pub optimize: Option<BuildArtifactConfigValue>,
 }
 
 // ---- Internal value type for the execution scope ---

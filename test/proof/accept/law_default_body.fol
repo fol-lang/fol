@@ -1,0 +1,35 @@
+// expect: check
+// `sized` supplies `size` with a default body. `Cell` claims it and writes no
+// `size` of its own, so the default body is reflected as `Cell::size`, with
+// `Cell`'s value first: the law and the theorem below read `c.size()` as
+// that routine, and unfolding it gives the default body.
+
+std sized: pro = {
+    fun size(): int = {
+        return 4;
+    };
+    fun weight(): int;
+    thm small: self.size() <= self.weight();
+};
+
+typ Cell()(sized): rec = {
+    var w: int;
+};
+
+fun (Cell)weight(): int = {
+    if (self.w < 4) {
+        return 4;
+    } else {
+    };
+    return self.w;
+};
+
+thm (Cell)small: self.size() <= self.weight() = prf {
+    unf size, weight;
+    lia;
+};
+
+thm cell_size(c: Cell): c.size() == 4 = prf {
+    unf Cell::size;
+    lia;
+};

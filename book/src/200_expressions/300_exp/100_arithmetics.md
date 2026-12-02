@@ -1,10 +1,9 @@
 # Calculations
 
-Current boundary:
-
-- the two-argument `assert(a, b)` form used in this chapter's examples is
-  illustrative; `assert` is registry-owned but deferred, and the intrinsic is
-  not yet dispatchable in the current compiler (see the intrinsics chapter)
+`assert` in this chapter's examples is the real intrinsic: it takes one boolean
+condition, optionally followed by a message, and faults when the condition does
+not hold. It is a keyword rather than a dot call, so it takes no parentheses of
+its own — `assert a == b;`, never `assert(a, b)`. See the intrinsics chapter.
 
 In fol, every calcultaion, needs to be enclosed in rounded brackets `( //to evaluate )` - except in one line evaluating, the curly brackets are allowed too `{ // to evaluate }`:
 
@@ -48,21 +47,26 @@ The behavior of arithmetic operators is only on intiger and floating point primi
 ^    | exponent
 
 ```
-assert((3 + 6), 9);
-assert((5.5 - 1.25), 4.25);
-assert((-5 * 14), -70);
-assert((14 / 3), 4);
-assert((100 % 7), 2);
+assert (3 + 6) == 9;
+assert (5.5 - 1.25) == 4.25;
+assert (-5 * 14) == -70;
+assert (14 / 3) == 4;
+assert (100 % 7) == 2;
 ```
 
 Current integer semantics:
 
 - division truncates toward zero (`-7 / 2` is `-3`)
 - remainder takes the sign of the dividend (`-7 % 2` is `-1`)
-- integers are 64-bit two's-complement; overflow panics at runtime (debug)
-  rather than wrapping, and division/modulo by zero panics
-- declared widths such as `int[8]` currently share the 64-bit runtime
-  representation and are not range-enforced yet
+- integers are two's-complement; overflow is a runtime fault rather than a
+  wrap, in debug and release builds alike, and division/modulo by zero faults
+- a declared width such as `int[8]` or `u32` is the value's real width: a
+  constant that does not fit is refused at compile time, operands of different
+  widths are refused rather than silently converted, and `.widen(...)` /
+  `.narrow(...)` convert between widths (see the casting chapter)
+- an integer literal takes the width it is stored at, and without one it is
+  `int`; every width's whole range is writable, from `-128` for `int[8]` to
+  `340282366920938463463374607431768211455` for `u128`
 - floats follow IEEE-754: `1.0 / 0.0` is infinity, `0.0 / 0.0` is NaN (no panic)
 
 ```
@@ -84,12 +88,12 @@ Symbol  |	Meaning
 
 
 ```
-assert((123 == 123));
-assert((23 != -12));
-assert((12.5 > 12.2));
-assert((1 < 3));
-assert(('A' <= 'B'));
-assert(("World" >= "Hello"));
+assert 123 == 123;
+assert 23 != -12;
+assert 12.5 > 12.2;
+assert 1 < 3;
+assert 'A' <= 'B';
+assert "World" >= "Hello";
 ```
 
 ## Logical
@@ -101,9 +105,9 @@ A branch of algebra in which all operations are either true or false, thus opera
 - `not` (negation), denoted `(not x)`, satisfies `(not x) = 0` if `x = 1` and (not x) = 1` if `x = 0`.
 
 ```
-assert((true and false), (false and true));
-assert((true or false), true)
-assert((not true), false)
+assert (true and false) == (false and true);
+assert (true or false) == true;
+assert (not true) == false;
 ```
 
 Current evaluation note:

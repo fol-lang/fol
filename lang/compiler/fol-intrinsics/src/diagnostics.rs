@@ -1,11 +1,10 @@
-use crate::{IntrinsicArity, IntrinsicAvailability, IntrinsicEntry, IntrinsicSurface};
+use crate::{IntrinsicArity, IntrinsicEntry, IntrinsicSurface};
 
 fn render_intrinsic_surface(surface: IntrinsicSurface) -> &'static str {
     match surface {
         IntrinsicSurface::DotRootCall => "dot-root intrinsic",
         IntrinsicSurface::KeywordCall => "keyword intrinsic",
         IntrinsicSurface::Postfix => "postfix intrinsic",
-        IntrinsicSurface::OperatorAlias => "operator-alias intrinsic",
     }
 }
 
@@ -14,7 +13,6 @@ fn render_intrinsic_spelling(entry: &IntrinsicEntry) -> String {
         IntrinsicSurface::DotRootCall => format!(".{}(...)", entry.name),
         IntrinsicSurface::KeywordCall => format!("{}(...)", entry.name),
         IntrinsicSurface::Postfix => format!("...{} ", entry.name),
-        IntrinsicSurface::OperatorAlias => format!("operator '{}'", entry.name),
     }
 }
 
@@ -56,17 +54,4 @@ pub fn wrong_type_family_message(entry: &IntrinsicEntry, expected: &str, actual:
         expected,
         actual
     )
-}
-
-pub fn wrong_version_message(entry: &IntrinsicEntry, _current: IntrinsicAvailability) -> String {
-    match entry.availability {
-        IntrinsicAvailability::V4 => format!(
-            "{} is a V4/FFI boundary and is not part of V3",
-            render_intrinsic_spelling(entry)
-        ),
-        _ => format!(
-            "{} is planned for a future release",
-            render_intrinsic_spelling(entry)
-        ),
-    }
 }

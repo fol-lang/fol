@@ -29,24 +29,13 @@ macro_rules! v3_failure {
     };
 }
 
-macro_rules! v3_failure_codes {
-    ($path:literal, $code:literal, $lsp_code:literal, $message:literal, $needs_std:literal, $related:literal) => {
-        V3FailureExample {
-            path: $path,
-            code: $code,
-            lsp_code: $lsp_code,
-            message_contains: $message,
-            needs_std: $needs_std,
-            expect_related_site: $related,
-        }
-    };
-}
-
 pub(crate) type V3NavigationProbe = (&'static str, &'static str, usize, Option<u32>);
 
 pub(crate) const V3_MEM_M1_POSITIVES: &[V3PositiveExample] = &[
     ("examples/mem_owner_reinitialize_m1", None),
     ("examples/mem_set_observation_m1", None),
+    ("examples/mem_index_assign_m1", Some("99\n150\n7\n")),
+    ("examples/mem_generic_ord_bound_m1", Some("0\n")),
     ("examples/mem_when_bool_gate_m1", None),
     ("examples/mem_linked_list_m1", None),
     ("examples/mem_tree_m1", None),
@@ -56,6 +45,10 @@ pub(crate) const V3_MEM_M1_POSITIVES: &[V3PositiveExample] = &[
     ("examples/mem_fin_move_m1", Some("88\n5\n")),
     ("examples/mem_fin_early_m1", Some("3\n7\n9\n")),
     ("examples/mem_fin_deferred_m1", Some("1\n3\n7\n")),
+    (
+        "examples/mem_fin_field_m1",
+        Some("9\n2\n1\n8\n5\n6\n4\n3\n"),
+    ),
 ];
 
 pub(crate) const V3_MEM_M2_POSITIVES: &[V3PositiveExample] = &[
@@ -70,6 +63,7 @@ pub(crate) const V3_MEM_M2_POSITIVES: &[V3PositiveExample] = &[
     ("examples/mem_borrow_receiver_m2", Some("10\n")),
     ("examples/mem_mut_receiver_m2", Some("42\n")),
     ("examples/mem_receiver_ops_m2", Some("42\n")),
+    ("examples/mem_nested_receiver_call_m2", Some("42\n")),
     ("examples/mem_reborrow_m2", None),
     ("examples/mem_nll_last_use_m2", None),
     ("examples/mem_named_lifetime_m2", None),
@@ -103,6 +97,7 @@ pub(crate) const V3_PROC_M1_POSITIVES: &[V3PositiveExample] = &[
     ("examples/proc_spawn_detached_m1", Some("41\n")),
     ("examples/proc_shared_sync_ptr_m1", Some("42\n")),
     ("examples/proc_spawn_borrow_m1", Some("42\n")),
+    ("examples/proc_generic_send_spawn_m1", Some("42\n")),
 ];
 
 pub(crate) const V3_PROC_M2_POSITIVES: &[V3PositiveExample] = &[
@@ -121,6 +116,7 @@ pub(crate) const V3_PROC_M3_POSITIVES: &[V3PositiveExample] = &[
     ("examples/proc_mutex_local_m3", Some("42\n")),
     ("examples/proc_mutex_guard_m3", Some("42\n")),
     ("examples/proc_mutex_guard_end_m3", Some("43\n")),
+    ("examples/proc_mutex_local_loop_m3", Some("3\n")),
     ("examples/proc_receiver_select_m3", Some("42\n")),
     // Build-only: draining a receiver blocks until every sender is gone, and
     // the surrounding channel binding still holds one.
@@ -222,7 +218,7 @@ pub(crate) const V3_MEM_M1_FAILURES: &[V3FailureExample] = &[
     v3_failure!(
         "examples/fail_mem_fin_nested_m1",
         "T1002",
-        "holds a 'fin' value nested inside 'vec[File]'",
+        "holds a 'fin' value buried inside 'vec[Holder]'",
         false,
         false
     ),
@@ -244,6 +240,20 @@ pub(crate) const V3_MEM_M1_FAILURES: &[V3FailureExample] = &[
         "examples/fail_mem_clone_fin_claim_m1",
         "T1001",
         "a type that claims 'clone' cannot itself be a non-clonable value",
+        false,
+        false
+    ),
+    v3_failure!(
+        "examples/fail_mem_generic_ord_operand_m1",
+        "T1001",
+        "the generic parameter 'T' promises no ordering",
+        false,
+        false
+    ),
+    v3_failure!(
+        "examples/fail_mem_generic_copy_operand_m1",
+        "O1001",
+        "the generic parameter 'T' promises none",
         false,
         false
     ),
@@ -523,6 +533,13 @@ pub(crate) const V3_MEM_M3_FAILURES: &[V3FailureExample] = &[
 
 pub(crate) const V3_PROC_M1_FAILURES: &[V3FailureExample] = &[
     v3_failure!(
+        "examples/fail_proc_generic_capture_send_m1",
+        "O1001",
+        "a generic owner needs a thread-safety promise",
+        true,
+        false
+    ),
+    v3_failure!(
         "examples/fail_proc_spawn_borrow_mutate_m1",
         "O1001",
         "while a spawned task borrows it",
@@ -574,7 +591,7 @@ pub(crate) const V3_PROC_M1_FAILURES: &[V3FailureExample] = &[
     v3_failure!(
         "examples/fail_proc_spawn_indirect_m1",
         "T1002",
-        "spawn requires a direct call to a named routine declaration in V3",
+        "spawn requires a direct call to a named routine declaration",
         true,
         false
     ),
@@ -654,14 +671,6 @@ pub(crate) const V3_PROC_M3_FAILURES: &[V3FailureExample] = &[
         true,
         false
     ),
-    v3_failure_codes!(
-        "examples/fail_proc_select_old_form_m3",
-        "K1001",
-        "P1001",
-        "old select(channel as binding) form is not supported",
-        true,
-        false
-    ),
     v3_failure!(
         "examples/fail_proc_select_in_core_m3",
         "T1002",
@@ -680,14 +689,6 @@ pub(crate) const V3_PROC_M3_FAILURES: &[V3FailureExample] = &[
         "examples/fail_proc_select_empty_m3",
         "T1001",
         "blocking select requires at least one channel arm",
-        true,
-        false
-    ),
-    v3_failure_codes!(
-        "examples/fail_proc_mutex_double_paren_m3",
-        "K1001",
-        "P1001",
-        "Expected generic parameter name",
         true,
         false
     ),
@@ -809,7 +810,7 @@ pub(crate) const V3_PROC_M4_FAILURES: &[V3FailureExample] = &[
     v3_failure!(
         "examples/fail_proc_async_indirect_m4",
         "T1002",
-        "async requires a direct call to a named routine declaration in V3",
+        "async requires a direct call to a named routine declaration",
         true,
         false
     ),
@@ -887,6 +888,8 @@ pub(crate) const V3_FAILURE_GROUPS: &[&[V3FailureExample]] = &[
 pub(crate) const V3_NAVIGATION_PROBES: &[V3NavigationProbe] = &[
     ("examples/mem_owner_reinitialize_m1", "pointer", 4, Some(7)),
     ("examples/mem_set_observation_m1", "values", 2, Some(1)),
+    ("examples/mem_index_assign_m1", "tape", 2, Some(23)),
+    ("examples/mem_generic_ord_bound_m1", "holds", 2, Some(11)),
     ("examples/mem_when_bool_gate_m1", "gated", 2, Some(1)),
     ("examples/mem_linked_list_m1", "head", 2, Some(7)),
     ("examples/mem_tree_m1", "root", 2, Some(9)),
@@ -900,6 +903,7 @@ pub(crate) const V3_NAVIGATION_PROBES: &[V3NavigationProbe] = &[
     ("examples/mem_borrow_receiver_m2", "origin", 2, Some(17)),
     ("examples/mem_mut_receiver_m2", "counter", 2, Some(17)),
     ("examples/mem_receiver_ops_m2", "tally", 2, Some(12)),
+    ("examples/mem_nested_receiver_call_m2", "tally", 2, Some(14)),
     ("examples/mem_copy_clone_m2", "origin", 2, Some(14)),
     ("examples/mem_custom_clone_m2", "original", 2, Some(16)),
     ("examples/mem_reborrow_m2", "nested", 2, Some(5)),
@@ -908,6 +912,7 @@ pub(crate) const V3_NAVIGATION_PROBES: &[V3NavigationProbe] = &[
     ("examples/mem_fin_move_m1", "handle", 2, Some(19)),
     ("examples/mem_fin_early_m1", "handle", 2, Some(18)),
     ("examples/mem_fin_deferred_m1", "handle", 3, Some(16)),
+    ("examples/mem_fin_field_m1", "pair", 2, Some(24)),
     ("examples/mem_nll_last_use_m2", "view", 2, Some(9)),
     ("examples/mem_named_lifetime_m2", "left", 2, Some(6)),
     ("examples/mem_temp_borrow_m2", "seen", 2, Some(11)),
@@ -952,9 +957,11 @@ pub(crate) const V3_NAVIGATION_PROBES: &[V3NavigationProbe] = &[
     ("examples/proc_mutex_local_m3", "state", 2, None),
     ("examples/proc_mutex_guard_m3", "bump", 2, None),
     ("examples/proc_mutex_guard_end_m3", "bump", 2, None),
+    ("examples/proc_mutex_local_loop_m3", "state", 2, None),
     ("examples/proc_async_await_m4", "work", 2, None),
     ("examples/proc_await_error_m4", "probe", 2, None),
     ("examples/proc_spawn_borrow_m1", "observed", 1, None),
+    ("examples/proc_generic_send_spawn_m1", "item", 2, None),
     ("examples/proc_evt_named_m4", "work", 2, None),
     ("examples/proc_evt_lifetime_m4", "schedule", 2, None),
 ];

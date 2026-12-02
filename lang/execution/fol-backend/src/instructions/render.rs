@@ -2,17 +2,20 @@ use crate::{BackendError, BackendErrorKind, BackendResult};
 use fol_intrinsics::intrinsic_by_id;
 use fol_lower::{
     control::{LoweredBinaryOp, LoweredLinearKind, LoweredUnaryOp},
-    LoweredInstr, LoweredInstrKind, LoweredRoutine, LoweredType, LoweredTypeId, LoweredTypeTable,
-    LoweredWorkspace,
+    LoweredInstr, LoweredInstrKind, LoweredLocalId, LoweredRoutine, LoweredType, LoweredTypeId,
+    LoweredTypeTable, LoweredWorkspace,
 };
 use fol_resolver::PackageIdentity;
+use fol_types::TargetExecution;
 
 use super::helpers::{
-    render_global_load, render_local_list, render_local_name, render_mutex_guard_name,
-    render_namespace_module_path, render_native_intrinsic_expression, render_operand,
-    render_routine_path, render_transfer_expr, render_type_path, rendered_result_local,
-    resolve_global_decl, resolve_routine_decl, resolve_type_decl, validate_global_storage_type,
+    render_global_load, render_global_path, render_local_list, render_local_name,
+    render_mutex_guard_name, render_namespace_module_path, render_native_intrinsic_expression,
+    render_operand, render_routine_path, render_transfer_expr, render_type_path,
+    rendered_result_local, resolve_global_decl, resolve_routine_decl, resolve_type_decl,
+    validate_global_storage_type,
 };
+use super::portable_callback as portable;
 
 pub fn render_core_instruction(
     package_identity: &PackageIdentity,
@@ -21,6 +24,34 @@ pub fn render_core_instruction(
     instruction: &LoweredInstr,
 ) -> BackendResult<String> {
     render_core_instruction_in_workspace(None, package_identity, type_table, routine, instruction)
+}
+
+/// The `fol_runtime::logic::Walk` a read of a relation position goes through.
+pub(crate) fn relation_walk_name(instruction: &LoweredInstr) -> String {
+    format!("__fol_walk_{}", instruction.id.0)
+}
+
+/// Whether `instruction` reads a position of a relation, the read an `each`
+/// loop over a relation makes.
+pub(crate) fn reads_relation_position(
+    type_table: &LoweredTypeTable,
+    routine: &LoweredRoutine,
+    instruction: &LoweredInstr,
+) -> bool {
+    let LoweredInstrKind::IndexAccess { container, .. } = &instruction.kind else {
+        return false;
+    };
+    routine
+        .locals
+        .get(*container)
+        .and_then(|local| local.type_id)
+        .is_some_and(|type_id| {
+            let (runtime_type, _) = observed_storage_reference(type_table, type_id, "");
+            matches!(
+                type_table.get(runtime_type),
+                Some(LoweredType::Relation { .. })
+            )
+        })
 }
 
 fn observed_storage_reference(
@@ -41,6 +72,58 @@ fn observed_storage_reference(
         format!("&{}{name}", "*".repeat(dereferences))
     };
     (type_id, reference)
+}
+
+fn observed_local(
+    type_table: &LoweredTypeTable,
+    identity: &PackageIdentity,
+    routine: &LoweredRoutine,
+    id: LoweredLocalId,
+) -> Result<String, BackendError> {
+    let local = render_local_name(identity, routine, id)?;
+    let ty = routine
+        .locals
+        .get(id)
+        .and_then(|local| local.type_id)
+        .ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::InvalidInput,
+                "observed operand has no lowered type",
+            )
+        })?;
+    Ok(observed_storage_reference(type_table, ty, &local).1)
+}
+
+/// The `&mut` a store site writes a local through. Mirrors
+/// `observed_storage_reference`, but refuses a shared loan: writing through one
+/// would emit `&mut` on a `&T` and fail in rustc rather than in FOL.
+fn mutable_storage_reference(
+    type_table: &LoweredTypeTable,
+    mut type_id: LoweredTypeId,
+    name: &str,
+) -> BackendResult<(LoweredTypeId, String)> {
+    let mut dereferences = 0usize;
+    loop {
+        match type_table.get(type_id) {
+            Some(LoweredType::Borrowed { mutable: false, .. }) => {
+                return Err(BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    "indexed assignment cannot write through a shared borrow",
+                ))
+            }
+            Some(LoweredType::Owned { inner } | LoweredType::Borrowed { inner, .. }) => {
+                type_id = *inner;
+                dereferences += 1;
+            }
+            _ => break,
+        }
+    }
+    let reference = if dereferences == 0 {
+        format!("&mut {name}")
+    } else {
+        format!("&mut {}{name}", "*".repeat(dereferences))
+    };
+    Ok((type_id, reference))
 }
 
 /// The name an operator site reads a local through. Rust has no arithmetic,
@@ -95,6 +178,115 @@ fn render_call_arguments(
         .map(|args| args.join(", "))
 }
 
+/// Resolve the mutable place a container mutation writes through: the binding's
+/// own local, or one field hop into a record it holds. Shared by `StoreIndex`
+/// and `ContainerMutate`, which differ only in the runtime call they then emit.
+fn mutable_container_place(
+    type_table: &LoweredTypeTable,
+    package_identity: &PackageIdentity,
+    routine: &LoweredRoutine,
+    base_id: fol_lower::LoweredLocalId,
+    field: &Option<String>,
+    what: &str,
+) -> BackendResult<(LoweredTypeId, String)> {
+    // A guard binding aliases its mutex local, so the container lives behind the
+    // held guard rather than on the handle -- addressing the handle directly
+    // emits a field access on `FolMutex` (E0609).
+    let base_name = if routine.mutex_params.contains(&base_id) {
+        format!(
+            "{}.as_mut().expect(\"mutex {what} requires .lock()\")",
+            render_mutex_guard_name(base_id)
+        )
+    } else {
+        render_local_name(package_identity, routine, base_id)?
+    };
+    let base_type = routine
+        .locals
+        .get(base_id)
+        .and_then(|local| local.type_id)
+        .ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::InvalidInput,
+                format!("{what} base does not retain a lowered type"),
+            )
+        })?;
+    // A container held in a record field is reached through the field; the base
+    // itself is the record.
+    match field {
+        Some(field) => {
+            let (record_type, _) = observed_storage_reference(type_table, base_type, &base_name);
+            let Some(LoweredType::Record { fields, .. }) = type_table.get(record_type) else {
+                return Err(BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    format!("{what} through a field requires a record base"),
+                ));
+            };
+            let field_type = fields.get(field).copied().ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    format!("{what} names unknown field '{field}'"),
+                )
+            })?;
+            let place = format!("{base_name}.{}", crate::escape_rust_field_ident(field));
+            mutable_storage_reference(type_table, field_type, &place)
+        }
+        None => mutable_storage_reference(type_table, base_type, &base_name),
+    }
+}
+
+/// The shared reference a read-only container operation goes through. Same
+/// base/field walk as `mutable_container_place`, but yields `&` so a `[bor]`
+/// receiver stays legal.
+fn shared_container_place(
+    type_table: &LoweredTypeTable,
+    package_identity: &PackageIdentity,
+    routine: &LoweredRoutine,
+    base_id: fol_lower::LoweredLocalId,
+    field: &Option<String>,
+    what: &str,
+) -> BackendResult<(LoweredTypeId, String)> {
+    let base_name = if routine.mutex_params.contains(&base_id) {
+        format!(
+            "{}.as_ref().expect(\"mutex {what} requires .lock()\")",
+            render_mutex_guard_name(base_id)
+        )
+    } else {
+        render_local_name(package_identity, routine, base_id)?
+    };
+    let base_type = routine
+        .locals
+        .get(base_id)
+        .and_then(|local| local.type_id)
+        .ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::InvalidInput,
+                format!("{what} base does not retain a lowered type"),
+            )
+        })?;
+    match field {
+        Some(field) => {
+            let (record_type, _) = observed_storage_reference(type_table, base_type, &base_name);
+            let Some(LoweredType::Record { fields, .. }) = type_table.get(record_type) else {
+                return Err(BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    format!("{what} through a field requires a record base"),
+                ));
+            };
+            let field_type = fields.get(field).copied().ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    format!("{what} names unknown field '{field}'"),
+                )
+            })?;
+            let place = format!("{base_name}.{}", crate::escape_rust_field_ident(field));
+            Ok(observed_storage_reference(type_table, field_type, &place))
+        }
+        None => Ok(observed_storage_reference(
+            type_table, base_type, &base_name,
+        )),
+    }
+}
+
 pub fn render_core_instruction_in_workspace(
     workspace: Option<&LoweredWorkspace>,
     package_identity: &PackageIdentity,
@@ -102,6 +294,28 @@ pub fn render_core_instruction_in_workspace(
     routine: &LoweredRoutine,
     instruction: &LoweredInstr,
 ) -> BackendResult<String> {
+    render_core_instruction_for_execution(
+        workspace,
+        package_identity,
+        type_table,
+        routine,
+        instruction,
+        TargetExecution::Hosted,
+    )
+}
+
+pub(crate) fn render_core_instruction_for_execution(
+    workspace: Option<&LoweredWorkspace>,
+    package_identity: &PackageIdentity,
+    type_table: &LoweredTypeTable,
+    routine: &LoweredRoutine,
+    instruction: &LoweredInstr,
+    execution: TargetExecution,
+) -> BackendResult<String> {
+    let mem = match execution {
+        TargetExecution::Hosted => "std::mem",
+        TargetExecution::Freestanding | TargetExecution::BrowserWasm => "core::mem",
+    };
     match &instruction.kind {
         LoweredInstrKind::ConstraintCall { method, .. } => Err(BackendError::new(
             BackendErrorKind::InvalidInput,
@@ -142,7 +356,7 @@ pub fn render_core_instruction_in_workspace(
             // Replace it with its backend-only default sentinel; typecheck is
             // still the authority that forbids reading a moved slot.
             let source = if source_moves {
-                format!("std::mem::take(&mut {source_name})")
+                format!("{mem}::take(&mut {source_name})")
             } else {
                 // A `[mux]` parameter's lowered type describes the protected
                 // value, while the rendered local is an `Arc`-backed
@@ -165,16 +379,41 @@ pub fn render_core_instruction_in_workspace(
             // mutex handle (already a `FolMutex`) is passed through unchanged.
             let wrap_mutex =
                 routine.mutex_params.contains(local) && !routine.mutex_params.contains(value);
-            let value = render_transfer_expr(type_table, package_identity, routine, *value)?;
+            let value = if execution == TargetExecution::Freestanding
+                && handle_passing(type_table, routine, *value) == Some(HandlePassing::Owned)
+            {
+                format!(
+                    "core::mem::take(&mut {})",
+                    render_local_name(package_identity, routine, *value)?
+                )
+            } else {
+                render_transfer_expr(type_table, package_identity, routine, *value)?
+            };
             if wrap_mutex {
-                Ok(format!("{target} = rt::FolMutex::from_value({value});"))
+                Ok(format!("{target}.replace_value({value});"))
             } else {
                 Ok(format!("{target} = {value};"))
             }
         }
         LoweredInstrKind::DropLocal { local } => {
-            let local = render_local_name(package_identity, routine, *local)?;
-            Ok(format!("drop({local});"))
+            let name = render_local_name(package_identity, routine, *local)?;
+            let kind = routine
+                .locals
+                .get(*local)
+                .and_then(|binding| binding.type_id)
+                .and_then(|type_id| type_table.get(type_id));
+            if matches!(
+                kind,
+                Some(
+                    fol_lower::LoweredType::Channel { .. }
+                        | fol_lower::LoweredType::ChannelSender { .. }
+                        | fol_lower::LoweredType::ChannelReceiver { .. }
+                )
+            ) {
+                Ok(format!("drop(core::mem::take(&mut {name}));"))
+            } else {
+                Ok(format!("drop({name});"))
+            }
         }
         LoweredInstrKind::StoreField { base, field, value } => {
             let base_id = *base;
@@ -193,10 +432,15 @@ pub fn render_core_instruction_in_workspace(
         LoweredInstrKind::LoadGlobal { global } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let (global_identity, global_decl) = resolve_global_decl(workspace, *global)?;
-            Ok(format!(
-                "{result} = {};",
-                render_global_load(workspace, type_table, global_identity, global_decl)?
-            ))
+            let expr = match execution {
+                TargetExecution::Hosted => {
+                    render_global_load(workspace, type_table, global_identity, global_decl)?
+                }
+                TargetExecution::Freestanding | TargetExecution::BrowserWasm => {
+                    render_global_path(workspace, global_identity, global_decl)?
+                }
+            };
+            Ok(format!("{result} = {expr};"))
         }
         LoweredInstrKind::StoreGlobal { global, value } => {
             let (global_identity, global_decl) = resolve_global_decl(workspace, *global)?;
@@ -260,6 +504,617 @@ pub fn render_core_instruction_in_workspace(
                 None => Ok(format!("{callee_name}({rendered_args});")),
             }
         }
+        LoweredInstrKind::ForeignCall {
+            alias,
+            adapter,
+            symbol,
+            args,
+            error_type,
+            callbacks,
+            buffer_args,
+            string_args,
+        } => {
+            let fol_lower::ForeignCallbacks {
+                callback_args,
+                callback_context,
+                callback_context_last,
+                callback_keeper_record,
+                callback_kept_by,
+                releases_kept,
+                written_arg,
+                callback_keeper_context,
+                callback_context_setter,
+            } = callbacks.as_ref();
+            // The callee is a FOL-generated safe adapter, not the raw provider
+            // symbol. Section 4.13 keeps validation, the error convention, and
+            // the capability check inside that adapter, so the emitted call
+            // looks exactly like an ordinary one from here.
+            // A handle crosses into the adapter as a bare address. Which
+            // conversion applies is read off the local's own lowered type:
+            // an owned handle gives the address up (`into_raw` takes `self`,
+            // so the FOL value cannot be used again), and a loan only lends it.
+            let mut rendered_args = args
+                .iter()
+                .enumerate()
+                .map(|(position, arg)| {
+                    let rendered =
+                        render_local_list(type_table, package_identity, routine, &[*arg])?;
+                    // A callback argument is not passed as a value at all: C
+                    // takes a bare function pointer, so the closure stays in
+                    // this frame and the provider receives a trampoline plus
+                    // the closure's address.
+                    if let Some(index) = callback_args.iter().position(|arg| *arg == position) {
+                        return Ok(format!("Some(__fol_trampoline_{index})"));
+                    }
+                    // Text a C routine reads as a NUL-terminated string.
+                    // FOL's strings do not carry a NUL, so one is built here
+                    // and named; the binding below keeps it alive for the
+                    // whole call, and the provider gets an address into it.
+                    if string_args.contains(&position) {
+                        return Ok(format!("__fol_cstr_{position}.as_ptr()"));
+                    }
+                    // A paired buffer is one FOL value and two C arguments.
+                    // The length is derived from the value rather than passed
+                    // beside it, which is the point of the pairing: there is no
+                    // second number a caller could get wrong. `as _` takes the
+                    // provider's own width from the adapter's signature.
+                    if buffer_args.contains(&position)
+                        && buffer_holds_handles(type_table, routine, *arg)
+                    {
+                        return Ok(format!(
+                            "__fol_handles_{position}.as_ptr(), \
+                             rt::require_buffer_length(__fol_handles_{position}.len(), {symbol:?})"
+                        ));
+                    }
+                    if buffer_args.contains(&position) {
+                        // The loan's own rendering is peeled off first. A
+                        // mutable loan arrives as `&mut *local`, and taking a
+                        // slice of that would be dereferencing the length.
+                        let base = rendered
+                            .trim_end_matches(".clone()")
+                            .trim_start_matches("&mut *")
+                            .trim_start_matches("&*")
+                            .to_string();
+                        let slice = match buffer_is_mutable(type_table, routine, *arg) {
+                            true => format!("{base}.as_mut_slice()"),
+                            false => format!("{base}.as_slice()"),
+                        };
+                        let address = match buffer_is_mutable(type_table, routine, *arg) {
+                            true => format!("{slice}.as_mut_ptr()"),
+                            false => format!("{slice}.as_ptr()"),
+                        };
+                        // Checked, not cast. The provider's own width decides
+                        // what fits, and `as _` on a length that does not
+                        // wraps silently -- which for a signed `int` length is
+                        // a negative count handed to C.
+                        return Ok(format!(
+                            "{address}, rt::require_buffer_length({slice}.len(), {symbol:?})"
+                        ));
+                    }
+                    // A record is passed by address. FOL's struct for it is
+                    // `repr(C)` in declaration order and pinned to GERC's
+                    // offsets field by field, so the address of FOL's own
+                    // value is an address of the provider's struct: nothing is
+                    // copied, rebuilt, or flattened. A borrowed local already
+                    // is that address; an owned one has it taken here.
+                    let local_type = routine
+                        .locals
+                        .get(*arg)
+                        .and_then(|local| local.type_id)
+                        .and_then(|type_id| type_table.get(type_id));
+                    // A mutable loan is an out-parameter the provider writes
+                    // through, so its address is a `*mut`; a shared loan or an
+                    // owned value is read-only to the provider and a `*const`.
+                    let (record, borrowed, mutable) = match local_type {
+                        Some(fol_lower::LoweredType::ForeignRecord { alias, name, .. }) => {
+                            (Some((alias, name)), false, false)
+                        }
+                        Some(fol_lower::LoweredType::Borrowed { inner, mutable }) => {
+                            match type_table.get(*inner) {
+                                Some(fol_lower::LoweredType::ForeignRecord {
+                                    alias, name, ..
+                                }) => (Some((alias, name)), true, *mutable),
+                                _ => (None, false, false),
+                            }
+                        }
+                        _ => (None, false, false),
+                    };
+                    if let Some((alias, name)) = record {
+                        let local = render_local_name(package_identity, routine, *arg)?;
+                        let raw = format!(
+                            "{}::{}::{}",
+                            crate::mangle::FOREIGN_ADAPTER_CRATE,
+                            crate::mangle::foreign_adapter_module_name(alias),
+                            fol_abi::record_layout_alias(name),
+                        );
+                        if mutable {
+                            let address = if borrowed {
+                                local
+                            } else {
+                                format!("&mut {local}")
+                            };
+                            return Ok(format!("({address}) as *mut _ as *mut {raw}"));
+                        }
+                        let address = if borrowed { local } else { format!("&{local}") };
+                        return Ok(format!("({address}) as *const _ as *const {raw}"));
+                    }
+                    Ok(match handle_passing(type_table, routine, *arg) {
+                        Some(HandlePassing::Owned) => format!("{rendered}.into_raw()"),
+                        Some(HandlePassing::Borrowed) => format!("{rendered}.as_raw()"),
+                        None => rendered,
+                    })
+                })
+                .collect::<BackendResult<Vec<_>>>()?;
+
+            if execution == TargetExecution::Freestanding && !callback_args.is_empty() {
+                let kept = portable::retained_context(callbacks);
+                if (!kept && !portable::scoped_context(callbacks))
+                    || !buffer_args.is_empty()
+                    || !string_args.is_empty()
+                    || (kept && error_type.is_some())
+                {
+                    return Err(portable::unsupported(
+                        "requires one explicit context and an infallible registration when retained",
+                    ));
+                }
+                let value = args
+                    .get(callback_args[0])
+                    .ok_or_else(|| portable::unsupported("argument is missing"))?;
+                let Some(LoweredType::Routine(signature)) = routine
+                    .locals
+                    .get(*value)
+                    .and_then(|local| local.type_id)
+                    .and_then(|id| type_table.get(id))
+                else {
+                    return Err(portable::unsupported("argument has no routine signature"));
+                };
+                let carrier = portable::inline_type(workspace, type_table, signature)?;
+                let cb_args = (0..signature.params.len())
+                    .map(|index| format!("__a{index}"))
+                    .collect::<Vec<_>>();
+                let mut abi_args = cb_args
+                    .iter()
+                    .zip(&signature.params)
+                    .map(|(name, id)| {
+                        extern_signature_type(type_table, *id).map(|ty| format!("{name}: {ty}"))
+                    })
+                    .collect::<BackendResult<Vec<_>>>()?;
+                let index = if *callback_context_last {
+                    abi_args.len()
+                } else {
+                    0
+                };
+                abi_args.insert(index, "__context: *mut core::ffi::c_void".into());
+                let out = signature
+                    .return_type
+                    .map(|id| extern_signature_type(type_table, id))
+                    .transpose()?
+                    .unwrap_or_else(|| "()".into());
+                let value = render_local_name(package_identity, routine, *value)?;
+                rendered_args.push("__lease.context()".into());
+                let module = crate::mangle::foreign_adapter_module_name(alias);
+                let adapter = crate::mangle::escape_rust_field_ident(adapter);
+                let call = format!(
+                    "{}::{module}::{adapter}({})",
+                    crate::mangle::FOREIGN_ADAPTER_CRATE,
+                    rendered_args.join(", ")
+                );
+                let call = if error_type.is_some() {
+                    format!("match {call} {{ Ok(value) => rt::FolRecover::Ok(value), Err(error) => rt::FolRecover::Err(error) }}")
+                } else {
+                    call
+                };
+                let assignment = if instruction.result.is_some() {
+                    format!(
+                        "{} = ",
+                        rendered_result_local(package_identity, routine, instruction)?
+                    )
+                } else {
+                    String::new()
+                };
+                let (preflight, release) = if kept {
+                    let keeper = args
+                        .get(callback_kept_by.expect("retained keeper"))
+                        .copied()
+                        .ok_or_else(|| portable::unsupported("keeper argument is missing"))?;
+                    if handle_passing(type_table, routine, keeper) != Some(HandlePassing::Borrowed)
+                    {
+                        return Err(portable::unsupported(
+                            "requires a borrowed opaque handle as keeper",
+                        ));
+                    }
+                    let keeper = render_local_name(package_identity, routine, keeper)?;
+                    (
+                        format!("{keeper}.assert_callback_slot();"),
+                        format!("{keeper}.retain_callback(__lease);"),
+                    )
+                } else {
+                    (
+                        String::new(),
+                        "__lease.try_revoke().expect(\"portable callback still active\");".into(),
+                    )
+                };
+                return Ok(format!(
+                    "{assignment}{{\n\
+                         static __CALLBACKS: rt::CallbackRegistry<{carrier}, 4> = rt::CallbackRegistry::new();\n\
+                         unsafe extern \"C\" fn __fol_trampoline_0({params}) -> {out} {{\n\
+                             __CALLBACKS.try_dispatch(__context, |routine| routine.call({forwarded})).expect(\"invalid portable callback context\")\n\
+                         }}\n\
+                         {preflight}\n\
+                         let mut __lease = __CALLBACKS.try_register({value}).expect(\"portable callback registration failed\");\n\
+                         let __value = {call};\n\
+                         {release}\n\
+                         __value\n\
+                     }};",
+                    params = abi_args.join(", "),
+                    forwarded = portable::tuple(&cb_args),
+                ));
+            }
+
+            // The context follows every declared argument, matching the adapter,
+            // which appends it for the same reason: FOL owns that slot.
+            let mut trampoline = String::new();
+            let mut installed_closures = Vec::new();
+            let mut kept_install = String::new();
+            // Several callbacks share the one context: each gets its own
+            // trampoline, slot, and site, and the context is pushed once.
+            for (index, position) in callback_args.iter().enumerate() {
+                let closure =
+                    render_local_list(type_table, package_identity, routine, &[args[*position]])?;
+                let closure_local = closure.trim_end_matches(".clone()").to_string();
+                // A trampoline takes a context when the provider hands one back,
+                // whether FOL passed it here or installed it through the keeper's
+                // own setter.
+                // A caller-owned record keeper arrives the same way: as the
+                // callback's first argument, a pointer to the provider's own
+                // record, which is also the key the closure was kept under.
+                let has_context = *callback_context
+                    || callback_context_setter.is_some()
+                    || callback_keeper_record.is_some();
+                let context_type = match callback_keeper_record {
+                    Some(record) => format!(
+                        "*mut {}::{}::{}",
+                        crate::mangle::FOREIGN_ADAPTER_CRATE,
+                        crate::mangle::foreign_adapter_module_name(alias),
+                        fol_abi::record_layout_alias(record),
+                    ),
+                    None => "*mut core::ffi::c_void".to_string(),
+                };
+                let kept = callback_kept_by.is_some();
+                trampoline.push_str(&render_callback_trampoline(
+                    type_table,
+                    routine,
+                    args[*position],
+                    symbol,
+                    index,
+                    has_context,
+                    &context_type,
+                    *callback_context_last,
+                    kept,
+                    // Through the setter the keeper reaches the trampoline as its
+                    // context, not as a visible argument.
+                    *callback_keeper_context
+                        && callback_context_setter.is_none()
+                        && callback_keeper_record.is_none(),
+                )?);
+                if let Some(keeper) = *callback_kept_by {
+                    // Moved into storage keyed by the keeper and this site,
+                    // which is how the trampoline finds it from any later
+                    // call on that handle. The keeper is already rendered as
+                    // its raw address above, and that address is what the
+                    // provider is handed as the context, when it takes one.
+                    let keeper = rendered_args[keeper].clone();
+                    kept_install.push_str(&format!(
+                        "    static __FOL_SITE_{index}: u8 = 0;\n\
+                         \x20   rt::callback_keep_at(({keeper}).cast(), (&__FOL_SITE_{index} as *const u8) as usize, \
+                         {closure_local}.clone());\n"
+                    ));
+                } else {
+                    installed_closures.push(closure_local);
+                }
+            }
+            if let Some(keeper) = *callback_kept_by {
+                let keeper = rendered_args[keeper].clone();
+                if let Some(setter) = callback_context_setter {
+                    // The keeper's user data is FOL's: the keeper's own
+                    // address goes there, and every kept callback on that
+                    // handle is found through it.
+                    kept_install.push_str(&format!(
+                        "    {}::{}::{setter}({keeper}, {keeper});\n",
+                        crate::mangle::FOREIGN_ADAPTER_CRATE,
+                        crate::mangle::foreign_adapter_module_name(alias),
+                    ));
+                } else if *callback_context {
+                    rendered_args.push(keeper);
+                }
+            } else if let Some(first) = installed_closures.first() {
+                if *callback_context {
+                    // Still a closure's address, so a provider that logs or
+                    // compares its context sees something meaningful. It is
+                    // never dereferenced: the trampolines read their slots.
+                    rendered_args.push(format!("(&{first}) as *const _ as *mut core::ffi::c_void"));
+                }
+            }
+            // A consumed handle is the release of everything it kept. Its
+            // address is taken before the call and the kept closures dropped
+            // after, so a destroy that calls back one last time still finds
+            // them.
+            let mut released = String::new();
+            let mut consumed = String::new();
+            for (position, arg) in args.iter().enumerate() {
+                if callback_args.contains(&position)
+                    || handle_passing(type_table, routine, *arg) != Some(HandlePassing::Owned)
+                {
+                    continue;
+                }
+                let owner = if execution == TargetExecution::Freestanding {
+                    format!(
+                        "core::mem::take(&mut {})",
+                        render_local_name(package_identity, routine, *arg)?
+                    )
+                } else {
+                    render_local_list(type_table, package_identity, routine, &[*arg])?
+                };
+                consumed.push_str(&format!(
+                    "    let __fol_raw_{position} = {owner}.into_raw();\n"
+                ));
+                rendered_args[position] = format!("__fol_raw_{position}");
+                if execution == TargetExecution::Hosted {
+                    released.push_str(&format!(
+                        "    rt::callback_release_kept(__fol_raw_{position});\n"
+                    ));
+                }
+            }
+            // A record the caller owns has no destroy to release what it keeps;
+            // the overlay names the routine after which the provider no longer
+            // fires it, and the record's address is released the same way.
+            if let Some(position) = *releases_kept {
+                consumed.push_str(&format!(
+                    "    let __fol_kept_{position} = ({}).cast::<core::ffi::c_void>();\n",
+                    rendered_args[position]
+                ));
+                released.push_str(&format!(
+                    "    rt::callback_release_kept(__fol_kept_{position});\n"
+                ));
+            }
+            // A written buffer: the adapter reports how many elements the
+            // provider wrote -- checked against the vector it was handed -- and
+            // the vector is shortened to exactly those.
+            if let Some(position) = *written_arg {
+                let value =
+                    render_local_list(type_table, package_identity, routine, &[args[position]])?;
+                let base = value
+                    .trim_end_matches(".clone()")
+                    .trim_start_matches("&mut *")
+                    .trim_start_matches("&*")
+                    .to_string();
+                consumed.push_str("    let mut __fol_written: usize = 0;\n");
+                rendered_args.push("&mut __fol_written".to_string());
+                released.push_str(&format!("    {base}.truncate(__fol_written);\n"));
+            }
+            // Built before the call and dropped after it. A `CString`
+            // allocates, so this is the one place FOL's text is copied to
+            // cross -- interior NUL bytes are a value C has no way to receive,
+            // and the fault says so rather than truncating silently.
+            let mut cstrings = String::new();
+            for position in string_args {
+                let value =
+                    render_local_list(type_table, package_identity, routine, &[args[*position]])?;
+                let base = value
+                    .trim_end_matches(".clone()")
+                    .trim_start_matches("&mut *")
+                    .trim_start_matches("&*")
+                    .to_string();
+                cstrings.push_str(&format!(
+                    "    let __fol_cstr_{position} = match std::ffi::CString::new({base}.as_str()) {{\n                     \x20       Ok(__fol_text) => __fol_text,\n                     \x20       Err(_) => rt::foreign_string_has_interior_nul({symbol:?}),\n                     \x20   }};\n"
+                ));
+            }
+            // A list of lent handles crosses as an array of their addresses,
+            // built here and dropped after the call; the loans themselves stay
+            // with the FOL vector for as long as the array is read.
+            for position in buffer_args {
+                if !buffer_holds_handles(type_table, routine, args[*position]) {
+                    continue;
+                }
+                let value =
+                    render_local_list(type_table, package_identity, routine, &[args[*position]])?;
+                let base = value
+                    .trim_end_matches(".clone()")
+                    .trim_start_matches("&mut *")
+                    .trim_start_matches("&*")
+                    .to_string();
+                cstrings.push_str(&format!(
+                    "    let __fol_handles_{position}: std::vec::Vec<*mut core::ffi::c_void> = \
+                     {base}.as_slice().iter().map(|__fol_handle| __fol_handle.as_raw()).collect();\n"
+                ));
+            }
+            let rendered_args = rendered_args.join(", ");
+            let module = crate::mangle::foreign_adapter_module_name(alias);
+            let callee_name = format!(
+                "{}::{module}::{}",
+                crate::mangle::FOREIGN_ADAPTER_CRATE,
+                crate::mangle::escape_rust_field_ident(adapter)
+            );
+            // A fallible adapter returns a plain `Result`, because the adapter
+            // crate is linked without the runtime. The conversion into FOL's
+            // carrier happens here, where `rt` is in scope.
+            // A produced handle is adopted where the address is, which for a
+            // fallible producer is inside the `Ok` arm rather than around the
+            // whole carrier. `sqlite3_open` is the shape: a status result and
+            // the handle written through an out-parameter, so the recoverable
+            // value carries the handle and cannot be adopted from outside it.
+            let adopts_handle = instruction.result.is_some_and(|result_id| {
+                matches!(
+                    handle_passing(type_table, routine, result_id),
+                    Some(HandlePassing::Owned)
+                )
+            });
+            let adopt = |inner: &str| {
+                format!(
+                    "{{ let __fol_handle = rt::FolHandle::from_raw({inner}); \
+                     if __fol_handle.is_null() {{ rt::handle_produced_null(\"{symbol}\"); }} \
+                     __fol_handle }}"
+                )
+            };
+            // A record result -- returned by value, or written through a
+            // status out-parameter -- lands in storage this frame owns. The
+            // adapter takes the address of a FOL local whose layout is pinned
+            // to the provider's, writes through it, and the value is read
+            // back from there. Nothing is rebuilt, and the adapter never
+            // names FOL's type.
+            let record_result = instruction
+                .result
+                .and_then(|result_id| routine.locals.get(result_id))
+                .and_then(|local| local.type_id)
+                .and_then(|type_id| match type_table.get(type_id) {
+                    Some(fol_lower::LoweredType::ForeignRecord { alias, name, .. }) => {
+                        Some((type_id, alias.clone(), name.clone()))
+                    }
+                    _ => None,
+                });
+            let record_slot = match &record_result {
+                Some((type_id, alias, name)) => {
+                    let fol_type = crate::types::render_rust_type_in_workspace(
+                        workspace, type_table, *type_id,
+                    )?;
+                    let raw = format!(
+                        "{}::{}::{}",
+                        crate::mangle::FOREIGN_ADAPTER_CRATE,
+                        crate::mangle::foreign_adapter_module_name(alias),
+                        fol_abi::record_layout_alias(name),
+                    );
+                    let sep = if rendered_args.is_empty() { "" } else { ", " };
+                    Some((
+                        format!("let mut __fol_rec: {fol_type} = Default::default();"),
+                        format!("{rendered_args}{sep}(&mut __fol_rec) as *mut _ as *mut {raw}"),
+                    ))
+                }
+                None => None,
+            };
+            let expression = if error_type.is_some() {
+                if let Some((declare, args)) = &record_slot {
+                    // The provider wrote on every code; the value is taken
+                    // only on one the overlay called success.
+                    format!(
+                        "{{ {declare} match {callee_name}({args}) {{ \
+                         Ok(()) => rt::FolRecover::Ok(__fol_rec), \
+                         Err(__fol_err) => rt::FolRecover::Err(__fol_err) }} }}"
+                    )
+                } else {
+                    let ok_value = if adopts_handle {
+                        adopt("__fol_ok")
+                    } else {
+                        "__fol_ok".to_string()
+                    };
+                    format!(
+                        "match {callee_name}({rendered_args}) {{ \
+                         Ok(__fol_ok) => rt::FolRecover::Ok({ok_value}), \
+                         Err(__fol_err) => rt::FolRecover::Err(__fol_err) }}"
+                    )
+                }
+            } else if let Some((declare, args)) = &record_slot {
+                format!("{{ {declare} {callee_name}({args}); __fol_rec }}")
+            } else {
+                format!("{callee_name}({rendered_args})")
+            };
+            // The symbol is not in the emitted expression -- the adapter owns
+            // it -- so it is recorded as a comment, which is what makes a
+            // generated file greppable back to the provider it calls.
+            let call = match instruction.result {
+                Some(result_id) => {
+                    let result = rendered_result_local(package_identity, routine, instruction)?;
+                    // A producer hands back a bare address; adopting it is what
+                    // makes the FOL value the thing that owes the release.
+                    let expression = match handle_passing(type_table, routine, result_id) {
+                        // Already adopted inside the `Ok` arm: the address a
+                        // fallible producer hands back is in the carrier, not
+                        // around it.
+                        Some(HandlePassing::Owned) if error_type.is_some() => expression,
+                        Some(HandlePassing::Owned) => {
+                            // Checked rather than adopted: a producer that
+                            // returns NULL owes no resource, and a handle that
+                            // owes a release on nothing would call destroy on
+                            // NULL later.
+                            adopt(&expression)
+                        }
+                        // The adapter hands back a plain `Vec`, because it
+                        // is linked without the runtime. A produced buffer is
+                        // the only way a foreign call yields a FOL vector, so
+                        // the conversion is unambiguous here.
+                        _ if matches!(
+                            routine
+                                .locals
+                                .get(result_id)
+                                .and_then(|local| local.type_id)
+                                .and_then(|type_id| type_table.get(type_id)),
+                            Some(fol_lower::LoweredType::Vector { .. })
+                        ) =>
+                        {
+                            format!("({expression}).into()")
+                        }
+                        // Same shape as the vector above: the adapter is
+                        // linked without the runtime, so it hands back a plain
+                        // `String`. A returned C string is the only way a
+                        // foreign call yields FOL text, so this is unambiguous.
+                        _ if matches!(
+                            routine
+                                .locals
+                                .get(result_id)
+                                .and_then(|local| local.type_id)
+                                .and_then(|type_id| type_table.get(type_id)),
+                            Some(fol_lower::LoweredType::Builtin(
+                                fol_lower::LoweredBuiltinType::Str
+                            ))
+                        ) =>
+                        {
+                            format!("({expression}).into()")
+                        }
+                        _ => expression,
+                    };
+                    format!("{result} = {expression};")
+                }
+                None => format!("{expression};"),
+            };
+            // The trampoline is a nested item, so it is scoped to this one
+            // call: two call sites passing different closures cannot collide,
+            // and the provider cannot reach one from anywhere else.
+            if trampoline.is_empty() && consumed.is_empty() {
+                if cstrings.is_empty() {
+                    Ok(format!("{call} // c: {symbol}"))
+                } else {
+                    Ok(format!("{{\n{cstrings}    {call}\n    }} // c: {symbol}"))
+                }
+            } else if !installed_closures.is_empty() {
+                // Each slot is live for exactly the duration of the call. The
+                // previous value is restored rather than cleared so a nested
+                // call through the same site leaves the outer one usable.
+                let mut install = String::new();
+                let mut restore = String::new();
+                for (index, closure) in installed_closures.iter().enumerate() {
+                    install.push_str(&format!(
+                        "    let __fol_previous_{index} = __FOL_CALLBACK_{index}\n\
+                         \x20       .with(|__fol_slot| __fol_slot.borrow_mut().replace({closure}.clone()));\n"
+                    ));
+                    restore.push_str(&format!(
+                        "    __FOL_CALLBACK_{index}.with(|__fol_slot| {{\n\
+                         \x20       *__fol_slot.borrow_mut() = __fol_previous_{index};\n\
+                         \x20   }});\n"
+                    ));
+                }
+                Ok(format!(
+                    "{{\n{trampoline}{install}{cstrings}{consumed}    {call} // c: {symbol}\n{restore}{released}}}"
+                ))
+            } else {
+                // A kept callback installs no slot: the closure left this
+                // frame for the keeper's storage, before the call, so a
+                // provider that invokes it during the installing call finds
+                // it too. A consumed handle has no trampoline at all, only
+                // its release.
+                Ok(format!(
+                    "{{\n{trampoline}{cstrings}{consumed}{kept_install}    {call} // c: {symbol}\n{released}    }}"
+                ))
+            }
+        }
         LoweredInstrKind::SpawnCall {
             callee,
             args,
@@ -294,6 +1149,10 @@ pub fn render_core_instruction_in_workspace(
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let eventual = render_local_name(package_identity, routine, *eventual)?;
             Ok(format!("{result} = {eventual}.await_value();"))
+        }
+        LoweredInstrKind::InitChannel { channel } => {
+            let channel = render_local_name(package_identity, routine, *channel)?;
+            Ok(format!("{channel} = rt::FolChannel::default();"))
         }
         LoweredInstrKind::ChannelSender { channel } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
@@ -345,6 +1204,168 @@ pub fn render_core_instruction_in_workspace(
             let guard = render_mutex_guard_name(*mutex);
             Ok(format!("drop({guard}.take());"))
         }
+        LoweredInstrKind::StoreIndex {
+            base,
+            field,
+            index,
+            value,
+        } => {
+            let (container_type, container_ref) = mutable_container_place(
+                type_table,
+                package_identity,
+                routine,
+                *base,
+                field,
+                "indexed assignment",
+            )?;
+            let index_name = render_local_name(package_identity, routine, *index)?;
+            let value = render_transfer_expr(type_table, package_identity, routine, *value)?;
+            let call = match type_table.get(container_type) {
+                Some(LoweredType::Array { .. }) => {
+                    format!("rt::store_array({container_ref}, {index_name}.clone(), {value})")
+                }
+                Some(LoweredType::Vector { .. }) => {
+                    format!("rt::store_vec({container_ref}, {index_name}.clone(), {value})")
+                }
+                other => {
+                    return Err(BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        format!(
+                        "indexed assignment expected an array or vector local but found {other:?}"
+                    ),
+                    ))
+                }
+            };
+            Ok(format!("rt::require({call});"))
+        }
+        LoweredInstrKind::ContainerMutate {
+            base,
+            field,
+            op,
+            args,
+        } => {
+            use fol_lower::ContainerMutateOp;
+            // A read-only operation still addresses the binding's own local, but
+            // takes a shared reference: `&mut` on a `[bor]` receiver would fail
+            // in rustc rather than in FOL.
+            let (_container_type, container_ref) = if op.is_read_only() {
+                shared_container_place(
+                    type_table,
+                    package_identity,
+                    routine,
+                    *base,
+                    field,
+                    "container read",
+                )?
+            } else {
+                mutable_container_place(
+                    type_table,
+                    package_identity,
+                    routine,
+                    *base,
+                    field,
+                    "container mutation",
+                )?
+            };
+            if args.len() != op.arity() {
+                return Err(BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    format!(
+                        "'.{}' expects {} lowered argument(s), got {}",
+                        op.method_name(),
+                        op.arity(),
+                        args.len()
+                    ),
+                ));
+            }
+            let rendered = args
+                .iter()
+                .map(|arg| render_transfer_expr(type_table, package_identity, routine, *arg))
+                .collect::<BackendResult<Vec<_>>>()?;
+            match op {
+                ContainerMutateOp::VecPush => {
+                    Ok(format!("rt::push_vec({container_ref}, {});", rendered[0]))
+                }
+                ContainerMutateOp::VecClear => Ok(format!("rt::clear_vec({container_ref});")),
+                ContainerMutateOp::VecSort => Ok(format!("rt::sort_vec({container_ref});")),
+                ContainerMutateOp::VecReserve => Ok(format!(
+                    "rt::reserve_vec({container_ref}, {});",
+                    rendered[0]
+                )),
+                ContainerMutateOp::VecSwap => Ok(format!(
+                    "rt::require(rt::swap_vec({container_ref}, {}, {}));",
+                    rendered[0], rendered[1]
+                )),
+                ContainerMutateOp::VecTruncate => Ok(format!(
+                    "rt::require(rt::truncate_vec({container_ref}, {}));",
+                    rendered[0]
+                )),
+                ContainerMutateOp::VecInsertAt => Ok(format!(
+                    "rt::require(rt::insert_vec({container_ref}, {}, {}));",
+                    rendered[0], rendered[1]
+                )),
+                ContainerMutateOp::VecPop => {
+                    let result = rendered_result_local(package_identity, routine, instruction)?;
+                    Ok(format!("{result} = rt::pop_vec({container_ref});"))
+                }
+                ContainerMutateOp::VecRemoveAt => {
+                    let result = rendered_result_local(package_identity, routine, instruction)?;
+                    // `remove_at` faults on a bad index like a bad read does, then
+                    // wraps the removed element so both value-yielding operations
+                    // share one `opt[T]` surface.
+                    Ok(format!(
+                        "{result} = rt::FolOption::some(rt::require(rt::remove_vec({container_ref}, {})));",
+                        rendered[0]
+                    ))
+                }
+                ContainerMutateOp::MapClear => Ok(format!("rt::clear_map({container_ref});")),
+                ContainerMutateOp::MapInsert => {
+                    let result = rendered_result_local(package_identity, routine, instruction)?;
+                    Ok(format!(
+                        "{result} = rt::insert_map({container_ref}, {}, {});",
+                        rendered[0], rendered[1]
+                    ))
+                }
+                // The lookup family borrows its key, so a key that is itself a
+                // move-only value stays usable after the call.
+                ContainerMutateOp::MapGet => {
+                    let result = rendered_result_local(package_identity, routine, instruction)?;
+                    Ok(format!(
+                        "{result} = rt::get_map({container_ref}, &{});",
+                        rendered[0]
+                    ))
+                }
+                ContainerMutateOp::MapRemove => {
+                    let result = rendered_result_local(package_identity, routine, instruction)?;
+                    Ok(format!(
+                        "{result} = rt::remove_map({container_ref}, &{});",
+                        rendered[0]
+                    ))
+                }
+                ContainerMutateOp::MapContains => {
+                    let result = rendered_result_local(package_identity, routine, instruction)?;
+                    Ok(format!(
+                        "{result} = rt::contains_map({container_ref}, &{});",
+                        rendered[0]
+                    ))
+                }
+                ContainerMutateOp::MapKeys => {
+                    let result = rendered_result_local(package_identity, routine, instruction)?;
+                    Ok(format!("{result} = rt::keys_map({container_ref});"))
+                }
+                ContainerMutateOp::MapValues => {
+                    let result = rendered_result_local(package_identity, routine, instruction)?;
+                    Ok(format!("{result} = rt::values_map({container_ref});"))
+                }
+            }
+        }
+        LoweredInstrKind::StoreMutexValue { mutex, value } => {
+            let guard = render_mutex_guard_name(*mutex);
+            let value = render_transfer_expr(type_table, package_identity, routine, *value)?;
+            Ok(format!(
+                "**{guard}.as_mut().expect(\"mutex assignment requires .lock()\") = {value};"
+            ))
+        }
         LoweredInstrKind::OptionalHasValue { operand } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
             // This is the shell-present test behind `when ... on ... *`. An
@@ -359,6 +1380,43 @@ pub fn render_core_instruction_in_workspace(
             let operand = render_local_name(package_identity, routine, *operand)?;
             let probe = if is_error_shell { "is_err" } else { "is_some" };
             Ok(format!("{result} = {operand}.{probe}();"))
+        }
+        LoweredInstrKind::FinalizeEach {
+            container,
+            callee,
+            form,
+        } => {
+            use fol_lower::FinalizeEachForm;
+            let (_callee_identity, callee_decl) = resolve_routine_decl(workspace, *callee)?;
+            let callee_name = render_routine_path(workspace, _callee_identity, callee_decl)?;
+            let source = render_local_name(package_identity, routine, *container)?;
+            // Consuming the container is what scope exit means here: nothing
+            // reads it afterwards, and each element has to be owned to be
+            // handed to a finalizer that consumes it.
+            let each = match form {
+                FinalizeEachForm::Linear => format!("{source}.into_vec()"),
+                FinalizeEachForm::Array => format!("{source}.into_iter()"),
+                FinalizeEachForm::Set => format!("{source}.into_set()"),
+                FinalizeEachForm::MapKey | FinalizeEachForm::MapValue => {
+                    format!("{source}.into_map()")
+                }
+                FinalizeEachForm::OptionalPayload | FinalizeEachForm::ErrorPayload => String::new(),
+            };
+            Ok(match form {
+                FinalizeEachForm::MapKey => format!(
+                    "for (__fol_fin, _) in {each} {{ {callee_name}(__fol_fin); }}"
+                ),
+                FinalizeEachForm::MapValue => format!(
+                    "for (_, __fol_fin) in {each} {{ {callee_name}(__fol_fin); }}"
+                ),
+                FinalizeEachForm::OptionalPayload => format!(
+                    "if let rt::FolOption::Some(__fol_fin) = {source} {{ {callee_name}(__fol_fin); }}"
+                ),
+                FinalizeEachForm::ErrorPayload => format!(
+                    "if let rt::FolError::Err(__fol_fin) = {source} {{ {callee_name}(__fol_fin); }}"
+                ),
+                _ => format!("for __fol_fin in {each} {{ {callee_name}(__fol_fin); }}"),
+            })
         }
         LoweredInstrKind::FieldAccess { base, field } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
@@ -426,6 +1484,35 @@ pub fn render_core_instruction_in_workspace(
                 None => Ok(format!("{expression};")),
             }
         }
+        // Both peel `@` and `bor` first, so `.type_name` of a loaned Point says
+        // `Point` and `.size_of` measures the Point rather than the loan.
+        // `ptr[...]` is deliberately not peeled: a pointer is a value you hold.
+        LoweredInstrKind::TypeNameOf { operand } | LoweredInstrKind::SizeOfValue { operand } => {
+            let result = rendered_result_local(package_identity, routine, instruction)?;
+            let operand_id = *operand;
+            let operand_name = render_local_name(package_identity, routine, operand_id)?;
+            let operand_type = routine
+                .locals
+                .get(operand_id)
+                .and_then(|local| local.type_id)
+                .ok_or_else(|| {
+                    BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        "introspection operand local does not retain a lowered type",
+                    )
+                })?;
+            let (peeled, observed) =
+                observed_storage_reference(type_table, operand_type, &operand_name);
+            if matches!(instruction.kind, LoweredInstrKind::TypeNameOf { .. }) {
+                // Resolved here, not at lowering time: monomorphization has
+                // already replaced a templated copy's generic locals, so this
+                // reads the concrete type.
+                let spelling = type_table.render_type(peeled);
+                Ok(format!("{result} = rt_model::FolStr::from({spelling:?});"))
+            } else {
+                Ok(format!("{result} = {mem}::size_of_val({observed}) as i64;"))
+            }
+        }
         LoweredInstrKind::LengthOf { operand } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let operand_id = *operand;
@@ -443,7 +1530,9 @@ pub fn render_core_instruction_in_workspace(
             let (_, observed) = observed_storage_reference(type_table, operand_type, &operand);
             Ok(format!("{result} = rt::len({observed});"))
         }
-        LoweredInstrKind::RuntimeHook { intrinsic, args } => {
+        LoweredInstrKind::RuntimeHook {
+            intrinsic, args, ..
+        } => {
             let entry = intrinsic_by_id(*intrinsic).ok_or_else(|| {
                 BackendError::new(
                     BackendErrorKind::InvalidInput,
@@ -451,9 +1540,187 @@ pub fn render_core_instruction_in_workspace(
                 )
             })?;
             let rendered = match (entry.name, args.as_slice()) {
+                (name, args) if fol_intrinsics::is_browser_device(entry) => {
+                    if execution != TargetExecution::BrowserWasm {
+                        return Err(BackendError::new(
+                            BackendErrorKind::Unsupported,
+                            "browser operations require a browser Wasm module",
+                        ));
+                    }
+                    let values = args
+                        .iter()
+                        .map(|value| {
+                            render_transfer_expr(type_table, package_identity, routine, *value)
+                        })
+                        .collect::<BackendResult<Vec<_>>>()?;
+                    format!(
+                        "crate::browser::{}({})",
+                        name.trim_start_matches("browser_"),
+                        values.join(", ")
+                    )
+                }
+                ("board_ticks" | "board_idle" | "board_uart_try_read" | "board_stack_ok", []) => {
+                    if execution != TargetExecution::Freestanding {
+                        return Err(BackendError::new(
+                            BackendErrorKind::Unsupported,
+                            "board operations require a board image",
+                        ));
+                    }
+                    format!(
+                        "crate::board::{}()",
+                        entry.name.trim_start_matches("board_")
+                    )
+                }
+                ("board_uart_try_write", [value]) => {
+                    if execution != TargetExecution::Freestanding {
+                        return Err(BackendError::new(
+                            BackendErrorKind::Unsupported,
+                            "board operations require a board image",
+                        ));
+                    }
+                    let value =
+                        render_transfer_expr(type_table, package_identity, routine, *value)?;
+                    format!("crate::board::uart_try_write({value})")
+                }
+                (name, args) if fol_intrinsics::is_rv64_user_device(entry) => {
+                    if execution != TargetExecution::Freestanding {
+                        return Err(BackendError::new(
+                            BackendErrorKind::Unsupported,
+                            "RV64 user task operations require a board image",
+                        ));
+                    }
+                    let values = args
+                        .iter()
+                        .map(|value| {
+                            render_transfer_expr(type_table, package_identity, routine, *value)
+                        })
+                        .collect::<BackendResult<Vec<_>>>()?;
+                    format!(
+                        "crate::board::user::fol_{}({})",
+                        name.trim_start_matches("board_user_"),
+                        values.join(", ")
+                    )
+                }
+                // The only hook whose emission depends on its destination
+                // rather than its name: the target width comes from the local
+                // it writes into, so no runtime function could know it.
+                ("widen", [value]) => {
+                    let width = result_int_width(type_table, routine, instruction)?;
+                    let value =
+                        render_transfer_expr(type_table, package_identity, routine, *value)?;
+                    format!("({value} as {})", width.rust_primitive())
+                }
+                // `try_from` is the checked conversion. The reported error
+                // carries the value that did not fit, so a caller can say which
+                // one it was rather than only that something failed.
+                ("narrow", [value]) => {
+                    let width = result_int_width(type_table, routine, instruction)?;
+                    let value =
+                        render_transfer_expr(type_table, package_identity, routine, *value)?;
+                    format!(
+                        "{{ let __fol_narrowed = {value}; match <{target}>::try_from(__fol_narrowed) {{ Ok(fitted) => rt::FolRecover::Ok(fitted), Err(_) => rt::FolRecover::Err(__fol_narrowed as rt::FolInt) }} }}",
+                        target = width.rust_primitive()
+                    )
+                }
                 ("echo", [value])
                 | ("write", [value])
                 | ("int_to_str", [value])
+                | ("int_to_flt", [value])
+                | ("flt_to_int", [value])
+                | ("flt_floor", [value])
+                | ("flt_ceil", [value])
+                | ("flt_round", [value])
+                | ("chr_to_int", [value])
+                | ("int_to_chr", [value])
+                | ("chr_to_str", [value])
+                | ("sqrt", [value])
+                | ("flt_abs", [value])
+                | ("sin", [value])
+                | ("cos", [value])
+                | ("tan", [value])
+                | ("ln", [value])
+                | ("log10", [value])
+                | ("exp", [value])
+                | ("is_nan", [value])
+                | ("is_inf", [value])
+                | ("pop_count", [value])
+                | ("bit_not", [value])
+                | ("clz", [value])
+                | ("ctz", [value])
+                | ("abs", [value])
+                | ("asin", [value])
+                | ("acos", [value])
+                | ("atan", [value])
+                | ("log2", [value])
+                | ("file_exists", [value])
+                | ("is_file", [value])
+                | ("is_dir", [value])
+                | ("file_mtime", [value])
+                | ("file_size", [value])
+                | ("make_dir", [value])
+                | ("remove_file", [value])
+                | ("exit_process", [value])
+                | ("shell_out", [value])
+                | ("tcp_listen", [value])
+                | ("tcp_accept", [value])
+                | ("tcp_connect", [value])
+                | ("tcp_read", [value])
+                | ("tcp_close", [value])
+                | ("tcp_local_addr", [value])
+                | ("str_char_len", [value])
+                | ("str_byte_len", [value])
+                | ("str_valid_utf8", [value])
+                | ("str_chars", [value])
+                | ("str_from_chars", [value])
+                | ("chr_upper", [value])
+                | ("chr_lower", [value])
+                | ("str_upper", [value])
+                | ("str_lower", [value])
+                | ("chr_is_alpha", [value])
+                | ("chr_is_digit", [value])
+                | ("chr_is_space", [value])
+                | ("str_trim", [value])
+                | ("random_bytes", [value])
+                | ("sleep_ns", [value])
+                | ("time_parts", [value])
+                | ("time_from_parts", [value])
+                | ("read_bytes", [value])
+                | ("dir_entries", [value])
+                | ("remove_dir_all", [value])
+                | ("file_is_link", [value])
+                | ("read_link", [value])
+                | ("permissions", [value])
+                | ("flt_bits", [value])
+                | ("flt_from_bits", [value])
+                | ("flt_is_finite", [value])
+                | ("tcp_try_read", [value])
+                | ("tcp_peer_addr", [value])
+                | ("udp_bind", [value])
+                | ("udp_recv_from", [value])
+                | ("dns_resolve", [value])
+                | ("atomic_new", [value])
+                | ("atomic_load", [value])
+                | ("hash_bytes", [value])
+                | ("tz_offset_sec", [value])
+                | ("realpath", [value])
+                | ("temp_file", [value])
+                | ("file_unlock", [value])
+                | ("unset_env_var", [value])
+                | ("child_pid", [value])
+                | ("child_try_wait", [value])
+                | ("child_wait", [value])
+                | ("str_from_bytes", [value])
+                | ("str_bytes", [value])
+                | ("bytes_valid_utf8", [value])
+                | ("utf8_prefix_len", [value])
+                | ("str_width", [value])
+                | ("chr_width", [value])
+                | ("file_flush", [value])
+                | ("file_sync", [value])
+                | ("file_close", [value])
+                | ("signal_trap", [value])
+                | ("flt_to_str_exact", [value])
+                | ("set_current_dir", [value])
                 | ("raw_mode", [value])
                 | ("sleep_ms", [value])
                 | ("byte_to_str", [value])
@@ -469,31 +1736,139 @@ pub fn render_core_instruction_in_workspace(
                     format!("rt::{}({value})", entry.name)
                 }
                 ("arg_count", []) => "rt::arg_count()".to_string(),
+                ("read_line", []) => "rt::read_line()".to_string(),
+                ("read_all", []) => "rt::read_all()".to_string(),
+                ("current_dir", []) => "rt::current_dir()".to_string(),
+                ("random_flt", []) => "rt::random_flt()".to_string(),
+                ("now_ns", []) => "rt::now_ns()".to_string(),
+                ("mono_ns", []) => "rt::mono_ns()".to_string(),
+                ("temp_dir", []) => "rt::temp_dir()".to_string(),
+                ("home_dir", []) => "rt::home_dir()".to_string(),
+                ("env_vars", []) => "rt::env_vars()".to_string(),
+                ("process_id", []) => "rt::process_id()".to_string(),
+                // Two runtime entry points rather than one optional message:
+                // the message is a `str`, which does not exist below `memo`,
+                // so the bare form has to stay callable at `core`.
+                ("assert", [condition]) => {
+                    let condition =
+                        render_transfer_expr(type_table, package_identity, routine, *condition)?;
+                    format!("rt::assert_that({condition})")
+                }
+                ("assert", [condition, message]) => {
+                    let condition =
+                        render_transfer_expr(type_table, package_identity, routine, *condition)?;
+                    let message =
+                        render_transfer_expr(type_table, package_identity, routine, *message)?;
+                    format!("rt::assert_message({condition}, {message})")
+                }
+                ("backtrace", []) => "rt::backtrace()".to_string(),
+                ("os_error", []) => "rt::os_error()".to_string(),
+                ("os_error_kind", []) => "rt::os_error_kind()".to_string(),
+                ("arg_program", []) => "rt::arg_program()".to_string(),
+                ("signal_pending", []) => "rt::signal_pending()".to_string(),
+                ("cpu_count", []) => "rt::cpu_count()".to_string(),
+                ("thread_yield", []) => "rt::thread_yield()".to_string(),
+                ("thread_id", []) => "rt::thread_id()".to_string(),
+                ("pipe_open", []) => "rt::pipe_open()".to_string(),
                 ("write_file", [path, contents])
                 | ("str_find", [path, contents])
                 | ("parse_int", [path, contents])
+                | ("parse_flt", [path, contents])
+                | ("atan2", [path, contents])
+                | ("hypot", [path, contents])
+                | ("bit_and", [path, contents])
+                | ("bit_or", [path, contents])
+                | ("bit_xor", [path, contents])
+                | ("shl", [path, contents])
+                | ("shr", [path, contents])
+                | ("rotl", [path, contents])
+                | ("rotr", [path, contents])
+                | ("min", [path, contents])
+                | ("max", [path, contents])
+                | ("checked_add", [path, contents])
+                | ("checked_sub", [path, contents])
+                | ("wrapping_add", [path, contents])
+                | ("wrapping_sub", [path, contents])
+                | ("saturating_add", [path, contents])
+                | ("saturating_sub", [path, contents])
+                | ("rename_file", [path, contents])
+                | ("copy_file", [path, contents])
+                | ("append_file", [path, contents])
+                | ("tcp_write", [path, contents])
+                | ("tcp_read_bytes", [path, contents])
+                | ("tcp_try_read_bytes", [path, contents])
+                | ("tcp_write_bytes", [path, contents])
+                | ("udp_recv_bytes", [path, contents])
+                | ("str_char", [path, contents])
+                | ("str_char_index", [path, contents])
+                | ("random_int", [path, contents])
+                | ("write_bytes", [path, contents])
+                | ("set_permissions", [path, contents])
+                | ("set_env_var", [path, contents])
+                | ("run_capture", [path, contents])
+                | ("run_status", [path, contents])
+                | ("flt_copysign", [path, contents])
+                | ("flt_rem", [path, contents])
+                | ("flt_next_after", [path, contents])
+                | ("checked_mul", [path, contents])
+                | ("wrapping_mul", [path, contents])
+                | ("saturating_mul", [path, contents])
+                | ("checked_div", [path, contents])
+                | ("tcp_set_timeout", [path, contents])
+                | ("tcp_connect_timeout", [path, contents])
+                | ("tcp_set_nodelay", [path, contents])
+                | ("tcp_shutdown", [path, contents])
+                | ("atomic_store", [path, contents])
+                | ("atomic_add", [path, contents])
+                | ("bytes_equal_ct", [path, contents])
+                | ("make_symlink", [path, contents])
+                | ("child_kill", [path, contents])
+                | ("child_spawn", [path, contents])
+                | ("poll_read", [path, contents])
+                | ("file_poll_read", [path, contents])
+                | ("str_normalize", [path, contents])
+                | ("str_is_normalized", [path, contents])
+                | ("file_open", [path, contents])
+                | ("file_read", [path, contents])
+                | ("file_write", [path, contents])
                 | ("float_to_str", [path, contents]) => {
                     let first = render_transfer_expr(type_table, package_identity, routine, *path)?;
                     let second =
                         render_transfer_expr(type_table, package_identity, routine, *contents)?;
                     format!("rt::{}({first}, {second})", entry.name)
                 }
-                ("str_replace", [text, from, to]) => {
+                ("str_replace", [text, from, to])
+                | ("flt_mul_add", [text, from, to])
+                | ("udp_send_to", [text, from, to])
+                | ("udp_send_bytes", [text, from, to])
+                | ("tcp_try_write_bytes", [text, from, to])
+                | ("atomic_cas", [text, from, to])
+                | ("file_seek", [text, from, to])
+                | ("file_lock", [text, from, to])
+                | ("child_spawn_io", [text, from, to])
+                | ("run_input", [text, from, to]) => {
                     let text = render_transfer_expr(type_table, package_identity, routine, *text)?;
                     let from = render_transfer_expr(type_table, package_identity, routine, *from)?;
                     let to = render_transfer_expr(type_table, package_identity, routine, *to)?;
-                    format!("rt::str_replace({text}, {from}, {to})")
+                    format!("rt::{}({text}, {from}, {to})", entry.name)
                 }
                 ("str_sub", [text, start, count]) => {
-                    let text = render_transfer_expr(type_table, package_identity, routine, *text)?;
+                    let text = observed_local(type_table, package_identity, routine, *text)?;
                     let start =
                         render_transfer_expr(type_table, package_identity, routine, *start)?;
                     let count =
                         render_transfer_expr(type_table, package_identity, routine, *count)?;
                     format!("rt::str_sub({text}, {start}, {count})")
                 }
+                ("str_find_from", [text, needle, start]) => {
+                    let text = observed_local(type_table, package_identity, routine, *text)?;
+                    let needle = observed_local(type_table, package_identity, routine, *needle)?;
+                    let start =
+                        render_transfer_expr(type_table, package_identity, routine, *start)?;
+                    format!("rt::str_find_from({text}, {needle}, {start})")
+                }
                 ("str_byte", [text, index]) => {
-                    let text = render_transfer_expr(type_table, package_identity, routine, *text)?;
+                    let text = observed_local(type_table, package_identity, routine, *text)?;
                     let index =
                         render_transfer_expr(type_table, package_identity, routine, *index)?;
                     format!("rt::str_byte({text}, {index})")
@@ -525,14 +1900,14 @@ pub fn render_core_instruction_in_workspace(
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let operand = render_local_name(package_identity, routine, *operand)?;
             Ok(format!(
-                "{result} = std::mem::take(&mut {operand}).into_value().expect(\"unwrap of recoverable value failed: result contains an error\");"
+                "{result} = {mem}::take(&mut {operand}).into_value().expect(\"unwrap of recoverable value failed: result contains an error\");"
             ))
         }
         LoweredInstrKind::ExtractRecoverableError { operand } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let operand = render_local_name(package_identity, routine, *operand)?;
             Ok(format!(
-                "{result} = std::mem::take(&mut {operand}).into_error().expect(\"extract of recoverable error failed: result contains a value\");"
+                "{result} = {mem}::take(&mut {operand}).into_error().expect(\"extract of recoverable error failed: result contains a value\");"
             ))
         }
         LoweredInstrKind::ConstructOptional { value, .. } => {
@@ -559,10 +1934,36 @@ pub fn render_core_instruction_in_workspace(
         }
         LoweredInstrKind::ConstructBorrow {
             owner: owner_id,
+            fields,
             mutable,
             ..
         } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
+            let fields = fields
+                .iter()
+                .map(|field| format!(".{}", crate::escape_rust_field_ident(field)))
+                .collect::<String>();
+            // A guard binding aliases its mutex local, so borrowing the owner
+            // directly hands out `&mut FolMutex<T>` where `&mut T` is wanted.
+            // The guarded value is reached through the held guard, exactly as
+            // field and element stores already do.
+            if routine.mutex_params.contains(owner_id) {
+                let guard = render_mutex_guard_name(*owner_id);
+                let accessor = if *mutable {
+                    "as_mut().expect(\"mutex receiver requires .lock()\")"
+                } else {
+                    "as_ref().expect(\"mutex receiver requires .lock()\")"
+                };
+                let place = if fields.is_empty() {
+                    format!("*{guard}.{accessor}")
+                } else {
+                    format!("(*{guard}.{accessor}){fields}")
+                };
+                return Ok(format!(
+                    "{result} = &{}{place};",
+                    if *mutable { "mut " } else { "" }
+                ));
+            }
             let owner = render_local_name(package_identity, routine, *owner_id)?;
             // A reborrow (owner is itself a borrow / Rust reference) must
             // reborrow through it (`&*owner`), not take a reference to the
@@ -573,9 +1974,13 @@ pub fn render_core_instruction_in_workspace(
                 .and_then(|local| local.type_id)
                 .and_then(|type_id| type_table.get(type_id))
                 .is_some_and(|ty| matches!(ty, LoweredType::Borrowed { .. }));
-            let deref = if owner_is_borrow { "*" } else { "" };
+            let place = match (owner_is_borrow, fields.is_empty()) {
+                (true, true) => format!("*{owner}"),
+                (true, false) => format!("(*{owner}){fields}"),
+                (false, _) => format!("{owner}{fields}"),
+            };
             Ok(format!(
-                "{result} = &{}{deref}{owner};",
+                "{result} = &{}{place};",
                 if *mutable { "mut " } else { "" }
             ))
         }
@@ -771,6 +2176,137 @@ pub fn render_core_instruction_in_workspace(
                 "{result} = rt_model::FolMap::from_pairs(vec![{entries}]);"
             ))
         }
+        LoweredInstrKind::ConstructRelation { tuples, .. } => {
+            let result = rendered_result_local(package_identity, routine, instruction)?;
+            let tuples = tuples
+                .iter()
+                .map(|tuple| {
+                    let values = tuple
+                        .iter()
+                        .map(|value| {
+                            render_transfer_expr(type_table, package_identity, routine, *value)
+                        })
+                        .collect::<BackendResult<Vec<_>>>()?;
+                    Ok(match values.as_slice() {
+                        [single] => single.clone(),
+                        _ => format!("({})", values.join(", ")),
+                    })
+                })
+                .collect::<BackendResult<Vec<_>>>()?
+                .join(", ");
+            Ok(format!(
+                "{result} = fol_runtime::logic::Relation::from_iter([{tuples}]);"
+            ))
+        }
+        LoweredInstrKind::RelationOp {
+            base,
+            field,
+            op,
+            values,
+        } => {
+            use fol_lower::RelationOp;
+            let read_only = matches!(op, RelationOp::Has | RelationOp::Len);
+            let (_, place) = if read_only {
+                shared_container_place(
+                    type_table,
+                    package_identity,
+                    routine,
+                    *base,
+                    field,
+                    "relation read",
+                )?
+            } else {
+                mutable_container_place(
+                    type_table,
+                    package_identity,
+                    routine,
+                    *base,
+                    field,
+                    "relation mutation",
+                )?
+            };
+            let values = values
+                .iter()
+                .map(|value| render_transfer_expr(type_table, package_identity, routine, *value))
+                .collect::<BackendResult<Vec<_>>>()?;
+            let tuple = match values.as_slice() {
+                [single] => single.clone(),
+                _ => format!("({})", values.join(", ")),
+            };
+            match op {
+                RelationOp::Add => Ok(format!("({place}).add({tuple});")),
+                RelationOp::Remove => Ok(format!("({place}).remove(&{tuple});")),
+                RelationOp::Has => {
+                    let result = rendered_result_local(package_identity, routine, instruction)?;
+                    Ok(format!("{result} = ({place}).has(&{tuple});"))
+                }
+                RelationOp::Len => {
+                    let result = rendered_result_local(package_identity, routine, instruction)?;
+                    Ok(format!("{result} = ({place}).len() as rt::FolInt;"))
+                }
+            }
+        }
+        LoweredInstrKind::Query {
+            relation,
+            rel_args,
+            args,
+            free_mask,
+        } => {
+            let result = rendered_result_local(package_identity, routine, instruction)?;
+            let bound = args
+                .iter()
+                .map(|arg| render_transfer_expr(type_table, package_identity, routine, *arg))
+                .collect::<BackendResult<Vec<_>>>()?;
+            let arity = bound.len() + free_mask.count_ones() as usize;
+            let relation = match relation {
+                fol_lower::LoweredQueryRelation::Value(local) => {
+                    format!("&{}", render_local_name(package_identity, routine, *local)?)
+                }
+                fol_lower::LoweredQueryRelation::Rules { package, relation } => {
+                    let workspace = workspace.ok_or_else(|| {
+                        BackendError::new(
+                            BackendErrorKind::InvalidInput,
+                            "a rule-set query requires workspace context",
+                        )
+                    })?;
+                    let logic = workspace
+                        .package(package)
+                        .and_then(|package| package.logic.as_ref())
+                        .ok_or_else(|| {
+                            BackendError::new(
+                                BackendErrorKind::InvalidInput,
+                                "a rule-set query names a package without a relation table",
+                            )
+                        })?;
+                    let cached = crate::logic::stratum_of(logic, *relation)
+                        .is_some_and(|stratum| stratum.cached);
+                    let rel_args = rel_args
+                        .iter()
+                        .map(|arg| {
+                            Ok(format!(
+                                "&{}",
+                                render_local_name(package_identity, routine, *arg)?
+                            ))
+                        })
+                        .collect::<BackendResult<Vec<_>>>()?
+                        .join(", ");
+                    let call = format!(
+                        "{}::relation_{}({rel_args})",
+                        crate::logic::logic_module_path(package),
+                        relation.0
+                    );
+                    if cached {
+                        call
+                    } else {
+                        format!("&{call}")
+                    }
+                }
+            };
+            Ok(format!(
+                "{result} = {};",
+                crate::logic::render_query(&relation, arity, &bound, *free_mask)
+            ))
+        }
         LoweredInstrKind::IndexAccess { container, index } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let result_type = instruction
@@ -821,6 +2357,27 @@ pub fn render_core_instruction_in_workspace(
                 Some(LoweredType::Set { .. }) => format!(
                     "rt::require(rt::index_set({container_ref}, {index_name}.clone())).clone()"
                 ),
+                // One column is the element itself; wider tuples become the
+                // positional record `{ c0, c1, ... }` the loop binder holds.
+                Some(LoweredType::Relation { columns }) if columns.len() == 1 => format!(
+                    "rt::require({}.at({container_ref}, {index_name}.clone()))",
+                    relation_walk_name(instruction)
+                ),
+                Some(LoweredType::Relation { columns }) => {
+                    let record = crate::types::render_rust_type_in_workspace(
+                        workspace,
+                        type_table,
+                        result_type,
+                    )?;
+                    let fields = (0..columns.len())
+                        .map(|column| format!("c{column}: row.{column}"))
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    format!(
+                        "{{ let row = rt::require({}.at({container_ref}, {index_name}.clone())); {record} {{ {fields} }} }}",
+                        relation_walk_name(instruction)
+                    )
+                }
                 Some(LoweredType::Map { .. }) => format!(
                     "rt::require(rt::lookup_map({container_ref}, &{index_name})).clone()"
                 ),
@@ -852,7 +2409,7 @@ pub fn render_core_instruction_in_workspace(
             if type_table.moves_on_transfer(result_type) {
                 return Err(BackendError::new(
                     BackendErrorKind::InvalidInput,
-                    "move-only slice results are not supported in V3; slice emission would clone unique ownership",
+                    "move-only slice results are not supported; slice emission would clone unique ownership",
                 ));
             }
             let container_name = render_local_name(package_identity, routine, *container)?;
@@ -906,6 +2463,27 @@ pub fn render_core_instruction_in_workspace(
                 })
                 .collect::<BackendResult<Vec<_>>>()?
                 .join(", ");
+            // An imported record may be built from only the fields FOL can
+            // name: the rest have no FOL literal (an opaque pointer, a wide
+            // char array), so a partial initializer defaults them. The struct
+            // impls `Default`, so `..Default::default()` fills the gap -- and
+            // it is emitted only when there is a gap, so a complete literal on
+            // a record whose Default was pruned still compiles.
+            let complete = matches!(
+                type_table.get(*type_id),
+                Some(LoweredType::ForeignRecord { fields: layout, .. })
+                    if layout.len() == fields.len()
+            );
+            if matches!(
+                type_table.get(*type_id),
+                Some(LoweredType::ForeignRecord { .. })
+            ) && !complete
+            {
+                let sep = if fields.is_empty() { "" } else { ", " };
+                return Ok(format!(
+                    "{result} = {type_name} {{ {rendered_fields}{sep}..Default::default() }};"
+                ));
+            }
             Ok(format!("{result} = {type_name} {{ {rendered_fields} }};"))
         }
         LoweredInstrKind::ConstructEntry {
@@ -1001,6 +2579,15 @@ pub fn render_core_instruction_in_workspace(
                 ));
             }
             let callee_name = render_routine_path(workspace, callee_identity, callee_decl)?;
+            if execution == TargetExecution::Freestanding {
+                let value = portable::inline_constructor(
+                    type_table,
+                    &[],
+                    callee_decl.params.len(),
+                    &callee_name,
+                )?;
+                return Ok(format!("{result} = {value};"));
+            }
             // The result local is declared with the routine's `Rc<dyn Fn>`
             // type, so wrapping the fn item unsize-coerces on assignment.
             Ok(format!("{result} = std::rc::Rc::new({callee_name});"))
@@ -1044,6 +2631,20 @@ pub fn render_core_instruction_in_workspace(
                     ),
                 )
             })?;
+            if execution == TargetExecution::Freestanding {
+                let captures = signature.params[..env.len()]
+                    .iter()
+                    .copied()
+                    .zip(env_names)
+                    .collect::<Vec<_>>();
+                let value = portable::inline_constructor(
+                    type_table,
+                    &captures,
+                    visible_params.len(),
+                    &callee_name,
+                )?;
+                return Ok(format!("{result} = {value};"));
+            }
             let closure_params = visible_params
                 .iter()
                 .enumerate()
@@ -1071,19 +2672,21 @@ pub fn render_core_instruction_in_workspace(
             error_type: _,
         } => {
             let callee_name = render_local_name(package_identity, routine, *callee)?;
-            let rendered_args = args
+            let args = args
                 .iter()
                 .map(|local_id| render_local_name(package_identity, routine, *local_id))
-                .collect::<BackendResult<Vec<_>>>()?
-                .join(", ");
+                .collect::<BackendResult<Vec<_>>>()?;
+            let call = if execution == TargetExecution::Freestanding {
+                format!("{callee_name}.call({})", portable::tuple(&args))
+            } else {
+                format!("({callee_name}.as_ref())({})", args.join(", "))
+            };
             match instruction.result {
                 Some(_) => {
                     let result = rendered_result_local(package_identity, routine, instruction)?;
-                    Ok(format!(
-                        "{result} = ({callee_name}.as_ref())({rendered_args});"
-                    ))
+                    Ok(format!("{result} = {call};"))
                 }
-                None => Ok(format!("({callee_name}.as_ref())({rendered_args});")),
+                None => Ok(format!("{call};")),
             }
         }
     }
@@ -1105,7 +2708,364 @@ fn operand_is_float(
         .is_some_and(|type_id| {
             matches!(
                 type_table.get(type_id),
-                Some(LoweredType::Builtin(fol_lower::LoweredBuiltinType::Float))
+                Some(LoweredType::Builtin(fol_lower::LoweredBuiltinType::Float(
+                    _
+                )))
             )
         })
+}
+
+/// The integer width an instruction writes into. `.widen(...)` emits a cast to
+/// its destination type, which the intrinsic name alone does not carry.
+fn result_int_width(
+    type_table: &LoweredTypeTable,
+    routine: &LoweredRoutine,
+    instruction: &LoweredInstr,
+) -> BackendResult<fol_types::IntWidth> {
+    instruction
+        .result
+        .and_then(|local_id| routine.locals.get(local_id))
+        .and_then(|local| local.type_id)
+        .and_then(|type_id| type_table.get(type_id))
+        .and_then(|lowered| match lowered {
+            LoweredType::Builtin(fol_lower::LoweredBuiltinType::Int(width)) => Some(*width),
+            _ => None,
+        })
+        .ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::InvalidInput,
+                "a width conversion must write into an integer local",
+            )
+        })
+}
+
+/// How one local carries a foreign handle across the adapter boundary.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum HandlePassing {
+    /// The FOL value owns the handle and gives the address up.
+    Owned,
+    /// The FOL value is a loan and only lends the address.
+    Borrowed,
+}
+
+/// Whether a local is a foreign handle, and in which of the two forms.
+///
+/// Read off the lowered type rather than the routine's ABI record, so the
+/// answer is the same one the emitted Rust type is built from and the two
+/// cannot disagree.
+fn handle_passing(
+    type_table: &fol_lower::LoweredTypeTable,
+    routine: &fol_lower::LoweredRoutine,
+    local_id: fol_lower::LoweredLocalId,
+) -> Option<HandlePassing> {
+    let type_id = routine.locals.get(local_id)?.type_id?;
+    match type_table.get(type_id)? {
+        fol_lower::LoweredType::ForeignHandle { .. } => Some(HandlePassing::Owned),
+        fol_lower::LoweredType::Borrowed { inner, .. } => matches!(
+            type_table.get(*inner),
+            Some(fol_lower::LoweredType::ForeignHandle { .. })
+        )
+        .then_some(HandlePassing::Borrowed),
+        _ => None,
+    }
+}
+
+/// Whether a paired buffer is lent mutably.
+///
+/// A provider that writes through the address needs a mutable loan on FOL's
+/// side too; the const-ness the header declared is what decided which.
+fn buffer_is_mutable(
+    type_table: &fol_lower::LoweredTypeTable,
+    routine: &fol_lower::LoweredRoutine,
+    local_id: fol_lower::LoweredLocalId,
+) -> bool {
+    let Some(Some(type_id)) = routine.locals.get(local_id).map(|local| local.type_id) else {
+        return false;
+    };
+    matches!(
+        type_table.get(type_id),
+        Some(fol_lower::LoweredType::Borrowed { mutable: true, .. })
+    )
+}
+
+/// Whether a buffer argument is a list of lent handles rather than scalars.
+fn buffer_holds_handles(
+    type_table: &fol_lower::LoweredTypeTable,
+    routine: &fol_lower::LoweredRoutine,
+    local_id: fol_lower::LoweredLocalId,
+) -> bool {
+    let Some(Some(type_id)) = routine.locals.get(local_id).map(|local| local.type_id) else {
+        return false;
+    };
+    let vector = match type_table.get(type_id) {
+        Some(fol_lower::LoweredType::Borrowed { inner, .. }) => *inner,
+        _ => type_id,
+    };
+    let Some(fol_lower::LoweredType::Vector { element_type }) = type_table.get(vector) else {
+        return false;
+    };
+    let element = match type_table.get(*element_type) {
+        Some(fol_lower::LoweredType::Borrowed { inner, .. }) => *inner,
+        _ => *element_type,
+    };
+    matches!(
+        type_table.get(element),
+        Some(fol_lower::LoweredType::ForeignHandle { .. })
+    )
+}
+
+/// One position in a trampoline's `extern "C"` signature.
+///
+/// Everywhere else a handle is `rt::FolHandle`, and values convert across the
+/// adapter boundary with `as_raw`. Here there is no value to convert: this
+/// signature and the adapter's parameter must be the *same* Rust type or
+/// neither compiles, because Rust does not cast between function-pointer types
+/// and this tree contains no `transmute`.
+///
+/// The adapter re-exports the provider's own pointee under a name derived from
+/// the domain, and this spells that -- reached through the adapter crate, which
+/// is the only one the generated crate depends on.
+fn extern_signature_type(
+    type_table: &fol_lower::LoweredTypeTable,
+    type_id: fol_lower::LoweredTypeId,
+) -> BackendResult<String> {
+    match type_table.get(type_id) {
+        Some(fol_lower::LoweredType::ForeignHandle { alias, domain }) => Ok(format!(
+            "*mut {}::{}::{}",
+            crate::mangle::FOREIGN_ADAPTER_CRATE,
+            crate::mangle::foreign_adapter_module_name(alias),
+            fol_abi::handle_pointee_alias(domain),
+        )),
+        // Text the provider hands back arrives as its own pointer; the copy
+        // the closure receives is made inside the trampoline.
+        Some(fol_lower::LoweredType::Builtin(fol_lower::LoweredBuiltinType::Str)) => {
+            Ok("*const core::ffi::c_char".to_string())
+        }
+        // A list of text likewise: the provider's array of pointers, walked
+        // and copied inside the trampoline.
+        Some(fol_lower::LoweredType::Vector { element_type })
+            if matches!(
+                type_table.get(*element_type),
+                Some(fol_lower::LoweredType::Builtin(
+                    fol_lower::LoweredBuiltinType::Str
+                ))
+            ) =>
+        {
+            Ok("*mut *const core::ffi::c_char".to_string())
+        }
+        // A lent handle is the same provider pointer; the loan is FOL's
+        // view of it, built inside the trampoline.
+        Some(fol_lower::LoweredType::Borrowed { inner, .. })
+            if matches!(
+                type_table.get(*inner),
+                Some(fol_lower::LoweredType::ForeignHandle { .. })
+            ) =>
+        {
+            extern_signature_type(type_table, *inner)
+        }
+        _ => crate::types::render_rust_type(type_table, type_id),
+    }
+}
+
+/// The `extern "C"` shim a provider calls back through.
+///
+/// C takes a bare function pointer, and a Rust closure is not one: it carries
+/// an environment. The shim is the bridge -- a monomorphic `extern "C" fn` that
+/// recovers the closure from the context pointer FOL passed alongside it and
+/// calls it.
+///
+/// Two rules the plan names are enforced here rather than documented:
+///
+/// - **The context is validated.** A null one means the provider called back
+///   outside the call that lent the closure, and there is no value that would
+///   be a true answer, so the process ends.
+/// - **A panic is contained.** Unwinding out of `extern "C"` is undefined, and
+///   a callback has no status channel to report through, so a panic also ends
+///   the process rather than returning something nobody computed.
+#[allow(clippy::too_many_arguments)]
+fn render_callback_trampoline(
+    type_table: &fol_lower::LoweredTypeTable,
+    routine: &fol_lower::LoweredRoutine,
+    local_id: fol_lower::LoweredLocalId,
+    symbol: &str,
+    index: usize,
+    has_context: bool,
+    context_type: &str,
+    context_last: bool,
+    kept: bool,
+    keeper_context: bool,
+) -> BackendResult<String> {
+    let type_id = routine
+        .locals
+        .get(local_id)
+        .and_then(|local| local.type_id)
+        .ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::InvalidInput,
+                format!("the callback passed to '{symbol}' lost its lowered type"),
+            )
+        })?;
+    let Some(fol_lower::LoweredType::Routine(signature)) = type_table.get(type_id) else {
+        return Err(BackendError::new(
+            BackendErrorKind::InvalidInput,
+            format!("the callback passed to '{symbol}' is not a routine value"),
+        ));
+    };
+
+    let closure_type = crate::types::render_rust_type(type_table, type_id)?;
+    let mut params = Vec::new();
+    let mut forwarded = Vec::new();
+    for (index, param) in signature.params.iter().enumerate() {
+        let rendered = extern_signature_type(type_table, *param)?;
+        params.push(format!("__fol_a{index}: {rendered}"));
+        // A handle arrives as the provider's own pointer and the closure takes
+        // FOL's. Adopting rather than cloning would owe a release the provider
+        // still owns, so it is rebuilt as the borrowed view the closure needs.
+        forwarded.push(match type_table.get(*param) {
+            Some(fol_lower::LoweredType::ForeignHandle { .. }) => {
+                format!("rt::FolHandle::from_raw(__fol_a{index}.cast())")
+            }
+            Some(fol_lower::LoweredType::Builtin(fol_lower::LoweredBuiltinType::Str)) => {
+                format!("unsafe {{ rt::callback_text(__fol_a{index}, {symbol:?}) }}.into()")
+            }
+            Some(fol_lower::LoweredType::Vector { element_type })
+                if matches!(
+                    type_table.get(*element_type),
+                    Some(fol_lower::LoweredType::Builtin(
+                        fol_lower::LoweredBuiltinType::Str
+                    ))
+                ) =>
+            {
+                format!(
+                    "unsafe {{ rt::callback_text_list(__fol_a{index}.cast_const(), {symbol:?}) }}\
+                     .into_iter().map(rt_model::FolStr::from).collect::<Vec<_>>().into()"
+                )
+            }
+            Some(fol_lower::LoweredType::Borrowed { inner, .. })
+                if matches!(
+                    type_table.get(*inner),
+                    Some(fol_lower::LoweredType::ForeignHandle { .. })
+                ) =>
+            {
+                format!("&rt::FolHandle::from_raw(__fol_a{index}.cast())")
+            }
+            _ => format!("__fol_a{index}"),
+        });
+    }
+    let params = params.join(", ");
+    let forwarded = forwarded.join(", ");
+    let result = match signature.return_type {
+        Some(return_type) => format!(" -> {}", extern_signature_type(type_table, return_type)?),
+        None => String::new(),
+    };
+    // The closure hands back FOL's handle; the provider is waiting for its own
+    // pointer. Same address, and the cast is on a value, which is the whole
+    // reason the signatures had to agree first.
+    let result_cast = match signature.return_type {
+        Some(return_type)
+            if matches!(
+                type_table.get(return_type),
+                Some(fol_lower::LoweredType::ForeignHandle { .. })
+            ) =>
+        {
+            ".as_raw().cast()"
+        }
+        _ => "",
+    };
+
+    // The symbol as a Rust string literal, so the runtime message names the
+    // provider routine that called back.
+    let named = format!("{symbol:?}");
+    // A provider with no context -- `qsort`'s comparator, `lua_CFunction` --
+    // still recovers its closure from the slot below. The context was never
+    // how the closure was found; it was a signal that the call was live, and
+    // the slot carries that on its own. It sits where the provider hands it
+    // back: first, or last after every argument the closure receives.
+    let context = format!("__fol_context: {context_type}");
+    let (params, context_check) = if has_context {
+        let params = match (context_last, params.is_empty()) {
+            (_, true) => context.to_string(),
+            (true, false) => format!("{params}, {context}"),
+            (false, false) => format!("{context}, {params}"),
+        };
+        (
+            params,
+            format!(
+                "\x20       if __fol_context.is_null() {{ rt::callback_context_invalid({named}); }}\n"
+            ),
+        )
+    } else {
+        (params, String::new())
+    };
+    // A kept closure is the one case the context *is* how the closure is
+    // found: it points at the box `rt::callback_keep` owns under the keeper,
+    // live until that handle is released. There is no call window to check,
+    // so there is no slot; the null check above is the whole validation.
+    if kept {
+        // The keeper is the key: either the context the provider hands back,
+        // which FOL filled with the keeper's address, or the callback's own
+        // first argument when that is the keeper's handle. A lookup that
+        // finds nothing is a keeper that was released, or an address that
+        // never was one -- and both are the out-of-scope refusal.
+        let keeper = if keeper_context {
+            "__fol_a0.cast::<core::ffi::c_void>()"
+        } else {
+            "__fol_context.cast::<core::ffi::c_void>()"
+        };
+        return Ok(format!(
+            "    unsafe extern \"C\" fn __fol_trampoline_{index}(\
+             {params}){result} {{\n\
+             {context_check}\
+             \x20       let __fol_closure = rt::callback_kept_at::<{closure_type}>(\
+             {keeper}, (&__FOL_SITE_{index} as *const u8) as usize);\n\
+             \x20       let Some(__fol_closure) = __fol_closure else {{\n\
+             \x20           rt::callback_invoked_out_of_scope({named});\n\
+             \x20       }};\n\
+             \x20       match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| \
+             __fol_closure({forwarded}))) {{\n\
+             \x20           Ok(__fol_value) => __fol_value{result_cast},\n\
+             \x20           Err(_) => rt::callback_panicked({named}),\n\
+             \x20       }}\n\
+             \x20   }}\n"
+        ));
+    }
+    // The closure reaches the trampoline through a thread-local slot rather
+    // than through the context pointer, and that is the whole safety property
+    // here. The context is a pointer to a stack local: dereferencing it works
+    // while the call is on the stack and reads reused memory afterwards, so a
+    // provider that stashed the callback and invoked it later would run a
+    // closure that no longer exists, silently.
+    //
+    // The slot is filled for the duration of the call and restored after, so
+    // an invocation from outside that window finds it empty and is refused.
+    // Being thread-local covers the other half at no extra cost: another
+    // thread's slot was never filled, so a cross-thread invocation is refused
+    // by the same check.
+    //
+    // Saved and restored rather than cleared, because the FOL closure may
+    // itself call back into the same foreign routine; clearing would leave the
+    // outer call's slot empty while it is still running.
+    Ok(format!(
+        "    thread_local! {{\n\
+         \x20       static __FOL_CALLBACK_{index}: std::cell::RefCell<Option<{closure_type}>> =\n\
+         \x20           const {{ std::cell::RefCell::new(None) }};\n\
+         \x20   }}\n\
+         \x20   unsafe extern \"C\" fn __fol_trampoline_{index}(\
+         {params}){result} {{\n\
+         {context_check}\
+         \x20       // Cloned out rather than borrowed across the call: the\n\
+         \x20       // closure may re-enter, and a live borrow would panic.\n\
+         \x20       let __fol_closure = __FOL_CALLBACK_{index}.with(|__fol_slot| {{\n\
+         \x20           __fol_slot.borrow().clone()\n\
+         \x20       }});\n\
+         \x20       let Some(__fol_closure) = __fol_closure else {{\n\
+         \x20           rt::callback_invoked_out_of_scope({named});\n\
+         \x20       }};\n\
+         \x20       match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| \
+         __fol_closure({forwarded}))) {{\n\
+         \x20           Ok(__fol_value) => __fol_value{result_cast},\n\
+         \x20           Err(_) => rt::callback_panicked({named}),\n\
+         \x20       }}\n\
+         \x20   }}\n"
+    ))
 }

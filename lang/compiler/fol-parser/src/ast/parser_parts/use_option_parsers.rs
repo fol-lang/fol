@@ -31,9 +31,9 @@ impl AstParser {
             }
 
             let option = match token.con().trim() {
-                "+" | "exp" | "export" | "pub" => UseOption::Export,
-                "-" | "hid" | "hidden" => UseOption::Hidden,
-                "nor" | "normal" => UseOption::Normal,
+                "+" | "exp" => UseOption::Export,
+                "-" | "hid" => UseOption::Hidden,
+                "nor" => UseOption::Normal,
                 _ => {
                     return Err(ParseError::from_token(
                         &token,

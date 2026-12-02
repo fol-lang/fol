@@ -14,7 +14,7 @@ fun pick(T: geo)(value: T): T = {
     return value;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var rect: Rect = { value = 1 };
     return .echo(pick(rect).area());
 };

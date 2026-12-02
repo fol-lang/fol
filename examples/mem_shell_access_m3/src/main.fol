@@ -6,7 +6,7 @@ fun[] first(): opt[int] = {
     return 3;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var value: int = 4;
     var slot: ptr[shared, int] = [ref]value;
     var maybe: opt[int] = first();

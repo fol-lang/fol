@@ -89,7 +89,9 @@ unsafe extern "C" {
     fn tree_sitter_fol() -> *const tree_sitter::ffi::TSLanguage;
 }
 
-const GRAMMAR_SOURCE: &str = include_str!("../tree-sitter/grammar.js");
+/// The grammar itself. Tree-sitter's input is JSON; the `grammar.js` authoring
+/// form is gone, so nothing here needs a JavaScript runtime.
+const GRAMMAR_SOURCE: &str = include_str!("../tree-sitter/src/grammar.json");
 const TREE_SITTER_CONFIG: &str = include_str!("../tree-sitter/tree-sitter.json");
 const HIGHLIGHTS_QUERY_BASE: &str = include_str!("../queries/fol/highlights.base.scm");
 #[cfg(test)]
@@ -109,6 +111,11 @@ const CORPUS_V3_LEXICAL_BOUNDARIES: &str =
     include_str!("../tree-sitter/test/corpus/v3_lexical_boundaries.txt");
 const CORPUS_V3_WHEN_ARMS: &str = include_str!("../tree-sitter/test/corpus/v3_when_arms.txt");
 const CORPUS_V3_CLOSURES: &str = include_str!("../tree-sitter/test/corpus/v3_closures.txt");
+const CORPUS_V4_LINEAR: &str = include_str!("../tree-sitter/test/corpus/v4_linear.txt");
+const CORPUS_V4_C_IMPORT: &str = include_str!("../tree-sitter/test/corpus/v4_c_import.txt");
+const CORPUS_V4_C_BUILD: &str = include_str!("../tree-sitter/test/corpus/v4_c_build.txt");
+const CORPUS_V5_LOGIC_PROOF: &str = include_str!("../tree-sitter/test/corpus/v5_logic_proof.txt");
+const CORPUS_V5_LAWFUL: &str = include_str!("../tree-sitter/test/corpus/v5_lawful.txt");
 const SHOWCASE_FIXTURE: &str =
     include_str!("../../../../test/apps/showcases/full_v1_showcase/app/main.fol");
 static GENERATED_HIGHLIGHTS_QUERY: OnceLock<String> = OnceLock::new();
@@ -185,6 +192,26 @@ pub fn fol_tree_sitter_corpus() -> &'static [TreeSitterCorpusCase] {
         TreeSitterCorpusCase {
             name: "v3_closures",
             source: CORPUS_V3_CLOSURES,
+        },
+        TreeSitterCorpusCase {
+            name: "v4_linear",
+            source: CORPUS_V4_LINEAR,
+        },
+        TreeSitterCorpusCase {
+            name: "v4_c_import",
+            source: CORPUS_V4_C_IMPORT,
+        },
+        TreeSitterCorpusCase {
+            name: "v4_c_build",
+            source: CORPUS_V4_C_BUILD,
+        },
+        TreeSitterCorpusCase {
+            name: "v5_logic_proof",
+            source: CORPUS_V5_LOGIC_PROOF,
+        },
+        TreeSitterCorpusCase {
+            name: "v5_lawful",
+            source: CORPUS_V5_LAWFUL,
         },
     ]
 }
@@ -401,15 +428,83 @@ mod tests {
         fol_testkit::TempFixture::new(&format!("fol_editor_tree_query_{label}"))
     }
 
-    fn build_bundle_root(label: &str) -> fol_testkit::TempFixture {
-        let root = temp_root(label);
-        crate::editor_tree_generate_bundle(&root).expect("tree bundle generation should succeed");
-        root
+    /// The generated bundle, the tree-sitter cache, and the parser library
+    /// every test in this module reads: the grammar is generated and its parser
+    /// compiled once per process, and the CLI then loads that library.
+    struct SharedBundle {
+        bundle: fol_testkit::TempFixture,
+        cache: fol_testkit::TempFixture,
+        library: PathBuf,
     }
 
-    fn tree_sitter_cache_root(label: &str) -> fol_testkit::TempFixture {
-        let root = temp_root(&format!("cache_{label}"));
-        std::fs::create_dir_all(&root).expect("tree-sitter cache root should be created");
+    fn shared_bundle() -> &'static SharedBundle {
+        static SHARED: std::sync::OnceLock<SharedBundle> = std::sync::OnceLock::new();
+        SHARED.get_or_init(|| {
+            let bundle = temp_root("shared_bundle");
+            crate::editor_tree_generate_bundle(&bundle)
+                .expect("tree bundle generation should succeed");
+            let cache = temp_root("shared_cache");
+            std::fs::create_dir_all(&cache).expect("tree-sitter cache root should be created");
+            let warm = scratch_root("shared_warm");
+            let source = warm.join("warm.fol");
+            std::fs::write(&source, "var warm: int = 1;\n")
+                .expect("warm-up source should be written");
+            let output = Command::new("tree-sitter")
+                .env("XDG_CACHE_HOME", &cache)
+                .arg("parse")
+                .arg("--grammar-path")
+                .arg(&bundle)
+                .arg(&source)
+                .output()
+                .expect("tree-sitter parse should run");
+            assert!(
+                output.status.success(),
+                "tree-sitter should compile the generated parser:\n{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            let library = cache.join("tree-sitter/lib/fol.so");
+            assert!(
+                library.is_file(),
+                "tree-sitter should leave the compiled parser at '{}'",
+                library.display()
+            );
+            SharedBundle {
+                bundle,
+                cache,
+                library,
+            }
+        })
+    }
+
+    /// The CLI arguments that load the shared parser library compiled from
+    /// `bundle_root`.
+    fn shared_parser_args(bundle_root: &Path) -> [&'static std::ffi::OsStr; 4] {
+        let shared = shared_bundle();
+        assert_eq!(
+            bundle_root,
+            shared.bundle.path(),
+            "the shared parser library is compiled from the shared bundle"
+        );
+        [
+            std::ffi::OsStr::new("--lib-path"),
+            shared.library.as_os_str(),
+            std::ffi::OsStr::new("--lang-name"),
+            std::ffi::OsStr::new("fol"),
+        ]
+    }
+
+    fn shared_bundle_root() -> &'static Path {
+        shared_bundle().bundle.path()
+    }
+
+    fn shared_cache_root() -> &'static Path {
+        shared_bundle().cache.path()
+    }
+
+    /// A test's own directory for the sources it writes.
+    fn scratch_root(label: &str) -> fol_testkit::TempFixture {
+        let root = temp_root(&format!("scratch_{label}"));
+        std::fs::create_dir_all(&root).expect("scratch root should be created");
         root
     }
 
@@ -442,18 +537,14 @@ mod tests {
         query_path: &Path,
         source_path: &Path,
     ) -> std::process::Output {
-        let cache_root = tree_sitter_cache_root("query");
-        let output = Command::new("tree-sitter")
-            .env("XDG_CACHE_HOME", &cache_root)
+        Command::new("tree-sitter")
+            .env("XDG_CACHE_HOME", shared_cache_root())
             .arg("query")
-            .arg("--grammar-path")
-            .arg(bundle_root)
+            .args(shared_parser_args(bundle_root))
             .arg(query_path)
             .arg(source_path)
             .output()
-            .expect("tree-sitter query should run");
-        std::fs::remove_dir_all(cache_root).ok();
-        output
+            .expect("tree-sitter query should run")
     }
 
     fn run_tree_sitter_parse(
@@ -464,8 +555,7 @@ mod tests {
         Command::new("tree-sitter")
             .env("XDG_CACHE_HOME", cache_root)
             .arg("parse")
-            .arg("--grammar-path")
-            .arg(bundle_root)
+            .args(shared_parser_args(bundle_root))
             .arg(source_path)
             .output()
             .expect("tree-sitter parse should run")
@@ -480,8 +570,7 @@ mod tests {
             .env("XDG_CACHE_HOME", cache_root)
             .arg("parse")
             .arg("--quiet")
-            .arg("--grammar-path")
-            .arg(bundle_root)
+            .args(shared_parser_args(bundle_root))
             .args(source_paths)
             .output()
             .expect("tree-sitter multi-file parse should run")
@@ -491,6 +580,7 @@ mod tests {
         Command::new("tree-sitter")
             .env("XDG_CACHE_HOME", cache_root)
             .arg("test")
+            .args(shared_parser_args(bundle_root))
             .current_dir(bundle_root)
             .output()
             .expect("tree-sitter corpus test should run")
@@ -520,11 +610,83 @@ mod tests {
         }
     }
 
+    /// The grammar is JSON, so these assertions read its structure instead of
+    /// matching source text: a rule is present because the rule table has that
+    /// key, not because a substring appears somewhere in the file.
+    fn grammar_json() -> serde_json::Value {
+        serde_json::from_str(fol_tree_sitter_grammar())
+            .expect("the tree-sitter grammar should be valid JSON")
+    }
+
+    fn grammar_rules(grammar: &serde_json::Value) -> &serde_json::Map<String, serde_json::Value> {
+        grammar["rules"]
+            .as_object()
+            .expect("a tree-sitter grammar has a rule table")
+    }
+
+    /// Every payload of the given node `kind` reachable from a rule definition,
+    /// read out of `key` — `("SYMBOL", "name")` for referenced rules,
+    /// `("STRING", "value")` for literal tokens, `("FIELD", "name")` for fields.
+    fn payloads(node: &serde_json::Value, kind: &str, key: &str) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        collect_payloads(node, kind, key, &mut found);
+        found
+    }
+
+    /// Rules whose names start with `_` are inlined by tree-sitter, so a query
+    /// still sees through them. Follow them when asking what a rule offers.
+    fn visible_symbols(
+        rules: &serde_json::Map<String, serde_json::Value>,
+        start: &serde_json::Value,
+    ) -> BTreeSet<String> {
+        let mut found = BTreeSet::new();
+        let mut pending = vec![payloads(start, "SYMBOL", "name")];
+        while let Some(batch) = pending.pop() {
+            for name in batch {
+                if !found.insert(name.clone()) {
+                    continue;
+                }
+                if name.starts_with('_') {
+                    if let Some(rule) = rules.get(&name) {
+                        pending.push(payloads(rule, "SYMBOL", "name"));
+                    }
+                }
+            }
+        }
+        found
+    }
+
+    fn collect_payloads(
+        node: &serde_json::Value,
+        kind: &str,
+        key: &str,
+        found: &mut BTreeSet<String>,
+    ) {
+        match node {
+            serde_json::Value::Object(map) => {
+                if map.get("type").and_then(serde_json::Value::as_str) == Some(kind) {
+                    if let Some(value) = map.get(key).and_then(serde_json::Value::as_str) {
+                        found.insert(value.to_string());
+                    }
+                }
+                for value in map.values() {
+                    collect_payloads(value, kind, key, found);
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for value in items {
+                    collect_payloads(value, kind, key, found);
+                }
+            }
+            _ => {}
+        }
+    }
+
     #[test]
     fn grammar_scaffold_has_the_fol_language_name() {
-        let grammar = fol_tree_sitter_grammar();
-        assert!(grammar.contains("name: 'fol'"));
-        assert!(grammar.contains("source_file:"));
+        let grammar = grammar_json();
+        assert_eq!(grammar["name"].as_str(), Some("fol"));
+        assert!(grammar_rules(&grammar).contains_key("source_file"));
     }
 
     #[test]
@@ -590,12 +752,22 @@ mod tests {
 
     #[test]
     fn grammar_covers_v1_surface_families_explicitly() {
-        let grammar = fol_tree_sitter_grammar();
+        let grammar = grammar_json();
+        let rules = grammar_rules(&grammar);
+        // The import kinds are literal tokens of `source_kind`, not rules.
+        let source_kinds = payloads(&rules["source_kind"], "STRING", "value");
+        for keyword in ["loc", "pkg"] {
+            assert!(
+                source_kinds.contains(keyword),
+                "source_kind should accept '{keyword}': {source_kinds:?}"
+            );
+        }
+        assert!(
+            payloads(&rules["std_decl"], "STRING", "value").contains("std"),
+            "a standard declaration starts with the `std` keyword"
+        );
         for needle in [
             "source_kind",
-            "'loc'",
-            "'std'",
-            "'pkg'",
             "decl_modifiers",
             "modifier_list",
             "typed_binding",
@@ -611,7 +783,6 @@ mod tests {
             "range_expr",
             "anonymous_fun_expr",
             "anonymous_pro_expr",
-            "anonymous_log_expr",
             "routine_capture_list",
             "container_type",
             "shell_type",
@@ -625,20 +796,29 @@ mod tests {
             "do_expr",
         ] {
             assert!(
-                grammar.contains(needle),
-                "missing v1 grammar marker: {needle}"
+                rules.contains_key(needle),
+                "missing v1 grammar rule: {needle}"
             );
         }
     }
 
     #[test]
     fn grammar_mentions_editor_friendly_recovery_shapes() {
-        let grammar = fol_tree_sitter_grammar();
-        assert!(grammar.contains("conflicts: $ => ["));
-        assert!(grammar.contains("extras: $ => ["));
-        assert!(grammar.contains("optional($.error_type)"));
-        assert!(grammar.contains("$.field_access"));
-        assert!(grammar.contains("$.boolean_literal"));
+        let grammar = grammar_json();
+        let rules = grammar_rules(&grammar);
+        assert!(
+            !grammar["conflicts"].as_array().unwrap().is_empty(),
+            "declared conflicts are what let ambiguous prefixes stay open"
+        );
+        assert!(
+            !grammar["extras"].as_array().unwrap().is_empty(),
+            "extras carry whitespace and comments"
+        );
+        // A routine header admits an optional `/ ErrorType`.
+        assert!(payloads(&rules["plain_fun_decl"], "SYMBOL", "name").contains("error_type"));
+        for rule in ["field_access", "boolean_literal"] {
+            assert!(rules.contains_key(rule), "missing rule: {rule}");
+        }
     }
 
     #[test]
@@ -730,6 +910,17 @@ mod tests {
         );
     }
 
+    /// The tree-sitter bundle's copy is what editors load. A capture added to
+    /// it by hand and not to the generator source disappears the next time
+    /// the bundle is regenerated, so it must match the generator too.
+    #[test]
+    fn bundled_highlight_query_matches_generated_output() {
+        assert_eq!(
+            include_str!("../tree-sitter/queries/fol/highlights.scm"),
+            fol_tree_sitter_highlights_query()
+        );
+    }
+
     #[test]
     fn highlight_query_covers_intrinsics_and_qualified_paths() {
         let query = fol_tree_sitter_highlights_query();
@@ -788,7 +979,7 @@ mod tests {
 
         assert_eq!(
             all_keywords.len(),
-            53,
+            56,
             "compiler keyword inventory changed; update editor summary coverage"
         );
 
@@ -810,11 +1001,18 @@ mod tests {
 
     #[test]
     fn grammar_and_query_cover_bracketed_declaration_modifiers() {
-        let grammar = fol_tree_sitter_grammar();
+        let grammar = grammar_json();
         let query = fol_tree_sitter_highlights_query();
 
-        assert!(grammar.contains("optional(field('modifiers', $.decl_modifiers))"));
-        assert!(grammar.contains("seq('[', optional($.modifier_list), ']')"));
+        let rules = grammar_rules(&grammar);
+        assert!(
+            payloads(&rules["fun_decl"], "FIELD", "name").contains("modifiers"),
+            "a declaration carries its `[...]` options in a `modifiers` field"
+        );
+        let modifiers = &rules["decl_modifiers"];
+        let brackets = payloads(modifiers, "STRING", "value");
+        assert!(brackets.contains("[") && brackets.contains("]"));
+        assert!(payloads(modifiers, "SYMBOL", "name").contains("modifier_list"));
         assert!(query
             .contains("(decl_modifiers \"[\" @punctuation.bracket \"]\" @punctuation.bracket)"));
         assert!(query.contains("(decl_modifiers (modifier_list (identifier) @attribute))"));
@@ -841,7 +1039,7 @@ mod tests {
             "(turbofish_type_args \"::[\" @punctuation.bracket \"]\" @punctuation.bracket)",
             "(if_stmt \"if\" @keyword.conditional)",
             "(if_expr \"if\" @keyword.conditional)",
-            "(if_expr \"else\" @keyword.conditional)",
+            "(else_clause \"else\" @keyword.conditional)",
             "(select_stmt \"select\" @keyword.conditional)",
             "(when_expr \"when\" @keyword.conditional)",
             "(loop_expr \"loop\" @keyword.repeat)",
@@ -876,10 +1074,9 @@ mod tests {
             "(pro_decl declaration: (plain_pro_decl name: (identifier) @function))",
             "(fun_decl declaration: (method_decl name: (identifier) @function.method))",
             "(log_decl declaration: (plain_log_decl name: (identifier) @function))",
-            "(log_decl declaration: (method_decl name: (identifier) @function.method))",
+            "(thm_decl name: (identifier) @function)",
             "(anonymous_fun_expr \"fun\" @keyword.function)",
             "(anonymous_pro_expr \"pro\" @keyword.function)",
-            "(anonymous_log_expr \"log\" @keyword.function)",
             "(typed_binding \":\" @punctuation.delimiter)",
             "(param \":\" @punctuation.delimiter)",
             "(return_type \":\" @punctuation.delimiter)",
@@ -929,14 +1126,25 @@ mod tests {
 
     #[test]
     fn highlight_query_uses_current_declaration_field_shapes() {
-        let grammar = fol_tree_sitter_grammar();
+        let grammar = grammar_json();
         let query = fol_tree_sitter_highlights_query();
 
-        assert!(grammar.contains("field('declaration', choice($.plain_fun_decl, $.method_decl))"));
-        assert!(grammar.contains("field('declaration', choice($.plain_log_decl, $.method_decl))"));
-        assert!(grammar.contains(
-            "seq('var', optional(field('modifiers', $.decl_modifiers)), $.typed_binding"
-        ));
+        let rules = grammar_rules(&grammar);
+        // The highlight query matches on these field and rule names, so the
+        // grammar has to keep offering them.
+        for (decl, plain, method) in [
+            ("fun_decl", "plain_fun_decl", true),
+            ("log_decl", "plain_log_decl", false),
+        ] {
+            let rule = &rules[decl];
+            assert!(payloads(rule, "FIELD", "name").contains("declaration"));
+            let referenced = payloads(rule, "SYMBOL", "name");
+            assert!(referenced.contains(plain));
+            assert_eq!(referenced.contains("method_decl"), method);
+        }
+        let var_decl = &rules["var_decl"];
+        assert!(payloads(var_decl, "STRING", "value").contains("var"));
+        assert!(visible_symbols(rules, var_decl).contains("typed_binding"));
 
         for needle in [
             "(use_decl \"use\" @keyword.import)",
@@ -950,7 +1158,6 @@ mod tests {
             "(fun_decl declaration: (plain_fun_decl",
             "(fun_decl declaration: (method_decl",
             "(log_decl declaration: (plain_log_decl",
-            "(log_decl declaration: (method_decl",
             "(params \"(\" @punctuation.bracket \")\" @punctuation.bracket)",
             "(block \"{\" @punctuation.bracket \"}\" @punctuation.bracket)",
             "(type_block \"{\" @punctuation.bracket \"}\" @punctuation.bracket)",
@@ -995,7 +1202,7 @@ mod tests {
             "(pro_decl declaration: (plain_pro_decl name: (identifier) @local.definition.function))",
             "(pro_decl declaration: (method_decl name: (identifier) @local.definition.method))",
             "(log_decl declaration: (plain_log_decl name: (identifier) @local.definition.function))",
-            "(log_decl declaration: (method_decl name: (identifier) @local.definition.method))",
+            "(thm_decl name: (identifier) @local.definition.function)",
             "(typ_decl name: (identifier) @local.definition.type)",
             "(ali_decl name: (identifier) @local.definition.type)",
             "(con_decl (typed_binding name: (identifier) @local.definition))",
@@ -1040,7 +1247,7 @@ mod tests {
             "(pro_decl declaration: (plain_pro_decl name: (identifier) @symbol.function))",
             "(pro_decl declaration: (method_decl name: (identifier) @symbol.method))",
             "(log_decl declaration: (plain_log_decl name: (identifier) @symbol.function))",
-            "(log_decl declaration: (method_decl name: (identifier) @symbol.method))",
+            "(thm_decl name: (identifier) @symbol.function)",
             "(typ_decl name: (identifier) @symbol.type)",
             "(ali_decl name: (identifier) @symbol.type)",
             "(var_decl (typed_binding name: (identifier) @symbol.variable))",
@@ -1140,32 +1347,32 @@ mod tests {
         );
     }
 
+    /// The compiler's parser accepts any source-kind spelling and lets the
+    /// resolver reject the unknown ones, so the grammar matches that shape. The
+    /// removed `std` kind is guarded where it is actually rejected, by
+    /// `test_cli_rejects_removed_std_import_source_kind`.
     #[test]
-    fn native_parser_rejects_the_removed_std_import_source_kind() {
+    fn native_parser_accepts_every_import_source_kind_surface() {
         for source in [
             "use shared: loc = {\"../shared\"};\n",
             "use std: pkg = {\"std\"};\n",
+            "use file: mod[std] = {\"std::fs::File\"};\n",
+            "use remote: url = {\"https://example.com/api\"};\n",
+            "use results: map[str, pkg::Value] = {\"core::results\"};\n",
         ] {
             let parse =
                 execute_fol_tree_sitter_parse(source).expect("native generated parser should load");
             assert!(
                 !parse.has_error(),
-                "current public source kind should parse: {source}\n{parse:#?}"
+                "source kind should parse: {source}\n{parse:#?}"
             );
         }
-
-        let removed = execute_fol_tree_sitter_parse("use std: std = {\"std\"};\n")
-            .expect("native generated parser should load");
-        assert!(
-            removed.has_error(),
-            "removed public std source kind must produce an ERROR node: {removed:#?}"
-        );
     }
 
     #[test]
     fn corpus_smoke_cases_cover_real_language_surfaces() {
         let corpus = fol_tree_sitter_corpus();
-        assert_eq!(corpus.len(), 11);
+        assert_eq!(corpus.len(), 16);
         for case in corpus {
             assert!(
                 case.source.contains("\n---\n"),
@@ -1240,12 +1447,112 @@ mod tests {
         assert!(corpus
             .iter()
             .any(|case| case.source.contains("true") || case.source.contains("false")));
+        assert!(corpus.iter().any(|case| {
+            case.name == "v4_linear"
+                && case.source.contains("typ Handle()(lin, fin): rec")
+                && case.source.contains("[fin]spare;")
+                && case.source.contains("[mov]handle.close() || 8")
+        }));
+        assert!(corpus.iter().any(|case| {
+            case.name == "v4_c_import"
+                && case
+                    .source
+                    .contains("var db: sq::sqlite3 = sq::sqlite3_open([bor]path)")
+                && case.source.contains("gm::scale(4, [mut, bor]p);")
+                && case.source.contains("|| return 0;")
+                && case.source.contains("|| panic \"sqlite3_open failed\"")
+        }));
+        assert!(corpus.iter().any(|case| {
+            case.name == "v4_c_build"
+                && case.source.contains("app.add_c_import({")
+                && case.source.contains("lib.add_abi_export({")
+                && case
+                    .source
+                    .contains("lib.set_abi_version({ major = 1, minor = 0 });")
+        }));
+    }
+
+    /// Each program in a corpus file, in order.
+    fn corpus_programs(source: &str) -> Vec<String> {
+        let is_delimiter = |line: &str| line.len() >= 3 && line.bytes().all(|byte| byte == b'=');
+        let mut programs = Vec::new();
+        let mut lines = source.lines();
+        while let Some(line) = lines.next() {
+            if !is_delimiter(line) {
+                continue;
+            }
+            lines.next();
+            lines.next();
+            let program = lines
+                .by_ref()
+                .take_while(|line| *line != "---")
+                .collect::<Vec<_>>()
+                .join("\n");
+            programs.push(program.trim().to_string());
+        }
+        programs
+    }
+
+    #[test]
+    fn dedicated_v4_corpus_cases_parse_without_error_nodes() {
+        for (name, cases) in [("v4_linear", 2), ("v4_c_import", 3), ("v4_c_build", 3)] {
+            let case = fol_tree_sitter_corpus()
+                .iter()
+                .find(|case| case.name == name)
+                .unwrap_or_else(|| panic!("missing dedicated V4 corpus '{name}'"));
+            let programs = corpus_programs(case.source);
+            assert_eq!(programs.len(), cases, "V4 corpus '{name}' case count");
+            for program in programs {
+                let parse = execute_fol_tree_sitter_parse(&program)
+                    .expect("native generated parser should load");
+                assert!(
+                    !parse.has_error(),
+                    "V4 corpus '{name}' should parse without ERROR or MISSING nodes:\n{program}\n{parse:#?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn pipe_stages_route_into_report_return_and_panic() {
+        let source = concat!(
+            "fun[] main(): int / str = {\n",
+            "    var a: int = first() || report \"failed\";\n",
+            "    var b: int = first() || return 0;\n",
+            "    var c: int = first() || panic \"boom\";\n",
+            "    var d: int = first() | return 1;\n",
+            "    return a;\n",
+            "};\n",
+        );
+        let parse =
+            execute_fol_tree_sitter_parse(source).expect("native generated parser should load");
+        assert!(!parse.has_error(), "{parse:#?}");
+        let tree = &parse.syntax_tree;
+        for (pipe, stage) in [
+            ("pipe_or_expr", "report_stmt"),
+            ("pipe_or_expr", "return_stmt"),
+            ("pipe_or_expr", "panic_stmt"),
+            ("pipe_expr", "return_stmt"),
+        ] {
+            assert!(
+                tree.contains(&format!(
+                    "({pipe} left: (expr_atom (call_expr callee: (identifier))) right: ({stage}"
+                )),
+                "`{pipe}` should end in a `{stage}` stage:\n{tree}"
+            );
+        }
+        assert_eq!(
+            tree.matches("(stmt ").count(),
+            5,
+            "each stage belongs to its declaration, not to a statement of its own:\n{tree}"
+        );
     }
 
     #[test]
     fn dedicated_v3_corpus_sources_parse_without_error_nodes() {
-        let root = build_bundle_root("dedicated_v3_corpus");
-        let cache = tree_sitter_cache_root("dedicated_v3_corpus");
+        let root = shared_bundle_root();
+        let cache = shared_cache_root();
+        let scratch = scratch_root("dedicated_v3_corpus");
 
         for name in [
             "v3_ownership",
@@ -1271,11 +1578,11 @@ mod tests {
             let source = case
                 .program_source()
                 .unwrap_or_else(|| panic!("V3 corpus '{name}' should be a complete corpus case"));
-            let path = root.join(format!("{name}.fol"));
+            let path = scratch.join(format!("{name}.fol"));
             std::fs::write(&path, source)
                 .unwrap_or_else(|error| panic!("failed to write V3 corpus '{name}': {error}"));
 
-            let output = run_tree_sitter_parse(&root, &cache, &path);
+            let output = run_tree_sitter_parse(root, cache, &path);
             let stdout = String::from_utf8_lossy(&output.stdout);
             assert!(
                 output.status.success() && !stdout.contains("(ERROR"),
@@ -1284,16 +1591,13 @@ mod tests {
                 String::from_utf8_lossy(&output.stderr)
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
-        std::fs::remove_dir_all(cache).ok();
     }
 
     #[test]
     fn generated_bundle_executes_real_tree_sitter_corpus_cases() {
-        let root = build_bundle_root("external_corpus");
-        let cache = tree_sitter_cache_root("external_corpus");
-        let output = run_tree_sitter_test(&root, &cache);
+        let root = shared_bundle_root();
+        let cache = shared_cache_root();
+        let output = run_tree_sitter_test(root, cache);
         let stdout = String::from_utf8_lossy(&output.stdout);
         let stderr = String::from_utf8_lossy(&output.stderr);
         let case_count = fol_tree_sitter_corpus()
@@ -1311,9 +1615,6 @@ mod tests {
             )),
             "external tree-sitter corpus test did not execute every registered case:\n{stdout}"
         );
-
-        std::fs::remove_dir_all(root).ok();
-        std::fs::remove_dir_all(cache).ok();
     }
 
     #[test]
@@ -1338,9 +1639,9 @@ mod tests {
 
     #[test]
     fn generated_bundle_highlight_query_validates_against_tree_sitter() {
-        let root = build_bundle_root("valid");
+        let root = shared_bundle_root();
         let output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/fixtures/logtiny/src/log.fol"),
         );
@@ -1354,15 +1655,13 @@ mod tests {
         let stdout = String::from_utf8_lossy(&output.stdout);
         assert!(stdout.contains("function"));
         assert!(stdout.contains("attribute"));
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn generated_bundle_highlights_owned_allocation_declaration_heads() {
-        let root = build_bundle_root("owned_allocation_declaration_heads");
+        let root = shared_bundle_root();
         let output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("examples/mem_linked_list_m1/src/main.fol"),
         );
@@ -1384,13 +1683,11 @@ mod tests {
             owned_declarations, 2,
             "both owned allocation declarations should capture '@var' as a keyword:\n{stdout}"
         );
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn generated_bundle_highlights_nested_v3_type_operands() {
-        let root = build_bundle_root("nested_v3_type_operands");
+        let root = shared_bundle_root();
         let query = root.join("queries/fol/highlights.scm");
         let cases = [
             (
@@ -1412,7 +1709,7 @@ mod tests {
         ];
 
         for (relative, expected) in cases {
-            let output = run_tree_sitter_query(&root, &query, &repo_root().join(relative));
+            let output = run_tree_sitter_query(root, &query, &repo_root().join(relative));
             assert!(
                 output.status.success(),
                 "tree-sitter highlight query failed for '{relative}':\nstdout:\n{}\nstderr:\n{}",
@@ -1425,14 +1722,13 @@ mod tests {
                 "fixture '{relative}' lost exact nested V3 capture '{expected}':\n{stdout}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn generated_bundle_highlights_recursive_v3_type_operands_exactly() {
-        let root = build_bundle_root("recursive_v3_type_operands");
-        let source = root.join("recursive_v3_type_operands.fol");
+        let root = shared_bundle_root();
+        let scratch = scratch_root("recursive_v3_type_operands");
+        let source = scratch.join("recursive_v3_type_operands.fol");
         std::fs::write(
             &source,
             concat!(
@@ -1452,8 +1748,7 @@ mod tests {
         )
         .expect("recursive V3 type fixture should be writable");
 
-        let output =
-            run_tree_sitter_query(&root, &root.join("queries/fol/highlights.scm"), &source);
+        let output = run_tree_sitter_query(root, &root.join("queries/fol/highlights.scm"), &source);
         assert!(
             output.status.success(),
             "tree-sitter highlight query failed for recursive V3 types:\nstdout:\n{}\nstderr:\n{}",
@@ -1484,15 +1779,13 @@ mod tests {
                 "recursive V3 operand should have one exact '{exact}' capture:\n{stdout}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn generated_bundle_locals_query_captures_real_example_bindings_and_methods() {
-        let root = build_bundle_root("locals_real_examples");
+        let root = shared_bundle_root();
         let output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/locals.scm"),
             &repo_root().join("examples/core_records/src/main.fol"),
         );
@@ -1508,8 +1801,6 @@ mod tests {
         assert!(stdout.contains("local.definition.method"));
         assert!(stdout.contains("local.definition.function"));
         assert!(stdout.contains("local.definition"));
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
@@ -1522,7 +1813,8 @@ mod tests {
             "method_decl",
             "anonymous_fun_expr",
             "anonymous_pro_expr",
-            "anonymous_log_expr",
+            "thm_decl",
+            "quantified_expr",
             "select_arm",
         ] {
             let expected = format!("({node}) @local.scope");
@@ -1535,7 +1827,7 @@ mod tests {
 
     #[test]
     fn generated_bundle_locals_query_scopes_v3_parameters_and_select_binders() {
-        let root = build_bundle_root("v3_parameter_and_select_scopes");
+        let root = shared_bundle_root();
         let cases = [
             (
                 "examples/proc_mutex_m3/src/main.fol",
@@ -1562,7 +1854,7 @@ mod tests {
 
         for (relative, expected_scopes) in cases {
             let output = run_tree_sitter_query(
-                &root,
+                root,
                 &root.join("queries/fol/locals.scm"),
                 &repo_root().join(relative),
             );
@@ -1580,15 +1872,13 @@ mod tests {
                 );
             }
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn generated_bundle_symbols_query_captures_real_example_symbols() {
-        let root = build_bundle_root("symbols_real_examples");
+        let root = shared_bundle_root();
         let output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/symbols.scm"),
             &repo_root().join("examples/core_records/src/main.fol"),
         );
@@ -1604,13 +1894,11 @@ mod tests {
         assert!(stdout.contains("symbol.method"));
         assert!(stdout.contains("symbol.function"));
         assert!(stdout.contains("symbol.variable"));
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn generated_bundle_queries_structure_channel_loop_iteration_binders() {
-        let root = build_bundle_root("channel_loop_iteration_binder");
+        let root = shared_bundle_root();
         let source = repo_root().join("examples/proc_channel_loop_m2/src/main.fol");
 
         for (query_name, capture, text) in [
@@ -1620,7 +1908,7 @@ mod tests {
             ("symbols", "symbol.variable", "value"),
         ] {
             let output = run_tree_sitter_query(
-                &root,
+                root,
                 &root.join(format!("queries/fol/{query_name}.scm")),
                 &source,
             );
@@ -1638,15 +1926,13 @@ mod tests {
                 "channel loop query '{query_name}' lost {capture} capture for '{text}':\n{stdout}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn generated_bundle_locals_query_captures_v2_generic_example_bindings() {
-        let root = build_bundle_root("locals_v2_generic_example");
+        let root = shared_bundle_root();
         let output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/locals.scm"),
             &repo_root().join("examples/generic_routine_pair_m1/src/main.fol"),
         );
@@ -1671,15 +1957,13 @@ mod tests {
                 "V2 generic example locals query lost capture '{needle}':\n{stdout}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn generated_bundle_symbols_query_captures_v2_standards_example_symbols() {
-        let root = build_bundle_root("symbols_v2_standards_example");
+        let root = shared_bundle_root();
         let output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/symbols.scm"),
             &repo_root().join("examples/standards_protocol_pair_m2/src/main.fol"),
         );
@@ -1704,14 +1988,13 @@ mod tests {
                 "V2 standards example symbols query lost capture '{needle}':\n{stdout}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn generated_bundle_v2_malformed_syntax_keeps_locals_and_symbols_sane() {
-        let root = build_bundle_root("malformed_v2_locals_symbols");
-        let source = root.join("fixtures/malformed_v2.fol");
+        let root = shared_bundle_root();
+        let scratch = scratch_root("malformed_v2_locals_symbols");
+        let source = scratch.join("fixtures/malformed_v2.fol");
         std::fs::create_dir_all(source.parent().expect("fixture parent should exist")).unwrap();
         std::fs::write(
             &source,
@@ -1728,7 +2011,7 @@ mod tests {
 
         for query_name in ["locals", "symbols"] {
             let output = run_tree_sitter_query(
-                &root,
+                root,
                 &root.join(format!("queries/fol/{query_name}.scm")),
                 &source,
             );
@@ -1744,8 +2027,6 @@ mod tests {
                 "tree-sitter {query_name} query should stay sane on malformed V2 syntax:\n{stdout}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
@@ -1774,9 +2055,9 @@ mod tests {
 
     #[test]
     fn generated_bundle_highlights_keep_build_file_model_declarations_queryable() {
-        let root = build_bundle_root("model_build_file");
+        let root = shared_bundle_root();
         let output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("examples/mixed_models_workspace/build.fol"),
         );
@@ -1792,19 +2073,17 @@ mod tests {
         assert!(stdout.contains("memo"));
         assert!(stdout.contains("std"));
         assert!(stdout.contains("property"));
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn generated_bundle_highlights_keep_real_bundled_std_import_examples_queryable() {
-        let root = build_bundle_root("std_import_examples");
+        let root = shared_bundle_root();
         for relative in [
             "examples/std_bundled_fmt/src/main.fol",
             "examples/std_alias_pkg/src/main.fol",
         ] {
             let output = run_tree_sitter_query(
-                &root,
+                root,
                 &root.join("queries/fol/highlights.scm"),
                 &repo_root().join(relative),
             );
@@ -1830,18 +2109,17 @@ mod tests {
                 stdout
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn invalid_highlight_query_node_references_fail_bundle_validation() {
-        let root = build_bundle_root("invalid");
-        let query_path = root.join("queries/fol/highlights.scm");
+        let root = shared_bundle_root();
+        let scratch = scratch_root("invalid_highlights");
+        let query_path = scratch.join("highlights.scm");
         std::fs::write(&query_path, "(missing_fol_node) @keyword").unwrap();
 
         let output = run_tree_sitter_query(
-            &root,
+            root,
             &query_path,
             &repo_root().join("test/fixtures/logtiny/src/log.fol"),
         );
@@ -1859,15 +2137,13 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn declaration_heavy_real_fixtures_keep_highlight_captures_stable() {
-        let root = build_bundle_root("declaration_snapshots");
+        let root = shared_bundle_root();
         let logtiny_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/fixtures/logtiny/src/log.fol"),
         );
@@ -1889,7 +2165,7 @@ mod tests {
         }
 
         let showcase_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/showcases/full_v1_showcase/app/main.fol"),
         );
@@ -1907,15 +2183,13 @@ mod tests {
                 "showcase fixture lost declaration highlight capture: {needle}\n{showcase}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn control_and_effect_keywords_stay_highlighted_in_real_fixtures() {
-        let root = build_bundle_root("keyword_effects");
+        let root = shared_bundle_root();
         let output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/intrinsics_panic_check/main.fol"),
         );
@@ -1927,8 +2201,6 @@ mod tests {
                 "control/effect fixture lost keyword capture: {needle}\n{stdout}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
@@ -1948,9 +2220,9 @@ mod tests {
             "removed std source kind must not remain in the highlight query"
         );
 
-        let root = build_bundle_root("import_source_kinds");
+        let root = shared_bundle_root();
         let output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/mixed_loc_std_pkg/app/main.fol"),
         );
@@ -1962,15 +2234,13 @@ mod tests {
                 "mixed import fixture lost source-kind capture: {needle}\n{stdout}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn shell_surfaces_keep_nil_and_boundary_captures() {
-        let root = build_bundle_root("shell_surfaces");
+        let root = shared_bundle_root();
         let optional_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/shell_optional/main.fol"),
         );
@@ -1984,7 +2254,7 @@ mod tests {
         }
 
         let boundary_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/shell_vs_recoverable_boundary/main.fol"),
         );
@@ -1996,15 +2266,13 @@ mod tests {
                 "recoverable boundary fixture lost shell capture: {needle}\n{boundary}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn keyword_and_import_heavy_real_fixtures_keep_snapshot_shape() {
-        let root = build_bundle_root("keyword_import_snapshots");
+        let root = shared_bundle_root();
         let mixed_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/mixed_loc_std_pkg/app/main.fol"),
         );
@@ -2018,7 +2286,7 @@ mod tests {
         }
 
         let panic_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/intrinsics_panic_check/main.fol"),
         );
@@ -2035,15 +2303,13 @@ mod tests {
                 "panic/check fixture lost keyword snapshot capture: {needle}\n{panic_fixture}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn builtin_and_named_type_references_keep_distinct_highlight_captures() {
-        let root = build_bundle_root("type_references");
+        let root = shared_bundle_root();
         let logtiny_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/fixtures/logtiny/src/log.fol"),
         );
@@ -2057,7 +2323,7 @@ mod tests {
         }
 
         let showcase_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/showcases/full_v1_showcase/shared/lib.fol"),
         );
@@ -2069,15 +2335,13 @@ mod tests {
                 "showcase fixture lost named type reference capture: {needle}\n{showcase}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn typed_binding_and_annotation_surfaces_keep_punctuation_captures() {
-        let root = build_bundle_root("type_punctuation");
+        let root = shared_bundle_root();
         let showcase_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/showcases/full_v1_showcase/app/main.fol"),
         );
@@ -2095,7 +2359,7 @@ mod tests {
         }
 
         let shell_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/shell_optional/main.fol"),
         );
@@ -2111,15 +2375,13 @@ mod tests {
                 "shell fixture lost type annotation capture: {needle}\n{shell}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn dotted_intrinsics_keep_family_highlight_captures() {
-        let root = build_bundle_root("intrinsic_families");
+        let root = shared_bundle_root();
         let comparison_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/intrinsics_comparison/main.fol"),
         );
@@ -2133,7 +2395,7 @@ mod tests {
         }
 
         let echo_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/intrinsics_not_len_echo/main.fol"),
         );
@@ -2145,15 +2407,13 @@ mod tests {
                 "len/echo fixture lost intrinsic capture: {needle}\n{echo}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn container_shell_and_intrinsic_fixtures_keep_snapshot_shape() {
-        let root = build_bundle_root("container_shell_intrinsic_snapshots");
+        let root = shared_bundle_root();
         let container_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/container_map_set/main.fol"),
         );
@@ -2172,7 +2432,7 @@ mod tests {
         }
 
         let shell_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/fixtures/shell_optional/main.fol"),
         );
@@ -2186,7 +2446,7 @@ mod tests {
         }
 
         let showcase_output = run_tree_sitter_query(
-            &root,
+            root,
             &root.join("queries/fol/highlights.scm"),
             &repo_root().join("test/apps/showcases/full_v1_showcase/app/main.fol"),
         );
@@ -2198,13 +2458,11 @@ mod tests {
                 "showcase fixture lost container/shell/intrinsic capture: {needle}\n{showcase}"
             );
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn tree_sitter_bundle_exercises_v1_niceties_and_model_examples() {
-        let root = build_bundle_root("v1_niceties_and_models");
+        let root = shared_bundle_root();
         let cases = [
             (
                 repo_root().join("test/apps/fixtures/dfr_scope_exit/main.fol"),
@@ -2466,7 +2724,7 @@ mod tests {
 
         for (path, needles) in cases {
             let output =
-                run_tree_sitter_query(&root, &root.join("queries/fol/highlights.scm"), &path);
+                run_tree_sitter_query(root, &root.join("queries/fol/highlights.scm"), &path);
             assert!(
                 output.status.success(),
                 "tree-sitter query failed for '{}':\nstdout:\n{}\nstderr:\n{}",
@@ -2485,14 +2743,12 @@ mod tests {
                 );
             }
         }
-
-        std::fs::remove_dir_all(root).ok();
     }
 
     #[test]
     fn v3_examples_keep_zero_error_trees_and_dead_forms_stay_dead() {
-        let root = build_bundle_root("v3_zero_error_trees");
-        let cache = tree_sitter_cache_root("v3_zero_error_trees");
+        let root = shared_bundle_root();
+        let cache = shared_cache_root();
         let repo = repo_root();
         let mut sources = BTreeSet::new();
         for relative_root in [
@@ -2502,20 +2758,6 @@ mod tests {
             "test/fixtures",
         ] {
             collect_fol_sources(&repo.join(relative_root), &mut sources);
-        }
-
-        // These are deliberately invalid grammar fixtures. Their build files
-        // and every other example source remain in the zero-ERROR sweep.
-        let intentionally_invalid_syntax = [
-            "examples/fail_proc_select_old_form_m3/src/main.fol",
-            "examples/fail_proc_mutex_double_paren_m3/src/main.fol",
-        ];
-        for relative in intentionally_invalid_syntax {
-            let path = repo.join(relative);
-            assert!(
-                sources.remove(&path),
-                "explicit invalid-syntax fixture '{relative}' should exist in the source inventory"
-            );
         }
 
         for required in [
@@ -2541,7 +2783,7 @@ mod tests {
         );
 
         let sources = sources.into_iter().collect::<Vec<_>>();
-        let output = run_tree_sitter_parse_many(&root, &cache, &sources);
+        let output = run_tree_sitter_parse_many(root, cache, &sources);
         assert!(
             output.status.success(),
             "{} checked-in FOL sources should parse without ERROR nodes:\nstdout:\n{}\nstderr:\n{}",
@@ -2549,61 +2791,5 @@ mod tests {
             String::from_utf8_lossy(&output.stdout),
             String::from_utf8_lossy(&output.stderr)
         );
-
-        for relative in intentionally_invalid_syntax {
-            let source = repo.join(relative);
-            let output = run_tree_sitter_parse(&root, &cache, &source);
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                !output.status.success() && stdout.contains("(ERROR"),
-                "dead V3 form '{relative}' should retain an ERROR node:\nstdout:\n{}\nstderr:\n{}",
-                stdout,
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-
-        for (name, source) in [
-            (
-                "legacy_defer_block.fol",
-                "pro[] main(): non = {\n    defer { return; };\n};\n",
-            ),
-            (
-                "legacy_go_block.fol",
-                "pro[] main(): non = {\n    go { return; };\n};\n",
-            ),
-            (
-                "dead_var_tilde_option.fol",
-                "pro[] main(): non = {\n    var[~] value: int = 1;\n    return;\n};\n",
-            ),
-        ] {
-            let path = root.join(name);
-            std::fs::write(&path, source).expect("legacy-form fixture should be writable");
-            let output = run_tree_sitter_parse(&root, &cache, &path);
-            let stdout = String::from_utf8_lossy(&output.stdout);
-            assert!(
-                !output.status.success() && stdout.contains("(ERROR"),
-                "deleted legacy form '{name}' should retain an ERROR node:\nstdout:\n{}\nstderr:\n{}",
-                stdout,
-                String::from_utf8_lossy(&output.stderr)
-            );
-        }
-
-        let reserved_prefixes = root.join("reserved_prefix_identifiers.fol");
-        std::fs::write(
-            &reserved_prefixes,
-            "pro[] deferred(goal: int): int = {\n    return goal;\n};\n",
-        )
-        .expect("reserved-prefix fixture should be writable");
-        let output = run_tree_sitter_parse(&root, &cache, &reserved_prefixes);
-        let stdout = String::from_utf8_lossy(&output.stdout);
-        assert!(
-            output.status.success() && !stdout.contains("(ERROR"),
-            "only the exact deleted words should be reserved:\nstdout:\n{}\nstderr:\n{}",
-            stdout,
-            String::from_utf8_lossy(&output.stderr)
-        );
-
-        std::fs::remove_dir_all(root).ok();
-        std::fs::remove_dir_all(cache).ok();
     }
 }

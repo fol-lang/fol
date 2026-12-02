@@ -1,0 +1,9 @@
+// expect: check
+// `lia` tightens by the gcd of the coefficients, so parity facts over `nat`,
+// `big`, and `int` are proved.
+
+thm[exp] no_half(n: nat): n + n != 1 = prf { lia; };
+
+thm[exp] odd_sum(a, b: big): 2 * a + 4 * b != 7 = prf { lia; };
+
+thm[exp] third(x: int): 3 * x == 6 -> x == 2 = prf { lia; };

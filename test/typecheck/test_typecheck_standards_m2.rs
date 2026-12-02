@@ -519,7 +519,7 @@ fn standards_m2_reject_blueprint_conformer_with_wrong_field_type() {
 
 #[test]
 fn standards_m2_reject_blueprint_conformer_missing_required_field() {
-    // Blueprint standards now ship in V2 — the conformer must declare
+    // Blueprint standards now ship — the conformer must declare
     // a field with the required name and type. A conformer with only
     // an unrelated field should fail conformance with a clean message.
     let errors = typecheck_fixture_folder_errors(&[(
@@ -890,7 +890,9 @@ fn standards_m2_default_protocol_implementation_dispatches_at_call_site() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int)),
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        ))),
         "calling a default-inherited routine should type through method resolution"
     );
 }
@@ -1133,5 +1135,106 @@ fn standards_m2_constraint_calls_through_borrows_report_the_transfer_rule() {
             .iter()
             .any(|error| error.message().contains("to satisfy standard")),
         "the loan itself must not be asked to conform: {errors:?}"
+    );
+}
+
+const GENERIC_SIZED: &str = "std sized: pro = {\n\
+         fun size(): int;\n\
+     };\n\
+     typ Box(T)(sized): rec = {\n\
+         var item: T;\n\
+         var count: int;\n\
+     };\n";
+
+#[test]
+fn standards_m2_generic_type_conforms_through_generic_receiver_routines() {
+    let source = format!(
+        "{GENERIC_SIZED}\
+         fun (Box[U])size(U)(): int = {{\n\
+             return self.count;\n\
+         }};\n\
+         fun measure(X: sized)(thing: X): int = {{\n\
+             return thing.size();\n\
+         }};\n\
+         fun[] main(): int = {{\n\
+             var a: Box[int] = {{ item = 4, count = 3 }};\n\
+             var b: Box[str] = {{ item = \"four\", count = 5 }};\n\
+             return measure(a) + measure(b);\n\
+         }};\n"
+    );
+    let typed = typecheck_fixture_folder(&[("main.fol", &source)]);
+    let (_, boxed) = find_typed_symbol(&typed, "Box", SymbolKind::Type);
+    assert!(boxed.declared_type.is_some());
+}
+
+#[test]
+fn standards_m2_generic_type_needs_a_receiver_over_its_own_generics() {
+    let source = format!(
+        "{GENERIC_SIZED}\
+         fun (Box[int])size(): int = {{\n\
+             return self.count;\n\
+         }};\n"
+    );
+    let errors = typecheck_fixture_folder_errors(&[("main.fol", &source)]);
+    assert!(
+        errors.iter().any(|error| error.message().contains(
+            "type 'Box' does not satisfy standard 'sized': missing required routine 'size'"
+        )),
+        "a receiver of one instance does not make every instance conform: {errors:?}"
+    );
+}
+
+#[test]
+fn standards_m2_generic_receiver_signature_is_read_at_the_types_generics() {
+    let mismatch = format!(
+        "{GENERIC_SIZED}\
+         fun (Box[T])size(T)(): T = {{\n\
+             return self.item;\n\
+         }};\n"
+    );
+    let errors = typecheck_fixture_folder_errors(&[("main.fol", &mismatch)]);
+    assert!(
+        errors.iter().any(|error| error
+            .message()
+            .contains("routine 'size' has incompatible signature")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn standards_m2_generic_instance_claims_the_generic_standard_at_its_arguments() {
+    let holder = "std holder(I): pro = {\n\
+             fun fetch(): I;\n\
+         };\n\
+         typ Box(T)(holder[T]): rec = {\n\
+             var item: T;\n\
+         };\n\
+         fun (Box[T])fetch(T)(): T = {\n\
+             return self.item;\n\
+         };\n\
+         fun pull(X: holder[int])(thing: X): int = {\n\
+             return thing.fetch();\n\
+         };\n";
+    let accepted = format!(
+        "{holder}fun[] main(): int = {{\n\
+             var a: Box[int] = {{ item = 4 }};\n\
+             return pull(a);\n\
+         }};\n"
+    );
+    let typed = typecheck_fixture_folder(&[("main.fol", &accepted)]);
+    let (_, boxed) = find_typed_symbol(&typed, "Box", SymbolKind::Type);
+    assert!(boxed.declared_type.is_some());
+    let refused = format!(
+        "{holder}fun[] main(): int = {{\n\
+             var a: Box[str] = {{ item = \"four\" }};\n\
+             return pull(a);\n\
+         }};\n"
+    );
+    let errors = typecheck_fixture_folder_errors(&[("main.fol", &refused)]);
+    assert!(
+        errors.iter().any(|error| error
+            .message()
+            .contains("requires type 'Box[str]' to satisfy standard 'holder'")),
+        "{errors:?}"
     );
 }

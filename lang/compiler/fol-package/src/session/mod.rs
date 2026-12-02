@@ -111,6 +111,12 @@ impl PackageSession {
         store_root: &Path,
         path_segments: &[UsePathSegment],
     ) -> Result<PreparedPackage, PackageError> {
+        let spelled = path_segments
+            .iter()
+            .map(|segment| segment.spelling.as_str())
+            .collect::<Vec<_>>()
+            .join("/");
+        reject_escaping_store_target(&spelled)?;
         let target_root = resolve_directory_path(store_root, path_segments);
         let canonical_root =
             canonical_directory_root(target_root.as_path(), PackageSourceKind::Package)?;
@@ -145,6 +151,7 @@ impl PackageSession {
         store_root: &Path,
         import_target: &str,
     ) -> Result<PreparedPackage, PackageError> {
+        reject_escaping_store_target(import_target)?;
         let target_root = resolve_directory_target(store_root, import_target);
         let canonical_root =
             canonical_directory_root(target_root.as_path(), PackageSourceKind::Package)?;
@@ -429,19 +436,30 @@ pub fn parse_directory_package_syntax(
             column: loc.column,
             length: loc.length.unwrap_or(1),
         });
+        // Lead with the syntax problem, not the loader framing: a missing `;`
+        // used to be announced as "package loader could not parse imported
+        // package", which reads as a packaging fault. The package is context,
+        // so it goes after.
         let message = format!(
-            "package loader could not parse imported package '{}': {}",
-            root.display(),
-            first.message
+            "{} (while loading package '{}')",
+            first.message,
+            root.display()
         );
         let mut error = match origin {
-            Some(origin) => {
-                PackageError::with_origin(PackageErrorKind::InvalidInput, message, origin)
-            }
-            None => PackageError::new(PackageErrorKind::InvalidInput, message),
+            Some(origin) => PackageError::with_origin(PackageErrorKind::Syntax, message, origin),
+            None => PackageError::new(PackageErrorKind::Syntax, message),
         };
+        // Everything the parser reports AFTER the first failure in the same
+        // file is recovery noise -- one missing `;` used to drag along eleven
+        // follow-on errors, including "executable calls are not allowed at file
+        // root" pointing at perfectly good code. A diagnostic in a DIFFERENT
+        // file is a separate problem worth showing.
+        let primary_file = error.origin().and_then(|origin| origin.file.clone());
         for extra in iter {
             if let Some(loc) = extra.primary_location() {
+                if loc.file == primary_file {
+                    continue;
+                }
                 error = error.with_related_origin(
                     SyntaxOrigin {
                         file: loc.file.clone(),
@@ -516,6 +534,35 @@ pub fn canonical_directory_root(
             ),
         )
     })
+}
+
+/// A store target names a package inside the store. One that climbs out of it,
+/// or starts from the filesystem root, would load whatever lives there under
+/// the store's trust.
+fn reject_escaping_store_target(target: &str) -> Result<(), PackageError> {
+    if let Some(segment) = target
+        .split(['/', '\\'])
+        .find(|segment| crate::is_unsafe_path_segment(segment))
+    {
+        return Err(PackageError::new(
+            PackageErrorKind::InvalidInput,
+            format!(
+                "package store target '{}' contains the path segment '{}', which would leave the package store",
+                target.escape_debug(),
+                segment.escape_debug()
+            ),
+        ));
+    }
+    if Path::new(target).is_absolute() || target.contains('\\') {
+        return Err(PackageError::new(
+            PackageErrorKind::InvalidInput,
+            format!(
+                "package store target '{}' does not name a package inside the store",
+                target.escape_debug()
+            ),
+        ));
+    }
+    Ok(())
 }
 
 pub fn resolve_directory_path(source_dir: &Path, path_segments: &[UsePathSegment]) -> PathBuf {

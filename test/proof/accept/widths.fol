@@ -1,0 +1,87 @@
+// expect: check
+// Every integer width has a proof model: its value as a `big` with the
+// width's range as hypotheses. Routines over `i8`, `u16`, `u64`, `i128`,
+// and `int[arch]` reflect with arithmetic checked at their own range, and
+// the `ord` and `eq` laws hold at each width.
+
+fun[exp] add8(a, b: i8): i8 = {
+    return a + b;
+};
+
+fun[exp] gap(a, b: u16): u16 = {
+    return a - b;
+};
+
+fun[exp] cube(a: i128): i128 = {
+    return a * a * a;
+};
+
+fun[exp] double(a: int[arch]): int[arch] = {
+    return a + a;
+};
+
+fun[exp] lift(a: u8): int = {
+    var w: int = .widen(a);
+    return w * 2;
+};
+
+thm add8_sum(a, b: i8): 0 <= a and a <= 60 and 0 <= b and b <= 60 -> add8(a, b) == a + b = prf {
+    fix h;
+    unf add8;
+    lia;
+};
+
+thm add8_overflow: .brk(add8(100, 100)) = prf { evl; };
+
+thm add8_fits: add8(100, 27) == 127 = prf { evl; };
+
+thm gap_below: .brk(gap(3, 5)) = prf { evl; };
+
+thm gap_down(a, b: u16): b <= a -> gap(a, b) == a - b = prf {
+    fix h;
+    unf gap;
+    lia;
+};
+
+thm cube_two: cube(2) == 8 = prf { evl; };
+
+thm cube_wide: cube(1000000000000) == 1000000000000000000000000000000000000 = prf { evl; };
+
+thm double_small(a: int[arch]): 0 <= a and a <= 1000 -> double(a) == 2 * a = prf {
+    fix h;
+    unf double;
+    lia;
+};
+
+thm lift_bound(a: u8): lift(a) <= 510 = prf {
+    unf lift;
+    lia;
+};
+
+thm u8_range(a: u8): 0 <= a and a <= 255 = prf { lia; };
+
+thm i8_total(a, b: i8): a <= b or b <= a = prf {
+    qed ord::total(a, b);
+};
+
+thm u64_total(a, b: u64): a <= b or b <= a = prf {
+    qed ord::total(a, b);
+};
+
+thm u64_antisymm(a, b: u64): a <= b -> b <= a -> a == b = prf {
+    fix h1, h2;
+    lia;
+};
+
+thm i128_trans(a, b, c: i128): a <= b -> b <= c -> a <= c = prf {
+    fix h1, h2;
+    qed ord::trans(a, b, c, h1, h2);
+};
+
+thm uarch_refl(a: int[uarch]): a <= a = prf {
+    qed ord::refl(a);
+};
+
+thm u32_beq(a: u32): eqs::beq(a, a) == true = prf {
+    qed eqs::refl(a);
+};

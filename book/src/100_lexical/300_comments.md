@@ -1,10 +1,21 @@
 # Comments
 
-Backtick-delimited comments are the authoritative comment syntax in FOL.
+FOL has two comment families, and both are first-class.
 
-## Normal comments
+## Slash comments
 
-Single-line and multiline comments use the same backtick-delimited form.
+`//` runs to the end of the line, and `/* ... */` spans lines without nesting.
+These are what most FOL source uses.
+
+```
+// a line comment
+/* a block
+   comment */
+```
+
+## Backtick comments
+
+A backtick-delimited comment spans as many lines as it needs:
 
 SINGLE_LINE_COMMENT:
 ```
@@ -21,19 +32,15 @@ comment`
 
 ## Doc comments
 
-Documentation comments use the `[doc]` prefix inside the same backtick-delimited
-comment family.
+Documentation comments use the `[doc]` prefix inside the backtick form, which
+is the only documentation-comment spelling:
 
 DOC_COMMENT:
 ```
 `[doc] this is a documentation comment`
 ```
 
-## Current front-end compatibility
-
-The hardened front-end still accepts `//` and `/* ... */` comments as frozen
-compatibility syntax. They are not the authoritative book spelling, but they remain
-intentionally supported by the current lexer and parser.
+## What the front end keeps
 
 The current front-end also preserves comment kind and raw spelling past lexing. In the
 parser today, standalone root comments and standalone routine-body comments lower to

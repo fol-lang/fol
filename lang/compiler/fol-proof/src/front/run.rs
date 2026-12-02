@@ -1,0 +1,467 @@
+//! The proof pass of `fol code check` and `fol code build`: mount the exec
+//! logicals and reflect the exec routines theorems name, check every erased
+//! declaration in dependency order, and report verdicts, axioms, and V-family
+//! errors with positions.
+
+use std::collections::BTreeSet;
+use std::path::{Path as FsPath, PathBuf};
+
+use fol_lower::LoweredWorkspace;
+
+use super::collect::{ProofDecl, ProofInput};
+use crate::cache::VerdictCache;
+use crate::error::{ProofError, ProofErrorKind};
+use crate::pre::{DeclKind, Span};
+use crate::reflect::{ReflectOptions, Reflector};
+use crate::session::Session;
+
+/// How one proof pass runs.
+#[derive(Clone, Default)]
+pub struct ProofOptions {
+    /// The verdict cache file; `None` keeps verdicts in memory only.
+    pub cache_path: Option<PathBuf>,
+    /// Ignore cached verdicts (`--recheck`); fresh verdicts are still stored.
+    pub recheck: bool,
+    /// Target pointer width in bits; falls back to `lowered` or 64 when `None`.
+    pub pointer_width: Option<u16>,
+}
+
+/// A V-family error with the file position it points at.
+#[derive(Clone, Debug)]
+pub struct ProofDiagnostic {
+    pub error: ProofError,
+    pub file: String,
+    pub line: usize,
+    pub column: usize,
+    pub length: usize,
+}
+
+/// The verdict of one declaration.
+#[derive(Clone, Debug)]
+pub struct Verdict {
+    pub path: String,
+    pub package: String,
+    pub theorem: bool,
+    pub accepted: bool,
+    pub cached: bool,
+    /// `thm[axm]`: assumed, never proved.
+    pub assumed: bool,
+    /// Every axiom the theorem depends on (prelude axioms and `thm[axm]`s).
+    pub axioms: Vec<String>,
+}
+
+/// What a proof pass produced.
+pub struct ProofOutcome {
+    pub session: Option<Session>,
+    pub verdicts: Vec<Verdict>,
+    pub diagnostics: Vec<ProofDiagnostic>,
+    /// Routines reflected for theorems, by FOL path.
+    pub reflected: Vec<String>,
+}
+
+impl ProofOutcome {
+    pub fn is_ok(&self) -> bool {
+        self.diagnostics.is_empty()
+    }
+
+    pub fn theorems(&self) -> impl Iterator<Item = &Verdict> {
+        self.verdicts.iter().filter(|v| v.theorem)
+    }
+
+    /// One line per theorem that rests on an axiom, for the command summary.
+    pub fn axiom_lines(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        for v in self.theorems().filter(|v| v.accepted) {
+            if v.assumed {
+                out.push(format!("{}: assumed by `thm[axm]`", v.path));
+            } else if !v.axioms.is_empty() {
+                out.push(format!("{}: uses {}", v.path, v.axioms.join(", ")));
+            }
+        }
+        out
+    }
+}
+
+/// Runs the proof pass over `input`. `lowered` supplies the exec routines
+/// theorems reflect; without it, naming an exec routine is V1003.
+pub fn check(
+    input: &ProofInput,
+    lowered: Option<&LoweredWorkspace>,
+    opts: &ProofOptions,
+) -> ProofOutcome {
+    let mut out = ProofOutcome {
+        session: None,
+        verdicts: Vec::new(),
+        diagnostics: Vec::new(),
+        reflected: Vec::new(),
+    };
+    for (_, file, e) in &input.errors {
+        let err = ProofError {
+            decl: String::new(),
+            span: e.span,
+            kind: ProofErrorKind::Elaboration {
+                message: e.message.clone(),
+            },
+        };
+        out.diagnostics.push(locate(input, file, err));
+    }
+    if input.decls.is_empty() && input.conformances.is_empty() {
+        return out;
+    }
+    let pointer_width = opts
+        .pointer_width
+        .or_else(|| lowered.map(LoweredWorkspace::pointer_width))
+        .unwrap_or(fol_types::IntWidth::DEFAULT_POINTER_WIDTH);
+    let mut session = match Session::new_for(pointer_width) {
+        Ok(s) => s,
+        Err(message) => {
+            let err = ProofError {
+                decl: "prelude".to_string(),
+                span: Span::default(),
+                kind: ProofErrorKind::KernelRejected { message },
+            };
+            out.diagnostics.push(ProofDiagnostic {
+                error: err,
+                file: String::new(),
+                line: 1,
+                column: 1,
+                length: 1,
+            });
+            return out;
+        }
+    };
+    let mut cache = match (&opts.cache_path, opts.recheck) {
+        (Some(p), false) => read_cache(p),
+        _ => VerdictCache::new(),
+    };
+    let ropts = lowered.map(|ws| measures(input, ws)).unwrap_or_default();
+    let mut reflector = lowered.map(|ws| Reflector::new(ws, ropts));
+    let wants_logic = input
+        .decls
+        .iter()
+        .any(|d| !logic_mentions(&input.exec_logic, d).is_empty());
+    let logic = match (lowered, reflector.as_mut()) {
+        (Some(ws), Some(r)) if wants_logic => {
+            super::logic::mount_workspace(&mut session, r, ws, &mut out.reflected)
+        }
+        _ => super::logic::LogicMounts::default(),
+    };
+    for std in &input.standards {
+        let _ = super::classes::declare(&mut session, std);
+    }
+    let mut pending: Vec<usize> = (0..input.conformances.len()).collect();
+    let mut flush = |session: &mut Session,
+                     r: Option<&mut Reflector<'_>>,
+                     out: &mut ProofOutcome,
+                     all: bool| {
+        let mut r = r;
+        pending.retain(|&i| {
+            let c = &input.conformances[i];
+            if !all && !super::laws::ready(session, input, c) {
+                return true;
+            }
+            super::laws::check_one(session, r.as_deref_mut(), input, c, out);
+            false
+        });
+    };
+    flush(&mut session, reflector.as_mut(), &mut out, false);
+    let mut axiom_memo = fol_kernel::hash::FxMap::default();
+    for d in &input.decls {
+        let decl = &d.module.decls[0];
+        let theorem = matches!(decl.kind, DeclKind::Thm(_));
+        let assumed = matches!(&decl.kind, DeclKind::Thm(t) if t.opts.axm);
+        let mut verdict = Verdict {
+            path: d.path.clone(),
+            package: d.package.clone(),
+            theorem,
+            accepted: false,
+            cached: false,
+            assumed,
+            axioms: Vec::new(),
+        };
+        if let Some(err) = logic_refusal(input, &logic, lowered.is_some(), d) {
+            out.diagnostics.push(locate(input, &d.module.file, err));
+            out.verdicts.push(verdict);
+            continue;
+        }
+        if let Some(err) = reflect_mentions(&mut session, reflector.as_mut(), d, &mut out.reflected)
+        {
+            out.diagnostics.push(locate(input, &d.module.file, err));
+            out.verdicts.push(verdict);
+            continue;
+        }
+        let report = session.check_module_cached(&d.module, Some(&mut cache));
+        verdict.accepted = report.is_ok() && report.accepted.contains(&d.path);
+        verdict.cached = report.cached.contains(&d.path);
+        if verdict.accepted && theorem {
+            verdict.axioms = session
+                .axioms_of_memoized(&d.path, &mut axiom_memo)
+                .unwrap_or_default();
+        }
+        for e in report.errors {
+            out.diagnostics.push(locate(input, &d.module.file, e));
+        }
+        out.verdicts.push(verdict);
+        flush(&mut session, reflector.as_mut(), &mut out, false);
+    }
+    flush(&mut session, reflector.as_mut(), &mut out, true);
+    if let Some(p) = &opts.cache_path {
+        write_cache(p, &cache);
+    }
+    out.session = Some(session);
+    out
+}
+
+/// The `loop[dec = m]` measures, keyed by the loop ordinal reflection uses:
+/// the loop's header block, ranked among the routine's natural loops.
+pub fn measures(input: &ProofInput, ws: &LoweredWorkspace) -> ReflectOptions {
+    let r = Reflector::new(ws, ReflectOptions::default());
+    let mut opts = ReflectOptions::default();
+    for m in &input.measures {
+        let Some((_, routine)) = r.find(&m.routine) else {
+            continue;
+        };
+        let Some(&(_, header)) = routine
+            .loop_headers
+            .iter()
+            .find(|(id, _)| *id == m.loop_syntax)
+        else {
+            continue;
+        };
+        let cfg = crate::reflect::cfg::analyse(routine);
+        if let Some(l) = cfg.loop_at(header) {
+            opts = opts.measure(&m.routine, l.ordinal, m.term.clone());
+            for instance in r.instances_of(routine) {
+                opts = opts.measure(&instance, l.ordinal, m.term.clone());
+            }
+        }
+    }
+    opts
+}
+
+/// The candidate full paths a written path may name from namespace `ns`.
+fn candidates(ns: &[String], written: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for i in (0..=ns.len()).rev() {
+        out.push(crate::session::qualified(&ns[..i], written));
+    }
+    out
+}
+
+/// The routine a path names, dropping a `::loop<k>` suffix.
+fn routine_of(path: &str) -> &str {
+    match path.rsplit_once("::") {
+        Some((head, last))
+            if last.starts_with("loop") && last[4..].bytes().all(|b| b.is_ascii_digit()) =>
+        {
+            head
+        }
+        _ => path,
+    }
+}
+
+/// The exec `log` and `con` relations `d` names, by full path.
+fn logic_mentions(exec_logic: &BTreeSet<String>, d: &ProofDecl) -> Vec<String> {
+    let mut out = Vec::new();
+    if exec_logic.is_empty() {
+        return out;
+    }
+    for p in crate::cache::mentioned_paths(&d.module.decls[0]) {
+        let head = p.split("::").next().unwrap_or("").to_string();
+        let hit = candidates(&d.module.namespace, &p)
+            .into_iter()
+            .chain(candidates(&d.module.namespace, &head))
+            .find(|c| exec_logic.contains(c));
+        if let Some(rel) = hit {
+            if !out.contains(&rel) {
+                out.push(rel);
+            }
+        }
+    }
+    out
+}
+
+/// V1003 when `d` names an exec relation the prover holds no program for.
+fn logic_refusal(
+    input: &ProofInput,
+    logic: &super::logic::LogicMounts,
+    lowered: bool,
+    d: &ProofDecl,
+) -> Option<ProofError> {
+    for rel in logic_mentions(&input.exec_logic, d) {
+        if logic.mounted.contains(&rel) {
+            continue;
+        }
+        let reason = match logic.refused.get(&rel) {
+            Some(r) => r.clone(),
+            None if !lowered => "its package was not lowered".to_string(),
+            None => "no rule program holds it: its value is not a relation literal of constants"
+                .to_string(),
+        };
+        return Some(ProofError {
+            decl: d.path.clone(),
+            span: d.module.decls[0].name().span,
+            kind: ProofErrorKind::LogicUnmounted {
+                relation: rel,
+                reason,
+            },
+        });
+    }
+    None
+}
+
+/// Reflects every exec type and routine `d` mentions, and the receiver
+/// routines `x.m` names on a mentioned type; the first failure is V1003.
+pub(super) fn reflect_mentions(
+    s: &mut Session,
+    reflector: Option<&mut Reflector<'_>>,
+    d: &ProofDecl,
+    reflected: &mut Vec<String>,
+) -> Option<ProofError> {
+    let decl = &d.module.decls[0];
+    let mut seen = BTreeSet::new();
+    let mut mentions = crate::cache::mentioned_paths(decl);
+    let r = reflector?;
+    let mut types = BTreeSet::new();
+    if r.find_type(&d.module.namespace.join("::")).is_some() {
+        types.insert(d.module.namespace.join("::"));
+    }
+    for p in &mentions {
+        if let Some(c) = candidates(&d.module.namespace, p)
+            .into_iter()
+            .find(|c| r.find_type(c).is_some())
+        {
+            types.insert(c);
+        }
+    }
+    for t in &types {
+        if let Err(e) = r.reflect_type(s, t) {
+            let mut err = e.to_proof_error();
+            err.decl = d.path.clone();
+            err.span = decl.name().span;
+            return Some(err);
+        }
+    }
+    for m in super::laws::method_names(decl) {
+        for t in &types {
+            let path = format!("{t}::{m}");
+            if r.has_routine(&path) {
+                mentions.push(path);
+            }
+        }
+    }
+    for p in mentions {
+        for c in candidates(&d.module.namespace, routine_of(&p)) {
+            if !seen.insert(c.clone()) || !r.has_routine(&c) {
+                continue;
+            }
+            match reflect_routine(s, r, &c, reflected) {
+                Ok(_) => {}
+                Err(e) => {
+                    let mut err = e.to_proof_error();
+                    err.decl = d.path.clone();
+                    err.span = decl.name().span;
+                    if let ProofErrorKind::NotReflectable { construct, .. } = &mut err.kind {
+                        if e.routine != c {
+                            *construct = format!("{c}: {construct}");
+                        } else {
+                            *construct = format!("`{c}`: {construct}");
+                        }
+                    }
+                    return Some(err);
+                }
+            }
+            break;
+        }
+    }
+    None
+}
+
+pub(super) fn locate(input: &ProofInput, file: &str, error: ProofError) -> ProofDiagnostic {
+    let (line, column, length) = match input.sources.get(file) {
+        Some(src) => {
+            let (l, c) = src.position(error.span.start);
+            (l, c, src.char_len(error.span.start, error.span.end))
+        }
+        None => (1, 1, 1),
+    };
+    ProofDiagnostic {
+        error,
+        file: file.to_string(),
+        line,
+        column,
+        length,
+    }
+}
+
+fn read_cache(path: &FsPath) -> VerdictCache {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|t| VerdictCache::from_text(&t))
+        .unwrap_or_default()
+}
+
+fn write_cache(path: &FsPath, cache: &VerdictCache) {
+    if let Some(dir) = path.parent() {
+        let _ = std::fs::create_dir_all(dir);
+    }
+    let tmp = path.with_extension("tmp");
+    if std::fs::write(&tmp, cache.to_text()).is_ok() {
+        let _ = std::fs::rename(&tmp, path);
+    }
+}
+
+/// The goals before the tactic at 1-based `line`/`column` of `file`, with the
+/// full path of the declaration they belong to. `file` is compared after
+/// canonicalization.
+pub fn goals_at(
+    input: &ProofInput,
+    outcome: &ProofOutcome,
+    file: &FsPath,
+    line: usize,
+    column: usize,
+) -> Option<(String, Vec<crate::tactic::GoalView>)> {
+    let session = outcome.session.as_ref()?;
+    let wanted = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+    for (path, src) in &input.sources {
+        let same = FsPath::new(path)
+            .canonicalize()
+            .map(|p| p == wanted)
+            .unwrap_or(false);
+        if !same {
+            continue;
+        }
+        let offset = src.offset(line, column);
+        let d = input
+            .decls
+            .iter()
+            .find(|d| d.module.file == *path && d.module.decls[0].span.contains(offset))?;
+        let goals = session.goals_at(&d.path, offset).unwrap_or_default();
+        return Some((d.path.clone(), goals));
+    }
+    None
+}
+
+/// Reflects the routine at `path` once, recording its fingerprint, which
+/// folds in the fingerprints of every routine it calls.
+pub(crate) fn reflect_routine(
+    s: &mut Session,
+    r: &mut Reflector<'_>,
+    path: &str,
+    reflected: &mut Vec<String>,
+) -> Result<crate::reflect::ReflectedFn, crate::reflect::ReflectError> {
+    if let Some(f) = r.reflected(path) {
+        if s.engine.globals.fingerprints.contains_key(path) {
+            return Ok(f.clone());
+        }
+    }
+    let f = r.reflect(s, path)?;
+    let fp = r.fingerprint(s, path).unwrap_or_default();
+    let fps = &mut s.engine.globals.fingerprints;
+    fps.insert(path.to_string(), fp);
+    for l in &f.loops {
+        fps.insert(l.fol_name.clone(), fp);
+    }
+    reflected.push(path.to_string());
+    Ok(f)
+}

@@ -169,7 +169,7 @@ impl AstParser {
                 }
                 Ok(Some(FolType::Any))
             }
-            "non" | "none" => {
+            "non" => {
                 let args = self.parse_type_argument_list(tokens)?;
                 if !args.is_empty() {
                     let token = tokens.curr(false)?;
@@ -193,6 +193,12 @@ impl AstParser {
                     [FolType::Named { name, .. }, target] if name == "weak" => {
                         (crate::ast::PointerQualifier::Weak, target.clone())
                     }
+                    // `ptr[raw, mut, T]` — a writable foreign address token.
+                    [FolType::Named { name: raw, .. }, FolType::Named { name: mutable, .. }, target]
+                        if raw == "raw" && mutable == "mut" =>
+                    {
+                        (crate::ast::PointerQualifier::RawMut, target.clone())
+                    }
                     // `ptr[shared, sync, T]` — the Arc-backed thread-safe shared
                     // pointer that may cross task boundaries (V3_MEM §8.3).
                     [FolType::Named { name: shared, .. }, FolType::Named { name: sync, .. }, target]
@@ -205,7 +211,7 @@ impl AstParser {
                         return Err(ParseError::from_token(
                             &token,
                             format!(
-                                "Unknown pointer qualifier '{name}'; expected 'shared', 'shared, sync', 'weak', or 'raw'"
+                                "Unknown pointer qualifier '{name}'; expected 'shared', 'shared, sync', 'weak', 'raw', or 'raw, mut'"
                             ),
                         ));
                     }
@@ -298,6 +304,17 @@ impl AstParser {
                     ));
                 }
                 Ok(Some(FolType::Set { types: args }))
+            }
+            "rel" => {
+                let columns = self.parse_type_argument_list(tokens)?;
+                if columns.is_empty() {
+                    let token = tokens.curr(false)?;
+                    return Err(ParseError::from_token(
+                        &token,
+                        "Expected at least one column type for rel[...]".to_string(),
+                    ));
+                }
+                Ok(Some(FolType::Relation { columns }))
             }
             "map" => {
                 let args = self.parse_type_argument_list(tokens)?;
@@ -396,8 +413,8 @@ impl AstParser {
                 Ok(Some(FolType::Test { name, access }))
             }
             "int" => Ok(Some(self.parse_integer_type_reference(tokens)?)),
-            "flt" | "float" => Ok(Some(self.parse_float_type_reference(tokens)?)),
-            "chr" | "char" => Ok(Some(self.parse_char_type_reference(tokens)?)),
+            "flt" => Ok(Some(self.parse_float_type_reference(tokens)?)),
+            "chr" => Ok(Some(self.parse_char_type_reference(tokens)?)),
             _ => Ok(None),
         }
     }

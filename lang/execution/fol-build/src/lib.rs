@@ -3,6 +3,9 @@
 //! Owns all build graph IR, build API types, and build execution logic.
 //! The compiler (`fol-package`) handles only entry validation and package metadata.
 
+pub mod action;
+pub mod action_graph;
+pub mod action_trust;
 pub mod api;
 pub mod artifact;
 pub mod codegen;
@@ -10,8 +13,11 @@ pub mod dependency;
 pub mod eval;
 pub mod executor;
 pub mod graph;
+pub mod link_plan;
+pub mod materialize;
 pub mod native;
 pub mod option;
+pub mod plan;
 pub mod runtime;
 pub mod semantic;
 pub mod stdlib;
@@ -29,11 +35,10 @@ pub use api::{
     UserOptionRequest,
 };
 pub use artifact::{
-    project_graph_artifacts, BuildArtifactDefinition, BuildArtifactFolModel, BuildArtifactLinkage,
-    BuildArtifactModelKind, BuildArtifactModuleConfig, BuildArtifactOutput,
-    BuildArtifactPipelinePlan, BuildArtifactPipelineStage, BuildArtifactReport,
-    BuildArtifactRootSource, BuildArtifactSet, BuildArtifactTargetConfig,
-    BuildArtifactTargetConfigError,
+    BuildArtifactDefinition, BuildArtifactFolModel, BuildArtifactLinkage, BuildArtifactModelKind,
+    BuildArtifactModuleConfig, BuildArtifactOutput, BuildArtifactPipelinePlan,
+    BuildArtifactPipelineStage, BuildArtifactReport, BuildArtifactRootSource, BuildArtifactSet,
+    BuildArtifactTargetConfig, BuildArtifactTargetConfigError,
 };
 pub use codegen::{
     materialize_generated_action_plan, CodegenKind, CodegenRequest, CodegenResult,
@@ -59,24 +64,25 @@ pub use eval::{
     BuildEvaluationInstallArtifactRequest, BuildEvaluationOperation, BuildEvaluationOperationKind,
     BuildEvaluationRequest, BuildEvaluationResult, BuildEvaluationRunRequest,
     BuildEvaluationStepRequest, BuildRuntimeCapabilityModel, EvaluatedBuildSource,
-    ForbiddenBuildTimeOperation,
+    ForbiddenBuildTimeOperation, TargetSource,
 };
 pub use graph::{
     BuildArtifact, BuildArtifactDependency, BuildArtifactId, BuildArtifactInput, BuildArtifactKind,
-    BuildCImportAttachment, BuildCImportAttachmentError, BuildCImportProviderKind,
-    BuildGeneratedFile, BuildGeneratedFileId, BuildGeneratedFileKind, BuildGraph,
-    BuildGraphValidationError, BuildGraphValidationErrorKind, BuildInstall, BuildInstallId,
-    BuildInstallKind, BuildInstallTarget, BuildModule, BuildModuleId, BuildModuleKind, BuildOption,
-    BuildOptionId, BuildOptionKind, BuildStep, BuildStepDependency, BuildStepId, BuildStepKind,
+    BuildCImportAttachment, BuildCImportAttachmentError, BuildCImportDeclaration,
+    BuildCImportProviderKind, BuildGeneratedFile, BuildGeneratedFileId, BuildGeneratedFileKind,
+    BuildGraph, BuildGraphValidationError, BuildGraphValidationErrorKind, BuildInstall,
+    BuildInstallId, BuildInstallKind, BuildInstallTarget, BuildModule, BuildModuleId,
+    BuildModuleKind, BuildOption, BuildOptionId, BuildOptionKind, BuildStep, BuildStepDependency,
+    BuildStepId, BuildStepKind,
 };
 pub use native::{
     NativeArtifactDefinition, NativeArtifactKind, NativeArtifactSet, NativeIncludePath,
-    NativeLibraryPath, NativeLinkDirective, NativeLinkInput, NativeLinkMode, NativePlatform,
+    NativeLibraryPath, NativeLinkDirective, NativeLinkInput, NativeLinkMode,
     NativeSearchPathOrigin, SystemLibraryRequest,
 };
 pub use option::{
     BuildOptimizeMode, BuildOptionDeclaration, BuildOptionDeclarationSet, BuildOptionOverride,
-    BuildOptionOverrideParseError, BuildTargetTriple, ResolvedBuildOptionSet,
+    BuildOptionOverrideParseError, ResolvedBuildOptionSet, ResolvedTarget,
     StandardOptimizeDeclaration, StandardTargetDeclaration, UserOptionDeclaration,
 };
 pub use runtime::{

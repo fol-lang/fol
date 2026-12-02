@@ -1,0 +1,14 @@
+// A generic routine over `ptr[T]`, instantiated with `ptr[int]`.
+//
+// The pointer's element binds `T` like a vector's does; the call used to be
+// refused for expecting `ptr[T]`, and once accepted the template's `T`
+// reached the backend unsubstituted.
+fun[] read_through(T)(pointer: ptr[T]): T = {
+    return [drf]pointer;
+};
+
+pro[] main(): int = {
+    var seed: int = 7;
+    var pointer: ptr[int] = [ref]seed;
+    return read_through([mov]pointer);
+};

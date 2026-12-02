@@ -1,0 +1,8 @@
+// expect: V1004
+// A true statement with the wrong tactic: `lft` picks the false disjunct.
+
+thm[exp] pick_right(p: prp): p -> false or p = prf {
+    fix hp;
+    lft;
+    qed hp;
+};

@@ -196,6 +196,7 @@ pub fn execute_workspace_build_route(
                     &effective_config,
                     request.profile,
                     &resolved.selections,
+                    requested_step == FrontendBuildStep::Build.as_str(),
                 )
             }
         }
@@ -584,6 +585,7 @@ fn synthesized_default_steps(
     evaluated: &fol_package::build_eval::EvaluatedBuildProgram,
 ) -> Vec<FrontendMemberPlannedStep> {
     let mut steps = Vec::new();
+
     let executable_count = artifact_count(
         evaluated,
         fol_package::build_runtime::BuildRuntimeArtifactKind::Executable,
@@ -658,6 +660,37 @@ fn synthesized_default_steps(
                 fol_package::build_runtime::BuildRuntimeArtifactKind::Test,
             ),
         });
+    }
+
+    // A library is buildable, so a library-only graph gets a `build` step.
+    // Added last and only when nothing else claimed `build`: where a package
+    // also declares an executable, the default `build` stays the executable
+    // one it has always been. A package mixing library models would otherwise
+    // fan out across them and trip the package-wide capability-model check.
+    if !steps
+        .iter()
+        .any(|step| step.default_kind == Some(fol_package::BuildDefaultStepKind::Build))
+    {
+        for kind in [
+            fol_package::build_runtime::BuildRuntimeArtifactKind::StaticLibrary,
+            fol_package::build_runtime::BuildRuntimeArtifactKind::SharedLibrary,
+        ] {
+            let count = artifact_count(evaluated, kind);
+            if count == 0 {
+                continue;
+            }
+            steps.push(FrontendMemberPlannedStep {
+                fan_out_selections: Vec::new(),
+                name: "build".to_string(),
+                description: Some("Build default library artifacts".to_string()),
+                default_kind: Some(fol_package::BuildDefaultStepKind::Build),
+                execution: Some(FrontendStepExecutionKind::Build),
+                selection: single_selection(member, graph, evaluated, kind),
+                ambiguous_selection: count > 1,
+                available_models: artifact_models(evaluated, kind),
+            });
+            break;
+        }
     }
     steps
 }
@@ -805,6 +838,10 @@ fn artifact_selection(
             .iter()
             .map(|candidate| crate::compile::DeclaredArtifactCapability {
                 root_module: candidate.root_module.clone(),
+                board: candidate.board,
+                browser_wasm: candidate.target.execution()
+                    == fol_types::TargetExecution::BrowserWasm,
+                pointer_width: candidate.target.pointer_width(),
                 model: match backend_fol_model(candidate.fol_model) {
                     fol_backend::BackendFolModel::Std => fol_backend::BackendFolModel::Memo,
                     other => other,
@@ -982,6 +1019,27 @@ fn unknown_workspace_build_step_error(
         .iter()
         .map(|member| member.package_name.as_str())
         .collect::<Vec<_>>();
+
+    // A graph that declares only libraries has no `build` step because
+    // `synthesized_default_steps` emits steps for executables and tests only.
+    // Reporting that as a missing step is true and useless: the user did not
+    // forget to declare one, and V4 cannot build a library yet. Say that.
+    if matches!(requested_step, "build" | "run" | "test")
+        && declares_no_runnable_artifact(member_plans)
+    {
+        {
+            return FrontendError::new(
+                FrontendErrorKind::InvalidInput,
+                format!(
+                    "workspace members {} declare no executable or test artifact, so there \
+                     is no '{requested_step}' step to run. Building a library artifact is \
+                     not yet supported. Add an executable artifact, or use 'fol code check'",
+                    members.join(", ")
+                ),
+            );
+        }
+    }
+
     let known_steps = render_known_workspace_steps(member_plans);
     FrontendError::new(
         FrontendErrorKind::InvalidInput,
@@ -991,6 +1049,25 @@ fn unknown_workspace_build_step_error(
             known_steps
         ),
     )
+}
+
+/// Whether the route offers no step that builds or runs something.
+///
+/// `synthesized_default_steps` emits `build`/`run` for executables and `test`
+/// for tests, so their total absence means the graph declares neither. That is
+/// the library-only case, and it is a different failure from asking for a step
+/// nobody defined.
+fn declares_no_runnable_artifact(member_plans: &[FrontendMemberExecutionPlan]) -> bool {
+    !member_plans.iter().any(|plan| {
+        plan.steps.iter().any(|step| {
+            matches!(
+                step.default_kind,
+                Some(fol_package::BuildDefaultStepKind::Build)
+                    | Some(fol_package::BuildDefaultStepKind::Run)
+                    | Some(fol_package::BuildDefaultStepKind::Test)
+            )
+        })
+    })
 }
 
 fn render_known_workspace_steps(member_plans: &[FrontendMemberExecutionPlan]) -> String {

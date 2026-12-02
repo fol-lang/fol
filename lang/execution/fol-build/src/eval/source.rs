@@ -141,6 +141,7 @@ pub(super) fn build_evaluated_program(
             )
             .with_fol_model(artifact.fol_model)
             .with_target_config(artifact.target.clone(), artifact.optimize)
+            .with_board(artifact.board)
             .with_c_imports(result.graph.c_imports_for(artifact.id).cloned().collect())
         })
         .collect::<Vec<_>>();

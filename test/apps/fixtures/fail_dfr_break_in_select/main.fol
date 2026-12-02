@@ -1,0 +1,20 @@
+// A break in a select arm is still a break inside the deferred block.
+
+fun[] main(): int = {
+    var channel: chn[int];
+    var sent: err[int] = 42 | channel[tx];
+    var inbox: chn[rx, int] = channel[rx];
+    var flag: bol = true;
+    loop(flag) {
+        dfr {
+            select {
+                when inbox as value {
+                    break;
+                }
+                * { }
+            };
+        };
+        flag = false;
+    };
+    return 0;
+};

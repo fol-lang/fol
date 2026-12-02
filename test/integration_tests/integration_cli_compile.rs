@@ -159,16 +159,15 @@ fn test_tree_sitter_pin_is_the_same_in_ci_the_dev_shell_and_the_editor_guard() {
     }
 
     let flake = std::fs::read_to_string(repo_root().join("flake.nix")).expect("flake.nix");
-    let workflow = std::fs::read_to_string(repo_root().join(".github/workflows/tests.yml"))
-        .expect("tests workflow should exist");
     let guard =
         std::fs::read_to_string(repo_root().join("lang/tooling/fol-editor/src/commands.rs"))
             .expect("editor commands should exist");
+    let builder = std::fs::read_to_string(repo_root().join("lang/tooling/fol-editor/build.rs"))
+        .expect("editor build script should exist");
 
-    // The editor regenerates the grammar with this CLI and then asserts on the
-    // bytes it emits, so a shell that hands over a different series fails ~33
-    // tests for reasons that look nothing like a version mismatch. Keep the
-    // three places that install or demand it from drifting apart.
+    // fol-editor generates its parser from grammar.json during the build, so a
+    // shell that hands over a different series does not just fail tests, it
+    // fails to build. Keep every place that installs or demands it in step.
     let required_series = quoted_value_after(&guard, "REQUIRED_TREE_SITTER_VERSION: &str =");
     let pinned = quoted_value_after(&flake, "treeSitterVersion =");
     assert!(
@@ -176,16 +175,34 @@ fn test_tree_sitter_pin_is_the_same_in_ci_the_dev_shell_and_the_editor_guard() {
         "the dev shell pins tree-sitter {pinned}, but the editor requires {required_series}.x"
     );
     assert!(
-        workflow.contains(&format!("version={pinned}")),
-        "CI should install the same tree-sitter {pinned} the dev shell pins"
+        builder.contains(&format!(
+            "REQUIRED_TREE_SITTER_VERSION: &str = \"{required_series}\""
+        )),
+        "the build script should demand the same tree-sitter {required_series}.x the editor does"
     );
 
     // A pinned version that is fetched without verification is a pin in name
-    // only; the release chain runs this workflow.
+    // only. The flake fetches the CLI by content hash, so the pin is the whole
+    // artifact rather than a version string.
     assert!(
-        workflow.contains("sha256sum --check --strict"),
-        "the CI tree-sitter download should be checksum-verified"
+        flake.contains("hash = \"sha256-"),
+        "the flake should fetch the tree-sitter CLI by content hash"
     );
+
+    // The flake is the single toolchain source: every workflow that builds the
+    // workspace enters it, so none of them can drift onto a host toolchain.
+    for workflow in ["tests.yml", "network.yml", "release.yml"] {
+        let text = std::fs::read_to_string(repo_root().join(".github/workflows").join(workflow))
+            .unwrap_or_else(|_| panic!("{workflow} should exist"));
+        assert!(
+            text.contains("nix develop"),
+            "{workflow} builds the workspace, so it must build inside the flake's shell"
+        );
+        assert!(
+            !text.contains("rustup"),
+            "{workflow} must take its Rust toolchain from the flake, not rustup"
+        );
+    }
 }
 
 #[test]
@@ -194,10 +211,15 @@ fn test_ci_verifies_the_default_branch_and_keeps_network_tests_out_of_the_gate()
         .expect("tests workflow should exist");
     let makefile = std::fs::read_to_string(repo_root().join("Makefile")).expect("Makefile");
 
-    // Releases are cut from main, so main must be gated.
+    // Releases are cut from main, so main must be gated; milestone branches
+    // carry the work long before it merges, so they are gated too.
     assert!(
-        tests_workflow.contains("branches: [\"main\", \"develop\"]"),
-        "tests should run on main as well as develop"
+        tests_workflow.contains("branches: [\"main\", \"develop\", \"v*\"]"),
+        "tests should run on main, develop, and every milestone branch"
+    );
+    assert!(
+        tests_workflow.contains("pull_request: {}"),
+        "tests should run on every pull request"
     );
     assert!(
         tests_workflow.contains("workflow_call"),
@@ -277,7 +299,7 @@ fn test_cli_resolves_std_imports_from_the_bundled_std_root_by_default() {
         .expect("Should write bundled std build fixture");
     fs::write(
         app_root.join("src/main.fol"),
-        "use std: pkg = {\"std\"};\nfun[] main(): int = {\n    return std::fmt::answer();\n};\n",
+        "use std: pkg = {\"std\"};\nfun[] main(): int = {\n    return std::fmt::digit_count(1234567);\n};\n",
     )
     .expect("Should write bundled std import fixture");
 
@@ -576,7 +598,7 @@ fn test_cli_dump_lowered_succeeds_for_std_import_graphs() {
         .expect("Should write the app build fixture");
     fs::write(
         app_root.join("src/main.fol"),
-        "use std: pkg = {\"std\"};\nfun[] main(): int = {\n    return std::fmt::answer();\n};\n",
+        "use std: pkg = {\"std\"};\nfun[] main(): int = {\n    return std::fmt::digit_count(1234567);\n};\n",
     )
     .expect("Should write the std import fixture");
 
@@ -1248,7 +1270,7 @@ fn test_cli_dump_lowered_succeeds_for_intrinsic_echo_calls() {
     fs::write(
         &fixture,
         concat!(
-            "fun[] main(flag: bol): bol = {\n",
+            "pro[] main(flag: bol): bol = {\n",
             "    return .echo(flag);\n",
             "};\n",
         ),
@@ -1354,7 +1376,7 @@ fn test_cli_json_v4_deallocation_boundary_keeps_structured_fields() {
 
     assert!(
         !output.status.success(),
-        "CLI should fail for V4-only explicit deallocation",
+        "CLI should fail for the deleted deallocation placeholder",
     );
 
     let json = parse_cli_json(&output);
@@ -1364,9 +1386,7 @@ fn test_cli_json_v4_deallocation_boundary_keeps_structured_fields() {
     let v4_error = diagnostics.iter().find(|diagnostic| {
         diagnostic["message"]
             .as_str()
-            .map(|message| {
-                message.contains(".de_alloc(...) is a V4/FFI boundary and is not part of V3")
-            })
+            .map(|message| message.contains("unknown dot-root intrinsic '.de_alloc(...)'"))
             .unwrap_or(false)
     });
 
@@ -1380,71 +1400,6 @@ fn test_cli_json_v4_deallocation_boundary_keeps_structured_fields() {
             .is_some(),
         "Expected V4 intrinsic boundary diagnostic to keep a structured location, got: {json}"
     );
-
-    fs::remove_dir_all(&temp_root).ok();
-}
-
-#[test]
-fn test_cli_json_cast_intrinsic_failures_keep_structured_fields() {
-    use std::fs;
-
-    let temp_root = unique_temp_root("cli_json_cast_intrinsic_failures");
-    fs::create_dir_all(&temp_root).expect("Should create temp cast intrinsic failure fixture");
-    let fixture = temp_root.join("main.fol");
-    fs::write(
-        &fixture,
-        concat!(
-            "var text: str = \"label\";\n",
-            "var target: int = 0;\n",
-            "fun[] main(value: int): int = {\n",
-            "    return value as text;\n",
-            "};\n",
-            "fun[] side(value: int): int = {\n",
-            "    return value cast target;\n",
-            "};\n",
-        ),
-    )
-    .expect("Should write cast intrinsic failure fixture");
-
-    let output = run_fol(&[
-        "--json",
-        fixture
-            .to_str()
-            .expect("Temporary cast intrinsic fixture path should be valid UTF-8"),
-    ]);
-
-    assert!(
-        !output.status.success(),
-        "CLI should fail for deferred cast intrinsic surfaces during the V1 milestone",
-    );
-
-    let json = parse_cli_json(&output);
-    let diagnostics = json["diagnostics"]
-        .as_array()
-        .expect("CLI JSON output should expose diagnostics");
-
-    for expected in [
-        "operator 'as' is not yet supported",
-        "operator 'cast' is not yet supported",
-    ] {
-        let diagnostic = diagnostics.iter().find(|diagnostic| {
-            diagnostic["message"]
-                .as_str()
-                .map(|message| message.contains(expected))
-                .unwrap_or(false)
-        });
-
-        assert!(
-            diagnostic.is_some(),
-            "Expected cast intrinsic diagnostic containing '{expected}', got: {json}"
-        );
-        assert!(
-                diagnostic
-                    .and_then(|diagnostic| diagnostic["location"].as_object())
-                    .is_some(),
-                "Expected cast intrinsic diagnostic '{expected}' to keep a structured location, got: {json}"
-            );
-    }
 
     fs::remove_dir_all(&temp_root).ok();
 }
@@ -1936,7 +1891,7 @@ fn test_hardening_round_fixes_build_end_to_end() {
     fs::write(
         temp_root.join("src/main.fol"),
         concat!(
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var values: arr[int, 3] = {1, 2, 3};\n",
             "    .echo(.len(values));\n",
             "    when(true) {\n",
@@ -2305,7 +2260,7 @@ fn test_records_with_container_fields_build_and_run() {
             "    labels: map[str, int]\n",
             "};\n",
             "\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var bag: Bag = { items = {1, 2, 3}, labels = {{\"a\", 1}} };\n",
             "    return std::io::echo_int(.len(bag.items));\n",
             "};\n",
@@ -2357,7 +2312,7 @@ fn test_generic_variadic_routine_call_builds_end_to_end() {
         concat!(
             "use std: pkg = {\"std\"};\n",
             "fun collect(T)(head: T, extras: ... T): T = { return head; };\n",
-            "fun[] main(): int = { return std::io::echo_int(collect(1, 2, 3)); };\n",
+            "pro[] main(): int = { return std::io::echo_int(collect(1, 2, 3)); };\n",
         ),
     )
     .expect("Should write generic variadic source");
@@ -2518,7 +2473,7 @@ fn test_loops_and_fallbacks_compute_correct_runtime_values() {
             "    }\n",
             "};\n",
             "\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var xs: seq[int] = {1, 2, 4};\n",
             "    var total: int = 0;\n",
             "    for (x in xs) {\n",
@@ -2596,7 +2551,7 @@ fn test_statement_position_qualified_calls_resolve_and_run() {
         concat!(
             "use std: pkg = {\"std\"};\n",
             "\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    std::io::echo_int(7);\n",
             "    var shown: int = std::io::echo_int(8);\n",
             "    return 0;\n",
@@ -2698,7 +2653,7 @@ fn test_hardening_round6_generics_and_loops_compute_correct_runtime_values() {
             "    return v;\n",
             "};\n",
             "\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var xs: seq[int] = {1, 2, 4};\n",
             "    var total: int = 0;\n",
             "    for (x in xs) {\n",
@@ -2779,7 +2734,7 @@ fn test_record_defaults_and_positional_init_compute_correct_runtime_values() {
             "    step: int = 2\n",
             "};\n",
             "\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var named: Counter = { total = 3 };\n",
             "    var shown: int = std::io::echo_int(named.total + named.step);\n",
             "    var positional: Counter = { 3, 4 };\n",
@@ -2859,7 +2814,7 @@ fn test_chained_fallbacks_compute_correct_runtime_values() {
             "    }\n",
             "};\n",
             "\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var a: int = parse(1, true) || parse(2, true) || 9;\n",
             "    std::io::echo_int(a);\n",
             "    var b: int = parse(7, false) || parse(2, true) || 9;\n",
@@ -2925,7 +2880,7 @@ fn test_code_run_forwards_program_output() {
         concat!(
             "use std: pkg = {\"std\"};\n",
             "\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var shown: int = std::io::echo_int(987654);\n",
             "    return 0;\n",
             "};\n",
@@ -2983,7 +2938,7 @@ fn test_direct_route_matches_the_workspace_route_on_output_and_std() {
         concat!(
             "use std: pkg = {\"std\"};\n",
             "\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var shown: int = std::io::echo_int(424242);\n",
             "    return 0;\n",
             "};\n",
@@ -3107,7 +3062,7 @@ fn test_default_arguments_survive_package_imports() {
             "    return a + b;\n",
             "};\n",
             "\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    std::io::echo_int(addup(5));\n",
             "    std::io::echo_int(addup(5, 20));\n",
             "    return 0;\n",
@@ -3545,6 +3500,55 @@ fn every_printed_diagnostic_code_can_be_explained() {
             output.status.success(),
             "`code explain {code}` should succeed: stderr=\n{}",
             String::from_utf8_lossy(&output.stderr)
+        );
+    }
+}
+
+#[test]
+fn check_and_build_agree_on_namespace_roots_for_a_nested_artifact_root() {
+    // `check` compiled the member root as one scope while `build` scoped to the
+    // artifact's own directory, so a sibling namespace resolved as `audit::f`
+    // for one command and `src::audit::f` for the other: no matter which you
+    // wrote, one of the two commands rejected your program.
+    let temp_root = unique_temp_root("namespace_root_parity");
+    std::fs::create_dir_all(temp_root.join("src/audit")).expect("Should create namespace dir");
+    std::fs::write(
+        temp_root.join("build.fol"),
+        "pro[] build(): non = {\n    var build = .build();\n    build.meta({ name = \"nsroot\", version = \"0.1.0\" });\n    var graph = build.graph();\n    var app = graph.add_exe({ name = \"nsroot\", root = \"src/main.fol\", fol_model = \"core\" });\n    graph.install(app);\n    return;\n};\n",
+    )
+    .expect("Should write build file");
+    std::fs::write(
+        temp_root.join("src/audit/lib.fol"),
+        "fun[exp] scaled(v: int): int = {\n    return v + 5;\n};\n",
+    )
+    .expect("Should write namespace source");
+
+    for (spelling, should_succeed) in [
+        ("audit::scaled(37)", true),
+        ("src::audit::scaled(37)", false),
+    ] {
+        std::fs::write(
+            temp_root.join("src/main.fol"),
+            format!("fun[] main(): int = {{\n    return {spelling};\n}};\n"),
+        )
+        .expect("Should write entry source");
+
+        let check = run_fol_in_dir(&temp_root, &["code", "check"]);
+        let build = run_fol_in_dir(&temp_root, &["code", "build"]);
+        assert_eq!(
+            check.status.success(),
+            build.status.success(),
+            "check and build must agree about '{spelling}': check={} build={}\ncheck stderr=\n{}\nbuild stderr=\n{}",
+            check.status,
+            build.status,
+            String::from_utf8_lossy(&check.stderr),
+            String::from_utf8_lossy(&build.stderr)
+        );
+        assert_eq!(
+            check.status.success(),
+            should_succeed,
+            "'{spelling}' should {} resolve",
+            if should_succeed { "" } else { "not" }
         );
     }
 }

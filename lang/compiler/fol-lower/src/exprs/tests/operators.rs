@@ -55,7 +55,10 @@ fn comparison_binary_operators_lower_to_binary_op_instructions() {
 }
 
 #[test]
-fn logical_binary_operators_lower_to_binary_op_instructions() {
+fn logical_operators_lower_to_branches_so_the_right_side_can_be_skipped() {
+    // `and`/`or` are not plain binary instructions: lowering both operands into
+    // locals first is what made `false and f()` still call `f`. They lower to a
+    // branch instead, with one local written on each path.
     let workspace =
         lower_fixture_workspace("fun[] main(a: bol, b: bol): bol = {\n    return a and b;\n};\n");
     let routine = workspace
@@ -64,24 +67,31 @@ fn logical_binary_operators_lower_to_binary_op_instructions() {
         .values()
         .find(|r| r.name == "main")
         .expect("should find main routine");
-    let has_and = routine.instructions.iter().any(|instr| {
-        matches!(
+
+    assert!(
+        !routine.instructions.iter().any(|instr| matches!(
             instr.kind,
             LoweredInstrKind::BinaryOp {
                 op: LoweredBinaryOp::And,
                 ..
             }
-        )
-    });
+        )),
+        "`and` must not lower to an eager binary instruction"
+    );
     assert!(
-        has_and,
-        "lowered IR should contain a BinaryOp::And instruction"
+        routine.blocks.iter().any(|block| matches!(
+            block.terminator,
+            Some(crate::LoweredTerminator::Branch { .. })
+        )),
+        "`and` should lower to a branch over its right operand"
     );
 }
 
 #[test]
 fn negation_unary_operator_lowers_to_unary_op_instruction() {
-    let workspace = lower_fixture_workspace("fun[] main(): int = {\n    return -1;\n};\n");
+    let workspace = lower_fixture_workspace(
+        "fun[] main(): int = {\n    var one: int = 1;\n    return -one;\n};\n",
+    );
     let routine = workspace
         .entry_package()
         .routine_decls
@@ -104,6 +114,34 @@ fn negation_unary_operator_lowers_to_unary_op_instruction() {
 }
 
 #[test]
+fn negated_number_literal_lowers_to_one_constant() {
+    let workspace = lower_fixture_workspace("fun[] main(): int = {\n    return -1;\n};\n");
+    let routine = workspace
+        .entry_package()
+        .routine_decls
+        .values()
+        .find(|r| r.name == "main")
+        .expect("should find main routine");
+    assert!(
+        routine.instructions.iter().any(|instr| matches!(
+            instr.kind,
+            LoweredInstrKind::Const(crate::LoweredOperand::Int(-1))
+        )),
+        "-1 should lower to the constant -1"
+    );
+    assert!(
+        !routine.instructions.iter().any(|instr| matches!(
+            instr.kind,
+            LoweredInstrKind::UnaryOp {
+                op: LoweredUnaryOp::Neg,
+                ..
+            }
+        )),
+        "a negated literal should not lower to a UnaryOp::Neg instruction"
+    );
+}
+
+#[test]
 fn boolean_not_unary_operator_lowers_to_unary_op_instruction() {
     let workspace = lower_fixture_workspace("fun[] main(): bol = {\n    return .not(true);\n};\n");
     assert_eq!(workspace.package_count(), 1);
@@ -118,7 +156,7 @@ fn ref_deref_unary_operators_reject_at_typecheck() {
 #[test]
 fn move_only_unique_pointer_deref_lowers_as_consuming() {
     let workspace = lower_fixture_workspace(
-        "fun[] main(): int = {\n\
+        "pro[] main(): int = {\n\
              var seed: int = 7;\n\
              var inner: ptr[int] = [ref]seed;\n\
              var outer: ptr[ptr[int]] = [ref]inner;\n\
@@ -154,7 +192,7 @@ fn borrowed_pointer_deref_lowers_as_observation() {
         "fun[] read(pointer[bor]: ptr[int]): int = {\n\
              return [drf]pointer;\n\
          };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              var seed: int = 7;\n\
              var pointer: ptr[int] = [ref]seed;\n\
              return read([bor]pointer);\n\
@@ -307,7 +345,8 @@ fn ordering_comparison_operators_lower_correctly() {
 }
 
 #[test]
-fn or_and_xor_logical_operators_lower_correctly() {
+fn or_branches_while_xor_stays_a_binary_instruction() {
+    // `xor` needs both operands by definition, so it keeps the eager form.
     let workspace =
         lower_fixture_workspace("fun[] main(a: bol, b: bol): bol = {\n    return a or b;\n};\n");
     let routine = workspace
@@ -316,16 +355,23 @@ fn or_and_xor_logical_operators_lower_correctly() {
         .values()
         .find(|r| r.name == "main")
         .expect("should find main routine");
-    let has_or = routine.instructions.iter().any(|instr| {
-        matches!(
+    assert!(
+        !routine.instructions.iter().any(|instr| matches!(
             instr.kind,
             LoweredInstrKind::BinaryOp {
                 op: LoweredBinaryOp::Or,
                 ..
             }
-        )
-    });
-    assert!(has_or, "lowered IR should contain BinaryOp::Or");
+        )),
+        "`or` must not lower to an eager binary instruction"
+    );
+    assert!(
+        routine.blocks.iter().any(|block| matches!(
+            block.terminator,
+            Some(crate::LoweredTerminator::Branch { .. })
+        )),
+        "`or` should lower to a branch over its right operand"
+    );
 
     let workspace2 =
         lower_fixture_workspace("fun[] main(a: bol, b: bol): bol = {\n    return a xor b;\n};\n");

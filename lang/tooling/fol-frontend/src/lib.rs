@@ -3,7 +3,10 @@
 //! `fol-frontend` will become the canonical command-line/workspace entrypoint
 //! above `fol-package` and the compiler pipeline.
 
+mod abi_package;
+mod abi_tool;
 pub(crate) mod ansi;
+mod bind;
 mod build_route;
 mod clean;
 mod cli;
@@ -21,6 +24,7 @@ mod interop;
 mod output;
 mod pretty;
 mod process;
+mod proof;
 mod result;
 mod roots;
 mod scaffold;
@@ -30,6 +34,9 @@ mod ui;
 mod work;
 mod workspace;
 
+pub use abi_package::abi_package_command;
+pub use abi_tool::{abi_check_command, abi_inspect_command};
+pub use bind::{bind_c_command, default_manifest_path, load_c_import_interfaces};
 pub use build_route::{
     execute_workspace_build_route, plan_workspace_build_route, requested_workspace_step,
     FrontendBuildStep, FrontendBuildWorkflowMode, FrontendMemberBuildRoute,
@@ -221,6 +228,7 @@ pub(crate) fn frontend_config_from_cli(
         Some(FrontendCommand::Code(command)) => match &command.command {
             CodeSubcommand::Build(command) => {
                 config.locked_fetch = command.locked;
+                config.proof_recheck = command.recheck;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
             }
@@ -236,6 +244,7 @@ pub(crate) fn frontend_config_from_cli(
             }
             CodeSubcommand::Check(command) => {
                 config.locked_fetch = command.locked;
+                config.proof_recheck = command.recheck;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
             }
@@ -253,6 +262,9 @@ fn apply_build_option_args(config: &mut FrontendConfig, options: &cli::BuildOpti
     }
     if let Some(optimize) = &options.build_optimize {
         config.build_optimize_override = Some(optimize.clone());
+    }
+    if let Some(sanitize) = &options.sanitize {
+        config.sanitize_override = Some(sanitize.clone());
     }
     let mut overrides = options.build_options.clone();
     // Merge -D shorthand into overrides; -Dtarget=X and -Doptimize=X take precedence
@@ -523,6 +535,26 @@ mod tests {
             Some("release-fast")
         );
         assert_eq!(config.build_option_overrides, vec!["jobs=16".to_string()]);
+    }
+
+    #[test]
+    fn frontend_config_from_cli_keeps_the_sanitizer_list() {
+        let _env = EnvironmentGuard::removed(FRONTEND_ENV_KEYS);
+        for command in ["build", "run", "test"] {
+            let cli = FrontendCli::parse_from([
+                "fol",
+                "code",
+                command,
+                "--sanitize",
+                "address,undefined",
+            ]);
+            let config = frontend_config_from_cli(&cli, None);
+            assert_eq!(
+                config.sanitize_override.as_deref(),
+                Some("address,undefined"),
+                "{command}"
+            );
+        }
     }
 
     #[test]

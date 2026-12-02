@@ -1,4 +1,4 @@
-fun[] main(): int = {
+pro[] main(): int = {
     var value: int = 7;
     var inner: ptr[int] = [ref]value;
     var outer: ptr[ptr[int]] = [ref]inner;

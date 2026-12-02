@@ -1,0 +1,4 @@
+// expect: V1007
+// A ghost body names a path that neither the program nor the prelude declares.
+
+fun[gho] bad(x: big): nat = big::no_such_lemma(x);

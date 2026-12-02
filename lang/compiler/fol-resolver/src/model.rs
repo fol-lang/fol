@@ -69,6 +69,9 @@ pub enum SymbolKind {
     Capture,
     LoopBinder,
     RollingBinder,
+    Theorem,
+    /// `label =>` naming one clause of a `log`.
+    ClauseLabel,
 }
 
 impl SymbolKind {
@@ -87,6 +90,8 @@ impl SymbolKind {
             Self::Standard => "standard",
             Self::GenericParameter => "parameter",
             Self::LoopBinder | Self::RollingBinder => "binding",
+            Self::Theorem => "theorem",
+            Self::ClauseLabel => "clause",
         }
     }
 }
@@ -100,6 +105,95 @@ pub enum ReferenceKind {
     TypeName,
     QualifiedTypeName,
     InquiryTarget,
+}
+
+/// What a foreign routine symbol resolves to on the C side.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignRoutineBinding {
+    /// The import's namespace alias, which names the generated adapter module.
+    pub alias: String,
+    /// The exact provider symbol.
+    pub symbol: String,
+    /// The name FOL calls it, which is also the adapter function's name.
+    pub fol_name: String,
+    /// Whether the provider's callback, if it has one, takes a context.
+    ///
+    /// Carried from the manifest because nothing in the checked signature
+    /// shows it: a context is never a FOL parameter, so a callback with one
+    /// and a callback without one look identical from FOL's side.
+    pub callback_has_context: bool,
+    /// Whether that context is the callback's *last* parameter -- libgit2's
+    /// `f(..., void *payload)` -- rather than its first.
+    pub callback_context_last: bool,
+    /// The record a kept callback's keeper is, when the keeper is storage the
+    /// caller owns rather than a handle -- the context the trampoline takes is
+    /// a pointer to it, and the key the closure is kept under.
+    pub callback_keeper_record: Option<String>,
+    /// Whether the callback's closure is found by its keeper: its first
+    /// argument is a handle of the keeper's domain, forwarded to the closure
+    /// and used as the key. Only meaningful with `callback_kept_by`.
+    pub callback_keeper_context: bool,
+    /// The adapter function that installs the keeper's user data, when the
+    /// kept closure is found through that rather than through a parameter
+    /// of this routine. The call site installs the keeper's own address.
+    pub callback_context_setter: Option<String>,
+    /// The FOL-visible argument position of the handle that keeps the
+    /// callback past the call, or `None` when the closure is lent only for
+    /// the call's duration.
+    pub callback_kept_by: Option<usize>,
+    /// The FOL-visible argument position of the record whose kept callbacks
+    /// this routine releases, when the overlay declared one.
+    pub releases_kept: Option<usize>,
+    /// The FOL-visible argument position of the output buffer whose written
+    /// count comes back through a pointer (`written_buffer`).
+    pub written_arg: Option<usize>,
+}
+
+/// What a foreign type symbol names on the C side.
+///
+/// Only the alias and the domain, because that pair *is* the identity: the C
+/// pointee has no definition to describe, and two providers may both call
+/// their resource `Connection`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignHandleBinding {
+    pub alias: String,
+    pub domain: String,
+    /// Whether a handle of this domain owes a release. A domain nothing
+    /// consumes -- a static object a getter hands back -- is not linear.
+    pub released: bool,
+}
+
+/// A C record mounted as a FOL type.
+///
+/// Unlike a handle domain this one has a definition to describe -- its fields
+/// -- but those live in the import manifest, so this carries only the identity
+/// needed to find them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignRecordBinding {
+    pub alias: String,
+    pub name: String,
+    /// The C declaration order of this record's fields.
+    ///
+    /// Carried because the checked type loses it: `CheckedType::Record` keys
+    /// its fields by name, and the offsets a C struct has are decided by the
+    /// order they were written in. A record mounted from a header is emitted
+    /// with C's layout, so that order has to survive to the backend.
+    pub field_order: Vec<String>,
+    /// The alignment in bytes the C declaration raises the record to, which
+    /// FOL's struct for it must match.
+    pub align: Option<u64>,
+}
+
+/// A C enumerator mounted as a FOL value.
+///
+/// Lowering emits `value` as a literal; its type, the enum's storage scalar,
+/// is the symbol's declared type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForeignConstantBinding {
+    pub alias: String,
+    /// The enumerator as the header spells it.
+    pub name: String,
+    pub value: i128,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -248,12 +342,38 @@ pub struct ResolvedProgram {
     /// providing file-bound isolation. `None` for packages that have no Build source units.
     pub build_stdlib_scope: Option<ScopeId>,
     namespace_scopes: BTreeMap<String, ScopeId>,
+    /// Namespaces synthesized from C import manifests, kept apart from the
+    /// package namespaces above.
+    ///
+    /// A package is named after its directory, so an import aliased the same
+    /// collides with it. One flat map made that a silent loss: whichever wrote
+    /// last owned the name, and the package writes first. Two maps let the
+    /// import answer `alias::` while the package keeps the scope its own
+    /// namespace-scoped declarations are collected into.
+    c_import_scopes: BTreeMap<String, ScopeId>,
     syntax_scopes: BTreeMap<SyntaxNodeId, ScopeId>,
     mounted_package_roots: BTreeMap<String, ScopeId>,
+    /// Routine symbols that are imported C declarations rather than FOL ones.
+    ///
+    /// Recorded here rather than inferred later from the synthetic source-unit
+    /// path, so lowering asks an authoritative question instead of matching a
+    /// string that happens to look distinctive.
+    foreign_routines: BTreeMap<SymbolId, ForeignRoutineBinding>,
+    /// Type symbols that name an imported opaque handle domain.
+    ///
+    /// Kept beside the routines for the same reason: a synthetic type has no
+    /// declaration to read the answer off, and lowering a type reference must
+    /// not have to recognize it by the shape of its source-unit path.
+    foreign_handles: BTreeMap<SymbolId, ForeignHandleBinding>,
+    foreign_records: BTreeMap<SymbolId, ForeignRecordBinding>,
+    foreign_constants: BTreeMap<SymbolId, ForeignConstantBinding>,
     pub source_units: IdTable<SourceUnitId, ResolvedSourceUnit>,
     pub scopes: IdTable<ScopeId, ResolvedScope>,
     pub symbols: IdTable<SymbolId, ResolvedSymbol>,
-    pub references: IdTable<ReferenceId, ResolvedReference>,
+    references: IdTable<ReferenceId, ResolvedReference>,
+    /// Every reference made at a syntax node, so a use site is found without
+    /// scanning the whole table.
+    references_by_syntax: BTreeMap<SyntaxNodeId, Vec<ReferenceId>>,
     pub imports: IdTable<ImportId, ResolvedImport>,
 }
 
@@ -337,13 +457,19 @@ impl ResolvedProgram {
             syntax,
             program_scope,
             build_stdlib_scope: None,
+            c_import_scopes: BTreeMap::new(),
             namespace_scopes,
             syntax_scopes: BTreeMap::new(),
             mounted_package_roots: BTreeMap::new(),
+            foreign_routines: BTreeMap::new(),
+            foreign_handles: BTreeMap::new(),
+            foreign_records: BTreeMap::new(),
+            foreign_constants: BTreeMap::new(),
             source_units,
             scopes,
             symbols: IdTable::new(),
             references: IdTable::new(),
+            references_by_syntax: BTreeMap::new(),
             imports: IdTable::new(),
         }
     }
@@ -422,6 +548,104 @@ impl ResolvedProgram {
         self.namespace_scopes.get(namespace).copied()
     }
 
+    /// Register a namespace built without parsing FOL source.
+    ///
+    /// The only caller is the C-import synthesizer: section 4.13 mounts a
+    /// foreign surface as an ordinary namespace, and it has no source units to
+    /// derive one from.
+    pub(crate) fn register_namespace_scope(&mut self, namespace: String, scope_id: ScopeId) {
+        // The package keeps any name it already owns; the import is reachable
+        // through `c_import_scope`, which `use ...: pkg` consults first.
+        self.namespace_scopes
+            .entry(namespace.clone())
+            .or_insert(scope_id);
+        self.c_import_scopes.insert(namespace, scope_id);
+    }
+
+    /// The namespace a C import alias mounts, if one did.
+    pub fn c_import_scope(&self, alias: &str) -> Option<ScopeId> {
+        self.c_import_scopes.get(alias).copied()
+    }
+
+    /// Whether a scope is a mounted C-import namespace. An imported record is
+    /// declared in one, and its fields have no FOL literal for a caller to
+    /// write -- an opaque pointer, a large char array -- so a partial
+    /// initializer defaults the rest rather than requiring them.
+    pub fn is_c_import_scope(&self, scope_id: ScopeId) -> bool {
+        self.c_import_scopes
+            .values()
+            .any(|scope| *scope == scope_id)
+    }
+
+    pub(crate) fn register_foreign_routine(
+        &mut self,
+        symbol_id: SymbolId,
+        binding: ForeignRoutineBinding,
+    ) {
+        self.foreign_routines.insert(symbol_id, binding);
+    }
+
+    /// What this routine symbol resolves to on the C side, if anything.
+    ///
+    /// `None` for every ordinary FOL routine, which is what lets lowering ask
+    /// the question without knowing whether any import exists.
+    pub fn foreign_routine(&self, symbol_id: SymbolId) -> Option<&ForeignRoutineBinding> {
+        self.foreign_routines.get(&symbol_id)
+    }
+
+    pub(crate) fn register_foreign_handle(
+        &mut self,
+        symbol_id: SymbolId,
+        binding: ForeignHandleBinding,
+    ) {
+        self.foreign_handles.insert(symbol_id, binding);
+    }
+
+    /// The handle domain this type symbol names, if it names one.
+    pub fn foreign_handle(&self, symbol_id: SymbolId) -> Option<&ForeignHandleBinding> {
+        self.foreign_handles.get(&symbol_id)
+    }
+
+    pub(crate) fn register_foreign_record(
+        &mut self,
+        symbol_id: SymbolId,
+        binding: ForeignRecordBinding,
+    ) {
+        self.foreign_records.insert(symbol_id, binding);
+    }
+
+    /// The C record this type symbol names, if it names one.
+    pub fn foreign_record(&self, symbol_id: SymbolId) -> Option<&ForeignRecordBinding> {
+        self.foreign_records.get(&symbol_id)
+    }
+
+    /// Every mounted C record, as (symbol, binding).
+    pub fn foreign_records(&self) -> impl Iterator<Item = (SymbolId, &ForeignRecordBinding)> {
+        self.foreign_records
+            .iter()
+            .map(|(id, binding)| (*id, binding))
+    }
+
+    pub(crate) fn register_foreign_constant(
+        &mut self,
+        symbol_id: SymbolId,
+        binding: ForeignConstantBinding,
+    ) {
+        self.foreign_constants.insert(symbol_id, binding);
+    }
+
+    /// The C enumerator this value symbol names, if it names one.
+    pub fn foreign_constant(&self, symbol_id: SymbolId) -> Option<&ForeignConstantBinding> {
+        self.foreign_constants.get(&symbol_id)
+    }
+
+    /// Every mounted C enumerator, as (symbol, binding).
+    pub fn foreign_constants(&self) -> impl Iterator<Item = (SymbolId, &ForeignConstantBinding)> {
+        self.foreign_constants
+            .iter()
+            .map(|(id, binding)| (*id, binding))
+    }
+
     pub fn scope_for_syntax(&self, syntax_id: SyntaxNodeId) -> Option<ScopeId> {
         self.syntax_scopes.get(&syntax_id).copied()
     }
@@ -432,6 +656,52 @@ impl ResolvedProgram {
 
     pub fn reference(&self, id: ReferenceId) -> Option<&ResolvedReference> {
         self.references.get(id)
+    }
+
+    /// Records a reference, assigning its id and indexing its syntax node.
+    pub fn push_reference(&mut self, reference: ResolvedReference) -> ReferenceId {
+        let syntax_id = reference.syntax_id;
+        let reference_id = self.references.push(reference);
+        if let Some(reference) = self.references.get_mut(reference_id) {
+            reference.id = reference_id;
+        }
+        if let Some(syntax_id) = syntax_id {
+            self.references_by_syntax
+                .entry(syntax_id)
+                .or_default()
+                .push(reference_id);
+        }
+        reference_id
+    }
+
+    /// Every reference made at `syntax_id`, in the order they were recorded.
+    pub fn references_at(
+        &self,
+        syntax_id: SyntaxNodeId,
+    ) -> impl Iterator<Item = &ResolvedReference> + '_ {
+        self.references_by_syntax
+            .get(&syntax_id)
+            .into_iter()
+            .flatten()
+            .filter_map(|reference_id| self.references.get(*reference_id))
+    }
+
+    /// The first reference of `kind` made at `syntax_id`.
+    pub fn reference_at(
+        &self,
+        syntax_id: SyntaxNodeId,
+        kind: ReferenceKind,
+    ) -> Option<&ResolvedReference> {
+        self.references_at(syntax_id)
+            .find(|reference| reference.kind == kind)
+    }
+
+    pub fn reference_count(&self) -> usize {
+        self.references.len()
+    }
+
+    pub fn references_with_ids(&self) -> impl Iterator<Item = (ReferenceId, &ResolvedReference)> {
+        self.references.iter_with_ids()
     }
 
     pub fn import(&self, id: ImportId) -> Option<&ResolvedImport> {
@@ -521,12 +791,12 @@ impl ResolvedProgram {
             return Ok(scope_id);
         }
 
-        let root_name = loaded.identity.display_name.clone();
-        if let Some(existing_scope) = self.namespace_scopes.get(&root_name).copied() {
-            self.mounted_package_roots
-                .insert(loaded.identity.canonical_root.clone(), existing_scope);
-            return Ok(existing_scope);
-        }
+        let name = &loaded.identity.display_name;
+        let root_name = if self.namespace_scopes.contains_key(name) {
+            format!("$mount{}:{name}", self.scopes.len())
+        } else {
+            name.clone()
+        };
 
         let source_unit_id = self.source_units.push(ResolvedSourceUnit {
             id: SourceUnitId(0),

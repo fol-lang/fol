@@ -1,8 +1,12 @@
 pro[] build(): non = {
-    var graph = .graph();
+    var build = .build();
+    build.meta({ name = "logger", version = "0.1.0" });
+    build.add_dep({ alias = "std", source = "internal", target = "standard" });
+    var graph = build.graph();
     var lib = graph.add_static_lib({
         name = "logger",
         root = "src/lib.fol",
     });
     graph.install(lib);
+    return;
 };

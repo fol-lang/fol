@@ -15,7 +15,7 @@ use super::helpers::{
 };
 use crate::{
     control::{LoweredBinaryOp, LoweredInstrKind, LoweredUnaryOp},
-    ids::LoweredTypeId,
+    ids::{LoweredBlockId, LoweredLocalId, LoweredTypeId},
     types::{LoweredRoutineType, LoweredType},
     LoweredBlock, LoweredLocal, LoweredRoutine, LoweringError, LoweringErrorKind,
 };
@@ -47,11 +47,7 @@ pub(crate) fn channel_binding_local(
     let symbol = typed_package
         .program
         .resolved()
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(*syntax_id) && reference.kind == ReferenceKind::Identifier
-        })
+        .reference_at(*syntax_id, ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved)
         .ok_or_else(|| {
             LoweringError::with_kind(
@@ -384,9 +380,14 @@ pub(crate) fn lower_expression_expected(
     expected_type: Option<LoweredTypeId>,
     node: &AstNode,
 ) -> Result<LoweredValue, LoweringError> {
-    if let Some(borrowed) =
-        lower_direct_borrow_reference(typed_package, type_table, cursor, expected_type, node)?
-    {
+    if let Some(borrowed) = lower_direct_borrow_reference(
+        typed_package,
+        type_table,
+        decl_index,
+        cursor,
+        expected_type,
+        node,
+    )? {
         return Ok(borrowed);
     }
     if let Some(sender) =
@@ -447,11 +448,7 @@ fn lower_direct_channel_sender(
     let source = typed_package
         .program
         .resolved()
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(*syntax_id) && reference.kind == ReferenceKind::Identifier
-        })
+        .reference_at(*syntax_id, ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved)
         .and_then(|symbol| cursor.routine.local_symbols.get(&symbol).copied());
     let Some(source) = source else {
@@ -489,6 +486,7 @@ fn lower_direct_channel_sender(
 fn lower_direct_borrow_reference(
     typed_package: &fol_typecheck::TypedPackage,
     type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
     cursor: &mut RoutineCursor<'_>,
     expected_type: Option<LoweredTypeId>,
     node: &AstNode,
@@ -499,36 +497,13 @@ fn lower_direct_borrow_reference(
     let Some(crate::LoweredType::Borrowed { mutable, .. }) = type_table.get(expected_type) else {
         return Ok(None);
     };
-    let source = match node {
-        AstNode::UnaryOp {
-            op: fol_parser::ast::UnaryOperator::BorrowFrom,
-            operand,
-        } => operand.as_ref(),
-        // The canonical `[bor]owner` / `[mut, bor]owner` operation constructs a
-        // borrow from its owner operand, exactly like the legacy `#owner`.
-        AstNode::OwnershipOp {
-            options, operand, ..
-        } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => operand.as_ref(),
-        other => other,
-    };
-    let AstNode::Identifier {
-        syntax_id: Some(syntax_id),
-        ..
-    } = source
-    else {
-        return Ok(None);
-    };
-    let symbol = typed_package
-        .program
-        .resolved()
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(*syntax_id) && reference.kind == ReferenceKind::Identifier
-        })
-        .and_then(|reference| reference.resolved);
-    let Some(owner) = symbol.and_then(|symbol| cursor.routine.local_symbols.get(&symbol).copied())
-    else {
+    let Some((owner, fields)) = local_field_place(
+        typed_package,
+        type_table,
+        decl_index,
+        cursor,
+        borrow_operand(node),
+    ) else {
         return Ok(None);
     };
     let result_local = cursor.allocate_local(expected_type, None);
@@ -537,6 +512,7 @@ fn lower_direct_borrow_reference(
         LoweredInstrKind::ConstructBorrow {
             type_id: expected_type,
             owner,
+            fields,
             mutable: *mutable,
         },
     )?;
@@ -594,8 +570,24 @@ fn lower_expression_observed_inner(
     let lowered = match node {
         AstNode::Literal(Literal::Nil) => lower_nil_literal(type_table, cursor, expected_type),
         AstNode::Literal(literal) => {
-            let type_id =
-                literal_type_id(typed_package, checked_type_map, literal).ok_or_else(|| {
+            // A numeric literal takes the width it is being stored at, the same
+            // rule typecheck applied. `AstNode::Literal` carries no syntax id,
+            // so the expected type is the only channel that reaches here — and
+            // it is the one typecheck used too.
+            let narrowed = match literal {
+                Literal::Integer(_) | Literal::Float(_) => expected_type.filter(|expected| {
+                    matches!(
+                        type_table.get(*expected),
+                        Some(crate::LoweredType::Builtin(
+                            crate::LoweredBuiltinType::Int(_) | crate::LoweredBuiltinType::Float(_)
+                        ))
+                    )
+                }),
+                _ => None,
+            };
+            let type_id = narrowed
+                .or_else(|| literal_type_id(typed_package, checked_type_map, literal))
+                .ok_or_else(|| {
                     LoweringError::with_kind(
                         LoweringErrorKind::InvalidInput,
                         "literal expression does not retain a lowering-owned type",
@@ -725,6 +717,7 @@ fn lower_expression_observed_inner(
             source_unit_id,
             scope_id,
             LoweredUnaryOp::Neg,
+            expected_type,
             operand,
         ),
         AstNode::UnaryOp {
@@ -740,6 +733,7 @@ fn lower_expression_observed_inner(
             source_unit_id,
             scope_id,
             LoweredUnaryOp::Not,
+            None,
             operand,
         ),
         AstNode::UnaryOp {
@@ -905,6 +899,27 @@ fn lower_expression_observed_inner(
             left,
             right,
         ),
+        // `and`/`or` decide whether the right side runs at all, so they cannot
+        // be lowered as a plain binary instruction: that evaluates both operands
+        // into locals first, and any call on the right happens even when the
+        // left already settled the answer.
+        AstNode::BinaryOp {
+            op: op @ (fol_parser::ast::BinaryOperator::And | fol_parser::ast::BinaryOperator::Or),
+            left,
+            right,
+        } => lower_short_circuit_expression(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            matches!(op, fol_parser::ast::BinaryOperator::And),
+            left,
+            right,
+        ),
         AstNode::BinaryOp { op, left, right } => {
             let lowered_op = match op {
                 fol_parser::ast::BinaryOperator::Add => LoweredBinaryOp::Add,
@@ -981,6 +996,24 @@ fn lower_expression_observed_inner(
             elements,
         ),
         AstNode::Assignment { target, value } => {
+            // An element store needs the index lowered and the value lowered
+            // against the ELEMENT type, neither of which the identifier/field
+            // path below can express, so it branches out here.
+            if let AstNode::IndexAccess { container, index } = target.as_ref() {
+                return super::helpers::lower_index_assignment_target(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    source_unit_id,
+                    scope_id,
+                    container,
+                    index,
+                    value,
+                );
+            }
             let target_symbol = match target.as_ref() {
                 AstNode::Identifier { syntax_id, name } => Some(resolve_reference_symbol(
                     typed_package,
@@ -996,7 +1029,7 @@ fn lower_expression_observed_inner(
                 )?),
                 _ => None,
             };
-            let target_type = target_symbol.and_then(|symbol| {
+            let binding_type = target_symbol.and_then(|symbol| {
                 cursor
                     .routine
                     .local_symbols
@@ -1011,6 +1044,19 @@ fn lower_expression_observed_inner(
                             .and_then(|checked| checked_type_map.get(&checked).copied())
                     })
             });
+            let target_type = match target.as_ref() {
+                AstNode::FieldAccess { object, field } => {
+                    direct_local_identifier_value(typed_package, cursor, object).and_then(|base| {
+                        super::containers::field_access_type(
+                            type_table,
+                            decl_index,
+                            base.type_id,
+                            field,
+                        )
+                    })
+                }
+                _ => binding_type,
+            };
             let lowered_value = lower_expression_expected(
                 typed_package,
                 type_table,
@@ -1108,6 +1154,33 @@ fn lower_expression_observed_inner(
             method,
             args,
         } => {
+            match super::helpers::lower_container_method_call(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                *syntax_id,
+                object,
+                method,
+                args,
+            )? {
+                super::helpers::ContainerCallOutcome::Value(value) => return Ok(value),
+                super::helpers::ContainerCallOutcome::Statement => {
+                    return Err(LoweringError::with_kind(
+                        LoweringErrorKind::InvalidInput,
+                        format!("'.{method}' yields no value and cannot be used as one"),
+                    ))
+                }
+                super::helpers::ContainerCallOutcome::NotContainer => {}
+            }
+            // The callee is only known after the object is lowered, so the
+            // object's value is computed before anyone can say whether it is
+            // needed. Remember where it starts in case it is not.
+            let receiver_mark = cursor.instruction_mark();
             let receiver = lower_expression(
                 typed_package,
                 type_table,
@@ -1207,42 +1280,20 @@ fn lower_expression_observed_inner(
                     )
                 })?
                 .to_vec();
-            // An ownership-annotated receiver (`fun (Type[bor])m()` /
-            // `pro (Type[mut, bor])m()`) auto-borrows the object (V3_MEM §4.2/
-            // §8.3). The borrow must reference the object's PLACE (its binding
-            // local), not a lowered value copy, so a `[mut, bor]` receiver's
-            // mutations reach the original binding.
-            let mut lowered_args = if callee_has_receiver {
-                let receiver_arg = match param_types
-                    .first()
-                    .and_then(|type_id| type_table.get(*type_id))
-                {
-                    Some(crate::LoweredType::Borrowed { mutable, .. }) => {
-                        let borrow_type = param_types[0];
-                        let mutable = *mutable;
-                        let owner = direct_local_identifier_value(
-                            typed_package,
-                            cursor,
-                            method_receiver_place(object),
-                        )
-                        .map(|value| value.local_id)
-                        .unwrap_or(receiver.local_id);
-                        let borrow_local = cursor.allocate_local(borrow_type, None);
-                        cursor.push_instr(
-                            Some(borrow_local),
-                            LoweredInstrKind::ConstructBorrow {
-                                type_id: borrow_type,
-                                owner,
-                                mutable,
-                            },
-                        )?;
-                        borrow_local
-                    }
-                    _ => receiver.local_id,
-                };
-                vec![receiver_arg]
+            let (mut lowered_args, deferred_receiver_borrow) = if callee_has_receiver {
+                let (receiver_arg, deferred) = lower_method_receiver(
+                    typed_package,
+                    type_table,
+                    decl_index,
+                    cursor,
+                    receiver_mark,
+                    object,
+                    receiver.local_id,
+                    param_types.first().copied(),
+                )?;
+                (vec![receiver_arg], deferred)
             } else {
-                Vec::new()
+                (Vec::new(), None)
             };
             let param_names = decl_index
                 .routine_param_names(&callee_identity, callee)
@@ -1340,6 +1391,9 @@ fn lower_expression_observed_inner(
                     })
                     .collect::<Result<Vec<_>, _>>()?,
             );
+            if let Some((borrow_local, instruction)) = deferred_receiver_borrow {
+                cursor.push_instr(Some(borrow_local), instruction)?;
+            }
             let result_local = cursor.allocate_local(result_type, None);
             cursor.push_instr(
                 Some(result_local),
@@ -1504,12 +1558,7 @@ fn lower_expression_observed_inner(
                 typed_package
                     .program
                     .resolved()
-                    .references
-                    .iter()
-                    .find(|reference| {
-                        reference.syntax_id == Some(syntax_id)
-                            && reference.kind == ReferenceKind::Identifier
-                    })
+                    .reference_at(syntax_id, ReferenceKind::Identifier)
             else {
                 return Err(LoweringError::with_kind(
                     LoweringErrorKind::InvalidInput,
@@ -1544,6 +1593,12 @@ fn lower_expression_observed_inner(
                     format!("identifier '{name}' does not retain a lowered reference type"),
                 )
             })?;
+            if let Some(constant) = typed_package.program.resolved().foreign_constant(symbol_id) {
+                return cursor.lower_constant(
+                    crate::control::LoweredOperand::Int(constant.value),
+                    result_type,
+                );
+            }
             cursor.lower_identifier_reference(
                 current_identity,
                 decl_index,
@@ -1566,12 +1621,7 @@ fn lower_expression_observed_inner(
                 typed_package
                     .program
                     .resolved()
-                    .references
-                    .iter()
-                    .find(|reference| {
-                        reference.syntax_id == Some(syntax_id)
-                            && reference.kind == ReferenceKind::QualifiedIdentifier
-                    })
+                    .reference_at(syntax_id, ReferenceKind::QualifiedIdentifier)
             else {
                 return Err(LoweringError::with_kind(
                     LoweringErrorKind::InvalidInput,
@@ -1621,6 +1671,13 @@ fn lower_expression_observed_inner(
                     ),
                 )
             })?;
+            // A C enumerator is its value, written where it is read.
+            if let Some(constant) = typed_package.program.resolved().foreign_constant(symbol_id) {
+                return cursor.lower_constant(
+                    crate::control::LoweredOperand::Int(constant.value),
+                    result_type,
+                );
+            }
             cursor.lower_identifier_reference(
                 current_identity,
                 decl_index,
@@ -1670,15 +1727,6 @@ fn lower_expression_observed_inner(
             error_type,
             body,
             ..
-        }
-        | AstNode::AnonymousLog {
-            syntax_id,
-            captures,
-            params,
-            return_type,
-            error_type,
-            body,
-            ..
         } => lower_anonymous_routine(
             typed_package,
             type_table,
@@ -1700,10 +1748,6 @@ fn lower_expression_observed_inner(
         AstNode::TemplateCall { .. } => Err(LoweringError::with_kind(
             LoweringErrorKind::Unsupported,
             "template call lowering is not yet implemented",
-        )),
-        AstNode::AvailabilityAccess { .. } => Err(LoweringError::with_kind(
-            LoweringErrorKind::Unsupported,
-            "availability access lowering is not yet implemented",
         )),
         AstNode::SliceAccess {
             container,
@@ -1839,7 +1883,7 @@ fn lower_expression_observed_inner(
         }
         AstNode::AsyncStage | AstNode::AwaitStage | AstNode::Spawn { .. } | AstNode::Select { .. } => Err(LoweringError::with_kind(
             LoweringErrorKind::Unsupported,
-            "V3 concurrency form reached expression lowering outside its supported pipe or statement position",
+            "a concurrency form reached expression lowering outside its supported pipe or statement position",
         )),
         AstNode::Rolling { .. } => Err(LoweringError::with_kind(
             LoweringErrorKind::Unsupported,
@@ -1895,9 +1939,13 @@ fn lower_expression_observed_inner(
             LoweringErrorKind::InvalidInput,
             "named arguments and unpacks should be consumed by call-site lowering",
         )),
-        AstNode::PatternWildcard | AstNode::PatternCapture { .. } => Err(LoweringError::with_kind(
-            LoweringErrorKind::InvalidInput,
-            "pattern elements should be consumed by pattern matching lowering",
+        // Proof-only and logicals surface, rejected before lowering
+        AstNode::Quantified { .. }
+        | AstNode::Connective { .. }
+        | AstNode::Pattern(_)
+        | AstNode::Wildcard { .. } => Err(LoweringError::with_kind(
+            LoweringErrorKind::Unsupported,
+            "propositions, constructor patterns, and '_' arguments are not lowered",
         )),
         // Statement nodes in expression position
         AstNode::Return { .. } => Err(LoweringError::with_kind(
@@ -1922,6 +1970,7 @@ fn lower_expression_observed_inner(
         | AstNode::FunDecl { .. }
         | AstNode::ProDecl { .. }
         | AstNode::LogDecl { .. }
+        | AstNode::ThmDecl { .. }
         | AstNode::TypeDecl { .. }
         | AstNode::UseDecl { .. }
         | AstNode::AliasDecl { .. }
@@ -1938,20 +1987,101 @@ fn lower_expression_observed_inner(
     apply_expected_shell_wrap(type_table, cursor, expected_type, lowered)
 }
 
-/// Peel an explicit ownership-borrow receiver (`[bor]x` / `[mut, bor]x`, which
-/// the parser rebases from `[op]x.method()`) to the inner place expression, so a
-/// method call's receiver auto-borrow binds the original binding's PLACE and not
-/// a copy of the borrow value — otherwise `[mut, bor]x.method()` mutations would
-/// be lost. `Commented` wrappers are peeled too; a plain receiver is unchanged.
-pub(crate) fn method_receiver_place(node: &AstNode) -> &AstNode {
+fn borrow_operand(node: &AstNode) -> &AstNode {
     match node {
-        AstNode::Commented { node, .. } => method_receiver_place(node),
+        AstNode::Commented { node, .. } => borrow_operand(node),
         AstNode::OwnershipOp {
             options, operand, ..
-        } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => {
-            method_receiver_place(operand)
-        }
+        } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => borrow_operand(operand),
         other => other,
+    }
+}
+
+fn local_field_place(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &RoutineCursor<'_>,
+    mut node: &AstNode,
+) -> Option<(LoweredLocalId, Vec<String>)> {
+    let mut fields = Vec::new();
+    loop {
+        match node {
+            AstNode::Commented { node: inner, .. } => node = inner,
+            AstNode::FieldAccess { object, field } => {
+                fields.push(field.clone());
+                node = object;
+            }
+            _ => break,
+        }
+    }
+    let owner = direct_local_identifier_value(typed_package, cursor, node)?;
+    fields.reverse();
+    let mut shape = owner.type_id;
+    for field in &fields {
+        while let Some(LoweredType::Owned { inner } | LoweredType::Borrowed { inner, .. }) =
+            type_table.get(shape)
+        {
+            shape = *inner;
+        }
+        shape = match type_table.get(shape)? {
+            LoweredType::Named {
+                package, symbol, ..
+            } => decl_index.record_field(package, *symbol, field)?,
+            LoweredType::Record { .. } | LoweredType::ForeignRecord { .. } => {
+                field_access_type(type_table, decl_index, shape, field)?
+            }
+            _ => return None,
+        };
+    }
+    Some((owner.local_id, fields))
+}
+
+type ReceiverArgument = (LoweredLocalId, Option<(LoweredLocalId, LoweredInstrKind)>);
+
+/// Borrow a receiver place; delay mutable loans until after argument lowering.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lower_method_receiver(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    mark: (LoweredBlockId, usize),
+    object: &AstNode,
+    value: LoweredLocalId,
+    parameter: Option<LoweredTypeId>,
+) -> Result<ReceiverArgument, LoweringError> {
+    let Some(type_id) = parameter else {
+        return Ok((value, None));
+    };
+    let Some(LoweredType::Borrowed { mutable, .. }) = type_table.get(type_id) else {
+        return Ok((value, None));
+    };
+    let place = local_field_place(
+        typed_package,
+        type_table,
+        decl_index,
+        cursor,
+        borrow_operand(object),
+    );
+    let (owner, fields) = if let Some(place) = place {
+        cursor.discard_instructions_after(mark);
+        place
+    } else {
+        (value, Vec::new())
+    };
+    let local = cursor.allocate_local(type_id, None);
+    let instruction = LoweredInstrKind::ConstructBorrow {
+        type_id,
+        owner,
+        fields,
+        mutable: *mutable,
+    };
+    if *mutable {
+        Ok((local, Some((local, instruction))))
+    } else {
+        cursor.push_instr(Some(local), instruction)?;
+        Ok((local, None))
     }
 }
 
@@ -1974,11 +2104,7 @@ pub(crate) fn direct_local_identifier_value(
     let symbol = typed_package
         .program
         .resolved()
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(*syntax_id) && reference.kind == ReferenceKind::Identifier
-        })?
+        .reference_at(*syntax_id, ReferenceKind::Identifier)?
         .resolved?;
     let local_id = cursor.routine.local_symbols.get(&symbol).copied()?;
     let type_id = cursor.routine.locals.get(local_id)?.type_id?;
@@ -2017,14 +2143,6 @@ pub(crate) fn pre_intern_anonymous_capture_signatures(
             ..
         }
         | AstNode::AnonymousPro {
-            syntax_id,
-            captures,
-            params,
-            return_type,
-            error_type,
-            ..
-        }
-        | AstNode::AnonymousLog {
             syntax_id,
             captures,
             params,
@@ -2120,7 +2238,11 @@ pub(crate) fn pre_intern_anonymous_capture_signatures(
         if source_unit.kind == fol_parser::ast::ParsedSourceUnitKind::Build {
             continue;
         }
-        for item in &source_unit.items {
+        for item in source_unit
+            .items
+            .iter()
+            .filter(|item| !item.node.is_erased_declaration())
+        {
             visit(
                 typed_package,
                 type_table,
@@ -2138,11 +2260,42 @@ fn resolve_fol_type_to_lowered(
     fol_type: &FolType,
 ) -> Result<LoweredTypeId, LoweringError> {
     let builtins = typed_package.program.builtin_types();
+    let table = typed_package.program.type_table();
+    // The declared width, not the default one. Reading `int[32]` as `int` was a
+    // real defect: an anonymous routine's signature came out at the default
+    // width while its body used the declared one, so the emitted Rust did not
+    // compile. `find` rather than `intern`, because a width nothing was checked
+    // against is not a type this program has.
     let checked_id = match fol_type {
-        FolType::Int { .. } => builtins.int,
-        FolType::Float { .. } => builtins.float,
+        FolType::Int { size, signed } => {
+            let width = fol_typecheck::int_width_of(size.as_ref(), *signed);
+            table
+                .find(&fol_typecheck::CheckedType::Builtin(
+                    fol_typecheck::BuiltinType::Int(width),
+                ))
+                .unwrap_or(builtins.int)
+        }
+        FolType::Float { size } => {
+            let width = fol_typecheck::float_width_of(size.as_ref());
+            table
+                .find(&fol_typecheck::CheckedType::Builtin(
+                    fol_typecheck::BuiltinType::Float(width),
+                ))
+                .unwrap_or(builtins.float)
+        }
         FolType::Bool => builtins.bool_,
-        FolType::Char { .. } => builtins.char_,
+        FolType::Char { encoding } => {
+            let encoding = match encoding {
+                fol_parser::ast::CharEncoding::Utf8 => fol_types::CharEncoding::Utf8,
+                fol_parser::ast::CharEncoding::Utf16 => fol_types::CharEncoding::Utf16,
+                fol_parser::ast::CharEncoding::Utf32 => fol_types::CharEncoding::Utf32,
+            };
+            table
+                .find(&fol_typecheck::CheckedType::Builtin(
+                    fol_typecheck::BuiltinType::Char(encoding),
+                ))
+                .unwrap_or(builtins.char_)
+        }
         ty if ty.is_builtin_str() => builtins.str_,
         FolType::Never => builtins.never,
         FolType::Named { name, syntax_id } => {
@@ -2155,9 +2308,16 @@ fn resolve_fol_type_to_lowered(
             let reference = typed_package
                 .program
                 .resolved()
-                .references
-                .iter()
-                .find(|r| r.syntax_id == Some(syntax_id) && r.kind == ReferenceKind::TypeName)
+                .references_at(syntax_id)
+                // A qualified spelling inside a `Named` type -- what a
+                // borrowed annotation carries -- is recorded under the
+                // qualified kind by the resolver.
+                .find(|r| {
+                    matches!(
+                        r.kind,
+                        ReferenceKind::TypeName | ReferenceKind::QualifiedTypeName
+                    )
+                })
                 .ok_or_else(|| {
                     LoweringError::with_kind(
                         LoweringErrorKind::InvalidInput,
@@ -2179,15 +2339,31 @@ fn resolve_fol_type_to_lowered(
                         format!("type annotation '{name}' lost its typed symbol"),
                     )
                 })?;
-            return typed_symbol
-                .declared_type
-                .and_then(|id| checked_type_map.get(&id).copied())
-                .ok_or_else(|| {
-                    LoweringError::with_kind(
-                        LoweringErrorKind::InvalidInput,
-                        format!("type annotation '{name}' does not map to a lowered type"),
-                    )
-                });
+            // Through the `Declared` node, so a named record resolves to the
+            // same lowered type here as everywhere else.
+            return crate::types::declared_node_lowered_type(
+                &typed_package.program,
+                checked_type_map,
+                symbol_id,
+            )
+            .or_else(|| {
+                typed_symbol
+                    .declared_type
+                    .and_then(|id| checked_type_map.get(&id).copied())
+            })
+            .or_else(|| {
+                crate::types::foreign_handle_lowered_type(
+                    &typed_package.program,
+                    checked_type_map,
+                    symbol_id,
+                )
+            })
+            .ok_or_else(|| {
+                LoweringError::with_kind(
+                    LoweringErrorKind::InvalidInput,
+                    format!("type annotation '{name}' does not map to a lowered type"),
+                )
+            });
         }
         FolType::QualifiedNamed { path } => {
             let syntax_id = path.syntax_id().ok_or_else(|| {
@@ -2202,11 +2378,7 @@ fn resolve_fol_type_to_lowered(
             let reference = typed_package
                 .program
                 .resolved()
-                .references
-                .iter()
-                .find(|r| {
-                    r.syntax_id == Some(syntax_id) && r.kind == ReferenceKind::QualifiedTypeName
-                })
+                .reference_at(syntax_id, ReferenceKind::QualifiedTypeName)
                 .ok_or_else(|| {
                     LoweringError::with_kind(
                         LoweringErrorKind::InvalidInput,
@@ -2234,16 +2406,77 @@ fn resolve_fol_type_to_lowered(
                         format!("qualified type '{}' lost its typed symbol", path.joined()),
                     )
                 })?;
-            return typed_symbol
-                .declared_type
-                .and_then(|id| checked_type_map.get(&id).copied())
+            // Through the `Declared` node, so a named record resolves to the
+            // same lowered type here as everywhere else.
+            return crate::types::declared_node_lowered_type(
+                &typed_package.program,
+                checked_type_map,
+                symbol_id,
+            )
+            .or_else(|| {
+                typed_symbol
+                    .declared_type
+                    .and_then(|id| checked_type_map.get(&id).copied())
+            })
+            .or_else(|| {
+                crate::types::foreign_handle_lowered_type(
+                    &typed_package.program,
+                    checked_type_map,
+                    symbol_id,
+                )
+            })
+            .ok_or_else(|| {
+                LoweringError::with_kind(
+                    LoweringErrorKind::InvalidInput,
+                    format!(
+                        "qualified type '{}' does not map to a lowered type",
+                        path.joined()
+                    ),
+                )
+            });
+        }
+        // A loan: the checked table already holds the borrowed type the
+        // signature was checked against, and it is found by what it lends.
+        FolType::Borrowed { inner, mutable, .. } => {
+            let inner = resolve_fol_type_to_lowered(typed_package, checked_type_map, inner)?;
+            return checked_type_map
+                .iter()
+                .find(|(checked, _)| {
+                    matches!(
+                        table.get(**checked),
+                        Some(fol_typecheck::CheckedType::Borrowed {
+                            inner: lent,
+                            mutable: lent_mutably,
+                        }) if checked_type_map.get(lent) == Some(&inner)
+                            && *lent_mutably == *mutable
+                    )
+                })
+                .map(|(_, lowered)| *lowered)
                 .ok_or_else(|| {
                     LoweringError::with_kind(
                         LoweringErrorKind::InvalidInput,
-                        format!(
-                            "qualified type '{}' does not map to a lowered type",
-                            path.joined()
-                        ),
+                        "a borrowed annotation in an anonymous routine does not map to a checked loan",
+                    )
+                });
+        }
+        // A vector, found the same way a loan is: by its element.
+        FolType::Vector { element_type } => {
+            let element =
+                resolve_fol_type_to_lowered(typed_package, checked_type_map, element_type)?;
+            return checked_type_map
+                .iter()
+                .find(|(checked, _)| {
+                    matches!(
+                        table.get(**checked),
+                        Some(fol_typecheck::CheckedType::Vector { element_type: held })
+                            if checked_type_map.get(held) == Some(&element)
+                    )
+                })
+                .map(|(_, lowered)| *lowered)
+                .ok_or_else(|| {
+                    LoweringError::with_kind(
+                        LoweringErrorKind::InvalidInput,
+                        "a vector annotation in an anonymous routine does not map to a checked vector",
                     )
                 });
         }
@@ -2699,6 +2932,128 @@ fn binary_op_result_type(
 }
 
 #[allow(clippy::too_many_arguments)]
+/// Lower `and`/`or` so the right operand only runs when it can still change the
+/// answer: `false and f()` must not call `f`, and `true or g()` must not call
+/// `g`. The result is a single local written on both paths.
+#[allow(clippy::too_many_arguments)]
+fn lower_short_circuit_expression(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    is_and: bool,
+    left: &AstNode,
+    right: &AstNode,
+) -> Result<LoweredValue, LoweringError> {
+    let left_value = lower_expression_observed(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        None,
+        left,
+    )?;
+
+    let result_local = cursor.allocate_local(left_value.type_id, None);
+    cursor.push_instr(
+        None,
+        LoweredInstrKind::StoreLocal {
+            local: result_local,
+            value: left_value.local_id,
+        },
+    )?;
+
+    let right_block = cursor.create_block();
+    let join_block = cursor.create_block();
+    // `and` needs the right side only when the left was true; `or` only when it
+    // was false. Everything else jumps straight to the join with the left value
+    // already stored.
+    let (then_block, else_block) = if is_and {
+        (right_block, join_block)
+    } else {
+        (join_block, right_block)
+    };
+    cursor.terminate_current_block(crate::LoweredTerminator::Branch {
+        condition: left_value.local_id,
+        then_block,
+        else_block,
+    })?;
+
+    cursor.switch_block(right_block)?;
+    let right_value = lower_expression_observed(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        None,
+        right,
+    )?;
+    cursor.push_instr(
+        None,
+        LoweredInstrKind::StoreLocal {
+            local: result_local,
+            value: right_value.local_id,
+        },
+    )?;
+    if !cursor.current_block_terminated()? {
+        cursor.terminate_current_block(crate::LoweredTerminator::Jump { target: join_block })?;
+    }
+
+    cursor.switch_block(join_block)?;
+    Ok(LoweredValue {
+        local_id: result_local,
+        type_id: left_value.type_id,
+        recoverable_error_type: None,
+    })
+}
+
+/// Whether `node` reads a variant off an entry type (`Status.OK`) rather than
+/// naming a value that happens to be one. Pure resolution -- emits nothing.
+pub(crate) fn is_entry_variant_access(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    node: &AstNode,
+) -> bool {
+    let AstNode::FieldAccess { object, field } = node else {
+        return false;
+    };
+    crate::exprs::helpers::resolve_entry_variant_target(
+        typed_package,
+        type_table,
+        current_identity,
+        object,
+        field,
+        checked_type_map,
+    )
+    .ok()
+    .flatten()
+    .is_some()
+}
+
+/// A literal operand, looking through comment wrappers.
+fn is_literal_operand(node: &AstNode) -> bool {
+    let mut current = node;
+    while let AstNode::Commented { node, .. } = current {
+        current = node.as_ref();
+    }
+    matches!(current, AstNode::Literal(_))
+}
+
+#[allow(clippy::too_many_arguments)]
 fn lower_binary_op(
     typed_package: &fol_typecheck::TypedPackage,
     type_table: &crate::LoweredTypeTable,
@@ -2712,28 +3067,83 @@ fn lower_binary_op(
     left: &AstNode,
     right: &AstNode,
 ) -> Result<LoweredValue, LoweringError> {
-    let left_val = lower_expression(
+    // A bare entry-variant read builds the entry, and only narrows to the value
+    // it carries when something expects that value. Comparing against a plain
+    // `int` is such an expectation, so the operand that is NOT a variant read
+    // supplies it -- lowering the variant read second when it has to. A variant
+    // read has no effects, so leading with the other operand reorders nothing
+    // observable.
+    let left_variant = is_entry_variant_access(
         typed_package,
         type_table,
         checked_type_map,
         current_identity,
-        decl_index,
-        cursor,
-        source_unit_id,
-        scope_id,
         left,
-    )?;
-    let right_val = lower_expression(
+    );
+    let right_variant = is_entry_variant_access(
         typed_package,
         type_table,
         checked_type_map,
         current_identity,
-        decl_index,
-        cursor,
-        source_unit_id,
-        scope_id,
         right,
-    )?;
+    );
+    // Typecheck shaped a literal operand from the other side, so lowering emits
+    // it in that shape too; otherwise the literal reached rustc as a `char`
+    // against a `FolStr`.
+    let literal_left = is_literal_operand(left);
+    let (left_val, right_val) = if (left_variant && !right_variant) || literal_left {
+        let right_val = lower_expression(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            right,
+        )?;
+        let left_val = lower_expression_expected(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            Some(right_val.type_id),
+            left,
+        )?;
+        (left_val, right_val)
+    } else {
+        let left_val = lower_expression(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            left,
+        )?;
+        let expected = ((right_variant && !left_variant) || is_literal_operand(right))
+            .then_some(left_val.type_id);
+        let right_val = lower_expression_expected(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            expected,
+            right,
+        )?;
+        (left_val, right_val)
+    };
     let result_type = binary_op_result_type(
         typed_package,
         type_table,
@@ -2775,9 +3185,14 @@ fn lower_unary_op(
     source_unit_id: SourceUnitId,
     scope_id: ScopeId,
     op: LoweredUnaryOp,
+    expected_type: Option<LoweredTypeId>,
     operand: &AstNode,
 ) -> Result<LoweredValue, LoweringError> {
-    let operand_val = lower_expression(
+    // The width reaches the literal through here. `-1` is unary minus over a
+    // bare `1`, which defaults to `int` on its own, so without this the
+    // operand is lowered 64 bits wide and no negative sized-int literal
+    // survives to the backend.
+    let operand_val = lower_expression_expected(
         typed_package,
         type_table,
         checked_type_map,
@@ -2786,8 +3201,27 @@ fn lower_unary_op(
         cursor,
         source_unit_id,
         scope_id,
+        match op {
+            LoweredUnaryOp::Neg => expected_type,
+            LoweredUnaryOp::Not => None,
+        },
         operand,
     )?;
+    // A negated number literal is one constant, as typecheck read it: storing
+    // the bare `128` of `-128` in an `i8` local first would not compile.
+    let mut literal = operand;
+    while let AstNode::Commented { node, .. } = literal {
+        literal = node;
+    }
+    if matches!(op, LoweredUnaryOp::Neg)
+        && matches!(
+            literal,
+            AstNode::Literal(Literal::Integer(_) | Literal::Float(_))
+        )
+        && cursor.negate_last_constant(operand_val.local_id)
+    {
+        return Ok(operand_val);
+    }
     let result_type = match op {
         // Negation reads a borrowed operand by value, so the result is the
         // pointee's type rather than the borrow's.
@@ -2946,6 +3380,7 @@ fn lower_clone_op(
         LoweredInstrKind::ConstructBorrow {
             type_id: borrow_type,
             owner: place.local_id,
+            fields: Vec::new(),
             mutable: false,
         },
     )?;
@@ -3006,6 +3441,19 @@ fn lower_finalize_op(
             error_type: None,
         },
     )?;
+    // The value is spent. Remember the BINDING it came from -- the operand
+    // lowers through a temp, so the temp's id says nothing about what the scope
+    // exit will try to finalize. A sibling arm that never ran `[fin]` still
+    // finalizes at its own exit, which is why this is restored when an arm ends.
+    if let AstNode::Identifier { syntax_id, name } = operand {
+        let symbol = resolve_reference_symbol(
+            typed_package,
+            *syntax_id,
+            ReferenceKind::Identifier,
+            name.as_str(),
+        )?;
+        cursor.early_finalized.insert(symbol.id);
+    }
     // `[fin]value` yields nothing usable; the value is returned only so the
     // statement position has a well-formed (and immediately discarded) result.
     Ok(value)
@@ -3043,6 +3491,8 @@ fn lower_pointer_address(
                 shared: false,
                 weak: false,
                 sync: false,
+                raw: false,
+                mutable: false,
             })
         })
         .ok_or_else(|| {

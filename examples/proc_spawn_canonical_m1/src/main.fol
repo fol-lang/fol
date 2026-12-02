@@ -8,7 +8,7 @@ fun[] worker(value: int): int = {
     return value;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var value: int = 17;
     [spn]std::io::echo_int(worker(value));
     return value - 17;

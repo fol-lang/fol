@@ -1,0 +1,34 @@
+// A C library that fills a caller-provided struct through a pointer.
+//
+// `scale` takes `struct Point *out` and writes into it. That is the shape
+// `stat` and countless C APIs use: the caller owns the storage, the provider
+// writes. A record crosses by address, so FOL passes a mutable loan of a value
+// it owns:
+//
+//     gm::scale(4, [mut, bor]p);
+//
+// One field, `tag`, is a private pointer the provider sets and FOL never
+// reads -- an opaque pointer with no FOL literal. So the struct is built with
+// a *partial initializer*: FOL names the fields it can and the rest default,
+// because the value exists to be filled, not to be written by FOL.
+//
+// The header also spells the record `geom_point`, a typedef of the same
+// struct. Both names are one FOL type, so `q` goes to the same `scale`.
+
+use std: pkg = {"std"};
+use gm: pkg = {"geom"};
+
+pro[] main(): int = {
+    var p: gm::Point = { x = 0, y = 0 };
+    gm::scale(4, [mut, bor]p);
+    var q: gm::geom_point = { x = 0, y = 0 };
+    gm::scale(2, [mut, bor]q);
+
+    var marker: int = 0;
+    when(p.x + p.y + q.x + q.y) {
+        is(24) { marker = 7; }
+        * { marker = 1; }
+    };
+    var shown: int = std::io::echo_int(marker);
+    return 0;
+};

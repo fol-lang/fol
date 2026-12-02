@@ -5,7 +5,7 @@ This section explains FOL's V3 memory model: explicit ownership operations
 non-lexical borrows, static places and partial moves, named and elided
 lifetimes, capability standards, custom finalization, closure environments,
 and the unique/shared/weak/synchronized pointer family. The normative contract
-is `plan/V3_MEM.md`; the first-shipped historical subset is recorded in its
+is `plan/FINISHED/V3_MEM.md`; the first-shipped historical subset is recorded in its
 Appendix A.
 
 The main topics are:
@@ -37,6 +37,8 @@ Positive:
 
 - `examples/mem_owner_reinitialize_m1`
 - `examples/mem_set_observation_m1`
+- `examples/mem_index_assign_m1`
+- `examples/mem_generic_ord_bound_m1`
 - `examples/mem_when_bool_gate_m1`
 - `examples/mem_linked_list_m1`
 - `examples/mem_tree_m1`
@@ -46,6 +48,7 @@ Positive:
 - `examples/mem_fin_move_m1`
 - `examples/mem_fin_early_m1`
 - `examples/mem_fin_deferred_m1`
+- `examples/mem_fin_field_m1`
 
 Negative:
 
@@ -65,6 +68,8 @@ Negative:
 - `examples/fail_mem_fin_nested_m1`
 - `examples/fail_mem_clone_fin_m1`
 - `examples/fail_mem_clone_fin_claim_m1`
+- `examples/fail_mem_generic_ord_operand_m1`
+- `examples/fail_mem_generic_copy_operand_m1`
 - `examples/fail_mem_generic_copy_bound_m1`
 - `examples/fail_mem_generic_send_bound_transitive_m1`
 
@@ -83,6 +88,7 @@ Positive:
 - `examples/mem_borrow_receiver_m2`
 - `examples/mem_mut_receiver_m2`
 - `examples/mem_receiver_ops_m2`
+- `examples/mem_nested_receiver_call_m2`
 - `examples/mem_reborrow_m2`
 - `examples/mem_nll_last_use_m2`
 - `examples/mem_named_lifetime_m2`

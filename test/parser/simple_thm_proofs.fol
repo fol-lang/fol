@@ -1,0 +1,53 @@
+thm[exp] zero_add(n: nat): 0 + n == n = prf {
+    ind n {
+        is zero -> rfl;
+        is succ(k, ih) -> { rew nat::add_succ, ih; };
+    };
+};
+
+thm[exp] and_swap(p, q: prp): p and q -> q and p = prf {
+    fix h;
+    cas h { is intro(hp, hq) -> { ctr; qed hq; qed hp; }; };
+};
+
+thm[axm] excluded_middle: all p: prp, p or not p;
+
+thm[smp, lim = 5000] iff_refl(p: prp): p <-> p = prf {
+    ctr;
+    fix h;
+    qed h;
+};
+
+thm chain(p, q, r: prp): p -> q -> r = prf {
+    rew[rev] h;
+    smp[exc] a, b;
+    trv;
+};
+
+thm two_binders: all a, b: int, exi c: int, c == a + b = prf {
+    fix a, b;
+    wit a + b;
+    rfl;
+};
+
+thm[exp] even_four: even(4) = prf {
+    app even::step;
+    app even::step;
+    app even::zero;
+};
+
+thm dating_sym(likes: rel[str, str]; a, b: str):
+    dating(likes, a, b) -> dating(likes, b, a) = prf {
+    fix h;
+    cas h { is duo(ab, ba) -> { ctr; qed ba; qed ab; }; };
+};
+
+thm length_self(T)(xs: lst[T]): len(xs) == len(xs) = prf { rfl; };
+
+thm have_step(p, q: prp): p -> (p -> q) -> q = prf {
+    fix hp, hpq;
+    hav hq: q = hpq(hp);
+    hav goal: q;
+    gen n = 2 + 2;
+    qed hq;
+};

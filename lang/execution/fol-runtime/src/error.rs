@@ -74,10 +74,34 @@ mod tests {
 /// code routes every fallible runtime access through this so an ordinary
 /// runtime fault (out-of-bounds index, nil unwrap, invalid slice) surfaces as
 /// a single readable line instead of Rust `Result` debug noise pointing into
-/// the generated build directory.
+/// the generated build directory. Only the message is shown: `Display` prefixes
+/// the `RuntimeErrorKind`, which is Rust vocabulary a FOL programmer meets
+/// nowhere else, and every other fault in the runtime is plain prose.
 pub fn require<T>(result: Result<T, RuntimeError>) -> T {
     match result {
         Ok(value) => value,
-        Err(error) => panic!("fol runtime fault: {error}"),
+        Err(error) => panic!("fol runtime fault: {}", error.message()),
     }
+}
+
+/// `assert(condition)`. Unlike `panic` this returns when the condition holds,
+/// so it is an ordinary effect rather than a terminator. The return value
+/// exists only to give the hook a shape; callers discard it.
+pub fn assert_that(condition: crate::value::FolBool) -> crate::value::FolInt {
+    if !condition {
+        panic!("fol runtime fault: assertion failed");
+    }
+    0
+}
+
+/// `assert(condition, message)`. Separate from `assert_that` because the
+/// message is a `str`, which does not exist below the `memo` tier.
+pub fn assert_message(
+    condition: crate::value::FolBool,
+    message: crate::memo::FolStr,
+) -> crate::value::FolInt {
+    if !condition {
+        panic!("fol runtime fault: assertion failed: {}", message.as_str());
+    }
+    0
 }

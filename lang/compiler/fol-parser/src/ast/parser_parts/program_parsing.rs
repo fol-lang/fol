@@ -13,6 +13,7 @@ impl AstParser {
             routine_depth: Cell::new(0),
             loop_depth: Cell::new(0),
             nesting_depth: Cell::new(0),
+            ghost_depth: Cell::new(0),
             syntax_index: std::cell::RefCell::new(None),
         }
     }
@@ -45,13 +46,6 @@ impl AstParser {
             entries,
             syntax_index,
         ))
-    }
-
-    pub fn parse_decl_package(
-        &mut self,
-        tokens: &mut fol_lexer::lexer::stage3::Elements,
-    ) -> Result<ParsedPackage, Vec<fol_diagnostics::Diagnostic>> {
-        self.parse_package(tokens)
     }
 
     fn glitch_vec_to_diagnostics(errors: Vec<ParseError>) -> Vec<fol_diagnostics::Diagnostic> {
@@ -127,8 +121,9 @@ impl AstParser {
         self.start_syntax_tracking();
         let mut entries = Vec::new();
         let mut errors: Vec<ParseError> = Vec::new();
+        let mut previous = None;
 
-        for _ in 0..8_192 {
+        loop {
             let token = match tokens.curr(false) {
                 Ok(token) => token,
                 Err(error) => {
@@ -141,6 +136,22 @@ impl AstParser {
 
             if key.is_eof() {
                 break;
+            }
+
+            let position = tokens.token_position();
+            if let Some((last_position, last_errors)) = previous.replace((position, errors.len())) {
+                if last_position == position {
+                    if last_errors == errors.len() {
+                        errors.push(ParseError::from_token(
+                            &token,
+                            "Could not advance past file root token".into(),
+                        ));
+                    }
+                    if tokens.bump().is_none() {
+                        break;
+                    }
+                    continue;
+                }
             }
 
             if key.is_illegal() {
@@ -444,6 +455,30 @@ impl AstParser {
                     token.con().to_string(),
                 );
                 match self.parse_log_decl(tokens) {
+                    Ok(node) => {
+                        self.consume_required_semicolon(tokens)
+                            .map_err(|e| vec![e])?;
+                        self.push_top_level_entry(&mut entries, &token, node);
+                        self.bump_if_no_progress(tokens, before);
+                    }
+                    Err(error) => {
+                        errors.push(error);
+                        self.sync_to_next_declaration(tokens);
+                    }
+                }
+                if tokens.curr(false).is_err() {
+                    break;
+                }
+                continue;
+            }
+
+            if matches!(key, KEYWORD::Keyword(BUILDIN::Thm)) {
+                let before = (
+                    token.loc().row(),
+                    token.loc().col(),
+                    token.con().to_string(),
+                );
+                match self.parse_thm_decl(tokens) {
                     Ok(node) => {
                         self.consume_required_semicolon(tokens)
                             .map_err(|e| vec![e])?;
@@ -1031,6 +1066,12 @@ impl AstParser {
                 );
             } else if key.is_ident() && token.con().trim() == "nil" {
                 self.push_top_level_entry(&mut entries, &token, AstNode::Literal(Literal::Nil));
+            } else if AstParser::is_reserved_keyword(&key) {
+                errors.push(ParseError::from_token_with_kind(
+                    &token,
+                    ParseErrorKind::Unsupported,
+                    format!("Unsupported expression token '{}'", token.con()),
+                ));
             } else if AstParser::token_can_be_logical_name(&key) {
                 self.push_top_level_entry(
                     &mut entries,
@@ -1051,6 +1092,16 @@ impl AstParser {
             }
         }
 
+        if errors.is_empty() {
+            match tokens.curr(false) {
+                Ok(token) if token.key().is_eof() => {}
+                Ok(token) => errors.push(ParseError::from_token(
+                    &token,
+                    "File root ended before EOF".into(),
+                )),
+                Err(error) => errors.push(error.into()),
+            }
+        }
         let syntax_index = self.finish_syntax_tracking();
         if errors.is_empty() {
             Ok((entries, syntax_index))

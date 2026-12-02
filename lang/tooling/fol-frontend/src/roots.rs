@@ -5,8 +5,13 @@
 //! * the **read** chain (`store_read_root`) — explicit → declared →
 //!   `<project>/.fol/pkg` → `$FOL_HOME/pkg` → the toolchain's bundled store;
 //! * the **write** chain (`package_store_write_root`) — explicit → declared →
-//!   `<project>/.fol/pkg` and nothing else, so `fol pack fetch` can never
-//!   write into a shared home store or into an installed toolchain.
+//!   `<project>/.fol/pkg` and nothing else: the packages a project resolves by
+//!   alias never land in a shared home store or an installed toolchain.
+//!
+//! The git download cache is separate. With FOL_HOME set, bare mirrors and
+//! checked-out revisions go to `$FOL_HOME/pkg/cache/git` and `$FOL_HOME/pkg/git`
+//! (see `crate::fetch::select_git_store_root`), keyed by repository and
+//! revision, so they are shared without any project's names in them.
 //!
 //! Explicit roots are merged into the workspace by
 //! [`crate::workspace::load_frontend_workspace`], which is the only place that
@@ -80,6 +85,9 @@ pub(crate) fn workspace_resolver_config(
                 .to_string_lossy()
                 .to_string(),
         ),
+        // Filled in by the caller that knows the artifact's C imports; a
+        // workspace-wide config cannot, since imports are per-artifact.
+        c_imports: Vec::new(),
     }
 }
 
@@ -122,5 +130,6 @@ pub(crate) fn direct_resolver_config(
         })
         .map(|path| path.to_string_lossy().to_string()),
         package_store_root: store_root.map(|path| path.to_string_lossy().to_string()),
+        c_imports: Vec::new(),
     }
 }

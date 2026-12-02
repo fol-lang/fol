@@ -1,0 +1,4 @@
+log[gho] even(n: nat) = {
+    zero => n == 0;
+    step => exi k: nat, n == k + 2 and even(k);
+};

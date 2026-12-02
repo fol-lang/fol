@@ -5,41 +5,6 @@ use std::collections::BTreeSet;
 
 use super::helpers::{verify_local_reference, verify_type_reference};
 
-fn recoverable_error_type_for_local(
-    routine: &crate::LoweredRoutine,
-    local_id: crate::LoweredLocalId,
-) -> Option<crate::LoweredTypeId> {
-    recoverable_error_type_for_local_inner(routine, local_id, 0)
-}
-
-fn recoverable_error_type_for_local_inner(
-    routine: &crate::LoweredRoutine,
-    local_id: crate::LoweredLocalId,
-    depth: usize,
-) -> Option<crate::LoweredTypeId> {
-    if depth > 8 {
-        return None;
-    }
-    routine
-        .instructions
-        .iter()
-        .find_map(|instr| match &instr.kind {
-            crate::LoweredInstrKind::Call { error_type, .. }
-            | crate::LoweredInstrKind::CallIndirect { error_type, .. }
-            | crate::LoweredInstrKind::AwaitEventual { error_type, .. }
-                if instr.result == Some(local_id) =>
-            {
-                *error_type
-            }
-            // Chained fallbacks join a still-wrapped recoverable through a
-            // StoreLocal; follow the stored source.
-            crate::LoweredInstrKind::StoreLocal { local, value } if *local == local_id => {
-                recoverable_error_type_for_local_inner(routine, *value, depth + 1)
-            }
-            _ => None,
-        })
-}
-
 pub(super) fn verify_instruction(
     workspace: &LoweredWorkspace,
     package: &crate::LoweredPackage,
@@ -128,6 +93,46 @@ pub(super) fn verify_instruction(
                 );
             }
         }
+        crate::LoweredInstrKind::ForeignCall {
+            alias,
+            adapter,
+            symbol,
+            args,
+            error_type,
+            callbacks: _,
+            buffer_args: _,
+            string_args: _,
+        } => {
+            // There is no routine id to validate: the callee is a generated
+            // adapter, not a FOL routine. What must hold is that the three
+            // names are present, since an empty one would render as a
+            // syntactically valid call into nothing.
+            for (value, field) in [(alias, "alias"), (adapter, "adapter"), (symbol, "symbol")] {
+                if value.is_empty() {
+                    errors.push(LoweringError::with_kind(
+                        LoweringErrorKind::InvalidInput,
+                        format!(
+                            "lowered routine '{}' has a foreign call with an empty {field}",
+                            routine.name
+                        ),
+                    ));
+                }
+            }
+            for arg in args {
+                verify_local_reference(routine, instr.id.0, "foreign call arg", *arg, errors);
+            }
+            if let Some(error_type) = error_type {
+                verify_type_reference(
+                    workspace,
+                    package,
+                    routine,
+                    instr.id.0,
+                    "foreign call error type",
+                    *error_type,
+                    errors,
+                );
+            }
+        }
         crate::LoweredInstrKind::SpawnCall { callee, args, .. } => {
             if !valid_routine_ids.contains(callee) {
                 errors.push(LoweringError::with_kind(
@@ -188,7 +193,8 @@ pub(super) fn verify_instruction(
                 );
             }
         }
-        crate::LoweredInstrKind::ChannelSender { channel }
+        crate::LoweredInstrKind::InitChannel { channel }
+        | crate::LoweredInstrKind::ChannelSender { channel }
         | crate::LoweredInstrKind::ChannelReceiver { channel }
         | crate::LoweredInstrKind::ChannelReceiveOptional { channel }
         | crate::LoweredInstrKind::ChannelTryReceive { channel }
@@ -206,6 +212,37 @@ pub(super) fn verify_instruction(
         crate::LoweredInstrKind::MutexLock { mutex }
         | crate::LoweredInstrKind::MutexUnlock { mutex } => {
             verify_local_reference(routine, instr.id.0, "mutex", *mutex, errors);
+        }
+        crate::LoweredInstrKind::StoreIndex {
+            base,
+            field: _,
+            index,
+            value,
+        } => {
+            verify_local_reference(routine, instr.id.0, "index store base", *base, errors);
+            verify_local_reference(routine, instr.id.0, "index store index", *index, errors);
+            verify_local_reference(routine, instr.id.0, "index store value", *value, errors);
+        }
+        crate::LoweredInstrKind::ContainerMutate {
+            base,
+            field: _,
+            op: _,
+            args,
+        } => {
+            verify_local_reference(routine, instr.id.0, "container mutate base", *base, errors);
+            for arg in args {
+                verify_local_reference(
+                    routine,
+                    instr.id.0,
+                    "container mutate argument",
+                    *arg,
+                    errors,
+                );
+            }
+        }
+        crate::LoweredInstrKind::StoreMutexValue { mutex, value } => {
+            verify_local_reference(routine, instr.id.0, "mutex", *mutex, errors);
+            verify_local_reference(routine, instr.id.0, "mutex value", *value, errors);
         }
         crate::LoweredInstrKind::IntrinsicCall { intrinsic, args } => {
             if fol_intrinsics::intrinsic_by_id(*intrinsic).is_none() {
@@ -244,7 +281,9 @@ pub(super) fn verify_instruction(
                 verify_local_reference(routine, instr.id.0, "intrinsic arg", *arg, errors);
             }
         }
-        crate::LoweredInstrKind::RuntimeHook { intrinsic, args } => {
+        crate::LoweredInstrKind::RuntimeHook {
+            intrinsic, args, ..
+        } => {
             if fol_intrinsics::intrinsic_by_id(*intrinsic).is_none() {
                 errors.push(LoweringError::with_kind(
                     LoweringErrorKind::InvalidInput,
@@ -268,12 +307,12 @@ pub(super) fn verify_instruction(
                     ),
                 ));
             }
-            // Forwarding hooks (`echo`/`write`) return their operand and must
-            // not write a result local; the value-producing terminal hooks
-            // must write one.
+            // Two shapes write no result local: `echo`/`write` return their own
+            // operand, and `assert` produces nothing at all. Every other
+            // terminal hook yields a value and must write one.
             let forwards_operand = matches!(
                 fol_intrinsics::intrinsic_by_id(*intrinsic).map(|entry| entry.name),
-                Some("echo" | "write")
+                Some("echo" | "write" | "assert")
             );
             match (forwards_operand, instr.result) {
                 (true, Some(result)) => errors.push(LoweringError::with_kind(
@@ -295,6 +334,25 @@ pub(super) fn verify_instruction(
             for arg in args {
                 verify_local_reference(routine, instr.id.0, "runtime hook arg", *arg, errors);
             }
+        }
+        crate::LoweredInstrKind::TypeNameOf { operand }
+        | crate::LoweredInstrKind::SizeOfValue { operand } => {
+            if instr.result.is_none() {
+                errors.push(LoweringError::with_kind(
+                    LoweringErrorKind::InvalidInput,
+                    format!(
+                        "lowered routine '{}' introspection instruction {} must write a result local",
+                        routine.name, instr.id.0
+                    ),
+                ));
+            }
+            verify_local_reference(
+                routine,
+                instr.id.0,
+                "introspection operand",
+                *operand,
+                errors,
+            );
         }
         crate::LoweredInstrKind::LengthOf { operand } => {
             if instr.result.is_none() {
@@ -369,6 +427,45 @@ pub(super) fn verify_instruction(
             for (key, value) in entries {
                 verify_local_reference(routine, instr.id.0, "map key", *key, errors);
                 verify_local_reference(routine, instr.id.0, "map value", *value, errors);
+            }
+        }
+        crate::LoweredInstrKind::ConstructRelation { type_id, tuples } => {
+            verify_type_reference(
+                workspace,
+                package,
+                routine,
+                instr.id.0,
+                "relation type",
+                *type_id,
+                errors,
+            );
+            for value in tuples.iter().flatten() {
+                verify_local_reference(routine, instr.id.0, "relation tuple value", *value, errors);
+            }
+        }
+        crate::LoweredInstrKind::RelationOp { base, values, .. } => {
+            verify_local_reference(routine, instr.id.0, "relation receiver", *base, errors);
+            for value in values {
+                verify_local_reference(
+                    routine,
+                    instr.id.0,
+                    "relation method value",
+                    *value,
+                    errors,
+                );
+            }
+        }
+        crate::LoweredInstrKind::Query {
+            relation,
+            rel_args,
+            args,
+            ..
+        } => {
+            if let crate::LoweredQueryRelation::Value(local) = relation {
+                verify_local_reference(routine, instr.id.0, "queried relation", *local, errors);
+            }
+            for arg in rel_args.iter().chain(args) {
+                verify_local_reference(routine, instr.id.0, "query argument", *arg, errors);
             }
         }
         crate::LoweredInstrKind::ConstructOptional { type_id, value }
@@ -564,6 +661,15 @@ pub(super) fn verify_instruction(
         crate::LoweredInstrKind::FieldAccess { base, .. } => {
             verify_local_reference(routine, instr.id.0, "field base", *base, errors);
         }
+        crate::LoweredInstrKind::FinalizeEach { container, .. } => {
+            verify_local_reference(
+                routine,
+                instr.id.0,
+                "finalized container",
+                *container,
+                errors,
+            );
+        }
         crate::LoweredInstrKind::IndexAccess { container, index } => {
             verify_local_reference(routine, instr.id.0, "index container", *container, errors);
             verify_local_reference(routine, instr.id.0, "index value", *index, errors);
@@ -669,7 +775,7 @@ pub(super) fn verify_instruction(
         crate::LoweredInstrKind::CheckRecoverable { operand }
         | crate::LoweredInstrKind::UnwrapRecoverable { operand }
         | crate::LoweredInstrKind::ExtractRecoverableError { operand } => {
-            let operand_effect = recoverable_error_type_for_local(routine, *operand);
+            let operand_effect = routine.recoverable_error_type(*operand);
             if operand_effect.is_none() {
                 errors.push(LoweringError::with_kind(
                     LoweringErrorKind::InvalidInput,

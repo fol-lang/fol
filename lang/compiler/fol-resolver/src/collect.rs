@@ -136,6 +136,17 @@ fn collect_symbols_from_top_level(
                 origin,
             )?;
         }
+        AstNode::ThmDecl { name, .. } => {
+            insert_symbol(
+                program,
+                source_unit_id,
+                scope_id,
+                name,
+                SymbolKind::Theorem,
+                item,
+                origin,
+            )?;
+        }
         AstNode::TypeDecl { name, .. } => {
             insert_symbol(
                 program,
@@ -243,6 +254,23 @@ fn insert_symbol(
     origin: Option<fol_parser::ast::SyntaxOrigin>,
 ) -> Result<SymbolId, ResolverError> {
     let canonical_name = fol_types::canonical_identifier_key(name);
+    // A declaration named for a keyword is accepted here and then unusable:
+    // every call site parses the keyword instead, so `fun report(...)` reports
+    // a routine-error-type complaint at the CALLER and never mentions the name.
+    // Refuse it where the name is introduced, which is where it can be fixed.
+    if let Some(keyword) = reserved_declaration_name(name, semantic_node(&item.node)) {
+        return Err(match origin {
+            Some(origin) => ResolverError::with_origin(
+                ResolverErrorKind::InvalidInput,
+                reserved_name_message(name, keyword),
+                origin,
+            ),
+            None => ResolverError::new(
+                ResolverErrorKind::InvalidInput,
+                reserved_name_message(name, keyword),
+            ),
+        });
+    }
     let duplicate_key = top_level_duplicate_key(semantic_node(&item.node), &canonical_name);
     if let Some(existing) = program
         .scope(scope_id)
@@ -358,6 +386,45 @@ fn collect_binding_names(pattern: &BindingPattern, output: &mut Vec<String>) {
     }
 }
 
+/// The keyword a declaration name collides with, if any.
+///
+/// Only a ROUTINE is affected: the keyword is what a call site parses, so a
+/// type or a binding named `Report` is untouched. The comparison is on the raw
+/// spelling rather than the case-folded key for the same reason -- `Report` is
+/// a different identifier from the lowercase keyword, and folding it in
+/// rejected every type in the tree that happened to be named for one.
+fn reserved_declaration_name(name: &str, node: &AstNode) -> Option<&'static str> {
+    // A RECEIVER method is always reached through its receiver (`bus.report()`),
+    // which the keyword cannot shadow -- only a receiver-less routine, which is
+    // called by bare name, is at risk.
+    let receiver = match node {
+        AstNode::FunDecl { receiver_type, .. } | AstNode::ProDecl { receiver_type, .. } => {
+            receiver_type.as_ref()
+        }
+        AstNode::LogDecl { .. } => None,
+        _ => return None,
+    };
+    if receiver.is_some() {
+        return None;
+    }
+    // Both lists are refused for the same reason. `OTHER_KEYWORDS` was missed
+    // originally, and the failure mode is worse than the diagnostic one: the
+    // compiler accepts `fun get(...)` and calls it happily, while the
+    // tree-sitter grammar parses `get` as a keyword and produces ERROR nodes.
+    // The program builds and the editor is silently broken.
+    fol_lexer::token::buildin::DIAGNOSTIC_KEYWORDS
+        .iter()
+        .chain(fol_lexer::token::buildin::OTHER_KEYWORDS.iter())
+        .find(|keyword| **keyword == name)
+        .copied()
+}
+
+fn reserved_name_message(name: &str, keyword: &str) -> String {
+    format!(
+        "'{name}' cannot be declared: '{keyword}' is a keyword, so every call site would parse the keyword instead of this declaration; rename it"
+    )
+}
+
 pub(crate) fn top_level_duplicate_key(node: &AstNode, canonical_name: &str) -> String {
     match node {
         AstNode::FunDecl {
@@ -366,11 +433,6 @@ pub(crate) fn top_level_duplicate_key(node: &AstNode, canonical_name: &str) -> S
             ..
         }
         | AstNode::ProDecl {
-            receiver_type,
-            params,
-            ..
-        }
-        | AstNode::LogDecl {
             receiver_type,
             params,
             ..
@@ -386,6 +448,24 @@ pub(crate) fn top_level_duplicate_key(node: &AstNode, canonical_name: &str) -> S
                 .join(",");
             format!("routine#{}#{}#{}", canonical_name, receiver, params)
         }
+        AstNode::LogDecl { params, .. } => {
+            let params = params
+                .iter()
+                .map(|param| fol_type_key(&param.param_type))
+                .collect::<Vec<_>>()
+                .join(",");
+            format!("routine#{}#_#{}", canonical_name, params)
+        }
+        AstNode::ThmDecl {
+            receiver_type: Some(receiver),
+            standard,
+            ..
+        } => format!(
+            "law#{}#{}#{}",
+            canonical_name,
+            fol_type_key(receiver),
+            standard.as_deref().unwrap_or("_")
+        ),
         _ => format!("symbol#{}", canonical_name),
     }
 }

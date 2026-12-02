@@ -13,7 +13,7 @@ fun (Rect)draw(): int = {
     return 42;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var r: Rect = { color = 3 };
     return std::io::echo_int(r.draw());
 };

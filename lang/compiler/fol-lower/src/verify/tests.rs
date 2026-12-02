@@ -228,7 +228,7 @@ fn verifier_rejects_runtime_hooks_with_results_and_helper_without_results() {
     let identity = identity("app");
     let mut type_table = LoweredTypeTable::new();
     let bool_type = type_table.intern_builtin(LoweredBuiltinType::Bool);
-    let int_type = type_table.intern_builtin(LoweredBuiltinType::Int);
+    let int_type = type_table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
     let seq_type = type_table.intern(crate::types::LoweredType::Sequence {
         element_type: bool_type,
     });
@@ -257,6 +257,7 @@ fn verifier_rejects_runtime_hooks_with_results_and_helper_without_results() {
                 .expect("echo should exist")
                 .id,
             args: vec![LoweredLocalId(0)],
+            error_type: None,
         },
     });
     routine.instructions.push(LoweredInstr {
@@ -363,16 +364,19 @@ fn verifier_rejects_reading_move_only_aggregates_out_of_borrows() {
     let identity = identity("app");
     let mut type_table = LoweredTypeTable::new();
     let bool_type = type_table.intern_builtin(LoweredBuiltinType::Bool);
-    let int_type = type_table.intern_builtin(LoweredBuiltinType::Int);
+    let int_type = type_table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
     let pointer_type = type_table.intern(crate::types::LoweredType::Pointer {
         target: int_type,
         shared: false,
         weak: false,
         sync: false,
+        raw: false,
+        mutable: false,
     });
     let record_type = type_table.intern(crate::types::LoweredType::Record {
         fields: BTreeMap::from([("pointer".to_string(), pointer_type)]),
         finalized: false,
+        nominal: None,
     });
     let borrow_type = type_table.intern(crate::types::LoweredType::Borrowed {
         inner: record_type,

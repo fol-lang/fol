@@ -302,3 +302,78 @@ fn nested_arithmetic_typechecks() {
     )]);
     assert!(!typed.type_table().is_empty());
 }
+
+/// A negative literal takes the width the context asked for.
+///
+/// `-1` is unary minus over a bare `1`, and a bare int literal is `int` on its
+/// own -- so without threading the expectation to the operand, no sized-int
+/// literal below zero could be written at all.
+#[test]
+fn a_negative_literal_takes_the_expected_width() {
+    let typed = typecheck_fixture_folder(&[(
+        "main.fol",
+        "fun[] main(): int = {\n\
+        \x20    var a: int[32] = -1;\n\
+        \x20    var b: int[16] = -300;\n\
+        \x20    var c: int[64] = -2;\n\
+        \x20    return 0;\n\
+         };\n",
+    )]);
+    assert!(!typed.type_table().is_empty());
+}
+
+/// An unsigned width has no negative values, and says so at the literal.
+#[test]
+fn a_negative_literal_is_refused_at_an_unsigned_width() {
+    let errors = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        "fun[] main(): int = {\n\
+        \x20    var a: int[u32] = -1;\n\
+        \x20    return 0;\n\
+         };\n",
+    )]);
+
+    assert!(
+        errors.iter().any(|error| error.to_string().contains("u32")),
+        "the refusal should name the unsigned width, got: {errors:?}"
+    );
+}
+
+/// §5.3: a closure holding loans is nonescaping, and `[mov]` is an escape.
+///
+/// The bare-identifier egress checks never saw a move-tagged operand, so a
+/// loan-holding closure could be moved into a record, returned past the owner
+/// it borrowed from, and called. The operation itself is where it is refused.
+#[test]
+fn moving_a_loan_holding_closure_is_refused() {
+    let errors = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        "typ Holder: rec = {\n\
+             f: {fun (): int},\n\
+         };\n\
+         fun keep(f: {fun (): int}): Holder = {\n\
+             var h: Holder = { f = [mov]f };\n\
+             return h;\n\
+         };\n\
+         fun make(): Holder = {\n\
+             var base: int = 41;\n\
+             var step: {fun (): int} = fun()[base[bor]]: int = { return base + 1; };\n\
+             var held: Holder = keep([mov]step);\n\
+             return held;\n\
+         };\n\
+         fun[] main(): int = {\n\
+             var held: Holder = make();\n\
+             return 0;\n\
+         };\n",
+    )]);
+
+    assert!(
+        errors.iter().any(|error| {
+            error.kind() == TypecheckErrorKind::Ownership
+                && error
+                    .to_string()
+                    .contains("closure 'step' holds borrowed captures and cannot escape its scope")
+        }),
+        "moving a loan-holding closure must be refused, got: {errors:?}"
+    );
+}

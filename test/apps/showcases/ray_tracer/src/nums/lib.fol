@@ -1,0 +1,94 @@
+// Numeric primitives the C++ original gets from <cmath> and <cstdlib>.
+//
+// `.int_to_flt`, `.flt_to_int` and `.sqrt` cover the conversions and the root,
+// so what remains here is the random generator, the clamp, and `far()` -- FOL
+// has no infinity literal, but flt division by zero follows IEEE-754 rather
+// than faulting the way integer division does, so the value is still reachable.
+
+// One MINSTD draw: the advanced generator state plus the [0,1) real it maps to.
+typ[exp] Rand: rec = {
+    state: int,
+    value: flt,
+};
+
+// Park-Miller minimal standard, state = 16807 * state mod 2^31-1. This replaces
+// std::rand(); the multiply peaks near 3.6e13, well inside the range where FOL's
+// trapping integer arithmetic stays quiet.
+fun[exp] modulus(): int = {
+    return 2147483647;
+};
+
+fun[exp] multiplier(): int = {
+    return 16807;
+};
+
+// The C++ `infinity` used as the initial ray_t.max. There is no infinity
+// literal in FOL, but flt division by zero follows IEEE-754 rather than
+// faulting the way integer division does, so the real value is reachable.
+fun[exp] far(): flt = {
+    var nothing: flt = 0.0;
+    return 1.0 / nothing;
+};
+
+// The implicit `double(n)` the original relies on everywhere.
+fun[exp] to_flt(n: int): flt = {
+    return .int_to_flt(n);
+};
+
+// `std::sqrt`, with the guard the original gets from testing the discriminant
+// first: a grazing ray produces a slightly negative one, and `.sqrt` of a
+// negative is NaN rather than zero.
+fun[exp] root(value: flt): flt = {
+    when(value <= 0.0) {
+        case(true) { return 0.0; }
+        * { }
+    }
+    return .sqrt(value);
+};
+
+// interval(0.000, 0.999).clamp from the original's colour writer.
+fun[exp] clamp_intensity(value: flt): flt = {
+    when(value < 0.0) {
+        case(true) { return 0.0; }
+        * { }
+    }
+    when(value > 0.999) {
+        case(true) { return 0.999; }
+        * { }
+    }
+    return value;
+};
+
+// `int(256 * v)` from the original's colour writer. `.flt_to_int` truncates
+// toward zero, which is what the C++ cast does.
+fun[exp] to_byte(value: flt): int = {
+    return .flt_to_int(256.0 * value);
+};
+
+// One draw in [0,1), the shape of the original's
+// `std::rand() / (RAND_MAX + 1.0)`.
+fun[exp] next(state: int): Rand = {
+    var moved: int = (multiplier() * state) % modulus();
+    return { state = moved, value = to_flt(moved) / to_flt(modulus()) };
+};
+
+fun[exp] next_between(state: int, low: flt, high: flt): Rand = {
+    var drawn: Rand = next(state);
+    return { state = drawn.state, value = low + (high - low) * drawn.value };
+};
+
+// Per-pixel seeding. The original draws from one global stream, so a pixel's
+// colour depends on how many pixels preceded it; seeding from the pixel index
+// makes each pixel independently reproducible, which is what the self-checks
+// need. Four warm-up draws break up the near-linear first outputs MINSTD gives
+// to small seeds.
+fun[exp] seed_at(column: int, row: int): int = {
+    var raw: int = ((column + 1) * 1973 + (row + 1) * 9277 + 26699) % modulus();
+    var state: int = raw;
+    var step: int = 0;
+    loop (step < 4) {
+        state = next(state).state;
+        step = step + 1;
+    }
+    return state;
+};

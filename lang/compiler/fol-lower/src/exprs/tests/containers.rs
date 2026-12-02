@@ -545,7 +545,7 @@ fn unsupported_lowering_surfaces_report_explicit_boundary_messages() {
     use crate::types::{LoweredBuiltinType, LoweredTypeTable};
 
     let mut types = LoweredTypeTable::new();
-    let int_type = types.intern_builtin(LoweredBuiltinType::Int);
+    let int_type = types.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
     let mut routine =
         crate::LoweredRoutine::new(crate::LoweredRoutineId(0), "main", crate::LoweredBlockId(0));
     let entry = routine.blocks.push(crate::LoweredBlock {
@@ -656,4 +656,235 @@ fn rejected_when_cases_keep_the_current_contract_boundary() {
         assert!(error.message().contains("outside the shipped contract"));
         assert!(error.message().contains("use select for channels"));
     }
+}
+
+#[test]
+fn indexed_assignment_stores_into_the_bindings_own_local() {
+    // The store has to target the local the binding lives in. Lowering the
+    // container as an ordinary expression would load a COPY, and the write
+    // would then be observed by nobody -- the failure would be silent.
+    let workspace = super::lower_fixture_workspace(
+        "fun[] main(): int = {\n\
+             var[mut] cells: arr[int, 4] = { 0, 0, 0, 0 };\n\
+             cells[1] = 7;\n\
+             return cells[1];\n\
+         };\n",
+    );
+    let routine = workspace
+        .entry_package()
+        .routine_decls
+        .values()
+        .find(|routine| routine.name == "main")
+        .expect("main should lower");
+
+    let stores = routine
+        .instructions
+        .iter()
+        .filter_map(|instruction| match &instruction.kind {
+            LoweredInstrKind::StoreIndex { base, field, .. } => Some((*base, field.clone())),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(stores.len(), 1, "one element write means one StoreIndex");
+    let (base, field) = &stores[0];
+    assert!(field.is_none(), "a bare container is not reached by field");
+
+    let container_local = routine
+        .locals
+        .iter_with_ids()
+        .find(|(_, local)| local.name.as_deref() == Some("cells"))
+        .map(|(local_id, _)| local_id)
+        .expect("the container binding should have a named local");
+    assert_eq!(
+        *base, container_local,
+        "StoreIndex must write the binding's own local, not a loaded copy"
+    );
+}
+
+#[test]
+fn indexed_assignment_lowers_its_value_against_the_element_type() {
+    // A bare `1` in a `vec[flt]` has to lower as a float. Without the element
+    // type as its expectation it would lower as an int and fail in rustc.
+    let workspace = super::lower_fixture_workspace(
+        "fun[] main(): int = {\n\
+             var[mut] ratios: vec[flt] = { 0.5, 1.5 };\n\
+             ratios[0] = 2.5;\n\
+             return 0;\n\
+         };\n",
+    );
+    let routine = workspace
+        .entry_package()
+        .routine_decls
+        .values()
+        .find(|routine| routine.name == "main")
+        .expect("main should lower");
+    let store = routine
+        .instructions
+        .iter()
+        .find_map(|instruction| match &instruction.kind {
+            LoweredInstrKind::StoreIndex { value, .. } => Some(*value),
+            _ => None,
+        })
+        .expect("the write should lower to a StoreIndex");
+    let value_type = routine
+        .locals
+        .get(store)
+        .and_then(|local| local.type_id)
+        .expect("the stored value keeps a lowered type");
+    assert!(
+        matches!(
+            workspace.type_table().get(value_type),
+            Some(crate::LoweredType::Builtin(
+                crate::LoweredBuiltinType::Float(fol_types::FloatWidth::DEFAULT)
+            ))
+        ),
+        "the value must take the element type, not the literal's default"
+    );
+}
+
+/// V4 M4 positive regression: a record lowers its fields in source declaration
+/// order.
+///
+/// This began as an M0 characterization of the opposite. `CheckedType::Record`
+/// still stores a `BTreeMap`, so iterating it would emit `{alpha, mike, zulu}`
+/// for a record declared `{zulu, alpha, mike}`; the lowered *declaration* now
+/// reads `RecordFieldLayout` instead, which keeps source order. Field order
+/// decides every C struct offset, so this is an ABI fact rather than a
+/// cosmetic one -- and the emitted Rust struct is built from this ordered
+/// declaration, not from the map.
+#[test]
+fn a_record_lowers_its_fields_in_declaration_order() {
+    let workspace = super::lower_fixture_workspace(
+        "typ Header: rec = {\n    zulu: int,\n    alpha: int,\n    mike: int,\n};\n\nfun[] main(): non = {\n    var h: Header = { zulu = 1, alpha = 2, mike = 3 };\n    return;\n};\n",
+    );
+
+    let declared = workspace
+        .packages()
+        .flat_map(|package| package.type_decls.iter())
+        .find_map(|(_, decl)| match &decl.kind {
+            crate::model::LoweredTypeDeclKind::Record { fields } if fields.len() == 3 => {
+                Some(fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>())
+            }
+            _ => None,
+        })
+        .expect("the record declaration should be lowered");
+
+    assert_eq!(
+        declared,
+        vec!["zulu".to_string(), "alpha".to_string(), "mike".to_string()],
+        "field order was sorted; it decides every C struct offset"
+    );
+}
+
+/// V4 M4: an entry lowers its variants in declaration order with stable tags.
+///
+/// `CheckedType::Entry` stores a `BTreeMap`, so iterating it would order
+/// variants alphabetically and number them by that order. A discriminant is a
+/// value written to files and sent over wires; renumbering it because someone
+/// inserted a variant, or because the alphabet says so, silently changes what
+/// an existing byte means.
+#[test]
+fn an_entry_lowers_its_variants_in_declaration_order_with_stable_tags() {
+    let workspace = super::lower_fixture_workspace(
+        "typ Shape: ent = { lab zebra; lab apple; lab mango };\nfun[] main(): int = { return 0; };\n",
+    );
+
+    let declared = workspace
+        .packages()
+        .flat_map(|package| package.type_decls.iter())
+        .find_map(|(_, decl)| match &decl.kind {
+            crate::model::LoweredTypeDeclKind::Entry { variants } if variants.len() == 3 => Some(
+                variants
+                    .iter()
+                    .map(|variant| (variant.name.clone(), variant.discriminant))
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .expect("the entry declaration should be lowered");
+
+    assert_eq!(
+        declared,
+        vec![
+            ("zebra".to_string(), 0),
+            ("apple".to_string(), 1),
+            ("mango".to_string(), 2),
+        ],
+        "variant order or tags were sorted; both are ABI facts"
+    );
+}
+
+/// Reordering the *declarations in the file* does not renumber existing tags
+/// relative to their own names' positions.
+///
+/// The tag follows the variant's position inside its own entry, so moving the
+/// whole `typ` elsewhere in the file changes nothing.
+#[test]
+fn moving_an_entry_declaration_does_not_change_its_tags() {
+    let tags = |source: &str| {
+        super::lower_fixture_workspace(source)
+            .packages()
+            .flat_map(|package| package.type_decls.iter())
+            .find_map(|(_, decl)| match &decl.kind {
+                crate::model::LoweredTypeDeclKind::Entry { variants } if variants.len() == 3 => {
+                    Some(
+                        variants
+                            .iter()
+                            .map(|variant| (variant.name.clone(), variant.discriminant))
+                            .collect::<Vec<_>>(),
+                    )
+                }
+                _ => None,
+            })
+            .expect("the entry declaration should be lowered")
+    };
+
+    let entry_first = tags(
+        "typ Shape: ent = { lab zebra; lab apple; lab mango };\ntyp Other: rec = { a: int };\nfun[] main(): int = { return 0; };\n",
+    );
+    let entry_second = tags(
+        "typ Other: rec = { a: int };\ntyp Shape: ent = { lab zebra; lab apple; lab mango };\nfun[] main(): int = { return 0; };\n",
+    );
+
+    assert_eq!(entry_first, entry_second);
+}
+
+/// V4 M4: sized scalars and character encodings survive every stage.
+///
+/// A record's field types are checked at the lowered declaration, which is the
+/// last point before emission -- so a width or encoding that reached here is
+/// one the backend will see. Before the scalar work every sized spelling
+/// collapsed to `int`, and before the encoding work every `chr` collapsed to
+/// one type.
+#[test]
+fn sized_scalars_and_encodings_survive_into_lowering() {
+    let workspace = super::lower_fixture_workspace(
+        "typ Facts: rec = { a: int[u16], b: int[32], c: flt[32], d: chr[utf32] };\nfun[] main(): int = { return 0; };\n",
+    );
+
+    let table = workspace.type_table();
+    let spellings = workspace
+        .packages()
+        .flat_map(|package| package.type_decls.iter())
+        .find_map(|(_, decl)| match &decl.kind {
+            crate::model::LoweredTypeDeclKind::Record { fields } if fields.len() == 4 => Some(
+                fields
+                    .iter()
+                    .map(|field| table.render_type(field.type_id))
+                    .collect::<Vec<_>>(),
+            ),
+            _ => None,
+        })
+        .expect("the record declaration should be lowered");
+
+    assert_eq!(
+        spellings,
+        vec![
+            "u16".to_string(),
+            "i32".to_string(),
+            "f32".to_string(),
+            "chr".to_string()
+        ],
+        "a width or encoding was erased before lowering"
+    );
 }

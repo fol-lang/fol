@@ -13,6 +13,16 @@ Current boundary:
   compiler surface
 - the `axi[...]` axiom container and `.add(...)` mutation shown later are not
   implemented; they are later design work, not current behavior
+- element assignment (`c[i] = v`) IS implemented, for `arr[...]` and `vec[...]`
+  only, on a mutable binding or on one field of a record reached through a
+  `[mut, bor]` receiver. It replaces an element; it never makes one appear.
+  `map` (a write would have to add a key), `set[...]` (each position has its own
+  type) and `seq[...]` (a persistent linked list) each reject it with their own
+  message, as do `fin` and move-only element types, whose displaced value could
+  not be accounted for
+- `vec[...]` and `map[...]` DO grow, through the methods in
+  [Container methods](#container-methods) below. `arr[...]` carries its length in
+  its type and `seq[...]`/`set[...]` have no method surface
 - the `set[...]` tuple-member form typechecks, but only single-member sets are
   executable today; those homogeneous runtime sets support `.len(...)`,
   deterministic positional lookup, and ordinary iteration
@@ -24,11 +34,11 @@ var varable: type = container[2]                                // accessing the
 ```
 
 
-{{% notice note %}}
-
-Containers are always zero indexed
-
-{{% /notice %}}
+> **Note**
+>
+>
+> Containers are always zero indexed
+>
 
 
 ### Static Arrays
@@ -76,13 +86,13 @@ Current `V1` runtime note:
 - runtime-backed `set[...]` and `map[...]` preserve deterministic ordering for
   rendering and backend-visible behavior in the current compiler
 
-{{% notice tip %}}
-
-Dynamic containers remain heap-backed. FOL does not silently convert a
-`vec[...]` or `seq[...]` into `arr[...]` to make it legal in `core`; choose an
-explicit fixed-size array when the program needs the `core` model.
-
-{{% /notice %}}
+> **Tip**
+>
+>
+> Dynamic containers remain heap-backed. FOL does not silently convert a
+> `vec[...]` or `seq[...]` into `arr[...]` to make it legal in `core`; choose an
+> explicit fixed-size array when the program needs the `core` model.
+>
 
 
 There are two implementations of dynamic arrays:
@@ -106,15 +116,15 @@ Disadvantage:
 - Unpredictable performance when insertion or removal requires resizing
 - There is a bit of unused space, since dynamic array implementation usually allocates more memory than necessary (since resize is a very slow operation)
 
-In FOL vecotrs are represented like this:
+In FOL vectors are represented like this:
 ```
 vec[type]
 ```
 Example:
 ```
 pro[] main: int = {
-    var[new] aSequence: seq[str] = { "get", "over", "it" };   // declare an array of intigers of five elements
-    var element = aSequence[3];                               // accessing the element
+    var[new] aVector: vec[str] = { "get", "over", "it" };     // declare a vector of three strings
+    var element = aVector[2];                                 // accessing the last element
 }
 ```
 
@@ -144,6 +154,54 @@ pro[] main: int = {
     var element = aSequence[3];                               // accessing the element
 }
 ```
+### Container methods
+
+Element assignment replaces an element; these make one appear or disappear, and
+reorder what is already there. They are methods on the container — not
+`.dot(...)` intrinsics — so they are written on the binding itself, and every one
+that writes needs a binding the call can mutate: a `var[mut]` local, or one field
+of a record reached through a `[mut, bor]` receiver.
+
+`vec[T]` owns nine:
+
+```fol
+var[mut] xs: vec[int] = {};
+xs.push(3);              // append
+xs.push(1);
+xs.insert_at(0, 2);      // insert before an index -> {2, 3, 1}
+xs.sort();               // ascending, in place    -> {1, 2, 3}
+xs.swap(0, 2);           // exchange two positions -> {3, 2, 1}
+xs.reserve(16);          // room for n more; the length does not change
+var last: opt[int] = xs.pop();          // 1, leaving {3, 2}
+var head: opt[int] = xs.remove_at(0);   // 3, leaving {2}
+xs.truncate(1);          // keep the first n
+xs.clear();              // keep none
+```
+
+`pop` and `remove_at` answer `opt[T]` because an empty vector has nothing to hand
+back. `sort` needs an element type that satisfies `ord`.
+
+`map[K, V]` owns seven:
+
+```fol
+var[mut] ages: map[str, int] = {};
+var displaced: opt[int] = ages.insert("ada", 36);
+var found: opt[int] = ages.get("ada");
+var known: bol = ages.contains("ada");
+var keys: vec[str] = ages.keys();
+var values: vec[int] = ages.values();
+var dropped: opt[int] = ages.remove("ada");
+ages.clear();
+```
+
+`insert` answers the value it displaced, so inserting over an existing key tells
+you what was there; on a fresh key the answer is nil. `get`, `contains`, `keys`
+and `values` only read, so they do not require a mutable binding.
+
+`arr[T, N]` carries its length in its type, so it has none of these. `seq[T]` and
+`set[T]` have no method surface either: `set[...]` is the tuple-member form, where
+each position has its own type, and asking it to `.insert(...)` says so.
+
 ### SIMD
 Matrixes are of type SIMD (single instruction, multiple data )
 
@@ -178,41 +236,55 @@ pro[] main: int = {
     .echo(element)                                            // prints: 45
 }
 ```
-The number of map elements is called its length. For a map `aMap`, it can be discovered using the intrinsic `.len(...)` and may change during execution. To add a new element, we use `name+[element]` or `add`function:
+The number of map elements is called its length. For a map `aMap`, it can be
+discovered using the intrinsic `.len(...)`.
+
+Growing a map is **design work, not current behavior** — the same boundary the
+top of this chapter states for `.add(...)`. Neither form below is implemented:
+`aMap.add(...)` is rejected as an unavailable method, and `aMap+[...]` parses
+but adds nothing. A map is built once from its literal.
 
 ```
 .echo(.len(aMap))           // prints: 3
-aMap.add( {"IT",55} )
-aMap+[{"RU",24}]
-.echo(.len(aMap))           // prints: 4
+aMap.add( {"IT",55} )       // NOT implemented — rejected
+aMap+[{"RU",24}]            // NOT implemented — no effect
 ```
 
 In current `V1`, backend execution should treat `.len(...)` and runtime-visible
 container rendering as part of the `fol-runtime` contract rather than
 re-deriving container policy per backend.
-The comparison operators `==` and `!=` must be fully defined for operands of the key type; thus the key type must not be a function, map, or sequence.
+A key type must have a total order, since the map is kept sorted by key. That
+admits the scalars and any `rec` or `ent` whose fields are themselves orderable,
+and rules out `flt` (NaN compares equal to nothing), routines, and any type
+holding a weak pointer. The same rule decides what may be a `set[...]` member.
 
-{{% notice tip %}}
+A record key needs no conformance header for this — `ord` is structural — but
+note that an aggregate compares by field **name** order rather than declaration
+order, because structural interning normalizes the field list. That is fine for
+key identity and wrong to rely on for presentation. See the
+[capabilities chapter](../800_memory/150_capabilities.md).
 
-Maps are heap-backed `memo` containers. They are not silently converted into a
-static `core` container based on their initializer.
-
-{{% /notice %}}
+> **Tip**
+>
+>
+> Maps are heap-backed `memo` containers. They are not silently converted into a
+> static `core` container based on their initializer.
+>
 
 ### Axiom
 ```
 axi[typ, typ]
 ```
-A axiom is a list of facts. A fact is a predicate expression that makes a declarative statement about the problem domain. And whenever a variable occurs in a expression, it is assumed to be universally quantified as [**silent**](/docs/700_sugar/silents/).
+A axiom is a list of facts. A fact is a predicate expression that makes a declarative statement about the problem domain. And whenever a variable occurs in a expression, it is assumed to be universally quantified as [**silent**](../700_sugar/100_silents.md).
 ```
 var likes: axi[str, str] = { {"bob","alice"} , {"alice","bob"}, {"dan","sally"} };
 ```
 
-{{% notice info %}}
-
-Accesing any container always returns the value, but if we put an `:` before the access symbol so `:[]`, then it will return  `true` or `false` if there is data or not on the specified access.
-
-{{% /notice %}}
+> **Info**
+>
+>
+> Accesing any container always returns the value, but if we put an `:` before the access symbol so `:[]`, then it will return  `true` or `false` if there is data or not on the specified access.
+>
 
 ```
 likes["bob","alice"]                // will return {"bob","alice"}

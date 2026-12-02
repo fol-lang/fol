@@ -30,6 +30,15 @@ pub(crate) fn lower_record_initializer(
     };
     let (construction_type, expected_fields) = match type_table.get(type_id) {
         Some(crate::LoweredType::Record { fields, .. }) => (type_id, fields.clone()),
+        // An imported record is constructed the same way, by field name. The
+        // struct FOL emits for it carries exactly these names.
+        Some(crate::LoweredType::ForeignRecord { fields, .. }) => (
+            type_id,
+            fields
+                .iter()
+                .cloned()
+                .collect::<std::collections::BTreeMap<_, _>>(),
+        ),
         Some(crate::LoweredType::Named {
             package, symbol, ..
         }) => {
@@ -132,7 +141,24 @@ fn checked_record_layout<'a>(
     checked_type_map
         .iter()
         .filter(|(_, lowered_id)| **lowered_id == lowered_type_id)
-        .find_map(|(checked_id, _)| typed_package.program.record_layout(*checked_id))
+        .find_map(|(checked_id, _)| {
+            typed_package
+                .program
+                .record_layout(*checked_id)
+                .or_else(|| {
+                    // A named record's lowered id comes from its `Declared`
+                    // node, but the field layout is registered on the
+                    // structural record underneath it.
+                    match typed_package.program.type_table().get(*checked_id) {
+                        Some(fol_typecheck::CheckedType::Declared { symbol, .. }) => typed_package
+                            .program
+                            .typed_symbol(*symbol)
+                            .and_then(|typed_symbol| typed_symbol.declared_type)
+                            .and_then(|declared| typed_package.program.record_layout(declared)),
+                        _ => None,
+                    }
+                })
+        })
 }
 
 /// Lower positional (ordered) record initialization `{ v0, v1, ... }`. Values
@@ -340,6 +366,7 @@ pub(crate) fn apply_expected_shell_wrap(
                 LoweredInstrKind::ConstructBorrow {
                     type_id: expected_type,
                     owner: value.local_id,
+                    fields: Vec::new(),
                     mutable: *mutable,
                 },
             )?;
@@ -398,8 +425,28 @@ pub(crate) fn lower_container_literal(
     elements: &[AstNode],
 ) -> Result<LoweredValue, LoweringError> {
     // A brace literal with an expected record type is positional record
-    // initialization; values bind to fields in declaration order.
+    // initialization; values bind to fields in declaration order. An empty
+    // one for an imported record names no field, so every field defaults.
     if let Some(type_id) = expected_type {
+        if elements.is_empty()
+            && matches!(
+                type_table.get(type_id),
+                Some(crate::LoweredType::ForeignRecord { .. })
+            )
+        {
+            return lower_record_initializer(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                expected_type,
+                &[],
+            );
+        }
         if matches!(
             type_table.get(type_id),
             Some(crate::LoweredType::Record { .. })
@@ -416,6 +463,52 @@ pub(crate) fn lower_container_literal(
                 type_id,
                 elements,
             );
+        }
+        if let Some(crate::LoweredType::Relation { columns }) = type_table.get(type_id) {
+            let columns = columns.clone();
+            let mut tuples = Vec::new();
+            for element in container_elements(elements) {
+                let values = if columns.len() == 1 {
+                    vec![element]
+                } else {
+                    match element {
+                        AstNode::ContainerLiteral { elements, .. } => container_elements(elements),
+                        _ => {
+                            return Err(LoweringError::with_kind(
+                                LoweringErrorKind::InvalidInput,
+                                "a relation tuple did not keep its tuple literal",
+                            ))
+                        }
+                    }
+                };
+                let mut tuple = Vec::with_capacity(values.len());
+                for (value, column) in values.into_iter().zip(&columns) {
+                    let lowered = lower_expression_expected(
+                        typed_package,
+                        type_table,
+                        checked_type_map,
+                        current_identity,
+                        decl_index,
+                        cursor,
+                        source_unit_id,
+                        scope_id,
+                        Some(*column),
+                        value,
+                    )?;
+                    tuple.push(lowered.local_id);
+                }
+                tuples.push(tuple);
+            }
+            let result_local = cursor.allocate_local(type_id, None);
+            cursor.push_instr(
+                Some(result_local),
+                LoweredInstrKind::ConstructRelation { type_id, tuples },
+            )?;
+            return Ok(LoweredValue {
+                local_id: result_local,
+                type_id,
+                recoverable_error_type: None,
+            });
         }
     }
 
@@ -549,7 +642,7 @@ fn lower_set_literal(
         let Some(type_id) = expected_type else {
             return Err(LoweringError::with_kind(
                 LoweringErrorKind::Unsupported,
-                "empty set literals require an expected set type in lowered V1",
+                "empty set literals require an expected set type",
             ));
         };
         let result_local = cursor.allocate_local(type_id, None);
@@ -627,7 +720,7 @@ fn lower_map_literal(
         let Some(type_id) = expected_type else {
             return Err(LoweringError::with_kind(
                 LoweringErrorKind::Unsupported,
-                "empty map literals require an expected map type in lowered V1",
+                "empty map literals require an expected map type",
             ));
         };
         let result_local = cursor.allocate_local(type_id, None);
@@ -742,6 +835,12 @@ pub(crate) fn field_access_type(
 ) -> Option<LoweredTypeId> {
     match type_table.get(object_type) {
         Some(crate::LoweredType::Record { fields, .. }) => fields.get(field).copied(),
+        // An imported record's fields are read the same way: the struct FOL
+        // emits for it carries exactly these names.
+        Some(crate::LoweredType::ForeignRecord { fields, .. }) => fields
+            .iter()
+            .find(|(name, _)| name == field)
+            .map(|(_, type_id)| *type_id),
         Some(crate::LoweredType::Entry { variants }) => variants.get(field).copied().flatten(),
         Some(crate::LoweredType::Owned { inner })
         | Some(crate::LoweredType::Borrowed { inner, .. }) => {

@@ -13,7 +13,7 @@ env:
 jobs:
   # A tag must agree with the tree it points at before anything is published.
   guard:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -40,7 +40,7 @@ jobs:
 
   create_release:
     needs: verify
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
@@ -68,37 +68,62 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: ubuntu-latest
+          - runner: ubuntu-24.04
             target: x86_64-linux
+            triple: x86_64-unknown-linux-musl
           - runner: ubuntu-24.04-arm
             target: aarch64-linux
+            triple: aarch64-unknown-linux-musl
     steps:
       - name: Checkout FOL
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           path: fol
 
-      - name: Show Rust toolchain
-        working-directory: fol
-        run: rustup show
+      - name: Install Nix
+        uses: cachix/install-nix-action@08dcb3a5e62fa31e2da3d490afc4176ef55ecd72 # v30
+        with:
+          extra_nix_config: |
+            experimental-features = nix-command flakes
 
       - name: Cache cargo artifacts
         uses: Swatinem/rust-cache@82a92a6e8fbeee089604da2575dc567ae9ddeaab # v2.7.5
         with:
           workspaces: fol
 
+      # The flake is the only toolchain source: pinned Rust, the pinned
+      # tree-sitter CLI, and a musl C toolchain for fol-editor's generated
+      # `parser.c`. The release shell targets musl so one artifact runs on any
+      # Linux, rather than against the runner's glibc.
       - name: Build folc and fol
         working-directory: fol
         run: |
-          cargo build --release --locked --bin folc
-          cargo build --release --locked -p fol-self
+          nix develop .#release --command sh -euc '
+            rustc --version
+            tree-sitter --version
+            cargo build --release --locked --bin folc
+            cargo build --release --locked -p fol-self
+          '
+
+      # A silent fall back to the host toolchain would ship binaries that die on
+      # the musl systems this targets, so the link is proven rather than assumed.
+      - name: Verify the binaries are static musl
+        working-directory: fol
+        run: |
+          for binary in "target/${{ matrix.triple }}/release/folc" "target/${{ matrix.triple }}/release/fol"; do
+            file "$binary"
+            if ! file "$binary" | grep -q "statically linked"; then
+              echo "$binary is not statically linked" >&2
+              exit 1
+            fi
+          done
 
       - name: Stage and pack toolchain
         working-directory: fol
         run: |
           VERSION="${GITHUB_REF_NAME#v}"
           STAGE="$(mktemp -d)"
-          cp target/release/folc "$STAGE/folc"
+          cp "target/${{ matrix.triple }}/release/folc" "$STAGE/folc"
           cp -R lang/library/std "$STAGE/std"
           # folc compiles emitted Rust against the runtime crate sources, so
           # the toolchain ships them beside the binary.
@@ -109,7 +134,7 @@ jobs:
           # install` unpacks it straight into $FOL_HOME/toolchains/v$VERSION/.
           tar -czf "fol-compiler-and-lib-v${VERSION}-${{ matrix.target }}.tar.gz" -C "$STAGE" folc std runtime
           # fol itself, ready to drop on PATH.
-          cp target/release/fol "fol-v${VERSION}-${{ matrix.target }}"
+          cp "target/${{ matrix.triple }}/release/fol" "fol-v${VERSION}-${{ matrix.target }}"
 
       - name: Publish checksums
         working-directory: fol
@@ -123,6 +148,50 @@ jobs:
             > "SHA256SUMS-${{ matrix.target }}"
           cat "SHA256SUMS-${{ matrix.target }}"
 
+      # An ABI release archive already carries provenance and an SBOM; a
+      # toolchain release published checksums alone, which says the bytes are
+      # intact and nothing about what produced them or what is inside.
+      - name: Publish provenance and SBOM
+        working-directory: fol
+        run: |
+          VERSION="${GITHUB_REF_NAME#v}"
+          TARGET="${{ matrix.target }}"
+          {
+            echo "component: fol-toolchain"
+            echo "version: ${VERSION}"
+            echo "target: ${TARGET}"
+            echo "triple: ${{ matrix.triple }}"
+            echo "repository: ${GITHUB_REPOSITORY}"
+            echo "revision: ${GITHUB_SHA}"
+            echo "ref: ${GITHUB_REF_NAME}"
+            echo "workflow: ${GITHUB_WORKFLOW}"
+            echo "run-id: ${GITHUB_RUN_ID}"
+            echo "runner: ${{ matrix.runner }}"
+            # The toolchain is built only inside the pinned dev shell, so the
+            # flake lock is what actually determined the compiler.
+            echo "nixpkgs-locked: $(nix flake metadata --json 2>/dev/null \
+              | tr ',' '\n' | grep -m1 -o '"lastModified":[0-9]*' || echo unknown)"
+            echo "rustc: $(nix develop .#release --command rustc --version 2>/dev/null || echo unknown)"
+          } > "PROVENANCE-${TARGET}"
+          cat "PROVENANCE-${TARGET}"
+          {
+            echo "component: fol-toolchain"
+            echo "version: ${VERSION}"
+            echo "type: compiler-toolchain"
+            echo "target: ${TARGET}"
+            echo "contains: folc"
+            echo "contains: std"
+            echo "contains: runtime"
+            # The three C-interop components are pinned by revision and are
+            # what a consumer would have to match to reproduce a C surface.
+            # Read from Cargo.lock, which is what cargo actually resolved --
+            # lock.rs only carries them as build-time environment values.
+            awk '/^name = "follang-(parc|linc|gerc)"/{n=$3}
+                 /^source = /{if(n!=""){gsub(/.*#/,"",$3); gsub(/"/,"",$3);
+                 gsub(/"/,"",n); print "component: " n "@" $3; n=""}}' Cargo.lock
+          } > "SBOM-${TARGET}"
+          cat "SBOM-${TARGET}"
+
       - name: Upload release assets
         working-directory: fol
         env:
@@ -134,4 +203,6 @@ jobs:
             "fol-compiler-and-lib-v${VERSION}-${{ matrix.target }}.tar.gz" \
             "fol-v${VERSION}-${{ matrix.target }}" \
             "SHA256SUMS-${{ matrix.target }}" \
+            "PROVENANCE-${{ matrix.target }}" \
+            "SBOM-${{ matrix.target }}" \
             --clobber

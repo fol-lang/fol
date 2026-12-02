@@ -47,23 +47,6 @@ fn test_anonymous_routine_capture_lists_parsing() {
                         ))
                 )
             }));
-
-            assert!(declarations.iter().any(|node| {
-                matches!(
-                    node,
-                    AstNode::LogDecl { name, body, .. }
-                    if name == "check_it"
-                        && body.iter().any(|stmt| matches!(
-                            stmt,
-                            AstNode::Return { value: Some(value), .. }
-                            if matches!(
-                                value.as_ref(),
-                                AstNode::AnonymousLog { captures, return_type: Some(FolType::Bool), .. }
-                                if captures == &vec!["ready".to_string()]
-                            )
-                        ))
-                )
-            }));
         }
         _ => panic!("Expected program node"),
     }

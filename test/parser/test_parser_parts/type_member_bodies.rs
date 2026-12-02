@@ -24,7 +24,6 @@ fn test_record_type_accepts_routine_members() {
                 if name == "Computer"
                     && members.iter().any(|member| matches!(member, AstNode::FunDecl { name, .. } if name == "getBrand"))
                     && members.iter().any(|member| matches!(member, AstNode::ProDecl { name, .. } if name == "reset"))
-                    && members.iter().any(|member| matches!(member, AstNode::LogDecl { name, .. } if name == "ready"))
             )));
         }
         _ => panic!("Expected program node"),
@@ -71,14 +70,6 @@ fn test_record_type_routine_members_retain_receiver_types() {
                         }
                             if name == "store"
                                 && fol_type_has_qualified_segments(element_type.as_ref(), &["pkg", "Item"])
-                    ))
-                    && members.iter().any(|member| matches!(
-                        member,
-                        AstNode::LogDecl {
-                            name,
-                            receiver_type: Some(receiver),
-                            ..
-                        } if name == "ready" && fol_type_has_qualified_segments(receiver, &["pkg", "Status"])
                     ))
             )));
         }
@@ -229,9 +220,8 @@ fn test_entry_type_accepts_nested_type_members() {
 
 #[test]
 fn test_record_type_accepts_prefixed_export_methods() {
-    let mut file_stream =
-        FileStream::from_file("test/parser/simple_typ_record_export_method.fol")
-            .expect("Should read prefixed record method fixture");
+    let mut file_stream = FileStream::from_file("test/parser/simple_typ_record_export_method.fol")
+        .expect("Should read prefixed record method fixture");
 
     let mut lexer = Elements::init(&mut file_stream);
     let mut parser = AstParser::new();
@@ -258,9 +248,8 @@ fn test_record_type_accepts_prefixed_export_methods() {
 
 #[test]
 fn test_entry_type_accepts_prefixed_export_methods() {
-    let mut file_stream =
-        FileStream::from_file("test/parser/simple_typ_entry_export_method.fol")
-            .expect("Should read prefixed entry method fixture");
+    let mut file_stream = FileStream::from_file("test/parser/simple_typ_entry_export_method.fol")
+        .expect("Should read prefixed entry method fixture");
 
     let mut lexer = Elements::init(&mut file_stream);
     let mut parser = AstParser::new();

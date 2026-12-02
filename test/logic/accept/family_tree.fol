@@ -1,0 +1,52 @@
+// expect: exit 0
+// Facts, a rule, a recursive rule, and the three query shapes over one family.
+
+con parent: rel[str, str] = {
+    { "albert", "bob" },
+    { "albert", "betty" },
+    { "alice", "bob" },
+    { "alice", "betty" },
+    { "bob", "carl" },
+    { "bob", "tom" },
+};
+
+log grandparent(g, c: str) = {
+    exi p: str, parent(g, p) and parent(p, c);
+};
+
+log ancestor(a, d: str) = {
+    direct => parent(a, d);
+    step => exi m: str, parent(a, m) and ancestor(m, d);
+};
+
+log sibling(a, b: str) = {
+    exi p: str, parent(p, a) and parent(p, b) and a != b;
+};
+
+pro[] main(): int = {
+    var[mut] failures: int = 0;
+    if (grandparent("albert", "carl")) {
+    } else {
+        failures = failures + 1;
+    };
+    if (grandparent("carl", "albert")) {
+        failures = failures + 1;
+    } else {
+    };
+    var kids: set[str] = parent("albert", _);
+    if (.len(kids) == 2) {
+    } else {
+        failures = failures + 1;
+    };
+    var line: rel[str, str] = ancestor(_, _);
+    if (line.len() == 10) {
+    } else {
+        failures = failures + 1;
+    };
+    var siblings: set[str] = sibling("bob", _);
+    if (.len(siblings) == 1) {
+    } else {
+        failures = failures + 1;
+    };
+    return failures;
+};

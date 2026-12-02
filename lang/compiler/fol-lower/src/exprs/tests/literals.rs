@@ -17,8 +17,9 @@ use std::collections::BTreeMap;
 #[test]
 fn literal_lowering_emits_constant_instructions_into_the_current_block() {
     let mut types = LoweredTypeTable::new();
-    let int_type = types.intern_builtin(LoweredBuiltinType::Int);
-    let float_type = types.intern_builtin(LoweredBuiltinType::Float);
+    let int_type = types.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
+    let float_type =
+        types.intern_builtin(LoweredBuiltinType::Float(fol_types::FloatWidth::DEFAULT));
     let str_type = types.intern_builtin(LoweredBuiltinType::Str);
 
     let mut routine =
@@ -473,6 +474,95 @@ fn boolean_intrinsic_lowering_emits_intrinsic_calls_with_canonical_ids() {
 }
 
 #[test]
+fn string_byte_observation_reuses_locals_only_for_effect_free_indices() {
+    for (index, observes) in [("index", true), ("0", true), ("offset()", false)] {
+        let lowered = lower_fixture_workspace(&format!("fun offset(): int = {{ return 0; }}; fun[] read(text: str, index: int): int = {{ return .str_byte(text, {index}); }};"));
+        let routine = lowered
+            .entry_package()
+            .routine_decls
+            .values()
+            .find(|r| r.name == "read")
+            .unwrap();
+        let hook = routine
+            .instructions
+            .iter()
+            .find_map(|instruction| match &instruction.kind {
+                LoweredInstrKind::RuntimeHook {
+                    intrinsic, args, ..
+                } if Some(*intrinsic)
+                    == fol_intrinsics::intrinsic_by_canonical_name("str_byte").map(|e| e.id) =>
+                {
+                    Some(args)
+                }
+                _ => None,
+            })
+            .unwrap();
+        assert_eq!(hook[0] == routine.params[0], observes, "index {index}");
+        let loaded = routine.instructions.iter().any(|instruction| matches!(instruction.kind, LoweredInstrKind::LoadLocal { local } if local == routine.params[0]));
+        assert_eq!(loaded, !observes, "index {index}");
+        if !observes {
+            let snapshot = routine.instructions.iter().position(|instruction| matches!(instruction.kind, LoweredInstrKind::LoadLocal { local } if local == routine.params[0])).unwrap();
+            let call = routine
+                .instructions
+                .iter()
+                .position(|instruction| matches!(instruction.kind, LoweredInstrKind::Call { .. }))
+                .unwrap();
+            assert!(
+                snapshot < call,
+                "string snapshot must precede index evaluation"
+            );
+        }
+    }
+}
+
+#[test]
+fn string_substrings_observe_locals_only_before_effect_free_arguments() {
+    for (name, args, result, strings, observes) in [
+        ("str_sub", "text, index, 2", "str", 1, true),
+        ("str_sub", "text, index, offset()", "str", 1, false),
+        ("str_find_from", "text, needle, index", "int", 2, true),
+        ("str_find_from", "text, needle, offset()", "int", 2, false),
+    ] {
+        let lowered = lower_fixture_workspace(&format!(
+            "fun offset(): int = {{ return 0; }}; fun[] read(text, needle: str, index: int): {result} = {{ return .{name}({args}); }};",
+        ));
+        let routine = lowered
+            .entry_package()
+            .routine_decls
+            .values()
+            .find(|r| r.name == "read")
+            .unwrap();
+        let expected = fol_intrinsics::intrinsic_by_canonical_name(name)
+            .unwrap()
+            .id;
+        let hook = routine
+            .instructions
+            .iter()
+            .find_map(|instruction| match &instruction.kind {
+                LoweredInstrKind::RuntimeHook {
+                    intrinsic, args, ..
+                } if *intrinsic == expected => Some(args),
+                _ => None,
+            })
+            .unwrap();
+        for (&operand, &parameter) in hook.iter().zip(&routine.params).take(strings) {
+            assert_eq!(operand == parameter, observes, "{name}({args})");
+            if !observes {
+                let snapshot = routine.instructions.iter().position(|instruction| matches!(instruction.kind, LoweredInstrKind::LoadLocal { local } if local == parameter)).unwrap();
+                let call = routine
+                    .instructions
+                    .iter()
+                    .position(|instruction| {
+                        matches!(instruction.kind, LoweredInstrKind::Call { .. })
+                    })
+                    .unwrap();
+                assert!(snapshot < call, "{name}({args})");
+            }
+        }
+    }
+}
+
+#[test]
 fn length_intrinsic_lowering_emits_dedicated_length_instructions() {
     let lowered = lower_fixture_workspace(concat!(
         "fun[] main(items: seq[ptr[int]]): int = {\n",
@@ -514,7 +604,7 @@ fn length_intrinsic_lowering_emits_dedicated_length_instructions() {
 #[test]
 fn diagnostic_intrinsic_lowering_emits_runtime_hooks_and_forwards_values() {
     let lowered = lower_fixture_workspace(concat!(
-        "fun[] main(flag: bol): bol = {\n",
+        "pro[] main(flag: bol): bol = {\n",
         "    return .echo(flag);\n",
         "};\n",
     ));
@@ -532,7 +622,9 @@ fn diagnostic_intrinsic_lowering_emits_runtime_hooks_and_forwards_values() {
         .instructions
         .iter()
         .find_map(|instr| match &instr.kind {
-            LoweredInstrKind::RuntimeHook { intrinsic, args } => Some((*intrinsic, args.clone())),
+            LoweredInstrKind::RuntimeHook {
+                intrinsic, args, ..
+            } => Some((*intrinsic, args.clone())),
             _ => None,
         })
         .expect("diagnostic intrinsic lowering should emit a runtime hook");
@@ -580,12 +672,12 @@ fn registry_aliases_lower_exactly_like_their_canonical_intrinsic() {
         (
             "print",
             "echo",
-            "fun[] main(flag: bol): bol = {\n    return .NAME(flag);\n};\n",
+            "pro[] main(flag: bol): bol = {\n    return .NAME(flag);\n};\n",
         ),
         (
             "ne",
             "nq",
-            "fun[] main(): bol = {\n    return .NAME(1, 2);\n};\n",
+            "pro[] main(): bol = {\n    return .NAME(1, 2);\n};\n",
         ),
     ];
 
@@ -714,7 +806,7 @@ fn parser_typecheck_and_lower_keep_same_canonical_intrinsic_identity() {
 #[test]
 fn nil_literal_lowering_stays_deferred_to_shell_lowering() {
     let mut types = LoweredTypeTable::new();
-    let int_type = types.intern_builtin(LoweredBuiltinType::Int);
+    let int_type = types.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
     let mut routine =
         LoweredRoutine::new(crate::LoweredRoutineId(0), "main", crate::LoweredBlockId(0));
     let entry = routine.blocks.push(LoweredBlock {

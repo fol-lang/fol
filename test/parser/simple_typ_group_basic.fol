@@ -1,4 +1,4 @@
-typ[pub] (
+typ[exp] (
     User: rec = {
         var name: str;
     },

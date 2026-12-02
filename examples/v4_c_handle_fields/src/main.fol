@@ -1,0 +1,40 @@
+// A handle's public fields, read through a borrowed handle.
+//
+// C code reads `widget->sides`, `widget->part->weight`, and
+// `widget->origin.x` directly. The overlay's `fields` on each domain turns
+// those reads into routines: `widget_t_sides([bor]w)` copies a scalar out;
+// `widget_t_part([bor]w)` hands back the part the widget owns as a borrowed
+// handle of its own borrow-only domain; `widget_t_origin([bor]w)` does the
+// same for the point embedded in the widget, by address.
+//
+// The printed 7 needs every read right: 5 sides, an area of 2.5, a part
+// weighing 50, and an origin at (3, 4).
+
+use std: pkg = {"std"};
+use wg: pkg = {"widget"};
+
+pro[] main(): int = {
+    var widget: wg::widget_t = wg::widget_new(5);
+    var sides: i32 = wg::widget_t_sides([bor]widget);
+    var area: f64 = wg::widget_t_area([bor]widget);
+    var part: wg::widget_part = wg::widget_t_part([bor]widget);
+    var weight: i32 = wg::widget_part_weight([bor]part);
+    var origin: wg::widget_point = wg::widget_t_origin([bor]widget);
+    var x: i32 = wg::widget_point_x([bor]origin);
+    var y: i32 = wg::widget_point_y([bor]origin);
+    wg::widget_free([mov]widget);
+
+    var half: f64 = 2.5;
+    var marker: int = 1;
+    when(sides + weight + x + y) {
+        is(62) {
+            when(.eq(area, half)) {
+                case(true) { marker = 7; }
+                * { marker = 3; }
+            };
+        }
+        * { marker = 2; }
+    };
+    var shown: int = std::io::echo_int(marker);
+    return 0;
+};

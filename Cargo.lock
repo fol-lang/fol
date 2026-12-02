@@ -113,13 +113,14 @@ checksum = "5baebc0774151f905a1a2cc41989300b1e6fbb29aff0ceffa1064fdd3088d582"
 
 [[package]]
 name = "fol"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
  "fol-diagnostics",
  "fol-editor",
  "fol-frontend",
  "fol-intrinsics",
  "fol-lexer",
+ "fol-logic",
  "fol-package",
  "fol-parser",
  "fol-resolver",
@@ -132,11 +133,21 @@ dependencies = [
 ]
 
 [[package]]
-name = "fol-backend"
-version = "0.2.6"
+name = "fol-abi"
+version = "0.3.0"
 dependencies = [
+ "fol-types",
+]
+
+[[package]]
+name = "fol-backend"
+version = "0.3.0"
+dependencies = [
+ "fol-abi",
+ "fol-build",
  "fol-intrinsics",
  "fol-lexer",
+ "fol-logic",
  "fol-lower",
  "fol-package",
  "fol-parser",
@@ -150,7 +161,7 @@ dependencies = [
 
 [[package]]
 name = "fol-build"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
  "fol-diagnostics",
  "fol-lexer",
@@ -162,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "fol-diagnostics"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
  "serde",
  "serde_json",
@@ -170,14 +181,17 @@ dependencies = [
 
 [[package]]
 name = "fol-editor"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
  "cc",
+ "fol-abi",
  "fol-diagnostics",
  "fol-intrinsics",
  "fol-lexer",
+ "fol-lower",
  "fol-package",
  "fol-parser",
+ "fol-proof",
  "fol-resolver",
  "fol-stream",
  "fol-testkit",
@@ -190,8 +204,9 @@ dependencies = [
 
 [[package]]
 name = "fol-frontend"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
+ "fol-abi",
  "fol-backend",
  "fol-build",
  "fol-diagnostics",
@@ -201,6 +216,7 @@ dependencies = [
  "fol-lower",
  "fol-package",
  "fol-parser",
+ "fol-proof",
  "fol-resolver",
  "fol-stream",
  "fol-testkit",
@@ -211,8 +227,9 @@ dependencies = [
 
 [[package]]
 name = "fol-interop"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
+ "fol-abi",
  "fol-build",
  "fol-testkit",
  "fol-types",
@@ -223,35 +240,46 @@ dependencies = [
 
 [[package]]
 name = "fol-intrinsics"
-version = "0.2.6"
+version = "0.3.0"
+
+[[package]]
+name = "fol-kernel"
+version = "0.3.0"
 
 [[package]]
 name = "fol-lexer"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
  "fol-stream",
  "fol-types",
 ]
 
 [[package]]
+name = "fol-logic"
+version = "0.3.0"
+
+[[package]]
 name = "fol-lower"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
+ "fol-abi",
  "fol-diagnostics",
  "fol-intrinsics",
  "fol-lexer",
+ "fol-logic",
  "fol-package",
  "fol-parser",
  "fol-resolver",
  "fol-stream",
  "fol-testkit",
  "fol-typecheck",
+ "fol-types",
  "stacker",
 ]
 
 [[package]]
 name = "fol-package"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
  "fol-build",
  "fol-diagnostics",
@@ -263,7 +291,7 @@ dependencies = [
 
 [[package]]
 name = "fol-parser"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
  "fol-diagnostics",
  "fol-lexer",
@@ -274,9 +302,30 @@ dependencies = [
 ]
 
 [[package]]
-name = "fol-resolver"
-version = "0.2.6"
+name = "fol-proof"
+version = "0.3.0"
 dependencies = [
+ "fol-backend",
+ "fol-diagnostics",
+ "fol-intrinsics",
+ "fol-kernel",
+ "fol-lexer",
+ "fol-logic",
+ "fol-lower",
+ "fol-package",
+ "fol-parser",
+ "fol-resolver",
+ "fol-stream",
+ "fol-testkit",
+ "fol-typecheck",
+ "fol-types",
+]
+
+[[package]]
+name = "fol-resolver"
+version = "0.3.0"
+dependencies = [
+ "fol-abi",
  "fol-build",
  "fol-diagnostics",
  "fol-lexer",
@@ -290,48 +339,54 @@ dependencies = [
 
 [[package]]
 name = "fol-runtime"
-version = "0.2.6"
+version = "0.3.0"
+dependencies = [
+ "fol-logic",
+]
 
 [[package]]
 name = "fol-self"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
  "fol-testkit",
 ]
 
 [[package]]
 name = "fol-stream"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
  "fol-testkit",
 ]
 
 [[package]]
 name = "fol-testkit"
-version = "0.2.6"
+version = "0.3.0"
 
 [[package]]
 name = "fol-typecheck"
-version = "0.2.6"
+version = "0.3.0"
 dependencies = [
+ "fol-abi",
  "fol-diagnostics",
  "fol-intrinsics",
  "fol-lexer",
+ "fol-logic",
  "fol-parser",
  "fol-resolver",
  "fol-stream",
  "fol-testkit",
+ "fol-types",
  "stacker",
 ]
 
 [[package]]
 name = "fol-types"
-version = "0.2.6"
+version = "0.3.0"
 
 [[package]]
 name = "follang-gerc"
 version = "0.1.0"
-source = "git+https://github.com/fol-lang/gerc?rev=fdf139209e824dd7fdc274da20b6be3ba0183a10#fdf139209e824dd7fdc274da20b6be3ba0183a10"
+source = "git+https://github.com/fol-lang/gerc?rev=fedd86e77358a54cf2b72815dc69efc8305d72b0#fedd86e77358a54cf2b72815dc69efc8305d72b0"
 dependencies = [
  "blake3",
  "follang-linc",
@@ -343,7 +398,7 @@ dependencies = [
 [[package]]
 name = "follang-linc"
 version = "0.1.0"
-source = "git+https://github.com/fol-lang/linc?rev=fdb50ae9743ee09c6592bc40e87b6f57a892fc51#fdb50ae9743ee09c6592bc40e87b6f57a892fc51"
+source = "git+https://github.com/fol-lang/linc?rev=1a925fa07ce32a6cffa6814ddedafebebf1f22dc#1a925fa07ce32a6cffa6814ddedafebebf1f22dc"
 dependencies = [
  "blake3",
  "follang-parc",
@@ -357,7 +412,7 @@ dependencies = [
 [[package]]
 name = "follang-parc"
 version = "0.16.0"
-source = "git+https://github.com/fol-lang/parc?rev=0f52aeeeeec47a082c0d8a515130ee853aa1101d#0f52aeeeeec47a082c0d8a515130ee853aa1101d"
+source = "git+https://github.com/fol-lang/parc?rev=97a2dee3453219f928738a1e7f96aad830909e17#97a2dee3453219f928738a1e7f96aad830909e17"
 dependencies = [
  "blake3",
  "serde",

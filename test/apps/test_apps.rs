@@ -425,7 +425,7 @@ fn v3_container_observations_compile_and_reuse_move_only_locals() {
         temp_root.join("main.fol"),
         concat!(
             "fun[] read(pointer: ptr[int]): int = { return [drf]pointer; };\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var stored_value: int = 7;\n",
             "    var query_value: int = 7;\n",
             "    var stored: ptr[int] = [ref]stored_value;\n",
@@ -483,7 +483,7 @@ fn v3_moved_records_reinitialize_from_record_literals() {
         concat!(
             "typ Holder: rec = { link: ptr[int], count: int };\n",
             "fun[] consume(holder: Holder): int = { return holder.count; };\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    var first: int = 1;\n",
             "    var second: int = 2;\n",
             "    var[mut] holder: Holder = { link = [ref]first, count = 10 };\n",
@@ -515,7 +515,7 @@ fn void_anonymous_invokes_execute_as_statements() {
         temp_root.join("main.fol"),
         concat!(
             "fun[] factory(): {fun (ignored: int): non} = {\n",
-            "    return pro[] (ignored: int) = { return; };\n",
+            "    return fun[] (ignored: int) = { return; };\n",
             "};\n",
             "fun[] main(): int = {\n",
             "    (factory())(0);\n",
@@ -562,7 +562,7 @@ fn app_harness_root_helpers_support_std_and_pkg_layouts() {
             "use std: pkg = {\"std\"};\n",
             "use math: pkg = {\"math\"};\n",
             "fun[] main(): int = {\n",
-            "    return std::fmt::answer();\n",
+            "    return std::fmt::digit_count(1234567);\n",
             "};\n",
         ),
     )
@@ -1426,17 +1426,16 @@ fn fail_shell_unwrap_boundary_fixture_fails_cleanly() {
     let fixture = fixture_root("fail_shell_unwrap_boundary");
 
     let output = compile_app_expect_failure(&fixture);
-    assert_output_contains(&output, "postfix '!'");
+    assert_output_contains(&output, "'[uwp]' applies to opt[...] and err[...]");
     assert_output_contains(&output, "/ ErrorType");
 }
 
 #[test]
-fn fail_deferred_intrinsic_fixture_fails_cleanly() {
-    let fixture = fixture_root("fail_deferred_intrinsic");
+fn fail_unknown_intrinsic_fixture_fails_cleanly() {
+    let fixture = fixture_root("fail_unknown_intrinsic");
 
     let output = compile_app_expect_failure(&fixture);
-    assert_output_contains(&output, "not yet supported");
-    assert_output_contains(&output, ".cap");
+    assert_output_contains(&output, "unknown dot-root intrinsic '.cap(...)'");
 }
 
 #[test]
@@ -1445,6 +1444,14 @@ fn fail_dfr_return_nested_fixture_fails_cleanly() {
 
     let output = compile_app_expect_failure(&fixture);
     assert_output_contains(&output, "return is not allowed inside dfr/edf blocks");
+}
+
+#[test]
+fn fail_dfr_break_in_select_fixture_fails_cleanly() {
+    let fixture = fixture_root("fail_dfr_break_in_select");
+
+    let output = compile_app_expect_failure(&fixture);
+    assert_output_contains(&output, "break is not allowed inside dfr/edf blocks");
 }
 
 #[test]
@@ -1542,7 +1549,7 @@ fn fail_unpack_non_variadic_free_fixture_rejects_cleanly() {
     let output = compile_app_expect_failure(&fixture);
     assert_output_contains(
         &output,
-        "call-site unpack is only supported for variadic calls in V1",
+        "call-site unpack is only supported for variadic calls",
     );
 }
 
@@ -1568,7 +1575,7 @@ fn fail_double_unpack_free_fixture_rejects_cleanly() {
     let output = compile_app_expect_failure(&fixture);
     assert_output_contains(
         &output,
-        "call-site unpack cannot be combined with other variadic arguments in V1",
+        "call-site unpack cannot be combined with other variadic arguments",
     );
 }
 
@@ -1578,7 +1585,7 @@ fn fail_double_unpack_method_fixture_rejects_cleanly() {
     let output = compile_app_expect_failure(&fixture);
     assert_output_contains(
         &output,
-        "call-site unpack cannot be combined with other variadic arguments in V1",
+        "call-site unpack cannot be combined with other variadic arguments",
     );
 }
 
@@ -1588,7 +1595,7 @@ fn fail_unpack_non_variadic_method_fixture_rejects_cleanly() {
     let output = compile_app_expect_failure(&fixture);
     assert_output_contains(
         &output,
-        "call-site unpack is only supported for variadic calls in V1",
+        "call-site unpack is only supported for variadic calls",
     );
 }
 
@@ -1655,4 +1662,194 @@ fn nested_function_calls_fixture_compiles_and_runs() {
     assert_artifact_paths_exist(&compile_output);
     let run_output = compile_and_run_app(&fixture);
     assert_exit_code(&run_output, 0);
+}
+
+/// Roughly half of std's exported routines are called nowhere but their own
+/// declaration, so they compile and never run. This exercises the ones whose
+/// answers are fixed by a published standard -- RFC 4648, the CRC-32 check
+/// value, the FNV-1a offsets -- plus the path and CSV edge cases a hand-written
+/// implementation usually gets wrong. The binary returns its failure count.
+#[test]
+fn std_library_known_answer_checks_pass() {
+    let root = fixture_root("std_library_checks");
+    let app_root = root.join("app");
+
+    let compile_output = compile_app_with_roots_keep_build_dir_expect_success(
+        &app_root,
+        None,
+        Some(&bundled_std_store_root()),
+    );
+
+    let binary = built_binary_path(&compile_output);
+    let run_output = Command::new(&binary)
+        .output()
+        .expect("should run the std known-answer checks");
+    let stdout = String::from_utf8_lossy(&run_output.stdout);
+    assert_exit_code(&run_output, 0);
+    assert!(
+        stdout.is_empty(),
+        "every std check should pass silently, got:\n{stdout}"
+    );
+}
+
+/// A section that is defined but never called from `main` is a test that does
+/// not run, which is worse than no test: the suite stays green while the
+/// assertions inside it are dead. Every section is wired by hand, so this checks
+/// the wiring rather than trusting it.
+#[test]
+fn std_library_checks_run_every_section_they_define() {
+    let source = std::fs::read_to_string(
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("test/apps/fixtures/std_library_checks/app/main.fol"),
+    )
+    .expect("the std checks fixture should be readable");
+
+    let defined: Vec<String> = source
+        .lines()
+        .filter_map(|line| {
+            line.strip_prefix("fun[] ")
+                .or_else(|| line.strip_prefix("pro[] "))
+        })
+        .filter_map(|rest| rest.split("():").next())
+        .filter(|name| !name.contains('(') && *name != "main")
+        .map(str::to_string)
+        .collect();
+    assert!(
+        defined.len() > 10,
+        "sanity: the fixture should define many sections, found {defined:?}"
+    );
+
+    // Bounded at main.s closing brace: sections are appended AFTER main, so an
+    // unbounded tail would match each section.s own definition and never fail.
+    let after_main = source
+        .split("pro[] main(): int = {")
+        .nth(1)
+        .expect("the fixture should declare main");
+    let main_body = after_main
+        .split("\n};")
+        .next()
+        .expect("main should be terminated");
+
+    let orphaned: Vec<&String> = defined
+        .iter()
+        .filter(|name| !main_body.contains(&format!("{name}()")))
+        .collect();
+    assert!(
+        orphaned.is_empty(),
+        "these sections are defined but never run: {orphaned:?}"
+    );
+}
+
+// The showcase corpus is compiled by nothing else in the gate, so a language
+// change can orphan a package and stay green. `unit_registry` sat broken behind
+// the generic `[cpy]` gate until this check was written.
+#[test]
+fn every_showcase_package_still_checks_clean() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test/apps/showcases");
+    let store_root = bundled_std_store_root();
+    let mut checked = 0;
+    let mut broken = Vec::new();
+
+    let mut packages: Vec<PathBuf> = fs::read_dir(&root)
+        .expect("showcase root should be readable")
+        .filter_map(|entry| entry.ok().map(|entry| entry.path()))
+        .filter(|path| path.join("build.fol").is_file())
+        .collect();
+    packages.sort();
+
+    for package in packages {
+        let output = Command::new(env!("CARGO_BIN_EXE_folc"))
+            .args(["code", "check", "--package-store-root"])
+            .arg(&store_root)
+            .current_dir(&package)
+            .output()
+            .expect("showcase check should run");
+        checked += 1;
+        if !output.status.success() {
+            let name = package
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let detail = strip_ansi(&String::from_utf8_lossy(&output.stderr));
+            broken.push(format!(
+                "{name}: {}",
+                detail.lines().take(2).collect::<Vec<_>>().join(" ")
+            ));
+        }
+    }
+
+    assert!(
+        checked > 0,
+        "the showcase sweep found no packages to check; the layout moved"
+    );
+    assert!(
+        broken.is_empty(),
+        "these showcase packages no longer check clean: {broken:#?}"
+    );
+}
+
+// Diagnostics arrive coloured; the escapes would drown the assertion message.
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars();
+    while let Some(ch) = chars.next() {
+        if ch != '\u{1b}' {
+            out.push(ch);
+            continue;
+        }
+        for skip in chars.by_ref() {
+            if skip.is_ascii_alphabetic() {
+                break;
+            }
+        }
+    }
+    out
+}
+
+#[test]
+fn rust_reserved_words_as_fol_names_compile_and_run() {
+    // `box`, `try`, `final`, and `gen` as fields and `macro` as a namespace are
+    // ordinary FOL names; emitted verbatim each is a Rust syntax error.
+    let fixture = fixture_root("rust_keyword_names");
+
+    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    assert_artifact_paths_exist(&compile_output);
+
+    let run_output = compile_and_run_app(&fixture);
+    assert_exit_code(&run_output, 13);
+}
+
+#[test]
+fn a_twelve_deep_fallback_chain_keeps_its_recoverable_type() {
+    let fixture = fixture_root("fallback_chain_deep");
+
+    let run_output = compile_and_run_app(&fixture);
+    assert_exit_code(&run_output, 7);
+}
+
+#[test]
+fn integer_literals_hold_each_width_edge_at_run_time() {
+    let fixture = fixture_root("int_literal_full_range");
+
+    let run_output = compile_and_run_app(&fixture);
+    assert_exit_code(&run_output, 6);
+}
+
+#[test]
+fn sized_widths_divide_and_take_remainders_at_run_time() {
+    let fixture = fixture_root("width_division");
+
+    let run_output = compile_and_run_app(&fixture);
+    assert_exit_code(&run_output, 6);
+}
+
+#[test]
+fn a_generic_routine_over_a_pointer_target_compiles_and_runs() {
+    let fixture = fixture_root("generic_pointer_target");
+
+    let compile_output = compile_app_keep_build_dir_expect_success(&fixture);
+    assert_artifact_paths_exist(&compile_output);
+
+    let run_output = compile_and_run_app(&fixture);
+    assert_exit_code(&run_output, 7);
 }

@@ -1,0 +1,23 @@
+// expect: check
+// A rule of this package reads a dependency's `log` and `con` relations, and
+// `evl` decides queries over it both ways: the dependency's relations come
+// from its own mounted rule program.
+
+use family: loc = {"imported_family"};
+
+log elder(a: str) = {
+    exi d: str, family::ancestor(a, d) and not family::parent(a, d);
+};
+
+log sibling(a, b: str) = {
+    exi p: str, family::parent(p, a) and family::parent(p, b) and a != b;
+};
+
+thm abe_is_elder: elder("abe") and not elder("homer") = prf { evl; };
+
+thm bart_and_lisa: sibling("bart", "lisa") and not sibling("bart", "bart") = prf { evl; };
+
+thm elders_have_descendants(a: str): elder(a) -> exi d: str, family::ancestor(a, d) = prf {
+    fix h;
+    cas h { is c0(d, an, np) -> { wit d; }; };
+};

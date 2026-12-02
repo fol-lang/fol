@@ -56,6 +56,15 @@ pub(crate) struct FinalizeEntry {
     pub local: LoweredLocalId,
     pub symbol: SymbolId,
     pub callee: LoweredRoutineId,
+    /// Field names from the local down to the `fin` value, empty when the local
+    /// *is* the value. A record holding a `fin` field is finalized through this
+    /// path at scope exit: the field is read out and consumed, which is why the
+    /// holder's structural lexical drop is suppressed (the partial move makes a
+    /// whole-value drop invalid).
+    pub path: Vec<String>,
+    /// Set when the value at the end of `path` is a container: its elements are
+    /// finalized by iteration rather than a direct call.
+    pub form: Option<crate::FinalizeEachForm>,
 }
 
 #[derive(Debug, Clone)]
@@ -68,8 +77,8 @@ pub(crate) struct ActiveDeferScope {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct WorkspaceDeclIndex {
-    typed_packages: BTreeMap<PackageIdentity, fol_typecheck::TypedPackage>,
+pub(crate) struct WorkspaceDeclIndex<'a> {
+    typed_packages: BTreeMap<PackageIdentity, &'a fol_typecheck::TypedPackage>,
     globals: BTreeMap<(PackageIdentity, SymbolId), LoweredGlobalId>,
     routines: BTreeMap<(PackageIdentity, SymbolId), LoweredRoutineId>,
     routine_params: BTreeMap<(PackageIdentity, LoweredRoutineId), Vec<LoweredTypeId>>,
@@ -81,16 +90,16 @@ pub(crate) struct WorkspaceDeclIndex {
     record_runtime_types: BTreeMap<(PackageIdentity, SymbolId), LoweredTypeId>,
 }
 
-impl WorkspaceDeclIndex {
+impl<'a> WorkspaceDeclIndex<'a> {
     pub(crate) fn from_workspace(
-        typed: &fol_typecheck::TypedWorkspace,
+        typed: &'a fol_typecheck::TypedWorkspace,
         packages: &BTreeMap<PackageIdentity, LoweredPackage>,
     ) -> Self {
         let mut index = Self::default();
         for typed_package in typed.packages() {
             index
                 .typed_packages
-                .insert(typed_package.identity.clone(), typed_package.clone());
+                .insert(typed_package.identity.clone(), typed_package);
             let Some(lowered_package) = packages.get(&typed_package.identity) else {
                 continue;
             };
@@ -278,7 +287,7 @@ impl WorkspaceDeclIndex {
         &self,
         identity: &PackageIdentity,
     ) -> Option<&fol_typecheck::TypedPackage> {
-        self.typed_packages.get(identity)
+        self.typed_packages.get(identity).copied()
     }
 
     pub(crate) fn entry_variant(
@@ -342,7 +351,11 @@ impl WorkspaceDeclIndex {
                 continue;
             }
             let source_unit_id = SourceUnitId(source_unit_index);
-            for item in &source_unit.items {
+            for item in source_unit
+                .items
+                .iter()
+                .filter(|item| !item.node.is_erased_declaration())
+            {
                 let AstNode::TypeDecl {
                     name,
                     type_def: fol_parser::ast::TypeDefinition::Entry { variant_meta, .. },
@@ -393,6 +406,13 @@ pub(crate) struct RoutineCursor<'a> {
     pub(crate) defer_scopes: Vec<ActiveDeferScope>,
     pub(crate) anonymous_routines: Vec<LoweredRoutine>,
     pub(crate) next_routine_index: usize,
+    /// Bindings already consumed by an explicit `[fin]value` on the path being
+    /// lowered. Typecheck records that move, but a `when`/`select` arm restores
+    /// its ownership flow when the arm ends -- so by the time the scope exit was
+    /// emitted the record was gone, and the finalizer ran a second time on a
+    /// value the first run had already emptied. Tracked per path here, and
+    /// restored around each arm so a sibling arm still finalizes at its own exit.
+    pub(crate) early_finalized: std::collections::BTreeSet<SymbolId>,
 }
 
 impl<'a> RoutineCursor<'a> {
@@ -405,9 +425,41 @@ impl<'a> RoutineCursor<'a> {
             block_id,
             loop_exit_blocks: Vec::new(),
             defer_scopes: Vec::new(),
+            early_finalized: std::collections::BTreeSet::new(),
             anonymous_routines: Vec::new(),
             next_routine_index: 0,
         }
+    }
+
+    /// Where the current block ends right now, so instructions appended after
+    /// this point can be taken back if they turn out to be unwanted.
+    pub(crate) fn instruction_mark(&self) -> (LoweredBlockId, usize) {
+        let length = self
+            .routine
+            .blocks
+            .get(self.block_id)
+            .map(|block| block.instructions.len())
+            .unwrap_or(0);
+        (self.block_id, length)
+    }
+
+    /// Unlink instructions appended since `mark`. Only for instructions that
+    /// compute a value and do nothing else -- a retracted borrow is invisible,
+    /// a retracted call is not. Refuses if lowering has since moved to another
+    /// block, because then the appended work is not what the mark describes.
+    pub(crate) fn discard_instructions_after(&mut self, mark: (LoweredBlockId, usize)) -> bool {
+        let (block_id, length) = mark;
+        if block_id != self.block_id {
+            return false;
+        }
+        let Some(block) = self.routine.blocks.get_mut(block_id) else {
+            return false;
+        };
+        if block.instructions.len() <= length {
+            return false;
+        }
+        block.instructions.truncate(length);
+        true
     }
 
     pub(crate) fn switch_block(&mut self, block_id: LoweredBlockId) -> Result<(), LoweringError> {
@@ -654,7 +706,7 @@ impl<'a> RoutineCursor<'a> {
         type_id: LoweredTypeId,
     ) -> Result<LoweredValue, LoweringError> {
         let operand = match literal {
-            Literal::Integer(value) => LoweredOperand::Int(*value),
+            Literal::Integer(value) => LoweredOperand::integer(*value),
             Literal::Float(value) => LoweredOperand::Float(value.to_bits()),
             Literal::String(value) => LoweredOperand::Str(value.clone()),
             Literal::Character(value) => LoweredOperand::Char(*value),
@@ -666,6 +718,15 @@ impl<'a> RoutineCursor<'a> {
                 ));
             }
         };
+        self.lower_constant(operand, type_id)
+    }
+
+    /// Stores one constant operand into a fresh local of `type_id`.
+    pub(crate) fn lower_constant(
+        &mut self,
+        operand: LoweredOperand,
+        type_id: LoweredTypeId,
+    ) -> Result<LoweredValue, LoweringError> {
         let local_id = self.allocate_local(type_id, None);
         self.push_instr(Some(local_id), LoweredInstrKind::Const(operand))?;
         Ok(LoweredValue {
@@ -673,6 +734,31 @@ impl<'a> RoutineCursor<'a> {
             type_id,
             recoverable_error_type: None,
         })
+    }
+
+    /// Negates the constant the current block's last instruction stored into
+    /// `local_id`. Returns `false`, changing nothing, when that instruction is
+    /// not a constant store into `local_id`.
+    pub(crate) fn negate_last_constant(&mut self, local_id: LoweredLocalId) -> bool {
+        let Some(&instr_id) = self
+            .routine
+            .blocks
+            .get(self.block_id)
+            .and_then(|block| block.instructions.last())
+        else {
+            return false;
+        };
+        let Some(instr) = self.routine.instructions.get_mut(instr_id) else {
+            return false;
+        };
+        if instr.result != Some(local_id) {
+            return false;
+        }
+        let LoweredInstrKind::Const(operand) = &mut instr.kind else {
+            return false;
+        };
+        *operand = std::mem::replace(operand, LoweredOperand::Nil).negated();
+        true
     }
 
     pub(crate) fn lower_identifier_reference(

@@ -37,17 +37,45 @@ impl Drop for Scratch {
     }
 }
 
+// glibc and musl are separate promoted platforms, so each gets its own
+// link-and-run proof rather than one standing in for the other.
 #[test]
 fn build_fol_c_import_runs_the_locked_typed_pipeline() {
+    run_locked_typed_pipeline("x86_64-unknown-linux-gnu", "FOL_H7_GCC", false);
+}
+
+#[test]
+fn build_fol_c_import_runs_the_locked_typed_pipeline_on_musl() {
+    run_locked_typed_pipeline("x86_64-unknown-linux-musl", "FOL_H7_MUSL_CC", false);
+}
+
+#[test]
+fn musl_static_c_import_resolves_provider_libc_calls() {
+    run_locked_typed_pipeline("x86_64-unknown-linux-musl", "FOL_H7_MUSL_CC", true);
+}
+
+// GCC and clang are both promoted compiler families, and LINC observes each
+// differently: clang has no portable `-print-sysroot`, so it is read through
+// its resource directory instead. The families are proven separately.
+#[test]
+fn build_fol_c_import_runs_the_locked_typed_pipeline_with_clang() {
+    run_locked_typed_pipeline("x86_64-unknown-linux-gnu", "FOL_H7_CLANG", false);
+}
+
+fn run_locked_typed_pipeline(target: &str, compiler_variable: &str, libc_archive: bool) {
+    assert!(
+        fol_interop::is_certified_interop_target(target),
+        "{target} is not a promoted interop platform"
+    );
     let required = std::env::var_os("FOL_H7_REQUIRED").is_some();
-    let Some(gcc) = std::env::var_os("FOL_H7_GCC") else {
+    let Some(gcc) = std::env::var_os(compiler_variable) else {
         if required {
-            panic!("make test-interop requires an explicit FOL_H7_GCC");
+            panic!("make test-interop requires an explicit {compiler_variable}");
         }
-        eprintln!("H7 system smoke skipped; run `make test-interop` to require it");
+        eprintln!("H7 {target} smoke skipped; run `make test-interop` to require it");
         return;
     };
-    let gcc = canonical_tool(gcc, "GCC");
+    let gcc = canonical_tool(gcc, compiler_variable);
     let scratch = Scratch::new();
     let package = scratch.path().join("package");
     let probe_parent = scratch.path().join("probes");
@@ -66,13 +94,20 @@ fn build_fol_c_import_runs_the_locked_typed_pipeline() {
 
     // Select a per-test-process value that cannot be baked into the fixed H7
     // anchor source while retaining 42 as the fixture's standalone default.
-    let expected_value = 1_000_000 + (std::process::id() % 1_000_000) as i32;
+    let base_value = 1_000_000 + (std::process::id() % 1_000_000) as i32;
+    let expected_value = base_value + if libc_archive { 2 } else { 0 };
     let provider = package.join("native/provider.o");
+    let options = if libc_archive {
+        &["-DFOL_H7_REQUIRE_LIBC", "-fno-builtin-strspn"][..]
+    } else {
+        &[]
+    };
     let output = Command::new(&gcc)
         .env_clear()
         .current_dir(&package)
         .args(["-std=gnu17", "-m64", "-fPIC", "-c"])
-        .arg(format!("-DFOL_H7_VALUE={expected_value}"))
+        .arg(format!("-DFOL_H7_VALUE={base_value}"))
+        .args(options)
         .arg("native/provider.c")
         .arg("-o")
         .arg(&provider)
@@ -88,6 +123,27 @@ fn build_fol_c_import_runs_the_locked_typed_pipeline() {
         provider.is_file(),
         "GCC did not produce the selected object"
     );
+    if libc_archive {
+        let output = Command::new("ar")
+            .current_dir(&package)
+            .args(["crD", "native/libprovider.a", "native/provider.o"])
+            .output()
+            .expect("create native static provider");
+        assert!(
+            output.status.success(),
+            "archiver rejected the native object: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let build_file = package.join("build.fol");
+        let build_program = fs::read_to_string(&build_file).expect("read copied build program");
+        fs::write(
+            build_file,
+            build_program
+                .replace("native/provider.o", "native/libprovider.a")
+                .replace("provider_kind = \"object\"", "provider_kind = \"static\""),
+        )
+        .expect("select the static provider in the copied build graph");
+    }
 
     let build_root = scratch.path().join("build");
     let config = FrontendConfig {
@@ -96,7 +152,7 @@ fn build_fol_c_import_runs_the_locked_typed_pipeline() {
         cache_root_override: Some(scratch.path().join("cache")),
         git_cache_root_override: Some(scratch.path().join("git-cache")),
         install_prefix_override: Some(scratch.path().join("install")),
-        build_target_override: Some(fol_interop::CERTIFIED_INTEROP_TARGET.to_owned()),
+        build_target_override: Some(target.to_owned()),
         build_optimize_override: Some("debug".to_owned()),
         interop_compiler_override: Some(gcc),
         interop_temporary_parent_override: Some(probe_parent),
@@ -167,12 +223,11 @@ fn build_fol_c_import_runs_the_locked_typed_pipeline() {
         .iter()
         .find(|artifact| artifact.kind == FrontendArtifactKind::InteropEvidence)
         .expect("build result must report exact sibling evidence");
-    // Revisions come from interop.lock.toml rather than being duplicated here:
-    // the lock is the single source of truth, and hard-coded hashes rot on every
-    // component bump.
+    // Revisions come from what cargo resolved rather than being duplicated here:
+    // hard-coded hashes rot on every component bump.
     let locked = locked_component_revisions();
     for required_identity in [
-        "target=x86_64-unknown-linux-gnu".to_string(),
+        format!("target={target}"),
         format!("parc={}", locked.parc),
         format!("linc={}", locked.linc),
         format!("gerc={}", locked.gerc),
@@ -291,7 +346,7 @@ fn run_failing_case(
     let config = FrontendConfig {
         working_directory: package.clone(),
         build_root_override: Some(build_root.clone()),
-        build_target_override: Some(fol_interop::CERTIFIED_INTEROP_TARGET.to_owned()),
+        build_target_override: Some(fol_interop::CERTIFIED_INTEROP_TARGETS[0].to_owned()),
         build_optimize_override: Some("debug".to_owned()),
         interop_compiler_override: Some(gcc.to_owned()),
         interop_temporary_parent_override: Some(probe_parent),
@@ -391,35 +446,12 @@ struct LockedRevisions {
     gerc: String,
 }
 
-/// The component revisions the checked `interop.lock.toml` pins.
+/// The component revisions cargo resolved from the `rev` pins, compiled into
+/// `fol-interop` by its build script.
 fn locked_component_revisions() -> LockedRevisions {
-    let lock_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../..")
-        .join("interop.lock.toml");
-    let lock = fs::read_to_string(&lock_path)
-        .unwrap_or_else(|error| panic!("cannot read {}: {error}", lock_path.display()));
-    let revision = |section: &str| {
-        let mut active = false;
-        for line in lock.lines() {
-            let line = line.trim();
-            if line.starts_with('[') && line.ends_with(']') {
-                active = line == format!("[{section}]");
-                continue;
-            }
-            if !active {
-                continue;
-            }
-            if let Some((key, value)) = line.split_once('=') {
-                if key.trim() == "revision" {
-                    return value.trim().trim_matches('"').to_string();
-                }
-            }
-        }
-        panic!("interop.lock.toml has no [{section}] revision");
-    };
     LockedRevisions {
-        parc: revision("parc"),
-        linc: revision("linc"),
-        gerc: revision("gerc"),
+        parc: fol_interop::LOCKED_PARC_REVISION.to_string(),
+        linc: fol_interop::LOCKED_LINC_REVISION.to_string(),
+        gerc: fol_interop::LOCKED_GERC_REVISION.to_string(),
     }
 }

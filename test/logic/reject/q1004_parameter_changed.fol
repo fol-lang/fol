@@ -1,0 +1,15 @@
+// expect: Q1004
+// The recursive call swaps the two relation parameters, so neither is a fixed
+// parameter of the component.
+
+log walk(edges: rel[int, int]; flipped: rel[int, int]; a, b: int) = {
+    edges(a, b);
+    exi m: int, edges(a, m) and walk(flipped, edges, m, b);
+};
+
+pro[] main(): int = {
+    var edges: rel[int, int] = { { 1, 2 } };
+    var flipped: rel[int, int] = { { 2, 1 } };
+    var yes: bol = walk(edges, flipped, 1, 2);
+    return 0;
+};

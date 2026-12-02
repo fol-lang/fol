@@ -2,7 +2,7 @@
 // (`ptr[shared, T]`) to a weak handle (`ptr[weak, T]`) that does not keep the
 // allocation alive, and `[upg]` upgrades it back to an `opt[ptr[shared, T]]`.
 
-fun[] main(): int = {
+pro[] main(): int = {
     var value: int = 7;
     var strong: ptr[shared, int] = [ref]value;
     var handle: ptr[weak, int] = [weak]strong;

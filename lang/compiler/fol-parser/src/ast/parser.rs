@@ -1,10 +1,12 @@
 // AST Parser Implementation for FOL
 
 use super::{
-    AstNode, BinaryOperator, CharEncoding, ContainerType, DeclOption, EntryVariantMeta, FloatSize,
-    FolType, FunOption, Generic, InquiryTarget, IntSize, Literal, LoopCondition, Parameter,
-    QualifiedPath, RecordFieldMeta, RollingBinding, StandardKind, SyntaxIndex, SyntaxNodeId,
-    SyntaxOrigin, TypeDefinition, TypeOption, UnaryOperator, UseOption, VarOption, WhenCase,
+    fun_options_are_ghost, AstNode, BinaryOperator, CharEncoding, Connective, ContainerType,
+    DeclOption, EntryVariantMeta, FloatSize, FolType, FunOption, Generic, InquiryTarget, IntSize,
+    Literal, LogClause, LoopCondition, Parameter, Pattern, ProofBlock, QualifiedPath, Quantifier,
+    RecordFieldMeta, RollingBinding, StandardKind, SyntaxIndex, SyntaxNodeId, SyntaxOrigin, Tactic,
+    TacticArg, TacticArm, TacticOption, ThmOption, TypeDefinition, TypeOption, UnaryOperator,
+    UseOption, VarOption, WhenCase,
 };
 use fol_diagnostics::{Diagnostic, DiagnosticLocation, ToDiagnostic};
 use fol_lexer::token::{BUILDIN, KEYWORD, LITERAL, OPERATOR, SYMBOL, VOID};
@@ -146,11 +148,24 @@ impl Drop for ParseDepthGuard<'_> {
     }
 }
 
+/// Which option set a routine declaration accepts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum RoutineOptionSurface {
+    /// `pro`, anonymous routines, and standard members.
+    Routine,
+    /// `fun`: adds `gho` and `dec = measure`.
+    Function,
+    /// `log`: visibility and `gho` only.
+    Logical,
+}
+
 /// Simple AST Parser for FOL
 pub struct AstParser {
     routine_depth: Cell<usize>,
     loop_depth: Cell<usize>,
     nesting_depth: Cell<usize>,
+    /// Depth of ghost bodies (`fun[gho]`): `is` arms there are patterns.
+    ghost_depth: Cell<usize>,
     syntax_index: RefCell<Option<SyntaxIndex>>,
 }
 
@@ -247,6 +262,17 @@ impl AstParser {
 
     pub(super) fn is_inside_loop(&self) -> bool {
         self.loop_depth.get() > 0
+    }
+
+    pub(super) fn enter_ghost_context(
+        &self,
+        tokens: &fol_lexer::lexer::stage3::Elements,
+    ) -> Result<ParseDepthGuard<'_>, ParseError> {
+        self.enter_depth(&self.ghost_depth, tokens)
+    }
+
+    pub(super) fn is_inside_ghost(&self) -> bool {
+        self.ghost_depth.get() > 0
     }
 
     pub(super) fn start_syntax_tracking(&self) {
@@ -595,6 +621,8 @@ mod grouped_binding_parsers;
 mod grouped_type_parsers;
 #[path = "parser_parts/inquiry_clause_parsers.rs"]
 mod inquiry_clause_parsers;
+#[path = "parser_parts/logic_declaration_parsers.rs"]
+mod logic_declaration_parsers;
 #[path = "parser_parts/lookahead_and_assignment_helpers.rs"]
 mod lookahead_and_assignment_helpers;
 #[path = "parser_parts/match_and_anonymous_parsers.rs"]
@@ -609,6 +637,8 @@ mod postfix_expression_parsers;
 mod primary_expression_parsers;
 #[path = "parser_parts/program_parsing.rs"]
 mod program_parsing;
+#[path = "parser_parts/proof_declaration_parsers.rs"]
+mod proof_declaration_parsers;
 #[path = "parser_parts/rolling_expression_parsers.rs"]
 mod rolling_expression_parsers;
 #[path = "parser_parts/routine_body_parsers.rs"]

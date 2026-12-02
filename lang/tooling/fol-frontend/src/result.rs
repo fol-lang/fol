@@ -7,10 +7,33 @@ pub enum FrontendArtifactKind {
     BuildRoot,
     CacheRoot,
     Binary,
+    FirmwareImage,
+    WasmModule,
+    WasmAbi,
+    LinkMap,
+    /// A `.a`/`.lib` static archive.
+    StaticLibrary,
+    /// A `.so`/`.dylib`/`.dll` shared library.
+    SharedLibrary,
+    /// A relocatable object plus its required link-interface sidecar.
+    Object,
+    /// A Windows import library. Rejected until an MSVC or MinGW lane is
+    /// promoted; the variant exists so a diagnostic can name the role.
+    ImportLibrary,
+    /// Platform debug symbols, where the target produces a separate file.
+    DebugSymbols,
+    /// A generated C header.
+    CHeader,
+    /// A `.folabi.json` ABI manifest.
+    AbiManifest,
+    /// The exported-symbol allowlist.
+    SymbolAllowlist,
     Installed,
     EmittedRust,
     LoweredSnapshot,
     InteropEvidence,
+    /// A packed release archive of an installed prefix.
+    ReleaseArchive,
 }
 
 impl FrontendArtifactKind {
@@ -21,6 +44,19 @@ impl FrontendArtifactKind {
             Self::BuildRoot => "build-root",
             Self::CacheRoot => "cache-root",
             Self::Binary => "binary",
+            Self::FirmwareImage => "firmware-image",
+            Self::WasmModule => "wasm-module",
+            Self::WasmAbi => "wasm-abi",
+            Self::LinkMap => "link-map",
+            Self::ReleaseArchive => "release-archive",
+            Self::StaticLibrary => "static-library",
+            Self::SharedLibrary => "shared-library",
+            Self::Object => "object",
+            Self::ImportLibrary => "import-library",
+            Self::DebugSymbols => "debug-symbols",
+            Self::CHeader => "c-header",
+            Self::AbiManifest => "abi-manifest",
+            Self::SymbolAllowlist => "symbol-allowlist",
             Self::Installed => "installed",
             Self::EmittedRust => "emitted-rust",
             Self::LoweredSnapshot => "lowered-snapshot",

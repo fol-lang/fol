@@ -7,6 +7,7 @@ use fol_lower::{
     LoweredTypeTable, LoweredVariantLayout, LoweredWorkspace,
 };
 use fol_resolver::PackageIdentity;
+use fol_types::{FloatWidth, IntWidth};
 
 pub fn render_rust_type(
     type_table: &LoweredTypeTable,
@@ -30,6 +31,43 @@ pub fn render_rust_type_in_workspace(
     match ty {
         LoweredType::Builtin(LoweredBuiltinType::Str) => Ok("rt_model::FolStr".to_string()),
         LoweredType::Builtin(builtin) => Ok(render_builtin_type(*builtin)?.to_string()),
+        // Every domain renders as the same runtime handle. The domains are
+        // kept apart by FOL's own type checking, which has already run; giving
+        // each one a distinct Rust newtype would add generated code that proves
+        // nothing the frontend has not already proved.
+        LoweredType::ForeignHandle { .. } => Ok("rt::FolHandle".to_string()),
+        // FOL's own struct for an imported record, emitted from the
+        // declaration lowering synthesized for it. Found by runtime type
+        // rather than by symbol, because the mounted symbol belongs to the
+        // synthetic import namespace rather than to any package here.
+        LoweredType::ForeignRecord { name, .. } => {
+            let workspace = workspace.ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    "imported records require workspace context",
+                )
+            })?;
+            let (package, declaration) = workspace
+                .packages()
+                .find_map(|package| {
+                    package
+                        .type_decls
+                        .values()
+                        .find(|decl| decl.runtime_type == type_id)
+                        .map(|decl| (&package.identity, decl))
+                })
+                .ok_or_else(|| {
+                    BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        format!("imported record '{name}' has no emitted declaration"),
+                    )
+                })?;
+            Ok(format!(
+                "{}::{}",
+                render_namespace_module_path(workspace, package, declaration.source_unit_id)?,
+                mangle_type_name(package, declaration.runtime_type, &declaration.name)
+            ))
+        }
         LoweredType::GenericParameter { name } => Ok(sanitize_backend_ident(name)),
         LoweredType::Named {
             package, symbol, ..
@@ -64,11 +102,17 @@ pub fn render_rust_type_in_workspace(
             if *mutable { "mut " } else { "" },
             render_rust_type_in_workspace(workspace, type_table, *inner)?
         )),
+        // A raw pointer is a foreign address token: the address itself, with
+        // no ownership. Nothing in FOL dereferences one -- an imported record
+        // carries it at its offset, and a provider hands one back to be handed
+        // on -- so its Rust representation is the bare address.
+        LoweredType::Pointer { raw: true, .. } => Ok("*mut core::ffi::c_void".to_string()),
         LoweredType::Pointer {
             target,
             shared,
             weak,
             sync,
+            ..
         } => Ok(format!(
             "{}<{}>",
             if *weak && *sync {
@@ -147,6 +191,10 @@ pub fn render_rust_type_in_workspace(
             render_rust_type_in_workspace(workspace, type_table, *key_type)?,
             render_rust_type_in_workspace(workspace, type_table, *value_type)?
         )),
+        LoweredType::Relation { columns } => Ok(format!(
+            "fol_runtime::logic::Relation<{}>",
+            render_relation_tuple_type(workspace, type_table, columns)?
+        )),
         LoweredType::Optional { inner } => Ok(format!(
             "rt::FolOption<{}>",
             render_rust_type_in_workspace(workspace, type_table, *inner)?
@@ -190,6 +238,23 @@ pub fn render_rust_type_in_workspace(
     }
 }
 
+/// The Rust tuple a relation stores: `()` without columns, the column type for
+/// one, a tuple for several.
+pub fn render_relation_tuple_type(
+    workspace: Option<&LoweredWorkspace>,
+    type_table: &LoweredTypeTable,
+    columns: &[LoweredTypeId],
+) -> BackendResult<String> {
+    let rendered = columns
+        .iter()
+        .map(|column| render_rust_type_in_workspace(workspace, type_table, *column))
+        .collect::<BackendResult<Vec<_>>>()?;
+    Ok(match rendered.as_slice() {
+        [single] => single.clone(),
+        _ => format!("({})", rendered.join(", ")),
+    })
+}
+
 /// Whether a value of `type_id` transitively matches `matches`, resolving
 /// nominal `Named` fields through the workspace's type declarations (with cycle
 /// detection). Unlike `type_contains`, this crosses `Named` boundaries: a derive
@@ -210,6 +275,8 @@ fn type_transitively_contains(
         return true;
     }
     match ty {
+        // A C record's fields are C types, so no FOL shape is reachable inside.
+        LoweredType::ForeignRecord { .. } => false,
         LoweredType::Pointer { target: inner, .. }
         | LoweredType::Owned { inner }
         | LoweredType::Borrowed { inner, .. }
@@ -233,7 +300,10 @@ fn type_transitively_contains(
         | LoweredType::ChannelReceiver {
             element_type: inner,
         } => type_transitively_contains(workspace, type_table, *inner, matches, visited),
-        LoweredType::Set { member_types } => member_types.iter().any(|member| {
+        LoweredType::Set { member_types }
+        | LoweredType::Relation {
+            columns: member_types,
+        } => member_types.iter().any(|member| {
             type_transitively_contains(workspace, type_table, *member, matches, visited)
         }),
         LoweredType::Map {
@@ -299,7 +369,9 @@ fn type_transitively_contains(
                     }),
             }
         }
-        LoweredType::Builtin(_)
+        // An opaque handle has no inner type to recurse into.
+        LoweredType::ForeignHandle { .. }
+        | LoweredType::Builtin(_)
         | LoweredType::GenericParameter { .. }
         | LoweredType::Routine(_) => false,
     }
@@ -325,6 +397,32 @@ pub fn type_transitively_contains_routine(
     )
 }
 
+/// Whether the type reaches a fixed array Rust cannot derive `Default` for.
+///
+/// `impl Default` on `[T; N]` stops at N = 32 in std, so `arr[int, 40]` — an
+/// emulator's RAM, a token table, a board — compiles until codegen and then
+/// fails with an unsatisfied trait bound. Every site that would rely on the
+/// derive has to build the value explicitly instead.
+pub fn type_transitively_contains_underivable_array(
+    workspace: &LoweredWorkspace,
+    type_table: &LoweredTypeTable,
+    type_id: LoweredTypeId,
+) -> bool {
+    const RUST_ARRAY_DEFAULT_LIMIT: usize = 32;
+    type_transitively_contains(
+        workspace,
+        type_table,
+        type_id,
+        &|ty| {
+            matches!(
+                ty,
+                LoweredType::Array { size: Some(size), .. } if *size > RUST_ARRAY_DEFAULT_LIMIT
+            )
+        },
+        &mut std::collections::BTreeSet::new(),
+    )
+}
+
 fn aggregate_derives(
     workspace: &LoweredWorkspace,
     type_table: &LoweredTypeTable,
@@ -334,6 +432,8 @@ fn aggregate_derives(
     let mut has_float = false;
     let mut has_routine = false;
     let mut has_weak = false;
+    let mut has_sender = false;
+    let mut has_underivable_array = false;
     // Derive blockers propagate transitively through named/pointer fields (a
     // Rust derive bound on the aggregate reaches every referenced type), so each
     // check crosses `Named` boundaries via the workspace declarations.
@@ -342,13 +442,16 @@ fn aggregate_derives(
             workspace,
             type_table,
             type_id,
-            &|ty| matches!(ty, LoweredType::Builtin(LoweredBuiltinType::Float)),
+            &|ty| matches!(ty, LoweredType::Builtin(LoweredBuiltinType::Float(_))),
             &mut std::collections::BTreeSet::new(),
         ) {
             has_float = true;
         }
         if type_transitively_contains_routine(workspace, type_table, type_id) {
             has_routine = true;
+        }
+        if type_transitively_contains_underivable_array(workspace, type_table, type_id) {
+            has_underivable_array = true;
         }
         if type_transitively_contains(
             workspace,
@@ -359,6 +462,15 @@ fn aggregate_derives(
         ) {
             has_weak = true;
         }
+        if type_transitively_contains(
+            workspace,
+            type_table,
+            type_id,
+            &|ty| matches!(ty, LoweredType::ChannelSender { .. }),
+            &mut std::collections::BTreeSet::new(),
+        ) {
+            has_sender = true;
+        }
     }
     // A routine field is an `Rc<dyn Fn>` closure handle, which implements
     // neither `Debug` nor `PartialEq`; a `Weak<T>` field implements neither
@@ -368,13 +480,25 @@ fn aggregate_derives(
         derives.push("Debug");
     }
     derives.push("Clone");
-    if !has_weak && !has_routine {
+    // Ordering rides along with equality: FOL's `ord` capability admits an
+    // aggregate whose fields are orderable, and `.sort()` on a `vec[Record]`
+    // typechecks on that basis, so the emitted type has to actually support the
+    // comparison. Without the derive that call passed typecheck and then failed
+    // in rustc asking for `#[derive(PartialOrd)]`.
+    //
+    // The gate is the same as `PartialEq`'s because the field requirements are:
+    // every runtime type reachable as a FOL field that implements `PartialEq`
+    // also implements `PartialOrd`. `Rc<dyn Fn>` closures and `Weak<T>` handles
+    // implement neither.
+    if !has_weak && !has_routine && !has_sender {
         derives.push("PartialEq");
+        derives.push("PartialOrd");
         if !has_float {
             derives.push("Eq");
+            derives.push("Ord");
         }
     }
-    if include_default && !has_routine {
+    if include_default && !has_routine && !has_underivable_array {
         derives.push("Default");
     }
     format!("#[derive({})]", derives.join(", "))
@@ -417,10 +541,10 @@ pub fn render_record_definition(
     // A record holding a routine value cannot derive `Default` (an `Rc<dyn Fn>`
     // has none), so hand-write one that builds every field from its own default
     // expression. Callers still reach the record through `Default::default()`.
-    let default_impl = if fields
-        .iter()
-        .any(|field| type_transitively_contains_routine(workspace, type_table, field.type_id))
-    {
+    let default_impl = if fields.iter().any(|field| {
+        type_transitively_contains_routine(workspace, type_table, field.type_id)
+            || type_transitively_contains_underivable_array(workspace, type_table, field.type_id)
+    }) {
         let rendered_defaults = fields
             .iter()
             .map(|field| {
@@ -442,8 +566,71 @@ pub fn render_record_definition(
     } else {
         String::new()
     };
+    // A record mounted from a C header gets C's layout, because the provider
+    // reads it at C's offsets. The fields are already in declaration order by
+    // the time they reach here, which is the other half of that promise --
+    // `repr(C)` on a reordered struct would be a different struct with the
+    // same name.
+    //
+    // Only imported records: FOL's own are Rust's to lay out, and pinning them
+    // would forbid rearrangements the language is entitled to make.
+    let (layout, layout_assertion) = match type_table.get(type_decl.runtime_type) {
+        Some(fol_lower::LoweredType::ForeignRecord {
+            alias, name, align, ..
+        }) => {
+            // Checked, not argued. `repr(C)` plus declaration order should
+            // reproduce what GERC measured, and "should" is not a thing to
+            // hand C an address on: this compares the two real types and fails
+            // the build if they ever disagree.
+            let provider = format!(
+                "{}::{}::{}",
+                crate::mangle::FOREIGN_ADAPTER_CRATE,
+                crate::mangle::foreign_adapter_module_name(alias),
+                fol_abi::record_layout_alias(name),
+            );
+            // Per field, not just the whole: size and alignment agree between
+            // two structs whose fields are in a different order, so checking
+            // only those would pass a transposition -- the one failure this
+            // boundary has actually produced before. `offset_of!` on each
+            // field is the check that cannot.
+            // Opaque filler has no provider field to compare with; the size
+            // and alignment checks below still cover it.
+            let offsets = fields
+                .iter()
+                .filter(|field| !field.name.starts_with(fol_abi::OPAQUE_FIELD_PREFIX))
+                .map(|field| {
+                    let field_name = crate::escape_rust_field_ident(&field.name);
+                    format!(
+                        "const _: () = assert!(\n    \
+                         core::mem::offset_of!({type_name}, {field_name})\n        \
+                         == core::mem::offset_of!({provider}, {field_name}),\n    \
+                         \"imported record '{name}' puts field '{}' at a different offset than \
+                         the C header measured\"\n);\n",
+                        field.name
+                    )
+                })
+                .collect::<String>();
+            let assertion = format!(
+                "const _: () = assert!(\n    \
+                 core::mem::size_of::<{type_name}>() == core::mem::size_of::<{provider}>(),\n    \
+                 \"imported record '{name}' does not have the size the C header measured\"\n);\n\
+                 const _: () = assert!(\n    \
+                 core::mem::align_of::<{type_name}>() == core::mem::align_of::<{provider}>(),\n    \
+                 \"imported record '{name}' does not have the alignment the C header measured\"\n);\n\
+                 {offsets}"
+            );
+            // A raised C alignment is reproduced, or the provider could read
+            // a FOL value the C compiler assumed was more aligned than it is.
+            let repr = match align {
+                Some(bytes) => format!("#[repr(C, align({bytes}))]\n"),
+                None => "#[repr(C)]\n".to_string(),
+            };
+            (repr, assertion)
+        }
+        _ => (String::new(), String::new()),
+    };
     Ok(format!(
-        "{derives}\npub struct {type_name} {{\n{rendered_fields}\n}}\n{default_impl}"
+        "{derives}\n{layout}pub struct {type_name} {{\n{rendered_fields}\n}}\n{default_impl}{layout_assertion}"
     ))
 }
 
@@ -728,10 +915,14 @@ fn render_entry_field_match_arm(
 
 fn render_builtin_type(builtin: LoweredBuiltinType) -> BackendResult<&'static str> {
     match builtin {
-        LoweredBuiltinType::Int => Ok("rt::FolInt"),
-        LoweredBuiltinType::Float => Ok("rt::FolFloat"),
+        // The default widths keep their runtime aliases so existing emitted
+        // code is unchanged; every other width names the Rust primitive it is.
+        LoweredBuiltinType::Int(IntWidth::DEFAULT) => Ok("rt::FolInt"),
+        LoweredBuiltinType::Int(width) => Ok(width.rust_primitive()),
+        LoweredBuiltinType::Float(FloatWidth::DEFAULT) => Ok("rt::FolFloat"),
+        LoweredBuiltinType::Float(width) => Ok(width.rust_primitive()),
         LoweredBuiltinType::Bool => Ok("rt::FolBool"),
-        LoweredBuiltinType::Char => Ok("rt::FolChar"),
+        LoweredBuiltinType::Char(_) => Ok("rt::FolChar"),
         LoweredBuiltinType::Never => Ok("rt::FolNever"),
         LoweredBuiltinType::Str => Err(BackendError::new(
             BackendErrorKind::Internal,
@@ -756,10 +947,12 @@ mod tests {
     #[test]
     fn builtin_scalar_type_rendering_uses_backend_owned_runtime_aliases() {
         let mut table = LoweredTypeTable::new();
-        let int_id = table.intern_builtin(LoweredBuiltinType::Int);
-        let float_id = table.intern_builtin(LoweredBuiltinType::Float);
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
+        let float_id =
+            table.intern_builtin(LoweredBuiltinType::Float(fol_types::FloatWidth::DEFAULT));
         let bool_id = table.intern_builtin(LoweredBuiltinType::Bool);
-        let char_id = table.intern_builtin(LoweredBuiltinType::Char);
+        let char_id =
+            table.intern_builtin(LoweredBuiltinType::Char(fol_types::CharEncoding::DEFAULT));
         let never_id = table.intern_builtin(LoweredBuiltinType::Never);
 
         assert_eq!(
@@ -787,7 +980,7 @@ mod tests {
     #[test]
     fn runtime_backed_type_rendering_covers_current_v1_families() {
         let mut table = LoweredTypeTable::new();
-        let int_id = table.intern_builtin(LoweredBuiltinType::Int);
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
         let str_id = table.intern_builtin(LoweredBuiltinType::Str);
         let array_id = table.intern(LoweredType::Array {
             element_type: int_id,
@@ -856,6 +1049,7 @@ mod tests {
                 ("name".to_string(), str_id),
             ]),
             finalized: false,
+            nominal: None,
         });
         let decl = LoweredTypeDecl {
             symbol_id: SymbolId(10),
@@ -881,7 +1075,9 @@ mod tests {
         let rendered = render_record_definition(&workspace, &package_identity, &decl, &table)
             .expect("record definition should render");
 
-        assert!(rendered.contains("#[derive(Debug, Clone, PartialEq, Eq, Default)]"));
+        assert!(
+            rendered.contains("#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord, Default)]")
+        );
         assert!(rendered.contains("pub struct ty__pkg__entry__app__t"));
         assert!(rendered.contains("pub name: rt_model::FolStr,"));
         assert!(rendered.contains("pub active: rt::FolBool,"));
@@ -898,6 +1094,7 @@ mod tests {
                 ("name".to_string(), str_id),
             ]),
             finalized: false,
+            nominal: None,
         });
         let decl = LoweredTypeDecl {
             symbol_id: SymbolId(10),
@@ -937,7 +1134,7 @@ mod tests {
     #[test]
     fn record_with_a_routine_field_hand_writes_default_and_skips_routine_echo() {
         let mut table = LoweredTypeTable::new();
-        let int_id = table.intern_builtin(LoweredBuiltinType::Int);
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
         let str_id = table.intern_builtin(LoweredBuiltinType::Str);
         let fn_id = table.intern(LoweredType::Routine(LoweredRoutineType {
             params: vec![int_id],
@@ -950,6 +1147,7 @@ mod tests {
                 ("tag".to_string(), str_id),
             ]),
             finalized: false,
+            nominal: None,
         });
         let decl = LoweredTypeDecl {
             symbol_id: SymbolId(12),
@@ -994,7 +1192,7 @@ mod tests {
     #[test]
     fn entry_definition_rendering_emits_backend_authored_enum_shapes() {
         let mut table = LoweredTypeTable::new();
-        let int_id = table.intern_builtin(LoweredBuiltinType::Int);
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
         let str_id = table.intern_builtin(LoweredBuiltinType::Str);
         let entry_id = table.intern(LoweredType::Entry {
             variants: std::collections::BTreeMap::from([
@@ -1013,14 +1211,20 @@ mod tests {
                     LoweredVariantLayout {
                         name: "Ok".to_string(),
                         payload_type: Some(int_id),
+                        discriminant: 0,
+                        explicit: false,
                     },
                     LoweredVariantLayout {
                         name: "Err".to_string(),
                         payload_type: Some(str_id),
+                        discriminant: 0,
+                        explicit: false,
                     },
                     LoweredVariantLayout {
                         name: "Empty".to_string(),
                         payload_type: None,
+                        discriminant: 0,
+                        explicit: false,
                     },
                 ],
             },
@@ -1031,7 +1235,7 @@ mod tests {
         let rendered = render_entry_definition(&workspace, &package_identity, &decl, &table)
             .expect("entry definition should render");
 
-        assert!(rendered.contains("#[derive(Debug, Clone, PartialEq, Eq)]"));
+        assert!(rendered.contains("#[derive(Debug, Clone, PartialEq, PartialOrd, Eq, Ord)]"));
         assert!(rendered.contains("pub enum ty__pkg__entry__app__t"));
         assert!(rendered.contains("Ok(rt::FolInt),"));
         assert!(rendered.contains("Err(rt_model::FolStr),"));
@@ -1041,7 +1245,7 @@ mod tests {
     #[test]
     fn entry_trait_impl_rendering_emits_runtime_fol_entry_contract() {
         let mut table = LoweredTypeTable::new();
-        let int_id = table.intern_builtin(LoweredBuiltinType::Int);
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
         let str_id = table.intern_builtin(LoweredBuiltinType::Str);
         let entry_id = table.intern(LoweredType::Entry {
             variants: std::collections::BTreeMap::from([
@@ -1060,14 +1264,20 @@ mod tests {
                     LoweredVariantLayout {
                         name: "Ok".to_string(),
                         payload_type: Some(int_id),
+                        discriminant: 0,
+                        explicit: false,
                     },
                     LoweredVariantLayout {
                         name: "Err".to_string(),
                         payload_type: Some(str_id),
+                        discriminant: 0,
+                        explicit: false,
                     },
                     LoweredVariantLayout {
                         name: "Empty".to_string(),
                         payload_type: None,
+                        discriminant: 0,
+                        explicit: false,
                     },
                 ],
             },
@@ -1095,7 +1305,7 @@ mod tests {
     fn combined_type_emission_snapshot_stays_stable_for_current_v1_shapes() {
         let mut table = LoweredTypeTable::new();
         let bool_id = table.intern_builtin(LoweredBuiltinType::Bool);
-        let int_id = table.intern_builtin(LoweredBuiltinType::Int);
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
         let str_id = table.intern_builtin(LoweredBuiltinType::Str);
         let record_id = table.intern(LoweredType::Record {
             fields: std::collections::BTreeMap::from([
@@ -1103,6 +1313,7 @@ mod tests {
                 ("name".to_string(), str_id),
             ]),
             finalized: false,
+            nominal: None,
         });
         let entry_id = table.intern(LoweredType::Entry {
             variants: std::collections::BTreeMap::from([
@@ -1139,14 +1350,20 @@ mod tests {
                     LoweredVariantLayout {
                         name: "Ok".to_string(),
                         payload_type: Some(int_id),
+                        discriminant: 0,
+                        explicit: false,
                     },
                     LoweredVariantLayout {
                         name: "Err".to_string(),
                         payload_type: Some(str_id),
+                        discriminant: 0,
+                        explicit: false,
                     },
                     LoweredVariantLayout {
                         name: "Empty".to_string(),
                         payload_type: None,
+                        discriminant: 0,
+                        explicit: false,
                     },
                 ],
             },
@@ -1202,7 +1419,7 @@ mod tests {
     #[test]
     fn v1_boundary_types_produce_explicit_rejection_messages() {
         let mut table = LoweredTypeTable::new();
-        let int_id = table.intern_builtin(LoweredBuiltinType::Int);
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
 
         let unsized_array_id = table.intern(LoweredType::Array {
             element_type: int_id,
@@ -1229,7 +1446,7 @@ mod tests {
     #[test]
     fn routine_type_rendering_emits_function_pointer_syntax() {
         let mut table = LoweredTypeTable::new();
-        let int_id = table.intern_builtin(LoweredBuiltinType::Int);
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
         let str_id = table.intern_builtin(LoweredBuiltinType::Str);
         let bool_id = table.intern_builtin(LoweredBuiltinType::Bool);
 

@@ -24,7 +24,7 @@ pub(crate) fn sample_lowered_workspace_named(entry_name: &str) -> LoweredWorkspa
     let shared_identity = package_identity("shared", PackageSourceKind::Local, "/workspace/shared");
 
     let mut type_table = LoweredTypeTable::new();
-    let int_type = type_table.intern_builtin(LoweredBuiltinType::Int);
+    let int_type = type_table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
     let bool_type = type_table.intern_builtin(LoweredBuiltinType::Bool);
     let str_type = type_table.intern_builtin(LoweredBuiltinType::Str);
 
@@ -34,6 +34,7 @@ pub(crate) fn sample_lowered_workspace_named(entry_name: &str) -> LoweredWorkspa
             ("active".to_string(), bool_type),
         ]),
         finalized: false,
+        nominal: None,
     });
     let main_signature = type_table.intern(LoweredType::Routine(LoweredRoutineType {
         params: vec![bool_type],
@@ -228,6 +229,17 @@ pub(crate) fn package_identity(name: &str, kind: PackageSourceKind, root: &str) 
         canonical_root: root.to_string(),
         display_name: name.to_string(),
     }
+}
+
+/// The module name the sample workspace's local package mangles to. Local
+/// module names carry a digest of the package root, so tests name it this way
+/// rather than spelling the digest out.
+pub(crate) fn sample_local_module_name() -> String {
+    crate::mangle_package_module_name(&package_identity(
+        "shared",
+        PackageSourceKind::Local,
+        "/workspace/shared",
+    ))
 }
 
 pub(crate) fn distinct_namespaces(workspace: &LoweredWorkspace) -> BTreeSet<String> {

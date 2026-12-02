@@ -92,13 +92,6 @@ impl BuildSemanticType {
         Self::types_named("Artifact", BuildSemanticTypeFamily::ArtifactHandle)
     }
 
-    pub fn system_library_handle() -> Self {
-        Self::types_named(
-            "SystemLibrary",
-            BuildSemanticTypeFamily::SystemLibraryHandle,
-        )
-    }
-
     pub fn step_handle() -> Self {
         Self::types_named("Step", BuildSemanticTypeFamily::StepHandle)
     }
@@ -575,18 +568,52 @@ pub fn canonical_artifact_config_shapes() -> Vec<BuildSemanticRecordShape> {
         BuildSemanticRecordField::optional("target"),
         BuildSemanticRecordField::optional("optimize"),
     ];
+    let mut exe_fields = base_fields.clone();
+    exe_fields.push(BuildSemanticRecordField::optional("board"));
 
     vec![
-        BuildSemanticRecordShape::artifact("ExeConfig", base_fields.clone()),
+        BuildSemanticRecordShape::artifact("ExeConfig", exe_fields),
         BuildSemanticRecordShape::artifact("StaticLibConfig", base_fields.clone()),
         BuildSemanticRecordShape::artifact("SharedLibConfig", base_fields.clone()),
         BuildSemanticRecordShape::artifact("TestConfig", base_fields),
         BuildSemanticRecordShape::artifact(
+            "AbiVersionConfig",
+            [
+                BuildSemanticRecordField::required("major"),
+                BuildSemanticRecordField::required("minor"),
+            ],
+        ),
+        BuildSemanticRecordShape::artifact(
+            "AbiExportConfig",
+            [
+                BuildSemanticRecordField::required("routine"),
+                BuildSemanticRecordField::required("symbol"),
+                BuildSemanticRecordField::optional("handle"),
+                BuildSemanticRecordField::optional("handle_role"),
+                BuildSemanticRecordField::optional("destroy"),
+            ],
+        ),
+        // Section 4.15 freezes this record. Adding a field here means adding
+        // it to that table and to the `v4_contract_c_import_fields` fixture in
+        // the same change.
+        BuildSemanticRecordShape::artifact(
             "CImportConfig",
             [
+                BuildSemanticRecordField::required("alias"),
                 BuildSemanticRecordField::required("header"),
                 BuildSemanticRecordField::required("provider"),
                 BuildSemanticRecordField::required("provider_kind"),
+                BuildSemanticRecordField::optional("annotations"),
+                BuildSemanticRecordField::optional("target"),
+                BuildSemanticRecordField::optional("dialect"),
+                BuildSemanticRecordField::optional("compiler"),
+                BuildSemanticRecordField::optional("sysroot"),
+                BuildSemanticRecordField::optional("include_roots"),
+                BuildSemanticRecordField::optional("system_include_roots"),
+                BuildSemanticRecordField::optional("library_paths"),
+                BuildSemanticRecordField::optional("provider_dependencies"),
+                BuildSemanticRecordField::optional("defines"),
+                BuildSemanticRecordField::optional("system_headers"),
             ],
         ),
     ]
@@ -1239,7 +1266,14 @@ mod tests {
 
         for shape in shapes
             .into_iter()
-            .filter(|shape| shape.name != "CImportConfig")
+            // The attachment configs -- C import and the two ABI records --
+            // are not artifact constructors and share none of the base fields.
+            .filter(|shape| {
+                !matches!(
+                    shape.name.as_str(),
+                    "CImportConfig" | "AbiVersionConfig" | "AbiExportConfig"
+                )
+            })
         {
             assert!(shape
                 .fields
@@ -1265,7 +1299,13 @@ mod tests {
             .map(|field| field.name.as_str())
             .collect::<Vec<_>>();
 
-        assert_eq!(required, vec!["header", "provider", "provider_kind"]);
+        // The alias joins the required set in M6: it names the FOL namespace
+        // the import mounts under, and there is no defaulting rule that could
+        // supply one without guessing.
+        assert_eq!(
+            required,
+            vec!["alias", "header", "provider", "provider_kind"]
+        );
     }
 
     #[test]
@@ -1274,7 +1314,14 @@ mod tests {
 
         for shape in shapes
             .into_iter()
-            .filter(|shape| shape.name != "CImportConfig")
+            // The attachment configs -- C import and the two ABI records --
+            // are not artifact constructors and share none of the base fields.
+            .filter(|shape| {
+                !matches!(
+                    shape.name.as_str(),
+                    "CImportConfig" | "AbiVersionConfig" | "AbiExportConfig"
+                )
+            })
         {
             assert!(shape
                 .fields
@@ -1331,5 +1378,95 @@ mod tests {
         assert_eq!(metadata[1].kind, BuildSemanticChainKind::RunDependency);
         assert_eq!(metadata[2].receiver, BuildSemanticTypeFamily::InstallHandle);
         assert_eq!(metadata[2].kind, BuildSemanticChainKind::InstallDependency);
+    }
+}
+
+/// The config-record shape a build API method accepts, or `None` for a method
+/// whose record is not yet schema-checked.
+///
+/// The evaluator reads config fields one at a time by name, so an unknown field
+/// used to be silently ignored: a `build.fol` that wrote `optimze` got the
+/// default and no diagnostic. That also made the frozen spellings in
+/// `plan/FINISHED/V4_PLAN.md` section 4.15 unenforceable, since any spelling was
+/// accepted. Methods listed here reject a field their shape does not declare.
+pub fn config_shape_for_method(method: &str) -> Option<BuildSemanticRecordShape> {
+    let name = match method {
+        "add_exe" => "ExeConfig",
+        "add_static_lib" => "StaticLibConfig",
+        "add_shared_lib" => "SharedLibConfig",
+        "add_test" => "TestConfig",
+        "add_c_import" => "CImportConfig",
+        "set_abi_version" => "AbiVersionConfig",
+        "add_abi_export" => "AbiExportConfig",
+        _ => return None,
+    };
+    canonical_artifact_config_shapes()
+        .into_iter()
+        .find(|shape| shape.name == name)
+}
+
+/// Every field name a method's shape declares, in declaration order.
+pub fn config_shape_field_names(method: &str) -> Option<Vec<String>> {
+    config_shape_for_method(method)
+        .map(|shape| shape.fields.into_iter().map(|field| field.name).collect())
+}
+
+#[cfg(test)]
+mod config_shape_tests {
+    use super::{config_shape_field_names, config_shape_for_method};
+
+    #[test]
+    fn schema_checked_methods_resolve_to_their_canonical_shape() {
+        assert_eq!(
+            config_shape_for_method("add_exe").map(|shape| shape.name),
+            Some("ExeConfig".to_string())
+        );
+        assert_eq!(
+            config_shape_for_method("add_c_import").map(|shape| shape.name),
+            Some("CImportConfig".to_string())
+        );
+        // A method without a shape is not schema-checked, and says so by
+        // returning nothing rather than an empty list -- an empty list would
+        // reject every field.
+        assert!(config_shape_for_method("add_system_lib").is_none());
+        assert!(config_shape_field_names("add_system_lib").is_none());
+    }
+
+    #[test]
+    fn artifact_configs_accept_exactly_the_frozen_field_set() {
+        assert_eq!(
+            config_shape_field_names("add_exe"),
+            Some(vec![
+                "name".to_string(),
+                "root".to_string(),
+                "fol_model".to_string(),
+                "target".to_string(),
+                "optimize".to_string(),
+                "board".to_string(),
+            ])
+        );
+        // The whole C-import record, frozen by plan/FINISHED/V4_PLAN.md section 4.15
+        // and implemented in M6. Adding a field here means adding it to that
+        // table and to the checked-in fixture in the same change.
+        assert_eq!(
+            config_shape_field_names("add_c_import"),
+            Some(vec![
+                "alias".to_string(),
+                "header".to_string(),
+                "provider".to_string(),
+                "provider_kind".to_string(),
+                "annotations".to_string(),
+                "target".to_string(),
+                "dialect".to_string(),
+                "compiler".to_string(),
+                "sysroot".to_string(),
+                "include_roots".to_string(),
+                "system_include_roots".to_string(),
+                "library_paths".to_string(),
+                "provider_dependencies".to_string(),
+                "defines".to_string(),
+                "system_headers".to_string(),
+            ])
+        );
     }
 }

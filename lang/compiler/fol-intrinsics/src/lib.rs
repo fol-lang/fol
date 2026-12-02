@@ -2,6 +2,7 @@
 
 mod catalog;
 mod diagnostics;
+mod effects;
 mod families;
 mod model;
 mod registry;
@@ -13,22 +14,20 @@ pub const CRATE_NAME: &str = "fol-intrinsics";
 pub use catalog::{
     all_intrinsics, backend_role_for_intrinsic, implemented_intrinsics_for_backend_role,
     intrinsic_by_alias, intrinsic_by_canonical_name, intrinsic_by_id, intrinsic_registry,
-    intrinsics_for_lowering_mode, intrinsics_for_roadmap, intrinsics_for_surface,
-    is_reserved_intrinsic_name_for_surface, lowering_mode_for_intrinsic,
-    reserved_intrinsic_for_surface, roadmap_for_intrinsic,
+    intrinsics_for_lowering_mode, intrinsics_for_surface, is_browser_device,
+    is_reserved_intrinsic_name_for_surface, is_rv64_user_device, lowering_mode_for_intrinsic,
+    reserved_intrinsic_for_surface,
 };
 pub use diagnostics::{
     unknown_intrinsic_message, unsupported_intrinsic_message, wrong_arity_message,
-    wrong_type_family_message, wrong_version_message,
+    wrong_type_family_message,
 };
+pub use effects::{intrinsic_effect, IntrinsicEffect};
 pub use families::{
     boolean_operand_contract, comparison_operand_contract, query_operand_contract,
     BooleanOperandContract, ComparisonOperandContract, QueryOperandContract,
 };
-pub use model::{
-    IntrinsicAvailability, IntrinsicBackendRole, IntrinsicCategory, IntrinsicId, IntrinsicRoadmap,
-    IntrinsicStatus, IntrinsicSurface,
-};
+pub use model::{IntrinsicBackendRole, IntrinsicCategory, IntrinsicId, IntrinsicSurface};
 pub use registry::{IntrinsicArity, IntrinsicEntry, IntrinsicLoweringMode};
 pub use select::{select_intrinsic, IntrinsicSelectionError, IntrinsicSelectionErrorKind};
 pub use validate::{
@@ -37,6 +36,33 @@ pub use validate::{
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn process_pipe_intrinsic_ids_and_runtime_roles_are_stable() {
+        for (name, id, arity) in [
+            ("pipe_open", 237, 0),
+            ("child_spawn_io", 238, 3),
+            ("file_poll_read", 263, 2),
+            ("file_sync", 264, 1),
+        ] {
+            let entry = super::intrinsic_by_canonical_name(name).unwrap();
+            assert_eq!(entry.id, super::IntrinsicId::new(id));
+            assert_eq!(entry.arity, super::IntrinsicArity::Exactly(arity));
+            assert_eq!(entry.category, super::IntrinsicCategory::Host);
+            assert_eq!(
+                super::intrinsic_effect(entry),
+                Some(if name != "child_spawn_io" {
+                    super::IntrinsicEffect::Filesystem
+                } else {
+                    super::IntrinsicEffect::Process
+                })
+            );
+            assert_eq!(
+                super::backend_role_for_intrinsic(entry.id),
+                Some(super::IntrinsicBackendRole::RuntimeHook)
+            );
+        }
+    }
+
     use super::*;
 
     #[test]
@@ -49,10 +75,7 @@ mod tests {
         assert_eq!(IntrinsicId::new(3).index(), 3);
         assert_eq!(IntrinsicCategory::Comparison.as_str(), "comparison");
         assert_eq!(IntrinsicSurface::DotRootCall.as_str(), "dot-root-call");
-        assert_eq!(IntrinsicAvailability::V1.as_str(), "V1");
-        assert_eq!(IntrinsicRoadmap::CurrentV1.as_str(), "current-v1");
         assert_eq!(IntrinsicBackendRole::PureOp.as_str(), "pure-op");
-        assert_eq!(IntrinsicStatus::Implemented.as_str(), "implemented");
     }
 
     #[test]
@@ -63,8 +86,6 @@ mod tests {
             &["equal"],
             IntrinsicCategory::Comparison,
             IntrinsicSurface::DotRootCall,
-            IntrinsicAvailability::V1,
-            IntrinsicStatus::Implemented,
             IntrinsicArity::Exactly(2),
             IntrinsicLoweringMode::GeneralIr,
             "compare two values for equality",
@@ -87,7 +108,10 @@ mod tests {
         assert!(names.contains(&"not"));
         assert!(names.contains(&"len"));
         assert!(names.contains(&"echo"));
-        assert!(names.contains(&"de_alloc"));
+        // `de_alloc` was a placeholder with no allocator or destructor model
+        // behind it; V4 handles release through linear handles instead
+        // (plan/FINISHED/V4_LINEAR_RESOURCES.md).
+        assert!(!names.contains(&"de_alloc"));
         assert!(!names.contains(&"pointer_value"));
         assert!(!names.contains(&"give_back"));
         assert!(!names.contains(&"address_of"));
@@ -169,8 +193,6 @@ mod tests {
             assert_eq!(entry.id, id);
             assert_eq!(entry.category, IntrinsicCategory::Comparison);
             assert_eq!(entry.surface, IntrinsicSurface::DotRootCall);
-            assert_eq!(entry.availability, IntrinsicAvailability::V1);
-            assert_eq!(entry.status, IntrinsicStatus::Implemented);
             assert_eq!(entry.arity, IntrinsicArity::Exactly(2));
             assert_eq!(entry.lowering_mode, IntrinsicLoweringMode::GeneralIr);
         }
@@ -185,8 +207,6 @@ mod tests {
         assert_eq!(not.id, IntrinsicId::new(6));
         assert_eq!(not.category, IntrinsicCategory::Boolean);
         assert_eq!(not.surface, IntrinsicSurface::DotRootCall);
-        assert_eq!(not.availability, IntrinsicAvailability::V1);
-        assert_eq!(not.status, IntrinsicStatus::Implemented);
         assert_eq!(not.arity, IntrinsicArity::Exactly(1));
         assert_eq!(not.lowering_mode, IntrinsicLoweringMode::GeneralIr);
     }
@@ -198,8 +218,6 @@ mod tests {
         assert_eq!(len.id, IntrinsicId::new(7));
         assert_eq!(len.category, IntrinsicCategory::Query);
         assert_eq!(len.surface, IntrinsicSurface::DotRootCall);
-        assert_eq!(len.availability, IntrinsicAvailability::V1);
-        assert_eq!(len.status, IntrinsicStatus::Implemented);
         assert_eq!(len.arity, IntrinsicArity::Exactly(1));
         assert_eq!(len.lowering_mode, IntrinsicLoweringMode::DedicatedIr);
     }
@@ -211,8 +229,6 @@ mod tests {
         assert_eq!(echo.id, IntrinsicId::new(8));
         assert_eq!(echo.category, IntrinsicCategory::Diagnostic);
         assert_eq!(echo.surface, IntrinsicSurface::DotRootCall);
-        assert_eq!(echo.availability, IntrinsicAvailability::V1);
-        assert_eq!(echo.status, IntrinsicStatus::Implemented);
         assert_eq!(echo.arity, IntrinsicArity::Exactly(1));
         assert_eq!(echo.lowering_mode, IntrinsicLoweringMode::RuntimeHook);
         assert_eq!(
@@ -226,111 +242,11 @@ mod tests {
     }
 
     #[test]
-    fn explicit_deallocation_stays_at_the_v4_ffi_boundary() {
-        let entry = intrinsic_by_canonical_name("de_alloc")
-            .expect("explicit deallocation boundary should remain registered");
-        assert_eq!(entry.id, IntrinsicId::new(16));
-        assert_eq!(entry.category, IntrinsicCategory::Memory);
-        assert_eq!(entry.surface, IntrinsicSurface::DotRootCall);
-        assert_eq!(entry.availability, IntrinsicAvailability::V4);
-        assert_eq!(entry.status, IntrinsicStatus::Unsupported);
-        assert_eq!(entry.arity, IntrinsicArity::Exactly(1));
-        assert_eq!(entry.lowering_mode, IntrinsicLoweringMode::Reject);
-    }
-
-    #[test]
-    fn deferred_query_and_arithmetic_registry_entries_stay_stable() {
-        let expected = [
-            (
-                "low",
-                IntrinsicId::new(21),
-                IntrinsicCategory::Query,
-                IntrinsicArity::Exactly(1),
-            ),
-            (
-                "high",
-                IntrinsicId::new(22),
-                IntrinsicCategory::Query,
-                IntrinsicArity::Exactly(1),
-            ),
-            (
-                "min",
-                IntrinsicId::new(23),
-                IntrinsicCategory::Arithmetic,
-                IntrinsicArity::Exactly(2),
-            ),
-            (
-                "max",
-                IntrinsicId::new(24),
-                IntrinsicCategory::Arithmetic,
-                IntrinsicArity::Exactly(2),
-            ),
-            (
-                "clamp",
-                IntrinsicId::new(25),
-                IntrinsicCategory::Arithmetic,
-                IntrinsicArity::Exactly(3),
-            ),
-        ];
-
-        for (name, id, category, arity) in expected {
-            let entry = intrinsic_by_canonical_name(name)
-                .unwrap_or_else(|| panic!("deferred intrinsic '{name}' should exist"));
-            assert_eq!(entry.id, id);
-            assert_eq!(entry.category, category);
-            assert_eq!(entry.surface, IntrinsicSurface::DotRootCall);
-            assert_eq!(entry.availability, IntrinsicAvailability::V1);
-            assert_eq!(entry.status, IntrinsicStatus::Unsupported);
-            assert_eq!(entry.arity, arity);
-            assert_eq!(entry.lowering_mode, IntrinsicLoweringMode::Deferred);
-        }
-    }
-
-    #[test]
-    fn query_and_arithmetic_classification_stays_explicit_for_current_v1_scope() {
-        let len = intrinsic_by_canonical_name("len").expect("len should exist");
-        let deferred = ["cap", "is_empty", "low", "high", "min", "max", "clamp"];
-
-        assert_eq!(len.category, IntrinsicCategory::Query);
-        assert_eq!(len.availability, IntrinsicAvailability::V1);
-        assert_eq!(len.status, IntrinsicStatus::Implemented);
-        assert_eq!(len.lowering_mode, IntrinsicLoweringMode::DedicatedIr);
-
-        for name in deferred {
-            let entry = intrinsic_by_canonical_name(name)
-                .unwrap_or_else(|| panic!("deferred intrinsic '{name}' should exist"));
-            assert_eq!(entry.availability, IntrinsicAvailability::V1);
-            assert_eq!(entry.status, IntrinsicStatus::Unsupported);
-            assert_eq!(entry.lowering_mode, IntrinsicLoweringMode::Deferred);
-        }
-    }
-
-    #[test]
-    fn conversion_operator_registry_entries_stay_stable() {
-        let expected = [("cast", IntrinsicId::new(9)), ("as", IntrinsicId::new(10))];
-
-        for (name, id) in expected {
-            let entry = intrinsic_by_canonical_name(name)
-                .unwrap_or_else(|| panic!("conversion intrinsic '{name}' should exist"));
-            assert_eq!(entry.id, id);
-            assert_eq!(entry.category, IntrinsicCategory::Conversion);
-            assert_eq!(entry.surface, IntrinsicSurface::OperatorAlias);
-            assert_eq!(entry.availability, IntrinsicAvailability::V1);
-            assert_eq!(entry.status, IntrinsicStatus::Unsupported);
-            assert_eq!(entry.arity, IntrinsicArity::Exactly(2));
-            assert_eq!(entry.lowering_mode, IntrinsicLoweringMode::Reject);
-        }
-    }
-
-    #[test]
-    fn conversion_intrinsics_stay_deferred_for_current_v1_scope() {
-        for name in ["cast", "as"] {
-            let entry = intrinsic_by_canonical_name(name)
-                .unwrap_or_else(|| panic!("conversion intrinsic '{name}' should exist"));
-            assert_eq!(entry.availability, IntrinsicAvailability::V1);
-            assert_eq!(entry.status, IntrinsicStatus::Unsupported);
-            assert_eq!(entry.lowering_mode, IntrinsicLoweringMode::Reject);
-        }
+    fn explicit_deallocation_is_not_registered() {
+        // The placeholder was deleted rather than left reserved: it named no
+        // allocator and no destructor provenance, and a linear handle now
+        // carries release (plan/FINISHED/V4_LINEAR_RESOURCES.md).
+        assert!(intrinsic_by_canonical_name("de_alloc").is_none());
     }
 
     #[test]
@@ -356,16 +272,12 @@ mod tests {
         assert_eq!(check.id, IntrinsicId::new(12));
         assert_eq!(check.category, IntrinsicCategory::Recoverable);
         assert_eq!(check.surface, IntrinsicSurface::KeywordCall);
-        assert_eq!(check.availability, IntrinsicAvailability::V1);
-        assert_eq!(check.status, IntrinsicStatus::Implemented);
         assert_eq!(check.arity, IntrinsicArity::Exactly(1));
         assert_eq!(check.lowering_mode, IntrinsicLoweringMode::DedicatedIr);
 
         assert_eq!(panic_entry.id, IntrinsicId::new(13));
         assert_eq!(panic_entry.category, IntrinsicCategory::Diagnostic);
         assert_eq!(panic_entry.surface, IntrinsicSurface::KeywordCall);
-        assert_eq!(panic_entry.availability, IntrinsicAvailability::V1);
-        assert_eq!(panic_entry.status, IntrinsicStatus::Implemented);
         assert_eq!(panic_entry.arity, IntrinsicArity::AtLeast(0));
         assert_eq!(
             panic_entry.lowering_mode,
@@ -374,142 +286,62 @@ mod tests {
     }
 
     #[test]
-    fn arithmetic_bitwise_and_overflow_roadmap_entries_stay_registered() {
-        let expected = [
-            (
-                "add",
-                IntrinsicId::new(26),
-                IntrinsicCategory::Arithmetic,
-                IntrinsicArity::Exactly(2),
-            ),
-            (
-                "abs",
-                IntrinsicId::new(30),
-                IntrinsicCategory::Arithmetic,
-                IntrinsicArity::Exactly(1),
-            ),
-            (
-                "sqrt",
-                IntrinsicId::new(36),
-                IntrinsicCategory::Arithmetic,
-                IntrinsicArity::Exactly(1),
-            ),
-            (
-                "bit_and",
-                IntrinsicId::new(37),
-                IntrinsicCategory::Bitwise,
-                IntrinsicArity::Exactly(2),
-            ),
-            (
-                "pop_count",
-                IntrinsicId::new(44),
-                IntrinsicCategory::Bitwise,
-                IntrinsicArity::Exactly(1),
-            ),
-            (
-                "checked_add",
-                IntrinsicId::new(49),
-                IntrinsicCategory::Arithmetic,
-                IntrinsicArity::Exactly(2),
-            ),
-            (
-                "overflowing_sub",
-                IntrinsicId::new(56),
-                IntrinsicCategory::Arithmetic,
-                IntrinsicArity::Exactly(2),
-            ),
-        ];
-
-        for (name, id, category, arity) in expected {
-            let entry = intrinsic_by_canonical_name(name)
-                .unwrap_or_else(|| panic!("roadmap intrinsic '{name}' should exist"));
-            assert_eq!(entry.id, id);
-            assert_eq!(entry.category, category);
-            assert_eq!(entry.surface, IntrinsicSurface::DotRootCall);
-            assert_eq!(entry.availability, IntrinsicAvailability::V1);
-            assert_eq!(entry.status, IntrinsicStatus::Unsupported);
-            assert_eq!(entry.arity, arity);
-            assert_eq!(entry.lowering_mode, IntrinsicLoweringMode::Deferred);
-        }
-    }
-
-    #[test]
-    fn roadmap_lookup_keeps_representative_intrinsics_explicit() {
-        let len = intrinsic_by_canonical_name("len").expect("len should exist");
-        let cast = intrinsic_by_canonical_name("cast").expect("cast should exist");
-        let add = intrinsic_by_canonical_name("add").expect("add should exist");
-        let bit_and = intrinsic_by_canonical_name("bit_and").expect("bit_and should exist");
-        let de_alloc = intrinsic_by_canonical_name("de_alloc").expect("de_alloc should exist");
-
-        assert_eq!(
-            roadmap_for_intrinsic(len.id),
-            Some(IntrinsicRoadmap::CurrentV1)
-        );
-        assert_eq!(
-            roadmap_for_intrinsic(cast.id),
-            Some(IntrinsicRoadmap::LikelyV1x)
-        );
-        assert_eq!(
-            roadmap_for_intrinsic(add.id),
-            Some(IntrinsicRoadmap::CoreStdInstead)
-        );
-        assert_eq!(
-            roadmap_for_intrinsic(bit_and.id),
-            Some(IntrinsicRoadmap::V2)
-        );
-        assert_eq!(
-            roadmap_for_intrinsic(de_alloc.id),
-            Some(IntrinsicRoadmap::V4)
-        );
-        assert!(intrinsics_for_roadmap(IntrinsicRoadmap::CurrentV1)
-            .iter()
-            .any(|entry| entry.name == "echo"));
-    }
-
-    #[test]
-    fn roadmap_buckets_partition_registry_without_duplicate_spellings() {
+    fn registry_names_and_aliases_are_unique() {
         use std::collections::BTreeSet;
 
         let mut canonical_names = BTreeSet::new();
         let mut aliases = BTreeSet::new();
-
-        for roadmap in [
-            IntrinsicRoadmap::CurrentV1,
-            IntrinsicRoadmap::LikelyV1x,
-            IntrinsicRoadmap::V2,
-            IntrinsicRoadmap::V4,
-            IntrinsicRoadmap::CoreStdInstead,
-        ] {
-            let entries = intrinsics_for_roadmap(roadmap);
+        for entry in intrinsic_registry() {
             assert!(
-                !entries.is_empty(),
-                "roadmap bucket '{}' should expose at least one intrinsic",
-                roadmap.as_str()
+                canonical_names.insert(entry.name),
+                "intrinsic '{}' should appear once in the registry",
+                entry.name
             );
-            for entry in entries {
-                assert_eq!(
-                    roadmap_for_intrinsic(entry.id),
-                    Some(roadmap),
-                    "intrinsic '{}' should stay in its selected roadmap bucket",
-                    entry.name
-                );
+            for alias in entry.aliases {
                 assert!(
-                    canonical_names.insert(entry.name),
-                    "intrinsic '{}' should appear in only one roadmap bucket",
-                    entry.name
+                    aliases.insert(*alias),
+                    "intrinsic alias '{}' should stay unique across the registry",
+                    alias
                 );
-                for alias in entry.aliases {
-                    assert!(
-                        aliases.insert(*alias),
-                        "intrinsic alias '{}' should stay unique across roadmap buckets",
-                        alias
-                    );
-                }
             }
         }
 
-        assert_eq!(canonical_names.len(), intrinsic_registry().len());
+        assert!(intrinsic_by_canonical_name("echo").is_some());
         assert!(validate_intrinsic_registry(intrinsic_registry()).is_ok());
+    }
+
+    #[test]
+    fn registry_validation_rejects_a_reused_intrinsic_id() {
+        // Names were already checked, but dispatch keys on the id: a reused one
+        // shadows the second entry instead of being reported.
+        const ENTRIES: &[IntrinsicEntry] = &[
+            IntrinsicEntry::new(
+                IntrinsicId::new(7),
+                "first",
+                &[],
+                IntrinsicCategory::Comparison,
+                IntrinsicSurface::DotRootCall,
+                IntrinsicArity::Exactly(1),
+                IntrinsicLoweringMode::GeneralIr,
+                "first entry",
+            ),
+            IntrinsicEntry::new(
+                IntrinsicId::new(7),
+                "second",
+                &[],
+                IntrinsicCategory::Comparison,
+                IntrinsicSurface::DotRootCall,
+                IntrinsicArity::Exactly(1),
+                IntrinsicLoweringMode::GeneralIr,
+                "second entry",
+            ),
+        ];
+
+        let error =
+            validate_intrinsic_registry(ENTRIES).expect_err("a reused id should be rejected");
+        assert_eq!(error.kind, RegistryValidationErrorKind::DuplicateId);
+        assert_eq!(error.left_name, "first");
+        assert_eq!(error.right_name, "second");
     }
 
     #[test]
@@ -518,7 +350,6 @@ mod tests {
         let len = intrinsic_by_canonical_name("len").expect("len should exist");
         let echo = intrinsic_by_canonical_name("echo").expect("echo should exist");
         let panic_entry = intrinsic_by_canonical_name("panic").expect("panic should exist");
-        let cast = intrinsic_by_canonical_name("cast").expect("cast should exist");
 
         assert_eq!(
             backend_role_for_intrinsic(eq.id),
@@ -536,7 +367,6 @@ mod tests {
             backend_role_for_intrinsic(panic_entry.id),
             Some(IntrinsicBackendRole::ControlEffect)
         );
-        assert_eq!(backend_role_for_intrinsic(cast.id), None);
         assert!(
             implemented_intrinsics_for_backend_role(IntrinsicBackendRole::PureOp)
                 .iter()
@@ -552,7 +382,6 @@ mod tests {
     #[test]
     fn diagnostics_helpers_render_intrinsic_specific_guidance() {
         let eq = intrinsic_by_canonical_name("eq").expect("eq should exist");
-        let de_alloc = intrinsic_by_canonical_name("de_alloc").expect("de_alloc should exist");
 
         assert_eq!(
             unknown_intrinsic_message(IntrinsicSurface::DotRootCall, "mystery"),
@@ -567,12 +396,8 @@ mod tests {
             ".eq(...) expects two comparable scalar operands but got 'str' and 'seq[str]'"
         );
         assert_eq!(
-            wrong_version_message(de_alloc, IntrinsicAvailability::V1),
-            ".de_alloc(...) is a V4/FFI boundary and is not part of V3"
-        );
-        assert_eq!(
-            unsupported_intrinsic_message(de_alloc),
-            ".de_alloc(...) is not yet supported"
+            unsupported_intrinsic_message(eq),
+            ".eq(...) is not yet supported"
         );
     }
 

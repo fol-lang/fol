@@ -5,12 +5,78 @@ use fol_resolver::{ReferenceKind, ResolvedProgram};
 use super::helpers::{
     apparent_type_id, invalid_binary_operator_error, invalid_unary_operator_error,
     is_equality_type, is_error_shell_type, is_ordered_type, merge_recoverable_effects, node_origin,
-    observe_context, plain_value_expr, unsupported_binary_surface,
-    unsupported_conversion_intrinsic, unwrap_shell_result_type, with_node_origin,
+    observe_context, plain_value_expr, unsupported_binary_surface, unwrap_shell_result_type,
+    with_node_origin,
 };
 use super::type_node;
 use super::type_node_with_expectation;
 use super::{TypeContext, TypedExpr};
+
+/// The value an entry stands for. A bare variant read keeps the entry as its
+/// natural type -- generic inference and assignability both need that -- but
+/// every variant carries a value of one type, and that value is what a
+/// comparison actually tests. `None` when the entry's variants disagree, which
+/// leaves the operand alone rather than picking one arbitrarily.
+fn entry_value_type(
+    typed: &TypedProgram,
+    type_id: crate::CheckedTypeId,
+) -> Option<crate::CheckedTypeId> {
+    let Some(CheckedType::Entry { variants }) = typed.type_table().get(type_id) else {
+        return None;
+    };
+    let mut shared: Option<crate::CheckedTypeId> = None;
+    for payload in variants.values() {
+        let payload = (*payload)?;
+        match shared {
+            None => shared = Some(payload),
+            Some(existing) if existing == payload => {}
+            Some(_) => return None,
+        }
+    }
+    shared
+}
+
+/// Narrow a bare entry-variant read to the value it stands for when the other
+/// operand is not itself an entry. Two entries compare as entries; an entry
+/// against an `int` compares as the `int` it carries, and lowering has to see
+/// that same narrowing or it emits the variant where a number belongs.
+pub(crate) fn narrow_entry_variant_reads(
+    typed: &TypedProgram,
+    left: &AstNode,
+    right: &AstNode,
+    left_apparent: crate::CheckedTypeId,
+    right_apparent: crate::CheckedTypeId,
+) -> (crate::CheckedTypeId, crate::CheckedTypeId) {
+    match (
+        entry_value_type(typed, left_apparent),
+        entry_value_type(typed, right_apparent),
+    ) {
+        (Some(value_type), None) => (
+            narrow_variant_read(left, value_type).unwrap_or(left_apparent),
+            right_apparent,
+        ),
+        (None, Some(value_type)) => (
+            left_apparent,
+            narrow_variant_read(right, value_type).unwrap_or(right_apparent),
+        ),
+        _ => (left_apparent, right_apparent),
+    }
+}
+
+/// Narrow `node` to `value_type`, but only when it really is a variant read
+/// (`Status.OK`). A binding that merely holds an entry stays an entry: it is a
+/// variant at runtime, and narrowing it would describe it as a bare number.
+/// Lowering makes the matching choice from the same shape.
+fn narrow_variant_read(
+    node: &AstNode,
+    value_type: crate::CheckedTypeId,
+) -> Option<crate::CheckedTypeId> {
+    matches!(
+        super::helpers::strip_comments(node),
+        AstNode::FieldAccess { .. }
+    )
+    .then_some(value_type)
+}
 
 pub(crate) fn type_binary_op(
     typed: &mut TypedProgram,
@@ -19,18 +85,9 @@ pub(crate) fn type_binary_op(
     op: &BinaryOperator,
     left: &AstNode,
     right: &AstNode,
+    expected_type: Option<crate::CheckedTypeId>,
 ) -> Result<TypedExpr, TypecheckError> {
     match op {
-        BinaryOperator::As => {
-            return Err(unsupported_conversion_intrinsic(
-                resolved, left, right, "as",
-            ));
-        }
-        BinaryOperator::Cast => {
-            return Err(unsupported_conversion_intrinsic(
-                resolved, left, right, "cast",
-            ));
-        }
         BinaryOperator::Pipe
             if matches!(
                 super::helpers::strip_comments(right),
@@ -109,7 +166,7 @@ pub(crate) fn type_binary_op(
                 resolved,
                 left,
                 right,
-                "async is only a '|' pipe stage; '|| async' is not part of V3",
+                "async is only a '|' pipe stage; '|| async' is not a pipe stage",
             ));
         }
         BinaryOperator::Pipe
@@ -181,7 +238,7 @@ pub(crate) fn type_binary_op(
                 resolved,
                 left,
                 right,
-                "await is only a '|' pipe stage; '|| await' is not part of V3",
+                "await is only a '|' pipe stage; '|| await' is not a pipe stage",
             ));
         }
         BinaryOperator::Pipe
@@ -192,7 +249,7 @@ pub(crate) fn type_binary_op(
                     resolved,
                     left,
                     right,
-                    "await is not allowed inside edf in V3; error-only deferred cleanup cannot discharge eventual ownership on normal exits",
+                    "await is not allowed inside edf; error-only deferred cleanup cannot discharge eventual ownership on normal exits",
                 ));
             }
             if !typed.capability_model().supports_processor() {
@@ -228,26 +285,47 @@ pub(crate) fn type_binary_op(
                 error_type.map(|error_type| crate::RecoverableCallEffect { error_type }),
             ));
         }
-        BinaryOperator::PipeOr => return type_pipe_or(typed, resolved, context, left, right),
+        BinaryOperator::PipeOr => {
+            return type_pipe_or(typed, resolved, context, left, right, expected_type)
+        }
         _ => {}
     }
 
-    let left_raw = type_node(typed, resolved, context, left)?;
-    let left_expr = plain_value_expr(
-        typed,
-        context,
-        left_raw,
-        node_origin(resolved, left),
-        "plain use of an errorful expression",
-    )?;
-    let right_raw = type_node(typed, resolved, context, right)?;
-    let right_expr = plain_value_expr(
-        typed,
-        context,
-        right_raw,
-        node_origin(resolved, right),
-        "plain use of an errorful expression",
-    )?;
+    // A literal operand is shaped by the OTHER side's type. Typed alone, a
+    // one-character text literal is a `chr`, so `text == "a"` was rejected for
+    // comparing a `str` with a `chr` even though `text + "a"` was accepted. Only
+    // literal operands are reshaped; anything else types exactly as before.
+    let left_is_literal = matches!(super::helpers::strip_comments(left), AstNode::Literal(_));
+    let right_is_literal = matches!(super::helpers::strip_comments(right), AstNode::Literal(_));
+    let type_operand = |typed: &mut TypedProgram,
+                        node: &AstNode,
+                        shape: Option<crate::CheckedTypeId>|
+     -> Result<_, TypecheckError> {
+        let raw = type_node_with_expectation(typed, resolved, context, node, shape)?;
+        plain_value_expr(
+            typed,
+            context,
+            raw,
+            node_origin(resolved, node),
+            "plain use of an errorful expression",
+        )
+    };
+    let (left_expr, right_expr) = if right_is_literal && !left_is_literal {
+        let left_expr = type_operand(typed, left, None)?;
+        let shape = left_expr.value_type;
+        let right_expr = type_operand(typed, right, shape)?;
+        (left_expr, right_expr)
+    } else if left_is_literal && !right_is_literal {
+        // Mirrored, so `"a" == text` reads the same as `text == "a"`.
+        let right_expr = type_operand(typed, right, None)?;
+        let shape = right_expr.value_type;
+        let left_expr = type_operand(typed, left, shape)?;
+        (left_expr, right_expr)
+    } else {
+        let left_expr = type_operand(typed, left, None)?;
+        let right_expr = type_operand(typed, right, None)?;
+        (left_expr, right_expr)
+    };
     let left_type =
         left_expr.required_value("binary operator left operand does not have a type")?;
     let right_type =
@@ -267,18 +345,21 @@ pub(crate) fn type_binary_op(
                 typed.type_table().get(left_apparent),
                 typed.type_table().get(right_apparent),
             ) {
+                // Widths never mix implicitly: both sides must already be the
+                // same width, and the result keeps it. Converting is the
+                // caller's job and is written down (V4_SCALAR_WIDTHS).
                 (
-                    Some(CheckedType::Builtin(crate::BuiltinType::Int)),
-                    Some(CheckedType::Builtin(crate::BuiltinType::Int)),
-                ) => {
-                    Ok(TypedExpr::value(typed.builtin_types().int)
-                        .with_optional_effect(merged_effect))
+                    Some(CheckedType::Builtin(crate::BuiltinType::Int(left_width))),
+                    Some(CheckedType::Builtin(crate::BuiltinType::Int(right_width))),
+                ) if left_width == right_width => {
+                    Ok(TypedExpr::value(left_apparent).with_optional_effect(merged_effect))
                 }
                 (
-                    Some(CheckedType::Builtin(crate::BuiltinType::Float)),
-                    Some(CheckedType::Builtin(crate::BuiltinType::Float)),
-                ) => Ok(TypedExpr::value(typed.builtin_types().float)
-                    .with_optional_effect(merged_effect)),
+                    Some(CheckedType::Builtin(crate::BuiltinType::Float(left_width))),
+                    Some(CheckedType::Builtin(crate::BuiltinType::Float(right_width))),
+                ) if left_width == right_width => {
+                    Ok(TypedExpr::value(left_apparent).with_optional_effect(merged_effect))
+                }
                 (
                     Some(CheckedType::Builtin(crate::BuiltinType::Str)),
                     Some(CheckedType::Builtin(crate::BuiltinType::Str)),
@@ -289,10 +370,10 @@ pub(crate) fn type_binary_op(
                 // `chr`) poisons every `text + "x"` expression.
                 (
                     Some(CheckedType::Builtin(crate::BuiltinType::Str)),
-                    Some(CheckedType::Builtin(crate::BuiltinType::Char)),
+                    Some(CheckedType::Builtin(crate::BuiltinType::Char(_))),
                 )
                 | (
-                    Some(CheckedType::Builtin(crate::BuiltinType::Char)),
+                    Some(CheckedType::Builtin(crate::BuiltinType::Char(_))),
                     Some(CheckedType::Builtin(crate::BuiltinType::Str)),
                 ) => Ok(TypedExpr::value(typed.builtin_types().str_)
                     .with_optional_effect(merged_effect)),
@@ -310,23 +391,24 @@ pub(crate) fn type_binary_op(
             typed.type_table().get(right_apparent),
         ) {
             (
-                Some(CheckedType::Builtin(crate::BuiltinType::Int)),
-                Some(CheckedType::Builtin(crate::BuiltinType::Int)),
-            ) => {
-                Ok(TypedExpr::value(typed.builtin_types().int).with_optional_effect(merged_effect))
+                Some(CheckedType::Builtin(crate::BuiltinType::Int(left_width))),
+                Some(CheckedType::Builtin(crate::BuiltinType::Int(right_width))),
+            ) if left_width == right_width => {
+                Ok(TypedExpr::value(left_apparent).with_optional_effect(merged_effect))
             }
             (
-                Some(CheckedType::Builtin(crate::BuiltinType::Float)),
-                Some(CheckedType::Builtin(crate::BuiltinType::Float)),
-            ) => {
-                Ok(TypedExpr::value(typed.builtin_types().float)
-                    .with_optional_effect(merged_effect))
+                Some(CheckedType::Builtin(crate::BuiltinType::Float(left_width))),
+                Some(CheckedType::Builtin(crate::BuiltinType::Float(right_width))),
+            ) if left_width == right_width => {
+                Ok(TypedExpr::value(left_apparent).with_optional_effect(merged_effect))
             }
             _ => Err(invalid_binary_operator_error(
                 typed, op, left_type, right_type,
             )),
         },
         BinaryOperator::Eq | BinaryOperator::Ne => {
+            let (left_apparent, right_apparent) =
+                narrow_entry_variant_reads(typed, left, right, left_apparent, right_apparent);
             if left_apparent == right_apparent && is_equality_type(typed, left_apparent) {
                 Ok(TypedExpr::value(typed.builtin_types().bool_)
                     .with_optional_effect(merged_effect))
@@ -337,6 +419,8 @@ pub(crate) fn type_binary_op(
             }
         }
         BinaryOperator::Lt | BinaryOperator::Le | BinaryOperator::Gt | BinaryOperator::Ge => {
+            let (left_apparent, right_apparent) =
+                narrow_entry_variant_reads(typed, left, right, left_apparent, right_apparent);
             if left_apparent == right_apparent && is_ordered_type(typed, left_apparent) {
                 Ok(TypedExpr::value(typed.builtin_types().bool_)
                     .with_optional_effect(merged_effect))
@@ -440,7 +524,7 @@ pub(crate) fn type_binary_op(
             });
             Ok(TypedExpr::value(send_result))
         }
-        BinaryOperator::As | BinaryOperator::Cast | BinaryOperator::PipeOr => {
+        BinaryOperator::PipeOr => {
             unreachable!("handled before plain binary typing")
         }
     }
@@ -452,20 +536,30 @@ pub(crate) fn type_pipe_or(
     context: TypeContext,
     left: &AstNode,
     right: &AstNode,
+    expected_type: Option<crate::CheckedTypeId>,
 ) -> Result<TypedExpr, TypecheckError> {
-    let observed_left = type_node(typed, resolved, observe_context(context), left)?;
+    // The fallback and the observed call produce the same type, so the
+    // expectation reaches both sides. Without it a width conversion on the left
+    // has nothing to read its target width from.
+    let observed_left = type_node_with_expectation(
+        typed,
+        resolved,
+        observe_context(context),
+        left,
+        expected_type,
+    )?;
     let Some(success_type) = observed_left.value_type else {
         return Err(node_origin(resolved, left).map_or_else(
             || {
                 TypecheckError::new(
                     TypecheckErrorKind::InvalidInput,
-                    "left side of '||' must produce a value result in V1",
+                    "left side of '||' must produce a value result",
                 )
             },
             |origin| {
                 TypecheckError::with_origin(
                     TypecheckErrorKind::InvalidInput,
-                    "left side of '||' must produce a value result in V1",
+                    "left side of '||' must produce a value result",
                     origin,
                 )
             },
@@ -520,13 +614,13 @@ pub(crate) fn type_pipe_or(
             || {
                 TypecheckError::new(
                     TypecheckErrorKind::InvalidInput,
-                    "right side of '||' must produce a value or early-exit in V1",
+                    "right side of '||' must produce a value or early-exit",
                 )
             },
             |origin| {
                 TypecheckError::with_origin(
                     TypecheckErrorKind::InvalidInput,
-                    "right side of '||' must produce a value or early-exit in V1",
+                    "right side of '||' must produce a value or early-exit",
                     origin,
                 )
             },
@@ -555,11 +649,7 @@ fn mark_awaited_eventual_binding(
         return Ok(());
     };
     let Some(symbol) = resolved
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(*syntax_id) && reference.kind == ReferenceKind::Identifier
-        })
+        .reference_at(*syntax_id, ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved)
     else {
         return Ok(());
@@ -635,12 +725,7 @@ pub(crate) fn type_ownership_op(
         } = super::helpers::strip_comments(operand)
         {
             let operand_symbol = resolved
-                .references
-                .iter()
-                .find(|reference| {
-                    reference.syntax_id == Some(*syntax_id)
-                        && reference.kind == ReferenceKind::Identifier
-                })
+                .reference_at(*syntax_id, ReferenceKind::Identifier)
                 .and_then(|reference| reference.resolved);
             if operand_symbol
                 .and_then(|symbol| typed.typed_symbol(symbol))
@@ -659,6 +744,25 @@ pub(crate) fn type_ownership_op(
                     TypecheckErrorKind::Ownership,
                     format!(
                         "a mutex guard cannot be moved, copied, or cloned as a whole; read its fields (e.g. 'guard.value') instead of '{op}guard'"
+                    ),
+                ));
+            }
+            // §5.3: a closure whose environment holds loans is a local,
+            // nonescaping value. An ownership operation is how it would leave
+            // -- into a record, a call, a task -- so the operation itself is
+            // refused, with the same words every other egress uses.
+            if let Some(symbol) = operand_symbol.filter(|symbol| typed.is_bor_env_closure(*symbol))
+            {
+                let name = resolved
+                    .symbol(symbol)
+                    .map(|symbol| symbol.name.as_str())
+                    .unwrap_or("<unknown>");
+                return Err(with_node_origin(
+                    resolved,
+                    node,
+                    TypecheckErrorKind::Ownership,
+                    format!(
+                        "closure '{name}' holds borrowed captures and cannot escape its scope; call it locally, or capture with '[cpy]' or '[cln]'"
                     ),
                 ));
             }
@@ -686,6 +790,7 @@ pub(crate) fn type_ownership_op(
                 shared,
                 weak,
                 sync,
+                ..
             }) => Some((*target, *shared, *weak, *sync)),
             _ => None,
         };
@@ -704,6 +809,8 @@ pub(crate) fn type_ownership_op(
                 shared: false,
                 weak: true,
                 sync,
+                raw: false,
+                mutable: false,
             });
             return Ok(TypedExpr::value(weak_ptr));
         }
@@ -721,6 +828,8 @@ pub(crate) fn type_ownership_op(
             shared: true,
             weak: false,
             sync,
+            raw: false,
+            mutable: false,
         });
         let optional = typed
             .type_table_mut()
@@ -777,11 +886,7 @@ pub(crate) fn type_ownership_op(
                 .with_related_origin(conflict.origin, "conflicting borrow created here"));
             }
         }
-        if mutable
-            && !typed
-                .typed_symbol(symbol)
-                .is_some_and(|symbol| symbol.is_mutable)
-        {
+        if mutable && !super::helpers::symbol_allows_mutable_borrow(typed, symbol) {
             return Err(TypecheckError::with_origin(
                 TypecheckErrorKind::BorrowMutability,
                 "mutable borrow requires an owner declared with 'var[mut]'",
@@ -874,12 +979,7 @@ pub(crate) fn type_ownership_op(
     if mov {
         let resolve_symbol = |syntax_id: fol_parser::ast::SyntaxNodeId| {
             resolved
-                .references
-                .iter()
-                .find(|reference| {
-                    reference.syntax_id == Some(syntax_id)
-                        && reference.kind == fol_resolver::ReferenceKind::Identifier
-                })
+                .reference_at(syntax_id, fol_resolver::ReferenceKind::Identifier)
                 .and_then(|reference| reference.resolved)
         };
         match super::helpers::strip_comments(operand) {
@@ -936,6 +1036,27 @@ pub(crate) fn type_ownership_op(
     // requires `clone`. Enforcement is conservative — only types that are
     // definitively non-copy / non-clone are rejected here; the full structural
     // and capability-declared conformance model is a later Slice B step.
+    // A generic parameter carries no structure to inspect, so the obligation
+    // has to be declared. Without a bound the body would duplicate whatever the
+    // call site supplies -- including a unique `ptr` -- while the identical
+    // concrete code is rejected.
+    if let Some((operator, capability)) = copy
+        .then_some(("cpy", "copy"))
+        .or_else(|| clone.then_some(("cln", "clone")))
+    {
+        if let Some(name) = generic_parameter_missing_capability(typed, operand_type, capability) {
+            return Err(with_node_origin(
+                resolved,
+                node,
+                TypecheckErrorKind::Ownership,
+                format!(
+                    "'[{operator}]' requires the '{capability}' capability, but the generic \
+                     parameter '{name}' promises none; declare it as '({name}: {capability})' so \
+                     each call site is checked, or use '[mov]'"
+                ),
+            ));
+        }
+    }
     if copy && crate::decls::type_lacks_copy(typed, operand_type)? {
         return Err(with_node_origin(
             resolved,
@@ -974,6 +1095,18 @@ pub(crate) fn type_ownership_op(
     }
 
     if finalize {
+        // `[fin]` on a linear resource is the record's explicit
+        // discard-the-failure release, so it needs a finalizer to run. A `lin`
+        // type without `fin` has no such body, and lowering would otherwise
+        // fail with a message about IR rather than about the missing routine.
+        if typed.type_resolves_to_lin(operand_type) && !typed.type_resolves_to_fin(operand_type) {
+            return Err(with_node_origin(
+                resolved,
+                node,
+                TypecheckErrorKind::InvalidInput,
+                "'[fin]' releases a linear resource by running its finalizer, but this type claims 'lin' without 'fin'; add 'fin' and a 'pro (T)finalize(): non', or release it with a consuming call",
+            ));
+        }
         return Ok(TypedExpr::none());
     }
 
@@ -1011,12 +1144,7 @@ pub(crate) fn type_unary_op(
             ));
         };
         let symbol = resolved
-            .references
-            .iter()
-            .find(|reference| {
-                reference.syntax_id == Some(*syntax_id)
-                    && reference.kind == ReferenceKind::Identifier
-            })
+            .reference_at(*syntax_id, ReferenceKind::Identifier)
             .and_then(|reference| reference.resolved)
             .ok_or_else(|| {
                 with_node_origin(
@@ -1085,7 +1213,7 @@ pub(crate) fn type_unary_op(
                 resolved,
                 node,
                 TypecheckErrorKind::Unsupported,
-                "postfix '!' unwrap applies to opt[...] and err[...] shell values, not to routine call results with '/ ErrorType' in V1",
+                "'[uwp]' applies to opt[...] and err[...] shell values, not to routine call results with '/ ErrorType'",
             ));
         }
         let operand_type =
@@ -1106,72 +1234,32 @@ pub(crate) fn type_unary_op(
                 resolved,
                 node,
                 TypecheckErrorKind::InvalidInput,
-                "unwrap requires an opt[...] or err[...] shell with a value type in V1",
+                "unwrap requires an opt[...] or err[...] shell with a value type",
             ))
         };
     }
 
-    if matches!(op, UnaryOperator::BorrowFrom) {
-        let symbol = super::bindings::borrow_source_symbol(resolved, operand).ok_or_else(|| {
-            with_node_origin(
-                resolved,
-                node,
-                TypecheckErrorKind::InvalidInput,
-                "borrow-from requires an identifier owner",
-            )
-        })?;
-        if let Some(move_origin) = typed.moved_binding_origin(symbol).cloned() {
-            return Err(with_node_origin(
-                resolved,
-                node,
-                TypecheckErrorKind::Ownership,
-                "cannot borrow from an owner whose value was already moved",
-            )
-            .with_related_origin(move_origin, "ownership moved here"));
-        }
-        if let Some(conflict) = typed.active_borrow_for_owner(symbol).cloned() {
-            if conflict.mutable {
-                return Err(with_node_origin(
-                    resolved,
-                    node,
-                    TypecheckErrorKind::BorrowConflict,
-                    "shared borrow conflicts with an active mutable borrow of the same owner",
-                )
-                .with_related_origin(conflict.origin, "mutable borrow created here"));
-            }
-        }
-        let owner_type = typed
-            .typed_symbol(symbol)
-            .and_then(|symbol| symbol.declared_type)
-            .ok_or_else(|| {
-                with_node_origin(
-                    resolved,
-                    node,
-                    TypecheckErrorKind::Internal,
-                    "borrow-from owner lost its checked type",
-                )
-            })?;
-        super::bindings::reject_reborrow_source(
+    // A negative literal has no other spelling: `-1` is unary minus over `1`,
+    // so it is checked as the one constant `-1`. Checking the bare `128` of
+    // `-128` against `i8` would make each width's lowest value unwritable.
+    if let (&UnaryOperator::Neg, Some(magnitude)) =
+        (op, super::literals::bare_integer_literal(operand))
+    {
+        return Ok(TypedExpr::value(super::literals::integer_constant_type(
             typed,
-            symbol,
-            node_origin(resolved, node)
-                .or_else(|| node_origin(resolved, operand))
-                .ok_or_else(|| {
-                    TypecheckError::new(
-                        TypecheckErrorKind::Internal,
-                        "borrow-from expression lost its syntax origin",
-                    )
-                })?,
-        )?;
-        let inner = super::bindings::owned_or_borrowed_inner(typed, owner_type);
-        let borrowed = typed.type_table_mut().intern(CheckedType::Borrowed {
-            inner,
-            mutable: false,
-        });
-        return Ok(TypedExpr::value(borrowed));
+            resolved,
+            node,
+            true,
+            magnitude,
+            expected_type,
+        )?));
     }
-
-    let operand_raw = type_node(typed, resolved, context, operand)?;
+    let operand_raw = match op {
+        UnaryOperator::Neg => {
+            super::type_node_with_expectation(typed, resolved, context, operand, expected_type)?
+        }
+        _ => type_node(typed, resolved, context, operand)?,
+    };
     let operand_expr = plain_value_expr(
         typed,
         context,
@@ -1185,14 +1273,15 @@ pub(crate) fn type_unary_op(
 
     match op {
         UnaryOperator::Neg => match typed.type_table().get(apparent) {
-            Some(CheckedType::Builtin(crate::BuiltinType::Int)) => {
-                Ok(TypedExpr::value(typed.builtin_types().int)
-                    .with_optional_effect(operand_expr.recoverable_effect))
-            }
-            Some(CheckedType::Builtin(crate::BuiltinType::Float)) => {
-                Ok(TypedExpr::value(typed.builtin_types().float)
-                    .with_optional_effect(operand_expr.recoverable_effect))
-            }
+            // Negation keeps the operand's width. An unsigned width has no
+            // negative values, so negating one is refused rather than wrapped.
+            Some(CheckedType::Builtin(crate::BuiltinType::Int(width))) if width.is_signed() => Ok(
+                TypedExpr::value(apparent).with_optional_effect(operand_expr.recoverable_effect),
+            ),
+            Some(CheckedType::Builtin(crate::BuiltinType::Float(_))) => Ok(TypedExpr::value(
+                apparent,
+            )
+            .with_optional_effect(operand_expr.recoverable_effect)),
             _ => Err(invalid_unary_operator_error(typed, op, operand_type)),
         },
         UnaryOperator::Not => {
@@ -1234,6 +1323,8 @@ pub(crate) fn type_unary_op(
                 shared,
                 weak: false,
                 sync,
+                raw: false,
+                mutable: false,
             });
             Ok(TypedExpr::value(pointer))
         }
@@ -1264,7 +1355,7 @@ pub(crate) fn type_unary_op(
                         resolved,
                         operand,
                         TypecheckErrorKind::Ownership,
-                        "dereferencing through a move-only field projection is not supported in V3; pointer observation must not partially move its source",
+                        "dereferencing through a move-only field projection is not supported; pointer observation must not partially move its source",
                     ));
                 }
                 if super::bindings::ownership_moves_on_transfer(typed, target) {
@@ -1304,8 +1395,32 @@ pub(crate) fn type_unary_op(
             }
             _ => Err(invalid_unary_operator_error(typed, op, operand_type)),
         },
-        UnaryOperator::BorrowFrom => unreachable!("borrow-from is handled before operand typing"),
         UnaryOperator::GiveBack => unreachable!("give-back is handled before unary typing"),
         UnaryOperator::Unwrap => unreachable!("unwrap is handled before plain unary typing"),
     }
+}
+
+/// The generic parameter's name when it does not promise `capability`. `clone`
+/// is satisfied by either bound, since anything copyable also clones.
+fn generic_parameter_missing_capability(
+    typed: &TypedProgram,
+    type_id: crate::CheckedTypeId,
+    capability: &str,
+) -> Option<String> {
+    let Some(crate::CheckedType::Declared {
+        symbol,
+        name,
+        kind: crate::DeclaredTypeKind::GenericParameter,
+        ..
+    }) = typed.type_table().get(type_id)
+    else {
+        return None;
+    };
+    let promised = typed
+        .generic_capability_constraints(*symbol)
+        .is_some_and(|bounds| match capability {
+            "clone" => bounds.contains("clone") || bounds.contains("copy"),
+            other => bounds.contains(other),
+        });
+    (!promised).then(|| name.clone())
 }

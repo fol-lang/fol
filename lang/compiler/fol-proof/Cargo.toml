@@ -1,0 +1,24 @@
+[package]
+name = "fol-proof"
+version.workspace = true
+authors = ["Trim Bresilla <trim.bresilla@gmail.com>"]
+edition = "2021"
+description = "The untrusted FOL prover: elaborator, tactics, and automation over fol-kernel"
+
+[dependencies]
+fol-diagnostics = { path = "../fol-diagnostics" }
+fol-kernel = { path = "../fol-kernel" }
+fol-logic = { path = "../fol-logic" }
+fol-intrinsics = { path = "../fol-intrinsics" }
+fol-lower = { path = "../fol-lower" }
+fol-parser = { path = "../fol-parser" }
+fol-resolver = { path = "../fol-resolver" }
+fol-types = { path = "../fol-types" }
+
+[dev-dependencies]
+fol-backend = { path = "../../execution/fol-backend" }
+fol-lexer = { path = "../fol-lexer" }
+fol-package = { path = "../fol-package" }
+fol-stream = { path = "../fol-stream" }
+fol-testkit = { path = "../../tooling/fol-testkit" }
+fol-typecheck = { path = "../fol-typecheck" }

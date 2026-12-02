@@ -53,10 +53,16 @@ impl AstParser {
                     self.skip_ignorable(tokens)?;
 
                     let member_token = tokens.curr(false)?;
-                    let member = Self::expect_named_label(
-                        &member_token,
-                        "Expected field or method name after '.'",
-                    )?;
+                    // `has` is an operator keyword, and also the `rel[...]`
+                    // membership method.
+                    let member = if matches!(member_token.key(), KEYWORD::Keyword(BUILDIN::Has)) {
+                        "has".to_string()
+                    } else {
+                        Self::expect_named_label(
+                            &member_token,
+                            "Expected field or method name after '.'",
+                        )?
+                    };
                     let _ = tokens.bump();
                     self.skip_ignorable(tokens)?;
 
@@ -118,30 +124,6 @@ impl AstParser {
                         };
                         node = self.attach_leading_comments(
                             self.parse_explicit_generic_call(tokens, callee)?,
-                            leading_comments,
-                        );
-                    } else {
-                        break;
-                    }
-                }
-                KEYWORD::Symbol(SYMBOL::Colon) => {
-                    let next_key = self.next_significant_key_from_window(tokens);
-                    if matches!(next_key, Some(KEYWORD::Symbol(SYMBOL::SquarO))) {
-                        node = self.attach_leading_comments(
-                            self.parse_prefix_availability_expression(tokens, node)?,
-                            leading_comments,
-                        );
-                    } else if matches!(
-                        node,
-                        AstNode::IndexAccess { .. }
-                            | AstNode::SliceAccess { .. }
-                            | AstNode::PatternAccess { .. }
-                    ) {
-                        let _ = tokens.bump();
-                        node = self.attach_leading_comments(
-                            AstNode::AvailabilityAccess {
-                                target: Box::new(node),
-                            },
                             leading_comments,
                         );
                     } else {

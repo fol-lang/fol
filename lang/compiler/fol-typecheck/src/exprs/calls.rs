@@ -13,8 +13,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::helpers::{
     apparent_type_id, describe_type, ensure_assignable, internal_error, is_error_shell_type,
-    merge_recoverable_effects, node_origin, observe_context, origin_for, plain_value_expr,
-    reject_recoverable_error_shell_conversion, strip_comments, unsupported_node_surface,
+    merge_recoverable_effects, node_origin, nominal_aggregate, observe_context, origin_for,
+    plain_value_expr, reject_recoverable_error_shell_conversion, strip_comments,
+    unsupported_node_surface, with_node_origin,
 };
 use super::type_node;
 use super::type_node_with_expectation;
@@ -150,6 +151,9 @@ pub(crate) fn type_dot_intrinsic_call(
                 Some(QueryOperandContract::LengthQueryable) => {
                     type_query_intrinsic(typed, resolved, context, entry, args, syntax_id)?
                 }
+                Some(QueryOperandContract::AnyValue) => {
+                    type_introspection_intrinsic(typed, resolved, context, entry, args, syntax_id)?
+                }
                 None if entry.name == "echo" => type_echo_intrinsic(
                     typed,
                     resolved,
@@ -159,19 +163,22 @@ pub(crate) fn type_dot_intrinsic_call(
                     syntax_id,
                     expected_type,
                 )?,
-                None if terminal_intrinsic_signature(typed, entry.name).is_some() => {
-                    type_terminal_intrinsic(typed, resolved, context, entry, args, syntax_id)?
+                None if terminal_intrinsic_signature(typed, entry.name).is_some()
+                    || CONTAINER_TYPED_INTRINSICS.contains(&entry.name)
+                    || WIDTH_CONVERSION_INTRINSICS.contains(&entry.name) =>
+                {
+                    type_terminal_intrinsic(
+                        typed,
+                        resolved,
+                        context,
+                        entry,
+                        args,
+                        syntax_id,
+                        expected_type,
+                    )?
                 }
                 None => {
-                    let message = if entry.availability != fol_intrinsics::IntrinsicAvailability::V1
-                    {
-                        fol_intrinsics::wrong_version_message(
-                            entry,
-                            fol_intrinsics::IntrinsicAvailability::V1,
-                        )
-                    } else {
-                        fol_intrinsics::unsupported_intrinsic_message(entry)
-                    };
+                    let message = fol_intrinsics::unsupported_intrinsic_message(entry);
                     return Err(match origin {
                         Some(origin) => TypecheckError::with_origin(
                             TypecheckErrorKind::Unsupported,
@@ -240,6 +247,16 @@ fn type_comparison_intrinsic(
         [left_expr.recoverable_effect, right_expr.recoverable_effect],
     )?;
 
+    // `.eq(x, Side.A)` must narrow an entry-variant read to the value it carries
+    // exactly as `x == Side.A` does — the intrinsic and the operator are the
+    // same comparison, and only the operator was taught this.
+    let (left_apparent, right_apparent) = super::operators::narrow_entry_variant_reads(
+        typed,
+        &args[0],
+        &args[1],
+        left_apparent,
+        right_apparent,
+    );
     let valid = left_apparent == right_apparent
         && match comparison_operand_contract(entry) {
             Some(ComparisonOperandContract::EqualityScalar) => {
@@ -341,6 +358,52 @@ fn type_boolean_intrinsic(
         .with_optional_effect(operand_expr.recoverable_effect))
 }
 
+/// `.type_name(x)` and `.size_of(x)`. Both read a fact about the operand's
+/// type and never read the value, so no type is rejected — a generic parameter
+/// least of all, since generic code is the reason these exist.
+///
+/// The operand is typed for its side effects (recoverable-effect merging, and
+/// so the node carries a type for lowering) but its type is deliberately not
+/// constrained.
+fn type_introspection_intrinsic(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    entry: &fol_intrinsics::IntrinsicEntry,
+    args: &[AstNode],
+    syntax_id: SyntaxNodeId,
+) -> Result<TypedExpr, TypecheckError> {
+    let origin = origin_for(resolved, syntax_id);
+    if args.len() != 1 {
+        return Err(match origin {
+            Some(origin) => TypecheckError::with_origin(
+                TypecheckErrorKind::InvalidInput,
+                wrong_arity_message(entry, args.len()),
+                origin,
+            ),
+            None => TypecheckError::new(
+                TypecheckErrorKind::InvalidInput,
+                wrong_arity_message(entry, args.len()),
+            ),
+        });
+    }
+    let operand_raw = type_node(typed, resolved, context, &args[0])?;
+    let operand_expr = plain_value_expr(
+        typed,
+        context,
+        operand_raw,
+        node_origin(resolved, &args[0]),
+        "plain use of an errorful intrinsic operand",
+    )?;
+    let _ = operand_expr.required_value("intrinsic operand does not have a type")?;
+    let result = match entry.name {
+        "type_name" => typed.builtin_types().str_,
+        _ => typed.builtin_types().int,
+    };
+    typed.record_node_type(syntax_id, context.source_unit_id, result)?;
+    Ok(TypedExpr::value(result).with_optional_effect(operand_expr.recoverable_effect))
+}
+
 fn type_query_intrinsic(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
@@ -383,6 +446,7 @@ fn type_query_intrinsic(
             | Some(CheckedType::Vector { .. })
             | Some(CheckedType::Sequence { .. })
             | Some(CheckedType::Set { .. })
+            | Some(CheckedType::Relation { .. })
             | Some(CheckedType::Map { .. })
     );
     if !valid {
@@ -407,13 +471,13 @@ fn type_query_intrinsic(
             || {
                 TypecheckError::new(
                     TypecheckErrorKind::Ownership,
-                    "'.len(...)' through a move-only field projection is not supported in V3; length observation must not partially move its receiver",
+                    "'.len(...)' through a move-only field projection is not supported; length observation must not partially move its receiver",
                 )
             },
             |origin| {
                 TypecheckError::with_origin(
                     TypecheckErrorKind::Ownership,
-                    "'.len(...)' through a move-only field projection is not supported in V3; length observation must not partially move its receiver",
+                    "'.len(...)' through a move-only field projection is not supported; length observation must not partially move its receiver",
                     origin,
                 )
             },
@@ -428,6 +492,7 @@ fn type_query_intrinsic(
                 | Some(CheckedType::Vector { .. })
                 | Some(CheckedType::Sequence { .. })
                 | Some(CheckedType::Set { .. })
+                | Some(CheckedType::Relation { .. })
                 | Some(CheckedType::Map { .. })
         );
     if core_dynamic_length_query {
@@ -448,6 +513,24 @@ fn type_query_intrinsic(
         .with_optional_effect(operand_expr.recoverable_effect))
 }
 
+/// The hosted-std tier is `fol_model = memo` *plus* the bundled std dependency, so
+/// the advice depends on which half is missing. On memo the model is already right
+/// and naming it as the fix sends the reader to change something correct — there is
+/// no `fol_model = "std"` to change it to.
+fn hosted_std_requirement(display: &str, model: crate::TypecheckCapabilityModel) -> String {
+    const DECLARE_DEP: &str =
+        "declare build.add_dep({ alias = \"std\", source = \"internal\", target = \"standard\" })";
+    match model {
+        crate::TypecheckCapabilityModel::Memo => format!(
+            "'{display}' requires hosted std support; {DECLARE_DEP} (current artifact model is 'memo', which is already the right one)"
+        ),
+        other => format!(
+            "'{display}' requires hosted std support; set 'fol_model = memo' and {DECLARE_DEP} (current artifact model is '{}')",
+            other.as_str()
+        ),
+    }
+}
+
 fn type_echo_intrinsic(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
@@ -459,10 +542,7 @@ fn type_echo_intrinsic(
 ) -> Result<TypedExpr, TypecheckError> {
     let origin = origin_for(resolved, syntax_id);
     if typed.capability_model() != crate::TypecheckCapabilityModel::Std {
-        let message = format!(
-            "'.echo(...)' requires hosted std support; declare build.add_dep({{ alias = \"std\", source = \"internal\", target = \"standard\" }}) and use 'fol_model = memo' (current artifact model is '{}')",
-            typed.capability_model().as_str()
-        );
+        let message = hosted_std_requirement(".echo(...)", typed.capability_model());
         return Err(match origin {
             Some(origin) => {
                 TypecheckError::with_origin(TypecheckErrorKind::Unsupported, message, origin)
@@ -499,6 +579,48 @@ fn type_echo_intrinsic(
     Ok(TypedExpr::value(operand_type).with_optional_effect(operand_expr.recoverable_effect))
 }
 
+/// Intrinsics whose signature mentions a container type. They are dispatched
+/// and typed in `type_terminal_intrinsic`, which has the mutable borrow that
+/// interning a `vec[T]` requires. Keeping the list in one place stops the guard
+/// and the signature match from drifting apart.
+/// The conversions whose result width comes from the context rather than from a
+/// fixed signature, so the dispatch guard cannot find them in the table.
+const WIDTH_CONVERSION_INTRINSICS: &[&str] = &["widen", "narrow"];
+
+const CONTAINER_TYPED_INTRINSICS: &[&str] = &[
+    "str_chars",
+    "str_from_chars",
+    "random_bytes",
+    "time_parts",
+    "time_from_parts",
+    "read_bytes",
+    "write_bytes",
+    "dir_entries",
+    "env_vars",
+    "run_capture",
+    "run_status",
+    "udp_recv_from",
+    "dns_resolve",
+    "str_from_bytes",
+    "str_bytes",
+    "bytes_valid_utf8",
+    "utf8_prefix_len",
+    "file_read",
+    "file_write",
+    "run_input",
+    "child_spawn",
+    "pipe_open",
+    "child_spawn_io",
+    "poll_read",
+    "file_poll_read",
+    "tcp_read_bytes",
+    "tcp_try_read_bytes",
+    "tcp_write_bytes",
+    "tcp_try_write_bytes",
+    "udp_recv_bytes",
+    "udp_send_bytes",
+];
+
 /// Fixed (params, result) signature for a terminal/OS runtime hook, or None
 /// when the name is not one. These are the primitive layer for interactive
 /// terminal programs and are hosted-std-only like `echo`.
@@ -508,6 +630,21 @@ fn terminal_intrinsic_signature(
 ) -> Option<(Vec<crate::CheckedTypeId>, crate::CheckedTypeId)> {
     let builtins = typed.builtin_types();
     match name {
+        "board_uart_try_read" => Some((vec![], builtins.int)),
+        "board_uart_try_write" => Some((vec![builtins.int], builtins.bool_)),
+        "board_stack_ok" => Some((vec![], builtins.bool_)),
+        "board_user_create" | "board_user_reply" => Some((vec![builtins.int; 3], builtins.bool_)),
+        "board_user_push" => Some((vec![builtins.int; 2], builtins.bool_)),
+        "board_user_run" | "board_user_event" => Some((vec![builtins.int; 2], builtins.int)),
+        "board_user_seal" | "board_user_remove" => Some((vec![builtins.int], builtins.bool_)),
+        "browser_resize" => Some((vec![builtins.int], builtins.bool_)),
+        "browser_len" | "browser_pages" => Some((vec![], builtins.int)),
+        "browser_get" => Some((vec![builtins.int; 2], builtins.int)),
+        "browser_put" => Some((vec![builtins.int; 2], builtins.bool_)),
+        "board_ticks" | "board_idle" => {
+            let ty = CheckedType::Builtin(crate::BuiltinType::Int(fol_types::IntWidth::U32));
+            typed.type_table().find(&ty).map(|id| (vec![], id))
+        }
         "write" => Some((vec![builtins.str_], builtins.str_)),
         "read_key" => Some((Vec::new(), builtins.int)),
         "raw_mode" => Some((vec![builtins.bool_], builtins.bool_)),
@@ -515,6 +652,119 @@ fn terminal_intrinsic_signature(
         "now_ms" => Some((Vec::new(), builtins.int)),
         "term_cols" | "term_rows" => Some((Vec::new(), builtins.int)),
         "int_to_str" => Some((vec![builtins.int], builtins.str_)),
+        "int_to_flt" => Some((vec![builtins.int], builtins.float)),
+        "flt_to_int" | "flt_floor" | "flt_ceil" | "flt_round" => {
+            Some((vec![builtins.float], builtins.int))
+        }
+        "chr_to_int" => Some((vec![builtins.char_], builtins.int)),
+        "int_to_chr" => Some((vec![builtins.int], builtins.char_)),
+        "chr_to_str" => Some((vec![builtins.char_], builtins.str_)),
+        "parse_flt" => Some((vec![builtins.str_, builtins.float], builtins.float)),
+        "sqrt" | "flt_abs" | "sin" | "cos" | "tan" | "ln" | "log10" | "exp" => {
+            Some((vec![builtins.float], builtins.float))
+        }
+        "atan2" | "hypot" => Some((vec![builtins.float, builtins.float], builtins.float)),
+        "is_nan" | "is_inf" => Some((vec![builtins.float], builtins.bool_)),
+        "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" | "rotl" | "rotr" => {
+            Some((vec![builtins.int, builtins.int], builtins.int))
+        }
+        "pop_count" | "clz" | "ctz" | "bit_not" => Some((vec![builtins.int], builtins.int)),
+        "abs" => Some((vec![builtins.int], builtins.int)),
+        "min" | "max" | "checked_add" | "checked_sub" | "wrapping_add" | "wrapping_sub"
+        | "saturating_add" | "saturating_sub" => {
+            Some((vec![builtins.int, builtins.int], builtins.int))
+        }
+        "asin" | "acos" | "atan" | "log2" => Some((vec![builtins.float], builtins.float)),
+        "read_line" | "read_all" | "current_dir" => Some((Vec::new(), builtins.str_)),
+        "file_exists" | "is_file" | "is_dir" => Some((vec![builtins.str_], builtins.bool_)),
+        "file_mtime" | "file_size" | "make_dir" | "remove_file" => {
+            Some((vec![builtins.str_], builtins.int))
+        }
+        "rename_file" | "copy_file" | "append_file" => {
+            Some((vec![builtins.str_, builtins.str_], builtins.int))
+        }
+        "exit_process" => Some((vec![builtins.int], builtins.never)),
+        "shell_out" => Some((vec![builtins.str_], builtins.str_)),
+        "tcp_listen" | "tcp_connect" => Some((vec![builtins.str_], builtins.int)),
+        "tcp_connect_timeout" => Some((vec![builtins.str_, builtins.int], builtins.int)),
+        "tcp_accept" | "tcp_close" => Some((vec![builtins.int], builtins.int)),
+        "tcp_read" | "tcp_local_addr" => Some((vec![builtins.int], builtins.str_)),
+        "tcp_write" => Some((vec![builtins.int, builtins.str_], builtins.int)),
+        "str_char_len" | "str_byte_len" => Some((vec![builtins.str_], builtins.int)),
+        "str_char" => Some((vec![builtins.str_, builtins.int], builtins.char_)),
+        "str_char_index" => Some((vec![builtins.str_, builtins.int], builtins.int)),
+        "str_valid_utf8" => Some((vec![builtins.str_], builtins.bool_)),
+        "chr_upper" | "chr_lower" => Some((vec![builtins.char_], builtins.char_)),
+        "str_upper" | "str_lower" | "str_trim" => Some((vec![builtins.str_], builtins.str_)),
+        "chr_is_alpha" | "chr_is_digit" | "chr_is_space" => {
+            Some((vec![builtins.char_], builtins.bool_))
+        }
+        "random_int" => Some((vec![builtins.int, builtins.int], builtins.int)),
+        "random_flt" => Some((Vec::new(), builtins.float)),
+        "now_ns" | "mono_ns" => Some((Vec::new(), builtins.int)),
+        "sleep_ns" => Some((vec![builtins.int], builtins.int)),
+        "remove_dir_all" | "set_current_dir" => Some((vec![builtins.str_], builtins.int)),
+        "file_is_link" => Some((vec![builtins.str_], builtins.bool_)),
+        "read_link" => Some((vec![builtins.str_], builtins.str_)),
+        "permissions" => Some((vec![builtins.str_], builtins.int)),
+        "set_permissions" => Some((vec![builtins.str_, builtins.int], builtins.int)),
+        "temp_dir" | "home_dir" => Some((Vec::new(), builtins.str_)),
+        "set_env_var" => Some((vec![builtins.str_, builtins.str_], builtins.int)),
+        "process_id" => Some((Vec::new(), builtins.int)),
+        "flt_bits" => Some((vec![builtins.float], builtins.int)),
+        "flt_from_bits" => Some((vec![builtins.int], builtins.float)),
+        "flt_is_finite" => Some((vec![builtins.float], builtins.bool_)),
+        "flt_copysign" | "flt_rem" | "flt_next_after" => {
+            Some((vec![builtins.float, builtins.float], builtins.float))
+        }
+        "flt_mul_add" => Some((
+            vec![builtins.float, builtins.float, builtins.float],
+            builtins.float,
+        )),
+        "checked_mul" | "wrapping_mul" | "saturating_mul" | "checked_div" => {
+            Some((vec![builtins.int, builtins.int], builtins.int))
+        }
+        "tcp_set_timeout" | "tcp_shutdown" => {
+            Some((vec![builtins.int, builtins.int], builtins.int))
+        }
+        "tcp_set_nodelay" => Some((vec![builtins.int, builtins.bool_], builtins.int)),
+        "tcp_try_read" | "tcp_peer_addr" => Some((vec![builtins.int], builtins.str_)),
+        "udp_bind" => Some((vec![builtins.str_], builtins.int)),
+        "udp_send_to" => Some((
+            vec![builtins.int, builtins.str_, builtins.str_],
+            builtins.int,
+        )),
+        "cpu_count" | "thread_yield" | "thread_id" => Some((Vec::new(), builtins.int)),
+        "str_width" => Some((vec![builtins.str_], builtins.int)),
+        "os_error" | "arg_program" => Some((Vec::new(), builtins.str_)),
+        "os_error_kind" => Some((Vec::new(), builtins.int)),
+        "tz_offset_sec" | "file_unlock" | "child_pid" | "child_try_wait" | "child_wait" => {
+            Some((vec![builtins.int], builtins.int))
+        }
+        "realpath" | "temp_file" => Some((vec![builtins.str_], builtins.str_)),
+        "unset_env_var" => Some((vec![builtins.str_], builtins.int)),
+        "make_symlink" => Some((vec![builtins.str_, builtins.str_], builtins.int)),
+        "child_kill" => Some((vec![builtins.int, builtins.int], builtins.int)),
+        "file_lock" => Some((
+            vec![builtins.int, builtins.bool_, builtins.bool_],
+            builtins.int,
+        )),
+        "str_normalize" => Some((vec![builtins.str_, builtins.int], builtins.str_)),
+        "str_is_normalized" => Some((vec![builtins.str_, builtins.int], builtins.bool_)),
+        "chr_width" => Some((vec![builtins.char_], builtins.int)),
+        "file_open" => Some((vec![builtins.str_, builtins.int], builtins.int)),
+        "file_seek" => Some((vec![builtins.int, builtins.int, builtins.int], builtins.int)),
+        "file_flush" | "file_sync" | "file_close" | "signal_trap" => {
+            Some((vec![builtins.int], builtins.int))
+        }
+        "signal_pending" => Some((Vec::new(), builtins.int)),
+        "flt_to_str_exact" => Some((vec![builtins.float], builtins.str_)),
+        "bytes_equal_ct" => Some((vec![builtins.str_, builtins.str_], builtins.bool_)),
+        "hash_bytes" => Some((vec![builtins.str_], builtins.int)),
+        "backtrace" => Some((Vec::new(), builtins.str_)),
+        "atomic_new" | "atomic_load" => Some((vec![builtins.int], builtins.int)),
+        "atomic_store" | "atomic_add" => Some((vec![builtins.int, builtins.int], builtins.int)),
+        "atomic_cas" => Some((vec![builtins.int, builtins.int, builtins.int], builtins.int)),
         "str_sub" => Some((
             vec![builtins.str_, builtins.int, builtins.int],
             builtins.str_,
@@ -531,6 +781,10 @@ fn terminal_intrinsic_signature(
         "write_err" => Some((vec![builtins.str_], builtins.str_)),
         "write_file" => Some((vec![builtins.str_, builtins.str_], builtins.int)),
         "str_find" => Some((vec![builtins.str_, builtins.str_], builtins.int)),
+        "str_find_from" => Some((
+            vec![builtins.str_, builtins.str_, builtins.int],
+            builtins.int,
+        )),
         "str_replace" => Some((
             vec![builtins.str_, builtins.str_, builtins.str_],
             builtins.str_,
@@ -541,6 +795,117 @@ fn terminal_intrinsic_signature(
     }
 }
 
+/// `.widen(x)` and `.narrow(x)` take their result width from the context, so
+/// they are typed here rather than through the fixed signature table: the table
+/// maps a name to one signature, and these have one per target width.
+///
+/// The direction is checked rather than assumed. Widening is refused when it
+/// would not actually widen, so the two names always mean what they say, and
+/// narrowing is refused when nothing could be lost — there is no reason to pay
+/// for a failure that cannot happen (`plan/FINISHED/V4_SCALAR_WIDTHS.md`).
+fn type_width_conversion(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    entry: &fol_intrinsics::IntrinsicEntry,
+    args: &[AstNode],
+    syntax_id: SyntaxNodeId,
+    expected_type: Option<CheckedTypeId>,
+) -> Result<TypedExpr, TypecheckError> {
+    let origin = origin_for(resolved, syntax_id);
+    let fail = |message: String| match origin.clone() {
+        Some(origin) => {
+            TypecheckError::with_origin(TypecheckErrorKind::IncompatibleType, message, origin)
+        }
+        None => TypecheckError::new(TypecheckErrorKind::IncompatibleType, message),
+    };
+
+    let [arg] = args else {
+        return Err(fail(format!(
+            "'.{}(...)' takes exactly one integer",
+            entry.name
+        )));
+    };
+
+    let Some(target) = expected_type
+        .and_then(|expected| apparent_type_id(typed, expected).ok())
+        .and_then(|apparent| match typed.type_table().get(apparent) {
+            Some(CheckedType::Builtin(crate::BuiltinType::Int(width))) => Some(*width),
+            _ => None,
+        })
+    else {
+        return Err(fail(format!(
+            "'.{}(...)' takes its result width from the context; \
+             give the binding or parameter an integer type",
+            entry.name
+        )));
+    };
+
+    let raw = type_node_with_expectation(typed, resolved, context, arg, None)?;
+    let expr = plain_value_expr(
+        typed,
+        context,
+        raw,
+        node_origin(resolved, arg),
+        "plain use of an errorful intrinsic operand",
+    )?;
+    let actual = expr.required_value("intrinsic operand does not have a type")?;
+    let apparent = apparent_type_id(typed, actual)?;
+    let Some(CheckedType::Builtin(crate::BuiltinType::Int(source))) =
+        typed.type_table().get(apparent)
+    else {
+        return Err(fail(format!(
+            "'.{}(...)' converts between integer widths, but got '{}'",
+            entry.name,
+            typed.type_table().render_type(apparent)
+        )));
+    };
+    let source = *source;
+
+    if source == target {
+        return Err(fail(format!(
+            "the value is already '{}', so it needs no conversion",
+            target.fol_spelling()
+        )));
+    }
+
+    let widens = target.contains_range_of_for(source, typed.pointer_width);
+    if entry.name == "widen" && !widens {
+        return Err(fail(format!(
+            "'{}' does not hold every '{}', so this is not a widening; use '.narrow(...)', \
+             which reports the values that do not fit",
+            target.fol_spelling(),
+            source.fol_spelling()
+        )));
+    }
+    if entry.name == "narrow" && widens {
+        return Err(fail(format!(
+            "'{}' holds every '{}', so nothing can be lost; use '.widen(...)'",
+            target.fol_spelling(),
+            source.fol_spelling()
+        )));
+    }
+
+    let result = typed
+        .type_table_mut()
+        .intern_builtin(crate::BuiltinType::Int(target));
+    typed.record_node_intrinsic_params(syntax_id, context.source_unit_id, vec![apparent]);
+    typed.record_node_type(syntax_id, context.source_unit_id, result)?;
+
+    // Narrowing can lose the value, so it reports through the ordinary error
+    // channel; widening cannot fail and carries only the operand's own effect.
+    let conversion_effect = (entry.name == "narrow").then(|| RecoverableCallEffect {
+        error_type: typed.builtin_types().int,
+    });
+    let effect = super::helpers::merge_recoverable_effects(
+        typed,
+        origin,
+        entry.name,
+        [expr.recoverable_effect, conversion_effect],
+    )?;
+    Ok(TypedExpr::value(result).with_optional_effect(effect))
+}
+
 fn type_terminal_intrinsic(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
@@ -548,16 +913,104 @@ fn type_terminal_intrinsic(
     entry: &fol_intrinsics::IntrinsicEntry,
     args: &[AstNode],
     syntax_id: SyntaxNodeId,
+    expected_type: Option<CheckedTypeId>,
 ) -> Result<TypedExpr, TypecheckError> {
-    let origin = origin_for(resolved, syntax_id);
-    let (params, result) = terminal_intrinsic_signature(typed, entry.name)
-        .expect("terminal intrinsic dispatch already matched the name");
-    if typed.capability_model() != crate::TypecheckCapabilityModel::Std {
-        let message = format!(
-            "'.{}(...)' requires hosted std support; declare build.add_dep({{ alias = \"std\", source = \"internal\", target = \"standard\" }}) and use 'fol_model = memo' (current artifact model is '{}')",
-            entry.name,
-            typed.capability_model().as_str()
+    // The width conversions take their result type from the context, which no
+    // fixed signature can express.
+    if matches!(entry.name, "widen" | "narrow") {
+        return type_width_conversion(
+            typed,
+            resolved,
+            context,
+            entry,
+            args,
+            syntax_id,
+            expected_type,
         );
+    }
+    let origin = origin_for(resolved, syntax_id);
+    // `vec[chr]` has to be interned, which the shared signature table cannot do
+    // from a shared borrow, so the two container-typed char intrinsics are
+    // resolved here instead.
+    // Container-typed intrinsics are resolved here rather than in the shared
+    // signature table: interning `vec[T]` needs a mutable borrow the table does
+    // not have. `CONTAINER_TYPED_INTRINSICS` keeps the dispatch guard in step.
+    let (params, result) = if CONTAINER_TYPED_INTRINSICS.contains(&entry.name) {
+        let int_ = typed.builtin_types().int;
+        let str_ = typed.builtin_types().str_;
+        let char_ = typed.builtin_types().char_;
+        let ints = typed
+            .type_table_mut()
+            .intern(crate::CheckedType::Vector { element_type: int_ });
+        let strs = typed
+            .type_table_mut()
+            .intern(crate::CheckedType::Vector { element_type: str_ });
+        let chars = typed.type_table_mut().intern(crate::CheckedType::Vector {
+            element_type: char_,
+        });
+        match entry.name {
+            "str_chars" => (vec![str_], chars),
+            "str_from_chars" => (vec![chars], str_),
+            "random_bytes" => (vec![int_], ints),
+            "time_parts" => (vec![int_], ints),
+            "time_from_parts" => (vec![ints], int_),
+            "read_bytes" => (vec![str_], ints),
+            "write_bytes" => (vec![str_, ints], int_),
+            "dir_entries" => (vec![str_], strs),
+            "env_vars" => (Vec::new(), strs),
+            "run_capture" => (vec![str_, strs], strs),
+            "run_status" => (vec![str_, strs], int_),
+            "udp_recv_from" => (vec![int_], strs),
+            "dns_resolve" => (vec![str_], strs),
+            "str_from_bytes" => (vec![ints], str_),
+            "str_bytes" => (vec![str_], ints),
+            "bytes_valid_utf8" => (vec![ints], typed.builtin_types().bool_),
+            "utf8_prefix_len" => (vec![ints], int_),
+            "file_read" => (vec![int_, int_], ints),
+            "file_write" => (vec![int_, ints], int_),
+            "run_input" => (vec![str_, strs, str_], strs),
+            "child_spawn" => (vec![str_, strs], int_),
+            "pipe_open" => (vec![], ints),
+            "child_spawn_io" => (vec![str_, strs, ints], int_),
+            "poll_read" | "file_poll_read" => (vec![ints, int_], ints),
+            "tcp_read_bytes" | "tcp_try_read_bytes" | "udp_recv_bytes" => (vec![int_, int_], ints),
+            "tcp_write_bytes" => (vec![int_, ints], int_),
+            "tcp_try_write_bytes" => (vec![int_, ints, int_], int_),
+            "udp_send_bytes" => (vec![int_, str_, ints], int_),
+            other => unreachable!("container-typed intrinsic '{other}' has no signature"),
+        }
+    } else {
+        terminal_intrinsic_signature(typed, entry.name)
+            .expect("terminal intrinsic dispatch already matched the name")
+    };
+    use fol_intrinsics::IntrinsicCategory::{Bitwise, Device};
+    let message = match entry.category {
+        Device if fol_intrinsics::is_browser_device(entry) => (!typed.browser_wasm).then(|| {
+            format!(
+                ".{}(...) requires target = \"wasm32-unknown-unknown\"",
+                entry.name
+            )
+        }),
+        Device
+            if fol_intrinsics::is_rv64_user_device(entry)
+                && typed.target_board != Some(fol_types::TargetBoard::QemuVirtRv64) =>
+        {
+            Some(format!(
+                ".{}(...) requires board = \"qemu-virt-rv64\"",
+                entry.name
+            ))
+        }
+        Device if typed.target_board.is_none() => Some(format!(
+            ".{}(...) requires board = \"mps2-an386\" or board = \"qemu-virt-rv64\"",
+            entry.name
+        )),
+        Device | Bitwise => None,
+        _ if typed.capability_model() != crate::TypecheckCapabilityModel::Std => Some(
+            hosted_std_requirement(&format!(".{}(...)", entry.name), typed.capability_model()),
+        ),
+        _ => None,
+    };
+    if let Some(message) = message {
         return Err(match origin {
             Some(origin) => {
                 TypecheckError::with_origin(TypecheckErrorKind::Unsupported, message, origin)
@@ -578,9 +1031,18 @@ fn type_terminal_intrinsic(
             ),
         });
     }
+    // The signature travels to lowering on the call node. A literal argument is
+    // shaped by the parameter it fills, and lowering cannot look a literal's
+    // type up for itself: `AstNode::Literal` carries no syntax id, so it has no
+    // typed-node entry of its own.
+    typed.record_node_intrinsic_params(syntax_id, context.source_unit_id, params.clone());
     let mut effect = None;
     for (arg, expected) in args.iter().zip(params.iter()) {
-        let raw = type_node(typed, resolved, context, arg)?;
+        // The parameter type reaches the argument, exactly as it does for an
+        // ordinary call. Without it a literal is typed in isolation and then
+        // rejected against the very type that would have shaped it: `"a"` came
+        // out `chr` for a `str` parameter while `takes_str("a")` worked.
+        let raw = type_node_with_expectation(typed, resolved, context, arg, Some(*expected))?;
         let expr = plain_value_expr(
             typed,
             context,
@@ -618,7 +1080,7 @@ pub(crate) fn type_report_call(
     let Some(expected) = context.routine_error_type else {
         return Err(TypecheckError::with_origin(
             TypecheckErrorKind::InvalidInput,
-            "report requires a declared routine error type in V1",
+            "report requires a declared routine error type",
             origin.unwrap_or(SyntaxOrigin {
                 file: None,
                 line: 1,
@@ -631,10 +1093,7 @@ pub(crate) fn type_report_call(
     if args.len() != 1 {
         return Err(TypecheckError::with_origin(
             TypecheckErrorKind::InvalidInput,
-            format!(
-                "report expects exactly 1 value in V1 but got {}",
-                args.len()
-            ),
+            format!("report expects exactly 1 value but got {}", args.len()),
             origin.unwrap_or(SyntaxOrigin {
                 file: None,
                 line: 1,
@@ -713,6 +1172,52 @@ fn type_panic_call(
     Ok(TypedExpr::value(typed.builtin_types().never).with_optional_effect(merged))
 }
 
+/// An assertion checks its arguments and produces no value.
+fn type_assert_call(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    args: &[AstNode],
+    syntax_id: Option<SyntaxNodeId>,
+) -> Result<TypedExpr, TypecheckError> {
+    let origin = syntax_id.and_then(|syntax_id| origin_for(resolved, syntax_id));
+    if args.is_empty() || args.len() > 2 {
+        let message = format!(
+            "assert expects a condition and an optional message, got {} arguments",
+            args.len()
+        );
+        return Err(match origin {
+            Some(origin) => {
+                TypecheckError::with_origin(TypecheckErrorKind::InvalidInput, message, origin)
+            }
+            None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+        });
+    }
+    let expected = [typed.builtin_types().bool_, typed.builtin_types().str_];
+    let mut effects = Vec::new();
+    for (index, arg) in args.iter().enumerate() {
+        let raw = type_node(typed, resolved, context, arg)?;
+        let expr = plain_value_expr(
+            typed,
+            context,
+            raw,
+            node_origin(resolved, arg),
+            "assert argument",
+        )?;
+        let actual = expr.required_value("assert argument does not have a type")?;
+        ensure_assignable(
+            typed,
+            expected[index],
+            apparent_type_id(typed, actual)?,
+            "assert(...)".to_string(),
+            origin.clone().or_else(|| node_origin(resolved, arg)),
+        )?;
+        effects.push(expr.recoverable_effect);
+    }
+    let merged = merge_recoverable_effects(typed, origin, "assert call", effects)?;
+    Ok(TypedExpr::none().with_optional_effect(merged))
+}
+
 pub(crate) fn type_keyword_intrinsic_call(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
@@ -727,6 +1232,7 @@ pub(crate) fn type_keyword_intrinsic_call(
 
     match entry.name {
         "panic" => type_panic_call(typed, resolved, context, args),
+        "assert" => type_assert_call(typed, resolved, context, args, syntax_id),
         "check" => type_check_call(typed, resolved, context, entry, args, syntax_id),
         other => Err(TypecheckError::new(
             TypecheckErrorKind::InvalidInput,
@@ -897,12 +1403,7 @@ pub(crate) fn type_method_call(
                 return None;
             };
             let mutex_symbol = resolved
-                .references
-                .iter()
-                .find(|reference| {
-                    reference.syntax_id == Some(*syntax_id)
-                        && reference.kind == ReferenceKind::Identifier
-                })
+                .reference_at(*syntax_id, ReferenceKind::Identifier)
                 .and_then(|reference| reference.resolved)?;
             typed
                 .typed_symbol(mutex_symbol)
@@ -916,7 +1417,7 @@ pub(crate) fn type_method_call(
                 resolved,
                 node,
                 format!(
-                    "mutex .{method}() is not allowed inside dfr/edf in V3; delayed mutex guard effects are not modeled"
+                    "mutex .{method}() is not allowed inside dfr/edf; delayed mutex guard effects are not modeled"
                 ),
             ));
         }
@@ -997,6 +1498,15 @@ pub(crate) fn type_method_call(
         }
         return Ok(TypedExpr::none());
     }
+    // Growable-container methods (`values.push(x)`). Checked before user-defined
+    // method resolution so a user routine cannot shadow the container surface,
+    // and before the receiver is typed as a value -- the receiver is a mutable
+    // place here, not a transferred value.
+    if let Some(result) = crate::exprs::containers::type_container_method_call(
+        typed, resolved, context, node, object, method, args,
+    )? {
+        return Ok(result);
+    }
     let receiver_raw = type_node(typed, resolved, context, object)?;
     let receiver_expr = plain_value_expr(
         typed,
@@ -1011,10 +1521,62 @@ pub(crate) fn type_method_call(
     let origin = node_origin(resolved, node).or_else(|| node_origin(resolved, object));
     let signature =
         routine_signature_for_method(typed, method, object_type, origin.clone(), node.syntax_id())?;
+    let receiver_borrow = node
+        .syntax_id()
+        .and_then(|id| typed.method_call_target(id))
+        .and_then(|target| typed.typed_symbol(target))
+        .and_then(|target| target.receiver_type)
+        .and_then(|receiver| match typed.type_table().get(receiver) {
+            Some(CheckedType::Borrowed { mutable, .. }) => Some(*mutable),
+            _ => None,
+        });
+    if let (Some(mutable), Some(owner)) = (
+        receiver_borrow,
+        super::bindings::borrow_source_symbol(resolved, object),
+    ) {
+        if mutable && !super::helpers::symbol_allows_mutable_borrow(typed, owner) {
+            return Err(with_node_origin(
+                resolved,
+                node,
+                TypecheckErrorKind::BorrowMutability,
+                format!(
+                    "mutable receiver for '{method}' requires an owner declared with 'var[mut]'"
+                ),
+            ));
+        }
+        if let Some(conflict) = typed
+            .active_borrow_for_owner(owner)
+            .filter(|conflict| mutable || conflict.mutable)
+        {
+            return Err(with_node_origin(
+                resolved,
+                node,
+                TypecheckErrorKind::BorrowConflict,
+                format!("receiver for '{method}' conflicts with an active borrow"),
+            )
+            .with_related_origin(conflict.origin.clone(), "active borrow created here"));
+        }
+    }
     // Method syntax is value-receiver sugar: the receiver is the first value
     // passed to the routine. Record that transfer before checking the explicit
     // arguments so the same move-only binding cannot be used twice in one call.
-    super::bindings::track_value_transfer(typed, resolved, context, Some(object), object_type)?;
+    //
+    // An owned generic receiver is the exception. A standard's requirement
+    // cannot declare a receiver at all, so it never asks for ownership -- yet a
+    // generic value is conservatively move-only, so counting the call as a
+    // transfer consumed the receiver on the FIRST requirement call and left any
+    // standard with two requirements unusable on one value.
+    //
+    let constraint_call = node
+        .syntax_id()
+        .is_some_and(|syntax_id| typed.is_constraint_call_site(syntax_id))
+        && !matches!(
+            typed.type_table().get(object_type),
+            Some(CheckedType::Borrowed { .. })
+        );
+    if !constraint_call && receiver_borrow.is_none() {
+        super::bindings::track_value_transfer(typed, resolved, context, Some(object), object_type)?;
+    }
     let (signature, arg_effect) = check_call_arguments(
         typed,
         resolved,
@@ -1057,10 +1619,8 @@ pub(crate) fn find_reference_by_syntax(
     display_name: &str,
 ) -> Result<ReferenceId, TypecheckError> {
     resolved
-        .references
-        .iter_with_ids()
-        .find(|(_, reference)| reference.syntax_id == Some(syntax_id) && reference.kind == kind)
-        .map(|(reference_id, _)| reference_id)
+        .reference_at(syntax_id, kind)
+        .map(|reference| reference.id)
         .ok_or_else(|| {
             TypecheckError::with_origin(
                 TypecheckErrorKind::InvalidInput,
@@ -1112,14 +1672,14 @@ fn routine_signature_for_symbol(
     let type_id = super::helpers::apparent_type_id(typed, type_id)?;
     match typed.type_table().get(type_id) {
         Some(CheckedType::Routine(signature)) => {
-            // Imported signatures are translated without their generic
-            // parameter list, so a generic routine crossing the package
-            // boundary cannot be instantiated here; without this guard the
-            // call types as a bare 'T' and the caller gets a baffling
-            // mismatch instead of the boundary.
+            // An imported generic routine is instantiable when its parameter
+            // list survived the import. When it did not, the call would type as
+            // a bare 'T' and the caller would get a baffling mismatch, so that
+            // case still reports the boundary.
             if resolved
                 .symbol(symbol_id)
                 .is_some_and(|symbol| symbol.mounted_from.is_some())
+                && signature.generic_params.is_empty()
                 && signature_mentions_generic_param(typed, signature)
             {
                 let name = resolved
@@ -1217,10 +1777,19 @@ fn routine_signature_for_method(
         // `pro (Type[mut, bor])m()`) auto-borrows the object: a call `obj.m()`
         // on an owned `obj: Type` matches when the receiver's borrowed inner
         // type equals the object type (V3_MEM §4.2/§8.3).
-        if let Some(crate::CheckedType::Borrowed { inner, .. }) =
-            typed.type_table().get(receiver_type)
+        if let Some(crate::CheckedType::Borrowed {
+            inner,
+            mutable: receiver_mutable,
+        }) = typed.type_table().get(receiver_type).cloned()
         {
-            if *inner == object_type {
+            // The object may itself be a loan -- `self` inside a
+            // `pro (T[mut, bor])` method is one. A mutable loan reborrows as a
+            // shared one, so it can call a `[bor]` method; the reverse cannot.
+            let (object_inner, object_mutable) = match typed.type_table().get(object_type) {
+                Some(crate::CheckedType::Borrowed { inner, mutable }) => (*inner, *mutable),
+                _ => (object_type, true),
+            };
+            if inner == object_inner && (!receiver_mutable || object_mutable) {
                 matches.push((
                     symbol_id,
                     routine_signature_for_symbol(
@@ -1348,6 +1917,9 @@ fn routine_signature_for_method(
                         return_type,
                         error_type,
                         env_lifetime: false,
+                        procedure: typed
+                            .typed_symbol(requirement.symbol_id)
+                            .is_some_and(|symbol| symbol.is_procedure),
                     };
                     if let Some(syntax_id) = call_syntax_id {
                         typed.record_constraint_call_site(syntax_id);
@@ -1393,6 +1965,9 @@ fn routine_signature_for_method(
                             return_type: requirement.return_type,
                             error_type: requirement.error_type,
                             env_lifetime: false,
+                            procedure: typed
+                                .typed_symbol(requirement.symbol_id)
+                                .is_some_and(|symbol| symbol.is_procedure),
                         };
                         matches.push((requirement.symbol_id, signature));
                     }
@@ -1413,13 +1988,13 @@ fn routine_signature_for_method(
             || {
                 TypecheckError::new(
                     TypecheckErrorKind::InvalidInput,
-                    format!("method '{method}' is not available for the receiver type in V1"),
+                    format!("method '{method}' is not available for the receiver type"),
                 )
             },
             |origin| {
                 TypecheckError::with_origin(
                     TypecheckErrorKind::InvalidInput,
-                    format!("method '{method}' is not available for the receiver type in V1"),
+                    format!("method '{method}' is not available for the receiver type"),
                     origin,
                 )
             },
@@ -1562,7 +2137,7 @@ pub(crate) fn check_call_arguments(
                     ensure_assignable(
                         typed,
                         *expected,
-                        apparent_type_id(typed, actual)?,
+                        actual,
                         format!("call to '{callee}'"),
                         origin.clone(),
                     )?;
@@ -1693,7 +2268,7 @@ pub(crate) fn check_call_arguments(
                         ensure_assignable(
                             typed,
                             element_type,
-                            apparent_type_id(typed, actual)?,
+                            actual,
                             format!("call to '{callee}'"),
                             origin.clone(),
                         )?;
@@ -1742,7 +2317,7 @@ fn validate_eventual_call_argument(
         )
     {
         let message = format!(
-            "call to '{callee}' cannot pass an internal eventual through a generic parameter in V3; await it before the call"
+            "call to '{callee}' cannot pass an internal eventual through a generic parameter; await it before the call"
         );
         return Err(match origin {
             Some(origin) => {
@@ -1874,7 +2449,7 @@ fn validate_deferred_mutex_argument_forwarding(
                 resolved,
                 arg,
                 format!(
-                    "mutex handles cannot be forwarded to mux[T] parameter {param_index} of '{callee}' inside dfr/edf in V3; delayed mutex guard effects are not modeled"
+                    "mutex handles cannot be forwarded to mux[T] parameter {param_index} of '{callee}' inside dfr/edf; delayed mutex guard effects are not modeled"
                 ),
             ));
         }
@@ -1958,10 +2533,6 @@ fn explicit_bound_arg<'a>(arg: &'a BoundCallArg<'a>) -> Option<&'a AstNode> {
 /// longer-lived borrow binding (rejected separately at the binding site).
 pub(crate) fn is_borrow_of_temporary(arg: &AstNode) -> bool {
     let operand = match strip_comments(arg) {
-        AstNode::UnaryOp {
-            op: fol_parser::ast::UnaryOperator::BorrowFrom,
-            operand,
-        } => operand.as_ref(),
         AstNode::OwnershipOp {
             options, operand, ..
         } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => operand.as_ref(),
@@ -1976,12 +2547,6 @@ pub(crate) fn is_borrow_of_temporary(arg: &AstNode) -> bool {
 fn borrow_from_owner(resolved: &ResolvedProgram, arg: &AstNode) -> Option<SymbolId> {
     let stripped = strip_comments(arg);
     let is_borrow = matches!(
-        stripped,
-        AstNode::UnaryOp {
-            op: fol_parser::ast::UnaryOperator::BorrowFrom,
-            ..
-        }
-    ) || matches!(
         stripped,
         AstNode::OwnershipOp { options, .. }
             if options.contains(&fol_parser::ast::OwnershipOption::Borrow)
@@ -2002,11 +2567,7 @@ fn argument_is_borrow_binding(
         return false;
     };
     resolved
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(*syntax_id) && reference.kind == ReferenceKind::Identifier
-        })
+        .reference_at(*syntax_id, ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved)
         .and_then(|symbol| typed.typed_symbol(symbol))
         .and_then(|symbol| symbol.declared_type)
@@ -2082,11 +2643,7 @@ fn direct_mutex_handle_symbol(
         return None;
     };
     resolved
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(*syntax_id) && reference.kind == ReferenceKind::Identifier
-        })
+        .reference_at(*syntax_id, ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved)
         .filter(|symbol| {
             typed
@@ -2114,11 +2671,10 @@ fn bound_arg_references_symbol(
 fn node_references_symbol(resolved: &ResolvedProgram, node: &AstNode, symbol: SymbolId) -> bool {
     let mut syntax_ids = BTreeSet::new();
     super::helpers::collect_syntax_ids(node, &mut syntax_ids);
-    resolved.references.iter().any(|reference| {
-        reference.resolved == Some(symbol)
-            && reference
-                .syntax_id
-                .is_some_and(|syntax_id| syntax_ids.contains(&syntax_id))
+    syntax_ids.iter().any(|syntax_id| {
+        resolved
+            .references_at(*syntax_id)
+            .any(|reference| reference.resolved == Some(symbol))
     })
 }
 
@@ -2143,6 +2699,25 @@ fn infer_generic_bindings_from_argument(
     surface: String,
     origin: Option<SyntaxOrigin>,
 ) -> Result<(), TypecheckError> {
+    if let (Some((left, left_args)), Some((right, right_args))) = (
+        nominal_aggregate(typed, expected),
+        nominal_aggregate(typed, actual),
+    ) {
+        if left != right || left_args.len() != right_args.len() {
+            return ensure_assignable(typed, expected, actual, surface, origin);
+        }
+        for (&formal, &given) in left_args.iter().zip(right_args) {
+            infer_generic_bindings_from_argument(
+                typed,
+                formal,
+                given,
+                bindings,
+                surface.clone(),
+                origin.clone(),
+            )?;
+        }
+        return Ok(());
+    }
     // Nominal fast-path: if the parameter is a generic instantiation like
     // `Box[T]` and the argument is `Box[Rect]` (same base declaration), bind
     // the type parameters by unifying the arguments pairwise, BEFORE stripping
@@ -2207,7 +2782,8 @@ fn infer_generic_bindings_from_argument(
         );
     }
 
-    let expected = apparent_type_id(typed, expected)?;
+    let formal_type = expected;
+    let expected = apparent_type_id(typed, formal_type)?;
     let actual_apparent = apparent_type_id(typed, actual)?;
 
     match (
@@ -2287,7 +2863,7 @@ fn infer_generic_bindings_from_argument(
                 origin,
             ),
             (None, None) => Ok(()),
-            _ => ensure_assignable(typed, expected, actual_apparent, surface, origin),
+            _ => ensure_assignable(typed, formal_type, actual, surface, origin),
         },
         // An instantiated generic named type (`Box[T]`) is a structural
         // record/entry: recurse field-by-field so the concrete argument
@@ -2323,7 +2899,7 @@ fn infer_generic_bindings_from_argument(
                     }
                     Ok(())
                 }
-                None => ensure_assignable(typed, expected, actual_apparent, surface, origin),
+                None => ensure_assignable(typed, formal_type, actual, surface, origin),
             }
         }
         (
@@ -2360,7 +2936,7 @@ fn infer_generic_bindings_from_argument(
                     }
                     Ok(())
                 }
-                None => ensure_assignable(typed, expected, actual_apparent, surface, origin),
+                None => ensure_assignable(typed, formal_type, actual, surface, origin),
             }
         }
         (
@@ -2391,6 +2967,144 @@ fn infer_generic_bindings_from_argument(
                 surface,
                 origin,
             )
+        }
+        // Pointers, eventuals, owned shells, channels, and sets carry their
+        // element the same way a vector does. Without these arms `ptr[T]`
+        // against `ptr[int]` left T unbound and the call was refused for
+        // expecting `ptr[T]`.
+        (
+            Some(CheckedType::Pointer {
+                target: expected_target,
+                shared: expected_shared,
+                weak: expected_weak,
+                sync: expected_sync,
+                raw: expected_raw,
+                mutable: expected_mutable,
+            }),
+            Some(CheckedType::Pointer {
+                target: actual_target,
+                shared,
+                weak,
+                sync,
+                raw,
+                mutable,
+            }),
+        ) if (
+            expected_shared,
+            expected_weak,
+            expected_sync,
+            expected_raw,
+            expected_mutable,
+        ) == (shared, weak, sync, raw, mutable) =>
+        {
+            let (expected_target, actual_target) = (*expected_target, *actual_target);
+            infer_generic_bindings_from_argument(
+                typed,
+                expected_target,
+                actual_target,
+                bindings,
+                surface,
+                origin,
+            )
+        }
+        (
+            Some(CheckedType::Eventual {
+                value_type: expected_value,
+                error_type: expected_error,
+            }),
+            Some(CheckedType::Eventual {
+                value_type: actual_value,
+                error_type: actual_error,
+            }),
+        ) => {
+            let (expected_value, actual_value) = (*expected_value, *actual_value);
+            let errors = (*expected_error, *actual_error);
+            infer_generic_bindings_from_argument(
+                typed,
+                expected_value,
+                actual_value,
+                bindings,
+                surface.clone(),
+                origin.clone(),
+            )?;
+            match errors {
+                (Some(expected_error), Some(actual_error)) => infer_generic_bindings_from_argument(
+                    typed,
+                    expected_error,
+                    actual_error,
+                    bindings,
+                    surface,
+                    origin,
+                ),
+                _ => Ok(()),
+            }
+        }
+        (
+            Some(CheckedType::Owned {
+                inner: expected_inner,
+            }),
+            Some(CheckedType::Owned {
+                inner: actual_inner,
+            }),
+        )
+        | (
+            Some(CheckedType::Channel {
+                element_type: expected_inner,
+            }),
+            Some(CheckedType::Channel {
+                element_type: actual_inner,
+            }),
+        )
+        | (
+            Some(CheckedType::ChannelSender {
+                element_type: expected_inner,
+            }),
+            Some(CheckedType::ChannelSender {
+                element_type: actual_inner,
+            }),
+        )
+        | (
+            Some(CheckedType::ChannelReceiver {
+                element_type: expected_inner,
+            }),
+            Some(CheckedType::ChannelReceiver {
+                element_type: actual_inner,
+            }),
+        ) => {
+            let (expected_inner, actual_inner) = (*expected_inner, *actual_inner);
+            infer_generic_bindings_from_argument(
+                typed,
+                expected_inner,
+                actual_inner,
+                bindings,
+                surface,
+                origin,
+            )
+        }
+        (
+            Some(CheckedType::Set {
+                member_types: expected_members,
+            }),
+            Some(CheckedType::Set {
+                member_types: actual_members,
+            }),
+        ) if expected_members.len() == actual_members.len() => {
+            let pairs: Vec<_> = expected_members
+                .iter()
+                .copied()
+                .zip(actual_members.iter().copied())
+                .collect();
+            for (expected_member, actual_member) in pairs {
+                infer_generic_bindings_from_argument(
+                    typed,
+                    expected_member,
+                    actual_member,
+                    bindings,
+                    surface.clone(),
+                    origin.clone(),
+                )?;
+            }
+            Ok(())
         }
         // Routine types are containers too: `fun(): T` against `fun(): int`
         // binds T. Falling through to a plain assignability check instead left
@@ -2441,7 +3155,7 @@ fn infer_generic_bindings_from_argument(
             }
             Ok(())
         }
-        _ => ensure_assignable(typed, expected, actual_apparent, surface, origin),
+        _ => ensure_assignable(typed, formal_type, actual, surface, origin),
     }
 }
 
@@ -2555,6 +3269,7 @@ fn instantiate_generic_signature(
         return_type,
         error_type,
         env_lifetime: signature.env_lifetime,
+        procedure: signature.procedure,
     })
 }
 
@@ -2766,6 +3481,7 @@ fn substitute_generic_type(
                     return_type,
                     error_type,
                     env_lifetime: signature.env_lifetime,
+                    procedure: signature.procedure,
                 })))
         }
         // The same fallthrough also swallowed these wrappers, so a generic
@@ -2800,6 +3516,40 @@ fn substitute_generic_type(
             Ok(typed
                 .type_table_mut()
                 .intern(CheckedType::ChannelReceiver { element_type }))
+        }
+        CheckedType::Pointer {
+            target,
+            shared,
+            weak,
+            sync,
+            raw,
+            mutable,
+        } => {
+            let target = substitute_generic_type(typed, target, bindings, callee, origin.clone())?;
+            Ok(typed.type_table_mut().intern(CheckedType::Pointer {
+                target,
+                shared,
+                weak,
+                sync,
+                raw,
+                mutable,
+            }))
+        }
+        CheckedType::Eventual {
+            value_type,
+            error_type,
+        } => {
+            let value_type =
+                substitute_generic_type(typed, value_type, bindings, callee, origin.clone())?;
+            let error_type = error_type
+                .map(|error_type| {
+                    substitute_generic_type(typed, error_type, bindings, callee, origin.clone())
+                })
+                .transpose()?;
+            Ok(typed.type_table_mut().intern(CheckedType::Eventual {
+                value_type,
+                error_type,
+            }))
         }
         other => Ok(typed.type_table_mut().intern(other)),
     }
@@ -2901,7 +3651,7 @@ pub(super) fn bind_call_arguments<'a>(
                 let Some(index) = variadic_index else {
                     return Err(TypecheckError::with_origin(
                         TypecheckErrorKind::InvalidInput,
-                        "call-site unpack is only supported for variadic calls in V1",
+                        "call-site unpack is only supported for variadic calls",
                         origin.clone().unwrap_or(SyntaxOrigin {
                             file: None,
                             line: 1,
@@ -2916,7 +3666,7 @@ pub(super) fn bind_call_arguments<'a>(
                 {
                     return Err(TypecheckError::with_origin(
                         TypecheckErrorKind::InvalidInput,
-                        "call-site unpack cannot be combined with other variadic arguments in V1",
+                        "call-site unpack cannot be combined with other variadic arguments",
                         origin.clone().unwrap_or(SyntaxOrigin {
                             file: None,
                             line: 1,
@@ -3080,7 +3830,7 @@ pub(crate) fn type_for_reference(
             return Err(TypecheckError::with_origin(
                 TypecheckErrorKind::Unsupported,
                 format!(
-                    "routine '{symbol_name}' with mux[T] parameters cannot be used as a plain routine value in V3; call it directly instead"
+                    "routine '{symbol_name}' with mux[T] parameters cannot be used as a plain routine value; call it directly instead"
                 ),
                 origin.clone().unwrap_or(SyntaxOrigin {
                     file: None,
@@ -3127,11 +3877,21 @@ pub(crate) fn symbol_type(
         length: 1,
     });
     if let Some(symbol) = resolved.symbol(symbol_id) {
+        if typed.is_erased_symbol(symbol_id) {
+            return Err(TypecheckError::with_origin(
+                TypecheckErrorKind::GhostInExec,
+                format!(
+                    "exec code names '{}', a ghost or proof declaration that is erased before lowering",
+                    symbol.name
+                ),
+                fallback_origin,
+            ));
+        }
         if symbol.mounted_from.is_some() {
             return Err(TypecheckError::with_origin(
                 TypecheckErrorKind::Unsupported,
                 format!(
-                    "imported symbol '{}' requires workspace-aware typechecking in V1; the legacy single-package path is not sufficient",
+                    "imported symbol '{}' requires workspace-aware typechecking; a single package cannot see it",
                     symbol.name
                 ),
                 fallback_origin,
@@ -3144,7 +3904,7 @@ pub(crate) fn symbol_type(
             return Err(TypecheckError::with_origin(
                 TypecheckErrorKind::InvalidInput,
                 format!(
-                    "binding '{}' needs a declared type or an inferable initializer in V1",
+                    "binding '{}' needs a declared type or an inferable initializer",
                     symbol.name
                 ),
                 symbol.origin.clone().unwrap_or(fallback_origin),

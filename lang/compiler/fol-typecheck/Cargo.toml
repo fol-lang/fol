@@ -9,10 +9,13 @@ name = "fol_typecheck"
 path = "src/lib.rs"
 
 [dependencies]
+fol-abi = { path = "../fol-abi" }
 fol-diagnostics = { path = "../fol-diagnostics" }
 fol-intrinsics = { path = "../fol-intrinsics" }
 fol-lexer = { path = "../fol-lexer" }
+fol-logic = { path = "../fol-logic" }
 fol-parser = { path = "../fol-parser" }
+fol-types = { path = "../fol-types" }
 fol-resolver = { path = "../fol-resolver" }
 stacker = "0.1.24"
 

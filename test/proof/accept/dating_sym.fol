@@ -1,0 +1,13 @@
+// expect: check
+// A rule property proven for every fact base: the relation parameter is an
+// inductive parameter, so the theorem quantifies over all `likes`.
+
+log dating(likes: rel[str, str]; a, b: str) = {
+    duo => likes(a, b) and likes(b, a);
+};
+
+thm dating_sym(likes: rel[str, str]; a, b: str):
+    dating(likes, a, b) -> dating(likes, b, a) = prf {
+    fix h;
+    cas h { is duo(ab, ba) -> { ctr; qed ba; qed ab; }; };
+};

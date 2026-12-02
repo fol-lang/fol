@@ -1358,7 +1358,7 @@ fn test_unique_pointer_deref_moves_move_only_pointee_end_to_end() {
         "fun[] read(pointer[bor]: ptr[int]): int = {\n\
              return [drf]pointer;\n\
          };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              var seed: int = 41;\n\
              var inner: ptr[int] = [ref]seed;\n\
              var outer: ptr[ptr[int]] = [ref]inner;\n\
@@ -1591,7 +1591,7 @@ fn test_v3_processor_m1_spawn_examples_build_run_and_join() {
 fn test_v3_qualified_spawn_and_async_targets_execute() {
     let root = write_temp_app(
         "qualified_processor_targets",
-        "fun[] main(): int = {\n\
+        "pro[] main(): int = {\n\
              [>]workers::launch();\n\
              var pending = workers::compute() | async;\n\
              var value: int = pending | await;\n\
@@ -1612,7 +1612,7 @@ fn test_v3_qualified_spawn_and_async_targets_execute() {
     std::fs::write(
         root.join("src/workers/tasks.fol"),
         "use std: pkg = {\"std\"};\n\
-         fun[] launch(value: int = 7): int = {\n\
+         pro[] launch(value: int = 7): int = {\n\
              return std::io::echo_int(value);\n\
          };\n\
          fun[] compute(value: int = 41): int = {\n\
@@ -1668,7 +1668,7 @@ fn test_v3_imported_qualified_processor_targets_execute() {
         "hosted",
         "use workers: pkg = {\"workers\"};\n\
          use std: pkg = {\"std\"};\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              [>]workers::src::launch();\n\
              var pending = workers::src::compute() | async;\n\
              return std::io::echo_int(pending | await);\n\
@@ -1765,8 +1765,8 @@ fn test_v3_channel_receiver_moves_into_a_synchronous_consumer() {
     std::fs::write(
         root.join("src/main.fol"),
         "use std: pkg = {\"std\"};\n\
-         fun[] consume(channel: chn[int]): int = { return channel[rx][]; };\n\
-         fun[] main(): int = {\n\
+         pro[] consume(channel: chn[int]): int = { return channel[rx][]; };\n\
+         pro[] main(): int = {\n\
              var channel: chn[int];\n\
              var sent: err[int] = 42 | channel[tx];\n\
              return std::io::echo_int(consume([mov]channel));\n\
@@ -1998,6 +1998,32 @@ fn test_generic_standard_constraint_generic_m1m2_example_builds_and_runs() {
 }
 
 #[test]
+fn test_generic_standard_conform_m1m2_example_builds_and_runs() {
+    // Generic types conform through generic receiver routines: `measure(X:
+    // sized)` reaches `Box[int]`, `Box[str]`, and the same-shaped `Cup[int]`
+    // each at its own `size`, and `Box[int]` satisfies `holder[int]` through
+    // the claim `holder[T]`.
+    let root = temp_example_root("examples/generic_standard_conform_m1m2");
+
+    let build = run_example_compile(&root, true);
+    assert!(
+        build.status.success(),
+        "generic conformance example should build cleanly: stdout=\n{}\nstderr=\n{}",
+        String::from_utf8_lossy(&build.stdout),
+        String::from_utf8_lossy(&build.stderr)
+    );
+
+    let run = std::process::Command::new(built_binary_path(&build))
+        .output()
+        .expect("generic conformance example should run");
+    let stdout = strip_ansi(&String::from_utf8_lossy(&run.stdout));
+    assert_ran_to_its_own_end(&run, "generic conformance example");
+    let lines: Vec<&str> = stdout.lines().map(str::trim).collect();
+    assert_eq!(lines, ["3", "5", "20", "4"], "stdout=\n{stdout}");
+    assert_eq!(run.status.code(), Some(32));
+}
+
+#[test]
 fn test_fail_standard_as_type_m2_example_rejects_cleanly() {
     let root = temp_example_root("examples/fail_standard_as_type_m2");
 
@@ -2073,6 +2099,18 @@ fn run_fol_with_store_in_dir(
         .current_dir(dir)
         .output()
         .expect("should run fol CLI with explicit package-store root")
+}
+
+#[test]
+fn the_large_examples_workspace_checks_cleanly() {
+    let corpus = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("test/large_examples");
+    let check = run_fol_with_store_in_dir(&corpus.join("app"), &corpus, &["code", "check"]);
+    let stdout = String::from_utf8_lossy(&check.stdout);
+    assert!(
+        check.status.success() && stdout.contains("checked 1 workspace package"),
+        "test/large_examples should check: stdout=\n{stdout}\nstderr=\n{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
 }
 
 fn write_formal_model_package(
@@ -3231,7 +3269,7 @@ fn test_memo_plus_bundled_std_artifact_accepts_core_and_memo_pkg_dependencies() 
             "use corelib: pkg = {\"corelib\"};\n",
             "use memolib: pkg = {\"memolib\"};\n",
             "use std: pkg = {\"std\"};\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    return std::io::echo_int(corelib::src::answer() + memolib::src::size());\n",
             "};\n",
         ),
@@ -3299,7 +3337,7 @@ fn test_memo_plus_bundled_std_consumer_emits_effective_std_runtime_only() {
         concat!(
             "use memolib: pkg = {\"memolib\"};\n",
             "use std: pkg = {\"std\"};\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    return std::io::echo_int(memolib::src::size());\n",
             "};\n",
         ),
@@ -3381,13 +3419,13 @@ fn test_build_fixtures_emit_runtime_imports_for_each_effective_tier() {
         (
             "core",
             false,
-            "fun[] main(): int = {\n    return 7;\n};\n",
+            "pro[] main(): int = {\n    return 7;\n};\n",
             "core",
         ),
         (
             "memo",
             false,
-            "fun[] main(): str = {\n    return \"memo-ready\";\n};\n",
+            "pro[] main(): str = {\n    return \"memo-ready\";\n};\n",
             "memo",
         ),
         (
@@ -3395,7 +3433,7 @@ fn test_build_fixtures_emit_runtime_imports_for_each_effective_tier() {
             true,
             concat!(
                 "use std: pkg = {\"std\"};\n",
-                "fun[] main(): int = {\n",
+                "pro[] main(): int = {\n",
                 "    return std::io::echo_int(7);\n",
                 "};\n",
             ),
@@ -3870,10 +3908,6 @@ fn test_bundled_std_tree_stays_source_only_and_bootstrap_honest() {
         "bundled std bootstrap should ship std.fmt"
     );
     assert!(
-        root.join("fmt/math/lib.fol").exists(),
-        "bundled std bootstrap should ship std.fmt.math"
-    );
-    assert!(
         root.join("io/lib.fol").exists(),
         "bundled std bootstrap should ship std.io once it has honest public source"
     );
@@ -3960,7 +3994,7 @@ fn test_build_rejects_std_imports_without_declared_dependency() {
     .expect("should write app build");
     std::fs::write(
         app_root.join("src/main.fol"),
-        "use std: pkg = {\"std\"};\nfun[] main(): int = {\n    return std::fmt::answer();\n};\n",
+        "use std: pkg = {\"std\"};\nfun[] main(): int = {\n    return std::fmt::digit_count(1234567);\n};\n",
     )
     .expect("should write app source");
 
@@ -4148,6 +4182,159 @@ fn test_cli_build_summary_surfaces_install_prefix_and_outputs() {
         stdout,
         stderr
     );
+}
+
+fn source_directory_install_build(root: &Path, prefix: &Path) -> std::process::Output {
+    std::process::Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["--output", "json", "code", "build"])
+        .env("FOL_INSTALL_PREFIX", prefix)
+        .current_dir(root)
+        .output()
+        .expect("directory install should run")
+}
+
+#[test]
+fn source_directory_install_publishes_and_replaces_the_owned_tree() {
+    let root = temp_example_root("examples/build_install_prefix");
+    let source = root.join("assets");
+    let prefix = root.join(".explicit-prefix");
+    let destination = prefix.join("assets");
+    std::fs::create_dir_all(source.join("nested/empty")).unwrap();
+    std::fs::write(source.join("nested/data.bin"), [1, 0, 255]).unwrap();
+    let output = source_directory_install_build(&root, &prefix);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(destination.join("nested/empty").is_dir());
+    assert_eq!(
+        std::fs::read(destination.join("nested/data.bin")).unwrap(),
+        [1, 0, 255]
+    );
+    assert_eq!(
+        std::fs::read(source.join("readme.txt")).unwrap(),
+        std::fs::read(destination.join("readme.txt")).unwrap()
+    );
+    let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(
+        receipt["artifacts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|item| item["kind"] == "installed"
+                && item["label"] == "assets"
+                && item["path"].as_str() == destination.to_str())
+            .count(),
+        1
+    );
+
+    std::fs::remove_file(source.join("readme.txt")).unwrap();
+    std::fs::write(source.join("nested/data.bin"), [4, 2]).unwrap();
+    let output = source_directory_install_build(&root, &prefix);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!destination.join("readme.txt").exists());
+    assert_eq!(
+        std::fs::read(destination.join("nested/data.bin")).unwrap(),
+        [4, 2]
+    );
+}
+
+#[test]
+fn source_directory_install_refuses_unowned_and_overlapping_outputs() {
+    let root = temp_example_root("examples/build_install_prefix");
+    let prefix = root.join(".occupied");
+    let existing = prefix.join("assets");
+    std::fs::create_dir_all(&existing).unwrap();
+    std::fs::write(existing.join("keep"), "belongs to destination owner").unwrap();
+    let output = source_directory_install_build(&root, &prefix);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("unowned directory"));
+    assert_eq!(
+        std::fs::read_to_string(existing.join("keep")).unwrap(),
+        "belongs to destination owner"
+    );
+    assert!(!existing.join("readme.txt").exists());
+
+    std::fs::create_dir(root.join("bin")).unwrap();
+    let file = root.join("build.fol");
+    let build = std::fs::read_to_string(&file)
+        .unwrap()
+        .replace("\"assets\"", "\"bin\"");
+    std::fs::write(&file, build).unwrap();
+    let collision = root.join(".collision");
+    let output = source_directory_install_build(&root, &collision);
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("overlaps another declared output"));
+    assert!(!collision.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn source_directory_install_failed_staging_preserves_the_previous_tree() {
+    let root = temp_example_root("examples/build_install_prefix");
+    let prefix = root.join(".explicit-prefix");
+    let source = root.join("assets");
+    let destination = prefix.join("assets");
+    let first = source_directory_install_build(&root, &prefix);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let previous = std::fs::read(destination.join("readme.txt")).unwrap();
+    std::fs::write(source.join("readme.txt"), "next version").unwrap();
+    std::os::unix::fs::symlink(root.join("build.fol"), source.join("not-an-asset")).unwrap();
+    let output = source_directory_install_build(&root, &prefix);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains("not an installable file or directory")
+    );
+    assert_eq!(
+        std::fs::read(destination.join("readme.txt")).unwrap(),
+        previous
+    );
+    assert!(!destination.join("not-an-asset").exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn source_directory_install_recovers_an_interrupted_replace_before_staging() {
+    let root = temp_example_root("examples/build_install_prefix");
+    let prefix = root.join(".explicit-prefix");
+    let source = root.join("assets");
+    let destination = prefix.join("assets");
+    let first = source_directory_install_build(&root, &prefix);
+    assert!(
+        first.status.success(),
+        "{}",
+        String::from_utf8_lossy(&first.stderr)
+    );
+    let original = std::fs::read(destination.join("readme.txt")).unwrap();
+    let journal = std::fs::read_dir(prefix.join(".fol-source-installs"))
+        .unwrap()
+        .map(Result::unwrap)
+        .find(|entry| entry.file_type().unwrap().is_dir())
+        .unwrap()
+        .path();
+    std::fs::rename(&destination, journal.join("previous")).unwrap();
+    std::fs::create_dir(journal.join("incoming")).unwrap();
+    std::fs::write(journal.join("incoming/partial"), "not published").unwrap();
+    std::os::unix::fs::symlink(root.join("build.fol"), source.join("not-an-asset")).unwrap();
+
+    let failed = source_directory_install_build(&root, &prefix);
+    assert!(!failed.status.success());
+    assert_eq!(
+        std::fs::read(destination.join("readme.txt")).unwrap(),
+        original
+    );
+    assert!(!destination.join("partial").exists());
+    assert!(!journal.join("incoming").exists());
+    assert!(!journal.join("previous").exists());
 }
 
 #[test]
@@ -5175,6 +5362,114 @@ fn test_runtime_contract_examples_keep_imports_clean_across_emitted_rust_trees()
 }
 
 #[test]
+fn field_assignment_preserves_expected_integer_width() {
+    let root = write_temp_app(
+        "field_width",
+        concat!(
+            "typ Output: rec = { duty: int[32], generation: u16 };\n",
+            "pro[] main(): int = {\n",
+            "  var[mut] instance: Output = { duty = 17, generation = 1 };\n",
+            "  instance.duty = 0;\n",
+            "  instance.generation = 65535;\n",
+            "  if (instance.duty == 0 and instance.generation == 65535) { return 0; };\n",
+            "  return 1;\n",
+            "};\n",
+        ),
+    );
+    let check = run_fol_in_dir(&root, &["code", "check"]);
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let run = run_fol_in_dir(&root, &["code", "run"]);
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn each_over_borrowed_parameter_executes_without_cloning_the_iterable() {
+    let root = write_temp_app("borrowed_each", concat!(
+        "fun sum(bytes[bor]: vec[int]): int = {\n",
+        "  var[mut] total: int = 0;\n",
+        "  each (byte in bytes) { total = total + byte; };\n",
+        "  return total;\n",
+        "};\n",
+        "fun[] main(): int = {\n",
+        "  var bytes: vec[int] = {1, 2, 3};\n",
+        "  var empty: vec[int] = {};\n",
+        "  if (sum([bor]bytes) == 6 and sum([bor]empty) == 0 and .len(bytes) == 3) { return 0; };\n",
+        "  return 1;\n",
+        "};\n",
+    ));
+    let check = run_fol_in_dir(&root, &["code", "check"]);
+    assert!(
+        check.status.success(),
+        "{}",
+        String::from_utf8_lossy(&check.stderr)
+    );
+    let run = run_fol_in_dir(&root, &["code", "run"]);
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
+fn same_display_name_packages_compile_to_separate_calls() {
+    let root = write_temp_app(
+        "same_name_providers",
+        concat!(
+            "use east: pkg = {\"east\"};\n",
+            "use west: pkg = {\"west\"};\n",
+            "fun[] main(): int = {\n",
+            "  if (east::value() == 7 and west::value() == 11) { return 0; };\n",
+            "  return 1;\n",
+            "};\n",
+        ),
+    );
+    let build_path = root.join("build.fol");
+    let build = std::fs::read_to_string(&build_path).unwrap().replace(
+        "    var graph",
+        concat!(
+            "    build.add_dep({ alias = \"east\", source = \"loc\", target = \"deps/east\" });\n",
+            "    build.add_dep({ alias = \"west\", source = \"loc\", target = \"deps/west\" });\n",
+            "    var graph",
+        ),
+    );
+    std::fs::write(&build_path, build).unwrap();
+    for (alias, value) in [("east", 7), ("west", 11)] {
+        let package = root.join("deps").join(alias);
+        std::fs::create_dir_all(&package).unwrap();
+        std::fs::write(package.join("build.fol"), "pro[] build(): non = { var b = .build(); b.meta({ name = \"provider\", version = \"1.0.0\" }); return; };\n").unwrap();
+        std::fs::write(
+            package.join("lib.fol"),
+            format!("fun[exp] value(): int = {{ return {value}; }};\n"),
+        )
+        .unwrap();
+    }
+    let fetch = run_fol_in_dir(&root, &["pack", "fetch", "--offline"]);
+    assert!(
+        fetch.status.success(),
+        "{}",
+        String::from_utf8_lossy(&fetch.stderr)
+    );
+    let run = run_fol_in_dir(&root, &["code", "run", "--locked"]);
+    assert_eq!(
+        run.status.code(),
+        Some(0),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
+
+#[test]
 fn test_std_logtiny_git_example_builds_against_local_git_remote() {
     let example_root = temp_example_root("examples/std_logtiny_git");
     let remote_root = example_root
@@ -5242,6 +5537,111 @@ fn test_std_logtiny_git_example_builds_against_local_git_remote() {
         String::from_utf8_lossy(&run.stdout),
         String::from_utf8_lossy(&run.stderr)
     );
+}
+
+/// With FOL_HOME set, a git dependency is cloned and checked out once into the
+/// shared `$FOL_HOME/pkg`, keyed by repository and revision, and every project
+/// that fetches it gets only its own copy under its alias.
+#[test]
+fn test_fetches_share_one_download_through_fol_home() {
+    let home = unique_temp_root("shared_fetch_home");
+    let remote_root = unique_temp_root("shared_fetch_remote").join("logtiny-remote");
+    create_git_remote_from_logtiny_fixture(&remote_root);
+    let selected_revision = git_output(&remote_root, &["rev-parse", "HEAD"]);
+    let short_hash = &selected_revision[..12];
+
+    let in_home = |dir: &std::path::Path, args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_folc"))
+            .args(args)
+            .env("FOL_HOME", &home)
+            .current_dir(dir)
+            .output()
+            .expect("folc should run")
+    };
+    let mut projects = Vec::new();
+    for _ in 0..2 {
+        let example_root = temp_example_root("examples/std_logtiny_git");
+        let build_path = example_root.join("build.fol");
+        let build_source =
+            std::fs::read_to_string(&build_path).expect("git example build file should load");
+        std::fs::write(
+            &build_path,
+            build_source
+                .replace(
+                    "target = \"git+https://github.com/bresilla/logtiny.git\",",
+                    &format!("target = \"git+file://{}\",", remote_root.display()),
+                )
+                .replace("version = \"tag:v0.1.3\",", "version = \"tag:v0.1.0\",")
+                .replace(
+                    "hash = \"b242d319644a\",",
+                    &format!("hash = \"{short_hash}\","),
+                ),
+        )
+        .expect("git example build file should rewrite");
+
+        let fetch = in_home(&example_root, &["pack", "fetch"]);
+        assert!(
+            fetch.status.success(),
+            "the fetch should succeed: stdout=\n{}\nstderr=\n{}",
+            String::from_utf8_lossy(&fetch.stdout),
+            String::from_utf8_lossy(&fetch.stderr)
+        );
+        projects.push(example_root);
+    }
+
+    let revisions = walk_dirs(&home.join("pkg/git"))
+        .into_iter()
+        .filter(|path| {
+            path.file_name()
+                .is_some_and(|name| name.to_string_lossy().starts_with("rev_"))
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(
+        revisions.len(),
+        1,
+        "both projects should share one checked-out revision: {revisions:?}"
+    );
+    assert!(revisions[0].join("build.fol").is_file());
+    assert!(
+        walk_dirs(&home.join("pkg/cache/git"))
+            .iter()
+            .any(|path| path.to_string_lossy().ends_with("logtiny-remote.git")),
+        "the repository should be cloned once into the shared cache"
+    );
+
+    for project in &projects {
+        assert!(
+            project.join(".fol/pkg/logtiny/build.fol").is_file(),
+            "the project keeps its own copy under its alias"
+        );
+        assert!(!project.join(".fol/pkg/git").exists());
+        assert!(!project.join(".fol/cache/git").exists());
+        let build = in_home(project, &["code", "build"]);
+        assert!(
+            build.status.success(),
+            "a project fetched through the shared store should build: stdout=\n{}\nstderr=\n{}",
+            String::from_utf8_lossy(&build.stdout),
+            String::from_utf8_lossy(&build.stderr)
+        );
+    }
+}
+
+fn walk_dirs(root: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut found = Vec::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        let Ok(entries) = std::fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                found.push(path.clone());
+                pending.push(path);
+            }
+        }
+    }
+    found
 }
 
 #[test]
@@ -5951,6 +6351,7 @@ fn test_v2_example_inventory_by_naming_convention_stays_visible() {
         "examples/generic_type_exec_m1m2",
         "examples/generic_standard_constraint_m1m2",
         "examples/generic_standard_constraint_generic_m1m2",
+        "examples/generic_standard_conform_m1m2",
         "examples/generic_type_semantic_m1m2",
         "examples/fail_generic_misuse_m1",
         "examples/fail_generic_cross_file_m1",
@@ -6296,7 +6697,6 @@ fn test_bundled_std_docs_and_readme_keep_the_shipped_surface_honest() {
     for path in [
         "lang/library/std/lib.fol",
         "lang/library/std/fmt/root.fol",
-        "lang/library/std/fmt/math/lib.fol",
         "lang/library/std/io/lib.fol",
         "examples/std_bundled_fmt/build.fol",
         "examples/std_bundled_io/build.fol",
@@ -6328,10 +6728,6 @@ fn test_bundled_std_docs_and_readme_keep_the_shipped_surface_honest() {
         "std.strn",
         "std.os",
         "std.fs",
-        "fmt::answer(): int",
-        "fmt::double(int): int",
-        "fmt::triple(int): int",
-        "fmt::sum2(int, int): int",
         "fmt::int_to_str(int): str",
         "fmt::math::answer(): int",
         "io::echo_int(int): int",
@@ -6466,7 +6862,7 @@ fn test_standard_dependency_contract_matrix_holds() {
         concat!(
             "use std: pkg = {\"std\"};\n",
             "fun[] main(): int = {\n",
-            "    return std::fmt::double(21);\n",
+            "    return std::fmt::digit_count(21) + 21;\n",
             "};\n",
         ),
         false,
@@ -6489,7 +6885,7 @@ fn test_standard_dependency_contract_matrix_holds() {
         concat!(
             "use std: pkg = {\"std\"};\n",
             "fun[] main(): int = {\n",
-            "    return std::fmt::answer();\n",
+            "    return std::fmt::digit_count(1234567);\n",
             "};\n",
         ),
         false,
@@ -7471,7 +7867,7 @@ fn test_cli_code_build_and_run_keep_effective_std_runtime_path() {
         root.join("src/main.fol"),
         concat!(
             "use std: pkg = {\"std\"};\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    return std::io::echo_int(7);\n",
             "};\n",
         ),
@@ -7747,4 +8143,90 @@ fn create_app_with_git_dependency_from_url(
         "fun[] main(): int = {\n    return 0;\n};\n",
     )
     .expect("Should write app source");
+}
+
+#[test]
+fn test_build_git_dep_versions_example_declares_every_version_form() {
+    // The one example under `examples/` that no test referenced. It pins the
+    // `version =` spellings a git dependency accepts, and `code check` resolves
+    // the build file without fetching, so the syntax is verifiable offline.
+    let root = temp_example_root("examples/build_git_dep_versions");
+
+    let check = run_fol_in_dir(&root, &["code", "check"]);
+    let stdout = strip_ansi(&String::from_utf8_lossy(&check.stdout));
+    let stderr = strip_ansi(&String::from_utf8_lossy(&check.stderr));
+    assert!(
+        check.status.success(),
+        "git dependency declarations should check offline: stdout=\n{stdout}\nstderr=\n{stderr}"
+    );
+
+    let build_file =
+        std::fs::read_to_string(repo_root().join("examples/build_git_dep_versions/build.fol"))
+            .expect("the git dependency example should be readable");
+    for form in ["branch:", "tag:", "commit:"] {
+        assert!(
+            build_file.contains(form),
+            "the example should keep documenting the '{form}' version form"
+        );
+    }
+}
+
+#[test]
+fn install_instructions_name_the_current_release_version() {
+    // `make release` runs `git rel` and touches no documentation, so the version
+    // a reader is told to download drifts one release at a time. These two are
+    // instructions someone copies, unlike the illustrative `0.2.1` elsewhere on
+    // the same pages.
+    let manifest = std::fs::read_to_string(repo_root().join("Cargo.toml"))
+        .expect("the workspace manifest should be readable");
+    let version = manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("version = "))
+        .map(|value| value.trim().trim_matches('"').to_string())
+        .expect("the workspace manifest should declare a version");
+
+    let readme = std::fs::read_to_string(repo_root().join("README.md"))
+        .expect("the README should be readable");
+    assert!(
+        readme.contains(&format!("VERSION={version}")),
+        "README's install snippet should offer the current release {version}"
+    );
+
+    let install_page = repo_root().join("book/src/025_toolchain/100_install.md");
+    let install =
+        std::fs::read_to_string(&install_page).expect("the install chapter should be readable");
+    assert!(
+        install.contains(&format!("download/v{version}/fol-v{version}-")),
+        "the install chapter's download URL should name the current release {version}"
+    );
+}
+
+#[test]
+fn architecture_crate_map_lists_every_workspace_crate() {
+    // A crate added to the workspace is invisible to a reader until the map
+    // mentions it: `fol-testkit` sat undocumented from the day it was split out.
+    let manifest = std::fs::read_to_string(repo_root().join("Cargo.toml"))
+        .expect("the workspace manifest should be readable");
+    let architecture = std::fs::read_to_string(repo_root().join("ARCHITECTURE.md"))
+        .expect("ARCHITECTURE.md should be readable");
+
+    let mut missing = Vec::new();
+    for line in manifest.lines() {
+        let trimmed = line.trim().trim_end_matches(',').trim_matches('"');
+        let Some(name) = trimmed
+            .strip_prefix("lang/")
+            .and_then(|path| path.rsplit('/').next())
+        else {
+            continue;
+        };
+        if name.starts_with("fol-") && !architecture.contains(name) {
+            missing.push(name.to_string());
+        }
+    }
+    missing.sort();
+    missing.dedup();
+    assert!(
+        missing.is_empty(),
+        "ARCHITECTURE.md's workspace layout should name every crate; missing: {missing:?}"
+    );
 }

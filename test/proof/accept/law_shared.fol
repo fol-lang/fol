@@ -1,0 +1,36 @@
+// expect: check
+// `small` and `paired` both state a law named `fits`. `Tally` claims both,
+// so it proves each one qualified by its standard, `thm (Tally)small::fits`
+// and `thm (Tally)paired::fits`; the kernel checks each against its own law.
+
+std small: pro = {
+    fun count(): int;
+    thm fits: self.count() <= 10;
+};
+
+std paired: pro = {
+    fun twice(): int;
+    thm fits: self.twice() % 2 == 0;
+};
+
+typ Tally()(small, paired): rec = {
+    var n: int;
+};
+
+fun (Tally)count(): int = {
+    return 4;
+};
+
+fun (Tally)twice(): int = {
+    return 8;
+};
+
+thm (Tally)small::fits: self.count() <= 10 = prf {
+    unf count;
+    lia;
+};
+
+thm (Tally)paired::fits: self.twice() % 2 == 0 = prf {
+    unf twice;
+    evl;
+};

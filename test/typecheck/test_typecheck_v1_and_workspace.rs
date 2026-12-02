@@ -1,38 +1,191 @@
 use super::*;
 
+/// Each surface the parser accepts without semantics, with the refusal the
+/// checker gives it (`plan/FINISHED/V4_CLOSE.md` CL-D5).
+const PARSE_ONLY_SURFACES: &[(&str, &str, &str)] = &[
+    (
+        "template call",
+        "fun[] stringify(value: str): str = {\n    return value$;\n};\n",
+        "template instantiation is not yet supported",
+    ),
+    (
+        "rolling expression",
+        "fun[] build(items: vec[int]): vec[int] = {\n    return { x for x in items };\n};\n",
+        "rolling/comprehension expressions are not yet supported",
+    ),
+    (
+        "yield",
+        "fun[] step(a: int, b: int): int = {\n    loop (a < b) {\n        yield a;\n    }\n    return a;\n};\n",
+        "yield expressions are not yet supported",
+    ),
+    (
+        "range",
+        "fun[] span(a: int, b: int): vec[int] = {\n    return {a..b};\n};\n",
+        "range expressions are not yet supported",
+    ),
+    (
+        "binary in",
+        "fun[] contains(item: str, items: seq[str]): bol = {\n    return item in items;\n};\n",
+        "membership operators 'in' and 'has' are not yet supported",
+    ),
+    (
+        "binary has",
+        "fun[] holds(item: str, items: seq[str]): bol = {\n    return items has item;\n};\n",
+        "membership operators 'in' and 'has' are not yet supported",
+    ),
+    (
+        "binary is",
+        "fun[] same(value: int, expected: int): bol = {\n    return value is expected;\n};\n",
+        "type testing operator 'is' is not yet supported",
+    ),
+    (
+        "when in arm",
+        "fun[] bucket(value: int): str = {\n    return when(value) {\n        in {1..10} -> \"low\";\n        * -> \"high\";\n    };\n};\n",
+        "range/set when/in branches are not yet supported",
+    ),
+    (
+        "when has arm",
+        "fun[] found(value: str): bol = {\n    return when(value) {\n        has \"o\" -> true;\n        * -> false;\n    };\n};\n",
+        "membership when/has branches are not yet supported",
+    ),
+    (
+        "when of arm",
+        "fun[] classify(value: int): int = {\n    when(value) {\n        of(int) { return 1; }\n        * { return 0; }\n    }\n};\n",
+        "type-matching when/of branches are not yet supported",
+    ),
+    (
+        "seg",
+        "fun[] demo(): int = {\n    seg local: mod = {\n        def helper: blk[] = { }\n    };\n    return 1;\n};\n",
+        "segment declarations are planned for a future release",
+    ),
+    (
+        "typ[ext]",
+        "typ[ext] Label: str;\n",
+        "type extension declarations are planned for a future release",
+    ),
+    (
+        "def family",
+        "def mark: blk[];\n",
+        "definition/meta declarations are planned for a future release",
+    ),
+    (
+        "any type",
+        "fun[] keep(value: any): int = {\n    return 0;\n};\n",
+        "'any' type is not yet supported",
+    ),
+    (
+        "mat type",
+        "typ Grid: mat[int, 3, 4];\n",
+        "matrix types are not yet supported",
+    ),
+    (
+        "mul type",
+        "typ Many: mul[int, str];\n",
+        "multiple-return types are not yet supported",
+    ),
+    (
+        "uni type",
+        "typ Either: uni[int, str];\n",
+        "union types are not yet supported",
+    ),
+    (
+        "limited type",
+        "typ Byte: int[8][.range(255)];\n",
+        "limited/constrained types are not yet supported",
+    ),
+    (
+        "inquiry",
+        "fun[] total(values: seq[int]): int = {\n    return .len(values);\n    where(self) {\n        total({}) is 0;\n    }\n};\n",
+        "inquiry clauses ('where(...)') are not part of the current compiler",
+    ),
+];
+
 #[test]
-fn cast_policy_rejects_as_and_cast_surfaces_in_v1() {
+fn integer_literals_reach_each_width_edge_and_stop_there() {
+    for (declared, literal) in [
+        ("int[8]", "-128"),
+        ("int", "-9223372036854775808"),
+        ("u64", "18446744073709551615"),
+        ("i128", "-170141183460469231731687303715884105728"),
+        ("i128", "170141183460469231731687303715884105727"),
+        ("u128", "340282366920938463463374607431768211455"),
+        ("u8", "-0"),
+    ] {
+        let source = format!(
+            "fun[] main(): int = {{\n    var x: {declared} = {literal};\n    return 0;\n}};\n"
+        );
+        let _ = typecheck_fixture_folder(&[("main.fol", &source)]);
+    }
+
+    for (declared, literal, expected) in [
+        (
+            "int[8]",
+            "-129",
+            "the literal -129 does not fit 'i8', whose values run -128 to 127",
+        ),
+        ("int[8]", "128", "the literal 128 does not fit 'i8'"),
+        (
+            "u8",
+            "-1",
+            "the literal -1 does not fit 'u8', whose values run 0 to 255",
+        ),
+        (
+            "int",
+            "9223372036854775808",
+            "the literal 9223372036854775808 does not fit 'int'",
+        ),
+        (
+            "i128",
+            "170141183460469231731687303715884105728",
+            "does not fit 'i128'",
+        ),
+    ] {
+        let source = format!(
+            "fun[] main(): int = {{\n    var x: {declared} = {literal};\n    return 0;\n}};\n"
+        );
+        let errors = typecheck_fixture_folder_errors(&[("main.fol", &source)]);
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.kind() == TypecheckErrorKind::IncompatibleType
+                    && error.message().contains(expected)),
+            "{literal} should not fit '{declared}' ({expected}), got {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn widening_refuses_u128_into_i128() {
     let errors = typecheck_fixture_folder_errors(&[(
         "main.fol",
-        "var text: str = \"label\";\n\
-         var target: int = 0;\n\
-         fun[] bad_as(value: int): int = {\n\
-             return value as text;\n\
-         };\n\
-         fun[] bad_cast(value: int): int = {\n\
-             return value cast target;\n\
-         };\n",
+        "fun[] main(): int = {\n    var big: u128 = 1;\n    var signed: i128 = .widen(big);\n    return 0;\n};\n",
     )]);
-
     assert!(
-        errors.iter().any(|error| {
-            error.kind() == TypecheckErrorKind::Unsupported
-                && error
-                    .message()
-                    .contains("operator 'as' is not yet supported")
-                && error.diagnostic_location().is_some()
-        }),
-        "Expected an unsupported 'as' cast diagnostic, got: {errors:?}"
+        errors.iter().any(|error| error
+            .message()
+            .contains("'i128' does not hold every 'u128'")),
+        "u128 values above i128::MAX would be lost, so this is not a widening: {errors:?}"
     );
-    assert!(
-        errors.iter().any(|error| {
+}
+
+#[test]
+fn every_parse_only_design_surface_is_refused_by_the_checker() {
+    let mut failures = Vec::new();
+    for (surface, source, expected) in PARSE_ONLY_SURFACES {
+        let errors = typecheck_fixture_folder_errors(&[("main.fol", source)]);
+        let refused = errors.iter().any(|error| {
             error.kind() == TypecheckErrorKind::Unsupported
-                && error
-                    .message()
-                    .contains("operator 'cast' is not yet supported")
+                && error.message().contains(expected)
                 && error.diagnostic_location().is_some()
-        }),
-        "Expected an unsupported 'cast' diagnostic, got: {errors:?}"
+        });
+        if !refused {
+            failures.push(format!("{surface}: expected '{expected}', got {errors:?}"));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "parse-only surfaces must be refused by the checker with a located diagnostic:\n{}",
+        failures.join("\n")
     );
 }
 
@@ -104,8 +257,8 @@ fn v1_boundary_rejects_complex_anonymous_routine_types_before_lowering() {
     let errors = typecheck_fixture_folder_errors(&[(
         "main.fol",
         "fun[] main(): non = {\n\
-             var keep = fun[](items: vec[int]): int = {\n\
-                 return .len(items);\n\
+             var keep = fun[](items: map[str, int]): int = {\n\
+                 return 0;\n\
              };\n\
              return;\n\
          };\n",
@@ -142,7 +295,7 @@ fn v1_boundary_rejects_type_matching_when_of_before_lowering() {
             error.kind() == TypecheckErrorKind::Unsupported
                 && error
                     .message()
-                    .contains("type-matching when/of branches are not yet supported in V1")
+                    .contains("type-matching when/of branches are not yet supported")
         }),
         "Expected when/of type-matching rejection before lowering, got: {errors:?}"
     );
@@ -274,7 +427,9 @@ fn literal_family_policy_accepts_matching_integer_and_float_sites() {
                 .declared_type
                 .expect("int literal binding should lower")
         ),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
     assert_eq!(
         typed.type_table().get(
@@ -282,21 +437,27 @@ fn literal_family_policy_accepts_matching_integer_and_float_sites() {
                 .declared_type
                 .expect("float literal binding should lower")
         ),
-        Some(&CheckedType::Builtin(BuiltinType::Float))
+        Some(&CheckedType::Builtin(BuiltinType::Float(
+            fol_types::FloatWidth::DEFAULT
+        )))
     );
     assert_eq!(
         typed
             .typed_node(good_int)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
     assert_eq!(
         typed
             .typed_node(good_float)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Float))
+        Some(&CheckedType::Builtin(BuiltinType::Float(
+            fol_types::FloatWidth::DEFAULT
+        )))
     );
 }
 
@@ -346,9 +507,6 @@ fn v1_boundary_rejects_generic_routine_constraints_in_all_supported_header_kinds
          };\n\
          pro apply(T: Bound)(value: T): T = {\n\
              return value;\n\
-         };\n\
-         log check(T: Bound)(value: T): bol = {\n\
-             return true;\n\
          };\n",
     )]);
 
@@ -363,7 +521,7 @@ fn v1_boundary_rejects_generic_routine_constraints_in_all_supported_header_kinds
         .count();
 
     assert!(
-        generic_routine_errors >= 3,
+        generic_routine_errors >= 2,
         "Expected non-standard generic constraints to be rejected across headers, got: {errors:?}"
     );
 }
@@ -643,7 +801,9 @@ fn workspace_typechecking_imports_mounted_value_and_routine_types_from_foreign_p
                 .declared_type
                 .expect("mounted imported values should keep translated types")
         ),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 
     let (_bump_id, bump) = find_typed_symbol(entry, "bump", SymbolKind::Routine);
@@ -663,6 +823,7 @@ fn workspace_typechecking_imports_mounted_value_and_routine_types_from_foreign_p
             return_type: Some(entry.builtin_types().int),
             error_type: None,
             env_lifetime: false,
+            procedure: false,
         }))
     );
 }
@@ -875,7 +1036,9 @@ fn workspace_expression_typing_keeps_plain_imported_value_reference_types() {
                 .resolved_type
                 .expect("imported value references should keep a resolved type"),
         ),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -913,7 +1076,9 @@ fn workspace_expression_typing_keeps_plain_imported_call_types() {
                 .resolved_type
                 .expect("imported call references should keep a resolved type"),
         ),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -961,7 +1126,9 @@ fn workspace_typechecking_imports_alias_record_and_entry_type_facts() {
                 .declared_type
                 .expect("imported aliases should keep lowered semantic types"),
         ),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 
     let point_fields = BTreeMap::from([
@@ -1066,6 +1233,7 @@ fn workspace_typechecking_keeps_direct_std_import_declaration_facts() {
                     .expect("package store root should be valid UTF-8")
                     .to_string(),
             ),
+            ..ResolverConfig::default()
         },
     )
     .expect("Workspace entry typing should keep direct std import declaration facts");
@@ -1114,6 +1282,7 @@ fn workspace_typechecking_keeps_direct_pkg_import_declaration_facts() {
                     .expect("Package store root should be valid UTF-8")
                     .to_string(),
             ),
+            ..ResolverConfig::default()
         },
     )
     .expect("Workspace entry typing should keep direct pkg import declaration facts");
@@ -1171,6 +1340,7 @@ fn workspace_typechecking_keeps_transitive_pkg_import_declaration_facts() {
                     .expect("Package store root should be valid UTF-8")
                     .to_string(),
             ),
+            ..ResolverConfig::default()
         },
     )
     .expect("Workspace entry typing should keep transitive pkg declaration facts");
@@ -1293,7 +1463,9 @@ fn workspace_expression_typing_keeps_plain_imported_value_types_in_bindings_retu
                     .resolved_type
                     .expect("imported value references should keep a resolved type"),
             ),
-            Some(&CheckedType::Builtin(BuiltinType::Int))
+            Some(&CheckedType::Builtin(BuiltinType::Int(
+                fol_types::IntWidth::DEFAULT
+            )))
         );
     }
 }

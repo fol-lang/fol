@@ -1,0 +1,9 @@
+[package]
+name = "fol-kernel"
+version.workspace = true
+authors = ["Trim Bresilla <trim.bresilla@gmail.com>"]
+edition = "2021"
+description = "The trusted FOL proof kernel: Lean 4's type theory, standalone"
+
+# Trusted base: no dependencies of any kind. `tests/crate_graph.rs` enforces it.
+[dependencies]

@@ -128,20 +128,6 @@ impl Location {
         self.deep = deep
     }
 
-    pub fn new_char(&mut self) {
-        self.col += 1;
-        self.len += 1;
-    }
-
-    pub fn new_line(&mut self) {
-        self.row += 1;
-        self.col = 1;
-    }
-
-    pub fn new_word(&mut self) {
-        self.len = 0;
-    }
-
     pub fn adjust(&mut self, row: usize, col: usize) {
         self.row = row;
         self.col = col;

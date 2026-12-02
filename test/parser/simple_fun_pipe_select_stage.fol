@@ -1,3 +1,0 @@
-fun pick(channel: chn[str]): bol = {
-    return channel | select(channel as c) { channel[rx][c] };
-};

@@ -244,6 +244,7 @@ pub struct ExecutableRequest {
     pub fol_model: crate::artifact::BuildArtifactFolModel,
     pub target: Option<BuildArtifactConfigValue>,
     pub optimize: Option<BuildArtifactConfigValue>,
+    pub board: Option<fol_types::TargetBoard>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -307,11 +308,38 @@ pub struct BuildArtifactHandle {
     pub root_module_id: crate::graph::BuildModuleId,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct BuildCImportRequest {
+    pub alias: String,
     pub header: SourceFileHandle,
     pub provider: SourceFileHandle,
     pub provider_kind: crate::graph::BuildCImportProviderKind,
+    pub annotations: Option<SourceFileHandle>,
+    pub target: Option<String>,
+    pub dialect: Option<String>,
+    pub compiler: Option<String>,
+    pub sysroot: Option<String>,
+    pub include_roots: Vec<String>,
+    pub system_include_roots: Vec<String>,
+    /// Directories the linker searches for the provider's own dependencies.
+    ///
+    /// Declared, never discovered: a shared provider carries a `DT_NEEDED` on
+    /// its libc, and FOL's analysis policy resolves exact paths only, so
+    /// without these the dynamic form cannot resolve what it needs.
+    pub library_paths: Vec<String>,
+    /// Exact paths to libraries the provider itself needs.
+    ///
+    /// A shared provider carries a `DT_NEEDED` on its libc and often its libm,
+    /// and the resolver looks for each one among the artifacts it was handed.
+    /// Naming them here is what `library_paths` cannot be: a search path is
+    /// refused by the certified profile on purpose, and an exact path is
+    /// precisely what that profile resolves.
+    pub provider_dependencies: Vec<String>,
+    pub defines: Vec<String>,
+    /// Where the C system headers come from. `Some("host")` asks the compiler
+    /// for its own include roots and predefined macros, which is the only way
+    /// a real `<stdio.h>` reads; `None` reads only what is declared.
+    pub system_headers: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -462,7 +490,7 @@ pub struct GeneratedFileHandle {
     pub generated_file_id: crate::graph::BuildGeneratedFileId,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SourceFileHandle {
     pub relative_path: String,
 }
@@ -570,6 +598,29 @@ pub struct AddModuleRequest {
     pub root_module: String,
 }
 
+/// What a system library name may contain.
+///
+/// Deliberately not `validate_build_name`: that one requires lowercase, and
+/// real libraries are named `SDL2` and `stdc++`. What matters here is that the
+/// name cannot be mistaken for something other than a library name by the time
+/// it reaches the linker -- no leading dash, no path separator, no whitespace.
+pub fn validate_system_library_name(name: &str) -> Result<(), BuildApiNameError> {
+    if name.is_empty() {
+        return Err(BuildApiNameError::Empty);
+    }
+    // A leading dash would read as a flag rather than a name.
+    if name.starts_with('-') {
+        return Err(BuildApiNameError::InvalidCharacter('-'));
+    }
+    for ch in name.chars() {
+        if ch.is_ascii_alphanumeric() || matches!(ch, '-' | '_' | '.' | '+') {
+            continue;
+        }
+        return Err(BuildApiNameError::InvalidCharacter(ch));
+    }
+    Ok(())
+}
+
 pub fn validate_build_name(name: &str) -> Result<(), BuildApiNameError> {
     if name.is_empty() {
         return Err(BuildApiNameError::Empty);
@@ -583,4 +634,36 @@ pub fn validate_build_name(name: &str) -> Result<(), BuildApiNameError> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod system_library_name_tests {
+    use super::{validate_system_library_name, BuildApiNameError};
+
+    /// Real library names, which `validate_build_name` would reject for case.
+    #[test]
+    fn accepts_the_names_libraries_actually_have() {
+        for name in ["m", "pthread", "SDL2", "stdc++", "boost_system", "z.1"] {
+            assert!(
+                validate_system_library_name(name).is_ok(),
+                "{name} should be accepted"
+            );
+        }
+    }
+
+    /// A name that could read as something other than a library name by the
+    /// time it reaches the linker.
+    #[test]
+    fn refuses_names_that_are_not_names() {
+        assert_eq!(
+            validate_system_library_name(""),
+            Err(BuildApiNameError::Empty)
+        );
+        for name in ["-Wl,--script=x", "-lm", "../../evil", "a b", "a/b", "a;b"] {
+            assert!(
+                validate_system_library_name(name).is_err(),
+                "{name} should be refused"
+            );
+        }
+    }
 }

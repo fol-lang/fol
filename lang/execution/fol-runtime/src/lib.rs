@@ -19,6 +19,8 @@
 //! - backend-facing runtime hooks such as `.echo(...)`
 //! - a capability-neutral backend process-outcome adapter
 //! - hosted V3 task, channel, mutex, and eventual substrate
+//! - `rel[...]` storage, indexes, and semi-naive fixpoint helpers for `log`
+//!   rule sets ([`logic`], heap-backed)
 //!
 //! The runtime implementation has three internal tiers:
 //!
@@ -228,10 +230,16 @@ pub mod builtins;
 pub mod containers;
 pub mod core;
 pub mod error;
+pub mod logic;
 pub mod memo;
+pub(crate) mod normalize;
+mod portable_bits;
+mod portable_index;
+mod portable_int;
 pub mod process;
 pub mod shell;
 pub mod std;
+pub(crate) mod unicode_tables;
 pub mod value;
 
 pub const CRATE_NAME: &str = "fol-runtime";
@@ -266,6 +274,7 @@ mod tests {
         assert_eq!(containers::module_name(), "containers");
         assert_eq!(core::module_name(), "core");
         assert_eq!(error::module_name(), "error");
+        assert_eq!(logic::module_name(), "logic");
         assert_eq!(shell::module_name(), "shell");
         assert_eq!(std::module_name(), "std");
         assert_eq!(value::module_name(), "value");

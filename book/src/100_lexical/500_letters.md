@@ -17,6 +17,22 @@ var aCharacter: chr = 'z'
 
 ## Strings
 A string is a **single** or a **sequence** of Unicode elements enclosed within quotes `U+0022` (`"`) with the exception of `U+0022` itself, which must be escaped by a preceding `U+005C` character (`\`).
+
+Because both readings use `"`, a **one-character** double-quoted literal is
+ambiguous on its face: `"a"` is a valid `chr` and a valid `str`. The type it is
+being used *as* decides, so all of these are fine:
+
+```fol
+var letter: chr = "a";
+var text: str = "a";
+var loud: str = std::strn::to_upper("a");
+var found: int = .str_find("banana", "n");
+```
+
+Read on its own, with nothing to shape it, such a literal is a `chr`. That
+matters in one place: a **generic** parameter has no concrete type to shape it
+from yet, so bind it to a typed name first. `'a'` is unambiguous when you want a
+character and nothing is telling the literal what to be.
 ```
 var hiInEnglish: str = "Hello, world!\n"
 var hInCantonese: str = "日本語"
@@ -29,7 +45,7 @@ var a: str = "foobar";
 var b: str = "foo\
               bar";
 
-assert(a,b);
+assert a == b;
 ```
 
 ### Escape sequences
@@ -56,7 +72,7 @@ code | description
 \u {H+}	|   unicode codepoint; all hex digits enclosed in {} are used for the codepoint
 
 ### Raw strings
-Just like [raw characters](/docs/100_lex/strings/#raw-characters), raw string literals do not process any escapes either. They are enclosed within single-quotes `U+0027` (`'`) with the exception of `U+0027` itself:
+Just like [raw characters](#raw-characters), raw string literals do not process any escapes either. They are enclosed within single-quotes `U+0027` (`'`) with the exception of `U+0027` itself:
 
 ```
 var hiInEnglish: str = 'Hello, world!'

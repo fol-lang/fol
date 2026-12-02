@@ -1,0 +1,32 @@
+// A buffer the provider writes part of and reports how much.
+//
+// `digest_final(seed, out, &written)` is OpenSSL's `EVP_DigestFinal_ex`
+// shape: the caller supplies room -- at least 16 bytes, which the overlay
+// states -- and the provider says through a pointer how many it used. FOL
+// passes a mutable loan of its vector; the adapter checks the room before the
+// call and the report after it, and the vector comes back shortened to
+// exactly what was written.
+//
+// The printed 7 needs the vector to be 5 long and to end at seed + 4.
+
+use std: pkg = {"std"};
+use dg: pkg = {"digest"};
+
+pro[] main(): int = {
+    var out: vec[u8] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0};
+    var status: i32 = dg::digest_final(10, [mut, bor]out);
+    var written: int = .len(out);
+    var last: u8 = 14;
+    var marker: int = 1;
+    when(written) {
+        is(5) {
+            when(.eq(out[4], last)) {
+                case(true) { marker = 7; }
+                * { marker = 3; }
+            };
+        }
+        * { marker = 2; }
+    };
+    var shown: int = std::io::echo_int(marker);
+    return 0;
+};

@@ -1,5 +1,125 @@
 # Changelog
 
+## [Unreleased]
+
+## [0.3.0] - 2026-12-02
+
+### <!-- 0 -->⛰️  Features
+
+- Export a real C ABI: generated headers, status and out-parameter wrappers, contained panics, opaque handles with paired destroy routines, entries with stated discriminants, versioned symbols
+- Import C libraries through the pinned PARC/LINC/GERC pipeline: records, structs returned by value, aligned records, tagged unions behind a pointer, buffers, callbacks invoked during or kept past the call, callback tables
+- Declare a callback's context slot with `callback_context_slot`, and refuse an ambiguous one instead of guessing
+- Build real static and shared libraries with ordered native link plans
+- Release archives with checksums and provenance
+- Linear resources (`lin`) checked by flow analysis
+- Sized integer widths are real widths, range-checked and converted with `.widen`/`.narrow`
+- Integer literals reach every width's whole range, up to `u128::MAX` and down to `i128::MIN`
+- Mount the enumerators of imported C enums as `alias::NAME` constants
+- Let a dependency package provide a C import's archive, and honour a C import's declared target
+- Reuse one compiled runtime per toolchain, runtime source, and flags across every generated crate
+- Build with `--sanitize address,undefined` (or `FOL_SANITIZE`), and sweep importing examples and run-time negatives under ASan with leak detection on
+- Bind zlib's `compress`/`uncompress`: a written buffer's count can carry the room in, under a status convention
+- Hover a foreign handle, C record, or handle routine in the editor, which now sees checked C imports
+- Share git downloads across projects and toolchains in `$FOL_HOME/pkg` when `FOL_HOME` is set
+- `fol self update` replaces the manager with a verified release
+- Read-only system toolchains in `/usr/lib/fol/toolchains` (or `FOL_SYSTEM_TOOLCHAINS`)
+- A checked rule IR for logicals (`fol-logic`): safety, stratified negation, value invention, and relation-parameter checks, a semi-naive engine with derivations, and a naive reference evaluator it is differential-tested against (`make test-logic`)
+- `fol_runtime::logic` relations, indexes, and semi-naive fixpoint helpers for generated logicals code
+- A dependency-free proof kernel (`fol-kernel`) implementing Lean 4's type theory, with a checked-in core corpus, one negative case per kernel rule, and an export-format fuzz test (`make test-kernel`)
+- `fol-kernel` reads `lean4export`'s NDJSON and 2.0.0 formats and compares every exported recursor, constructor, inductive, and quotient record with the one it generates
+- The kernel accepts Lean 4.29.1's real core library, validating its `Nat.div`/`mod`/`gcd`/`bitwise`/`land`/`lor`/`xor`, `String.ofList`, and `Char.ofNat` before accelerating them (`make test-kernel-corpus`)
+- An untrusted prover (`fol-proof`) over the kernel: elaboration with metavariables and pattern unification, ghost inductives, records, structural ghost functions, logicals as inductive predicates, the 22 core tactics, goal rendering, and a fingerprinted verdict cache (`make test-proof`)
+- Proof automation: `lia` decides linear `nat` arithmetic through a kernel-checked reflective certificate, `evl` decides closed propositions by kernel evaluation, plus `smp` and `clc`
+- `fun` and `log` are checked pure: a body that prints, touches files, the clock, or the environment, spawns, uses channels or mutexes, builds pointers, or calls a `pro` or a C import is error T1008, naming the effect; the effectful hosted std routines (`std::io`, `std::fs`, `std::os`, `std::time`, `std::term`, `std::sync`, `std::rand::from_os`) are `pro`
+- Routine types state their kind: `{pro (...): T}` holds effectful closures, and a `fun` value fits wherever a `pro` value does
+- `thm`, `prf`, `all`, and `exi` are reserved for the prover
+- Parse theorems: `thm` with `prf { ... }` tactic blocks, `[axm]`, `[smp]`, `[lim = N]`, and propositions with `all`/`exi`, `->`, and `<->`
+- Parse ghost declarations — `typ[gho]` with constructor fields, expression-bodied `fun[gho]` with constructor patterns and `[dec = m]`, `log[gho]`, `loop[dec = m]` — and erase them before typecheck and lowering
+- Executable logicals: `rel[...]` relations with literals, `.add`/`.remove`/`.has`/`.len`, and `each`; `log` rule sets with `exi`, `_`, `not`, comparisons, arithmetic, and pure `fun` calls; and queries that answer `bol`, `set[T]`, or `rel[...]`. The backend compiles rule sets to typed semi-naive Rust, caching components without relation parameters
+- Q-family diagnostics Q1001–Q1007 (unsafe variable, negation cycle, value invention, changed relation parameter, arity, unordered column, outside Datalog), each with a `fol code explain` entry
+- Editor: hover on a `log` or `rel` shows arity, columns, and stratum; clause labels and `exi` binders support definition and rename
+- `make test-logic` compiles generated rule sets and checks their answers against the reference evaluator, and enforces a 5× budget for a compiled 10,000-edge transitive closure
+- Render ∀ ∃ → ↔ ¬ ∧ ∨ ℕ ℤ through tree-sitter conceal captures
+- `lia` decides linear `big` and `int` goals, with `int` ranges, truncating `/` and `%`, and `nat` `-`/`/`/`%` facts
+- Reflection of exec `fun`s from lowered IR (`fol_proof::reflect`): the three-outcome model, checked arithmetic, loops by well-founded recursion, `.ret`/`.brk`/`.rpt`, `show`, and a differential harness against the compiled binary
+- `fun[gho]` `[dec = m]` well-founded recursion with `eq_unfold` lemmas
+- `fol code check` and `fol code build` check every `thm` of a package and its dependencies after lowering; a failing proof fails with a V-family error that prints the goal
+- Theorems can name exec `fun`s, which are reflected from lowered code; `loop[dec = m]` gives a loop its measure (`std::nums::gcd` has one)
+- Proof verdicts are cached in `.fol/build/proof/`; `--recheck` ignores the cache
+- `fol tool proof axioms|show|goals`; the LSP adds `fol/goals`, theorem hover, and lemma completion
+- Tactic arguments can bind names: `hav h: P = t`, `hav h: P`, `gen x = e`
+- V1001–V1007 and V9001 have `fol code explain` entries; exec use of a ghost is V1001 (was T1002)
+- New showcase `test/apps/showcases/proven_nums` proves `std::nums` lemmas, and the book audit checks the Proofs chapter's theorems
+- Standards take laws: `thm` members of a `std` body state propositions about its routines and the conforming type (`self`); each conforming type proves them with `thm (T)law` or the law's default proof, the kernel checks each proof against the law instantiated at that type, and an unproven law is V1008
+- The prover reflects receiver routines and records: `x.m(args)` in a proposition calls the receiver routine `T::m`, and theorems name record types directly
+- The built-in `ord` and `eq` standards carry their laws (`ord::refl`, `ord::antisymm`, `ord::trans`, `ord::total`, `eqs::refl`, `eqs::symm`, `eqs::trans`), proven for `nat`, `big`, `int`, `bol`, `chr`, and `str`; `<=` on `bol`, `chr`, and `str` works in propositions
+- The logicals bridge: a checked rule program mounts as inductive predicates (one block per component, one constructor per clause) and `con` relations as decidable list membership; `evl` decides ground queries in both directions from engine derivations and closed-world inductions the kernel checks
+- Theorems over exec logicals check in `fol code check`: every package's rule program is mounted in the prover, `evl` decides ground queries in both directions, and rule properties hold for every fact base
+- A clause calling an exec `fun` is modelled in proofs from the routine's reflected definition, and the logicals engine evaluates the same definition
+- `clc a <= b, b <= c, c < d;` chains steps as tactic arguments, each justified by `rfl`, `asm`, `lia`, or `smp` or by a numbered arm `is k -> ...`; steps compose over `nat`, `big`, and `int`
+- New showcase `test/apps/showcases/proven_logic` proves ground queries, negation, `dating_sym`, and transitivity of reachability by `ind`
+- Breaking: anonymous, statement-bodied, return-typed, receiver-qualified, nested, and `std`/type-member `log`, and the `values[p => Y]` / `values[*]` access patterns, are removed
+- The logicals chapter describes the implemented Datalog `log`, and a new Proofs chapter describes the prover
+- Breaking: `std::iter::all` is now `std::iter::every`, an effectful `fun` no longer compiles (declare it `pro`), and `fol work init --bin` scaffolds `pro[] main()`
+- `each` over a relation is linear: it walks the storage in order instead of indexing it
+- `lia` tightens constraints by the gcd of their coefficients with kernel-checked cut steps, so parity goals such as `n + n != 1` and `3 * x == 6 -> x == 2` close over `nat`, `big`, and `int`
+- `make test-logic` checks clause calls that break against the reference evaluator in debug and release, and holds `each` to linear growth
+- `cas` and `ind` take apart a member of a mutual block through the block's recursor; `ind` takes each reached member's motive by name, `ind h, odd = fun(n: big): prp => ...`, an arm names another member's clause by path, `is odd::step(...)`, and a missing motive is V1004 naming the block
+- A relation literal passed for a relation parameter in a proof is an anonymous fact table, and `evl` decides queries over it in both directions
+- An anonymous `fun(..): T => e` is a ghost lambda in propositions and tactic arguments
+- Ghost `fun` and `log` bodies name prelude declarations by path, as theorem statements do; an unknown path is V1007
+- A reflected routine's verdict fingerprint folds in its callees', so changing a callee proves its callers' theorems again instead of replaying them
+- The reflection differential harness compares returned and reported values and covers `opt`, `vec`, `arr`, `chr`, and `str` routines (30 routines, 5,413 calls)
+- Reflection handles `chr` order comparisons, `.chr_to_int`, and `.len` on `str`
+- A join block outside loops is reflected once and shared, so a reflected term grows linearly with the routine's CFG
+- A rule reads the `log` and `con` relations a dependency exports through its namespace (`dep::r(..)`), and ordinary code queries them; each package's rules evaluate once, in dependency order, and `evl` decides theorems over such rules
+- A package whose only logicals are `con` relations has a rule program, so its relations are readable from dependents and decidable by `evl`
+- A clause may compare against a call of a `fun` returning `opt[T]`: the call compares at `T`, and `nil` makes the comparison false, in compiled code, the engines, and the prover alike
+- The alternatives of an `or`-split labelled clause are labelled `<label>_1`, `<label>_2`, ... in source order, so `cas` names each one
+- Every integer width has a proof model: routines over `i8`…`i128`, `u8`…`u128`, `int[arch]`, and `int[uarch]` reflect with arithmetic checked at their own range, and the `ord` and `eq` laws are proved for each
+- A lawful standard bounds a theorem's generic parameter: `T: S` brings `S`'s routines and laws into the theorem, which then applies to every type whose laws are certified
+- A required routine taken from a standard's default body is reflected under the conforming type's name
+- `thm (T)S::law` proves a law qualified by its standard; two claimed standards that share a law name require it
+- Laws take generics of their own
+- A law with no proof is tried with `smp` and `lia` before it is V1008, and V1008 names what was tried
+- A generic type conforms to a standard through generic receiver routines (`fun (Box[T])size(T)()`), and an instance claims a generic standard (`holder[T]`) at its own arguments
+- Generic records and generic receiver routines reflect once for every `T`; `Box[int]` is a type in theorems, and each instance is reflected from the code the binary runs and kernel-checked against the generic routine
+- A generic type proves its lawful standards' laws once for every `T` with `thm (Box[T])law(T)(..)`; each instance the program uses gets `Box[int]::S::law` and `Box[int]::S::inst`, and a theorem bounded by `X: S` applies at any instance
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- A clause call of a `fun` that breaks makes its comparison false in compiled code, as in the prover, instead of panicking the query
+- A `con` relation read by rules is emitted and stored once, shared by the relation table and the global
+- `/` and `%` compile at every integer width, not only `int`, with the same zero-divisor and overflow faults, and `i128`/`u128` values echo
+- Two generic types with the same fields stay two types after lowering, so a call through a bound reaches each one's own routine; `.type_name` reports `Box[int]`
+- A `con` relation no rule reads can be passed as a relation argument
+- `rel[...]` parameter types and one-character string literals work in theorems
+- The proof kernel no longer accepts data projections out of propositions whose sort is `Prop` only up to level normalization, or whose type's sort does not reduce (two proofs of `False` from the Lean Kernel Arena)
+- The proof kernel compares universe levels under every assignment, and lazy δ reduces projections fully, so valid Lean core declarations no longer fail on `imax` levels or exhaust fuel
+- Write the lowest value of a signed width (`var x: int[8] = -128;`) as one constant
+- Refuse `.widen` from `u128` to `i128`, which loses every value above `i128::MAX`
+- Read back a callback type from an ABI manifest, so callback exports can be baselined
+- Close the SQLite example's connection on the prepare-failure path instead of reporting past it
+- Refuse a second destroy, a use after destroy, or a forged pointer of an exported handle instead of freeing twice
+- Release a provider's buffer before faulting on a length larger than its capacity
+- Parse `|| report`, `|| return`, and `|| panic` in tree-sitter as the statements they are, not as identifiers
+- Publish a fetched git revision whole, so an interrupted fetch can no longer leave a half-checked-out package that the next fetch trusts
+- Refuse a `break` in a `select` arm inside `dfr`/`edf`, as everywhere else in a deferred block
+- Locate every checker refusal, including those for nodes without their own source span
+- Read a provider archive's architecture past its symbol index, so a wrong-architecture archive is refused before linking
+- Refuse a dependency's exported file path that is absolute, climbs out, or escapes through a symlink
+- Index resolver references by syntax node instead of scanning them for every identifier, and stop cloning the resolved program per pass
+- Check a `lin` resource across the arms of a `select`, and at a `report` or `return` inside an expression
+- Refuse inquiry `where(...)` clauses instead of silently never running them
+- Validate every argument before an export takes back a consumed handle
+- Refuse package locators and store targets that climb out of the cache or store
+- Escape every Rust reserved word in generated identifiers, and refuse exported record fields named for C or C++ keywords
+- Bind and monomorphize generic routines over `ptr[T]` and `evt[T]`
+- See an assignment's `=` past a long target
+- A killed build no longer leaves a lock that blocks the next one
+- Fail instead of panicking on an environment variable name `setenv` cannot hold
+- Refuse Windows targets before compiling the Unix-only runtime
+
 ## [0.2.6] - 2026-08-10
 
 ### <!-- 0 -->⛰️  Features

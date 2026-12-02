@@ -1,0 +1,55 @@
+// expect: check
+// A lawful standard: `ord_like` requires `le` and states its laws for the
+// conforming type, `self`. `Score` claims it and proves each law, by a
+// receiver theorem or by the law's default proof; the kernel checks every
+// proof against the law instantiated at `Score`.
+
+std ord_like(T): pro = {
+    fun le(other: T): bol;
+    thm refl: self.le(self) = prf {
+        unf le;
+        lia;
+    };
+    thm trans(b, c: T): self.le(b) and b.le(c) -> self.le(c);
+    thm total(b: T): self.le(b) or b.le(self);
+};
+
+typ Score()(ord_like[Score]): rec = {
+    var val: int;
+};
+
+fun (Score)le(other: Score): bol = {
+    return self.val <= other.val;
+};
+
+thm (Score)trans(b, c: Score): self.le(b) and b.le(c) -> self.le(c) = prf {
+    unf le;
+    fix h;
+    lia;
+};
+
+thm (Score)total(b: Score): self.le(b) or b.le(self) = prf {
+    unf le;
+    lia;
+};
+
+// The built-in `ord` is lawful as well: a theorem over any ordered `T` uses
+// its laws, and they hold for `nat`, `big`, `int`, `bol`, `chr`, and `str`.
+
+thm le_both(T: ord)(a, b: T): a <= b -> b <= a -> a == b = prf {
+    fix h1, h2;
+    qed ord::antisymm(a, b, h1, h2);
+};
+
+thm chr_total(a, b: chr): a <= b or b <= a = prf {
+    qed ord::total(a, b);
+};
+
+thm bol_refl(a: bol): a <= a = prf {
+    qed ord::refl(a);
+};
+
+thm str_antisymm(a, b: str): a <= b -> b <= a -> a == b = prf {
+    fix h1, h2;
+    qed ord::antisymm(a, b, h1, h2);
+};

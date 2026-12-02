@@ -105,6 +105,28 @@ pub fn dispatch_cli(
             ToolSubcommand::Completion(command) => {
                 crate::completion_command(parse_completion_shell(command.shell))
             }
+            ToolSubcommand::Bind(command) => match &command.command {
+                cli::BindSubcommand::C(command) => crate::bind_c_command(command, config),
+            },
+            ToolSubcommand::Abi(command) => match &command.command {
+                cli::AbiSubcommand::Inspect(command) => crate::abi_inspect_command(command, config),
+                cli::AbiSubcommand::Check(command) => crate::abi_check_command(command, config),
+                cli::AbiSubcommand::Package(command) => crate::abi_package_command(command, config),
+            },
+            ToolSubcommand::Proof(command) => {
+                let start = match &command.command {
+                    cli::ProofSubcommand::Goals { file, .. } => {
+                        let file = config.working_directory.join(file);
+                        file.parent()
+                            .map(std::path::Path::to_path_buf)
+                            .unwrap_or_else(|| config.working_directory.clone())
+                    }
+                    _ => config.working_directory.clone(),
+                };
+                let discovered = crate::require_discovered_root(&start)?;
+                let workspace = crate::load_frontend_workspace(&discovered, config)?;
+                crate::proof::proof_tool_command(command, &workspace, config)
+            }
             ToolSubcommand::Clean(_) => {
                 let discovered = discovered_root_for_command(cmd, &config.working_directory)?;
                 let workspace = crate::load_frontend_workspace(&discovered, config)?;
@@ -287,7 +309,10 @@ pub fn dispatch_workspace_command(
             | ToolSubcommand::Rename(_)
             | ToolSubcommand::Complete(_)
             | ToolSubcommand::SemanticTokens(_)
-            | ToolSubcommand::Tree(_) => Err(FrontendError::new(
+            | ToolSubcommand::Tree(_)
+            | ToolSubcommand::Bind(_)
+            | ToolSubcommand::Abi(_)
+            | ToolSubcommand::Proof(_) => Err(FrontendError::new(
                 FrontendErrorKind::Internal,
                 "unexpected editor command reached workspace dispatcher",
             )),
@@ -338,6 +363,11 @@ fn emit_has_direct_target(command: &EmitCommand) -> bool {
 }
 
 pub fn code_has_direct_target(command: &cli::CodeCommand) -> bool {
+    // A package directory goes through the workspace route so its build graph
+    // decides which artifact to build.
+    if package_directory_target(command).is_some() {
+        return false;
+    }
     match &command.command {
         CodeSubcommand::Build(command) => command.target.input.is_some(),
         CodeSubcommand::Run(command) => command.target.input.is_some(),
@@ -374,18 +404,42 @@ pub fn discovered_root_for_command(
     working_directory: &std::path::Path,
 ) -> FrontendResult<DiscoveredRoot> {
     let explicit = match command {
-        FrontendCommand::Work(command) => command.path.as_deref(),
+        FrontendCommand::Work(command) => command.path.as_deref().map(std::path::PathBuf::from),
         FrontendCommand::Code(command) => match &command.command {
-            CodeSubcommand::Test(command) => command.path.as_deref(),
-            _ => None,
+            CodeSubcommand::Test(command) => command.path.as_deref().map(std::path::PathBuf::from),
+            _ => package_directory_target(command),
         },
         _ => None,
     };
-    if let Some(path) = explicit {
-        crate::require_discovered_root(std::path::Path::new(path))
-    } else {
-        crate::require_discovered_root(working_directory)
+    match explicit {
+        // Absolute, because the generated crate is addressed from this root
+        // while the process keeps its own current directory — a relative root
+        // makes rustc look for the crate beside the caller instead.
+        Some(path) => crate::require_discovered_root(
+            &path
+                .canonicalize()
+                .unwrap_or_else(|_| working_directory.join(&path)),
+        ),
+        None => crate::require_discovered_root(working_directory),
     }
+}
+
+/// The package directory a `code` command names, if it names one.
+///
+/// `code run <dir>` used to take the direct route, which reads every `.fol`
+/// beneath the path and never looks at `build.fol` — so a package declaring more
+/// than one artifact, or holding `.fol` fixtures, failed with "expects exactly
+/// one entry routine". A directory carrying a build file is a PACKAGE, and the
+/// workspace route already knows how to pick the artifact's entry.
+pub(crate) fn package_directory_target(command: &cli::CodeCommand) -> Option<std::path::PathBuf> {
+    let input = match &command.command {
+        CodeSubcommand::Build(command) => command.target.input.as_deref(),
+        CodeSubcommand::Run(command) => command.target.input.as_deref(),
+        CodeSubcommand::Check(command) => command.target.input.as_deref(),
+        _ => None,
+    }?;
+    let path = std::path::PathBuf::from(input);
+    (path.is_dir() && path.join("build.fol").is_file()).then_some(path)
 }
 
 fn parse_completion_shell(shell: crate::CompletionShellArg) -> CompletionShell {

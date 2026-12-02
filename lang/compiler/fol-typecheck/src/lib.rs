@@ -5,13 +5,20 @@
 //! processor checks, typed results, and compiler diagnostics.
 
 pub mod builtins;
+mod c_import;
 mod channel_analysis;
 pub mod config;
 pub mod decls;
 pub mod editor;
+mod effect_analysis;
 pub mod errors;
 pub mod exprs;
+mod linear_analysis;
+pub mod logic;
+mod logic_analysis;
 pub mod model;
+#[cfg(test)]
+mod mutex_scope_tests;
 pub mod session;
 pub mod types;
 
@@ -27,12 +34,16 @@ pub use editor::{
     EditorTypeFamily,
 };
 pub use errors::{TypecheckError, TypecheckErrorKind};
+pub use exprs::helpers::{float_width_of, int_width_of};
 pub use fol_parser::ast::ParsedSourceUnitKind;
+pub use logic::{
+    ImportedRelation, LogParam, LogSignature, LogicTarget, QueryArg, TypedLogic, TypedLogicQuery,
+};
 pub use model::{
-    ActiveMutexGuard, RecordFieldLayout, RecoverableCallEffect, TypedConformance,
-    TypedConformanceClaim, TypedExportMount, TypedNode, TypedPackage, TypedProgram, TypedReference,
-    TypedSourceUnit, TypedStandard, TypedStandardField, TypedStandardRoutine, TypedSymbol,
-    TypedWorkspace,
+    ActiveMutexGuard, EntryVariantLayout, RecordFieldLayout, RecoverableCallEffect,
+    TypedConformance, TypedConformanceClaim, TypedExportMount, TypedNode, TypedPackage,
+    TypedProgram, TypedReference, TypedSourceUnit, TypedStandard, TypedStandardField,
+    TypedStandardRoutine, TypedSymbol, TypedWorkspace,
 };
 pub use types::{
     BuiltinType, CheckedType, CheckedTypeId, DeclaredTypeKind, GenericConstraint, RoutineType,
@@ -41,9 +52,19 @@ pub use types::{
 
 pub type TypecheckResult<T> = Result<T, Vec<TypecheckError>>;
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct Typechecker {
     config: TypecheckConfig,
+    c_imports: Vec<fol_abi::ImportedInterface>,
+    target_board: Option<fol_types::TargetBoard>,
+    browser_wasm: bool,
+    pointer_width: u16,
+}
+
+impl Default for Typechecker {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Typechecker {
@@ -52,27 +73,67 @@ impl Typechecker {
     }
 
     pub fn with_config(config: TypecheckConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            c_imports: Vec::new(),
+            target_board: None,
+            browser_wasm: false,
+            pointer_width: fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
+        }
+    }
+
+    /// Supply the checked C imports the resolver mounted for this program.
+    pub fn with_c_imports(mut self, c_imports: Vec<fol_abi::ImportedInterface>) -> Self {
+        self.c_imports = c_imports;
+        self
     }
 
     pub fn config(&self) -> TypecheckConfig {
         self.config
     }
 
+    pub fn with_target_board(mut self, board: Option<fol_types::TargetBoard>) -> Self {
+        self.target_board = board;
+        self
+    }
+
+    pub fn with_browser_wasm(mut self, enabled: bool) -> Self {
+        self.browser_wasm = enabled;
+        self
+    }
+
+    pub fn with_pointer_width(mut self, pointer_width: u16) -> Self {
+        self.pointer_width = pointer_width;
+        self
+    }
+
     pub fn check_resolved_program(
         &mut self,
         resolved: fol_resolver::ResolvedProgram,
     ) -> TypecheckResult<TypedProgram> {
-        session::TypecheckSession::with_config(self.config).check_resolved_program(resolved)
+        session::TypecheckSession::with_config(self.config)
+            .with_c_imports(self.c_imports.clone())
+            .with_target_board(self.target_board)
+            .with_browser_wasm(self.browser_wasm)
+            .with_pointer_width(self.pointer_width)
+            .check_resolved_program(resolved)
     }
 
     pub fn check_resolved_workspace(
         &mut self,
         resolved: fol_resolver::ResolvedWorkspace,
     ) -> TypecheckResult<TypedWorkspace> {
-        session::TypecheckSession::with_config(self.config).check_resolved_workspace(resolved)
+        session::TypecheckSession::with_config(self.config)
+            .with_c_imports(self.c_imports.clone())
+            .with_target_board(self.target_board)
+            .with_browser_wasm(self.browser_wasm)
+            .with_pointer_width(self.pointer_width)
+            .check_resolved_workspace(resolved)
     }
 }
+
+#[cfg(test)]
+mod core_intrinsic_tests;
 
 #[cfg(test)]
 mod tests {
@@ -181,7 +242,7 @@ mod tests {
         // and spell the eventual produced by `| async` as `evt[T]`.
         typecheck_fixture_ok(
             "fun[] compute(seed: int): int = { return seed; };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var work: evt[int] = compute(7) | async;\n\
                  var value: int = work | await;\n\
                  return value;\n\
@@ -199,7 +260,7 @@ mod tests {
                      * => return seed;\n\
                  }\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var work: evt[int / str] = risky(7) | async;\n\
                  var value: int = work | await || 0;\n\
                  return value;\n\
@@ -350,7 +411,11 @@ mod tests {
             .expect("Typed shell should accept resolved programs");
 
         assert_eq!(typed.package_name(), "parser");
-        assert_eq!(typed.type_table().len(), 6);
+        // One interned type per width, plus bol/chr/str/never.
+        assert_eq!(
+            typed.type_table().len(),
+            fol_types::IntWidth::ALL.len() + fol_types::FloatWidth::ALL.len() + 4
+        );
         assert_eq!(typed.resolved().source_units.len(), 1);
     }
 
@@ -374,5 +439,391 @@ mod tests {
                 .contains("when expressions require a default branch")),
             "typecheck should reject missing-default when expressions before lowering: {errors:#?}"
         );
+    }
+
+    fn effect_errors(source: &str) -> Vec<String> {
+        typecheck_fixture_errors(source)
+            .into_iter()
+            .filter(|error| error.kind() == TypecheckErrorKind::Effect)
+            .map(|error| error.message().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn a_fun_that_performs_an_effect_is_rejected_and_names_it() {
+        let errors = effect_errors(
+            "fun[] shout(value: int): int = { return .echo(value); };\n\
+             pro[] main(): int = { return shout(1); };\n",
+        );
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert!(errors[0].contains("the 'fun' 'shout' calls '.echo', which uses terminal output"));
+        assert!(errors[0].contains("declared 'pro'"));
+    }
+
+    #[test]
+    fn nonblocking_tcp_write_requires_an_effectful_routine() {
+        let allowed = "pro[] send(fd: int, bytes: vec[int]): int = {\n\
+            return .tcp_try_write_bytes(fd, bytes, 0);\n\
+        };";
+        typecheck_fixture_ok(allowed);
+        let errors = effect_errors(&allowed.replace("pro[]", "fun[]"));
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert!(errors[0].contains("calls '.tcp_try_write_bytes', which uses the network"));
+    }
+
+    #[test]
+    fn calling_a_pro_is_an_effect_and_each_offender_is_reported() {
+        let errors = effect_errors(
+            "pro[] tick(): int = { return .now_ms(); };\n\
+             fun[] once(): int = { return tick(); };\n\
+             fun[] main(): int = { var v: int = once(); var p: ptr[int] = [ref]v; return 0; };\n",
+        );
+        assert_eq!(errors.len(), 2, "{errors:#?}");
+        assert!(errors
+            .iter()
+            .any(|e| e.contains("'once' calls the 'pro' 'tick'")));
+        assert!(errors
+            .iter()
+            .any(|e| e.contains("'main' constructs a pointer")));
+    }
+
+    #[test]
+    fn pure_funs_and_effectful_pros_check_clean() {
+        typecheck_fixture_ok(
+            "fun[] add(a: int, b: int): int = { return a + b; };\n\
+             fun[] apply(step: {fun (n: int): int}, n: int): int = { return step(n); };\n\
+             pro[] main(): int = {\n\
+                 var doubled: int = apply(fun(n: int): int = { return n + n; }, 2);\n\
+                 return .echo(add(doubled, 1));\n\
+             };\n",
+        );
+    }
+
+    #[test]
+    fn a_pro_value_only_fits_a_pro_routine_type() {
+        typecheck_fixture_ok(
+            "fun[] twice(n: int): int = { return n + n; };\n\
+             pro[] run(step: {pro (n: int): int}): int = { return step(1); };\n\
+             pro[] main(): int = {\n\
+                 var a: int = run(twice);\n\
+                 var b: int = run(pro(n: int): int = { return .echo(n); });\n\
+                 return a + b;\n\
+             };\n",
+        );
+        let errors = typecheck_fixture_errors(
+            "pro[] loud(n: int): int = { return .echo(n); };\n\
+             fun[] apply(step: {fun (n: int): int}): int = { return step(1); };\n\
+             pro[] main(): int = { return apply(loud); };\n",
+        );
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.kind() == TypecheckErrorKind::IncompatibleType),
+            "{errors:#?}"
+        );
+    }
+
+    #[test]
+    fn calling_a_pro_routine_value_inside_a_fun_is_an_effect() {
+        let errors = effect_errors(
+            "fun[] run(step: {pro (n: int): int}): int = { return step(1); };\n\
+             pro[] main(): int = { return run(pro(n: int): int = { return n; }); };\n",
+        );
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert!(errors[0].contains("calls the '{pro ...}' routine value 'step'"));
+    }
+
+    #[test]
+    fn anonymous_funs_are_pure() {
+        let errors = effect_errors(
+            "pro[] main(): int = {\n\
+                 var f: {fun (n: int): int} = fun(n: int): int = { return .echo(n); };\n\
+                 return f(1);\n\
+             };\n",
+        );
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert!(errors[0].starts_with("this anonymous 'fun' calls '.echo'"));
+    }
+
+    #[test]
+    fn reading_a_global_is_pure() {
+        typecheck_fixture_ok(
+            "var counter: int = 0;\n\
+             fun[] peek(): int = { return counter; };\n\
+             pro[] main(): int = { return peek(); };\n",
+        );
+    }
+
+    #[test]
+    fn a_clause_calling_a_pro_is_an_effect() {
+        let errors = effect_errors(
+            "con nums: rel[int] = { 1, 2 };\n\
+             pro[] side(n: int): int = { return n; };\n\
+             log bad(a: int) = {\n\
+                 nums(a) and side(a) == 1;\n\
+             };\n\
+             pro[] main(): int = { var known: bol = bad(1); return 0; };\n",
+        );
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert!(errors[0].contains("the 'log' 'bad' calls the 'pro' 'side'"));
+    }
+
+    #[test]
+    fn a_clause_calling_an_effectful_intrinsic_is_an_effect() {
+        let errors = effect_errors(
+            "con nums: rel[int] = { 1, 2 };\n\
+             log loud(a: int) = {\n\
+                 nums(a) and .echo(a) == 1;\n\
+             };\n\
+             pro[] main(): int = { var known: bol = loud(1); return 0; };\n",
+        );
+        assert_eq!(errors.len(), 1, "{errors:#?}");
+        assert!(errors[0].contains("the 'log' 'loud' calls '.echo'"));
+    }
+
+    /// The Q-codes a program is rejected with.
+    fn logic_codes(source: &str) -> Vec<String> {
+        typecheck_fixture_errors(source)
+            .into_iter()
+            .map(|error| error.kind().diagnostic_code().as_str().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn checked_logicals_reach_the_rule_ir() {
+        let path = write_typecheck_fixture(
+            "con parent: rel[str, str] = { { \"a\", \"b\" }, { \"b\", \"c\" } };\n\
+             log ancestor(x, y: str) = {\n\
+                 direct => parent(x, y);\n\
+                 step => exi m: str, parent(x, m) and ancestor(m, y);\n\
+             };\n\
+             log lonely(people: rel[str]; a: str) = {\n\
+                 people(a) and not parent(a, _);\n\
+             };\n\
+             pro[] main(): int = {\n\
+                 var known: bol = ancestor(\"a\", \"c\");\n\
+                 var line: rel[str, str] = ancestor(_, _);\n\
+                 var kids: set[str] = parent(\"a\", _);\n\
+                 return 0;\n\
+             };\n",
+        );
+        let mut stream =
+            FileStream::from_file(path.to_str().expect("utf8 temp path")).expect("open fixture");
+        let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+        let syntax = AstParser::new()
+            .parse_package(&mut lexer)
+            .expect("fixture should parse");
+        let resolved = resolve_package(syntax).expect("fixture should resolve");
+        let typed = Typechecker::new()
+            .check_resolved_program(resolved)
+            .expect("fixture should typecheck");
+        let logic = typed.logic().expect("the rule sets lower into the rule IR");
+        let program = logic.checked().program();
+        let ancestor = program.find("ancestor").expect("ancestor is a relation");
+        let lonely = program.find("lonely").expect("lonely is a relation");
+        assert!(
+            program.find("parent").is_some(),
+            "the con relation is a fact base"
+        );
+        assert_eq!(
+            program
+                .relation(ancestor)
+                .rules()
+                .map(|rules| rules.clauses.len()),
+            Some(2)
+        );
+        assert!(logic
+            .checked()
+            .component(ancestor)
+            .is_some_and(|c| c.recursive));
+        assert_eq!(program.relation(lonely).params().len(), 1);
+        assert_eq!(logic.checked().stratum(lonely), 1);
+        let symbol = logic
+            .symbol_of(ancestor)
+            .expect("ancestor maps back to its symbol");
+        assert_eq!(logic.relation_of(symbol), Some(ancestor));
+    }
+
+    #[test]
+    fn or_and_not_distribute_into_one_clause_per_alternative() {
+        let path = write_typecheck_fixture(
+            "con nums: rel[int] = { 1, 2, 3 };\n\
+             con evens: rel[int] = { 2 };\n\
+             log odd_or_big(a: int) = {\n\
+                 nums(a) and not (evens(a) and a < 3);\n\
+             };\n\
+             pro[] main(): int = { var known: bol = odd_or_big(1); return 0; };\n",
+        );
+        let mut stream =
+            FileStream::from_file(path.to_str().expect("utf8 temp path")).expect("open fixture");
+        let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+        let syntax = AstParser::new()
+            .parse_package(&mut lexer)
+            .expect("fixture should parse");
+        let resolved = resolve_package(syntax).expect("fixture should resolve");
+        let typed = Typechecker::new()
+            .check_resolved_program(resolved)
+            .expect("fixture should typecheck");
+        let checked = typed.logic().expect("rule IR").checked().clone();
+        let relation = checked.program().find("odd_or_big").unwrap();
+        let clauses = &checked
+            .program()
+            .relation(relation)
+            .rules()
+            .unwrap()
+            .clauses;
+        assert_eq!(clauses.len(), 2, "not (p and q) is not p or not q");
+        assert!(matches!(
+            clauses[1].body[1],
+            fol_logic::Literal::Compare(fol_logic::Compare {
+                op: fol_logic::CmpOp::Ge,
+                ..
+            })
+        ));
+    }
+
+    #[test]
+    fn each_q_code_comes_from_its_analysis() {
+        let base = "con nums: rel[int] = { 1, 2 };\n";
+        let main = "pro[] main(): int = { return 0; };\n";
+        let cases = [
+            ("log l(a, b: int) = { nums(a); };\n", "Q1001"),
+            (
+                "log l(a: int) = { nums(a) and not m(a); };\nlog m(a: int) = { nums(a) and not l(a); };\n",
+                "Q1002",
+            ),
+            (
+                "log l(a: int) = { nums(a); exi k: int, l(k) and a == k + 1; };\n",
+                "Q1003",
+            ),
+            (
+                "log l(e: rel[int]; f: rel[int]; a: int) = { e(a); f(a) and l(f, e, a); };\n",
+                "Q1004",
+            ),
+            ("log l(a: int) = { nums(a, a); };\n", "Q1005"),
+            ("log l(a: flt) = { a == 1.0; };\n", "Q1006"),
+            ("log l(a: int) = { nums(a) -> nums(a); };\n", "Q1007"),
+            ("log l(a: int) = { nums(a) and .len(\"xy\") == a; };\n", "Q1007"),
+        ];
+        for (logic, code) in cases {
+            let codes = logic_codes(&format!("{base}{logic}{main}"));
+            assert!(
+                !codes.is_empty() && codes.iter().all(|found| found == code),
+                "{logic} should report only {code}, got {codes:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn wildcards_outside_queries_and_goals_are_rejected() {
+        let errors = typecheck_fixture_errors(
+            "fun[] twice(n: int): int = { return n * 2; };\n\
+             pro[] main(): int = { return twice(_); };\n",
+        );
+        assert!(errors.iter().any(|error| error
+            .message()
+            .contains("'_' marks a column only as a relation query argument or a goal argument")));
+    }
+
+    #[test]
+    fn relation_capabilities_follow_the_columns() {
+        typecheck_fixture_ok(
+            "pro[] main(): int = {\n\
+                 var ints: rel[int, bol] = { { 1, true } };\n\
+                 var copied: rel[int, bol] = [cpy]ints;\n\
+                 var texts: rel[str] = { \"xy\" };\n\
+                 var cloned: rel[str] = [cln]texts;\n\
+                 return 0;\n\
+             };\n",
+        );
+        let errors = typecheck_fixture_errors(
+            "pro[] main(): int = {\n\
+                 var texts: rel[str] = { \"xy\" };\n\
+                 var copied: rel[str] = [cpy]texts;\n\
+                 return 0;\n\
+             };\n",
+        );
+        assert!(errors
+            .iter()
+            .any(|error| error.message().contains("'rel[str]' is not copy-safe")));
+    }
+
+    #[test]
+    fn relation_methods_type_against_the_columns() {
+        typecheck_fixture_ok(
+            "pro[] main(): int = {\n\
+                 var[mut] edges: rel[int, str] = {};\n\
+                 edges.add(1, \"a\");\n\
+                 edges.remove(1, \"a\");\n\
+                 var known: bol = edges.has(1, \"a\");\n\
+                 var size: int = edges.len();\n\
+                 each (row in edges) { var first: int = row.c0; var second: str = row.c1; };\n\
+                 return size;\n\
+             };\n",
+        );
+        let codes = logic_codes(
+            "pro[] main(): int = {\n\
+                 var[mut] edges: rel[int, str] = {};\n\
+                 edges.add(1);\n\
+                 return 0;\n\
+             };\n",
+        );
+        assert_eq!(codes, ["Q1005"]);
+        typecheck_fixture_ok(
+            "con seen: rel[int] = { 1, 2 };\n\
+             pro[] main(): int = { var known: bol = seen.has(2); return seen.len(); };\n",
+        );
+        let errors = typecheck_fixture_errors(
+            "var[mut] seen: rel[int] = { 1 };\n\
+             pro[] main(): int = { seen.add(2); return 0; };\n",
+        );
+        assert!(errors
+            .iter()
+            .any(|error| error.message().contains("is declared at file scope")));
+    }
+
+    #[test]
+    fn arch_literals_and_conversions_follow_target_pointer_width() {
+        let check_at = |pointer_width: u16, source: &str| {
+            let path = write_typecheck_fixture(source);
+            let mut stream =
+                FileStream::from_file(path.to_str().expect("utf8 temp path")).expect("open");
+            let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+            let mut parser = AstParser::new();
+            let syntax = parser.parse_package(&mut lexer).expect("parse");
+            let resolved = resolve_package(syntax).expect("resolve");
+            Typechecker::new()
+                .with_pointer_width(pointer_width)
+                .check_resolved_program(resolved)
+        };
+
+        let boundary = "fun[] f(): int = { var x: arch = 2147483648; return .widen(x); };";
+        assert!(check_at(64, boundary).is_ok());
+        let err32 = check_at(32, boundary).expect_err("32-bit arch rejects 2^31");
+        assert!(
+            err32
+                .iter()
+                .any(|e| e.message().contains("-2147483648 to 2147483647")),
+            "{err32:#?}"
+        );
+
+        let min32 = "fun[] f(): int = { var x: arch = -2147483648; return .widen(x); };";
+        assert!(check_at(32, min32).is_ok());
+
+        let u32_over = "fun[] f(): uarch = { var x: uarch = 4294967296; return x; };";
+        assert!(check_at(64, u32_over).is_ok());
+        assert!(check_at(32, u32_over).is_err());
+
+        let arch_to_i32 = "fun[] f(x: arch): i32 = { return .widen(x); };";
+        assert!(check_at(32, arch_to_i32).is_ok());
+        assert!(check_at(64, arch_to_i32).is_err());
+
+        let i64_to_arch = "fun[] f(x: int): arch = { return .widen(x); };";
+        assert!(check_at(64, i64_to_arch).is_ok());
+        assert!(check_at(32, i64_to_arch).is_err());
+
+        let uarch_to_int = "fun[] f(x: uarch): int = { return .widen(x); };";
+        assert!(check_at(32, uarch_to_int).is_ok());
+        assert!(check_at(64, uarch_to_int).is_err());
     }
 }

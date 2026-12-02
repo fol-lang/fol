@@ -6,9 +6,12 @@ Fol has a number of restricted groups of keywords:
 
 ```
 
+BK_NOT             `not`
 BK_OR              `or`
 BK_XOR             `xor`
+BK_NOR             `nor`
 BK_AND             `and`
+BK_NAND            `nand`
 
 BK_IF              `if`
 BK_FOR             `for`
@@ -17,8 +20,11 @@ BK_EACH            `each`
 BK_LOOP            `loop`
 
 BK_IS              `is`
+BK_AT              `at`
 BK_HAS             `has`
 BK_IN              `in`
+BK_ON              `on`
+BK_OF              `of`
 
 BK_THIS            `this`
 BK_SELF            `self`
@@ -37,7 +43,6 @@ BK_TRUE            `true`
 BK_FALSE           `false`
 
 BK_AS              `as`
-BK_CAST            `cast`
 
 BK_DO              `do`
 
@@ -70,6 +75,22 @@ AK_STD             `std`
 ASSIGNMENT KEYWORDS - AK:
 `(AK_USE|AK_DEF|...)`
 ```
+
+
+## PK (proof keywords)
+
+```
+
+PK_THM             `thm`
+PK_PRF             `prf`
+PK_ALL             `all`
+PK_EXI             `exi`
+
+```
+
+These are reserved for theorems, proof blocks, and the `all` / `exi` binders
+(see [Proofs](../925_proofs/_index.md)). No grammar accepts them yet, so a
+program cannot use them at all, not even as names.
 
 
 
@@ -127,8 +148,7 @@ OK_EXP              `exp`
 OK_HID              `hid`
 ```
 
-Older draft material sometimes used `pub`. The current compiler/book contract
-uses `exp` for exported visibility and `hid` for file-local visibility.
+`exp` marks exported visibility and `hid` file-local visibility.
 
 
 ```

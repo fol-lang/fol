@@ -6,7 +6,8 @@ use fol_parser::ast::{AstNode, Literal, RecordInitField};
 use std::collections::BTreeMap;
 
 use super::core::BuildBodyExecutor;
-use super::types::{ExecArtifact, ExecConfigValue, ExecValue, ResolvedPathHandle};
+use super::types::{ExecArtifact, ExecValue, ResolvedPathHandle};
+use crate::api::BuildArtifactConfigValue;
 
 impl BuildBodyExecutor {
     fn generated_handle_class(kind: BuildRuntimeGeneratedFileKind) -> PathHandleClass {
@@ -78,56 +79,53 @@ impl BuildBodyExecutor {
             .and_then(|f| self.resolve_string(&f.value))
     }
 
-    pub(super) fn parse_config_value(
-        &self,
+    pub(super) fn eval_artifact_config_value(
+        &mut self,
         node: &AstNode,
         allowed_kinds: &[&str],
-    ) -> Option<ExecConfigValue> {
-        match node {
-            AstNode::Literal(Literal::String(s)) => Some(ExecConfigValue::Literal(s.clone())),
-            AstNode::Literal(Literal::Character(c)) => {
-                Some(ExecConfigValue::Literal(c.to_string()))
-            }
-            AstNode::Identifier { name, .. } => match self.scope.get(name.as_str()) {
-                Some(ExecValue::Target(option_name)) if allowed_kinds.contains(&"target") => {
-                    Some(ExecConfigValue::OptionRef {
-                        name: option_name.clone(),
-                        kind: crate::graph::BuildOptionKind::Target,
-                    })
-                }
-                Some(ExecValue::Optimize(option_name)) if allowed_kinds.contains(&"optimize") => {
-                    Some(ExecConfigValue::OptionRef {
-                        name: option_name.clone(),
-                        kind: crate::graph::BuildOptionKind::Optimize,
-                    })
-                }
-                Some(ExecValue::OptionRef { name, kind })
-                    if option_kind_is_allowed(*kind, allowed_kinds) =>
-                {
-                    Some(ExecConfigValue::OptionRef {
-                        name: name.clone(),
-                        kind: *kind,
-                    })
-                }
-                Some(ExecValue::Str(s)) => Some(ExecConfigValue::Literal(s.clone())),
-                _ => None,
-            },
+    ) -> Result<Option<BuildArtifactConfigValue>, BuildEvaluationError> {
+        let value = match node {
+            AstNode::Literal(Literal::String(_) | Literal::Character(_))
+            | AstNode::Identifier { .. }
+            | AstNode::MethodCall { .. }
+            | AstNode::FunctionCall { .. } => self.eval_expr(node)?,
             _ => None,
-        }
+        };
+        Ok(match value {
+            Some(ExecValue::Target(name)) if allowed_kinds.contains(&"target") => {
+                Some(BuildArtifactConfigValue::OptionRef {
+                    name,
+                    kind: crate::graph::BuildOptionKind::Target,
+                })
+            }
+            Some(ExecValue::Optimize(name)) if allowed_kinds.contains(&"optimize") => {
+                Some(BuildArtifactConfigValue::OptionRef {
+                    name,
+                    kind: crate::graph::BuildOptionKind::Optimize,
+                })
+            }
+            Some(ExecValue::OptionRef { name, kind })
+                if option_kind_is_allowed(kind, allowed_kinds) =>
+            {
+                Some(BuildArtifactConfigValue::OptionRef { name, kind })
+            }
+            Some(ExecValue::Str(value)) => Some(BuildArtifactConfigValue::Literal(value)),
+            _ => None,
+        })
     }
 
     pub(super) fn resolve_artifact_ref(&self, node: &AstNode) -> Option<ExecArtifact> {
         match node {
             AstNode::Literal(Literal::Character(c)) => Some(ExecArtifact {
                 name: c.to_string(),
-                root_module: ExecConfigValue::Literal(String::new()),
+                root_module: BuildArtifactConfigValue::Literal(String::new()),
                 fol_model: BuildArtifactFolModel::Memo,
                 target: None,
                 optimize: None,
             }),
             AstNode::Literal(Literal::String(s)) => Some(ExecArtifact {
                 name: s.clone(),
-                root_module: ExecConfigValue::Literal(String::new()),
+                root_module: BuildArtifactConfigValue::Literal(String::new()),
                 fol_model: BuildArtifactFolModel::Memo,
                 target: None,
                 optimize: None,
@@ -180,9 +178,18 @@ impl BuildBodyExecutor {
             // Integer args are matched syntactically: the expression
             // evaluator has no integer value class of its own.
             if let AstNode::Literal(Literal::Integer(value)) = &field.value {
+                let value = i64::try_from(*value).map_err(|_| {
+                    crate::eval::BuildEvaluationError::new(
+                        crate::eval::BuildEvaluationErrorKind::InvalidInput,
+                        format!(
+                            "build.add_dep config is invalid: dependency arg '{}' does not fit 'int'",
+                            field.name
+                        ),
+                    )
+                })?;
                 args.insert(
                     field.name.clone(),
-                    crate::api::DependencyArgValue::Int(*value),
+                    crate::api::DependencyArgValue::Int(value),
                 );
                 continue;
             }
@@ -209,6 +216,32 @@ impl BuildBodyExecutor {
             args.insert(field.name.clone(), value);
         }
         Ok(Some(args))
+    }
+
+    /// A non-negative integer config field.
+    ///
+    /// An ABI major or minor is a version component, so a negative or
+    /// fractional value is a mistake rather than something to coerce.
+    pub(super) fn resolve_field_u32(
+        &self,
+        method: &str,
+        fields: &[fol_parser::ast::RecordInitField],
+        name: &str,
+    ) -> Result<u32, BuildEvaluationError> {
+        let field = fields
+            .iter()
+            .find(|field| field.name == name)
+            .ok_or_else(|| self.invalid_config(method, format!("missing field '{name}'")))?;
+        match &field.value {
+            fol_parser::ast::AstNode::Literal(fol_parser::ast::Literal::Integer(value))
+                if *value <= u128::from(u32::MAX) =>
+            {
+                Ok(*value as u32)
+            }
+            _ => {
+                Err(self.invalid_config(method, format!("'{name}' must be a non-negative integer")))
+            }
+        }
     }
 
     pub(super) fn resolve_field_string_list(

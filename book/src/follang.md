@@ -23,6 +23,7 @@ That pattern appears across:
 
 The main declaration families are:
 
+<!-- fol: fragment -->
 ```fol
 use    // import declarations
 def    // named definitions such as modules, blocks, and tests
@@ -101,7 +102,7 @@ use std: pkg = {"std"};
 
 var[hid] prefix: str = "arith";
 
-fun[] main(): int = {
+pro[] main(): int = {
     std::io::echo_str(prefix);
     std::io::echo_int(add(3, 5));
     return 0;

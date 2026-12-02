@@ -1,0 +1,4 @@
+// expect: V1004
+// A false parity goal: `n + n == 2` holds at `n = 1`, so `lia` finds no certificate.
+
+thm[exp] even_two(n: nat): n + n != 2 = prf { lia; };

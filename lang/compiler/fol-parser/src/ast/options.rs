@@ -81,7 +81,8 @@ pub enum ContainerType {
 /// Literal values
 #[derive(Debug, Clone, PartialEq)]
 pub enum Literal {
-    Integer(i64),
+    /// The magnitude; a negative constant is unary minus over it.
+    Integer(u128),
     Float(f64),
     String(String),
     Character(char),
@@ -117,8 +118,6 @@ pub enum BinaryOperator {
     In,
     Has,
     Is,
-    As,
-    Cast,
     Pipe,
     PipeOr,
 }
@@ -130,7 +129,6 @@ pub enum UnaryOperator {
     Not,
     Ref,
     Deref,
-    BorrowFrom,
     GiveBack,
     Unwrap,
 }
@@ -138,17 +136,16 @@ pub enum UnaryOperator {
 /// Canonical ownership operations for the V3 prefix option-expression grammar
 /// (`[mov]value`, `[cpy]value`, `[cln]value`, `[bor]place`, `[mut, bor]place`,
 /// `[new, mov]value`, `[new, cln]value`, `[weak]shared`, `[upg]weak`,
-/// `[fin]value`). Long aliases (`move`, `copy`, `clone`, `borrow`) normalize to
-/// the same value; the formatter emits the canonical short spelling.
+/// `[fin]value`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OwnershipOption {
-    /// `mov` / `move` — transfer the owned value, invalidating the source.
+    /// `mov` — transfer the owned value, invalidating the source.
     Move,
-    /// `cpy` / `copy` — duplicate a `copy` value; the source stays usable.
+    /// `cpy` — duplicate a `copy` value; the source stays usable.
     Copy,
-    /// `cln` / `clone` — create an independent `clone`; the source stays usable.
+    /// `cln` — create an independent `clone`; the source stays usable.
     Clone,
-    /// `bor` / `borrow` — create a shared loan.
+    /// `bor` — create a shared loan.
     Borrow,
     /// `mut` — combine with `bor` for an exclusive mutable loan.
     Mutable,
@@ -163,13 +160,13 @@ pub enum OwnershipOption {
 }
 
 impl OwnershipOption {
-    /// Map an option spelling (canonical or long alias) to its operation.
+    /// Map an option spelling to its operation.
     pub fn from_keyword(keyword: &str) -> Option<Self> {
         Some(match keyword {
-            "mov" | "move" => Self::Move,
-            "cpy" | "copy" => Self::Copy,
-            "cln" | "clone" => Self::Clone,
-            "bor" | "borrow" => Self::Borrow,
+            "mov" => Self::Move,
+            "cpy" => Self::Copy,
+            "cln" => Self::Clone,
+            "bor" => Self::Borrow,
             "mut" => Self::Mutable,
             "new" => Self::New,
             "weak" => Self::Weak,
@@ -198,7 +195,7 @@ impl OwnershipOption {
 /// The V3 compiler-owned capability standards usable in type conformance lists
 /// (`typ Point()(copy): rec`). Unlike user `std` declarations, these are
 /// recognized directly by the compiler and do not require a `std` declaration.
-pub const CAPABILITY_STANDARDS: &[&str] = &["copy", "clone", "fin", "send", "share"];
+pub const CAPABILITY_STANDARDS: &[&str] = &["copy", "clone", "fin", "lin", "send", "share", "ord"];
 
 /// Whether a contract name is one of the compiler-owned capability standards.
 pub fn is_capability_standard(name: &str) -> bool {
@@ -234,17 +231,29 @@ pub enum FunOption {
     Hidden,   // hid or -
     Mutable,  // mut
     Iterator, // itr
+    Ghost,    // gho: proof-only, erased before lowering
+    /// `dec = measure`: termination measure of a `fun[gho]`.
+    Decreases(Box<super::node::AstNode>),
+}
+
+/// Whether routine options mark a ghost (`[gho]`) declaration.
+pub fn fun_options_are_ghost(options: &[FunOption]) -> bool {
+    options
+        .iter()
+        .any(|option| matches!(option, FunOption::Ghost))
 }
 
 /// Type declaration options
 #[derive(Debug, Clone, PartialEq)]
 pub enum TypeOption {
     Export,    // exp or +
+    Hidden,    // hid, hidden or -
     Set,       // set
     Get,       // get
     Nothing,   // nothing
     Extension, // ext
     Alias,     // ali — the book's typ[ali] aliasing marker
+    Ghost,     // gho — proof-only type, erased before lowering
 }
 
 /// Use declaration options
@@ -312,7 +321,13 @@ pub fn fun_decl_visibility(options: &[FunOption]) -> ParsedDeclVisibility {
 }
 
 pub fn type_decl_visibility(options: &[TypeOption]) -> ParsedDeclVisibility {
+    // Hidden wins over export, matching `fun_decl_visibility`.
     if options
+        .iter()
+        .any(|option| matches!(option, TypeOption::Hidden))
+    {
+        ParsedDeclVisibility::Hidden
+    } else if options
         .iter()
         .any(|option| matches!(option, TypeOption::Export))
     {
@@ -336,4 +351,16 @@ pub fn use_decl_visibility(options: &[UseOption]) -> ParsedDeclVisibility {
     } else {
         ParsedDeclVisibility::Normal
     }
+}
+
+/// The parts of a joined generic bound (`a + b + c`) that name a declared
+/// standard rather than a compiler-owned capability. The parts share one syntax
+/// id, so a bound carries at most one: the resolver keys the standard reference
+/// by that id and a second part would overwrite the first.
+pub fn declared_standard_parts_of_bound(name: &str) -> Vec<&str> {
+    name.split('+')
+        .filter(|part| {
+            !is_compiler_owned_generic_constraint(part.split('[').next().unwrap_or(part))
+        })
+        .collect()
 }

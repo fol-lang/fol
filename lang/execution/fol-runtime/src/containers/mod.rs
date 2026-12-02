@@ -3,6 +3,8 @@
 use crate::{
     error::{RuntimeError, RuntimeErrorKind},
     memo::{FolMap, FolSeq, FolSet, FolVec},
+    portable_index::{checked_index, slice_bound as normalize_slice_bound},
+    shell::FolOption,
     value::FolInt,
 };
 use std::fmt::Display;
@@ -13,41 +15,13 @@ use std::fmt::Display;
 /// rely on stable fixed-size layout without an extra wrapper type.
 pub type FolArray<T, const N: usize> = [T; N];
 
-fn normalize_slice_bound(bound: FolInt, len: usize) -> usize {
-    if bound < 0 {
-        let adjusted = len as FolInt + bound;
-        if adjusted < 0 {
-            0
-        } else {
-            adjusted as usize
-        }
-    } else {
-        let b = bound as usize;
-        if b > len {
-            len
-        } else {
-            b
-        }
-    }
-}
-
 fn normalize_index(index: FolInt, len: usize) -> Result<usize, RuntimeError> {
-    if index < 0 {
-        return Err(RuntimeError::new(
+    checked_index(index, len).ok_or_else(|| {
+        RuntimeError::new(
             RuntimeErrorKind::InvalidInput,
             format!("index out of bounds: the len is {len} but the index is {index}"),
-        ));
-    }
-
-    let index = index as usize;
-    if index >= len {
-        return Err(RuntimeError::new(
-            RuntimeErrorKind::InvalidInput,
-            format!("index out of bounds: the len is {len} but the index is {index}"),
-        ));
-    }
-
-    Ok(index)
+        )
+    })
 }
 
 pub fn index_array<T, const N: usize>(
@@ -61,6 +35,152 @@ pub fn index_array<T, const N: usize>(
 pub fn index_vec<T>(values: &FolVec<T>, index: FolInt) -> Result<&T, RuntimeError> {
     let index = normalize_index(index, values.len())?;
     Ok(&values.as_slice()[index])
+}
+
+/// Replace one element of a fixed array in place. Bounds behaviour is the
+/// reader's, by construction -- both go through `normalize_index`, so a bad
+/// write faults with exactly the message a bad read would.
+pub fn store_array<T, const N: usize>(
+    values: &mut FolArray<T, N>,
+    index: FolInt,
+    value: T,
+) -> Result<(), RuntimeError> {
+    let index = normalize_index(index, values.len())?;
+    values[index] = value;
+    Ok(())
+}
+
+/// Replace one element of a vector in place. See `store_array`.
+pub fn store_vec<T>(values: &mut FolVec<T>, index: FolInt, value: T) -> Result<(), RuntimeError> {
+    let index = normalize_index(index, values.len())?;
+    values.as_mut_slice()[index] = value;
+    Ok(())
+}
+
+/// Append one element to a vector. Growth is allocation, so these helpers are
+/// re-exported from `memo` upward and never from `core`, which keeps fixed
+/// arrays and no allocator.
+pub fn push_vec<T>(values: &mut FolVec<T>, value: T) {
+    values.push(value);
+}
+
+/// Remove and return the last element. Empty is `nil`, not a fault: emptiness is
+/// an ordinary state a caller tests for, unlike a bad index.
+pub fn pop_vec<T>(values: &mut FolVec<T>) -> FolOption<T> {
+    values.pop().map_or(FolOption::Nil, FolOption::Some)
+}
+
+/// Insert before `index`, shifting the tail right. `index == len` appends, which
+/// is why this does not go through `normalize_index` -- that helper rejects
+/// `len`, correctly, for reads and replacements.
+pub fn insert_vec<T>(values: &mut FolVec<T>, index: FolInt, value: T) -> Result<(), RuntimeError> {
+    let len = values.len();
+    if index < 0 || index as usize > len {
+        return Err(RuntimeError::new(
+            RuntimeErrorKind::InvalidInput,
+            format!("insert index out of bounds: the len is {len} but the index is {index}"),
+        ));
+    }
+    values.insert_at(index as usize, value);
+    Ok(())
+}
+
+/// Remove the element at `index`, shifting the tail left. Bounds behaviour is
+/// the reader's, by construction.
+pub fn remove_vec<T>(values: &mut FolVec<T>, index: FolInt) -> Result<T, RuntimeError> {
+    let index = normalize_index(index, values.len())?;
+    Ok(values.remove_at(index))
+}
+
+/// Drop every element.
+pub fn clear_vec<T>(values: &mut FolVec<T>) {
+    values.clear();
+}
+
+/// Shorten to at most `count` elements. A `count` at or above the current length
+/// is a no-op rather than a fault, matching the shrink-only intent.
+pub fn truncate_vec<T>(values: &mut FolVec<T>, count: FolInt) -> Result<(), RuntimeError> {
+    if count < 0 {
+        return Err(RuntimeError::new(
+            RuntimeErrorKind::InvalidInput,
+            format!("truncate count cannot be negative: {count}"),
+        ));
+    }
+    values.truncate(count as usize);
+    Ok(())
+}
+
+/// Sort in place. The bound is `PartialOrd`, not `Ord`, deliberately: `flt` is
+/// `f64`, which is not `Ord` in Rust, and requiring `Ord` would let a
+/// `vec[flt]` typecheck and then fail in rustc. Incomparable pairs (only NaN)
+/// compare equal, which keeps the sort total and terminating.
+pub fn sort_vec<T: PartialOrd>(values: &mut FolVec<T>) {
+    values
+        .as_mut_slice()
+        .sort_by(|left, right| left.partial_cmp(right).unwrap_or(std::cmp::Ordering::Equal));
+}
+
+/// Exchange two elements without moving either through FOL, which is what makes
+/// an in-place sort expressible for a move-only element type.
+pub fn swap_vec<T>(
+    values: &mut FolVec<T>,
+    left: FolInt,
+    right: FolInt,
+) -> Result<(), RuntimeError> {
+    let len = values.len();
+    let left = normalize_index(left, len)?;
+    let right = normalize_index(right, len)?;
+    values.as_mut_slice().swap(left, right);
+    Ok(())
+}
+
+/// Reserve capacity ahead of a known-size `push` loop. A hint only: a negative
+/// or excessive count is clamped rather than faulting, since reserving is never
+/// semantically required.
+pub fn reserve_vec<T>(values: &mut FolVec<T>, additional: FolInt) {
+    if additional > 0 {
+        values.reserve(additional as usize);
+    }
+}
+
+/// Insert or replace, handing back whatever the key displaced.
+pub fn insert_map<K: Ord, V>(values: &mut FolMap<K, V>, key: K, value: V) -> FolOption<V> {
+    values
+        .insert(key, value)
+        .map_or(FolOption::Nil, FolOption::Some)
+}
+
+/// Read by key. Absent is `nil`, not a fault -- unlike `lookup_map`, which backs
+/// the indexing surface and must fault to keep `m[k]` a value expression.
+pub fn get_map<K: Ord, V: Clone>(values: &FolMap<K, V>, key: &K) -> FolOption<V> {
+    values
+        .get(key)
+        .cloned()
+        .map_or(FolOption::Nil, FolOption::Some)
+}
+
+/// Remove by key, handing back the removed value.
+pub fn remove_map<K: Ord, V>(values: &mut FolMap<K, V>, key: &K) -> FolOption<V> {
+    values.remove(key).map_or(FolOption::Nil, FolOption::Some)
+}
+
+pub fn contains_map<K: Ord, V>(values: &FolMap<K, V>, key: &K) -> bool {
+    values.contains_key(key)
+}
+
+pub fn clear_map<K: Ord, V>(values: &mut FolMap<K, V>) {
+    values.clear();
+}
+
+/// Every key, in the map's own order. `FolMap` is a `BTreeMap`, so this is
+/// sorted, and callers may rely on that.
+pub fn keys_map<K: Ord + Clone, V>(values: &FolMap<K, V>) -> FolVec<K> {
+    FolVec::from_items(values.as_map().keys().cloned().collect())
+}
+
+/// Every value, in key order. Pairs with `keys_map` positionally.
+pub fn values_map<K: Ord, V: Clone>(values: &FolMap<K, V>) -> FolVec<V> {
+    FolVec::from_items(values.as_map().values().cloned().collect())
 }
 
 pub fn index_seq<T>(values: &FolSeq<T>, index: FolInt) -> Result<&T, RuntimeError> {
@@ -166,7 +286,7 @@ pub fn module_name() -> &'static str {
 mod tests {
     use super::{
         index_array, index_seq, index_set, index_vec, lookup_map, render_array, render_map,
-        render_seq, render_set, render_vec, slice_seq, slice_vec, FolArray,
+        render_seq, render_set, render_vec, slice_seq, slice_vec, store_array, store_vec, FolArray,
     };
     use crate::error::RuntimeErrorKind;
     use crate::memo::{FolMap, FolSeq, FolSet, FolVec};
@@ -241,6 +361,31 @@ mod tests {
         assert_eq!(
             failure.message(),
             "index out of bounds: the len is 3 but the index is -1"
+        );
+    }
+
+    #[test]
+    fn store_helpers_replace_elements_and_fault_exactly_like_reads() {
+        let mut array: FolArray<i64, 3> = [10, 20, 30];
+        let mut vector = FolVec::from_items(vec![10, 20, 30]);
+
+        assert_eq!(store_array(&mut array, 1, 99), Ok(()));
+        assert_eq!(index_array(&array, 1), Ok(&99));
+        assert_eq!(store_vec(&mut vector, 2, 77), Ok(()));
+        assert_eq!(index_vec(&vector, 2), Ok(&77));
+
+        // A bad write must be indistinguishable from a bad read: same kind,
+        // same message, for both the past-the-end and the negative case.
+        for index in [3, -1] {
+            let write = store_array(&mut array, index, 0).expect_err("out of bounds");
+            let read = index_array(&array, index).expect_err("out of bounds");
+            assert_eq!(write.kind(), RuntimeErrorKind::InvalidInput);
+            assert_eq!(write.message(), read.message());
+        }
+        let write = store_vec(&mut vector, 3, 0).expect_err("out of bounds");
+        assert_eq!(
+            write.message(),
+            "index out of bounds: the len is 3 but the index is 3"
         );
     }
 

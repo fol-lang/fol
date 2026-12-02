@@ -1,0 +1,10 @@
+// expect: V1004
+// A false query over a relation literal: nothing in the table leads from 3
+// back to 1, and `evl` cannot prove a tuple the closed world leaves out.
+
+log reach(edges: rel[int, int]; a, b: int) = {
+    base => edges(a, b);
+    step => exi m: int, edges(a, m) and reach(edges, m, b);
+};
+
+thm back: reach({ { 1, 2 }, { 2, 3 } }, 3, 1) = prf { evl; };

@@ -1,0 +1,43 @@
+// expect: check
+// A generic type claims a lawful standard. `Box(T)` takes `size` from a
+// generic receiver routine and proves the law `floor` once for every `T`,
+// with a receiver theorem over `Box[T]`; the law `above` is proved by its
+// default proof, also for every `T`. The kernel checks both certificates,
+// `Box::sized::floor` and `Box::sized::above`, against the laws at `Box[T]`.
+// The instances the program uses, `Box[int]` and `Box[str]`, each get their
+// certificates and their instance of `sized`.
+
+std sized: pro = {
+    fun size(): int;
+    thm floor: self.size() >= 0;
+    thm above: self.size() > -1 = prf {
+        unf size;
+        lia;
+    };
+};
+
+typ Box(T)(sized): rec = {
+    var item: T;
+    var count: int;
+};
+
+fun (Box[T])size(T)(): int = {
+    if (self.count < 0) {
+        return 0;
+    } else {
+    };
+    return self.count;
+};
+
+thm (Box[T])floor(T)(): self.size() >= 0 = prf {
+    unf size;
+    lia;
+};
+
+fun measure(X: sized)(thing: X): int = {
+    return thing.size();
+};
+
+fun total(a: Box[int], b: Box[str]): int = {
+    return measure(a) + measure(b);
+};

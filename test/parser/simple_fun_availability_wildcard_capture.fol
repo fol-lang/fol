@@ -1,3 +1,0 @@
-fun capture(values: axi[int, int]): bol = {
-    return values:[* => Y, 5];
-};

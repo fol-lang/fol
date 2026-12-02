@@ -53,6 +53,8 @@ pub struct LspServerInfo {
 pub struct LspTextDocumentSyncOptions {
     pub open_close: bool,
     pub change: u8,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -91,6 +93,50 @@ pub struct LspServerCapabilities {
     pub selection_range_provider: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inlay_hint_provider: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub experimental: Option<LspExperimentalCapabilities>,
+}
+
+/// Server requests outside the LSP specification.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LspExperimentalCapabilities {
+    /// `fol/goals`: the proof goals at a position inside a theorem.
+    #[serde(default)]
+    pub fol_goals: bool,
+}
+
+/// `fol/goals` parameters.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct LspProofGoalsParams {
+    pub text_document: LspTextDocumentIdentifier,
+    pub position: LspPosition,
+}
+
+/// One hypothesis line of a proof goal: names that share a type, and the type.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LspProofHypothesis {
+    pub names: String,
+    #[serde(rename = "type")]
+    pub ty: String,
+}
+
+/// One open proof goal.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LspProofGoal {
+    pub hypotheses: Vec<LspProofHypothesis>,
+    pub target: String,
+}
+
+/// The `fol/goals` result: the goals before the tactic at the position.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct LspProofGoals {
+    /// The theorem's full FOL path.
+    pub theorem: String,
+    pub goals: Vec<LspProofGoal>,
+    /// The goals as `fol tool proof goals` prints them.
+    pub rendered: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -182,7 +228,17 @@ pub struct LspDidChangeTextDocumentParams {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct LspDidCloseTextDocumentParams {
-    pub text_document: LspVersionedTextDocumentIdentifier,
+    pub text_document: LspTextDocumentIdentifier,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct LspWatchedFilesParams {
+    pub(super) changes: Vec<LspWatchedFile>,
+}
+
+#[derive(Debug, Deserialize)]
+pub(super) struct LspWatchedFile {
+    pub(super) uri: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]

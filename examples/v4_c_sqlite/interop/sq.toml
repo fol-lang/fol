@@ -1,0 +1,92 @@
+version = 1
+
+# SQLite hands out its connection as `typedef struct sqlite3 sqlite3;`, the
+# opaque-handle idiom. The domain is what makes it a FOL type rather than an
+# address, so the destroy can only ever be handed one of its own.
+[handle.sqlite3]
+destroy = "sqlite3_close"
+
+# `sqlite3_open` returns a status and writes the handle through `sqlite3 **`.
+# The status convention already has to name its out parameter, so that is where
+# the handle is taken from -- a second key saying the same thing would be a
+# second thing that can disagree with the first.
+[routine.sqlite3_open]
+error = "status"
+status_ok = [0]
+status_error = [1]
+out = "ppDb"
+string = ["filename"]
+handle = "sqlite3"
+handle_role = "produces"
+
+[routine.sqlite3_total_changes]
+error = "infallible"
+handle = "sqlite3"
+handle_role = "borrows"
+
+[routine.sqlite3_close]
+error = "infallible"
+handle = "sqlite3"
+handle_role = "consumes"
+
+# A statement is a second domain, prepared *from* a connection. The connection
+# is lent, not given -- `handle_borrows` is what says so, and it is why the
+# routine can name two domains without either being chosen by position.
+#
+# `pzTail` is where SQLite would report the unused tail of the SQL. Its own
+# documentation says to pass NULL when there is none, and there is none here:
+# one statement, one string. FOL never sees the slot.
+[handle.sqlite3_stmt]
+destroy = "sqlite3_finalize"
+
+[routine.sqlite3_prepare_v2]
+error = "status"
+status_ok = [0]
+status_error = [1]
+out = "ppStmt"
+string = ["zSql"]
+handle = "sqlite3_stmt"
+handle_role = "produces"
+handle_borrows = ["db"]
+pass_null = ["pzTail"]
+
+[routine.sqlite3_step]
+error = "infallible"
+handle = "sqlite3_stmt"
+handle_role = "borrows"
+
+[routine.sqlite3_column_int]
+error = "infallible"
+handle = "sqlite3_stmt"
+handle_role = "borrows"
+
+[routine.sqlite3_finalize]
+error = "infallible"
+handle = "sqlite3_stmt"
+handle_role = "consumes"
+
+# A returned `const char *`. SQLite documents this memory as its own, valid
+# only until the next call on the connection -- so FOL is handed a copy and
+# the question of how long the address lives never reaches it. The same key
+# covers `sqlite3_libversion`, whose string is static: copying makes the two
+# lifetimes indistinguishable, which is the point.
+[routine.sqlite3_errmsg]
+error = "infallible"
+string_result = true
+handle = "sqlite3"
+handle_role = "borrows"
+
+[routine.sqlite3_libversion]
+error = "infallible"
+string_result = true
+
+# A hook SQLite keeps and invokes from later calls -- here from every step of
+# a statement. Its parameters are unnamed in the header, so the overlay names
+# them by position: the connection keeps the closure, and `arg3` is the
+# `void *` SQLite hands back on every invocation, which is how it is found.
+[routine.sqlite3_progress_handler]
+error = "infallible"
+handle_borrows = ["arg0"]
+callback = "arg2"
+callback_context = "arg3"
+callback_kept_by = "arg0"

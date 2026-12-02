@@ -26,6 +26,6 @@ fun[] call_binding_paths(): int = {
     return free_named_default + free_named_unpack + method_named_unpack;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     return .echo(call_binding_paths());
 };

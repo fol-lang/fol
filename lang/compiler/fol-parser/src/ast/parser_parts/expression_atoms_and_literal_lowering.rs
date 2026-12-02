@@ -122,6 +122,17 @@ impl AstParser {
         Ok(())
     }
 
+    /// Keywords the lexer reserves for proofs, which no statement accepts yet.
+    pub(super) fn is_reserved_keyword(key: &KEYWORD) -> bool {
+        matches!(
+            key,
+            KEYWORD::Keyword(BUILDIN::Thm)
+                | KEYWORD::Keyword(BUILDIN::Prf)
+                | KEYWORD::Keyword(BUILDIN::All)
+                | KEYWORD::Keyword(BUILDIN::Exi)
+        )
+    }
+
     pub(super) fn token_can_be_logical_name(key: &KEYWORD) -> bool {
         key.is_ident()
             || matches!(
@@ -376,6 +387,40 @@ impl AstParser {
         }
     }
 
+    /// Whether the token after the current one continues a binary expression.
+    ///
+    /// The block parsers' last resort consumes exactly ONE token, so an
+    /// operator sitting after a bare name would be skipped and its right side
+    /// read as a separate statement. Asking this first keeps that cheap path
+    /// for genuinely lone names -- including the half-typed lines an editor
+    /// sends -- while routing real expressions to the expression parser.
+    pub(super) fn statement_continues_with_operator(
+        &self,
+        tokens: &fol_lexer::lexer::stage3::Elements,
+    ) -> bool {
+        let mut offset = 1usize;
+        while let Ok(next) = tokens.peek(offset, false) {
+            let key = next.key();
+            if key.is_void() && !key.is_eof() {
+                offset += 1;
+                continue;
+            }
+            return key.is_operator()
+                || matches!(
+                    key,
+                    KEYWORD::Symbol(SYMBOL::Plus)
+                        | KEYWORD::Symbol(SYMBOL::Minus)
+                        | KEYWORD::Symbol(SYMBOL::Star)
+                        | KEYWORD::Symbol(SYMBOL::Root)
+                        | KEYWORD::Symbol(SYMBOL::Percent)
+                        | KEYWORD::Symbol(SYMBOL::Carret)
+                        | KEYWORD::Symbol(SYMBOL::AngleO)
+                        | KEYWORD::Symbol(SYMBOL::AngleC)
+                );
+        }
+        false
+    }
+
     pub(super) fn consume_optional_semicolon(
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,
@@ -444,11 +489,11 @@ impl AstParser {
             .strip_prefix("0x")
             .or_else(|| normalized.strip_prefix("0X"))
         {
-            if let Ok(int_val) = i64::from_str_radix(hex, 16) {
+            if let Ok(int_val) = u128::from_str_radix(hex, 16) {
                 return Ok(AstNode::Literal(Literal::Integer(int_val)));
             }
             return Err(numeric_error(format!(
-                "Hexadecimal literal '{}' is out of range for current parser literal lowering",
+                "Hexadecimal literal '{}' is larger than the widest integer type, u128, holds",
                 value
             )));
         }
@@ -457,11 +502,11 @@ impl AstParser {
             .strip_prefix("0o")
             .or_else(|| normalized.strip_prefix("0O"))
         {
-            if let Ok(int_val) = i64::from_str_radix(octal, 8) {
+            if let Ok(int_val) = u128::from_str_radix(octal, 8) {
                 return Ok(AstNode::Literal(Literal::Integer(int_val)));
             }
             return Err(numeric_error(format!(
-                "Octal literal '{}' is out of range for current parser literal lowering",
+                "Octal literal '{}' is larger than the widest integer type, u128, holds",
                 value
             )));
         }
@@ -470,16 +515,16 @@ impl AstParser {
             .strip_prefix("0b")
             .or_else(|| normalized.strip_prefix("0B"))
         {
-            if let Ok(int_val) = i64::from_str_radix(binary, 2) {
+            if let Ok(int_val) = u128::from_str_radix(binary, 2) {
                 return Ok(AstNode::Literal(Literal::Integer(int_val)));
             }
             return Err(numeric_error(format!(
-                "Binary literal '{}' is out of range for current parser literal lowering",
+                "Binary literal '{}' is larger than the widest integer type, u128, holds",
                 value
             )));
         }
 
-        if let Ok(int_val) = normalized.parse::<i64>() {
+        if let Ok(int_val) = normalized.parse::<u128>() {
             return Ok(AstNode::Literal(Literal::Integer(int_val)));
         }
 
@@ -492,7 +537,7 @@ impl AstParser {
             && !normalized.contains('E');
         if decimal_looks_integral {
             return Err(numeric_error(format!(
-                "Decimal literal '{}' is out of range for current parser literal lowering",
+                "Decimal literal '{}' is larger than the widest integer type, u128, holds",
                 value
             )));
         }
@@ -507,7 +552,7 @@ impl AstParser {
             .is_some_and(|ch| ch.is_ascii_digit())
         {
             return Err(numeric_error(format!(
-                "Decimal literal '{}' is out of range for current parser literal lowering",
+                "Decimal literal '{}' is not a valid number",
                 value
             )));
         }

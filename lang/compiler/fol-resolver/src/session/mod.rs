@@ -15,6 +15,12 @@ mod tests;
 pub struct ResolverConfig {
     pub std_root: Option<String>,
     pub package_store_root: Option<String>,
+    /// Checked C imports whose namespaces this program may reach.
+    ///
+    /// Loaded from `.folabi.json` manifests before resolution, so a `pkg`
+    /// import naming one of these aliases resolves to a synthesized namespace
+    /// rather than being looked up in the package store.
+    pub c_imports: Vec<fol_abi::ImportedInterface>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -45,6 +51,9 @@ pub struct ResolverSession {
     package_session: PackageSession,
     loaded_packages: BTreeMap<PackageIdentity, LoadedPackage>,
     pub(crate) loading_stack: Vec<PackageIdentity>,
+    /// Nesting depth of ghost and proof declarations being traversed; the
+    /// ghost-only built-in type names resolve only inside them.
+    pub(crate) ghost_depth: usize,
 }
 
 impl ResolverSession {
@@ -62,6 +71,7 @@ impl ResolverSession {
             config,
             loaded_packages: BTreeMap::new(),
             loading_stack: Vec::new(),
+            ghost_depth: 0,
         }
     }
 
@@ -143,6 +153,18 @@ impl ResolverSession {
             )]);
         }
         crate::inject::inject_build_stdlib_types(&mut program);
+        // Foreign namespaces must exist before imports resolve, or a `pkg`
+        // import naming one would be searched for in the package store.
+        // A package is named after its directory, so a directory named like an
+        // import's alias would collide with it. The import wins that name --
+        // the collision is an accident of where the source lives, and the
+        // author who wrote `use alias: pkg = {"alias"}` meant the import.
+        // Only into the package that declares them: a dependency resolved
+        // with them would gain a namespace it never imported, and std's own
+        // `path` module collided with a C import aliased `path`.
+        if self.loading_stack.len() <= 1 {
+            crate::c_import::inject_c_import_namespaces(&mut program, &self.config.c_imports);
+        }
         let collected = collect::collect_top_level_symbols(&mut program)
             .and_then(|_| imports::resolve_import_targets(self, &mut program))
             .and_then(|_| traverse::collect_routine_scopes(self, &mut program));

@@ -110,7 +110,7 @@ pub(crate) fn bind_lowered_call_arguments<'a>(
                 let Some(index) = variadic_index else {
                     return Err(LoweringError::with_kind(
                         LoweringErrorKind::InvalidInput,
-                        "call-site unpack is only supported for variadic calls in V1",
+                        "call-site unpack is only supported for variadic calls",
                     ));
                 };
                 if index + 1 != param_names.len()
@@ -119,7 +119,7 @@ pub(crate) fn bind_lowered_call_arguments<'a>(
                 {
                     return Err(LoweringError::with_kind(
                         LoweringErrorKind::InvalidInput,
-                        "call-site unpack cannot be combined with other variadic arguments in V1",
+                        "call-site unpack cannot be combined with other variadic arguments",
                     ));
                 }
                 ordered_args[index] = Some(arg);
@@ -253,6 +253,18 @@ pub(crate) fn lower_default_call_argument(
     )
 }
 
+/// The lowered type typecheck gave this expression, if it kept one.
+fn checked_operand_lowered_type(
+    typed_package: &fol_typecheck::TypedPackage,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    node: &AstNode,
+) -> Option<LoweredTypeId> {
+    node.syntax_id()
+        .and_then(|syntax_id| typed_package.program.typed_node(syntax_id))
+        .and_then(|node| node.inferred_type)
+        .and_then(|checked| checked_type_map.get(&checked).copied())
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn lower_dot_intrinsic_call(
     typed_package: &fol_typecheck::TypedPackage,
@@ -311,6 +323,16 @@ pub(crate) fn lower_dot_intrinsic_call(
                 format!("dot intrinsic '.{name}(...)' selected unregistered intrinsic id {intrinsic_id:?}"),
             )
         })?;
+    // `.narrow(...)` reports the values that do not fit, so its result local
+    // carries a recoverable error exactly as a fallible call's does. Every
+    // other hook always produces a value.
+    let hook_error_type = if canonical_name == "narrow" {
+        checked_type_map
+            .get(&typed_package.program.builtin_types().int)
+            .copied()
+    } else {
+        None
+    };
     if matches!(
         lowering_mode,
         Some(fol_intrinsics::IntrinsicLoweringMode::DedicatedIr)
@@ -353,10 +375,105 @@ pub(crate) fn lower_dot_intrinsic_call(
             recoverable_error_type: None,
         });
     }
+    if matches!(
+        lowering_mode,
+        Some(fol_intrinsics::IntrinsicLoweringMode::DedicatedIr)
+    ) && matches!(canonical_name, "type_name" | "size_of")
+    {
+        let [operand] = args else {
+            return Err(LoweringError::with_kind(
+                LoweringErrorKind::InvalidInput,
+                format!("dot intrinsic '.{name}(...)' expected exactly 1 operand"),
+            ));
+        };
+        // Introspection observes the operand's type, never its value, so it
+        // must not route through LoadLocal and move a move-only operand out.
+        let operand = direct_local_identifier_value(typed_package, cursor, operand).map_or_else(
+            || {
+                lower_expression(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    source_unit_id,
+                    scope_id,
+                    operand,
+                )
+            },
+            Ok,
+        )?;
+        let result_local = cursor.allocate_local(result_type, None);
+        let kind = if canonical_name == "type_name" {
+            LoweredInstrKind::TypeNameOf {
+                operand: operand.local_id,
+            }
+        } else {
+            LoweredInstrKind::SizeOfValue {
+                operand: operand.local_id,
+            }
+        };
+        cursor.push_instr(Some(result_local), kind)?;
+        return Ok(LoweredValue {
+            local_id: result_local,
+            type_id: result_type,
+            recoverable_error_type: None,
+        });
+    }
+    // A two-operand comparison narrows an entry-variant read to the value it
+    // carries, exactly as the `==` operator does. Typecheck already agreed to
+    // the call; without the same narrowing here the operand lowers as the
+    // entry and the emitted Rust compares an enum against an int.
+    let comparison_expectations: [Option<LoweredTypeId>; 2] = match args {
+        [left, right] if canonical_name != "len" => {
+            let left_variant = super::expressions::is_entry_variant_access(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                left,
+            );
+            let right_variant = super::expressions::is_entry_variant_access(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                right,
+            );
+            match (left_variant, right_variant) {
+                (true, false) => [
+                    checked_operand_lowered_type(typed_package, checked_type_map, right),
+                    None,
+                ],
+                (false, true) => [
+                    None,
+                    checked_operand_lowered_type(typed_package, checked_type_map, left),
+                ],
+                _ => [None, None],
+            }
+        }
+        _ => [None, None],
+    };
+    let strings_observed = match canonical_name {
+        "str_byte" | "str_sub" => 1,
+        "str_find_from" => 2,
+        _ => 0,
+    };
     let lowered_args = args
         .iter()
-        .map(|arg| {
-            lower_expression(
+        .enumerate()
+        .map(|(index, arg)| {
+            if index < strings_observed
+                && args[index + 1..]
+                    .iter()
+                    .all(|node| matches!(node, AstNode::Literal(_) | AstNode::Identifier { .. }))
+            {
+                if let Some(value) = direct_local_identifier_value(typed_package, cursor, arg) {
+                    return Ok(value);
+                }
+            }
+            lower_expression_expected(
                 typed_package,
                 type_table,
                 checked_type_map,
@@ -365,6 +482,21 @@ pub(crate) fn lower_dot_intrinsic_call(
                 cursor,
                 source_unit_id,
                 scope_id,
+                // The parameter type typecheck recorded on this call node. A
+                // literal argument was shaped by it during checking, so lowering
+                // has to emit it in that shape too — otherwise `"a"` for a `str`
+                // parameter reaches rustc as a `char`. The comparison narrowing
+                // still wins where it applies.
+                comparison_expectations
+                    .get(index)
+                    .copied()
+                    .flatten()
+                    .or_else(|| {
+                        typed_node
+                            .intrinsic_param_types
+                            .get(index)
+                            .and_then(|checked| checked_type_map.get(checked).copied())
+                    }),
                 arg,
             )
         })
@@ -387,6 +519,7 @@ pub(crate) fn lower_dot_intrinsic_call(
                 LoweredInstrKind::RuntimeHook {
                     intrinsic: intrinsic_id,
                     args: vec![operand.local_id],
+                    error_type: None,
                 },
             )?;
             return Ok(*operand);
@@ -395,6 +528,7 @@ pub(crate) fn lower_dot_intrinsic_call(
         Some(fol_intrinsics::IntrinsicLoweringMode::RuntimeHook) => LoweredInstrKind::RuntimeHook {
             intrinsic: intrinsic_id,
             args: lowered_args.iter().map(|value| value.local_id).collect(),
+            error_type: hook_error_type,
         },
         _ => LoweredInstrKind::IntrinsicCall {
             intrinsic: intrinsic_id,
@@ -406,7 +540,7 @@ pub(crate) fn lower_dot_intrinsic_call(
     Ok(LoweredValue {
         local_id: result_local,
         type_id: result_type,
-        recoverable_error_type: None,
+        recoverable_error_type: hook_error_type,
     })
 }
 
@@ -438,7 +572,7 @@ pub(crate) fn lower_pipe_or_expression(
     if observed_left.recoverable_error_type.is_none() {
         return Err(LoweringError::with_kind(
             LoweringErrorKind::InvalidInput,
-            "'||' lowering requires a recoverable expression on the left in V1",
+            "'||' lowering requires a recoverable expression on the left",
         ));
     }
     let bool_type = checked_type_map
@@ -586,10 +720,7 @@ fn lower_pipe_or_fallback(
                 _ => {
                     return Err(LoweringError::with_kind(
                         LoweringErrorKind::InvalidInput,
-                        format!(
-                            "report expects exactly 1 value in lowered V1 bodies, got {}",
-                            args.len()
-                        ),
+                        format!("report expects exactly 1 value, got {}", args.len()),
                     ))
                 }
             };
@@ -608,7 +739,7 @@ fn lower_pipe_or_fallback(
             let entry = select_intrinsic(IntrinsicSurface::KeywordCall, "panic").map_err(|_| {
                 LoweringError::with_kind(
                     LoweringErrorKind::InvalidInput,
-                    "panic should remain a keyword intrinsic in lowered V1",
+                    "panic should remain a keyword intrinsic",
                 )
             })?;
             lower_keyword_intrinsic_statement(
@@ -674,10 +805,7 @@ pub(crate) fn lower_check_call(
     let [operand] = args else {
         return Err(LoweringError::with_kind(
             LoweringErrorKind::InvalidInput,
-            format!(
-                "check expects exactly 1 value in lowered V1, got {}",
-                args.len()
-            ),
+            format!("check expects exactly 1 value, got {}", args.len()),
         ));
     };
     let observed = lower_expression_observed(
@@ -695,7 +823,7 @@ pub(crate) fn lower_check_call(
     if observed.recoverable_error_type.is_none() {
         return Err(LoweringError::with_kind(
             LoweringErrorKind::InvalidInput,
-            "check lowering requires a recoverable routine result operand in V1",
+            "check lowering requires a recoverable routine result operand",
         ));
     }
     let bool_type = checked_type_map
@@ -750,7 +878,7 @@ pub(crate) fn lower_keyword_intrinsic_expression(
         ),
         "panic" => Err(LoweringError::with_kind(
             LoweringErrorKind::InvalidInput,
-            "panic lowering requires a statement or control-flow context in V1",
+            "panic lowering requires a statement or control-flow context",
         )),
         other => Err(LoweringError::with_kind(
             LoweringErrorKind::InvalidInput,
@@ -785,6 +913,37 @@ pub(crate) fn lower_keyword_intrinsic_statement(
                 source_unit_id,
                 scope_id,
                 args,
+            )?;
+            Ok(None)
+        }
+        // Not a terminator: the hook returns when the condition holds, so the
+        // instruction is pushed for its effect and no value is produced.
+        "assert" => {
+            let mut lowered = Vec::with_capacity(args.len());
+            for arg in args {
+                lowered.push(
+                    lower_expression_expected(
+                        typed_package,
+                        type_table,
+                        checked_type_map,
+                        current_identity,
+                        decl_index,
+                        cursor,
+                        source_unit_id,
+                        scope_id,
+                        None,
+                        arg,
+                    )?
+                    .local_id,
+                );
+            }
+            cursor.push_instr(
+                None,
+                LoweredInstrKind::RuntimeHook {
+                    intrinsic: entry.id,
+                    args: lowered,
+                    error_type: None,
+                },
             )?;
             Ok(None)
         }
@@ -841,10 +1000,7 @@ fn lower_keyword_panic_terminator(
         _ => {
             return Err(LoweringError::with_kind(
                 LoweringErrorKind::InvalidInput,
-                format!(
-                    "panic expects at most 1 value in lowered V1, got {}",
-                    args.len()
-                ),
+                format!("panic expects at most 1 value, got {}", args.len()),
             ))
         }
     };
@@ -876,6 +1032,21 @@ pub(crate) fn lower_function_call(
     args: &[AstNode],
 ) -> Result<LoweredValue, LoweringError> {
     let resolved_symbol = resolve_reference_symbol(typed_package, syntax_id, kind, display_name)?;
+    if let Some(query) = syntax_id.and_then(|id| typed_package.program.logic_query(id)) {
+        return lower_query(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            resolved_symbol,
+            query,
+            args,
+        );
+    }
     let (owning_identity, owning_symbol_id) = canonical_symbol_key(
         current_identity,
         resolved_symbol.mounted_from.as_ref(),
@@ -966,6 +1137,39 @@ pub(crate) fn lower_function_call(
                     }
                 };
             }
+        }
+        // An imported C routine has no lowered definition by construction:
+        // the body is in the provider, not in this workspace.
+        if let Some(binding) = typed_package
+            .program
+            .resolved()
+            .foreign_routine(resolved_symbol.id)
+            .cloned()
+        {
+            return lower_foreign_call(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                syntax_id,
+                kind,
+                display_name,
+                args,
+                &binding,
+            )?
+            // Expression position needs a value. A `void` provider reaching
+            // here was used where its result is read, which typecheck already
+            // refuses; the message names the routine rather than the shape.
+            .ok_or_else(|| {
+                LoweringError::with_kind(
+                    LoweringErrorKind::Unsupported,
+                    format!("imported routine '{display_name}' returns no value"),
+                )
+            });
         }
         return Err(LoweringError::with_kind(
             LoweringErrorKind::InvalidInput,
@@ -1128,15 +1332,6 @@ pub(crate) fn lower_spawn_call(
         ..
     }
     | AstNode::AnonymousPro {
-        syntax_id,
-        captures,
-        params,
-        return_type,
-        error_type,
-        body,
-        ..
-    }
-    | AstNode::AnonymousLog {
         syntax_id,
         captures,
         params,
@@ -1621,6 +1816,32 @@ pub(crate) fn lower_statement_free_call(
         resolved_symbol.id,
     );
     let Some(callee) = decl_index.routine_id_for_symbol(&owning_identity, owning_symbol_id) else {
+        // A foreign routine has no FOL declaration to find. Statement position
+        // reaches here for the calls whose result is nothing -- a destroy, for
+        // instance -- which is exactly the shape a handle domain needs.
+        if let Some(binding) = typed_package
+            .program
+            .resolved()
+            .foreign_routine(resolved_symbol.id)
+            .cloned()
+        {
+            return lower_foreign_call(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                syntax_id,
+                kind,
+                display_name,
+                args,
+                &binding,
+            )
+            .map(|_| None);
+        }
         return Err(LoweringError::with_kind(
             LoweringErrorKind::InvalidInput,
             format!("call target '{display_name}' does not map to a lowered routine definition"),
@@ -1767,9 +1988,7 @@ pub(crate) fn resolve_reference_type_id(
     let reference = typed_package
         .program
         .resolved()
-        .references
-        .iter()
-        .find(|reference| reference.syntax_id == Some(syntax_id) && reference.kind == kind)?;
+        .reference_at(syntax_id, kind)?;
     let checked_type = reference_type_id(typed_package, reference.id)?;
     checked_type_map.get(&checked_type).copied()
 }
@@ -1782,6 +2001,211 @@ pub(crate) fn reference_type_id(
         .program
         .typed_reference(reference_id)?
         .resolved_type
+}
+
+/// Lower a call into an imported C provider.
+///
+/// Separate from `lower_function_call`'s main path because a foreign routine
+/// has no `LoweredRoutineId` and none of the FOL call machinery it would need
+/// one for: no defaults, no generics, no variadic pack, no receiver. What it
+/// does have is exact parameter types, taken from the checked manifest, which
+/// is what shapes a literal argument correctly.
+#[allow(clippy::too_many_arguments)]
+fn lower_foreign_call(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    syntax_id: Option<fol_parser::ast::SyntaxNodeId>,
+    kind: ReferenceKind,
+    display_name: &str,
+    args: &[AstNode],
+    binding: &fol_resolver::ForeignRoutineBinding,
+) -> Result<Option<LoweredValue>, LoweringError> {
+    let signature = foreign_signature(typed_package, binding).ok_or_else(|| {
+        LoweringError::with_kind(
+            LoweringErrorKind::InvalidInput,
+            format!("imported routine '{display_name}' has no checked signature"),
+        )
+    })?;
+    if args.len() != signature.params.len() {
+        return Err(LoweringError::with_kind(
+            LoweringErrorKind::InvalidInput,
+            format!(
+                "imported routine '{display_name}' takes {} argument(s), got {}",
+                signature.params.len(),
+                args.len()
+            ),
+        ));
+    }
+
+    let mut lowered_args = Vec::with_capacity(args.len());
+    for (arg, param) in args.iter().zip(signature.params.iter()) {
+        let expected = checked_type_map.get(param).copied();
+        let value = lower_expression_expected(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            expected,
+            arg,
+        )?;
+        lowered_args.push(value.local_id);
+    }
+
+    // Which argument the provider will call back into. Read off the checked
+    // signature rather than the manifest, because that is the same source the
+    // arguments were checked against, so the two cannot point at different
+    // positions.
+    let callback_args: Vec<usize> = signature
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(_, param)| {
+            matches!(
+                typed_package.program.type_table().get(**param),
+                Some(fol_typecheck::CheckedType::Routine(_))
+            )
+        })
+        .map(|(position, _)| position)
+        .collect();
+
+    // Which arguments carry a paired buffer, read off the same signature for
+    // the same reason. A borrowed vector reaches an imported signature only
+    // through `AbiType::BorrowedSlice`, so the shape is the pairing.
+    let buffer_args: Vec<usize> = signature
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(_, param)| {
+            let Some(fol_typecheck::CheckedType::Borrowed { inner, .. }) =
+                typed_package.program.type_table().get(**param)
+            else {
+                return false;
+            };
+            matches!(
+                typed_package.program.type_table().get(*inner),
+                Some(fol_typecheck::CheckedType::Vector { .. })
+            )
+        })
+        .map(|(position, _)| position)
+        .collect();
+
+    // Which arguments are borrowed text. Read off the checked signature, like
+    // the callback and buffer positions, so the three cannot disagree about
+    // which parameter is which.
+    let string_args: Vec<usize> = signature
+        .params
+        .iter()
+        .enumerate()
+        .filter(|(_, param)| {
+            let Some(fol_typecheck::CheckedType::Borrowed { inner, .. }) =
+                typed_package.program.type_table().get(**param)
+            else {
+                return false;
+            };
+            matches!(
+                typed_package.program.type_table().get(*inner),
+                Some(fol_typecheck::CheckedType::Builtin(
+                    fol_typecheck::BuiltinType::Str
+                ))
+            )
+        })
+        .map(|(index, _)| index)
+        .collect();
+
+    let error_type = signature
+        .error_type
+        .and_then(|error_type| checked_type_map.get(&error_type).copied());
+    let callbacks = Box::new(crate::ForeignCallbacks {
+        callback_args,
+        callback_context: binding.callback_has_context,
+        callback_context_last: binding.callback_context_last,
+        callback_keeper_record: binding.callback_keeper_record.clone(),
+        callback_kept_by: binding.callback_kept_by,
+        releases_kept: binding.releases_kept,
+        written_arg: binding.written_arg,
+        callback_keeper_context: binding.callback_keeper_context,
+        callback_context_setter: binding.callback_context_setter.clone(),
+    });
+    // A `void` provider -- a destroy, most importantly -- produces no value.
+    // The call still has to be emitted; only the result local is absent.
+    if signature.return_type.is_none() {
+        cursor.push_instr(
+            None,
+            LoweredInstrKind::ForeignCall {
+                alias: binding.alias.clone(),
+                adapter: binding.fol_name.clone(),
+                symbol: binding.symbol.clone(),
+                args: lowered_args,
+                error_type,
+                callbacks,
+                buffer_args: buffer_args.clone(),
+                string_args: string_args.clone(),
+            },
+        )?;
+        return Ok(None);
+    }
+
+    let Some(result_type) =
+        resolve_reference_type_id(typed_package, checked_type_map, syntax_id, kind)
+    else {
+        return Err(LoweringError::with_kind(
+            LoweringErrorKind::Unsupported,
+            format!("imported routine '{display_name}' call has no lowered result type"),
+        ));
+    };
+    let result_local = cursor.allocate_local(result_type, None);
+    cursor.push_instr(
+        Some(result_local),
+        LoweredInstrKind::ForeignCall {
+            alias: binding.alias.clone(),
+            adapter: binding.fol_name.clone(),
+            symbol: binding.symbol.clone(),
+            args: lowered_args,
+            error_type,
+            callbacks,
+            buffer_args,
+            string_args,
+        },
+    )?;
+    Ok(Some(LoweredValue {
+        local_id: result_local,
+        type_id: result_type,
+        recoverable_error_type: error_type,
+    }))
+}
+
+fn foreign_signature(
+    typed_package: &fol_typecheck::TypedPackage,
+    binding: &fol_resolver::ForeignRoutineBinding,
+) -> Option<fol_typecheck::types::RoutineType> {
+    let scope = typed_package
+        .program
+        .resolved()
+        .c_import_scope(&binding.alias)?;
+    let symbol = typed_package
+        .program
+        .resolved()
+        .symbols_in_scope(scope)
+        .into_iter()
+        .find(|symbol| symbol.name == binding.fol_name)?;
+    let declared = typed_package
+        .program
+        .typed_symbol(symbol.id)?
+        .declared_type?;
+    match typed_package.program.type_table().get(declared) {
+        Some(fol_typecheck::CheckedType::Routine(signature)) => Some(signature.clone()),
+        _ => None,
+    }
 }
 
 fn lowered_symbol_error_type(
@@ -1933,6 +2357,128 @@ pub(crate) fn try_resolve_receiver_method(
     }
 }
 
+/// A relation query: the relation, its relation arguments, and its bound
+/// column values, answered by the backend through the relation table.
+#[allow(clippy::too_many_arguments)]
+fn lower_query(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    resolved_symbol: &fol_resolver::ResolvedSymbol,
+    query: &fol_typecheck::TypedLogicQuery,
+    args: &[AstNode],
+) -> Result<LoweredValue, LoweringError> {
+    let lowered = |checked: fol_typecheck::CheckedTypeId| {
+        checked_type_map.get(&checked).copied().ok_or_else(|| {
+            LoweringError::with_kind(
+                LoweringErrorKind::InvalidInput,
+                format!("query '{}' lost a lowered type", resolved_symbol.name),
+            )
+        })
+    };
+    let program = &typed_package.program;
+    let (relation, param_types) = match query.target {
+        fol_typecheck::LogicTarget::Rules(symbol) => {
+            let (package, relation) = match program.imported_relation(symbol) {
+                Some(imported) => (imported.package.clone(), imported.relation),
+                None => (
+                    current_identity.clone(),
+                    program
+                        .logic()
+                        .and_then(|logic| logic.relation_of(symbol))
+                        .ok_or_else(|| {
+                            LoweringError::with_kind(
+                                LoweringErrorKind::InvalidInput,
+                                format!("'{}' has no relation in the table", resolved_symbol.name),
+                            )
+                        })?,
+                ),
+            };
+            let types = program
+                .log_signature(symbol)
+                .map(|signature| {
+                    signature
+                        .params
+                        .iter()
+                        .map(|param| param.type_id())
+                        .collect::<Vec<_>>()
+                })
+                .unwrap_or_default();
+            (
+                crate::LoweredQueryRelation::Rules { package, relation },
+                types,
+            )
+        }
+        fol_typecheck::LogicTarget::Value(symbol) => {
+            let declared = program
+                .typed_symbol(symbol)
+                .and_then(|symbol| symbol.declared_type)
+                .ok_or_else(|| {
+                    LoweringError::with_kind(
+                        LoweringErrorKind::InvalidInput,
+                        format!("relation '{}' lost its type", resolved_symbol.name),
+                    )
+                })?;
+            let columns = match program.type_table().get(declared) {
+                Some(fol_typecheck::CheckedType::Relation { columns }) => columns.clone(),
+                _ => Vec::new(),
+            };
+            let value = cursor.lower_identifier_reference(
+                current_identity,
+                decl_index,
+                type_table,
+                resolved_symbol,
+                lowered(declared)?,
+            )?;
+            (crate::LoweredQueryRelation::Value(value.local_id), columns)
+        }
+    };
+    let mut rel_args = Vec::new();
+    let mut bound = Vec::new();
+    for ((role, arg), checked) in query.args.iter().zip(args).zip(param_types) {
+        if matches!(role, fol_typecheck::QueryArg::Free) {
+            continue;
+        }
+        let value = lower_expression_expected(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            Some(lowered(checked)?),
+            arg,
+        )?;
+        match role {
+            fol_typecheck::QueryArg::Relation => rel_args.push(value.local_id),
+            _ => bound.push(value.local_id),
+        }
+    }
+    let result_type = lowered(query.result_type)?;
+    let result_local = cursor.allocate_local(result_type, None);
+    cursor.push_instr(
+        Some(result_local),
+        LoweredInstrKind::Query {
+            relation,
+            rel_args,
+            args: bound,
+            free_mask: query.free_mask(),
+        },
+    )?;
+    Ok(LoweredValue {
+        local_id: result_local,
+        type_id: result_type,
+        recoverable_error_type: None,
+    })
+}
+
 pub(crate) fn resolve_reference_symbol<'a>(
     typed_package: &'a fol_typecheck::TypedPackage,
     syntax_id: Option<fol_parser::ast::SyntaxNodeId>,
@@ -1948,9 +2494,7 @@ pub(crate) fn resolve_reference_symbol<'a>(
     let Some(reference) = typed_package
         .program
         .resolved()
-        .references
-        .iter()
-        .find(|reference| reference.syntax_id == Some(syntax_id) && reference.kind == kind)
+        .reference_at(syntax_id, kind)
     else {
         return Err(LoweringError::with_kind(
             LoweringErrorKind::InvalidInput,

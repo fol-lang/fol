@@ -67,8 +67,8 @@ impl AstParser {
                 ));
             }
             match option.con().trim() {
-                "bor" | "borrow" | "borrowing" if !is_borrowable => is_borrowable = true,
-                "bor" | "borrow" | "borrowing" => {
+                "bor" if !is_borrowable => is_borrowable = true,
+                "bor" => {
                     return Err(ParseError::from_token(
                         &option,
                         "Duplicate 'bor' parameter option".to_string(),
@@ -108,6 +108,54 @@ impl AstParser {
             &open,
             "Parameter options exceeded parser limit".to_string(),
         ))
+    }
+
+    /// Collect `a + b + c` after a declared bound. A bound is a capability or a
+    /// standard (qualified or not), never a container or shell.
+    fn parse_joined_bounds(
+        &self,
+        tokens: &mut fol_lexer::lexer::stage3::Elements,
+        first: FolType,
+    ) -> Result<FolType, ParseError> {
+        // A qualified standard (`scale::unit`) joins too; a joined run collapses
+        // to one `name+cap` string keyed by the path root, which is where the
+        // resolver records the reference. An unjoined bound is returned as it
+        // arrived, so a lone qualified standard keeps its path form.
+        let (syntax_id, mut joined) = match &first {
+            FolType::Named { syntax_id, name } => (*syntax_id, name.clone()),
+            FolType::QualifiedNamed { path } => (path.syntax_id(), path.joined()),
+            _ => return Ok(first),
+        };
+        let mut any_joined = false;
+        for _ in 0..8 {
+            self.skip_ignorable(tokens)?;
+            let Ok(next) = tokens.curr(false) else {
+                break;
+            };
+            if !matches!(next.key(), KEYWORD::Symbol(SYMBOL::Plus)) {
+                break;
+            }
+            let _ = tokens.bump();
+            self.skip_ignorable(tokens)?;
+            let FolType::Named { name: extra, .. } = self.parse_type_reference_tokens(tokens)?
+            else {
+                return Err(ParseError::from_token(
+                    &next,
+                    "Expected a capability or standard name after '+' in a generic bound"
+                        .to_string(),
+                ));
+            };
+            joined.push('+');
+            joined.push_str(&extra);
+            any_joined = true;
+        }
+        if !any_joined {
+            return Ok(first);
+        }
+        Ok(FolType::Named {
+            syntax_id,
+            name: joined,
+        })
     }
 
     pub(super) fn parse_routine_header_list(
@@ -191,6 +239,10 @@ impl AstParser {
                         }
                     }
                     let base_type = self.parse_type_reference_tokens(tokens)?;
+                    // Several capability bounds join with `+`. A comma cannot
+                    // serve: it already separates generic PARAMETERS, so
+                    // `(T: a, b)` reads as two parameters named `T` and `b`.
+                    let base_type = self.parse_joined_bounds(tokens, base_type)?;
                     if is_variadic {
                         FolType::Sequence {
                             element_type: Box::new(base_type),
@@ -488,14 +540,49 @@ impl AstParser {
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,
     ) -> Result<Vec<FunOption>, ParseError> {
+        self.parse_routine_options_for(tokens, RoutineOptionSurface::Routine)
+    }
+
+    /// Routine options for one declaration kind: `fun` also takes `gho` and
+    /// `dec = measure`; `log` takes only visibility and `gho`.
+    pub(super) fn parse_routine_options_for(
+        &self,
+        tokens: &mut fol_lexer::lexer::stage3::Elements,
+        surface: RoutineOptionSurface,
+    ) -> Result<Vec<FunOption>, ParseError> {
+        let options = self.parse_routine_option_list(tokens, surface)?;
+        let ghost = fun_options_are_ghost(&options);
+        if !ghost
+            && options
+                .iter()
+                .any(|option| matches!(option, FunOption::Decreases(_)))
+        {
+            let token = tokens.curr(false)?;
+            return Err(ParseError::from_token(
+                &token,
+                "Routine option 'dec' requires 'gho'".to_string(),
+            ));
+        }
+        Ok(options)
+    }
+
+    fn parse_routine_option_list(
+        &self,
+        tokens: &mut fol_lexer::lexer::stage3::Elements,
+        surface: RoutineOptionSurface,
+    ) -> Result<Vec<FunOption>, ParseError> {
+        let default_options = || match surface {
+            RoutineOptionSurface::Logical => Vec::new(),
+            _ => vec![FunOption::Mutable],
+        };
         self.skip_ignorable(tokens)?;
         let open = match tokens.curr(false) {
             Ok(token) => token,
-            Err(_) => return Ok(vec![FunOption::Mutable]),
+            Err(_) => return Ok(default_options()),
         };
 
         if !matches!(open.key(), KEYWORD::Symbol(SYMBOL::SquarO)) {
-            return Ok(vec![FunOption::Mutable]);
+            return Ok(default_options());
         }
         let _ = tokens.bump();
 
@@ -510,11 +597,47 @@ impl AstParser {
                 return Ok(options);
             }
 
+            let logical = surface == RoutineOptionSurface::Logical;
+            let ghostable = surface != RoutineOptionSurface::Routine;
             let option = match token.con().trim() {
-                "+" | "exp" | "export" => FunOption::Export,
-                "-" | "hid" | "hidden" => FunOption::Hidden,
-                "mut" | "mutable" => FunOption::Mutable,
-                "itr" | "iter" | "iterator" => FunOption::Iterator,
+                "+" | "exp" => FunOption::Export,
+                "-" | "hid" => FunOption::Hidden,
+                "mut" if !logical => FunOption::Mutable,
+                "itr" if !logical => FunOption::Iterator,
+                "gho" if ghostable => FunOption::Ghost,
+                "dec" if surface == RoutineOptionSurface::Function => {
+                    let _ = tokens.bump();
+                    self.skip_ignorable(tokens)?;
+                    let equal = tokens.curr(false)?;
+                    if !matches!(equal.key(), KEYWORD::Symbol(SYMBOL::Equal)) {
+                        return Err(ParseError::from_token(
+                            &equal,
+                            "Expected '=' after routine option 'dec'".to_string(),
+                        ));
+                    }
+                    let _ = tokens.bump();
+                    self.skip_ignorable(tokens)?;
+                    options.push(FunOption::Decreases(Box::new(
+                        self.parse_logical_expression(tokens)?,
+                    )));
+                    self.skip_ignorable(tokens)?;
+                    let sep = tokens.curr(false)?;
+                    if matches!(
+                        sep.key(),
+                        KEYWORD::Symbol(SYMBOL::Comma) | KEYWORD::Symbol(SYMBOL::Semi)
+                    ) {
+                        let _ = tokens.bump();
+                        continue;
+                    }
+                    if matches!(sep.key(), KEYWORD::Symbol(SYMBOL::SquarC)) {
+                        let _ = tokens.bump();
+                        return Ok(options);
+                    }
+                    return Err(ParseError::from_token(
+                        &sep,
+                        "Expected ',', ';', or ']' in routine options".to_string(),
+                    ));
+                }
                 _ => {
                     return Err(ParseError::from_token(
                         &token,
@@ -789,7 +912,7 @@ impl AstParser {
                 Some(other)
                     if matches!(
                         other.named_text().as_deref(),
-                        Some(name) if !matches!(name, "any" | "none" | "non")
+                        Some(name) if !matches!(name, "any" | "non")
                     ) => {}
                 Some(FolType::Int { .. })
                 | Some(FolType::Float { .. })

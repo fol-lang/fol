@@ -5,7 +5,7 @@ use super::super::{
     BuildEvaluationRequest, ForbiddenBuildTimeOperation,
 };
 use crate::api::StandardTargetRequest;
-use crate::option::{BuildOptimizeMode, BuildTargetTriple};
+use crate::option::{BuildOptimizeMode, ResolvedTarget};
 use fol_diagnostics::{DiagnosticCode, ToDiagnostic};
 use fol_parser::ast::SyntaxOrigin;
 use std::collections::BTreeMap;
@@ -56,7 +56,7 @@ fn build_evaluation_input_determinism_key_is_stable_for_sorted_inputs() {
     let inputs = BuildEvaluationInputs {
         working_directory: "/work/app".to_string(),
         install_prefix: String::new(),
-        target: BuildTargetTriple::parse("x86_64-linux-gnu"),
+        target: ResolvedTarget::parse("x86_64-linux-gnu"),
         optimize: BuildOptimizeMode::parse("debug"),
         options,
         environment_policy: BuildEnvironmentSelectionPolicy::new(["CC", "AR"]),
@@ -80,7 +80,7 @@ fn build_evaluation_request_determinism_key_includes_root_and_inputs() {
         .inputs
         .options
         .insert("target".to_string(), "native".to_string());
-    request.inputs.target = BuildTargetTriple::parse("aarch64-macos-gnu");
+    request.inputs.target = ResolvedTarget::parse("aarch64-macos-gnu");
     request.inputs.optimize = BuildOptimizeMode::parse("release-fast");
 
     assert_eq!(
@@ -113,7 +113,7 @@ fn explicit_input_envelope_filters_ambient_environment_before_keying() {
     let inputs = BuildEvaluationInputs {
         working_directory: "/pkg".to_string(),
         install_prefix: String::new(),
-        target: BuildTargetTriple::parse("x86_64-linux-gnu"),
+        target: ResolvedTarget::parse("x86_64-linux-gnu"),
         optimize: BuildOptimizeMode::parse("release-safe"),
         options: BTreeMap::from([("strip".to_string(), "true".to_string())]),
         environment_policy: BuildEnvironmentSelectionPolicy::new(["CC"]),
@@ -130,7 +130,7 @@ fn explicit_input_envelope_filters_ambient_environment_before_keying() {
         BuildEvaluationInputEnvelope {
             working_directory: "/pkg".to_string(),
             install_prefix: String::new(),
-            target: BuildTargetTriple::parse("x86_64-linux-gnu"),
+            target: ResolvedTarget::parse("x86_64-linux-gnu"),
             optimize: BuildOptimizeMode::parse("release-safe"),
             options: BTreeMap::from([("strip".to_string(), "true".to_string())]),
             declared_environment: vec!["CC".to_string()],

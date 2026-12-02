@@ -1,0 +1,21 @@
+// expect: V1004
+// `Cell`'s `size` can be negative, so the law `nonneg` is false for it: its
+// proof fails, and the goal is printed.
+
+std pos: pro = {
+    fun size(): int;
+    thm nonneg: self.size() >= 0;
+};
+
+typ Cell()(pos): rec = {
+    var v: int;
+};
+
+fun (Cell)size(): int = {
+    return self.v;
+};
+
+thm (Cell)nonneg: self.size() >= 0 = prf {
+    unf size;
+    lia;
+};

@@ -1,7 +1,7 @@
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StandardTargetDeclaration {
     pub name: String,
-    pub default: Option<BuildTargetTriple>,
+    pub default: Option<ResolvedTarget>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,7 +26,7 @@ pub struct UserOptionDeclaration {
 }
 
 /// Compatibility name for the now-central concrete target type.
-pub type BuildTargetTriple = fol_types::ResolvedTarget;
+pub use fol_types::ResolvedTarget;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum BuildOptimizeMode {
@@ -77,7 +77,7 @@ impl BuildOptionDeclaration {
 
     pub fn coerce_raw_value(&self, raw: &str) -> Option<String> {
         match self {
-            Self::StandardTarget(_) => BuildTargetTriple::parse(raw).map(|value| value.render()),
+            Self::StandardTarget(_) => ResolvedTarget::parse(raw).map(|value| value.render()),
             Self::StandardOptimize(_) => {
                 BuildOptimizeMode::parse(raw).map(|value| value.as_str().to_string())
             }
@@ -188,7 +188,7 @@ use std::collections::BTreeMap;
 mod tests {
     use super::{
         BuildOptimizeMode, BuildOptionDeclaration, BuildOptionDeclarationSet, BuildOptionOverride,
-        BuildOptionOverrideParseError, BuildTargetTriple, ResolvedBuildOptionSet,
+        BuildOptionOverrideParseError, ResolvedBuildOptionSet, ResolvedTarget,
         StandardOptimizeDeclaration, StandardTargetDeclaration, UserOptionDeclaration,
     };
     use crate::api::BuildOptionValue;
@@ -207,7 +207,7 @@ mod tests {
         set.add(BuildOptionDeclaration::StandardTarget(
             StandardTargetDeclaration {
                 name: "target".to_string(),
-                default: BuildTargetTriple::parse("x86_64-linux-gnu"),
+                default: ResolvedTarget::parse("x86_64-linux-gnu"),
             },
         ));
         set.add(BuildOptionDeclaration::StandardOptimize(
@@ -246,7 +246,7 @@ mod tests {
     #[test]
     fn build_target_triple_keeps_option_and_rust_spellings_distinct() {
         let triple =
-            BuildTargetTriple::parse("x86_64-linux-gnu").expect("canonical triples should parse");
+            ResolvedTarget::parse("x86_64-linux-gnu").expect("canonical triples should parse");
 
         assert_eq!(triple.render(), "x86_64-linux-gnu");
         assert_eq!(triple.rust_target_triple(), "x86_64-unknown-linux-gnu");
@@ -254,9 +254,9 @@ mod tests {
 
     #[test]
     fn build_target_triple_rejects_unknown_or_malformed_triplets() {
-        assert!(BuildTargetTriple::parse("x86_64").is_none());
-        assert!(BuildTargetTriple::parse("sparc-linux-gnu").is_none());
-        assert!(BuildTargetTriple::parse("x86_64-linux-gnu-extra").is_none());
+        assert!(ResolvedTarget::parse("x86_64").is_none());
+        assert!(ResolvedTarget::parse("sparc-linux-gnu").is_none());
+        assert!(ResolvedTarget::parse("x86_64-linux-gnu-extra").is_none());
     }
 
     #[test]
@@ -378,7 +378,7 @@ mod tests {
     fn build_option_declarations_coerce_raw_values_and_defaults() {
         let target = BuildOptionDeclaration::StandardTarget(StandardTargetDeclaration {
             name: "target".to_string(),
-            default: BuildTargetTriple::parse("x86_64-linux-gnu"),
+            default: ResolvedTarget::parse("x86_64-linux-gnu"),
         });
         let user = BuildOptionDeclaration::User(UserOptionDeclaration {
             name: "jobs".to_string(),

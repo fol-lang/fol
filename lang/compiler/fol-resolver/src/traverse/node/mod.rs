@@ -1,4 +1,5 @@
 mod inquiry;
+mod proofs;
 mod routines;
 mod statements;
 mod types;
@@ -110,18 +111,6 @@ fn traverse_node_inner(
             body,
             inquiries,
             ..
-        }
-        | AstNode::LogDecl {
-            syntax_id,
-            generics,
-            receiver_type,
-            captures,
-            params,
-            return_type,
-            error_type,
-            body,
-            inquiries,
-            ..
         } => {
             if !is_top_level_node {
                 insert_local_named_symbol(
@@ -132,22 +121,120 @@ fn traverse_node_inner(
                     SymbolKind::Routine,
                 )?;
             }
-            routines::traverse_named_routine(
+            with_ghost_depth(session, node.is_erased_declaration(), |session| {
+                routines::traverse_named_routine(
+                    session,
+                    program,
+                    source_unit_id,
+                    scope_id,
+                    syntax_id,
+                    generics,
+                    receiver_type,
+                    captures,
+                    params,
+                    return_type,
+                    error_type,
+                    body,
+                    inquiries,
+                )
+            })?;
+        }
+        AstNode::LogDecl {
+            syntax_id,
+            generics,
+            params,
+            clauses,
+            ..
+        } => {
+            with_ghost_depth(session, node.is_erased_declaration(), |session| {
+                routines::traverse_log_decl(
+                    session,
+                    program,
+                    source_unit_id,
+                    scope_id,
+                    syntax_id,
+                    generics,
+                    params,
+                    clauses,
+                )
+            })?;
+        }
+        AstNode::ThmDecl {
+            syntax_id,
+            receiver_type,
+            generics,
+            params,
+            statement,
+            proof,
+            ..
+        } => {
+            with_ghost_depth(session, true, |session| {
+                routines::traverse_theorem(
+                    session,
+                    program,
+                    source_unit_id,
+                    scope_id,
+                    syntax_id,
+                    receiver_type.as_ref(),
+                    generics,
+                    params,
+                    statement,
+                )?;
+                let theorem_scope = syntax_id
+                    .and_then(|id| program.scope_for_syntax(id))
+                    .unwrap_or(scope_id);
+                if let Some(proof) = proof {
+                    proofs::traverse_proof_block(
+                        session,
+                        program,
+                        source_unit_id,
+                        theorem_scope,
+                        proof,
+                    );
+                }
+                Ok::<(), ResolverError>(())
+            })?;
+        }
+        AstNode::Quantified {
+            syntax_id,
+            binders,
+            body,
+            ..
+        } => {
+            let binder_scope = program.add_scope(ScopeKind::Block, scope_id, source_unit_id);
+            program.record_scope_for_syntax(*syntax_id, binder_scope);
+            routines::declare_parameters(
                 session,
                 program,
                 source_unit_id,
-                scope_id,
-                syntax_id,
-                generics,
-                receiver_type,
-                captures,
-                params,
-                return_type,
-                error_type,
+                binder_scope,
+                binders,
+                None,
+            )?;
+            traverse_node(
+                session,
+                program,
+                source_unit_id,
+                binder_scope,
                 body,
-                inquiries,
+                false,
+                routine_context,
             )?;
         }
+        AstNode::Connective { left, right, .. } => {
+            for side in [left, right] {
+                traverse_node(
+                    session,
+                    program,
+                    source_unit_id,
+                    scope_id,
+                    side,
+                    false,
+                    routine_context,
+                )?;
+            }
+        }
+        AstNode::Wildcard { .. } | AstNode::Pattern(_) => {}
         AstNode::AnonymousFun {
             syntax_id,
             captures,
@@ -159,16 +246,6 @@ fn traverse_node_inner(
             ..
         }
         | AstNode::AnonymousPro {
-            syntax_id,
-            captures,
-            params,
-            return_type,
-            error_type,
-            body,
-            inquiries,
-            ..
-        }
-        | AstNode::AnonymousLog {
             syntax_id,
             captures,
             params,
@@ -194,21 +271,31 @@ fn traverse_node_inner(
         }
         AstNode::Comment { .. } | AstNode::Commented { .. } => {}
         AstNode::Identifier { name, syntax_id } => {
-            record_identifier_reference(
+            let origin = syntax_id
+                .filter(|_| session.ghost_depth == 0)
+                .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
+                .cloned();
+            let found = record_identifier_reference(
                 program,
                 source_unit_id,
                 scope_id,
                 name,
                 *syntax_id,
-                syntax_id
-                    .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
-                    .cloned(),
-            )?;
+                origin,
+            );
+            ghost_lenient(session, found)?;
         }
         AstNode::QualifiedIdentifier { path } => {
-            record_qualified_identifier_reference(program, source_unit_id, scope_id, path)?;
+            let found = record_qualified_identifier_reference(
+                program,
+                source_unit_id,
+                scope_id,
+                path,
+                session.ghost_depth == 0,
+            );
+            ghost_lenient(session, found)?;
         }
-        AstNode::BinaryOp { op, left, right } => {
+        AstNode::BinaryOp { left, right, .. } => {
             traverse_node(
                 session,
                 program,
@@ -218,24 +305,15 @@ fn traverse_node_inner(
                 false,
                 routine_context,
             )?;
-            // `as` / `cast` right-hand sides are type positions, not value
-            // references; typecheck owns the explicit unsupported-casting
-            // boundary, so the resolver must not misreport them as
-            // unresolved value names.
-            if !matches!(
-                op,
-                fol_parser::ast::BinaryOperator::As | fol_parser::ast::BinaryOperator::Cast
-            ) {
-                traverse_node(
-                    session,
-                    program,
-                    source_unit_id,
-                    scope_id,
-                    right,
-                    false,
-                    routine_context,
-                )?;
-            }
+            traverse_node(
+                session,
+                program,
+                source_unit_id,
+                scope_id,
+                right,
+                false,
+                routine_context,
+            )?;
         }
         AstNode::UnaryOp { operand, .. } => {
             traverse_node(
@@ -283,16 +361,19 @@ fn traverse_node_inner(
             ..
         } => {
             if !is_builtin_diagnostic_call(name) {
-                record_function_call_reference(
+                let origin = syntax_id
+                    .filter(|_| session.ghost_depth == 0)
+                    .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
+                    .cloned();
+                let found = record_function_call_reference(
                     program,
                     source_unit_id,
                     scope_id,
                     name,
                     *syntax_id,
-                    syntax_id
-                        .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
-                        .cloned(),
-                )?;
+                    origin,
+                );
+                ghost_lenient(session, found)?;
             }
             for arg in args {
                 traverse_node(
@@ -307,7 +388,14 @@ fn traverse_node_inner(
             }
         }
         AstNode::QualifiedFunctionCall { path, args } => {
-            record_qualified_function_call_reference(program, source_unit_id, scope_id, path)?;
+            let found = record_qualified_function_call_reference(
+                program,
+                source_unit_id,
+                scope_id,
+                path,
+                session.ghost_depth == 0,
+            );
+            ghost_lenient(session, found)?;
             for arg in args {
                 traverse_node(
                     session,
@@ -436,9 +524,7 @@ fn traverse_node_inner(
                 )?;
             }
         }
-        AstNode::TemplateCall { object, .. }
-        | AstNode::FieldAccess { object, .. }
-        | AstNode::AvailabilityAccess { target: object } => {
+        AstNode::TemplateCall { object, .. } | AstNode::FieldAccess { object, .. } => {
             traverse_node(
                 session,
                 program,
@@ -542,17 +628,6 @@ fn traverse_node_inner(
                     routine_context,
                 )?;
             }
-        }
-        AstNode::PatternCapture { pattern, .. } => {
-            traverse_node(
-                session,
-                program,
-                source_unit_id,
-                scope_id,
-                pattern,
-                false,
-                routine_context,
-            )?;
         }
         AstNode::ContainerLiteral { elements, .. } => {
             for element in elements {
@@ -832,7 +907,14 @@ fn traverse_node_inner(
             syntax_id,
             condition,
             body,
+            decreases,
         } => {
+            if let Some(measure) = decreases {
+                with_ghost_depth(session, true, |session| {
+                    proofs::best_effort(session, program, source_unit_id, scope_id, measure);
+                    Ok::<(), ResolverError>(())
+                })?;
+            }
             statements::traverse_loop_node(
                 session,
                 program,
@@ -844,7 +926,11 @@ fn traverse_node_inner(
                 routine_context,
             )?;
         }
-        AstNode::Select { arms, default, .. } => {
+        AstNode::Select {
+            syntax_id,
+            arms,
+            default,
+        } => {
             for arm in arms {
                 traverse_node(
                     session,
@@ -856,6 +942,7 @@ fn traverse_node_inner(
                     routine_context,
                 )?;
                 let select_scope = program.add_scope(ScopeKind::Block, scope_id, source_unit_id);
+                program.record_scope_for_syntax(arm.binding_syntax_id, select_scope);
                 let binding_origin = arm
                     .binding_syntax_id
                     .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
@@ -886,6 +973,7 @@ fn traverse_node_inner(
             }
             if let Some(default) = default {
                 let default_scope = program.add_scope(ScopeKind::Block, scope_id, source_unit_id);
+                program.record_scope_for_syntax(*syntax_id, default_scope);
                 for statement in default {
                     traverse_node(
                         session,
@@ -957,27 +1045,35 @@ fn traverse_node_inner(
             let type_scope =
                 program.add_scope(ScopeKind::TypeDeclaration, scope_id, source_unit_id);
             insert_generic_symbols(program, source_unit_id, type_scope, generics)?;
-            for generic in generics {
-                for constraint in &generic.constraints {
-                    types::resolve_type_reference(
+            with_ghost_depth(session, node.is_erased_declaration(), |session| {
+                for generic in generics {
+                    for constraint in &generic.constraints {
+                        types::resolve_type_reference(
+                            session,
+                            program,
+                            source_unit_id,
+                            type_scope,
+                            constraint,
+                        )?;
+                    }
+                }
+                for contract in explicit_contracts {
+                    types::resolve_contract_reference(
                         session,
                         program,
                         source_unit_id,
                         type_scope,
-                        constraint,
+                        contract,
                     )?;
                 }
-            }
-            for contract in explicit_contracts {
-                types::resolve_contract_reference(
+                types::resolve_type_definition(
                     session,
                     program,
                     source_unit_id,
                     type_scope,
-                    contract,
-                )?;
-            }
-            types::resolve_type_definition(session, program, source_unit_id, type_scope, type_def)?;
+                    type_def,
+                )
+            })?;
         }
         AstNode::StdDecl {
             syntax_id,
@@ -1032,7 +1128,7 @@ fn traverse_node_inner(
         AstNode::SegDecl { seg_type, .. } => {
             types::resolve_type_reference(session, program, source_unit_id, scope_id, seg_type)?;
         }
-        AstNode::Literal(_) | AstNode::PatternWildcard => {}
+        AstNode::Literal(_) => {}
         AstNode::UseDecl {
             name,
             path_type,
@@ -1065,6 +1161,36 @@ fn traverse_node_inner(
     }
 
     Ok(())
+}
+
+/// Keeps a reference failure, except inside ghost or proof code, where a name
+/// that does not resolve (a prelude lemma, a constructor path) is left for the
+/// elaborator, which reports it as V1007 when it is unknown there too.
+fn ghost_lenient<T>(
+    session: &ResolverSession,
+    found: Result<T, ResolverError>,
+) -> Result<(), ResolverError> {
+    match found {
+        Err(_) if session.ghost_depth > 0 => Ok(()),
+        other => other.map(|_| ()),
+    }
+}
+
+/// Runs `traverse` with the session marked as inside a ghost or proof
+/// declaration when `ghost` holds.
+fn with_ghost_depth<T>(
+    session: &mut ResolverSession,
+    ghost: bool,
+    traverse: impl FnOnce(&mut ResolverSession) -> T,
+) -> T {
+    if ghost {
+        session.ghost_depth += 1;
+    }
+    let result = traverse(session);
+    if ghost {
+        session.ghost_depth -= 1;
+    }
+    result
 }
 
 pub fn traverse_block_body(

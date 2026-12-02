@@ -17,8 +17,18 @@ pub(crate) fn type_literal(
     expected_type: Option<CheckedTypeId>,
 ) -> Result<CheckedTypeId, TypecheckError> {
     Ok(match literal {
-        Literal::Integer(_) => typed.builtin_types().int,
-        Literal::Float(_) => typed.builtin_types().float,
+        // A literal adopts the width it is being stored at, and a constant that
+        // does not fit is rejected here rather than silently truncated
+        // (`plan/FINISHED/V4_SCALAR_WIDTHS.md`). Without the target it is plain `int`.
+        Literal::Integer(value) => {
+            integer_constant_type(typed, resolved, node, false, *value, expected_type)?
+        }
+        Literal::Float(_) => match expected_float_width(typed, expected_type) {
+            Some(width) => typed
+                .type_table_mut()
+                .intern_builtin(crate::BuiltinType::Float(width)),
+            None => typed.builtin_types().float,
+        },
         Literal::String(_) => {
             reject_heap_backed_literal_in_core(typed, resolved, node, "string literals")?;
             typed.builtin_types().str_
@@ -43,7 +53,7 @@ pub(crate) fn type_literal(
                     resolved,
                     node,
                     TypecheckErrorKind::InvalidInput,
-                    "nil literals require an expected opt[...] or err[...] shell type in V1",
+                    "nil literals require an expected opt[...] or err[...] shell type",
                 ));
             }
         }
@@ -113,6 +123,16 @@ pub(crate) fn expected_container_shape(
     })
 }
 
+/// Render a set's declared member types as `set[a, b]` for a diagnostic.
+fn describe_set_members(typed: &TypedProgram, members: &[CheckedTypeId]) -> String {
+    let rendered = members
+        .iter()
+        .map(|member| super::helpers::describe_type(typed, *member))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("set[{rendered}]")
+}
+
 pub(crate) fn type_container_literal(
     typed: &mut TypedProgram,
     resolved: &ResolvedProgram,
@@ -127,6 +147,25 @@ pub(crate) fn type_container_literal(
     // record initializers, which the parser routes to `RecordInit`.
     if let Some(expected) = expected_type {
         let apparent = apparent_type_id(typed, expected)?;
+        // An empty literal for an imported C record names no field, so every
+        // field defaults -- the partial initializer with nothing named, for a
+        // record like libsodium's hash state whose one field is 384 bytes.
+        let imported = matches!(
+            typed.type_table().get(expected),
+            Some(CheckedType::Declared { symbol, .. })
+                if resolved
+                    .symbol(*symbol)
+                    .is_some_and(|symbol| resolved.is_c_import_scope(symbol.scope))
+        );
+        if imported && elements.is_empty() {
+            return super::bindings::type_record_init(
+                typed,
+                resolved,
+                context,
+                &[],
+                Some(expected),
+            );
+        }
         if matches!(
             typed.type_table().get(apparent),
             Some(CheckedType::Record { .. })
@@ -134,6 +173,10 @@ pub(crate) fn type_container_literal(
             return type_positional_record_init(
                 typed, resolved, context, elements, expected, apparent,
             );
+        }
+        if let Some(CheckedType::Relation { columns }) = typed.type_table().get(apparent) {
+            let columns = columns.clone();
+            return type_relation_literal(typed, resolved, context, elements, apparent, &columns);
         }
     }
 
@@ -178,6 +221,72 @@ pub(crate) fn type_container_literal(
             )?))
         }
     }
+}
+
+/// A relation literal: `{ t0, t1, ... }`, each tuple `{ v0, v1, ... }` with one
+/// value per column, or a bare value for a one-column relation.
+fn type_relation_literal(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    elements: &[AstNode],
+    relation_type: CheckedTypeId,
+    columns: &[CheckedTypeId],
+) -> Result<TypedExpr, TypecheckError> {
+    for element in container_elements(elements) {
+        let values: Vec<&AstNode> = if columns.len() == 1 {
+            vec![element]
+        } else {
+            match strip_comments(element) {
+                AstNode::ContainerLiteral { elements, .. } => container_elements(elements),
+                _ => {
+                    let message = format!(
+                        "a 'rel[...]' with {} columns takes tuples written '{{ v0, v1, ... }}'",
+                        columns.len()
+                    );
+                    return Err(match node_origin(resolved, element) {
+                        Some(origin) => TypecheckError::with_origin(
+                            TypecheckErrorKind::IncompatibleType,
+                            message,
+                            origin,
+                        ),
+                        None => TypecheckError::new(TypecheckErrorKind::IncompatibleType, message),
+                    });
+                }
+            }
+        };
+        if values.len() != columns.len() {
+            let message = format!(
+                "this tuple has {} values, and the relation has {} columns",
+                values.len(),
+                columns.len()
+            );
+            return Err(match node_origin(resolved, element) {
+                Some(origin) => TypecheckError::with_origin(
+                    TypecheckErrorKind::IncompatibleType,
+                    message,
+                    origin,
+                ),
+                None => TypecheckError::new(TypecheckErrorKind::IncompatibleType, message),
+            });
+        }
+        for (value, column) in values.into_iter().zip(columns) {
+            let origin = node_origin(resolved, value);
+            let actual =
+                type_node_with_expectation(typed, resolved, context, value, Some(*column))?;
+            let actual =
+                plain_value_expr(typed, context, actual, origin.clone(), "relation tuple")?
+                    .required_value("relation tuple value does not have a type")?;
+            ensure_assignable(
+                typed,
+                *column,
+                apparent_type_id(typed, actual)?,
+                "relation tuple value".to_string(),
+                origin,
+            )?;
+        }
+    }
+    Ok(TypedExpr::value(relation_type))
 }
 
 /// Positional (ordered) record initialization: `{ v0, v1, ... }` where the
@@ -406,7 +515,7 @@ pub(crate) fn type_linear_container_literal(
         let Some(expected_container) = expected_container else {
             return Err(TypecheckError::new(
                 TypecheckErrorKind::Unsupported,
-                "empty container literals require an expected container type in V1",
+                "empty container literals require an expected container type",
             ));
         };
         return Ok(Some(intern_linear_container_shape(
@@ -494,7 +603,7 @@ pub(crate) fn type_set_literal(
         let Some(ExpectedContainerShape::Set { member_types }) = expected_container else {
             return Err(TypecheckError::new(
                 TypecheckErrorKind::Unsupported,
-                "empty container literals require an expected container type in V1",
+                "empty container literals require an expected container type",
             ));
         };
         return Ok(Some(typed.type_table_mut().intern(CheckedType::Set {
@@ -508,10 +617,15 @@ pub(crate) fn type_set_literal(
     };
     if let Some(expected_members) = expected_members {
         if expected_members.len() != element_nodes.len() {
+            // `set[...]` is the tuple-member form: one element per DECLARED
+            // member type, not a growable bag. Saying "expects 1 elements"
+            // reads as an arbitrary cap, which is what sent readers looking
+            // for the growable set the container chapter describes.
             return Err(TypecheckError::new(
                 TypecheckErrorKind::IncompatibleType,
                 format!(
-                    "set literal expects {} elements but got {}",
+                    "set literal needs one element per declared member type: '{}' declares {} but the literal has {}",
+                    describe_set_members(typed, expected_members),
                     expected_members.len(),
                     element_nodes.len()
                 ),
@@ -592,7 +706,7 @@ pub(crate) fn type_map_literal(
         else {
             return Err(TypecheckError::new(
                 TypecheckErrorKind::Unsupported,
-                "empty container literals require an expected container type in V1",
+                "empty container literals require an expected container type",
             ));
         };
         return Ok(Some(typed.type_table_mut().intern(CheckedType::Map {
@@ -744,7 +858,7 @@ pub(crate) fn type_set_index_access(
         let Some(first) = member_types.first().copied() else {
             return Err(TypecheckError::new(
                 TypecheckErrorKind::InvalidInput,
-                "cannot index an empty set value in V1",
+                "cannot index an empty set value",
             ));
         };
         if member_types.iter().all(|member| *member == first) {
@@ -780,11 +894,52 @@ pub(crate) fn type_set_index_access(
 }
 
 pub(crate) fn literal_integer_value(node: &AstNode) -> Option<i64> {
+    bare_integer_literal(node).and_then(|value| i64::try_from(value).ok())
+}
+
+/// The magnitude of a bare integer literal, looking through comments.
+pub(crate) fn bare_integer_literal(node: &AstNode) -> Option<u128> {
     use fol_parser::ast::Literal;
     match strip_comments(node) {
         AstNode::Literal(Literal::Integer(value)) => Some(*value),
         _ => None,
     }
+}
+
+/// The type of the integer constant `-magnitude` (when `negative`) or
+/// `magnitude`: the width it is stored at, or `int` without one. A constant
+/// that does not fit is refused rather than truncated
+/// (`plan/FINISHED/V4_SCALAR_WIDTHS.md`).
+pub(crate) fn integer_constant_type(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    node: &AstNode,
+    negative: bool,
+    magnitude: u128,
+    expected_type: Option<CheckedTypeId>,
+) -> Result<CheckedTypeId, TypecheckError> {
+    let width = expected_int_width(typed, expected_type);
+    let target = width.unwrap_or(fol_types::IntWidth::DEFAULT);
+    let pointer_width = typed.pointer_width;
+    if !target.accepts_constant_for(negative, magnitude, pointer_width) {
+        let (low, high) = target.constant_bounds_text_for(pointer_width);
+        let sign = if negative && magnitude != 0 { "-" } else { "" };
+        return Err(with_node_origin(
+            resolved,
+            node,
+            TypecheckErrorKind::IncompatibleType,
+            format!(
+                "the literal {sign}{magnitude} does not fit '{}', whose values run {low} to {high}",
+                target.fol_spelling()
+            ),
+        ));
+    }
+    Ok(match width {
+        Some(width) => typed
+            .type_table_mut()
+            .intern_builtin(crate::BuiltinType::Int(width)),
+        None => typed.builtin_types().int,
+    })
 }
 
 // Expose type_literal with just typed/literal/expected for test compatibility
@@ -806,9 +961,37 @@ pub(crate) fn type_literal_simple(
             } else {
                 return Err(TypecheckError::new(
                     TypecheckErrorKind::InvalidInput,
-                    "nil literals require an expected opt[...] or err[...] shell type in V1",
+                    "nil literals require an expected opt[...] or err[...] shell type",
                 ));
             }
         }
     })
+}
+
+/// The integer width a literal is being stored at, if the context names one.
+/// Looks through aliases so `ali Byte: u8` narrows a literal the same way `u8`
+/// does.
+fn expected_int_width(
+    typed: &TypedProgram,
+    expected_type: Option<CheckedTypeId>,
+) -> Option<fol_types::IntWidth> {
+    let expected = expected_type?;
+    let apparent = apparent_type_id(typed, expected).ok()?;
+    match typed.type_table().get(apparent) {
+        Some(CheckedType::Builtin(crate::BuiltinType::Int(width))) => Some(*width),
+        _ => None,
+    }
+}
+
+/// The float width a literal is being stored at, if the context names one.
+fn expected_float_width(
+    typed: &TypedProgram,
+    expected_type: Option<CheckedTypeId>,
+) -> Option<fol_types::FloatWidth> {
+    let expected = expected_type?;
+    let apparent = apparent_type_id(typed, expected).ok()?;
+    match typed.type_table().get(apparent) {
+        Some(CheckedType::Builtin(crate::BuiltinType::Float(width))) => Some(*width),
+        _ => None,
+    }
 }

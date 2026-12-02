@@ -1,0 +1,46 @@
+// Division and remainder at sized integer widths, checked at run time. Exits
+// with the number of checks that held: 6.
+fun[] halve(n: int[8]): int[8] = {
+    return n / 2;
+};
+
+pro[] main(): int = {
+    var[mut] passed: int = 0;
+
+    if (halve(100) == 50) {
+        passed = passed + 1;
+    };
+
+    var neg: int[8] = -7;
+    var three: int[8] = 3;
+    var minus_one: int[8] = -1;
+    if (neg % three == minus_one) {
+        passed = passed + 1;
+    };
+
+    var thirty: int[u16] = 30;
+    var seven: int[u16] = 7;
+    if (thirty % seven == 2) {
+        passed = passed + 1;
+    };
+
+    var wide: i128 = 170141183460469231731687303715884105727;
+    var two: i128 = 2;
+    if (wide / two == 85070591730234615865843651857942052863) {
+        passed = passed + 1;
+    };
+
+    var top: u64 = 18446744073709551615;
+    var five: u64 = 5;
+    if (top / five == 3689348814741910323) {
+        passed = passed + 1;
+    };
+
+    var byte: int[u8] = 255;
+    var sixteen: int[u8] = 16;
+    if (byte / sixteen == 15) {
+        passed = passed + 1;
+    };
+
+    return passed;
+};

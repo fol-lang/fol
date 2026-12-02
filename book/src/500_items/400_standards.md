@@ -120,10 +120,52 @@ This subset is intentionally narrow:
   standards examples while keeping broader required-routine hover support out
   of the claimed contract
 
+A generic type conforms through generic receiver routines. A routine whose
+receiver is the type over its own generics, `fun (Box[T])size(T)()`, supplies
+the requirement for every instance; a routine of one instance, `fun
+(Box[int])size()`, does not, and the claim stays "missing required routine".
+A claim of a generic standard may name the type's generics, `holder[T]`, and
+each instance claims it at its own arguments, so `Box[int]` satisfies a
+`holder[int]` bound and `Box[str]` does not. A call through a bound reaches
+each instance's own routine, also for two generic types with the same fields;
+`examples/generic_standard_conform_m1m2` runs this.
+
+```fol
+std sized: pro = {
+    fun size(): int;
+};
+
+std holder(I): pro = {
+    fun fetch(): I;
+};
+
+typ Box(T)(sized, holder[T]): rec = {
+    var item: T;
+    var count: int;
+};
+
+fun (Box[T])size(T)(): int = {
+    return self.count;
+};
+
+fun (Box[T])fetch(T)(): T = {
+    return self.item;
+};
+
+fun measure(X: sized)(thing: X): int = {
+    return thing.size();
+};
+
+fun pull(X: holder[int])(thing: X): int = {
+    return thing.fetch();
+};
+```
+
 The broader design remains future work. Later milestones may allow a type to
 declare that it satisfies richer standards and check required data and
 receiver-qualified routines together.
 
+<!-- fol: design -->
 ```fol
 std geo: pro = {
     fun area(): flt[64];
@@ -139,6 +181,7 @@ std rect(geo): rec[] = {
 Under that design, `rect` would need matching receiver-qualified routines such
 as:
 
+<!-- fol: design -->
 ```fol
 fun (rect)area(): flt[64] = { result = self.width + self.heigh }
 fun (rect)perim(): flt[64] = { result = 2 * self.width + 2 * self.heigh }
@@ -149,3 +192,13 @@ receiver-qualified routine call, not an object-owned virtual method.
 
 For the current full `V2` target, broader dispatch and inference semantics stay
 outside the shipped contract.
+
+## Laws
+
+A standard may also state laws: `thm` members about its required routines and
+the conforming type, which a law calls `self`. Each law is a proof obligation of
+every type that claims the standard, proven with `thm (T)law` or by the law's
+default proof, and `fol code check` refuses a type that leaves one unproven
+(V1008). A generic type proves each law once for every instance, with
+`thm (Box[T])law(T)(..)`. The Proofs chapter has the details and a worked
+example.

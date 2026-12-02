@@ -3,19 +3,42 @@ use crate::ids::{
     LoweredTypeId,
 };
 use fol_intrinsics::IntrinsicId;
-use fol_resolver::{SourceUnitId, SymbolId};
+use fol_resolver::{PackageIdentity, SourceUnitId, SymbolId};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoweredOperand {
     Local(LoweredLocalId),
     Global(LoweredGlobalId),
-    Int(i64),
+    Int(i128),
+    /// An unsigned constant above `i128::MAX`, which only `uint[128]` holds.
+    UInt(u128),
     Float(u64),
     Bool(bool),
     Char(char),
     Str(String),
     Nil,
+}
+
+impl LoweredOperand {
+    /// The operand for an integer literal's magnitude.
+    pub fn integer(magnitude: u128) -> Self {
+        match i128::try_from(magnitude) {
+            Ok(value) => Self::Int(value),
+            Err(_) => Self::UInt(magnitude),
+        }
+    }
+
+    /// The operand negated as a constant. `-(2^127)` is the one negative value
+    /// whose magnitude does not fit `i128`.
+    pub fn negated(self) -> Self {
+        match self {
+            Self::Int(value) => Self::Int(-value),
+            Self::UInt(value) if value == 1 << 127 => Self::Int(i128::MIN),
+            Self::Float(bits) => Self::Float((-f64::from_bits(bits)).to_bits()),
+            other => other,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +78,182 @@ pub enum LoweredBinaryOp {
 pub enum LoweredUnaryOp {
     Neg,
     Not,
+}
+
+/// A `rel[...]` method reached through method syntax.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RelationOp {
+    /// `.add(v0, ...)`: insert a tuple.
+    Add,
+    /// `.remove(v0, ...)`: delete a tuple.
+    Remove,
+    /// `.has(v0, ...)`: membership, as `bol`.
+    Has,
+    /// `.len()`: distinct tuples, as `int`.
+    Len,
+}
+
+/// What a relation query reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoweredQueryRelation {
+    /// A `log` rule set, by its relation in the package's relation table.
+    Rules {
+        package: PackageIdentity,
+        relation: fol_logic::RelId,
+    },
+    /// A `rel[...]` value held in a local.
+    Value(LoweredLocalId),
+}
+
+/// How a container yields the `fin` values it owns.
+/// Growable-container operations reachable through method syntax. Growth is
+/// allocation, so every variant here lands in the `memo` runtime tier and above.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ContainerMutateOp {
+    VecPush,
+    VecPop,
+    VecInsertAt,
+    VecRemoveAt,
+    VecClear,
+    VecTruncate,
+    VecSort,
+    VecSwap,
+    VecReserve,
+    MapInsert,
+    MapGet,
+    MapRemove,
+    MapContains,
+    MapClear,
+    MapKeys,
+    MapValues,
+}
+
+impl ContainerMutateOp {
+    pub fn method_name(self) -> &'static str {
+        match self {
+            Self::VecPush => "push",
+            Self::VecPop => "pop",
+            Self::VecInsertAt => "insert_at",
+            Self::VecRemoveAt => "remove_at",
+            Self::VecClear | Self::MapClear => "clear",
+            Self::VecTruncate => "truncate",
+            Self::VecSort => "sort",
+            Self::VecSwap => "swap",
+            Self::VecReserve => "reserve",
+            Self::MapInsert => "insert",
+            Self::MapGet => "get",
+            Self::MapRemove => "remove",
+            Self::MapContains => "contains",
+            Self::MapKeys => "keys",
+            Self::MapValues => "values",
+        }
+    }
+
+    /// Number of explicit arguments the method takes, receiver excluded.
+    pub fn arity(self) -> usize {
+        match self {
+            Self::VecPop
+            | Self::VecClear
+            | Self::VecSort
+            | Self::MapClear
+            | Self::MapKeys
+            | Self::MapValues => 0,
+            Self::VecPush
+            | Self::VecRemoveAt
+            | Self::VecTruncate
+            | Self::VecReserve
+            | Self::MapGet
+            | Self::MapRemove
+            | Self::MapContains => 1,
+            Self::VecInsertAt | Self::VecSwap | Self::MapInsert => 2,
+        }
+    }
+
+    /// Whether the operation yields a value. The rest are statements.
+    pub fn yields_value(self) -> bool {
+        !matches!(
+            self,
+            Self::VecPush
+                | Self::VecInsertAt
+                | Self::VecClear
+                | Self::VecTruncate
+                | Self::VecSort
+                | Self::VecSwap
+                | Self::VecReserve
+                | Self::MapClear
+        )
+    }
+
+    /// Whether the operation only reads. Reads still route through this
+    /// instruction because they address the binding's own local, but they do not
+    /// require a mutable place.
+    pub fn is_read_only(self) -> bool {
+        matches!(
+            self,
+            Self::MapGet | Self::MapContains | Self::MapKeys | Self::MapValues
+        )
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FinalizeEachForm {
+    /// `vec`/`seq`: `into_vec()`.
+    Linear,
+    /// `arr`: a plain Rust array.
+    Array,
+    /// `set`: `into_set()`.
+    Set,
+    /// `map`, finalizing the key side.
+    MapKey,
+    /// `map`, finalizing the value side.
+    MapValue,
+    /// `opt`: the present payload.
+    OptionalPayload,
+    /// `err`: the error payload.
+    ErrorPayload,
+}
+
+/// A foreign call's callback arguments: which they are, how the trampoline
+/// finds each closure, and what keeps or releases it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct ForeignCallbacks {
+    /// The positions in `args` holding routine values the provider will
+    /// invoke, in the order they are declared. Several share one context.
+    ///
+    /// Carried here because the backend cannot tell a callback from any
+    /// other routine-valued argument by its lowered type alone: both are
+    /// `Rc<dyn Fn>`. Only the import manifest knows, and this is where that
+    /// knowledge reaches codegen.
+    pub callback_args: Vec<usize>,
+    /// Whether the provider's callback takes an opaque context.
+    ///
+    /// A context-free provider still gets a trampoline and still recovers
+    /// its closure from the thread-local slot; it simply has no pointer to
+    /// be handed and no null check to make.
+    pub callback_context: bool,
+    /// Whether that context is the callback's last parameter, not its first.
+    pub callback_context_last: bool,
+    /// The caller-owned record that keeps the callback, when the keeper is
+    /// one rather than a handle.
+    pub callback_keeper_record: Option<String>,
+    /// The position in `args` holding the handle that keeps the callback
+    /// past this call, or `None` when the closure is lent only for its
+    /// duration. A kept closure is boxed into storage that handle owns.
+    pub callback_kept_by: Option<usize>,
+    /// The position in `args` of the record whose kept callbacks this call
+    /// releases once it returns.
+    pub releases_kept: Option<usize>,
+    /// The position in `args` of an output buffer whose written count comes
+    /// back through the adapter; the call site shortens the vector to it.
+    pub written_arg: Option<usize>,
+    /// Whether the kept closure is found by its keeper rather than through
+    /// a context parameter: the callback's first argument is the keeper
+    /// handle, forwarded to the closure and used as the registry key.
+    pub callback_keeper_context: bool,
+    /// The adapter function that installs the keeper's user data before
+    /// the call, when the kept closure is found through it. The keeper's
+    /// own address is what is installed.
+    pub callback_context_setter: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -101,10 +300,72 @@ pub enum LoweredInstrKind {
         field: String,
         value: LoweredLocalId,
     },
+    /// Replace one element of a positional container in place, e.g.
+    /// `cells[i] = 7` or `holder.cells[i] = 7`. `base` is the binding's own
+    /// local (not a cloned copy) so the store is observed by later reads, and
+    /// `field` names the container when it is held in a record field.
+    ///
+    /// Only `arr[T,N]` and `vec[T]` reach here; typecheck rejects the other
+    /// families. Containers are therefore no longer immutable once built, so a
+    /// later pass must not memoize or common-subexpression an `IndexAccess`
+    /// result across one of these.
+    StoreIndex {
+        base: LoweredLocalId,
+        field: Option<String>,
+        index: LoweredLocalId,
+        value: LoweredLocalId,
+    },
+    /// Mutate a growable container in place, e.g. `values.push(7)` or
+    /// `self.items.push(7)`. `base` is the binding's own local (not a cloned
+    /// copy) so the mutation is observed by later reads, and `field` names the
+    /// container when it is held in a record field.
+    ///
+    /// Carries no `LoweredTypeId` for the same reason `StoreIndex` does not:
+    /// the backend derives the container type from the base local plus the
+    /// field name, which keeps `mono.rs` out of this instruction entirely.
+    ContainerMutate {
+        base: LoweredLocalId,
+        field: Option<String>,
+        op: ContainerMutateOp,
+        args: Vec<LoweredLocalId>,
+    },
     Call {
         callee: LoweredRoutineId,
         args: Vec<LoweredLocalId>,
         error_type: Option<LoweredTypeId>,
+    },
+    /// A call into an imported C provider.
+    ///
+    /// Deliberately not a `Call`: there is no `LoweredRoutineId` because there
+    /// is no FOL routine, and the backend has to reach a generated adapter
+    /// rather than an internal path. Section 4.13 keeps the C error convention
+    /// inside that adapter, so this instruction carries only which adapter to
+    /// call and whether the result is recoverable.
+    ForeignCall {
+        /// The import's namespace alias, which names the adapter module.
+        alias: String,
+        /// The safe adapter function inside that module.
+        adapter: String,
+        /// The exact provider symbol, kept for diagnostics and traceability.
+        symbol: String,
+        args: Vec<LoweredLocalId>,
+        error_type: Option<LoweredTypeId>,
+        /// Which arguments are callbacks and how their closures are found,
+        /// kept, and released. Boxed: most foreign calls take none.
+        callbacks: Box<ForeignCallbacks>,
+        /// The positions in `args` holding buffers whose lengths the provider
+        /// takes as separate parameters.
+        ///
+        /// Carried for the same reason the callback position is: the pairing
+        /// exists only in the import manifest. The backend expands each such
+        /// argument into the provider's two.
+        buffer_args: Vec<usize>,
+        /// Positions in `args` holding text a C routine reads as a
+        /// NUL-terminated string.
+        ///
+        /// FOL's strings do not carry a NUL, so the call site builds one and
+        /// keeps it alive for exactly the duration of the call.
+        string_args: Vec<usize>,
     },
     SpawnCall {
         callee: LoweredRoutineId,
@@ -121,6 +382,9 @@ pub enum LoweredInstrKind {
     AwaitEventual {
         eventual: LoweredLocalId,
         error_type: Option<LoweredTypeId>,
+    },
+    InitChannel {
+        channel: LoweredLocalId,
     },
     ChannelSender {
         channel: LoweredLocalId,
@@ -149,6 +413,14 @@ pub enum LoweredInstrKind {
     MutexUnlock {
         mutex: LoweredLocalId,
     },
+    /// Replace the whole guarded value through a held guard. A guard binding is
+    /// an alias of its mutex local, so assigning to it looks exactly like
+    /// initialising the mutex -- and initialising takes the lock, which a held
+    /// guard already owns. Writing through the guard is the only safe form.
+    StoreMutexValue {
+        mutex: LoweredLocalId,
+        value: LoweredLocalId,
+    },
     OptionalHasValue {
         operand: LoweredLocalId,
     },
@@ -159,8 +431,24 @@ pub enum LoweredInstrKind {
     RuntimeHook {
         intrinsic: IntrinsicId,
         args: Vec<LoweredLocalId>,
+        /// Set when the hook reports through the error channel rather than
+        /// always producing a value, which makes its result local a
+        /// `FolRecover` exactly as a fallible call does.
+        error_type: Option<LoweredTypeId>,
     },
     LengthOf {
+        operand: LoweredLocalId,
+    },
+    /// `.type_name(x)` and `.size_of(x)`. Neither carries a `LoweredTypeId`:
+    /// the backend reads the operand local's type instead, which is what makes
+    /// them correct after monomorphization — `instantiate_template` substitutes
+    /// every local's type, so a templated copy sees its concrete type with no
+    /// arm needed in `mono.rs`. Baking the answer in at lowering time would
+    /// freeze the generic parameter's spelling instead.
+    TypeNameOf {
+        operand: LoweredLocalId,
+    },
+    SizeOfValue {
         operand: LoweredLocalId,
     },
     ConstructRecord {
@@ -185,6 +473,28 @@ pub enum LoweredInstrKind {
         type_id: LoweredTypeId,
         entries: Vec<(LoweredLocalId, LoweredLocalId)>,
     },
+    /// A `rel[...]` literal: one value per column for each tuple.
+    ConstructRelation {
+        type_id: LoweredTypeId,
+        tuples: Vec<Vec<LoweredLocalId>>,
+    },
+    /// `.add`, `.remove`, `.has`, or `.len` on a relation binding's own local
+    /// (or a field of it), like `ContainerMutate`.
+    RelationOp {
+        base: LoweredLocalId,
+        field: Option<String>,
+        op: RelationOp,
+        values: Vec<LoweredLocalId>,
+    },
+    /// A relation query, `r(args)`. `args` holds the bound column values in
+    /// column order; bit `c` of `free_mask` marks column `c` as `_`. Fully
+    /// bound it yields `bol`, one free column `set[T]`, several `rel[...]`.
+    Query {
+        relation: LoweredQueryRelation,
+        rel_args: Vec<LoweredLocalId>,
+        args: Vec<LoweredLocalId>,
+        free_mask: u64,
+    },
     ConstructOptional {
         type_id: LoweredTypeId,
         value: Option<LoweredLocalId>,
@@ -199,6 +509,7 @@ pub enum LoweredInstrKind {
     ConstructBorrow {
         type_id: LoweredTypeId,
         owner: LoweredLocalId,
+        fields: Vec<String>,
         mutable: bool,
     },
     ReadBorrow {
@@ -241,6 +552,15 @@ pub enum LoweredInstrKind {
     FieldAccess {
         base: LoweredLocalId,
         field: String,
+    },
+    /// Run a `fin` element's finalizer for every value a container holds, at
+    /// scope exit. A record field can be named and called directly; a container
+    /// holds a runtime number of values, so releasing them needs iteration the
+    /// rest of the instruction set does not express.
+    FinalizeEach {
+        container: LoweredLocalId,
+        callee: LoweredRoutineId,
+        form: FinalizeEachForm,
     },
     IndexAccess {
         container: LoweredLocalId,
@@ -351,7 +671,35 @@ pub struct LoweredRoutine {
     pub instructions: IdTable<LoweredInstrId, LoweredInstr>,
     pub entry_block: LoweredBlockId,
     pub body_result: Option<LoweredLocalId>,
+    /// The header block of each source `loop`, keyed by the loop's syntax node.
+    pub loop_headers: Vec<(fol_parser::ast::SyntaxNodeId, LoweredBlockId)>,
+    /// Capability bounds declared on this routine's generic parameters, keyed by
+    /// the parameter name the backend renders. Only capabilities with a Rust
+    /// equivalent become emitted trait bounds; the rest stay FOL-side
+    /// obligations checked at the call site.
+    pub generic_bounds: BTreeMap<String, BTreeSet<String>>,
+    recoverable_locals: RecoverableLocals,
 }
+
+/// The error type of each local holding a still-wrapped recoverable result,
+/// derived from a routine's instructions on first use. A clone starts empty and
+/// equality ignores it.
+#[derive(Debug, Default)]
+struct RecoverableLocals(std::sync::OnceLock<BTreeMap<LoweredLocalId, LoweredTypeId>>);
+
+impl Clone for RecoverableLocals {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for RecoverableLocals {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for RecoverableLocals {}
 
 impl LoweredRoutine {
     pub fn new(id: LoweredRoutineId, name: impl Into<String>, entry_block: LoweredBlockId) -> Self {
@@ -370,7 +718,57 @@ impl LoweredRoutine {
             instructions: IdTable::new(),
             entry_block,
             body_result: None,
+            loop_headers: Vec::new(),
+            generic_bounds: BTreeMap::new(),
+            recoverable_locals: RecoverableLocals::default(),
         }
+    }
+
+    /// The error type `local_id` carries when it holds a still-wrapped
+    /// recoverable result: set by the call that produced it, or reached through
+    /// the `StoreLocal` joins a chained fallback writes. Derived once per
+    /// routine, after which the routine's instructions must not change.
+    pub fn recoverable_error_type(&self, local_id: LoweredLocalId) -> Option<LoweredTypeId> {
+        self.recoverable_locals
+            .0
+            .get_or_init(|| self.derive_recoverable_locals())
+            .get(&local_id)
+            .copied()
+    }
+
+    fn derive_recoverable_locals(&self) -> BTreeMap<LoweredLocalId, LoweredTypeId> {
+        let mut found = BTreeMap::new();
+        let mut joins = Vec::new();
+        for instr in self.instructions.iter() {
+            match &instr.kind {
+                LoweredInstrKind::Call { error_type, .. }
+                | LoweredInstrKind::CallIndirect { error_type, .. }
+                | LoweredInstrKind::ForeignCall { error_type, .. }
+                | LoweredInstrKind::AwaitEventual { error_type, .. }
+                | LoweredInstrKind::RuntimeHook { error_type, .. } => {
+                    if let (Some(result), Some(error_type)) = (instr.result, *error_type) {
+                        found.entry(result).or_insert(error_type);
+                    }
+                }
+                LoweredInstrKind::StoreLocal { local, value } => joins.push((*local, *value)),
+                _ => {}
+            }
+        }
+        // A join's source may itself be a join, in any instruction order.
+        let mut changed = true;
+        while changed {
+            changed = false;
+            for (local, value) in &joins {
+                if found.contains_key(local) {
+                    continue;
+                }
+                if let Some(error_type) = found.get(value).copied() {
+                    found.insert(*local, error_type);
+                    changed = true;
+                }
+            }
+        }
+        found
     }
 }
 

@@ -74,18 +74,21 @@ CLI: `-Doptimize=mode`
 
 Valid modes:
 
-| Mode            | Meaning                              |
-|-----------------|--------------------------------------|
-| `debug`         | No optimization, full debug info     |
-| `release-safe`  | Optimized with safety checks         |
-| `release-fast`  | Maximum speed, no safety checks      |
-| `release-small` | Minimize binary size                 |
+| Mode            | Meaning                                                                 |
+|-----------------|-------------------------------------------------------------------------|
+| `debug`         | No optimization, full debug info                                        |
+| `release-safe`  | Optimized release build with safety checks (required for C ABI, Wasm, freestanding) |
+| `release-fast`  | Optimized release build for pure hosted FOL artifacts; retains FOL safety checks |
+| `release-small` | Optimized release build for pure hosted FOL artifacts; retains FOL safety checks |
 
 Default: `debug`. A `fol code ... --release` request supplies
 `release-safe` when no explicit optimize value is present. An explicit
 `-Doptimize=...` or `--optimize ...` value takes precedence and also determines
 whether the artifact uses the debug or release output/rustc profile, so the
-directory identity cannot disagree with the compiler profile.
+directory identity cannot disagree with the compiler profile. All release
+modes retain FOL runtime and overflow safety checks; artifacts that use C
+imports, C ABI library exports, Wasm, or freestanding targets require `debug`
+or `release-safe`.
 
 To pass the resolved value to an artifact:
 
@@ -97,6 +100,20 @@ var app = graph.add_exe({
     optimize = optimize,
 });
 ```
+
+### Sanitize
+
+CLI: `--sanitize address,undefined` on `fol code build`, `run`, and `test`, or
+`FOL_SANITIZE=address,undefined` in the environment.
+
+The executable or shared library is linked with the C driver's
+`-fsanitize=` runtime, so a C provider compiled with the same flags links
+and reports its violations. The generated Rust itself is not instrumented:
+the pinned stable rustc has no sanitizer instrumentation. Every heap
+allocation in the process still goes through the sanitizer's allocator, so
+leaks, double frees and foreign frees are reported on the Rust side too. A
+static library is unchanged, because its C consumer links the runtime. Only
+Linux GNU targets are accepted, and an unknown name is refused.
 
 ## User Options
 

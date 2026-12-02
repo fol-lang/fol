@@ -102,7 +102,7 @@ fn starter_source_template(target: PackageTargetKind) -> &'static str {
         PackageTargetKind::Bin => concat!(
             "use std: pkg = {\"std\"};\n",
             "\n",
-            "fun[] main(): int = {\n",
+            "pro[] main(): int = {\n",
             "    std::io::echo_str(\"hello from fol\");\n",
             "    return 0;\n",
             "};\n",
@@ -229,7 +229,7 @@ mod tests {
             concat!(
                 "use std: pkg = {\"std\"};\n",
                 "\n",
-                "fun[] main(): int = {\n",
+                "pro[] main(): int = {\n",
                 "    std::io::echo_str(\"hello from fol\");\n",
                 "    return 0;\n",
                 "};\n",

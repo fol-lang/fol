@@ -1036,3 +1036,47 @@ fn package_session_dedupes_shared_transitive_pkg_dependencies() {
     fs::remove_dir_all(&temp_root)
         .expect("Temporary package-store fixture should be removable after the test");
 }
+
+#[test]
+fn package_store_targets_that_leave_the_store_are_refused() {
+    let temp_root = unique_temp_root("store_escape");
+    let store_root = temp_root.join("store");
+    fs::create_dir_all(&store_root).expect("store root");
+    let mut session = PackageSession::new();
+
+    for target in [
+        "../outside",
+        "a/../../outside",
+        "./json",
+        "/etc",
+        "a\\..\\b",
+    ] {
+        let error = session
+            .load_package_from_store_target(&store_root, target)
+            .expect_err("a store target that escapes the store must be refused");
+        assert!(
+            error.to_string().contains("package store target"),
+            "{target}: {error}"
+        );
+    }
+
+    let error = session
+        .load_package_from_store(
+            &store_root,
+            &[
+                UsePathSegment {
+                    separator: None,
+                    spelling: "..".to_string(),
+                },
+                UsePathSegment {
+                    separator: Some(fol_parser::ast::UsePathSeparator::Slash),
+                    spelling: "outside".to_string(),
+                },
+            ],
+        )
+        .expect_err("a dependency store target that escapes the store must be refused");
+    assert!(
+        error.to_string().contains("would leave the package store"),
+        "{error}"
+    );
+}

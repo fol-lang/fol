@@ -1,2 +1,2 @@
-var[mut; export;] counter: int = 1;
-var[imu; hidden;] message: str = "hello";
+var[mut; exp;] counter: int = 1;
+var[imu; hid;] message: str = "hello";

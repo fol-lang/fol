@@ -5,6 +5,8 @@ use crate::{
 use fol_build::{evaluate_build_source, BuildEvaluationInputs, BuildEvaluationRequest};
 use std::{fs, path::Path};
 
+mod source_install;
+
 #[cfg(test)]
 mod tests;
 
@@ -24,6 +26,34 @@ pub(crate) struct FrontendArtifactExecutionSelection {
 }
 
 impl FrontendArtifactExecutionSelection {
+    /// Whether this selection produces something with a `main`.
+    ///
+    /// A library or object has none, and looking for one turns a correct
+    /// artifact into a build error.
+    pub(crate) fn requires_entry_point(&self) -> bool {
+        self.resolved_plan()
+            .map(|plan| plan.kind.is_executable())
+            .unwrap_or(true)
+    }
+
+    /// The resolved plan for this selection.
+    ///
+    /// Derived from the graph binding on demand rather than stored beside it,
+    /// so the plan cannot drift from the graph it describes. A selection with
+    /// no graph binding -- a whole-package build with no evaluated artifact --
+    /// has no plan, and says so rather than inventing one.
+    pub(crate) fn resolved_plan(&self) -> Option<fol_package::ResolvedArtifactPlan> {
+        let binding = self.graph_binding.as_ref()?;
+        let provenance = fol_package::ResolvedProvenance {
+            package_name: self.label.clone(),
+            package_version: String::new(),
+            build_source: self.package_root.join("build.fol").display().to_string(),
+        };
+        fol_package::resolve_graph_artifacts(&binding.graph, &provenance)
+            .into_iter()
+            .nth(binding.artifact_id.index())
+    }
+
     pub(crate) fn backend_build_profile(&self) -> fol_backend::BackendBuildProfile {
         backend_build_profile_for_optimize(self.optimize)
     }
@@ -70,6 +100,16 @@ fn is_bundled_std_root(root: &std::path::Path) -> bool {
 pub(crate) struct DeclaredArtifactCapability {
     pub root_module: String,
     pub model: fol_backend::BackendFolModel,
+    pub board: Option<fol_types::TargetBoard>,
+    pub browser_wasm: bool,
+    pub pointer_width: u16,
+}
+
+pub(crate) struct MemberCheckScope {
+    pub root: std::path::PathBuf,
+    pub board: Option<fol_types::TargetBoard>,
+    pub browser_wasm: bool,
+    pub pointer_width: u16,
 }
 
 pub(crate) fn build_evaluation_inputs(
@@ -87,9 +127,20 @@ pub(crate) fn build_evaluation_inputs(
     };
     if let Some(target) = &config.build_target_override {
         let target = target.trim();
-        inputs.target = Some(fol_types::ResolvedTarget::resolve(target).map_err(|error| {
+        let resolved = fol_types::ResolvedTarget::resolve(target).map_err(|error| {
             FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
-        })?);
+        })?;
+        // Before any output directory exists, so an unsupported target cannot
+        // leave a half-built tree behind.
+        resolved.ensure_buildable().map_err(|error| {
+            FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
+        })?;
+        if resolved.execution() == fol_types::TargetExecution::Hosted {
+            fol_backend::preflight::ensure_target_toolchain_available(&resolved).map_err(
+                |error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()),
+            )?;
+        }
+        inputs.target = Some(resolved);
     }
     if let Some(optimize) = &config.build_optimize_override {
         inputs.optimize = Some(parse_build_optimize(optimize)?);
@@ -203,6 +254,9 @@ fn evaluated_package_capability_contract(
         .iter()
         .map(|artifact| DeclaredArtifactCapability {
             root_module: artifact.root_module.clone(),
+            board: artifact.board,
+            browser_wasm: artifact.target.execution() == fol_types::TargetExecution::BrowserWasm,
+            pointer_width: artifact.target.pointer_width(),
             model: match artifact.fol_model {
                 fol_package::build_artifact::BuildArtifactFolModel::Core => {
                     fol_backend::BackendFolModel::Core
@@ -593,19 +647,31 @@ pub fn check_workspace_with_config(
     if config.locked_fetch {
         crate::fetch_workspace_with_config(workspace, config)?;
     }
+    let mut proofs = crate::proof::ProofSummary::default();
     for member in &workspace.members {
-        // A declared entry root that names no file is a build-blocking error
-        // that check should surface, not defer.
-        validate_declared_artifact_roots(&member.root, config)?;
-        // Check under the member's declared capability model so core/memo
-        // legality surfaces at check time, not first at build time.
-        let contract = package_wide_runtime_contract_for_package(&member.root, "check", config)?;
-        compile_member_workspace_for_model(workspace, config, &member.root, contract.fol_model)?;
+        let (fol_model, scopes) = member_check_scopes(&member.root, config)?;
+        for source_scope in scopes {
+            let (_, summary) = compile_member_source_scope_with_proofs(
+                workspace,
+                config,
+                &member.root,
+                &source_scope.root,
+                fol_model,
+                source_scope.board,
+                source_scope.browser_wasm,
+                source_scope.pointer_width,
+            )?;
+            proofs.absorb(summary);
+        }
     }
 
     let mut result = FrontendCommandResult::new(
         "check",
-        format!("checked {} workspace package(s)", workspace.members.len()),
+        format!(
+            "checked {} workspace package(s){}",
+            workspace.members.len(),
+            proofs.render()
+        ),
     );
     for member in &workspace.members {
         result.artifacts.push(FrontendArtifactSummary::new(
@@ -619,6 +685,58 @@ pub fn check_workspace_with_config(
         ));
     }
     Ok(result)
+}
+
+/// The capability model and source scopes `check` compiles a member under:
+/// each declared artifact's scope, or the member root when it declares none.
+pub(crate) fn member_check_scopes(
+    member_root: &Path,
+    config: &FrontendConfig,
+) -> FrontendResult<(fol_backend::BackendFolModel, Vec<MemberCheckScope>)> {
+    // A declared entry root that names no file is a build-blocking error
+    // that check should surface, not defer.
+    validate_declared_artifact_roots(member_root, config)?;
+    // Check under the member's declared capability model so core/memo
+    // legality surfaces at check time, not first at build time.
+    let contract = package_wide_runtime_contract_for_package(member_root, "check", config)?;
+    let declared = evaluated_package_capability_contract(member_root, config)?;
+    // Check each declared artifact under the same source scope build uses,
+    // so namespaces agree between `check` and `build`.
+    if declared.artifacts.is_empty() {
+        let pointer_width = config
+            .backend_machine_target()
+            .map_err(|error| {
+                FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
+            })?
+            .pointer_width();
+        return Ok((
+            contract.fol_model,
+            vec![MemberCheckScope {
+                root: member_root.to_path_buf(),
+                board: None,
+                browser_wasm: false,
+                pointer_width,
+            }],
+        ));
+    }
+    let mut scopes = Vec::new();
+    for artifact in &declared.artifacts {
+        // The scope only -- not build's entry-point requirement, which a
+        // library artifact like the bundled std cannot satisfy.
+        let (source_scope, _) = isolated_artifact_source_scope(
+            member_root,
+            &artifact.root_module,
+            contract.fol_model,
+            &declared.artifacts,
+        )?;
+        scopes.push(MemberCheckScope {
+            root: source_scope,
+            board: artifact.board,
+            browser_wasm: artifact.browser_wasm,
+            pointer_width: artifact.pointer_width,
+        });
+    }
+    Ok((contract.fol_model, scopes))
 }
 
 pub fn check_workspace(workspace: &FrontendWorkspace) -> FrontendResult<FrontendCommandResult> {
@@ -666,7 +784,7 @@ pub fn build_workspace_for_profile_with_config(
             })
         })
         .collect::<FrontendResult<Vec<_>>>()?;
-    build_selected_artifacts_for_profile_with_config(workspace, config, profile, &selections)
+    build_selected_artifacts_for_profile_with_config(workspace, config, profile, &selections, true)
 }
 
 fn parse_build_optimize(raw: &str) -> FrontendResult<fol_package::BuildOptimizeMode> {
@@ -699,11 +817,17 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
     config: &FrontendConfig,
     profile: FrontendProfile,
     selections: &[FrontendArtifactExecutionSelection],
+    install_source_directories: bool,
 ) -> FrontendResult<FrontendCommandResult> {
     let profile = effective_output_profile(profile, selections)?;
     if config.locked_fetch {
         crate::fetch_workspace_with_config(workspace, config)?;
     }
+    let source_installs = if install_source_directories {
+        source_install::plan(selections, config)?
+    } else {
+        Vec::new()
+    };
     let mut result = FrontendCommandResult::new("build", "built 0 workspace package(s)");
     let output_root = profile_build_root(workspace, profile);
     result.artifacts.push(FrontendArtifactSummary::new(
@@ -713,19 +837,29 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
     ));
 
     for selection in selections {
-        let lowered = compile_member_workspace_targeted(
-            workspace,
-            config,
-            &selection.package_root,
-            selection.root_module.as_deref(),
-            selection.fol_model,
-            &selection.artifact_capabilities,
-        )?;
-        if lowered.entry_candidates().is_empty() {
+        let lowered = compile_member_workspace_targeted(workspace, config, selection)?;
+        if lowered.entry_candidates().is_empty() && selection.requires_entry_point() {
             continue;
         }
-        let prepared_interop =
-            crate::interop::prepare_h7_interop_for_selection(selection, config, &output_root)?;
+        // The artifact target, after section 4.4 precedence. Checked here rather
+        // than during evaluation so that `check` still typechecks a package
+        // naming a target it cannot build, and before interop preparation or
+        // emission so nothing is created for a target that will be refused.
+        selection.target.ensure_buildable().map_err(|error| {
+            FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
+        })?;
+        // Provider declarations and files are checked before the toolchain probe.
+        let dependency_provider = check_c_import_providers(workspace, config, selection)?;
+        fol_backend::preflight::ensure_target_toolchain_available(&selection.target).map_err(
+            |error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()),
+        )?;
+
+        let prepared_interop = crate::interop::prepare_h7_interop_for_selection(
+            selection,
+            config,
+            &output_root,
+            dependency_provider.as_deref(),
+        )?;
         let interop_report = prepared_interop.as_ref().map(|prepared| prepared.report);
         let mut selected_backend_config = backend_config(
             config,
@@ -735,13 +869,153 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
         );
         selected_backend_config.auxiliary_rust_plan =
             prepared_interop.map(|prepared| prepared.backend_plan);
+        selected_backend_config.sanitizers = requested_sanitizers(config)?;
+        // The plan reaches the backend whole, rather than as the three fields
+        // `backend_config` copies out of it.
+        let resolved_plan = selection.resolved_plan();
+        announce_selected_artifact(config, selection, resolved_plan.as_ref());
+        selected_backend_config.artifact_plan = resolved_plan;
+        // Resolve and validate the native link plan before anything is built:
+        // a wrong-target archive must fail here, not inside `ld`.
+        if let Some(binding) = &selection.graph_binding {
+            let link_plan =
+                fol_package::resolve_link_plan(&binding.graph, binding.artifact_id, &[]).map_err(
+                    |error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()),
+                )?;
+            // Every error is reported, each under its own code: the first one is
+            // rarely the only one, and fixing them one run at a time is slow.
+            let errors = link_plan.validate();
+            if !errors.is_empty() {
+                return Err(FrontendError::new(
+                    FrontendErrorKind::InvalidInput,
+                    format!(
+                        "native link plan for '{}' is invalid ({} error(s))",
+                        link_plan.artifact,
+                        errors.len()
+                    ),
+                )
+                .with_diagnostics(&errors));
+            }
+            // Declared metadata agrees by now; whether each file *is* what the
+            // graph says needs the file itself.
+            let errors = link_plan.validate_native_inputs();
+            if !errors.is_empty() {
+                return Err(FrontendError::new(
+                    FrontendErrorKind::InvalidInput,
+                    format!(
+                        "{} native link input(s) of '{}' are not what they claim",
+                        errors.len(),
+                        link_plan.artifact
+                    ),
+                )
+                .with_diagnostics(&errors));
+            }
+            selected_backend_config.native_link_plan = Some(link_plan);
+
+            // The artifact's declared C surface. Absent unless the build
+            // program named an export allowlist: a library is not a C surface
+            // until something says what crosses.
+            if let Some(artifact) = binding.graph.artifacts().get(binding.artifact_id.index()) {
+                if !artifact.abi_exports.is_empty() {
+                    let (major, minor) = artifact.abi_version.unwrap_or((0, 0));
+                    selected_backend_config.abi_exports = Some(fol_backend::AbiExportRequestSet {
+                        major,
+                        minor,
+                        exports: artifact
+                            .abi_exports
+                            .iter()
+                            .map(|export| fol_lower::abi::AbiExportRequest {
+                                routine: export.routine.clone(),
+                                symbol: export.symbol.clone(),
+                                // An unrecognized role is left as `None` here
+                                // and reported by the projection, which owns
+                                // every reason an export can be refused.
+                                handle: export.handle.as_ref().map(|domain| {
+                                    fol_lower::abi::AbiExportHandle {
+                                        domain: domain.clone(),
+                                        role: export
+                                            .handle_role
+                                            .as_deref()
+                                            .and_then(
+                                                fol_lower::abi::AbiExportHandleRole::from_keyword,
+                                            )
+                                            .unwrap_or(
+                                                fol_lower::abi::AbiExportHandleRole::Produces,
+                                            ),
+                                        destroy: export.destroy.clone(),
+                                    }
+                                }),
+                            })
+                            .collect(),
+                    });
+                }
+            }
+        }
         let backend_session = fol_backend::BackendSession::new(lowered);
-        let artifact = fol_backend::emit_backend_artifact(
+        // Compilation runs as a declared graph action rather than beside the
+        // graph. The action owns its position in the order, its declared
+        // output, and the materializer's missing-output rule, so a compile that
+        // reports success without producing its binary is an error. The backend
+        // supplies only the `how`: `fol-build` cannot call it without inverting
+        // the crate layering.
+        let artifact = run_compile_action(
+            &selection.label,
             &backend_session,
             &selected_backend_config,
             &output_root,
-        )
-        .map_err(|error| FrontendError::new(FrontendErrorKind::CommandFailed, error.to_string()))?;
+        )?;
+        if let fol_backend::BackendArtifact::FirmwareImage {
+            crate_root,
+            image_path,
+            link_map_path,
+            board,
+        } = artifact
+        {
+            if Path::new(&crate_root).is_dir() {
+                result.artifacts.push(FrontendArtifactSummary::new(
+                    FrontendArtifactKind::EmittedRust,
+                    format!("{}-crate", selection.label),
+                    Some(std::path::PathBuf::from(crate_root)),
+                ));
+            }
+            let label = format!("{}@{}", selection.label, board.as_str());
+            result.artifacts.push(FrontendArtifactSummary::new(
+                FrontendArtifactKind::FirmwareImage,
+                label.clone(),
+                Some(std::path::PathBuf::from(image_path)),
+            ));
+            result.artifacts.push(FrontendArtifactSummary::new(
+                FrontendArtifactKind::LinkMap,
+                label,
+                Some(std::path::PathBuf::from(link_map_path)),
+            ));
+            continue;
+        }
+        if let fol_backend::BackendArtifact::BrowserModule {
+            crate_root,
+            module_path,
+            abi_path,
+        } = artifact
+        {
+            if Path::new(&crate_root).is_dir() {
+                result.artifacts.push(FrontendArtifactSummary::new(
+                    FrontendArtifactKind::EmittedRust,
+                    format!("{}-crate", selection.label),
+                    Some(crate_root.into()),
+                ));
+            }
+            for (kind, path) in [
+                (FrontendArtifactKind::WasmModule, module_path),
+                (FrontendArtifactKind::WasmAbi, abi_path),
+            ] {
+                result.artifacts.push(FrontendArtifactSummary::new(
+                    kind,
+                    selection.label.clone(),
+                    Some(path.into()),
+                ));
+            }
+            continue;
+        }
         let fol_backend::BackendArtifact::CompiledBinary {
             crate_root,
             binary_path,
@@ -760,11 +1034,91 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
                 Some(crate_root),
             ));
         }
+        // Report the product's real role. Everything used to be `Binary`, so a
+        // static library and an executable were indistinguishable to any
+        // consumer of the frontend summary or its JSON.
         result.artifacts.push(FrontendArtifactSummary::new(
-            FrontendArtifactKind::Binary,
+            frontend_role_for_product(selected_backend_config.product_kind()),
             selection.label.clone(),
             Some(std::path::PathBuf::from(binary_path.clone())),
         ));
+        // The C surface's own roles: header, manifest, and symbol allowlist,
+        // all rendered from one resolved surface so they cannot disagree.
+        if let Some(request) = &selected_backend_config.abi_exports {
+            let surface = fol_backend::abi::surface::resolve_surface(
+                &backend_session,
+                &selection.label,
+                request.major,
+                request.minor,
+                &request.exports,
+                selection.target.clone(),
+            )
+            .map_err(|error| {
+                FrontendError::new(FrontendErrorKind::CommandFailed, error.to_string())
+            })?;
+            let outputs = fol_backend::abi::render_surface_outputs(
+                &surface,
+                fol_abi::BuildProvenance {
+                    compiler: env!("CARGO_PKG_VERSION").to_string(),
+                    runtime: "fol-runtime".to_string(),
+                    profile: format!("{:?}", selection.optimize),
+                    native_inputs: Vec::new(),
+                },
+            );
+
+            let install_prefix = std::path::PathBuf::from(
+                &config
+                    .install_prefix_override
+                    .as_ref()
+                    .map(|path| path.display().to_string())
+                    .unwrap_or_else(|| {
+                        selection
+                            .package_root
+                            .join(".fol/install")
+                            .display()
+                            .to_string()
+                    }),
+            );
+            for (role, relative, contents) in [
+                (
+                    FrontendArtifactKind::CHeader,
+                    format!("include/{}.h", selection.label),
+                    outputs.header.clone(),
+                ),
+                (
+                    FrontendArtifactKind::AbiManifest,
+                    format!("share/fol/abi/{}.folabi.json", selection.label),
+                    outputs.manifest.clone(),
+                ),
+                (
+                    FrontendArtifactKind::SymbolAllowlist,
+                    format!("share/fol/abi/{}.symbols", selection.label),
+                    outputs.symbol_allowlist.clone(),
+                ),
+            ] {
+                let destination = install_prefix.join(&relative);
+                if let Some(parent) = destination.parent() {
+                    std::fs::create_dir_all(parent).map_err(|error| {
+                        FrontendError::new(
+                            FrontendErrorKind::CommandFailed,
+                            format!("could not create '{}': {error}", parent.display()),
+                        )
+                    })?;
+                }
+                std::fs::write(&destination, contents).map_err(|error| {
+                    FrontendError::new(
+                        FrontendErrorKind::CommandFailed,
+                        format!("could not write '{}': {error}", destination.display()),
+                    )
+                })?;
+                result.artifacts.push(FrontendArtifactSummary::new(
+                    role,
+                    relative,
+                    Some(destination),
+                ));
+            }
+        }
+
         // Materialize `graph.install(...)` for this artifact: copy the built
         // binary to its projected destination (`<install_prefix>/bin/<name>`).
         // Before this, the install step was projection-only — the summary
@@ -817,6 +1171,15 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
         }
     }
 
+    for install in source_installs {
+        install.publish()?;
+        result.artifacts.push(FrontendArtifactSummary::new(
+            FrontendArtifactKind::Installed,
+            install.name,
+            Some(install.destination),
+        ));
+    }
+
     if result.artifacts.is_empty() {
         return Err(FrontendError::new(
             FrontendErrorKind::InvalidInput,
@@ -827,7 +1190,12 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
     let binary_count = result
         .artifacts
         .iter()
-        .filter(|artifact| artifact.kind == FrontendArtifactKind::Binary)
+        .filter(|artifact| {
+            matches!(
+                artifact.kind,
+                FrontendArtifactKind::Binary | FrontendArtifactKind::FirmwareImage
+            )
+        })
         .count();
     let output_count = produced_artifact_count(&result);
     result.summary = format!(
@@ -941,6 +1309,7 @@ pub(crate) fn run_selected_artifact_with_args_and_config(
         config,
         profile,
         std::slice::from_ref(selection),
+        false,
     )?;
     let binaries = built
         .artifacts
@@ -1016,8 +1385,9 @@ pub(crate) fn test_selected_artifacts_with_config(
     for selection in selections {
         ensure_resolved_target_runs_on_host(&selection.target, "test")?;
     }
-    let built =
-        build_selected_artifacts_for_profile_with_config(workspace, config, profile, selections)?;
+    let built = build_selected_artifacts_for_profile_with_config(
+        workspace, config, profile, selections, false,
+    )?;
     let binaries = built
         .artifacts
         .iter()
@@ -1249,6 +1619,62 @@ fn compile_member_source_scope_for_model(
     source_scope: &Path,
     fol_model: fol_backend::BackendFolModel,
 ) -> FrontendResult<fol_lower::LoweredWorkspace> {
+    let pointer_width = config
+        .backend_machine_target()
+        .map_err(|error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()))?
+        .pointer_width();
+    compile_member_source_scope_with_proofs(
+        workspace,
+        config,
+        package_root,
+        source_scope,
+        fol_model,
+        None,
+        false,
+        pointer_width,
+    )
+    .map(|(lowered, _)| lowered)
+}
+
+/// Compiles one source scope through lowering and checks its proofs.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn compile_member_source_scope_with_proofs(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    package_root: &Path,
+    source_scope: &Path,
+    fol_model: fol_backend::BackendFolModel,
+    board: Option<fol_types::TargetBoard>,
+    browser_wasm: bool,
+    pointer_width: u16,
+) -> FrontendResult<(fol_lower::LoweredWorkspace, crate::proof::ProofSummary)> {
+    let (input, lowered) = front_end_member(
+        workspace,
+        config,
+        package_root,
+        source_scope,
+        fol_model,
+        board,
+        browser_wasm,
+        pointer_width,
+    )?;
+    let summary = crate::proof::run_proof_pass(workspace, config, package_root, &input, &lowered)?;
+    Ok((lowered, summary))
+}
+
+/// Parses, resolves, typechecks, and lowers one source scope, collecting the
+/// proof input from the resolved workspace on the way.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn front_end_member(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    package_root: &Path,
+    source_scope: &Path,
+    fol_model: fol_backend::BackendFolModel,
+    board: Option<fol_types::TargetBoard>,
+    browser_wasm: bool,
+    pointer_width: u16,
+) -> FrontendResult<(fol_proof::front::ProofInput, fol_lower::LoweredWorkspace)> {
     validate_build_dependency_queries(workspace, config, package_root)?;
     let display_name = package_root
         .file_name()
@@ -1283,19 +1709,187 @@ fn compile_member_source_scope_for_model(
         syntax,
     );
 
-    let resolved = fol_resolver::resolve_prepared_workspace_with_config(
-        prepared,
-        resolver_config(workspace, config),
-    )
-    .map_err(FrontendError::from_errors)?;
+    // The C imports this package declares are mounted as namespaces before
+    // resolution, so ordinary `use ...: pkg` lookup reaches them.
+    let c_imports = package_c_import_interfaces(package_root, config)?;
+    if browser_wasm && !c_imports.is_empty() {
+        return Err(FrontendError::new(
+            FrontendErrorKind::InvalidInput,
+            "browser Wasm does not accept native C imports",
+        ));
+    }
+    let mut resolver_config = resolver_config(workspace, config);
+    resolver_config.c_imports = c_imports.clone();
+    let resolved = fol_resolver::resolve_prepared_workspace_with_config(prepared, resolver_config)
+        .map_err(FrontendError::from_errors)?;
+    let input = fol_proof::front::collect(&resolved);
     let typed = fol_typecheck::Typechecker::with_config(fol_typecheck::TypecheckConfig {
         capability_model: typecheck_capability_model(fol_model),
     })
+    .with_target_board(board)
+    .with_browser_wasm(browser_wasm)
+    .with_pointer_width(pointer_width)
+    .with_c_imports(c_imports)
     .check_resolved_workspace(resolved)
     .map_err(FrontendError::from_errors)?;
-    fol_lower::Lowerer::new()
+    let lowered = fol_lower::Lowerer::new()
         .lower_typed_workspace(typed)
-        .map_err(FrontendError::from_errors)
+        .map_err(FrontendError::from_errors)?;
+    Ok((input, lowered))
+}
+
+/// Check every C import provider of the selected artifact before the C
+/// pipeline or a linker runs.
+///
+/// An import declared for one target applies to that target only, a
+/// dependency's role path stays inside the dependency and is the declared
+/// kind, and every provider file's own header matches the selected target.
+/// Returns the resolved path of a dependency-provided provider.
+fn check_c_import_providers(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    selection: &FrontendArtifactExecutionSelection,
+) -> FrontendResult<Option<std::path::PathBuf>> {
+    use fol_package::build_link_plan::{check_native_file, validate_role_path};
+    use fol_package::{LinkPlanError, LinkPlanErrorKind};
+
+    let Some(binding) = &selection.graph_binding else {
+        return Ok(None);
+    };
+    let mut errors = Vec::new();
+    let mut resolved = None;
+    for import in binding.graph.c_imports_for(binding.artifact_id) {
+        if let Some(declared) = &import.target {
+            let applies = fol_package::ResolvedTarget::resolve(declared)
+                .is_ok_and(|target| target == selection.target);
+            if !applies {
+                errors.push(LinkPlanError::new(
+                    LinkPlanErrorKind::MissingProvider,
+                    format!(
+                        "C import '{}' declares its provider only for {declared}, and '{}' is \
+                         being built for {}, which has no provider",
+                        import.alias,
+                        selection.label,
+                        selection.target.as_str()
+                    ),
+                ));
+                continue;
+            }
+        }
+        let (subject, path) = match import.provider_dependency_file() {
+            Some((alias, export)) => {
+                let (root, role_path) = resolve_dependency_file(
+                    workspace,
+                    config,
+                    &selection.package_root,
+                    alias,
+                    export,
+                )?;
+                match validate_role_path(
+                    alias,
+                    &root,
+                    &role_path,
+                    import.provider_kind.native_kind(),
+                ) {
+                    Ok(path) => {
+                        resolved = Some(path.clone());
+                        let subject = format!(
+                            "provider '{role_path}' that '{alias}' exports for C import '{}'",
+                            import.alias
+                        );
+                        (subject, path)
+                    }
+                    Err(error) => {
+                        errors.push(error);
+                        continue;
+                    }
+                }
+            }
+            None => (
+                format!(
+                    "provider '{}' of C import '{}'",
+                    import.provider, import.alias
+                ),
+                selection.package_root.join(&import.provider),
+            ),
+        };
+        errors.extend(check_native_file(
+            &subject,
+            &path,
+            &selection.label,
+            &selection.target,
+        ));
+        for dependency in &import.provider_dependencies {
+            let subject = format!(
+                "provider dependency '{dependency}' of C import '{}'",
+                import.alias
+            );
+            let path = selection.package_root.join(dependency);
+            errors.extend(check_native_file(
+                &subject,
+                &path,
+                &selection.label,
+                &selection.target,
+            ));
+        }
+    }
+    if errors.is_empty() {
+        return Ok(resolved);
+    }
+    Err(FrontendError::new(
+        FrontendErrorKind::InvalidInput,
+        format!(
+            "{} C import provider(s) of '{}' cannot be linked for {}",
+            errors.len(),
+            selection.label,
+            selection.target.as_str()
+        ),
+    )
+    .with_diagnostics(&errors))
+}
+
+/// A dependency's root and the role path of one file it exports.
+fn resolve_dependency_file(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    package_root: &Path,
+    alias: &str,
+    export: &str,
+) -> FrontendResult<(std::path::PathBuf, String)> {
+    let evaluated = evaluate_package_build(package_root, config)?;
+    let metadata = fol_package::parse_package_metadata_from_build(&package_root.join("build.fol"))
+        .map_err(FrontendError::from)?;
+    let root = resolve_dependency_query_root(
+        package_root,
+        &crate::roots::store_read_root(config, workspace),
+        crate::roots::std_root(config, workspace).as_deref(),
+        metadata
+            .dependencies
+            .iter()
+            .find(|dependency| dependency.alias == alias),
+        evaluated.as_ref().and_then(|evaluated| {
+            evaluated
+                .result
+                .dependency_requests
+                .iter()
+                .find(|dependency| dependency.alias == alias)
+        }),
+    )?;
+    let syntax = fol_package::parse_directory_package_syntax(
+        &root,
+        alias,
+        fol_package::PackageSourceKind::Package,
+    )
+    .map_err(FrontendError::from)?;
+    let surface = fol_package::build_dependency::project_dependency_surface(alias, &root, &syntax)
+        .map_err(FrontendError::from)?;
+    let file = surface.find_file(export).ok_or_else(|| {
+        FrontendError::new(
+            FrontendErrorKind::InvalidInput,
+            format!("dependency '{alias}' does not export file '{export}'"),
+        )
+    })?;
+    Ok((root, file.relative_path.clone()))
 }
 
 fn validate_build_dependency_queries(
@@ -1451,26 +2045,36 @@ fn dependency_query_kind_label(kind: fol_package::BuildRuntimeDependencyQueryKin
 fn compile_member_workspace_targeted(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
-    package_root: &Path,
-    root_module: Option<&str>,
-    fol_model: fol_backend::BackendFolModel,
-    artifact_capabilities: &[DeclaredArtifactCapability],
+    selection: &FrontendArtifactExecutionSelection,
 ) -> FrontendResult<fol_lower::LoweredWorkspace> {
-    let Some(root_module) = root_module else {
+    let package_root = &selection.package_root;
+    let fol_model = selection.fol_model;
+    let Some(root_module) = selection.root_module.as_deref() else {
         return compile_member_workspace_for_model(workspace, config, package_root, fol_model);
     };
     let (source_scope, canonical_root) = isolated_artifact_source_scope(
         package_root,
         root_module,
         fol_model,
-        artifact_capabilities,
+        &selection.artifact_capabilities,
     )?;
-    let lowered = compile_member_source_scope_for_model(
+    let target_artifact = selection
+        .graph_binding
+        .as_ref()
+        .and_then(|binding| binding.graph.artifact(binding.artifact_id));
+    let board = target_artifact.and_then(|artifact| artifact.board);
+    let browser_wasm = target_artifact.is_some_and(|artifact| {
+        artifact.target.execution() == fol_types::TargetExecution::BrowserWasm
+    });
+    let (lowered, _) = compile_member_source_scope_with_proofs(
         workspace,
         config,
         package_root,
         &source_scope,
         fol_model,
+        board,
+        browser_wasm,
+        selection.target.pointer_width(),
     )?;
 
     let matching_candidates = lowered
@@ -1481,7 +2085,7 @@ fn compile_member_workspace_targeted(
         })
         .cloned()
         .collect::<Vec<_>>();
-    if matching_candidates.is_empty() {
+    if matching_candidates.is_empty() && selection.requires_entry_point() {
         return Err(FrontendError::new(
             FrontendErrorKind::InvalidInput,
             format!(
@@ -1491,6 +2095,8 @@ fn compile_member_workspace_targeted(
             ),
         ));
     }
+    // A library legitimately has no entry routine, so an empty candidate set is
+    // the correct answer rather than a failure.
     Ok(lowered.with_entry_candidates(matching_candidates))
 }
 
@@ -1528,6 +2134,41 @@ fn resolver_config(
     crate::roots::workspace_resolver_config(config, workspace)
 }
 
+/// The checked import interfaces this package's `build.fol` attaches.
+///
+/// A package with no `build.fol` and a package that attaches no C import both
+/// yield an empty list, which is what keeps every ordinary compilation from
+/// paying for this.
+fn package_c_import_interfaces(
+    package_root: &Path,
+    config: &FrontendConfig,
+) -> FrontendResult<Vec<fol_abi::ImportedInterface>> {
+    let Some(evaluated) = evaluate_package_build(package_root, config)? else {
+        return Ok(Vec::new());
+    };
+    // Only an import with an annotation overlay has a callable namespace: the
+    // overlay is what selects declarations and states how they report failure.
+    // Without one there is nothing to mount and no manifest to require, which
+    // is the H7 smoke's shape -- it proves a symbol survives to the binary and
+    // exposes no FOL surface at all.
+    let mut aliases: Vec<String> = evaluated
+        .result
+        .graph
+        .c_imports()
+        .iter()
+        .filter(|attachment| attachment.annotations.is_some())
+        .map(|attachment| attachment.alias.clone())
+        .collect();
+    if aliases.is_empty() {
+        return Ok(Vec::new());
+    }
+    // Two artifacts in one package may import the same namespace; it is one
+    // manifest either way.
+    aliases.sort();
+    aliases.dedup();
+    crate::bind::load_c_import_interfaces(package_root, &aliases)
+}
+
 pub(crate) fn typecheck_capability_model(
     fol_model: fol_backend::BackendFolModel,
 ) -> fol_typecheck::TypecheckCapabilityModel {
@@ -1550,6 +2191,17 @@ fn backend_config(
         build_profile: backend_build_profile_for_optimize(optimize),
         keep_build_dir: config.keep_build_dir,
         ..fol_backend::BackendConfig::default()
+    }
+}
+
+/// The `--sanitize` / `FOL_SANITIZE` list, refused by name when it is not one.
+fn requested_sanitizers(
+    config: &FrontendConfig,
+) -> FrontendResult<Vec<fol_backend::BackendSanitizer>> {
+    match config.sanitize_override.as_deref() {
+        None => Ok(Vec::new()),
+        Some(raw) => fol_backend::BackendSanitizer::parse_list(raw)
+            .map_err(|error| FrontendError::new(FrontendErrorKind::InvalidInput, error)),
     }
 }
 
@@ -1679,4 +2331,135 @@ fn selected_workspace_members(
             }),
         None => Ok(workspace.members.clone()),
     }
+}
+
+/// Print what is about to be built, before it is built.
+///
+/// A build that takes a while should say which artifact, target, and model it
+/// selected while there is still time to notice it picked the wrong one. The
+/// existing summary reports the same facts after the fact, and never reports
+/// the artifact kind at all.
+///
+/// Human mode only: the machine-readable modes carry the same facts in their
+/// structured result, and a stray line would corrupt them.
+fn announce_selected_artifact(
+    config: &FrontendConfig,
+    selection: &FrontendArtifactExecutionSelection,
+    plan: Option<&fol_package::ResolvedArtifactPlan>,
+) {
+    if config.output.mode != crate::output::OutputMode::Human {
+        return;
+    }
+    let kind = plan.map(|plan| plan.kind.as_str()).unwrap_or("package");
+    let model = match selection.fol_model {
+        fol_backend::BackendFolModel::Core => "core",
+        fol_backend::BackendFolModel::Memo => "memo",
+        fol_backend::BackendFolModel::Std => "std",
+    };
+    eprintln!(
+        "building {} [{kind}] for {} ({model})",
+        selection.label,
+        selection.target.as_str()
+    );
+}
+
+/// The frontend role a backend product is reported under.
+fn frontend_role_for_product(kind: fol_backend::BackendProductKind) -> FrontendArtifactKind {
+    match kind {
+        fol_backend::BackendProductKind::Executable
+        | fol_backend::BackendProductKind::TestExecutable => FrontendArtifactKind::Binary,
+        fol_backend::BackendProductKind::StaticLibrary => FrontendArtifactKind::StaticLibrary,
+        fol_backend::BackendProductKind::SharedLibrary => FrontendArtifactKind::SharedLibrary,
+        fol_backend::BackendProductKind::Object => FrontendArtifactKind::Object,
+    }
+}
+
+/// Execute one artifact's compilation as a graph action.
+///
+/// The action graph owns the ordering, the declared output, and the
+/// missing-output rule; `fol-backend` supplies the compile step itself, because
+/// `fol-build` depends on neither and cannot call it.
+fn run_compile_action(
+    label: &str,
+    session: &fol_backend::BackendSession,
+    config: &fol_backend::BackendConfig,
+    output_root: &std::path::Path,
+) -> FrontendResult<fol_backend::BackendArtifact> {
+    use fol_package::build_action::{BuildActionOutput, BuildActionPayload};
+
+    struct BackendCompile<'a> {
+        session: &'a fol_backend::BackendSession,
+        config: &'a fol_backend::BackendConfig,
+        output_root: &'a std::path::Path,
+        produced: Option<fol_backend::BackendArtifact>,
+    }
+
+    impl fol_package::build_materialize::ActionExecutor for BackendCompile<'_> {
+        fn compile(&mut self, _artifact: &str, _staging: &std::path::Path) -> Result<(), String> {
+            let artifact =
+                fol_backend::emit_backend_artifact(self.session, self.config, self.output_root)
+                    .map_err(|error| error.to_string())?;
+            self.produced = Some(artifact);
+            Ok(())
+        }
+
+        fn codegen(
+            &mut self,
+            generator: &str,
+            _args: &[String],
+            _staging: &std::path::Path,
+        ) -> Result<(), String> {
+            Err(format!(
+                "code generator '{generator}' is declared and not yet executed"
+            ))
+        }
+
+        fn run(
+            &mut self,
+            artifact: &str,
+            _args: &[String],
+            _staging: &std::path::Path,
+        ) -> Result<(), String> {
+            Err(format!("run action for '{artifact}' is not executed here"))
+        }
+    }
+
+    let mut graph = fol_package::build_action_graph::BuildActionGraph::new();
+    let compile = graph.add_action(
+        format!("compile:{label}"),
+        BuildActionPayload::Compile {
+            artifact: label.to_string(),
+        },
+    );
+    // The compiled binary lands in the backend's own build tree rather than the
+    // staging tree, so it is declared with no output path here; the backend
+    // artifact it returns is the proof it ran.
+    graph
+        .action_mut(compile)
+        .expect("the action was just added")
+        .outputs = Vec::<BuildActionOutput>::new();
+
+    let mut executor = BackendCompile {
+        session,
+        config,
+        output_root,
+        produced: None,
+    };
+    let staging = output_root.join(".fol/action-staging");
+    fol_package::build_materialize::materialize_with(
+        &graph,
+        &[],
+        &[compile],
+        &staging,
+        &staging.join("published"),
+        &mut executor,
+    )
+    .map_err(|error| FrontendError::new(FrontendErrorKind::CommandFailed, error.to_string()))?;
+
+    executor.produced.ok_or_else(|| {
+        FrontendError::new(
+            FrontendErrorKind::CommandFailed,
+            "the compile action reported success without producing an artifact",
+        )
+    })
 }

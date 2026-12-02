@@ -77,7 +77,43 @@ impl PackageGitLocator {
     }
 }
 
+/// A path segment that would let a locator place its cache or store outside
+/// the root it is joined onto.
+pub fn is_unsafe_path_segment(segment: &str) -> bool {
+    let segment = segment.trim();
+    segment == "." || segment == ".." || segment.contains('\\') || segment.contains('\0')
+}
+
+fn reject_unsafe_segments<'a>(
+    raw: &str,
+    segments: impl IntoIterator<Item = &'a str>,
+) -> Result<(), PackageError> {
+    if let Some(segment) = segments
+        .into_iter()
+        .find(|segment| is_unsafe_path_segment(segment))
+    {
+        return Err(PackageError::new(
+            PackageErrorKind::InvalidInput,
+            format!(
+                "package locator '{}' contains the path segment '{}', which would leave the package cache; locators may not contain '.', '..', backslashes, or NUL",
+                raw,
+                segment.escape_debug()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 pub fn parse_package_locator(raw: &str) -> Result<PackageLocator, PackageError> {
+    let locator = parse_package_locator_shape(raw)?;
+    match locator.normalized_git_identity() {
+        Some(identity) => reject_unsafe_segments(raw, identity.split('/'))?,
+        None => reject_unsafe_segments(raw, locator.path_segments.iter().map(String::as_str))?,
+    }
+    Ok(locator)
+}
+
+fn parse_package_locator_shape(raw: &str) -> Result<PackageLocator, PackageError> {
     let trimmed = raw.trim();
     if trimmed.starts_with("https://") || trimmed.starts_with("http://") {
         return parse_https_git_locator(trimmed);
@@ -663,6 +699,44 @@ mod tests {
                 identity,
                 "{raw}"
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod escape_tests {
+    use super::parse_package_locator;
+
+    #[test]
+    fn locators_whose_segments_climb_out_of_the_cache_are_refused() {
+        for raw in [
+            "https://github.com/../../outside/repo",
+            "https://github.com/owner/../repo",
+            "http://example.com/./owner/repo",
+            "git@github.com:../../outside/repo.git",
+            "git+https://github.com/owner/../../repo",
+            "../outside",
+            "org/../../outside",
+            "org/./tools",
+            "org\\tools/x",
+        ] {
+            let error = parse_package_locator(raw).expect_err(raw);
+            assert!(
+                error.to_string().contains("would leave the package cache"),
+                "{raw}: {error}"
+            );
+        }
+    }
+
+    #[test]
+    fn ordinary_locators_still_parse() {
+        for raw in [
+            "https://github.com/bresilla/logtiny.git",
+            "git@github.com:bresilla/logtiny.git",
+            "git+https://github.com/bresilla/logtiny.git",
+            "org/tools",
+        ] {
+            parse_package_locator(raw).unwrap_or_else(|error| panic!("{raw}: {error}"));
         }
     }
 }

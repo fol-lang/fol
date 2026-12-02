@@ -10,6 +10,163 @@ fn copied_example_root(example_path: &str) -> crate::fixture::TempFixture {
 }
 
 #[test]
+fn test_transitive_record_field_keeps_owner_type_through_package_import() {
+    let root = unique_temp_root("transitive_record_field");
+    for name in ["entry", "wrapper", "leaf"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    std::fs::write(
+        root.join("leaf/lib.fol"),
+        "typ[exp] Cell: rec = { value: int };\n\
+         fun[exp] cell(): Cell = { return {value = 42}; };",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("wrapper/lib.fol"),
+        "use leaf: loc = {\"../leaf\"};\n\
+         typ[exp] Frame: rec = { item: leaf::Cell };\n\
+         fun[exp] frame(): Frame = { return {item = leaf::cell()}; };",
+    )
+    .unwrap();
+    let main = root.join("entry/main.fol");
+    std::fs::write(
+        &main,
+        "use wrapped: loc = {\"../wrapper\"};\n\
+         pro[] main(): int = {\n\
+             var value: wrapped::Frame = wrapped::frame();\n\
+             return value.item.value - 42;\n\
+         };",
+    )
+    .unwrap();
+    let checked = run_fol(&["code", "check", main.to_str().unwrap()]);
+    assert!(checked.status.success(), "{checked:?}");
+    let executed = run_fol(&["code", "run", main.to_str().unwrap()]);
+    assert!(executed.status.success(), "{executed:?}");
+}
+
+#[test]
+fn test_transitive_record_field_distinguishes_same_named_declarations() {
+    let root = unique_temp_root("transitive_distinct_record_fields");
+    for name in ["entry", "relay", "wrapper", "left", "right"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    std::fs::write(
+        root.join("left/lib.fol"),
+        "typ[exp] Cell: rec = { item: int };\n\
+         fun[exp] cell(): Cell = { return {item = 42}; };",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("right/lib.fol"),
+        "typ[exp] Cell: rec = { item: str };\n\
+         fun[exp] cell(): Cell = { return {item = \"other\"}; };",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("wrapper/lib.fol"),
+        "use lhs: loc = {\"../left\"};\n\
+         use rhs: loc = {\"../right\"};\n\
+         typ[exp] Frame: rec = { lhs: lhs::Cell, rhs: rhs::Cell };\n\
+         fun[exp] frame(): Frame = { return {lhs = lhs::cell(), rhs = rhs::cell()}; };",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("relay/lib.fol"),
+        "use wrapped: loc = {\"../wrapper\"};\n\
+         typ[exp] Output: rec = { enclosed: wrapped::Frame };\n\
+         fun[exp] payload(): Output = { return {enclosed = wrapped::frame()}; };",
+    )
+    .unwrap();
+    let main = root.join("entry/main.fol");
+    std::fs::write(
+        &main,
+        "use forward: loc = {\"../relay\"};\n\
+         pro[] main(): int = {\n\
+             var packet: forward::Output = forward::payload();\n\
+             if (packet.enclosed.rhs.item != \"other\") { return 1; };\n\
+             return packet.enclosed.lhs.item - 42;\n\
+         };",
+    )
+    .unwrap();
+    let executed = run_fol(&["code", "run", main.to_str().unwrap()]);
+    assert!(executed.status.success(), "{executed:?}");
+}
+
+#[test]
+fn test_transitive_record_field_preserves_the_target_of_an_imported_pointer() {
+    let root = unique_temp_root("transitive_pointer_field");
+    for name in ["entry", "wrapper", "leaf"] {
+        std::fs::create_dir_all(root.join(name)).unwrap();
+    }
+    std::fs::write(
+        root.join("leaf/lib.fol"),
+        "typ[exp] Cell: rec = { value: int };\n\
+         fun[exp] cell(): Cell = { return {value = 42}; };",
+    )
+    .unwrap();
+    std::fs::write(
+        root.join("wrapper/lib.fol"),
+        "use leaf: loc = {\"../leaf\"};\n\
+         typ[exp] Frame: rec = { link: ptr[leaf::Cell] };\n\
+         pro[exp] frame(): Frame = {\n\
+             var seed: leaf::Cell = leaf::cell();\n\
+             return {link = [ref]seed};\n\
+         };",
+    )
+    .unwrap();
+    let main = root.join("entry/main.fol");
+    std::fs::write(
+        &main,
+        "use wrapped: loc = {\"../wrapper\"};\n\
+         pro[] main(): int = {\n\
+             var frame: wrapped::Frame = wrapped::frame();\n\
+             var link = frame.link;\n\
+             var item = [drf]link;\n\
+             return item.value - 42;\n\
+         };",
+    )
+    .unwrap();
+    let executed = run_fol(&["code", "run", main.to_str().unwrap()]);
+    assert!(executed.status.success(), "{executed:?}");
+}
+
+#[test]
+fn test_assertion_branches_continue_without_a_value() {
+    let root = unique_temp_root("assertion_branches");
+    std::fs::create_dir_all(&root).unwrap();
+    let main = root.join("main.fol");
+    std::fs::write(
+        &main,
+        "pro validate(flag: bol): non = {\n\
+             if (flag) { assert(flag); } else { assert(not flag); };\n\
+             return;\n\
+         };\n\
+         pro[] main(): int = { validate(true); validate(false); return 0; };\n",
+    )
+    .unwrap();
+    let output = run_fol(&["code", "run", main.to_str().unwrap()]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    std::fs::write(
+        &main,
+        "pro[] main(): int = { var observed: int = assert(true); return observed; };",
+    )
+    .unwrap();
+    let output = run_fol(&["code", "check", main.to_str().unwrap()]);
+    assert!(!output.status.success());
+    let diagnostics = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        diagnostics.contains("initializer for 'observed' does not have a type")
+            && !diagnostics.contains("L1002"),
+        "{diagnostics}"
+    );
+}
+
+#[test]
 fn test_cli_single_file_compile_succeeds_with_builtin_str_types() {
     use std::fs;
 

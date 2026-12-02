@@ -50,6 +50,7 @@ pub struct BuildRuntimeArtifact {
     pub fol_model: BuildArtifactFolModel,
     pub target: fol_types::ResolvedTarget,
     pub optimize: crate::option::BuildOptimizeMode,
+    pub board: Option<fol_types::TargetBoard>,
     pub c_imports: Vec<crate::graph::BuildCImportAttachment>,
 }
 
@@ -90,12 +91,18 @@ impl BuildRuntimeArtifact {
             target: fol_types::ResolvedTarget::host()
                 .expect("fol-build requires a supported concrete host target"),
             optimize: crate::option::BuildOptimizeMode::Debug,
+            board: None,
             c_imports: Vec::new(),
         }
     }
 
     pub fn with_fol_model(mut self, fol_model: BuildArtifactFolModel) -> Self {
         self.fol_model = fol_model;
+        self
+    }
+
+    pub(crate) fn with_board(mut self, board: Option<fol_types::TargetBoard>) -> Self {
+        self.board = board;
         self
     }
 
@@ -452,12 +459,14 @@ mod tests {
     #[test]
     fn runtime_artifacts_keep_exact_graph_identity_and_c_import_attachments() {
         let artifact_id = crate::graph::BuildArtifactId(7);
-        let c_import = crate::graph::BuildCImportAttachment {
-            artifact_id,
+        let c_import = crate::graph::BuildCImportDeclaration {
+            alias: "widget".to_string(),
             header: "native/widget.h".to_string(),
             provider: "native/widget.o".to_string(),
-            provider_kind: crate::graph::BuildCImportProviderKind::Object,
-        };
+            provider_kind: Some(crate::graph::BuildCImportProviderKind::Object),
+            ..crate::graph::BuildCImportDeclaration::default()
+        }
+        .into_attachment(artifact_id);
 
         let artifact = BuildRuntimeArtifact::new(
             artifact_id,

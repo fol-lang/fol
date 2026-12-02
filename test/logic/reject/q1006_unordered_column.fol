@@ -1,0 +1,13 @@
+// expect: Q1006
+// `flt` has no total order, so it cannot be a relation column.
+
+con readings: rel[flt] = { 1.5, 2.5 };
+
+log seen(value: flt) = {
+    readings(value);
+};
+
+pro[] main(): int = {
+    var yes: bol = seen(1.5);
+    return 0;
+};

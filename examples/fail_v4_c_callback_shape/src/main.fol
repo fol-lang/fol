@@ -1,0 +1,15 @@
+// A provider whose callback takes its context in the middle.
+//
+// C's type system permits it, but V4 imports only a context handed back first
+// -- `f(void *context, ...)` -- or last -- `f(..., void *context)` -- and
+// refuses this one at bind time rather than guessing, because guessing wrong
+// hands the closure the wrong arguments.
+//
+// The package never reaches FOL type checking: `fol tool bind c` rejects the
+// header first.
+
+use std: pkg = {"std"};
+
+fun[] main(): int = {
+    return std::io::echo_int(0);
+};

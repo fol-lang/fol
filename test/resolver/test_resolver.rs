@@ -158,5 +158,8 @@ mod unsupported_imports;
 #[path = "test_resolver_parts/use_loc_resolution.rs"]
 mod use_loc_resolution;
 #[cfg(test)]
+#[path = "test_resolver_parts/v5_surface.rs"]
+mod v5_surface;
+#[cfg(test)]
 #[path = "test_resolver_parts/workspace.rs"]
 mod workspace;

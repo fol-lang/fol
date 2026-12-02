@@ -71,10 +71,14 @@ fn builtin_type_tables_install_v1_scalar_types_canonically() {
     let mut table = TypeTable::new();
     let builtins = BuiltinTypeIds::install(&mut table);
 
-    assert_eq!(table.len(), 6);
+    // Every width is its own interned type: the twelve integer widths, the
+    // three float widths, and bol/chr/str/never.
+    assert_eq!(table.len(), scalar_type_count());
     assert_eq!(
         table.get(builtins.int),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
     assert_eq!(
         table.get(builtins.str_),
@@ -86,7 +90,7 @@ fn builtin_type_tables_install_v1_scalar_types_canonically() {
 fn dfr_blocks_typecheck_as_scope_exit_statements() {
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
-        "fun[] main(): int = {\n\
+        "pro[] main(): int = {\n\
              dfr {\n\
                  .echo(1);\n\
              };\n\
@@ -100,7 +104,9 @@ fn dfr_blocks_typecheck_as_scope_exit_statements() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int)),
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        ))),
         "Expected dfr-bearing routine to keep its declared return type",
     );
 }
@@ -422,7 +428,7 @@ fn builtin_type_installation_reuses_existing_slots() {
     let second = BuiltinTypeIds::install(&mut table);
 
     assert_eq!(first, second);
-    assert_eq!(table.len(), 6);
+    assert_eq!(table.len(), scalar_type_count());
 }
 
 #[test]
@@ -439,7 +445,7 @@ fn typechecker_wraps_resolved_programs_in_a_typed_shell() {
 
     assert_eq!(typed.package_name(), "parser");
     assert_eq!(typed.source_units().len(), 1);
-    assert_eq!(typed.type_table().len(), 6);
+    assert_eq!(typed.type_table().len(), scalar_type_count());
     assert_eq!(
         typed.type_table().get(typed.builtin_types().bool_),
         Some(&CheckedType::Builtin(BuiltinType::Bool))
@@ -495,7 +501,7 @@ fn ordinary_source_can_define_its_own_graph_type() {
 #[test]
 fn semantic_type_table_covers_declared_and_structural_shapes() {
     let mut table = TypeTable::new();
-    let int_id = table.intern_builtin(BuiltinType::Int);
+    let int_id = table.intern_builtin(BuiltinType::Int(fol_types::IntWidth::DEFAULT));
     let alias_id = table.intern(CheckedType::Declared {
         symbol: SymbolId(9),
         name: "Meters".to_string(),
@@ -517,6 +523,7 @@ fn semantic_type_table_covers_declared_and_structural_shapes() {
         return_type: Some(int_id),
         error_type: None,
         env_lifetime: false,
+        procedure: false,
     }));
 
     assert_ne!(record, routine);
@@ -533,26 +540,48 @@ fn semantic_type_table_covers_declared_and_structural_shapes() {
 
 #[test]
 fn builtin_type_as_str_matches_language_spelling() {
-    assert_eq!(BuiltinType::Int.as_str(), "int");
-    assert_eq!(BuiltinType::Float.as_str(), "flt");
+    assert_eq!(
+        BuiltinType::Int(fol_types::IntWidth::DEFAULT).as_str(),
+        "int"
+    );
+    assert_eq!(
+        BuiltinType::Float(fol_types::FloatWidth::DEFAULT).as_str(),
+        "flt"
+    );
     assert_eq!(BuiltinType::Bool.as_str(), "bol");
-    assert_eq!(BuiltinType::Char.as_str(), "chr");
+    assert_eq!(
+        BuiltinType::Char(fol_types::CharEncoding::DEFAULT).as_str(),
+        "chr"
+    );
     assert_eq!(BuiltinType::Str.as_str(), "str");
     assert_eq!(BuiltinType::Never.as_str(), "never");
 }
 
 #[test]
 fn builtin_type_all_names_covers_every_variant() {
-    assert_eq!(BuiltinType::ALL_NAMES.len(), 6);
+    // Six unsized spellings, every sized integer and float, and the three
+    // character encodings: a sized or encoded spelling names a real type now
+    // rather than a synonym for `int` or `chr`.
+    assert_eq!(
+        BuiltinType::ALL_NAMES.len(),
+        6 + fol_types::IntWidth::ALL.len() + 2 + fol_types::CharEncoding::ALL.len()
+    );
     for name in BuiltinType::ALL_NAMES {
         assert!(!name.is_empty());
+    }
+    for width in fol_types::IntWidth::ALL {
+        assert!(
+            BuiltinType::ALL_NAMES.contains(&width.as_str()),
+            "{} is a spellable type but is missing from ALL_NAMES",
+            width.as_str()
+        );
     }
 }
 
 #[test]
 fn render_type_handles_builtins_and_containers() {
     let mut table = TypeTable::new();
-    let int_id = table.intern_builtin(BuiltinType::Int);
+    let int_id = table.intern_builtin(BuiltinType::Int(fol_types::IntWidth::DEFAULT));
     let str_id = table.intern_builtin(BuiltinType::Str);
     let opt_id = table.intern(CheckedType::Optional { inner: int_id });
     let vec_id = table.intern(CheckedType::Vector {
@@ -572,7 +601,7 @@ fn render_type_handles_builtins_and_containers() {
 #[test]
 fn render_type_handles_routines() {
     let mut table = TypeTable::new();
-    let int_id = table.intern_builtin(BuiltinType::Int);
+    let int_id = table.intern_builtin(BuiltinType::Int(fol_types::IntWidth::DEFAULT));
     let str_id = table.intern_builtin(BuiltinType::Str);
     let routine_id = table.intern(CheckedType::Routine(RoutineType {
         generic_params: Vec::new(),
@@ -585,6 +614,7 @@ fn render_type_handles_routines() {
         return_type: Some(int_id),
         error_type: None,
         env_lifetime: false,
+        procedure: false,
     }));
     assert_eq!(table.render_type(routine_id), "fun(int, str): int");
 }
@@ -631,7 +661,9 @@ fn declaration_signature_lowering_records_top_level_type_facts() {
         typed
             .type_table()
             .get(distance.declared_type.expect("alias should lower")),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
     assert_eq!(
         typed
@@ -760,7 +792,9 @@ fn expression_typing_resolves_plain_identifier_references_to_declared_types() {
                 .resolved_type
                 .expect("identifier should receive a type")
         ),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -784,7 +818,9 @@ fn expression_typing_resolves_qualified_identifier_references_to_declared_types(
                 .resolved_type
                 .expect("qualified identifier should receive a type")
         ),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -806,7 +842,9 @@ fn expression_typing_infers_local_binding_types_from_initializers() {
                 .declared_type
                 .expect("initializer should infer local type")
         ),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -826,7 +864,9 @@ fn expression_typing_keeps_final_routine_body_expression_types() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -848,7 +888,9 @@ fn expression_typing_accepts_assignments_with_matching_types() {
                 .resolved_type
                 .expect("identifier should keep its type after assignment")
         ),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -913,7 +955,9 @@ fn expression_typing_types_free_calls_against_routine_signatures() {
                 .resolved_type
                 .expect("free call should receive a result type")
         ),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -956,7 +1000,9 @@ fn expression_typing_accepts_named_arguments_for_free_calls() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1076,7 +1122,9 @@ fn expression_typing_accepts_default_parameters_for_free_calls() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1098,7 +1146,9 @@ fn expression_typing_accepts_named_calls_that_skip_defaulted_free_parameters() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1120,7 +1170,9 @@ fn expression_typing_accepts_variadic_free_calls() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1143,7 +1195,9 @@ fn expression_typing_accepts_unpack_for_variadic_free_calls() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1165,7 +1219,7 @@ fn expression_typing_rejects_unpack_for_non_variadic_free_calls() {
             error.kind() == TypecheckErrorKind::InvalidInput
                 && error
                     .message()
-                    .contains("call-site unpack is only supported for variadic calls in V1")
+                    .contains("call-site unpack is only supported for variadic calls")
         }),
         "Expected non-variadic unpack diagnostic, got: {errors:?}"
     );
@@ -1188,9 +1242,9 @@ fn expression_typing_rejects_double_unpack_for_variadic_free_calls() {
     assert!(
         errors.iter().any(|error| {
             error.kind() == TypecheckErrorKind::InvalidInput
-                && error.message().contains(
-                    "call-site unpack cannot be combined with other variadic arguments in V1",
-                )
+                && error
+                    .message()
+                    .contains("call-site unpack cannot be combined with other variadic arguments")
         }),
         "Expected double-unpack diagnostic, got: {errors:?}"
     );
@@ -1215,7 +1269,9 @@ fn expression_typing_accepts_defaulted_variadic_free_calls_with_unpack() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1238,7 +1294,9 @@ fn expression_typing_accepts_named_unpack_calls_that_use_defaulted_free_paramete
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1264,7 +1322,9 @@ fn expression_typing_types_method_calls_against_explicit_receiver_routines() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1291,7 +1351,9 @@ fn expression_typing_accepts_named_unpack_method_calls_that_use_defaulted_parame
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1318,7 +1380,9 @@ fn expression_typing_accepts_defaulted_variadic_method_calls_with_unpack() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1344,7 +1408,7 @@ fn expression_typing_rejects_unpack_for_non_variadic_method_calls() {
             error.kind() == TypecheckErrorKind::InvalidInput
                 && error
                     .message()
-                    .contains("call-site unpack is only supported for variadic calls in V1")
+                    .contains("call-site unpack is only supported for variadic calls")
         }),
         "Expected non-variadic method-unpack diagnostic, got: {errors:?}"
     );
@@ -1371,9 +1435,9 @@ fn expression_typing_rejects_double_unpack_for_variadic_method_calls() {
     assert!(
         errors.iter().any(|error| {
             error.kind() == TypecheckErrorKind::InvalidInput
-                && error.message().contains(
-                    "call-site unpack cannot be combined with other variadic arguments in V1",
-                )
+                && error
+                    .message()
+                    .contains("call-site unpack cannot be combined with other variadic arguments")
         }),
         "Expected double-unpack method diagnostic, got: {errors:?}"
     );
@@ -1401,7 +1465,9 @@ fn expression_typing_accepts_named_arguments_for_method_calls() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1427,7 +1493,9 @@ fn expression_typing_accepts_default_parameters_for_method_calls() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1453,7 +1521,9 @@ fn expression_typing_accepts_named_method_calls_that_skip_defaulted_parameters()
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1479,7 +1549,9 @@ fn expression_typing_accepts_variadic_method_calls() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1506,7 +1578,9 @@ fn expression_typing_accepts_unpack_for_variadic_method_calls() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1530,6 +1604,29 @@ fn echo_intrinsic_requires_bundled_std_effective_tier_in_core() {
     assert!(errors[0]
         .message()
         .contains("current artifact model is 'core'"));
+}
+
+#[test]
+fn hosted_std_on_memo_asks_for_the_dependency_not_the_model() {
+    let errors = typecheck_fixture_folder_errors_with_config(
+        &[(
+            "main.fol",
+            "fun[] main(): int = {\n    return .echo(1);\n};\n",
+        )],
+        TypecheckConfig {
+            capability_model: TypecheckCapabilityModel::Memo,
+        },
+    );
+
+    assert_eq!(errors.len(), 1);
+    let message = errors[0].message();
+    assert!(message.contains("requires hosted std support"));
+    assert!(message.contains("already the right one"));
+    assert!(message.contains("build.add_dep("));
+    // The bug this locks: the memo path used to advise `fol_model = memo` while
+    // reporting the model as 'memo', pointing at the one thing already correct.
+    assert!(!message.contains("use 'fol_model = memo'"));
+    assert!(!message.contains("set 'fol_model = memo'"));
 }
 
 #[test]
@@ -1643,7 +1740,7 @@ fn move_only_shell_unwrap_consumes_the_shell_binding() {
 fn returning_from_a_loop_can_consume_inside_the_return_expression() {
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
-        "fun[] take(wrapped: opt[ptr[int]]): ptr[int] = {\n\
+        "pro[] take(wrapped: opt[ptr[int]]): ptr[int] = {\n\
              var seed: int = 0;\n\
              loop(true) {\n\
                  return wrapped[];\n\
@@ -1732,7 +1829,7 @@ fn echo_transfers_move_only_arguments_into_its_result() {
     let valid = typecheck_fixture_folder_with_config(
         &[(
             "main.fol",
-            "fun[] main(): int = {\n\
+            "pro[] main(): int = {\n\
                  var seed: int = 7;\n\
                  var pointer: ptr[int] = [ref]seed;\n\
                  var echoed: ptr[int] = .echo(pointer);\n\
@@ -1750,7 +1847,7 @@ fn echo_transfers_move_only_arguments_into_its_result() {
     let errors = typecheck_fixture_folder_errors_with_config(
         &[(
             "main.fol",
-            "fun[] main(): int = {\n\
+            "pro[] main(): int = {\n\
                  var seed: int = 7;\n\
                  var pointer: ptr[int] = [ref]seed;\n\
                  var echoed: ptr[int] = .echo(pointer);\n\
@@ -1777,7 +1874,7 @@ fn move_only_field_transfers_are_static_partial_moves() {
         (
             "direct unique field",
             "typ Holder: rec = { pointer: ptr[int] };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var seed: int = 7;\n\
                  var holder: Holder = { pointer = [ref]seed };\n\
                  var extracted: ptr[int] = holder.pointer;\n\
@@ -1788,7 +1885,7 @@ fn move_only_field_transfers_are_static_partial_moves() {
             "field aggregate containing a unique pointer",
             "typ Holder: rec = { pointer: ptr[int] };\n\
              typ Envelope: rec = { holder: Holder };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var seed: int = 7;\n\
                  var envelope: Envelope = { holder = { pointer = [ref]seed } };\n\
                  var extracted: Holder = envelope.holder;\n\
@@ -1799,7 +1896,7 @@ fn move_only_field_transfers_are_static_partial_moves() {
         (
             "sibling field survives a partial move",
             "typ Holder: rec = { pointer: ptr[int], value: int };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var seed: int = 7;\n\
                  var holder: Holder = { pointer = [ref]seed, value = 3 };\n\
                  var extracted: ptr[int] = holder.pointer;\n\
@@ -1819,7 +1916,7 @@ fn move_only_field_transfers_are_static_partial_moves() {
     let errors = typecheck_fixture_folder_errors(&[(
         "main.fol",
         "typ Holder: rec = { pointer: ptr[int], value: int };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              var seed: int = 7;\n\
              var holder: Holder = { pointer = [ref]seed, value = 3 };\n\
              var extracted: ptr[int] = holder.pointer;\n\
@@ -1839,7 +1936,7 @@ fn move_only_field_transfers_are_static_partial_moves() {
         "main.fol",
         "typ Holder: rec = { pointer: ptr[int], value: int };\n\
          fun[] take(h: Holder): int = { return h.value; };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              var seed: int = 7;\n\
              var holder: Holder = { pointer = [ref]seed, value = 3 };\n\
              var extracted: ptr[int] = holder.pointer;\n\
@@ -1972,7 +2069,7 @@ fn move_only_slice_elements_are_rejected_before_clone_based_lowering() {
                 error.kind() == TypecheckErrorKind::Ownership
                     && error
                         .message()
-                        .contains("slices of move-only elements are not supported in V3")
+                        .contains("slices of move-only elements are not supported")
                     && error.message().contains("clone unique ownership")
             }),
             "{surface} slices must reject move-only elements before lowering: {errors:#?}"
@@ -2020,7 +2117,7 @@ fn move_only_collection_iteration_requires_a_consuming_iterator_model() {
         ("sequence", "seq[ptr[int]]"),
     ] {
         let source = format!(
-            "fun[] first(values: {parameter_type}): int = {{\n\
+            "pro[] first(values: {parameter_type}): int = {{\n\
                  for (value in values) {{\n\
                      return [drf]value;\n\
                  }};\n\
@@ -2034,7 +2131,7 @@ fn move_only_collection_iteration_requires_a_consuming_iterator_model() {
                 error.kind() == TypecheckErrorKind::Ownership
                     && error
                         .message()
-                        .contains("iteration over a move-only collection is not supported in V3")
+                        .contains("iteration over a move-only collection is not supported")
                     && error.message().contains("clone move-only elements")
             }),
             "{surface} iteration must not clone move-only elements: {errors:#?}"
@@ -2047,7 +2144,7 @@ fn move_only_collection_iteration_requires_a_consuming_iterator_model() {
         ("sequence", "seq[int]"),
     ] {
         let source = format!(
-            "fun[] first(values: {parameter_type}): int = {{\n\
+            "pro[] first(values: {parameter_type}): int = {{\n\
                  for (value in values) {{\n\
                      return value;\n\
                  }};\n\
@@ -2065,7 +2162,7 @@ fn move_only_collection_iteration_requires_a_consuming_iterator_model() {
     let typed = typecheck_fixture_folder_with_config(
         &[(
             "main.fol",
-            "fun[] first(channel: chn[ptr[int]]): int = {\n\
+            "pro[] first(channel: chn[ptr[int]]): int = {\n\
                  for (value in channel[rx]) {\n\
                      return [drf]value;\n\
                  };\n\
@@ -2158,7 +2255,9 @@ fn discarded_move_only_expressions_are_transfers() {
         "discarded generic values must be conservative for move-only instantiations: {generic_errors:#?}"
     );
 
-    let typed = typecheck_fixture_folder(&[(
+    // A copy-type read moves nothing, so there is no transfer to account for --
+    // it is dead code, and rejected as such rather than accepted silently.
+    let copy_errors = typecheck_fixture_folder_errors(&[(
         "main.fol",
         "fun[] main(): int = {\n\
              var value: int = 7;\n\
@@ -2166,9 +2265,13 @@ fn discarded_move_only_expressions_are_transfers() {
              return value;\n\
          };\n",
     )]);
-    assert!(typed
-        .typed_node(find_named_routine_syntax_id(&typed, "main"))
-        .is_some());
+    assert!(
+        copy_errors.iter().any(|error| {
+            error.kind() == TypecheckErrorKind::Unsupported
+                && error.message().contains("so it does nothing")
+        }),
+        "a discarded copy-type read is dead code, not a transfer: {copy_errors:#?}"
+    );
 }
 
 #[test]
@@ -2214,7 +2317,7 @@ fn dereference_rejects_move_only_field_projections() {
 fn unique_pointer_deref_transfers_move_only_pointees() {
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
-        "fun[] main(): int = {\n\
+        "pro[] main(): int = {\n\
              var seed: int = 7;\n\
              var inner: ptr[int] = [ref]seed;\n\
              var outer: ptr[ptr[int]] = [ref]inner;\n\
@@ -2228,7 +2331,7 @@ fn unique_pointer_deref_transfers_move_only_pointees() {
 
     let moved_errors = typecheck_fixture_folder_errors(&[(
         "main.fol",
-        "fun[] main(): int = {\n\
+        "pro[] main(): int = {\n\
              var seed: int = 7;\n\
              var inner: ptr[int] = [ref]seed;\n\
              var outer: ptr[ptr[int]] = [ref]inner;\n\
@@ -2278,7 +2381,7 @@ fn borrowed_pointer_deref_is_read_only() {
         "fun[] read(pointer[bor]: ptr[int]): int = {\n\
              return [drf]pointer;\n\
          };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              var seed: int = 7;\n\
              var pointer: ptr[int] = [ref]seed;\n\
              return read([bor]pointer);\n\
@@ -2474,14 +2577,14 @@ fn pointer_deref_accepts_move_only_unique_pointees() {
     for (surface, source) in [
         (
             "unique pointer pointee",
-            "fun[] take(value: ptr[ptr[int]]): ptr[int] = {\n\
+            "pro[] take(value: ptr[ptr[int]]): ptr[int] = {\n\
                  return [drf]value;\n\
              };\n",
         ),
         (
             "aggregate pointee containing a unique pointer",
             "typ Holder: rec = { pointer: ptr[int] };\n\
-             fun[] take(): Holder = {\n\
+             pro[] take(): Holder = {\n\
                  var seed: int = 7;\n\
                  var holder: Holder = { pointer = [ref]seed };\n\
                  var holder_pointer = [ref]holder;\n\
@@ -2504,7 +2607,7 @@ fn clone_safe_field_and_index_projections_remain_transferable() {
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
         "typ Holder: rec = { value: int };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              var holder: Holder = { value = 7 };\n\
              var values: arr[int, 1] = { 3 };\n\
              var holder_pointer = [ref]holder;\n\
@@ -2523,7 +2626,7 @@ fn clone_safe_field_and_index_projections_remain_transferable() {
 fn when_results_transfer_move_only_branch_values() {
     let errors = typecheck_fixture_folder_errors(&[(
         "main.fol",
-        "fun[] main(): int = {\n\
+        "pro[] main(): int = {\n\
              var left_value: int = 7;\n\
              var right_value: int = 9;\n\
              var left: ptr[int] = [ref]left_value;\n\
@@ -2544,7 +2647,7 @@ fn when_results_transfer_move_only_branch_values() {
 
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
-        "fun[] main(): int = {\n\
+        "pro[] main(): int = {\n\
              var value: int = 7;\n\
              var pointer: ptr[int] = [ref]value;\n\
              var chosen: ptr[int] = when(true) {\n\
@@ -2560,7 +2663,7 @@ fn when_results_transfer_move_only_branch_values() {
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
         "fun[] consume(pointer: ptr[int]): int = { return [drf]pointer; };\n\
-         fun[] choose(flag: bol): int = {\n\
+         pro[] choose(flag: bol): int = {\n\
              var value: int = 7;\n\
              var pointer: ptr[int] = [ref]value;\n\
              when(flag) {\n\
@@ -2933,7 +3036,7 @@ fn existing_borrow_of_move_only_value_can_flow_to_borrow_parameter() {
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
         "fun[] inspect(value[bor]: ptr[int]): int = { return 0; };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              var seed: int = 7;\n\
              var owner: ptr[int] = [ref]seed;\n\
              var[bor] view: ptr[int] = owner;\n\
@@ -2974,7 +3077,7 @@ fn typecheck_capability_tiers_keep_memo_between_core_and_hosted_std() {
     let core_errors = typecheck_fixture_folder_errors_with_config(
         &[(
             "main.fol",
-            "fun[] main(): str = {\n    return \"heap\";\n};\n",
+            "pro[] main(): str = {\n    return \"heap\";\n};\n",
         )],
         TypecheckConfig {
             capability_model: TypecheckCapabilityModel::Core,
@@ -2988,7 +3091,7 @@ fn typecheck_capability_tiers_keep_memo_between_core_and_hosted_std() {
     let mem_typed = typecheck_fixture_folder_with_config(
         &[(
             "main.fol",
-            "fun[] main(): str = {\n    return \"heap\";\n};\n",
+            "pro[] main(): str = {\n    return \"heap\";\n};\n",
         )],
         TypecheckConfig {
             capability_model: TypecheckCapabilityModel::Memo,
@@ -3006,7 +3109,7 @@ fn typecheck_capability_tiers_keep_memo_between_core_and_hosted_std() {
     let mem_echo_errors = typecheck_fixture_folder_errors_with_config(
         &[(
             "main.fol",
-            "fun[] main(): int = {\n    return .echo(1);\n};\n",
+            "pro[] main(): int = {\n    return .echo(1);\n};\n",
         )],
         TypecheckConfig {
             capability_model: TypecheckCapabilityModel::Memo,
@@ -3020,7 +3123,7 @@ fn typecheck_capability_tiers_keep_memo_between_core_and_hosted_std() {
     let std_typed = typecheck_fixture_folder_with_config(
         &[(
             "main.fol",
-            "fun[] main(): int = {\n    return .echo(1);\n};\n",
+            "pro[] main(): int = {\n    return .echo(1);\n};\n",
         )],
         TypecheckConfig {
             capability_model: TypecheckCapabilityModel::Std,
@@ -3032,7 +3135,9 @@ fn typecheck_capability_tiers_keep_memo_between_core_and_hosted_std() {
             .typed_node(std_syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| std_typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int)),
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        ))),
     );
 }
 
@@ -3071,7 +3176,7 @@ fn ordinary_lock_and_unlock_method_names_remain_available() {
             "typ Gate: rec = { value: int };\n\
              pro (Gate)lock(): non = { return; };\n\
              fun (Gate)unlock(): int = { return self.value; };\n\
-             fun[] use(gate: Gate): int = {\n\
+             pro[] use(gate: Gate): int = {\n\
                  gate.lock();\n\
                  return gate.unlock();\n\
              };\n",
@@ -3313,7 +3418,7 @@ fn mutex_guard_auto_releases_at_lexical_scope_end() {
         &[(
             "main.fol",
             "typ Counter: rec = { value: int };\n\
-             fun[] update(counter: mux[Counter]): int = {\n\
+             pro[] update(counter: mux[Counter]): int = {\n\
                  {\n\
                      counter.lock();\n\
                      counter.value = 1;\n\
@@ -3374,7 +3479,7 @@ fn mux_forwarding_does_not_move_the_protected_value() {
             "main.fol",
             "typ Counter: rec = { marker: ptr[int], value: int };\n\
              fun[] leaf(counter: mux[Counter]): int = { return 1; };\n\
-             fun[] forward(counter: mux[Counter]): int = {\n\
+             pro[] forward(counter: mux[Counter]): int = {\n\
                  leaf(counter);\n\
                  counter.lock();\n\
                  var value: int = counter.value;\n\
@@ -3452,13 +3557,13 @@ fn guarded_mutex_handles_can_cross_spawn_and_async_task_boundaries() {
         &[(
             "main.fol",
             "typ Counter: rec = { value: int };\n\
-             fun[] worker(counter: mux[Counter]): int = {\n\
+             pro[] worker(counter: mux[Counter]): int = {\n\
                  counter.lock();\n\
                  var value: int = counter.value;\n\
                  counter.unlock();\n\
                  return value;\n\
              };\n\
-             fun[] launch(counter: mux[Counter]): int = {\n\
+             pro[] launch(counter: mux[Counter]): int = {\n\
                  counter.lock();\n\
                  [>]worker(counter);\n\
                  var pending = worker(counter) | async;\n\
@@ -3479,7 +3584,7 @@ fn guarded_mutex_handles_can_cross_spawn_and_async_task_boundaries() {
             (
                 "workers/tasks.fol",
                 "typ[exp] Counter: rec = { value: int };\n\
-                 fun[exp] worker(counter: mux[Counter]): int = {\n\
+                 pro[exp] worker(counter: mux[Counter]): int = {\n\
                      counter.lock();\n\
                      var value: int = counter.value;\n\
                      counter.unlock();\n\
@@ -3488,7 +3593,7 @@ fn guarded_mutex_handles_can_cross_spawn_and_async_task_boundaries() {
             ),
             (
                 "main.fol",
-                "fun[] launch(counter: mux[workers::Counter]): int = {\n\
+                "pro[] launch(counter: mux[workers::Counter]): int = {\n\
                      counter.lock();\n\
                      [>]workers::worker(counter);\n\
                      var pending = workers::worker(counter) | async;\n\
@@ -3556,6 +3661,52 @@ fn set_and_map_reject_non_orderable_members_and_keys() {
         "main.fol",
         "fun[] main(): int = { var s: set[int] = {}; var m: map[str, flt] = {}; return 0; };\n",
     )]);
+}
+
+#[test]
+fn sender_in_nested_records_is_not_an_ordered_container_member() {
+    let errors = typecheck_fixture_folder_errors_with_config(
+        &[(
+            "main.fol",
+            r#"
+typ SenderBox: rec = {channel_out: chn[tx,int]};
+typ Nested: rec = {pipe: SenderBox};
+fun[] main(): int = { var values: set[Nested] = {}; return 0; };
+"#,
+        )],
+        TypecheckConfig {
+            capability_model: TypecheckCapabilityModel::Std,
+        },
+    );
+    assert!(
+        errors.iter().any(|error| {
+            error.message().contains("must be orderable") && error.message().contains("chn[tx, T]")
+        }),
+        "{errors:#?}"
+    );
+}
+
+#[test]
+fn projected_receiver_borrow_checks_the_root_mutability() {
+    let errors = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        r#"
+typ Counter: rec = {count: int};
+typ Holder: rec = {slot: Counter};
+pro (Counter[mut,bor])set(value: int): non = { self.count = value; return; };
+pro[] main(): int = {
+    var[imu] owner: Holder = {slot = {count = 1}};
+    owner.slot.set(9);
+    return 0;
+};
+"#,
+    )]);
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.message().contains("mutable receiver for 'set'")),
+        "{errors:#?}"
+    );
 }
 
 #[test]
@@ -3805,7 +3956,7 @@ fn recoverable_eventual_obligations_follow_transfers_and_can_be_handled() {
                      * { return 7; }\n\
                  }\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var pending = work(false) | async;\n\
                  var moved = pending;\n\
                  return (moved | await) || 0;\n\
@@ -3886,7 +4037,7 @@ fn recoverable_eventual_branch_obligations_accept_all_paths_handled() {
                      * { return 7; }\n\
                  }\n\
              };\n\
-             fun[] main(flag: bol): int = {\n\
+             pro[] main(flag: bol): int = {\n\
                  var pending = work(false) | async;\n\
                  when(flag) {\n\
                      case(true) { var first: bol = check(pending | await); }\n\
@@ -3940,7 +4091,7 @@ fn infallible_unawaited_eventuals_remain_allowed() {
         &[(
             "main.fol",
             "fun[] work(): int = { return 7; };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var pending = work() | async;\n\
                  return 0;\n\
              };\n",
@@ -3965,7 +4116,7 @@ fn nested_anonymous_returns_ignore_outer_eventual_obligations() {
                      * { return 7; }\n\
                  }\n\
              };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var pending = work(false) | async;\n\
                  var action = fun[](): int = { return 1; };\n\
                  var ignored: int = action();\n\
@@ -4226,7 +4377,7 @@ fn transferring_an_eventual_binding_moves_the_source() {
         &[(
             "main.fol",
             "fun[] work(): int = { return 1; };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var pending = work() | async;\n\
                  var moved = pending;\n\
                  return moved | await;\n\
@@ -4243,7 +4394,7 @@ fn transferring_an_eventual_binding_moves_the_source() {
         &[(
             "main.fol",
             "fun[] work(): int = { return 1; };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var pending = work() | async;\n\
                  var moved = pending;\n\
                  var value: int = moved | await;\n\
@@ -4390,8 +4541,8 @@ fn select_merges_ownership_from_mutually_exclusive_arms() {
         &[(
             "main.fol",
             "fun[] consume(pointer: ptr[int]): int = { return [drf]pointer; };\n\
-             fun[] produce(channel: chn[int]): int = { var sent: err[int] = 1 | channel[tx]; return 1; };\n\
-             fun[] main(): int = {\n\
+             pro[] produce(channel: chn[int]): int = { var sent: err[int] = 1 | channel[tx]; return 1; };\n\
+             pro[] main(): int = {\n\
                  var first: chn[int];\n\
                  var second: chn[int];\n\
                  [>]produce(first);\n\
@@ -4426,8 +4577,8 @@ fn select_merges_ownership_from_mutually_exclusive_arms() {
         &[(
             "main.fol",
             "fun[] consume(pointer: ptr[int]): int = { return [drf]pointer; };\n\
-             fun[] produce(channel: chn[int]): int = { var sent: err[int] = 1 | channel[tx]; return 1; };\n\
-             fun[] main(): int = {\n\
+             pro[] produce(channel: chn[int]): int = { var sent: err[int] = 1 | channel[tx]; return 1; };\n\
+             pro[] main(): int = {\n\
                  var first: chn[int];\n\
                  var second: chn[int];\n\
                  [>]produce(first);\n\
@@ -4589,10 +4740,42 @@ fn unresolved_generic_values_cannot_cross_spawn_or_async_boundaries() {
             errors.iter().any(|error| {
                 error.kind() == TypecheckErrorKind::Ownership
                     && error.message().contains(
-                        "unconstrained generic values cannot cross a spawn or async thread boundary",
+                        "a generic value crosses a spawn or async thread boundary only with a thread-safety promise",
                     )
             }),
             "{surface} should reject an unresolved generic argument, got {errors:?}"
+        );
+    }
+}
+
+/// The counterpart: `send` is the thread-safety promise the boundary asks for,
+/// so a parameter that declares it may cross. Every call site is checked against
+/// the actual type, and the emitted Rust carries `Send + 'static`.
+#[test]
+fn send_bounded_generic_values_may_cross_spawn_or_async_boundaries() {
+    for (surface, statement) in [
+        ("spawn", "[>]identity(value);"),
+        ("async", "var pending = identity(value) | async;"),
+    ] {
+        let source = format!(
+            "fun identity(T: send)(value: T): T = {{ return value; }};\n\
+             pro launch(T: send)(value: T): int = {{\n\
+                 {statement}\n\
+                 return 0;\n\
+             }};\n"
+        );
+        // Typechecks cleanly: the helper panics if the fixture reports an error.
+        let typed = typecheck_fixture_folder_with_config(
+            &[("main.fol", &source)],
+            TypecheckConfig {
+                capability_model: TypecheckCapabilityModel::Std,
+            },
+        );
+        assert!(
+            typed
+                .typed_node(find_named_routine_syntax_id(&typed, "launch"))
+                .is_some(),
+            "{surface} should accept a send-bounded generic argument"
         );
     }
 }
@@ -4603,7 +4786,7 @@ fn concrete_generic_calls_can_cross_spawn_and_async_boundaries() {
         &[(
             "main.fol",
             "fun choose(T)(value: T, fallback: int = 1): T = { return value; };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  [>]choose(7);\n\
                  var pending = choose(9) | async;\n\
                  return pending | await;\n\
@@ -4630,7 +4813,7 @@ fn direct_qualified_calls_can_cross_processor_boundaries() {
             ),
             (
                 "main.fol",
-                "fun[] main(): int = {\n\
+                "pro[] main(): int = {\n\
                      [>]workers::launch();\n\
                      var pending = workers::compute() | async;\n\
                      return pending | await;\n\
@@ -4653,13 +4836,13 @@ fn processor_boundaries_reject_indirect_routine_value_calls() {
         (
             "stored named routine",
             "fun[] worker(): int = { return 7; };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var action = worker;\n",
             "return 0;\n};\n",
         ),
         (
             "stored anonymous routine",
-            "fun[] main(): int = {\n\
+            "pro[] main(): int = {\n\
                  var action = fun[](): int = { return 7; };\n",
             "return 0;\n};\n",
         ),
@@ -4668,7 +4851,7 @@ fn processor_boundaries_reject_indirect_routine_value_calls() {
             "fun[] launch(action: {fun (): int}): int = {\n",
             "return 0;\n};\n\
              fun[] worker(): int = { return 7; };\n\
-             fun[] main(): int = { return launch(worker); };\n",
+             pro[] main(): int = { return launch(worker); };\n",
         ),
     ] {
         for (processor_surface, statement) in [
@@ -4687,7 +4870,7 @@ fn processor_boundaries_reject_indirect_routine_value_calls() {
                 errors.iter().any(|error| {
                     error.kind() == TypecheckErrorKind::Unsupported
                         && error.message().contains(
-                            "requires a direct call to a named routine declaration in V3",
+                            "requires a direct call to a named routine declaration",
                         )
                 }),
                 "{processor_surface} should reject a {value_surface} call before lowering, got {errors:?} from {source:?}"
@@ -4698,7 +4881,7 @@ fn processor_boundaries_reject_indirect_routine_value_calls() {
     let typed = typecheck_fixture_folder_with_config(
         &[(
             "main.fol",
-            "fun[] main(): int = {\n\
+            "pro[] main(): int = {\n\
                  [>]fun() = { return; };\n\
                  return 0;\n\
              };\n",
@@ -5011,7 +5194,7 @@ fn non_receiving_channel_parameters_are_sender_only_capabilities() {
     let typed = typecheck_fixture_folder_with_config(
         &[(
             "main.fol",
-            "fun[] produce(channel: chn[int]): int = {\n\
+            "pro[] produce(channel: chn[int]): int = {\n\
                  var sent: err[int] = 1 | channel[tx];\n\
                  return 1;\n\
              };\n",
@@ -5172,6 +5355,53 @@ fn receiver_acquisition_rejects_late_transmitter_acquisition() {
 }
 
 #[test]
+fn receiver_acquisition_is_per_incarnation_for_loop_local_channels() {
+    let config = TypecheckConfig {
+        capability_model: TypecheckCapabilityModel::Std,
+    };
+    for head in ["loop(n < 2)", "each (i in items)"] {
+        let source = format!(
+            "pro[] main(): int = {{\n\
+                 var[mut] n: int = 0;\n\
+                 var items: vec[int] = {{1, 2}};\n\
+                 {head} {{\n\
+                     var inbox: chn[int];\n\
+                     var sent: err[int] = n | inbox[tx];\n\
+                     var value: int = inbox[rx][];\n\
+                     n = n + 1;\n\
+                 }};\n\
+                 return n;\n\
+             }};\n",
+        );
+        typecheck_fixture_folder_with_config(&[("main.fol", &source)], config.clone());
+    }
+
+    let errors = typecheck_fixture_folder_errors_with_config(
+        &[(
+            "main.fol",
+            "pro[] main(): int = {\n\
+                 var[mut] n: int = 0;\n\
+                 loop(n < 2) {\n\
+                     var inbox: chn[int];\n\
+                     var sent: err[int] = n | inbox[tx];\n\
+                     loop(n == 0) {\n\
+                         var again: err[int] = n | inbox[tx];\n\
+                         var value: int = inbox[rx][];\n\
+                         n = n + 1;\n\
+                     };\n\
+                     n = n + 1;\n\
+                 };\n\
+                 return n;\n\
+             };\n",
+        )],
+        config,
+    );
+    assert!(errors.iter().any(|error| error
+        .message()
+        .contains("is no longer available after receiver acquisition")));
+}
+
+#[test]
 fn receiver_acquisition_rejects_late_method_sender_call() {
     let errors = typecheck_fixture_folder_errors_with_config(
         &[(
@@ -5329,7 +5559,7 @@ fn anonymous_channel_parameters_report_the_v3_boundary() {
                 error.kind() == TypecheckErrorKind::Unsupported
                     && error
                         .message()
-                        .contains("anonymous routine chn[T] parameters are not supported in V3")
+                        .contains("anonymous routine chn[T] parameters are not supported")
             }),
             "{surface} should report the anonymous-channel boundary, got {errors:?}"
         );
@@ -5344,7 +5574,7 @@ fn mutex_parameter_abi_stays_on_named_direct_calls() {
             "typ Counter: rec = { value: int };\n\
              fun[] worker(counter: mux[Counter]): int = { return 0; };\n\
              fun[] main(): int = { var action = worker; return 0; };\n",
-            "routine 'worker' with mux[T] parameters cannot be used as a plain routine value in V3",
+            "routine 'worker' with mux[T] parameters cannot be used as a plain routine value",
         ),
         (
             "anonymous routine value",
@@ -5353,7 +5583,7 @@ fn mutex_parameter_abi_stays_on_named_direct_calls() {
                  var action = fun[](counter: mux[Counter]): int = { return 0; };\n\
                  return 0;\n\
              };\n",
-            "anonymous routines with mux[T] parameters are not supported in V3",
+            "anonymous routines with mux[T] parameters are not supported",
         ),
     ] {
         let errors = typecheck_fixture_folder_errors_with_config(
@@ -5479,7 +5709,7 @@ fn top_level_channel_bindings_report_the_v3_boundary() {
                 error.kind() == TypecheckErrorKind::Unsupported
                     && error
                         .message()
-                        .contains("top-level channel bindings are not supported in V3")
+                        .contains("top-level channel bindings are not supported")
             }),
             "{surface} should report the top-level-channel boundary, got {errors:?}"
         );
@@ -5492,32 +5722,32 @@ fn top_level_bindings_reject_non_global_safe_v3_types() {
         (
             "owned allocation",
             "typ Item: rec = { value: int };\n@var global: Item = { value = 7 };\nfun[] main(): int = { return 0; };\n",
-            "top-level move-only bindings are not supported in V3",
+            "top-level move-only bindings are not supported",
         ),
         (
             "unique pointer",
             "var global: ptr[int];\nfun[] main(): int = { return 0; };\n",
-            "top-level move-only bindings are not supported in V3",
+            "top-level move-only bindings are not supported",
         ),
         (
             "aggregate containing a unique pointer",
             "typ Holder: rec = { pointer: ptr[int] };\nvar global: Holder;\nfun[] main(): int = { return 0; };\n",
-            "top-level move-only bindings are not supported in V3",
+            "top-level move-only bindings are not supported",
         ),
         (
             "inferred unique pointer",
             "fun[] make(): ptr[int] = { var seed: int = 7; return [ref]seed; };\nvar global = make();\nfun[] main(): int = { return 0; };\n",
-            "top-level move-only bindings are not supported in V3",
+            "top-level move-only bindings are not supported",
         ),
         (
             "shared Rc pointer",
             "var global: ptr[shared, int];\nfun[] main(): int = { return 0; };\n",
-            "top-level bindings containing ptr[shared, T] are not supported in V3",
+            "top-level bindings containing ptr[shared, T] are not supported",
         ),
         (
             "borrowed global",
             "var owner: int = 7;\nvar[bor] global: int = [bor]owner;\nfun[] main(): int = { return 0; };\n",
-            "top-level bindings containing borrowed values are not supported in V3",
+            "top-level bindings containing borrowed values are not supported",
         ),
     ] {
         let errors = typecheck_fixture_folder_errors_with_config(
@@ -5752,7 +5982,9 @@ fn expression_typing_selects_method_overloads_by_record_receiver_type() {
             .typed_node(counter_syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
     assert_eq!(
         typed
@@ -5781,7 +6013,7 @@ fn expression_typing_rejects_missing_methods_on_record_receivers() {
             error.kind() == TypecheckErrorKind::InvalidInput
                 && error
                     .message()
-                    .contains("method 'missing' is not available for the receiver type in V1")
+                    .contains("method 'missing' is not available for the receiver type")
         }),
         "Expected a missing-method diagnostic for record receiver, got: {errors:?}"
     );
@@ -5811,7 +6043,7 @@ fn expression_typing_rejects_methods_for_the_wrong_record_receiver_type() {
             error.kind() == TypecheckErrorKind::InvalidInput
                 && error
                     .message()
-                    .contains("method 'read' is not available for the receiver type in V1")
+                    .contains("method 'read' is not available for the receiver type")
         }),
         "Expected a wrong-receiver method diagnostic for record receiver, got: {errors:?}"
     );
@@ -5835,7 +6067,9 @@ fn expression_typing_types_field_access_against_named_record_receivers() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -5881,7 +6115,9 @@ fn record_initializer_omits_fields_that_declare_a_default() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -5961,7 +6197,9 @@ fn positional_record_initializer_binds_fields_in_declaration_order() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -5986,7 +6224,9 @@ fn positional_record_initializer_fills_trailing_defaults() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -6037,7 +6277,9 @@ fn expression_typing_expands_alias_record_shells_for_field_access() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -6056,7 +6298,9 @@ fn expression_typing_types_container_index_accesses() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -6079,7 +6323,7 @@ fn expression_typing_types_basic_slice_accesses() {
         inferred,
         Some(CheckedType::Vector { element_type })
             if typed.type_table().get(*element_type)
-                == Some(&CheckedType::Builtin(BuiltinType::Int))
+                == Some(&CheckedType::Builtin(BuiltinType::Int(fol_types::IntWidth::DEFAULT)))
     ));
 }
 
@@ -6176,7 +6420,9 @@ fn routine_error_typing_accepts_matching_report_values() {
             .typed_node(syntax_id)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -6235,7 +6481,7 @@ fn routine_error_typing_rejects_missing_report_values() {
             error.kind() == TypecheckErrorKind::InvalidInput
                 && error
                     .message()
-                    .contains("report expects exactly 1 value in V1 but got 0")
+                    .contains("report expects exactly 1 value but got 0")
         }),
         "Expected a missing-report-value diagnostic, got: {errors:?}"
     );
@@ -6260,7 +6506,9 @@ fn routine_error_calls_keep_recoverable_effects_on_call_references() {
         reference
             .resolved_type
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
     assert_eq!(
         reference
@@ -6415,34 +6663,9 @@ fn single_element_double_quoted_literals_follow_the_expected_type() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
-    );
-}
-
-#[test]
-fn casting_surfaces_fail_with_the_explicit_boundary_not_resolver_noise() {
-    // The book: casting parses but is not part of supported V1 semantics;
-    // the failure must be the explicit typecheck boundary, not an
-    // "unresolved name" resolver error for the target type.
-    let errors = typecheck_fixture_folder_errors(&[(
-        "main.fol",
-        "fun[] main(): int = {\n\
-             var n: int = 3 as int;\n\
-             return n;\n\
-         };\n",
-    )]);
-
-    assert!(
-        errors
-            .iter()
-            .any(|error| error.message().contains("'as' is not yet supported")),
-        "casting should fail with the explicit unsupported-operator boundary: {errors:#?}"
-    );
-    assert!(
-        !errors
-            .iter()
-            .any(|error| error.message().contains("could not resolve name 'int'")),
-        "the cast target must not be misreported as an unresolved value name: {errors:#?}"
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -6485,7 +6708,9 @@ fn var_declarations_inside_when_case_bodies_typecheck() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -6510,7 +6735,9 @@ fn field_assignment_into_mutable_record_binding_typechecks() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int)),
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        ))),
         "field assignment into a mutable record should keep the routine's return type",
     );
 }
@@ -6648,7 +6875,9 @@ fn when_membership_arms_stay_on_the_explicit_v1_boundary() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -6675,7 +6904,7 @@ fn moved_mutable_bindings_can_be_reinitialized() {
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
         "fun[] consume(pointer: ptr[int]): int = { return [drf]pointer; };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              var first: int = 1;\n\
              var second: int = 2;\n\
              var[mut] pointer: ptr[int] = [ref]first;\n\
@@ -6692,7 +6921,7 @@ fn moved_mutable_bindings_can_be_reinitialized() {
     let immutable_errors = typecheck_fixture_folder_errors(&[(
         "main.fol",
         "fun[] consume(pointer: ptr[int]): int = { return [drf]pointer; };\n\
-         fun[] main(): int = {\n\
+         pro[] main(): int = {\n\
              var first: int = 1;\n\
              var second: int = 2;\n\
              con pointer: ptr[int] = [ref]first;\n\
@@ -6711,7 +6940,7 @@ fn moved_mutable_bindings_can_be_reinitialized() {
     let typed = typecheck_fixture_folder(&[(
         "main.fol",
         "fun[] consume(pointer: ptr[int]): int = { return [drf]pointer; };\n\
-         fun[] choose(flag: bol): int = {\n\
+         pro[] choose(flag: bol): int = {\n\
              var first: int = 1;\n\
              var second: int = 2;\n\
              var[mut] pointer: ptr[int] = [ref]first;\n\
@@ -6733,7 +6962,7 @@ fn moved_mutable_bindings_can_be_reinitialized() {
     let partial_errors = typecheck_fixture_folder_errors(&[(
         "main.fol",
         "fun[] consume(pointer: ptr[int]): int = { return [drf]pointer; };\n\
-         fun[] choose(flag: bol): int = {\n\
+         pro[] choose(flag: bol): int = {\n\
              var value: int = 1;\n\
              var[mut] pointer: ptr[int] = [ref]value;\n\
              consume([mov]pointer);\n\
@@ -6851,7 +7080,9 @@ fn map_index_keys_follow_the_declared_key_type() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -6879,7 +7110,9 @@ fn var_declarations_inside_for_loop_bodies_lower_into_the_binder_scope() {
         extra
             .declared_type
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int)),
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        ))),
         "loop-body binding 'extra' should carry its declared type in typed lowering"
     );
 }
@@ -6950,7 +7183,9 @@ fn statements_after_block_terminated_statements_parse_as_statements() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -7025,7 +7260,9 @@ fn routines_keep_their_own_parameter_names_across_interning() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 
     let errors = typecheck_fixture_folder_errors(&[(
@@ -7155,4 +7392,289 @@ fn eventual_types_cannot_hide_behind_names_or_routine_types() {
             "{surface} smuggling of an eventual should reject: {errors:?}"
         );
     }
+}
+
+#[test]
+fn entry_variant_reads_compare_against_the_value_they_carry() {
+    // A bare variant read is an entry, which is what generic inference needs.
+    // Against a plain `int` it is the `int` it carries -- otherwise an entry
+    // could be assigned to an `int` binding but never compared with one.
+    for (shape, source) in [
+        (
+            "int on the left",
+            "typ Status: ent = { var OK: int = 1; var FAIL: int = 3; };\n\
+             fun[] main(): bol = {\n\
+                 var code: int = Status.FAIL;\n\
+                 return code == Status.FAIL;\n\
+             };\n",
+        ),
+        (
+            "int on the right",
+            "typ Status: ent = { var OK: int = 1; var FAIL: int = 3; };\n\
+             fun[] main(): bol = {\n\
+                 var code: int = Status.FAIL;\n\
+                 return Status.FAIL == code;\n\
+             };\n",
+        ),
+        (
+            "two entries",
+            "typ Status: ent = { var OK: int = 1; var FAIL: int = 3; };\n\
+             fun[] main(): bol = {\n\
+                 return Status.OK == Status.FAIL;\n\
+             };\n",
+        ),
+    ] {
+        let typed = typecheck_fixture_folder(&[("main.fol", source)]);
+        assert!(
+            typed
+                .typed_node(find_named_routine_syntax_id(&typed, "main"))
+                .is_some(),
+            "{shape} must typecheck"
+        );
+    }
+
+    let mismatched = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        "typ Status: ent = { var OK: int = 1; var FAIL: int = 3; };\n\
+         fun[] main(): bol = {\n\
+             return Status.OK == 'x';\n\
+         };\n",
+    )]);
+    assert!(
+        !mismatched.is_empty(),
+        "narrowing must not make an entry comparable with an unrelated type"
+    );
+}
+
+#[test]
+fn constraint_calls_do_not_consume_their_generic_receiver() {
+    // A standard's requirement cannot declare a receiver, so it never asks for
+    // ownership. Treating the call as a transfer made a generic value dead
+    // after its first requirement call, which left any standard with two
+    // requirements unusable on one value.
+    let typed = typecheck_fixture_folder(&[(
+        "main.fol",
+        "typ Metrics: rec = { area: int };\n\
+         std shape: pro = { fun measure(): Metrics; fun label(): str; };\n\
+         typ Rect()(shape): rec = { w: int, h: int };\n\
+         fun (Rect)measure(): Metrics = { return { area = self.w }; };\n\
+         fun (Rect)label(): str = { return \"rect\"; };\n\
+         fun describe(T: shape)(item: T): int = {\n\
+             var m: Metrics = item.measure();\n\
+             var name: str = item.label();\n\
+             return m.area + .len(name);\n\
+         };\n",
+    )]);
+    assert!(typed
+        .typed_node(find_named_routine_syntax_id(&typed, "describe"))
+        .is_some());
+}
+
+#[test]
+fn statement_position_expressions_keep_every_operand() {
+    // The block parsers' last resort took a single token, so `a + s;` kept `a`,
+    // skipped the `+` and read `s` as a separate statement — the operand was
+    // discarded with no diagnostic at all. The whole expression must reach the
+    // checker, which is what makes this mismatch visible.
+    let errors = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        "fun[] main(): int = {\n\
+             var a: int = 1;\n\
+             var s: str = \"xy\";\n\
+             a + s;\n\
+             return a;\n\
+         };\n",
+    )]);
+    assert!(
+        errors.iter().any(|error| {
+            error
+                .message()
+                .contains("binary operator 'Add' is not valid")
+        }),
+        "the discarded operand must reach typecheck: {errors:#?}"
+    );
+
+    // And a well-typed one is dead code, not silence.
+    let discarded = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        "fun[] main(): int = {\n\
+             var a: int = 1;\n\
+             var b: int = 2;\n\
+             a + b;\n\
+             return a;\n\
+         };\n",
+    )]);
+    assert!(
+        discarded
+            .iter()
+            .any(|error| error.message().contains("computes a value and discards it")),
+        "a discarded pure computation must be rejected: {discarded:#?}"
+    );
+}
+
+/// How many distinct types `BuiltinTypeIds::install` interns: one per integer
+/// width, one per float width, and one each for bol, chr, str, and never.
+fn scalar_type_count() -> usize {
+    fol_types::IntWidth::ALL.len() + fol_types::FloatWidth::ALL.len() + 4
+}
+
+// `.widen(...)` takes its result width from the context, and the direction is
+// checked rather than assumed, so the name always means what it says.
+#[test]
+fn widen_accepts_only_conversions_that_cannot_lose_value() {
+    let typed = typecheck_fixture_folder(&[(
+        "main.fol",
+        "fun[] main(): int = {\n\
+             var small: i32 = 5;\n\
+             var wide: i64 = .widen(small);\n\
+             var byte: u8 = 200;\n\
+             var signed: i16 = .widen(byte);\n\
+             return 0;\n\
+         };\n",
+    )]);
+
+    assert!(typed
+        .typed_node(find_named_routine_syntax_id(&typed, "main"))
+        .is_some());
+}
+
+#[test]
+fn widen_rejects_a_conversion_that_would_lose_value() {
+    for (source, target) in [("i64", "i32"), ("u32", "i32"), ("i32", "u32")] {
+        let errors = typecheck_fixture_folder_errors(&[(
+            "main.fol",
+            &format!(
+                "fun[] main(): int = {{\n\
+                     var from: {source} = 5;\n\
+                     var into: {target} = .widen(from);\n\
+                     return 0;\n\
+                 }};\n"
+            ),
+        )]);
+
+        assert!(
+            errors
+                .iter()
+                .any(|error| error.message().contains("is not a widening")),
+            "{source} to {target} should not be a widening, got: {errors:?}"
+        );
+    }
+}
+
+#[test]
+fn widen_needs_a_target_width_and_refuses_a_no_op() {
+    let no_target = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        "fun[] main(): int = {\n\
+             var value: i32 = 5;\n\
+             var text: str = .widen(value);\n\
+             return 0;\n\
+         };\n",
+    )]);
+    assert!(
+        no_target.iter().any(|error| error
+            .message()
+            .contains("takes its result width from the context")),
+        "a non-integer target should say where the width comes from, got: {no_target:?}"
+    );
+
+    let same_width = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        "fun[] main(): int = {\n\
+             var value: i32 = 5;\n\
+             var same: i32 = .widen(value);\n\
+             return 0;\n\
+         };\n",
+    )]);
+    assert!(
+        same_width
+            .iter()
+            .any(|error| error.message().contains("needs no conversion")),
+        "widening to the same width is a no-op and should be refused, got: {same_width:?}"
+    );
+}
+
+// `.narrow(...)` is the other direction: it can lose the value, so it reports
+// through the ordinary error channel rather than truncating silently.
+#[test]
+fn narrow_reports_through_the_error_channel() {
+    let typed = typecheck_fixture_folder(&[(
+        "main.fol",
+        "fun[] main(): int = {\n\
+             var wide: i64 = 5000000000;\n\
+             var fitted: i32 = .narrow(wide) || 0;\n\
+             return 0;\n\
+         };\n",
+    )]);
+
+    assert!(typed
+        .typed_node(find_named_routine_syntax_id(&typed, "main"))
+        .is_some());
+}
+
+#[test]
+fn narrow_requires_its_failure_to_be_handled() {
+    let errors = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        "fun[] main(): int = {\n\
+             var wide: i64 = 5;\n\
+             var fitted: i32 = .narrow(wide);\n\
+             return 0;\n\
+         };\n",
+    )]);
+
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.message().contains("'/ ErrorType'")),
+        "an unhandled narrowing should demand the error be handled, got: {errors:?}"
+    );
+}
+
+#[test]
+fn narrow_refuses_a_conversion_that_cannot_lose_anything() {
+    let errors = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        "fun[] main(): int = {\n\
+             var small: i32 = 5;\n\
+             var wide: i64 = .narrow(small) || 0;\n\
+             return 0;\n\
+         };\n",
+    )]);
+
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.message().contains("nothing can be lost")),
+        "narrowing to a type that holds every value should say to widen, got: {errors:?}"
+    );
+}
+
+#[test]
+fn inquiry_clauses_are_refused_rather_than_silently_dropped() {
+    // Lowering has no inquiry path, so an accepted clause would never run: a
+    // false assertion inside one used to pass both check and run.
+    let errors = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        concat!(
+            "fun[] double(x: int): int = {\n",
+            "    return x * 2;\n",
+            "    where(self) {\n",
+            "        assert double(2) == 5;\n",
+            "    }\n",
+            "};\n",
+            "fun[] main(): int = {\n",
+            "    return double(3);\n",
+            "};\n",
+        ),
+    )]);
+    let error = errors
+        .iter()
+        .find(|error| error.message().contains("inquiry clauses ('where(...)')"))
+        .unwrap_or_else(|| panic!("an inquiry clause must be refused, got: {errors:?}"));
+    assert_eq!(error.kind(), TypecheckErrorKind::Unsupported);
+    assert!(
+        error.origin().is_some(),
+        "the refusal must point at the routine that owns the clause"
+    );
 }

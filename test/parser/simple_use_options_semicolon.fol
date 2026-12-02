@@ -1,2 +1,2 @@
-use[export; normal;] math: mod = {"std/math"};
-use[hidden;] cache: mod = {"std/cache"};
+use[exp; nor;] math: mod = {"std/math"};
+use[hid;] cache: mod = {"std/cache"};

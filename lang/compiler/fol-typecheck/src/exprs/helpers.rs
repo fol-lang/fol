@@ -4,6 +4,7 @@ use crate::{
 };
 use fol_parser::ast::{AstNode, SyntaxNodeId, SyntaxOrigin};
 use fol_resolver::{ReferenceKind, ResolvedProgram, ScopeId, SourceUnitId, SymbolId, SymbolKind};
+use fol_types::{FloatWidth, IntWidth};
 use std::collections::BTreeSet;
 
 use super::{ErrorCallMode, TypeContext, TypedExpr};
@@ -22,15 +23,11 @@ pub(crate) fn require_direct_channel_binding(
             resolved,
             channel,
             TypecheckErrorKind::Unsupported,
-            "channel endpoint access requires a direct local, parameter, or capture binding in V3; projected fields and container elements are not supported",
+            "channel endpoint access requires a direct local, parameter, or capture binding; projected fields and container elements are not supported",
         ));
     };
     let Some(symbol) = resolved
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(*syntax_id) && reference.kind == ReferenceKind::Identifier
-        })
+        .reference_at(*syntax_id, ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved)
         .and_then(|symbol| resolved.symbol(symbol))
     else {
@@ -38,7 +35,7 @@ pub(crate) fn require_direct_channel_binding(
             resolved,
             channel,
             TypecheckErrorKind::Unsupported,
-            "channel endpoint access requires a resolved routine-local binding in V3",
+            "channel endpoint access requires a resolved routine-local binding",
         ));
     };
     let local_kind = matches!(
@@ -70,7 +67,7 @@ pub(crate) fn require_direct_channel_binding(
         resolved,
         channel,
         TypecheckErrorKind::Unsupported,
-        "channel endpoint access requires a direct binding owned by the current routine in V3; outer-routine and global channel values are not supported",
+        "channel endpoint access requires a direct binding owned by the current routine; outer-routine and global channel values are not supported",
     ))
 }
 
@@ -114,7 +111,10 @@ pub(crate) fn type_embeds_full_channel(typed: &TypedProgram, type_id: CheckedTyp
                 | Some(CheckedType::Sequence { element_type }) => {
                     embeds(typed, *element_type, false, visiting)
                 }
-                Some(CheckedType::Set { member_types }) => member_types
+                Some(CheckedType::Set { member_types })
+                | Some(CheckedType::Relation {
+                    columns: member_types,
+                }) => member_types
                     .iter()
                     .any(|member| embeds(typed, *member, false, visiting)),
                 Some(CheckedType::Map {
@@ -158,7 +158,10 @@ pub(crate) fn type_embeds_full_channel(typed: &TypedProgram, type_id: CheckedTyp
                         .chain(signature.error_type)
                         .any(|part| embeds(typed, part, false, visiting))
                 }
-                Some(CheckedType::Builtin(_)) | None => false,
+                // An opaque handle embeds nothing: it is one address.
+                Some(CheckedType::ForeignHandle { .. }) | Some(CheckedType::Builtin(_)) | None => {
+                    false
+                }
             }
         };
         visiting.remove(&type_id);
@@ -176,7 +179,7 @@ pub(crate) fn reject_embedded_full_channel(
     if !type_embeds_full_channel(typed, type_id) {
         return Ok(());
     }
-    let message = "full chn[T] and evt[T] values cannot be embedded in aggregate or wrapper types in V3; keep them as direct routine-local bindings or named-routine parameters";
+    let message = "full chn[T] and evt[T] values cannot be embedded in aggregate or wrapper types; keep them as direct routine-local bindings or named-routine parameters";
     Err(origin.map_or_else(
         || TypecheckError::new(TypecheckErrorKind::Unsupported, message),
         |origin| TypecheckError::with_origin(TypecheckErrorKind::Unsupported, message, origin),
@@ -230,7 +233,10 @@ pub(crate) fn type_contains_shared_pointer(typed: &TypedProgram, type_id: Checke
                 | Some(CheckedType::ChannelReceiver { element_type }) => {
                     contains(typed, *element_type, visiting)
                 }
-                Some(CheckedType::Set { member_types }) => member_types
+                Some(CheckedType::Set { member_types })
+                | Some(CheckedType::Relation {
+                    columns: member_types,
+                }) => member_types
                     .iter()
                     .any(|member| contains(typed, *member, visiting)),
                 Some(CheckedType::Map {
@@ -252,7 +258,11 @@ pub(crate) fn type_contains_shared_pointer(typed: &TypedProgram, type_id: Checke
                     contains(typed, *value_type, visiting)
                         || error_type.is_some_and(|error| contains(typed, error, visiting))
                 }
-                Some(CheckedType::Builtin(_)) | Some(CheckedType::Routine(_)) | None => false,
+                // An opaque handle is one address: nothing is nested inside it.
+                Some(CheckedType::ForeignHandle { .. })
+                | Some(CheckedType::Builtin(_))
+                | Some(CheckedType::Routine(_))
+                | None => false,
             }
         };
         visiting.remove(&type_id);
@@ -298,7 +308,10 @@ pub(crate) fn type_contains_borrowed(typed: &TypedProgram, type_id: CheckedTypeI
                 | Some(CheckedType::ChannelReceiver { element_type }) => {
                     contains(typed, *element_type, visiting)
                 }
-                Some(CheckedType::Set { member_types }) => member_types
+                Some(CheckedType::Set { member_types })
+                | Some(CheckedType::Relation {
+                    columns: member_types,
+                }) => member_types
                     .iter()
                     .any(|member| contains(typed, *member, visiting)),
                 Some(CheckedType::Map {
@@ -322,7 +335,11 @@ pub(crate) fn type_contains_borrowed(typed: &TypedProgram, type_id: CheckedTypeI
                     contains(typed, *value_type, visiting)
                         || error_type.is_some_and(|error| contains(typed, error, visiting))
                 }
-                Some(CheckedType::Builtin(_)) | Some(CheckedType::Routine(_)) | None => false,
+                // An opaque handle is one address: nothing is nested inside it.
+                Some(CheckedType::ForeignHandle { .. })
+                | Some(CheckedType::Builtin(_))
+                | Some(CheckedType::Routine(_))
+                | None => false,
             }
         };
         visiting.remove(&type_id);
@@ -379,7 +396,10 @@ pub(crate) fn type_contains_fin(typed: &TypedProgram, type_id: CheckedTypeId) ->
                 | Some(CheckedType::Sequence { element_type }) => {
                     contains(typed, *element_type, visiting)
                 }
-                Some(CheckedType::Set { member_types }) => member_types
+                Some(CheckedType::Set { member_types })
+                | Some(CheckedType::Relation {
+                    columns: member_types,
+                }) => member_types
                     .iter()
                     .any(|member| contains(typed, *member, visiting)),
                 Some(CheckedType::Map {
@@ -430,10 +450,15 @@ pub(crate) fn type_has_nested_fin(typed: &TypedProgram, type_id: CheckedTypeId) 
                     None => return false,
                 }
             }
+            // A record field is finalizable: lowering walks the field path at
+            // scope exit and calls the field's own finalizer before the holder
+            // dies. Only a field that *itself* hides an unreachable `fin`
+            // deeper down is a problem, so recurse with this same rule.
             Some(CheckedType::Record { fields }) => {
-                return fields
-                    .values()
-                    .any(|field| type_contains_fin(typed, *field))
+                let fields = fields.clone();
+                return fields.values().any(|field| {
+                    !typed.type_resolves_to_fin(*field) && type_has_nested_fin(typed, *field)
+                });
             }
             Some(CheckedType::Entry { variants }) => {
                 return variants
@@ -441,24 +466,38 @@ pub(crate) fn type_has_nested_fin(typed: &TypedProgram, type_id: CheckedTypeId) 
                     .flatten()
                     .any(|variant| type_contains_fin(typed, *variant))
             }
+            // A container whose elements are `fin` is finalized by iterating it
+            // at scope exit. One that merely *contains* a `fin` deeper down is
+            // not: reaching those would need a field walk per element, which
+            // scope-exit iteration does not express.
             Some(CheckedType::Array { element_type, .. })
             | Some(CheckedType::Vector { element_type })
             | Some(CheckedType::Sequence { element_type }) => {
-                return type_contains_fin(typed, *element_type)
+                let element_type = *element_type;
+                return !typed.type_resolves_to_fin(element_type)
+                    && type_contains_fin(typed, element_type);
             }
-            Some(CheckedType::Set { member_types }) => {
-                return member_types
-                    .iter()
-                    .any(|member| type_contains_fin(typed, *member))
+            Some(CheckedType::Set { member_types })
+            | Some(CheckedType::Relation {
+                columns: member_types,
+            }) => {
+                let member_types = member_types.clone();
+                return member_types.iter().any(|member| {
+                    !typed.type_resolves_to_fin(*member) && type_contains_fin(typed, *member)
+                });
             }
             Some(CheckedType::Map {
                 key_type,
                 value_type,
             }) => {
-                return type_contains_fin(typed, *key_type) || type_contains_fin(typed, *value_type)
+                let (key_type, value_type) = (*key_type, *value_type);
+                return [key_type, value_type].iter().any(|part| {
+                    !typed.type_resolves_to_fin(*part) && type_contains_fin(typed, *part)
+                });
             }
             Some(CheckedType::Optional { inner }) | Some(CheckedType::Owned { inner }) => {
-                return type_contains_fin(typed, *inner)
+                let inner = *inner;
+                return !typed.type_resolves_to_fin(inner) && type_contains_fin(typed, inner);
             }
             _ => return false,
         }
@@ -478,7 +517,7 @@ pub(crate) fn reject_nested_fin_storage(
         return Ok(());
     }
     let message = format!(
-        "{subject} holds a 'fin' value nested inside '{}'; FOL finalizes only a value owned directly by a binding, parameter or 'dfr' capture, so the nested finalizer would never run — give the 'fin' value its own binding and transfer it with '[mov]'",
+        "{subject} holds a 'fin' value buried inside '{}'; a 'fin' binding, record field, or container *element* is finalized at scope exit, but reaching one nested deeper than that — inside a container's element, an entry variant, or a generic argument — would need a per-element walk the compiler cannot emit, so the finalizer would never run — hold the 'fin' value directly, or give it its own binding and transfer it with '[mov]'",
         describe_type(typed, type_id)
     );
     Err(match origin {
@@ -502,7 +541,7 @@ pub(crate) fn reject_recoverable_plain_use(
 ) -> Result<(), TypecheckError> {
     let usage = usage.into();
     let message = format!(
-        "{usage} cannot use '/ ErrorType' routine results as plain values in V1; handle them immediately with '||' or check(...), or use err[...] when you need a storable value"
+        "{usage} cannot use '/ ErrorType' routine results as plain values; handle them immediately with '||' or check(...), or use err[...] when you need a storable value"
     );
     Err(match origin {
         Some(origin) => {
@@ -739,6 +778,21 @@ pub(crate) fn apparent_type_id(
             Some(CheckedType::Owned { inner }) | Some(CheckedType::Borrowed { inner, .. }) => {
                 current = *inner;
             }
+            // A generic parameter is an opaque placeholder with no underlying
+            // type, so there is nothing to expand to — the same reason the type
+            // importer refuses to expand one. Expanding it is also unsound
+            // across a package boundary: an imported parameter keeps its
+            // DEFINING package's symbol id, which can collide with an unrelated
+            // local symbol, and the expansion then yields that symbol's type.
+            // That surfaced as `expects 'fun(): int'` on a call to an imported
+            // `wrap(T)(value: T): T`, where the id happened to match local
+            // `main`.
+            Some(CheckedType::Declared {
+                kind: crate::DeclaredTypeKind::GenericParameter,
+                ..
+            }) => {
+                return Ok(current);
+            }
             Some(CheckedType::Declared { symbol, .. }) => {
                 if !seen.insert(*symbol) {
                     return Err(TypecheckError::new(
@@ -841,7 +895,7 @@ pub(crate) fn reject_recoverable_error_shell_conversion(
     }
 
     let message = format!(
-        "{} cannot turn a '/ ErrorType' routine result into err[...] in V1; err[...] is the storable error form, so handle the call with '||' or check(...)",
+        "{} cannot turn a '/ ErrorType' routine result into err[...]; err[...] is the storable error form, so handle the call with '||' or check(...)",
         surface.into()
     );
     Err(match origin {
@@ -899,23 +953,14 @@ pub(crate) fn inline_body_block_scope(
     };
 
     let mut candidate_scopes = BTreeSet::new();
-    for reference in resolved.references.iter() {
-        let Some(syntax_id) = reference.syntax_id else {
-            continue;
-        };
-        if !syntax_ids.contains(&syntax_id) {
-            continue;
-        }
-        let Some(symbol_id) = reference.resolved else {
-            continue;
-        };
-        let Some(symbol) = resolved.symbol(symbol_id) else {
-            continue;
-        };
-        if symbol.source_unit != source_unit_id {
+    for reference in syntax_ids
+        .iter()
+        .flat_map(|syntax_id| resolved.references_at(*syntax_id))
+    {
+        if reference.source_unit != source_unit_id {
             continue;
         }
-        let Some(body_scope_id) = direct_child_below_parent(symbol.scope) else {
+        let Some(body_scope_id) = direct_child_below_parent(reference.scope) else {
             continue;
         };
         if resolved
@@ -1157,13 +1202,15 @@ pub(crate) fn is_v1_assignable(
     expected: CheckedTypeId,
     actual: CheckedTypeId,
 ) -> Result<bool, TypecheckError> {
-    if actual == typed.builtin_types().never {
+    if expected == actual || actual == typed.builtin_types().never {
         return Ok(true);
     }
 
     let expected_apparent = apparent_type_id(typed, expected)?;
     let actual_apparent = apparent_type_id(typed, actual)?;
-    if expected == actual || expected_apparent == actual_apparent {
+    if actual_apparent == typed.builtin_types().never
+        || same_assignment_type(typed, expected, actual)?
+    {
         return Ok(true);
     }
 
@@ -1177,21 +1224,21 @@ pub(crate) fn is_v1_assignable(
             }) if actual_element == expected_element
         ),
         Some(CheckedType::Owned { inner }) if *inner == actual_apparent => true,
-        Some(CheckedType::Optional { inner }) => {
-            apparent_type_id(typed, *inner)? == actual_apparent
-        }
+        Some(CheckedType::Optional { inner }) => same_assignment_type(typed, *inner, actual)?,
         Some(CheckedType::Error { inner: Some(inner) }) => {
-            apparent_type_id(typed, *inner)? == actual_apparent
+            same_assignment_type(typed, *inner, actual)?
         }
         // Routine values are compatible on their callable SHAPE. Parameter
         // names and defaultedness are per-declaration metadata (they are
         // part of the interned identity so named-argument binding stays
         // correct), but they must not block passing one routine where a
-        // same-shaped routine type is expected.
+        // same-shaped routine type is expected. A `fun` value fits a `pro`
+        // slot; a `pro` value never fits a `fun` slot.
         Some(CheckedType::Routine(expected_routine)) => {
             match typed.type_table().get(actual_apparent) {
                 Some(CheckedType::Routine(actual_routine)) => {
-                    expected_routine.params == actual_routine.params
+                    (expected_routine.procedure || !actual_routine.procedure)
+                        && expected_routine.params == actual_routine.params
                         && expected_routine.return_type == actual_routine.return_type
                         && expected_routine.error_type == actual_routine.error_type
                         && expected_routine.variadic_index == actual_routine.variadic_index
@@ -1207,6 +1254,81 @@ pub(crate) fn is_v1_assignable(
     })
 }
 
+pub(crate) fn nominal_aggregate(
+    typed: &TypedProgram,
+    mut type_id: CheckedTypeId,
+) -> Option<(SymbolId, &[CheckedTypeId])> {
+    let mut seen = BTreeSet::new();
+    loop {
+        match typed.type_table().get(type_id)? {
+            CheckedType::Owned { inner } | CheckedType::Borrowed { inner, .. } => type_id = *inner,
+            CheckedType::Declared {
+                kind: crate::DeclaredTypeKind::GenericParameter,
+                ..
+            } => return None,
+            CheckedType::Declared {
+                symbol, kind, args, ..
+            } => {
+                let underlying = typed.apparent_type_override(type_id).or_else(|| {
+                    typed
+                        .typed_symbol(*symbol)
+                        .and_then(|entry| entry.declared_type)
+                })?;
+                if *kind == crate::DeclaredTypeKind::Type
+                    && matches!(
+                        typed.type_table().get(underlying),
+                        Some(CheckedType::Record { .. } | CheckedType::Entry { .. })
+                    )
+                {
+                    return Some((*symbol, args));
+                }
+                if !seen.insert(type_id) {
+                    return None;
+                }
+                type_id = underlying;
+            }
+            _ => return None,
+        }
+    }
+}
+
+fn same_assignment_type(
+    typed: &TypedProgram,
+    expected: CheckedTypeId,
+    actual: CheckedTypeId,
+) -> Result<bool, TypecheckError> {
+    fn compare(
+        typed: &TypedProgram,
+        expected: CheckedTypeId,
+        actual: CheckedTypeId,
+        active: &mut BTreeSet<(CheckedTypeId, CheckedTypeId)>,
+    ) -> Result<bool, TypecheckError> {
+        if expected == actual {
+            return Ok(true);
+        }
+        if let (Some((left, left_args)), Some((right, right_args))) = (
+            nominal_aggregate(typed, expected),
+            nominal_aggregate(typed, actual),
+        ) {
+            if left != right
+                || left_args.len() != right_args.len()
+                || !active.insert((expected, actual))
+            {
+                return Ok(false);
+            }
+            for (&a, &b) in left_args.iter().zip(right_args) {
+                if !compare(typed, a, b, active)? {
+                    return Ok(false);
+                }
+            }
+            active.remove(&(expected, actual));
+            return Ok(true);
+        }
+        Ok(apparent_type_id(typed, expected)? == apparent_type_id(typed, actual)?)
+    }
+    compare(typed, expected, actual, &mut BTreeSet::new())
+}
+
 pub(crate) fn describe_type(typed: &TypedProgram, type_id: CheckedTypeId) -> String {
     // Render every type through the shared renderer so diagnostics read as
     // FOL surface syntax (`int`, `bol`, `vec[int]`, `Point`) rather than the
@@ -1215,22 +1337,51 @@ pub(crate) fn describe_type(typed: &TypedProgram, type_id: CheckedTypeId) -> Str
 }
 
 pub(crate) fn is_equality_type(typed: &TypedProgram, type_id: CheckedTypeId) -> bool {
+    // A generic parameter bound by `ord` is equatable, for the same reason it
+    // is orderable: the bound promises a total order, and a total order decides
+    // equality. Without this, `>` compiled on a `T: ord` while `==` did not,
+    // which is an asymmetry with no meaning behind it — and it blocked every
+    // generic container routine that has to compare elements.
+    if let Some(CheckedType::Declared {
+        kind: crate::DeclaredTypeKind::GenericParameter,
+        symbol,
+        ..
+    }) = typed.type_table().get(type_id)
+    {
+        return typed
+            .generic_capability_constraints(*symbol)
+            .is_some_and(|bounds| bounds.contains("ord"));
+    }
     matches!(
         typed.type_table().get(type_id),
-        Some(CheckedType::Builtin(crate::BuiltinType::Int))
-            | Some(CheckedType::Builtin(crate::BuiltinType::Float))
+        Some(CheckedType::Builtin(crate::BuiltinType::Int(_)))
+            | Some(CheckedType::Builtin(crate::BuiltinType::Float(_)))
             | Some(CheckedType::Builtin(crate::BuiltinType::Bool))
-            | Some(CheckedType::Builtin(crate::BuiltinType::Char))
+            | Some(CheckedType::Builtin(crate::BuiltinType::Char(_)))
             | Some(CheckedType::Builtin(crate::BuiltinType::Str))
+            | Some(CheckedType::Entry { .. })
     )
 }
 
 pub(crate) fn is_ordered_type(typed: &TypedProgram, type_id: CheckedTypeId) -> bool {
+    // A generic parameter is orderable exactly when it declares the `ord`
+    // capability bound; the call site re-checks the actual, so the body may
+    // rely on the promise.
+    if let Some(CheckedType::Declared {
+        kind: crate::DeclaredTypeKind::GenericParameter,
+        symbol,
+        ..
+    }) = typed.type_table().get(type_id)
+    {
+        return typed
+            .generic_capability_constraints(*symbol)
+            .is_some_and(|bounds| bounds.contains("ord"));
+    }
     matches!(
         typed.type_table().get(type_id),
-        Some(CheckedType::Builtin(crate::BuiltinType::Int))
-            | Some(CheckedType::Builtin(crate::BuiltinType::Float))
-            | Some(CheckedType::Builtin(crate::BuiltinType::Char))
+        Some(CheckedType::Builtin(crate::BuiltinType::Int(_)))
+            | Some(CheckedType::Builtin(crate::BuiltinType::Float(_)))
+            | Some(CheckedType::Builtin(crate::BuiltinType::Char(_)))
             | Some(CheckedType::Builtin(crate::BuiltinType::Str))
     )
 }
@@ -1281,7 +1432,7 @@ pub(crate) fn ensure_assignable_target(
             };
             if !binding_is_mutable_by_name(typed, resolved, source_unit_id, scope_id, &binding_name)
             {
-                // Receivers are immutable views in V1; mutating through
+                // Receivers are immutable views; mutating through
                 // `self` is later ownership work, so point at the boundary
                 // instead of suggesting an impossible declaration change.
                 if binding_name == "self" {
@@ -1299,6 +1450,181 @@ pub(crate) fn ensure_assignable_target(
                         "cannot assign into field '{field}' of immutable binding '{binding_name}'; \
                          declare the instance with 'var[mut]' to allow field assignment"
                     ),
+                ));
+            }
+            Ok(())
+        }
+        // Element assignment into a positional container, e.g. `cells[i] = 7`.
+        // Only `arr[T,N]` and `vec[T]` are positional stores: `map` needs a key
+        // to appear, which is growth; `set[...]` is the tuple-member form, where
+        // each position has its own type; and `seq[T]` is a persistent linked
+        // list whose contract is tail sharing, not in-place mutation.
+        AstNode::IndexAccess {
+            container,
+            index: _,
+        } => {
+            // Either the binding IS the container (`cells[i]`) or it holds it in
+            // one field (`self.ram[i]`). One hop only: a free routine cannot take
+            // a `[mut, bor]` parameter, so real state lives in a record reached
+            // through its receiver, and that is the case worth supporting.
+            let (binding_name, through_field) = match strip_comments(container) {
+                AstNode::Identifier { name, .. } => (name.clone(), None),
+                AstNode::QualifiedIdentifier { path } => (path.joined(), None),
+                AstNode::FieldAccess { object, field } => match strip_comments(object) {
+                    AstNode::Identifier { name, .. } => (name.clone(), Some(field.clone())),
+                    AstNode::QualifiedIdentifier { path } => (path.joined(), Some(field.clone())),
+                    _ => {
+                        return Err(TypecheckError::new(
+                            TypecheckErrorKind::Unsupported,
+                            "nested indexed assignment targets are not supported; \
+                             index a mutable container binding, or one of its fields, directly",
+                        ))
+                    }
+                },
+                _ => {
+                    return Err(TypecheckError::new(
+                        TypecheckErrorKind::Unsupported,
+                        "nested indexed assignment targets are not supported; \
+                         index a mutable container binding directly",
+                    ))
+                }
+            };
+            if !binding_is_mutable_by_name(typed, resolved, source_unit_id, scope_id, &binding_name)
+            {
+                return Err(TypecheckError::new(
+                    TypecheckErrorKind::InvalidInput,
+                    format!(
+                        "cannot assign into an element of immutable binding '{binding_name}'; \
+                         declare it with 'var[mut]' to allow element assignment"
+                    ),
+                ));
+            }
+            let symbol = find_symbol_in_scope_chain(
+                resolved,
+                source_unit_id,
+                scope_id,
+                &binding_name,
+                SymbolKind::ValueBinding,
+            )
+            .or_else(|| {
+                find_symbol_in_scope_chain(
+                    resolved,
+                    source_unit_id,
+                    scope_id,
+                    &binding_name,
+                    SymbolKind::Parameter,
+                )
+            });
+            // A `mux[T]` binding is a managed mutex, not the container itself;
+            // its elements are reached through a guard, not through the handle.
+            if symbol
+                .and_then(|symbol| typed.typed_symbol(symbol))
+                .is_some_and(|symbol| symbol.is_mutex)
+            {
+                return Err(TypecheckError::new(
+                    TypecheckErrorKind::Unsupported,
+                    format!(
+                        "cannot assign into an element of 'mux[T]' binding '{binding_name}'; \
+                         lock it first and assign through the guard"
+                    ),
+                ));
+            }
+            let declared = symbol
+                .and_then(|symbol| typed.typed_symbol(symbol))
+                .and_then(|symbol| symbol.declared_type);
+            // A `var[mut]` binding of a shared loan is a mutable NAME for an
+            // immutable view; the loan is what decides.
+            if let Some(CheckedType::Borrowed { mutable: false, .. }) =
+                declared.and_then(|type_id| typed.type_table().get(type_id))
+            {
+                return Err(with_node_origin(
+                    resolved,
+                    target,
+                    TypecheckErrorKind::BorrowMutability,
+                    format!(
+                        "cannot assign into an element through the shared loan '{binding_name}'; \
+                         a '[bor]' view is read-only"
+                    ),
+                ));
+            }
+            let Some(binding_type) = declared.map(|type_id| apparent_type_id(typed, type_id))
+            else {
+                return Err(TypecheckError::new(
+                    TypecheckErrorKind::InvalidInput,
+                    format!("indexed assignment target '{binding_name}' does not retain a type"),
+                ));
+            };
+            let container_type = match &through_field {
+                None => binding_type?,
+                Some(field) => {
+                    let Some(CheckedType::Record { fields }) =
+                        typed.type_table().get(binding_type?)
+                    else {
+                        return Err(TypecheckError::new(
+                            TypecheckErrorKind::InvalidInput,
+                            format!(
+                                "indexed assignment through '.{field}' requires a record binding"
+                            ),
+                        ));
+                    };
+                    let Some(field_type) = fields.get(field).copied() else {
+                        return Err(TypecheckError::new(
+                            TypecheckErrorKind::InvalidInput,
+                            format!("'{binding_name}' does not expose a field named '{field}'"),
+                        ));
+                    };
+                    apparent_type_id(typed, field_type)?
+                }
+            };
+            let element_type =
+                match typed.type_table().get(container_type) {
+                    Some(CheckedType::Array { element_type, .. })
+                    | Some(CheckedType::Vector { element_type }) => *element_type,
+                    Some(CheckedType::Sequence { .. }) => {
+                        return Err(TypecheckError::new(
+                            TypecheckErrorKind::Unsupported,
+                            "'seq[T]' is the persistent linked-list family; positional in-place \
+                         writes are not part of its contract — use 'vec[T]'",
+                        ))
+                    }
+                    Some(CheckedType::Map { .. }) => return Err(TypecheckError::new(
+                        TypecheckErrorKind::Unsupported,
+                        "map elements cannot be assigned; adding or replacing a key is container \
+                         growth, which is not implemented",
+                    )),
+                    Some(CheckedType::Set { .. }) => {
+                        return Err(TypecheckError::new(
+                            TypecheckErrorKind::Unsupported,
+                            "'set[...]' is the tuple-member form, where each position has its own \
+                         type; positional assignment into a set is not defined",
+                        ))
+                    }
+                    _ => {
+                        return Err(TypecheckError::new(
+                            TypecheckErrorKind::InvalidInput,
+                            format!(
+                                "indexed assignment requires an 'arr[T,N]' or 'vec[T]' binding, \
+                             but '{binding_name}' is not one"
+                            ),
+                        ))
+                    }
+                };
+            // A container's `fin` elements are finalized by a scope-exit walk,
+            // so an element replaced in place would never have its finalizer
+            // run -- the source would read as if the resource was released.
+            if typed.type_resolves_to_fin(element_type) {
+                return Err(TypecheckError::new(
+                    TypecheckErrorKind::Unsupported,
+                    "cannot replace a 'fin' element in place; a container's 'fin' elements are \
+                     finalized by a scope-exit walk, and an overwritten element's finalizer would \
+                     never run — move the value out and rebuild the container",
+                ));
+            }
+            if super::bindings::ownership_moves_on_transfer(typed, element_type) {
+                return Err(TypecheckError::new(
+                    TypecheckErrorKind::Ownership,
+                    "cannot replace a move-only element in place; the displaced value would be \
+                     dropped without a transfer",
                 ));
             }
             Ok(())
@@ -1373,8 +1699,298 @@ fn ensure_binding_reassignable(
     Ok(())
 }
 
+/// Whether a mutable borrow may be taken from this symbol.
+///
+/// A `var[mut]` owner qualifies, and so does a binding that IS already a mutable
+/// loan — `self` inside a `pro (T[mut, bor])` method, which reborrows. Without
+/// the second case the author is told to declare the owner `var[mut]`, which is
+/// advice a receiver can never follow.
+pub(crate) fn symbol_allows_mutable_borrow(typed: &TypedProgram, symbol: SymbolId) -> bool {
+    typed.typed_symbol(symbol).is_some_and(|symbol| {
+        symbol.is_mutable
+            || symbol.is_mutex
+            || matches!(
+                symbol
+                    .declared_type
+                    .and_then(|type_id| typed.type_table().get(type_id)),
+                Some(CheckedType::Borrowed { mutable: true, .. })
+            )
+    })
+}
+
 /// Whether the value/label binding reachable under `name` in the scope chain was
 /// declared mutable. Bindings are immutable by default (variables chapter).
+/// A growable container reached by method syntax (`values.push(x)`), resolved to
+/// the binding that owns it. Mirrors the checks the indexed-assignment path runs
+/// — same rules, own wording, because "indexed assignment" reads wrong on a
+/// `.push`.
+#[derive(Clone)]
+pub(crate) enum ContainerFamily {
+    Vector {
+        element: CheckedTypeId,
+    },
+    Map {
+        key: CheckedTypeId,
+        value: CheckedTypeId,
+    },
+    Relation {
+        columns: Vec<CheckedTypeId>,
+    },
+}
+
+pub(crate) struct ContainerMethodReceiver {
+    pub binding_name: String,
+    pub family: ContainerFamily,
+}
+
+/// Resolve the receiver of a growable-container method to its owning binding and
+/// element type, rejecting every receiver that cannot legally be mutated.
+///
+/// One field hop only, for the same reason the indexed path allows one: a free
+/// routine cannot take a `[mut, bor]` parameter, so real state lives in a record
+/// reached through its receiver.
+pub(crate) fn resolve_container_method_receiver(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    receiver: &AstNode,
+    method: &str,
+    reads_only: bool,
+) -> Result<ContainerMethodReceiver, TypecheckError> {
+    let (binding_name, through_field) = match strip_comments(receiver) {
+        AstNode::Identifier { name, .. } => (name.clone(), None),
+        AstNode::QualifiedIdentifier { path } => (path.joined(), None),
+        AstNode::FieldAccess { object, field } => match strip_comments(object) {
+            AstNode::Identifier { name, .. } => (name.clone(), Some(field.clone())),
+            AstNode::QualifiedIdentifier { path } => (path.joined(), Some(field.clone())),
+            _ => {
+                return Err(TypecheckError::new(
+                    TypecheckErrorKind::Unsupported,
+                    format!(
+                        "'.{method}' requires a container binding, or one of its fields, directly"
+                    ),
+                ))
+            }
+        },
+        _ => {
+            return Err(TypecheckError::new(
+                TypecheckErrorKind::Unsupported,
+                format!("'.{method}' requires a container binding directly"),
+            ))
+        }
+    };
+    // A capture is looked for first: inside a routine value the body's `c` names
+    // the capture, not the outer binding it was taken from, and only the capture
+    // carries that body's ownership state.
+    let symbol = find_symbol_in_scope_chain(
+        resolved,
+        source_unit_id,
+        scope_id,
+        &binding_name,
+        SymbolKind::Capture,
+    )
+    .or_else(|| {
+        find_symbol_in_scope_chain(
+            resolved,
+            source_unit_id,
+            scope_id,
+            &binding_name,
+            SymbolKind::ValueBinding,
+        )
+    })
+    .or_else(|| {
+        find_symbol_in_scope_chain(
+            resolved,
+            source_unit_id,
+            scope_id,
+            &binding_name,
+            SymbolKind::Parameter,
+        )
+    });
+    // A container method reaches a place, so the receiver carries the same
+    // ownership obligations the identifier path enforces: a moved binding, a
+    // moved field, and a live borrow of the owner all rule it out. Without
+    // these, `.push` was the one way to reach a container the model had
+    // already invalidated.
+    if let Some(symbol) = symbol {
+        if let Some(move_origin) = typed.moved_binding_origin(symbol).cloned() {
+            let move_only = typed
+                .typed_symbol(symbol)
+                .and_then(|symbol| symbol.declared_type)
+                .is_some_and(|type_id| {
+                    super::bindings::ownership_moves_on_transfer(typed, type_id)
+                });
+            let message = if move_only {
+                format!("use of moved heap-owned binding '{binding_name}'")
+            } else {
+                format!("use of moved binding '{binding_name}'")
+            };
+            return Err(TypecheckError::new(TypecheckErrorKind::Ownership, message)
+                .with_related_origin(move_origin, "ownership moved here"));
+        }
+        if let Some(field) = &through_field {
+            if let Some(field_origin) = typed.moved_field_origin(symbol, field).cloned() {
+                return Err(TypecheckError::new(
+                    TypecheckErrorKind::Ownership,
+                    format!("use of moved field '{binding_name}.{field}'"),
+                )
+                .with_related_origin(field_origin, "field moved here"));
+            }
+        }
+        if let Some(borrow) = typed.active_borrow_for_owner(symbol).cloned() {
+            return Err(TypecheckError::new(
+                TypecheckErrorKind::OwnerBorrowed,
+                format!("owner '{binding_name}' is inaccessible while borrowed"),
+            )
+            .with_related_origin(borrow.origin, "borrow created here"));
+        }
+    }
+    // A read-only method (`get`, `contains`, `keys`, `values`) needs no mutable
+    // place: requiring one would force every caller to declare `var[mut]` just
+    // to look inside a container.
+    if !reads_only {
+        // The loan is checked before plain mutability so a `[bor]` parameter is
+        // told its view is read-only, rather than to "declare it 'var[mut]'" —
+        // advice a parameter cannot take.
+        if let Some(CheckedType::Borrowed { mutable: false, .. }) = symbol
+            .and_then(|symbol| typed.typed_symbol(symbol))
+            .and_then(|symbol| symbol.declared_type)
+            .and_then(|type_id| typed.type_table().get(type_id))
+        {
+            return Err(TypecheckError::new(
+                TypecheckErrorKind::BorrowMutability,
+                format!(
+                    "cannot '.{method}' through the shared loan '{binding_name}'; \
+                     a '[bor]' view is read-only"
+                ),
+            ));
+        }
+        if !binding_is_mutable_by_name(typed, resolved, source_unit_id, scope_id, &binding_name) {
+            return Err(TypecheckError::new(
+                TypecheckErrorKind::InvalidInput,
+                format!(
+                    "cannot '.{method}' through immutable binding '{binding_name}'; \
+                     declare it with 'var[mut]' to allow container mutation"
+                ),
+            ));
+        }
+    }
+    // A `mux[T]` binding is a managed mutex, not the container itself; its
+    // contents are reached through a guard, not through the handle.
+    if symbol
+        .and_then(|symbol| typed.typed_symbol(symbol))
+        .is_some_and(|symbol| symbol.is_mutex)
+    {
+        return Err(TypecheckError::new(
+            TypecheckErrorKind::Unsupported,
+            format!(
+                "cannot '.{method}' on 'mux[T]' binding '{binding_name}'; \
+                 lock it first and mutate through the guard"
+            ),
+        ));
+    }
+    let declared = symbol
+        .and_then(|symbol| typed.typed_symbol(symbol))
+        .and_then(|symbol| symbol.declared_type);
+    let Some(binding_type) = declared.map(|type_id| apparent_type_id(typed, type_id)) else {
+        return Err(TypecheckError::new(
+            TypecheckErrorKind::InvalidInput,
+            format!("'.{method}' receiver '{binding_name}' does not retain a type"),
+        ));
+    };
+    let container_type = match &through_field {
+        None => binding_type?,
+        Some(field) => {
+            let Some(CheckedType::Record { fields }) = typed.type_table().get(binding_type?) else {
+                return Err(TypecheckError::new(
+                    TypecheckErrorKind::InvalidInput,
+                    format!("'.{method}' through '.{field}' requires a record binding"),
+                ));
+            };
+            let Some(field_type) = fields.get(field).copied() else {
+                return Err(TypecheckError::new(
+                    TypecheckErrorKind::InvalidInput,
+                    format!("'{binding_name}' does not expose a field named '{field}'"),
+                ));
+            };
+            apparent_type_id(typed, field_type)?
+        }
+    };
+    let family = match typed.type_table().get(container_type) {
+        Some(CheckedType::Vector { element_type }) => ContainerFamily::Vector {
+            element: *element_type,
+        },
+        Some(CheckedType::Map {
+            key_type,
+            value_type,
+        }) => ContainerFamily::Map {
+            key: *key_type,
+            value: *value_type,
+        },
+        Some(CheckedType::Relation { columns }) => ContainerFamily::Relation {
+            columns: columns.clone(),
+        },
+        Some(CheckedType::Array { .. }) => {
+            return Err(TypecheckError::new(
+                TypecheckErrorKind::Unsupported,
+                format!(
+                    "'arr[T,N]' is fixed-size, so '.{method}' cannot resize it; use 'vec[T]', \
+                     or assign an element with 'values[i] = ...'"
+                ),
+            ))
+        }
+        Some(CheckedType::Sequence { .. }) => {
+            return Err(TypecheckError::new(
+                TypecheckErrorKind::Unsupported,
+                format!(
+                    "'seq[T]' is the persistent linked-list family; '.{method}' mutates in place, \
+                     which is not part of its contract — use 'vec[T]'"
+                ),
+            ))
+        }
+        Some(CheckedType::Set { .. }) => {
+            return Err(TypecheckError::new(
+                TypecheckErrorKind::Unsupported,
+                format!(
+                    "'set[...]' is the tuple-member form, where each position has its own type; \
+                     '.{method}' needs a growable container — use 'vec[T]' or 'map[K,V]'"
+                ),
+            ))
+        }
+        _ => {
+            return Err(TypecheckError::new(
+                TypecheckErrorKind::InvalidInput,
+                format!(
+                    "'.{method}' requires a 'vec[T]' or 'map[K,V]' binding, but '{binding_name}' \
+                     is not one"
+                ),
+            ))
+        }
+    };
+    // A container's `fin` elements are finalized by a scope-exit walk, which does
+    // not model a set that changes size. Keeping the gate aligned with the
+    // indexed path means one rule to reason about for `fin` containers.
+    let finalized = match &family {
+        ContainerFamily::Vector { element } => typed.type_resolves_to_fin(*element),
+        ContainerFamily::Map { value, .. } => typed.type_resolves_to_fin(*value),
+        ContainerFamily::Relation { .. } => false,
+    };
+    if finalized {
+        return Err(TypecheckError::new(
+            TypecheckErrorKind::Unsupported,
+            format!(
+                "cannot '.{method}' on a container of 'fin' elements; its elements are finalized \
+                 by a scope-exit walk, which does not model resizing"
+            ),
+        ));
+    }
+    Ok(ContainerMethodReceiver {
+        binding_name,
+        family,
+    })
+}
+
 fn binding_is_mutable_by_name(
     typed: &TypedProgram,
     resolved: &ResolvedProgram,
@@ -1459,19 +2075,10 @@ pub(crate) fn unsupported_binary_surface(
     }
 }
 
-pub(crate) fn unsupported_conversion_intrinsic(
-    resolved: &ResolvedProgram,
-    left: &AstNode,
-    right: &AstNode,
-    name: &str,
-) -> TypecheckError {
-    use fol_intrinsics::{select_intrinsic, IntrinsicSurface};
-    let message = match select_intrinsic(IntrinsicSurface::OperatorAlias, name) {
-        Ok(entry) => fol_intrinsics::unsupported_intrinsic_message(entry),
-        Err(_) => format!("unsupported conversion operator '{name}'"),
-    };
-    unsupported_binary_surface(resolved, left, right, message)
-}
+/// Inquiry clauses parse but nothing lowers them, so accepting one would let a
+/// check that never runs pass silently.
+pub(crate) const INQUIRY_BOUNDARY: &str =
+    "inquiry clauses ('where(...)') are not part of the current compiler: nothing would run them";
 
 pub(crate) fn unsupported_node_surface(
     resolved: &ResolvedProgram,
@@ -1482,5 +2089,38 @@ pub(crate) fn unsupported_node_surface(
         TypecheckError::with_origin(TypecheckErrorKind::Unsupported, message, origin)
     } else {
         TypecheckError::new(TypecheckErrorKind::Unsupported, message)
+    }
+}
+
+/// The canonical width for a parsed integer type. An unsized `int` is the
+/// default width, which is `i64`; every other spelling keeps exactly what it
+/// was written as (`plan/FINISHED/V4_SCALAR_WIDTHS.md`).
+pub fn int_width_of(size: Option<&fol_parser::ast::IntSize>, signed: bool) -> IntWidth {
+    use fol_parser::ast::IntSize;
+    match (size, signed) {
+        (None, _) => IntWidth::DEFAULT,
+        (Some(IntSize::I8), true) => IntWidth::I8,
+        (Some(IntSize::I16), true) => IntWidth::I16,
+        (Some(IntSize::I32), true) => IntWidth::I32,
+        (Some(IntSize::I64), true) => IntWidth::I64,
+        (Some(IntSize::I128), true) => IntWidth::I128,
+        (Some(IntSize::Arch), true) => IntWidth::Arch,
+        (Some(IntSize::I8), false) => IntWidth::U8,
+        (Some(IntSize::I16), false) => IntWidth::U16,
+        (Some(IntSize::I32), false) => IntWidth::U32,
+        (Some(IntSize::I64), false) => IntWidth::U64,
+        (Some(IntSize::I128), false) => IntWidth::U128,
+        (Some(IntSize::Arch), false) => IntWidth::UArch,
+    }
+}
+
+/// The canonical width for a parsed float type; an unsized `flt` is `f64`.
+pub fn float_width_of(size: Option<&fol_parser::ast::FloatSize>) -> FloatWidth {
+    use fol_parser::ast::FloatSize;
+    match size {
+        None => FloatWidth::DEFAULT,
+        Some(FloatSize::F32) => FloatWidth::F32,
+        Some(FloatSize::F64) => FloatWidth::F64,
+        Some(FloatSize::Arch) => FloatWidth::Arch,
     }
 }

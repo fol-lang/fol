@@ -1,6 +1,9 @@
 use super::node::AstNode;
 use super::options::{BinaryOperator, FunOption, Literal, TypeOption, UnaryOperator, VarOption};
-use super::types::{FolType, LoopCondition, Parameter, TypeDefinition, WhenCase};
+use super::types::{
+    Connective, FolType, LogClause, LoopCondition, Parameter, ProofBlock, Quantifier, ThmOption,
+    TypeDefinition, WhenCase,
+};
 
 /// Visitor pattern for AST traversal and analysis
 pub trait AstVisitor {
@@ -39,6 +42,31 @@ pub trait AstVisitor {
         _type_def: &TypeDefinition,
     ) {
     }
+    fn visit_log_decl(
+        &mut self,
+        _options: &[FunOption],
+        _name: &str,
+        _params: &[Parameter],
+        _clauses: &[LogClause],
+    ) {
+    }
+    fn visit_thm_decl(
+        &mut self,
+        _options: &[ThmOption],
+        _name: &str,
+        _params: &[Parameter],
+        _statement: &AstNode,
+        _proof: &Option<ProofBlock>,
+    ) {
+    }
+    fn visit_quantified(
+        &mut self,
+        _quantifier: Quantifier,
+        _binders: &[Parameter],
+        _body: &AstNode,
+    ) {
+    }
+    fn visit_connective(&mut self, _op: Connective, _left: &AstNode, _right: &AstNode) {}
     fn visit_binary_op(&mut self, _op: &BinaryOperator, _left: &AstNode, _right: &AstNode) {}
     fn visit_unary_op(&mut self, _op: &UnaryOperator, _operand: &AstNode) {}
     fn visit_function_call(&mut self, _name: &str, _args: &[AstNode]) {}

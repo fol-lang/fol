@@ -28,7 +28,7 @@ always type `fol`; it forwards `code`/`work`/`pack`/`tool` commands to the
 right engine and handles `fol self …` itself.
 
 ```console
-$ VERSION=0.2.2   # newest tag at https://github.com/fol-lang/fol/releases
+$ VERSION=0.2.6   # newest tag at https://github.com/fol-lang/fol/releases
 $ curl -fL -o ~/.local/bin/fol \
     "https://github.com/fol-lang/fol/releases/download/v$VERSION/fol-v$VERSION-x86_64-linux"
 $ chmod +x ~/.local/bin/fol
@@ -47,6 +47,101 @@ $FOL_HOME/
 ├── pkg/                                       ← shared package store (read-only to builds)
 └── config                                     ← default toolchain
 ```
+
+### Nix
+
+The repository is a flake, so using the compiler needs no checkout, no
+`FOL_HOME`, and no separately installed Rust or C toolchain — `rustc` and a
+linker are wrapped into the binaries, because a FOL build shells out to both.
+
+```console
+$ nix run github:fol-lang/fol -- code run   # compile and run a package
+$ nix profile install github:fol-lang/fol    # put `folc` on PATH
+```
+
+Under Nix you talk to **`folc`** directly. `fol`, the toolchain manager
+described above, is packaged too, but nix is already doing its job: pinning
+the flake input selects the version, so there is nothing for `fol self` to
+install or choose between. A `//fol` pin in `build.fol` is likewise inert
+here — the input decides.
+
+#### As an input to another flake
+
+The usual case: a project that is written in FOL and wants the compiler in its
+dev shell.
+
+```nix
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.05";
+    fol.url = "github:fol-lang/fol";
+    # Optional, and recommended: one nixpkgs instead of two.
+    fol.inputs.nixpkgs.follows = "nixpkgs";
+  };
+
+  outputs = { self, nixpkgs, fol }:
+    let
+      system = "x86_64-linux";
+      pkgs = nixpkgs.legacyPackages.${system};
+    in
+    {
+      devShells.${system}.default = pkgs.mkShell {
+        packages = [ fol.packages.${system}.default ];
+      };
+    };
+}
+```
+
+Then `nix develop` puts `folc` on `PATH` and `folc code run` builds the
+project.
+
+To track this repository during development, point at a checkout instead. Use
+`git+file:` rather than `path:` — a `path:` input copies the *working tree*
+into the store, including a `target/` directory that reaches tens of gigabytes
+in a real checkout, while `git+file:` sees tracked files only.
+
+```nix
+fol.url = "git+file:///home/you/src/fol?ref=develop";
+```
+
+#### Outputs
+
+```text
+packages.default   the toolchain: folc, fol, std/, runtime/   (= packages.fol)
+apps.default       folc                                       (= apps.folc)
+apps.fol           the toolchain manager (needs FOL_HOME; see above)
+checks.package     builds the toolchain
+devShells.default  the contributor shell: rustc, tree-sitter, gcc, clang, musl
+devShells.release  the musl static-release shell
+```
+
+Linux only for now: `meta.platforms` is `platforms.linux`, matching the
+certified lanes in `plan/FINISHED/V4_PLAN.md` section 16.3. The flake still evaluates
+on darwin so `nix flake show` works everywhere.
+
+#### What the derivation contains
+
+```text
+$out/bin/folc      the compiler, wrapped with rustc + gcc on PATH
+$out/bin/fol       the toolchain manager, wrapped the same way
+$out/bin/std/      the standard library, as FOL source
+$out/bin/runtime/  the fol-runtime crate source, compiled on every FOL build
+```
+
+That is the layout `fol self install` produces, so a nix-installed compiler
+resolves `use std: pkg = {"std"}` exactly the way a self-installed one does.
+The version comes from `[workspace.package]` in `Cargo.toml`, so a release
+cannot ship a package whose version disagrees with the crate it built.
+
+Two pins are deliberate and load-bearing. The package is built through
+`makeRustPlatform` with the same Rust the contributor shell uses, because the
+interop crates require 1.89 and nixpkgs' default is older — a package built by
+a different compiler than `make verify` proves would not be the same build.
+And the `tree-sitter` CLI is a build input rather than a dev convenience,
+because `fol-editor`'s build script regenerates the grammar with it.
+
+`doCheck` is off: the suite drives `rustc`, a C toolchain, `tree-sitter`, and
+real filesystem fixtures. `make verify` inside `nix develop` is that gate.
 
 A project pins its language version on the first comment line of `build.fol`:
 
@@ -80,6 +175,7 @@ fol self default 0.2.1              # set the default
 fol self list                       # what's installed, default marked
 fol self which                      # which folc this directory resolves to
 fol self remove 0.2.1               # delete a toolchain or link
+fol self update                     # replace fol itself with the newest release
 ```
 
 Full details — dispatch mechanics, per-project versions, the release asset
@@ -90,6 +186,46 @@ chapter.
 ## Architecture
 
 See [ARCHITECTURE.md](ARCHITECTURE.md) for the compiler pipeline, crate map, and how data flows from source to binary.
+
+## C interoperability
+
+FOL exports a real C ABI and imports real C libraries. A C program links a FOL
+static or shared library and calls it through a generated header; a FOL package
+calls a C provider through a checked manifest. Both directions are proven by
+lanes in `make verify` that compile and run the result.
+
+```fol
+// Exporting: a C consumer calls this through a generated header.
+lib.set_abi_version({ major = 1, minor = 0 });
+lib.add_abi_export({ routine = "add", symbol = "mylib_add" });
+
+// Importing: the manifest `fol tool bind c` wrote is what compilation reads.
+app.add_c_import({
+    alias = "c_math", header = header, provider = provider,
+    provider_kind = "static", annotations = overlay,
+});
+```
+
+Scalars, records, entries, recoverable errors, borrowed string views, and
+opaque handles with paired destroy routines cross in both directions. Imports
+also carry structs returned by value or filled through a pointer, nested struct
+fields, records aligned past their fields, tagged unions behind a pointer, and
+callbacks: invoked during the call, kept by a handle or by a record the caller
+owns, or filled into a struct of callbacks. A pointer and a length pair into
+one FOL value, and a provider-allocated buffer is validated, copied, and
+released inside the call that produced it. An entry states its own ABI
+discriminants, so reordering its variants is not an ABI change.
+
+Variadics, bitfields, records that `#pragma pack` or `packed` actually narrows,
+flexible-array members, unions by value, anonymous struct members, and C++
+linkage are refused rather than approximated, on the principle that a construct
+FOL cannot model exactly should not compile.
+
+Certified for `x86_64-unknown-linux-gnu` and `x86_64-unknown-linux-musl`, each
+with its own release-blocking link-and-run lane; GCC and clang are both
+accepted. Every other target is refused by name. The full matrix, the
+exclusions, and the ABI-versioning rules are in the
+[Interop chapter](book/src/950_interop/_index.md).
 
 ## Runtime Models
 

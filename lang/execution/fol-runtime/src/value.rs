@@ -1,6 +1,6 @@
 //! Shared runtime value-facing aliases and helpers.
 
-use std::convert::Infallible;
+use ::core::convert::Infallible;
 
 /// Canonical runtime integer representation for FOL `int`.
 pub type FolInt = i64;

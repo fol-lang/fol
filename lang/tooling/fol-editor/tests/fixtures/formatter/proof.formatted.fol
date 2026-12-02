@@ -1,0 +1,27 @@
+log[exp] ancestor(a, d: str) = {
+    direct => parent(a, d);
+    step => exi m: str, parent(a, m) and ancestor(m, d);
+};
+
+thm[exp] zero_add(n: nat): 0 + n == n = prf {
+    ind n {
+        is zero -> rfl;
+        is succ(k, ih) -> {
+            rew nat::add_succ, ih;
+        };
+    };
+};
+
+thm have_step(p, q: prp): p -> (p -> q) -> q = prf {
+    fix hp, hpq;
+    hav hq: q = hpq(hp);
+    hav goal: q;
+    gen n = 2 + 2;
+    cas hq { is intro(a, b) -> { ctr; qed a; }; };
+    qed hq;
+};
+
+fun[gho] len(T)(xs: lst[T]): nat = when(xs) {
+    is nil -> 0;
+    is cons(_, tail) -> len(tail) + 1;
+};

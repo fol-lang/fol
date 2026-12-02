@@ -171,61 +171,6 @@ pub struct BuildArtifactNativeAttachmentSet {
     pub link_inputs: Vec<crate::native::NativeLinkDirective>,
 }
 
-pub fn project_graph_artifacts(graph: &BuildGraph) -> Vec<BuildArtifactDefinition> {
-    graph
-        .artifacts()
-        .iter()
-        .map(|artifact| BuildArtifactDefinition {
-            name: artifact.name.clone(),
-            kind: match artifact.kind {
-                BuildArtifactKind::Executable => BuildArtifactModelKind::Executable,
-                BuildArtifactKind::StaticLibrary => BuildArtifactModelKind::StaticLibrary,
-                BuildArtifactKind::SharedLibrary => BuildArtifactModelKind::SharedLibrary,
-                BuildArtifactKind::Test => BuildArtifactModelKind::TestBundle,
-                BuildArtifactKind::Object => BuildArtifactModelKind::Object,
-            },
-            root_source: BuildArtifactRootSource {
-                path: artifact.root_module.clone(),
-            },
-            modules: BuildArtifactModuleConfig {
-                roots: graph
-                    .artifact_inputs_for(artifact.id)
-                    .filter_map(|input| match input {
-                        crate::graph::BuildArtifactInput::Module(module_id) => graph
-                            .modules()
-                            .get(module_id.index())
-                            .map(|module| module.name.clone()),
-                        crate::graph::BuildArtifactInput::GeneratedFile(_) => None,
-                    })
-                    .collect(),
-            },
-            output_name: artifact.name.clone(),
-            linkage: match artifact.kind {
-                BuildArtifactKind::Executable => BuildArtifactLinkage::Executable,
-                BuildArtifactKind::StaticLibrary => BuildArtifactLinkage::Static,
-                BuildArtifactKind::SharedLibrary | BuildArtifactKind::Object => {
-                    if artifact.kind == BuildArtifactKind::Object {
-                        BuildArtifactLinkage::Object
-                    } else {
-                        BuildArtifactLinkage::Shared
-                    }
-                }
-                BuildArtifactKind::Test => BuildArtifactLinkage::Executable,
-            },
-            target: BuildArtifactTargetConfig {
-                fol_model: artifact.fol_model,
-                target: artifact.target.clone(),
-                optimize: artifact.optimize,
-            },
-            native_attachments: BuildArtifactNativeAttachmentSet {
-                include_paths: Vec::new(),
-                library_paths: artifact.library_paths.clone(),
-                link_inputs: artifact.link_inputs.clone(),
-            },
-        })
-        .collect()
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildArtifactDefinition {
     pub name: String,
@@ -257,17 +202,15 @@ impl BuildArtifactSet {
     }
 }
 
-use crate::graph::{BuildArtifactKind, BuildGraph};
 use crate::option::ResolvedBuildOptionSet;
 
 #[cfg(test)]
 mod tests {
     use super::{
-        project_graph_artifacts, BuildArtifactDefinition, BuildArtifactFolModel,
-        BuildArtifactLinkage, BuildArtifactModelKind, BuildArtifactModuleConfig,
-        BuildArtifactNativeAttachmentSet, BuildArtifactOutput, BuildArtifactPipelinePlan,
-        BuildArtifactPipelineStage, BuildArtifactReport, BuildArtifactRootSource, BuildArtifactSet,
-        BuildArtifactTargetConfig,
+        BuildArtifactDefinition, BuildArtifactFolModel, BuildArtifactLinkage,
+        BuildArtifactModelKind, BuildArtifactModuleConfig, BuildArtifactNativeAttachmentSet,
+        BuildArtifactOutput, BuildArtifactPipelinePlan, BuildArtifactPipelineStage,
+        BuildArtifactReport, BuildArtifactRootSource, BuildArtifactSet, BuildArtifactTargetConfig,
     };
     use crate::graph::{BuildArtifactKind, BuildGraph, BuildModuleKind};
     use crate::native::{
@@ -378,9 +321,40 @@ mod tests {
             "x86_64-unknown-linux-gnu"
         );
         assert_eq!(definition.target.optimize, BuildOptimizeMode::ReleaseSafe);
-        assert_eq!(definition.native_attachments.include_paths.len(), 1);
-        assert_eq!(definition.native_attachments.library_paths.len(), 1);
-        assert_eq!(definition.native_attachments.link_inputs.len(), 2);
+        // Counting the attachments only proves arity: a projection that dropped
+        // the search-path origin or the link mode would still pass. The values
+        // are what has to survive, so they are the ones asserted.
+        assert_eq!(
+            definition.native_attachments.include_paths,
+            vec![NativeIncludePath {
+                origin: NativeSearchPathOrigin::PackageRoot,
+                relative_path: "include".to_string(),
+            }]
+        );
+        assert_eq!(
+            definition.native_attachments.library_paths,
+            vec![NativeLibraryPath {
+                origin: NativeSearchPathOrigin::BuildRoot,
+                relative_path: ".fol/build/native".to_string(),
+            }]
+        );
+        assert_eq!(
+            definition.native_attachments.link_inputs,
+            vec![
+                NativeLinkDirective {
+                    input: NativeLinkInput::LibraryName("ssl".to_string()),
+                    mode: NativeLinkMode::Dynamic,
+                },
+                NativeLinkDirective {
+                    input: NativeLinkInput::Artifact(NativeArtifactDefinition {
+                        name: "zlib".to_string(),
+                        kind: NativeArtifactKind::StaticLibrary,
+                        relative_path: "native/libz.a".to_string(),
+                    }),
+                    mode: NativeLinkMode::Static,
+                },
+            ]
+        );
     }
 
     #[test]
@@ -554,7 +528,7 @@ mod tests {
     }
 
     #[test]
-    fn graph_artifact_projection_maps_build_graph_nodes_into_artifact_definitions() {
+    fn graph_artifact_resolution_maps_build_graph_nodes_into_resolved_plans() {
         let mut graph = BuildGraph::new();
         let main = graph.add_module(BuildModuleKind::Source, "src/main.fol");
         let exe = graph.add_configured_artifact(
@@ -594,32 +568,58 @@ mod tests {
         graph.add_artifact_module_input(test, main);
         graph.add_artifact_module_input(object, main);
 
-        let projected = project_graph_artifacts(&graph);
+        // A native attachment has to reach the projected definition, not just
+        // the graph node: this is the route `build.fol` actually takes, and the
+        // definition-level test above builds its attachments by hand.
+        graph.add_artifact_system_library(
+            exe,
+            &crate::native::SystemLibraryRequest {
+                name: "ssl".to_string(),
+                mode: NativeLinkMode::Dynamic,
+                framework: false,
+                search_path: Some("/usr/lib".to_string()),
+            },
+        );
+
+        use crate::plan::{ResolvedArtifactKind, ResolvedInput};
+        let projected = crate::plan::resolve_graph_artifacts(
+            &graph,
+            &crate::plan::ResolvedProvenance::default(),
+        );
 
         assert_eq!(projected.len(), 4);
-        assert_eq!(projected[0].kind, BuildArtifactModelKind::Executable);
-        assert_eq!(projected[0].root_source.path, "src/main.fol");
-        assert_eq!(projected[1].kind, BuildArtifactModelKind::StaticLibrary);
-        assert_eq!(projected[1].modules.roots, vec!["src/main.fol".to_string()]);
-        assert_eq!(projected[2].kind, BuildArtifactModelKind::TestBundle);
-        assert_eq!(projected[2].linkage, BuildArtifactLinkage::Executable);
-        assert_eq!(projected[2].root_source.path, "test/app.fol");
-        assert_eq!(projected[2].target.fol_model, BuildArtifactFolModel::Core);
+        assert_eq!(projected[0].kind, ResolvedArtifactKind::Executable);
+        assert_eq!(projected[0].root_source, "src/main.fol");
+        assert_eq!(projected[1].kind, ResolvedArtifactKind::StaticLibrary);
         assert_eq!(
-            projected[2].target.target.as_str(),
-            "aarch64-unknown-linux-gnu"
+            projected[1].inputs,
+            vec![ResolvedInput::Module("src/main.fol".to_string())]
         );
-        assert_eq!(projected[2].target.optimize, BuildOptimizeMode::ReleaseFast);
-        assert_eq!(projected[3].kind, BuildArtifactModelKind::Object);
-        assert_eq!(projected[3].linkage, BuildArtifactLinkage::Object);
-        assert_eq!(projected[3].root_source.path, "src/support.fol");
+        // A test artifact is its own kind, not an executable wearing a label.
+        assert_eq!(projected[2].kind, ResolvedArtifactKind::TestExecutable);
+        assert_eq!(projected[2].root_source, "test/app.fol");
+        assert_eq!(projected[2].fol_model, BuildArtifactFolModel::Core);
+        assert_eq!(projected[2].target.as_str(), "aarch64-unknown-linux-gnu");
+        assert_eq!(projected[2].optimize, BuildOptimizeMode::ReleaseFast);
+        assert_eq!(projected[3].kind, ResolvedArtifactKind::Object);
+        assert_eq!(projected[3].root_source, "src/support.fol");
+
+        let executable = &projected[0].native_attachments;
         assert_eq!(
-            projected[3].target.target.as_str(),
-            "x86_64-unknown-linux-musl"
+            executable.library_paths,
+            vec![NativeLibraryPath {
+                origin: NativeSearchPathOrigin::System,
+                relative_path: "/usr/lib".to_string(),
+            }]
         );
         assert_eq!(
-            projected[3].target.optimize,
-            BuildOptimizeMode::ReleaseSmall
+            executable.link_inputs,
+            vec![NativeLinkDirective {
+                input: NativeLinkInput::LibraryName("ssl".to_string()),
+                mode: NativeLinkMode::Dynamic,
+            }]
         );
+        assert_eq!(projected[3].target.as_str(), "x86_64-unknown-linux-musl");
+        assert_eq!(projected[3].optimize, BuildOptimizeMode::ReleaseSmall);
     }
 }

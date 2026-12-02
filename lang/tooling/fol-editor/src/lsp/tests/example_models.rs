@@ -876,8 +876,8 @@ fn lsp_qualified_processor_targets_keep_hover_and_definition() {
         ("examples/proc_spawn_m1", "echo_int", "/std/io/lib.fol"),
         (
             "examples/proc_async_await_m4",
-            "double",
-            "/std/fmt/root.fol",
+            "sum_int",
+            "/std/vecs/lib.fol",
         ),
     ] {
         let (root, uri) = copied_example_package_root(example);
@@ -1197,7 +1197,7 @@ fn lsp_borrow_hover_tracks_source_position_and_lexical_release() {
 fn lsp_move_hover_tracks_transfer_and_reinitialization_positions() {
     let (root, uri) = sample_package_root("move_hover_position");
     let text = "fun[] consume(pointer: ptr[int]): int = { return [drf]pointer; };\n\
-        fun[] main(): int = {\n\
+        pro[] main(): int = {\n\
             var first: int = 1;\n\
             var second: int = 2;\n\
             var[mut] pointer: ptr[int] = [ref]first;\n\
@@ -1470,7 +1470,9 @@ fn lsp_server_returns_workspace_symbols_for_open_real_examples() {
         "open real examples should contribute workspace symbols: {symbols:#?}"
     );
     assert!(
-        symbols.iter().any(|symbol| symbol.name == "std::answer"),
+        symbols
+            .iter()
+            .any(|symbol| symbol.name == "std::digit_count"),
         "bundled std example roots should contribute std workspace symbols too: {symbols:#?}"
     );
 
@@ -1484,28 +1486,28 @@ fn lsp_server_reports_model_aware_diagnostics_for_real_example_roots() {
     let cases = [
         (
             "examples/generic_routine_m1",
-            "fun pick(T)(value: T): T = {\n    return value;\n};\nfun[] main(): int = {\n    return pick(7);\n};\n",
+            "fun pick(T)(value: T): T = {\n    return value;\n};\npro[] main(): int = {\n    return pick(7);\n};\n",
             None,
         ),
         (
             "examples/generic_routine_pair_m1",
-            "fun pair(T)(left: T, right: T): T = {\n    return right;\n};\nfun[] main(): int = {\n    return pair(1, 2);\n};\n",
+            "fun pair(T)(left: T, right: T): T = {\n    return right;\n};\npro[] main(): int = {\n    return pair(1, 2);\n};\n",
             None,
         ),
         (
             "examples/core_dfr",
-            "fun[] main(): str = {\n    return \"bad\";\n};\n",
+            "pro[] main(): str = {\n    return \"bad\";\n};\n",
             Some("str requires heap support and is unavailable in 'fol_model = core'"),
         ),
         (
             "examples/memo_defaults",
-            "fun[] main(): int = {\n    return .echo(7);\n};\n",
+            "pro[] main(): int = {\n    return .echo(7);\n};\n",
             Some("'.echo(...)' requires hosted std support"),
         ),
         (
             "examples/mem_move_stack_vs_heap_m1",
             "typ Item: rec = { value: int };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  @var owned: Item = { value = 7 };\n\
                  var[mut] keep: bol = true;\n\
                  loop(keep) {\n\
@@ -1528,7 +1530,7 @@ fn lsp_server_reports_model_aware_diagnostics_for_real_example_roots() {
             "fun[] tail(values: vec[ptr[int]]): vec[ptr[int]] = {\n\
                  return values[1:];\n\
              };\n",
-            Some("slices of move-only elements are not supported in V3"),
+            Some("slices of move-only elements are not supported"),
         ),
         (
             "examples/mem_move_stack_vs_heap_m1",
@@ -1539,7 +1541,7 @@ fn lsp_server_reports_model_aware_diagnostics_for_real_example_roots() {
         ),
         (
             "examples/mem_move_stack_vs_heap_m1",
-            "fun[] main(): int = {\n\
+            "pro[] main(): int = {\n\
                  var value: int = 1;\n\
                  var pointer: ptr[int] = [ref]value;\n\
                  when(pointer) {\n\
@@ -1552,7 +1554,7 @@ fn lsp_server_reports_model_aware_diagnostics_for_real_example_roots() {
         (
             "examples/mem_move_stack_vs_heap_m1",
             "fun[] consume(pointer: ptr[int]): int = { return [drf]pointer; };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var value: int = 7;\n\
                  var pointer: ptr[int] = [ref]value;\n\
                  pointer;\n\
@@ -1571,26 +1573,26 @@ fn lsp_server_reports_model_aware_diagnostics_for_real_example_roots() {
         (
             "examples/proc_spawn_m1",
             "fun[] worker(): int = { return 7; };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var action = worker;\n\
                  [>]action();\n\
                  return 0;\n\
              };\n",
-            Some("spawn requires a direct call to a named routine declaration in V3"),
+            Some("spawn requires a direct call to a named routine declaration"),
         ),
         (
             "examples/proc_async_await_m4",
             "fun[] worker(): int = { return 7; };\n\
-             fun[] main(): int = {\n\
+             pro[] main(): int = {\n\
                  var action = worker;\n\
                  var pending = action() | async;\n\
                  return 0;\n\
              };\n",
-            Some("| async requires a direct call to a named routine declaration in V3"),
+            Some("| async requires a direct call to a named routine declaration"),
         ),
         (
             "examples/std_bundled_fmt",
-            "use std: pkg = {\"std\"};\nfun[] main(): int = {\n    return std::fmt::math::answer();\n};\n",
+            "use std: pkg = {\"std\"};\npro[] main(): int = {\n    return std::fmt::digit_count(1234);\n};\n",
             None,
         ),
         (
@@ -1598,7 +1600,7 @@ fn lsp_server_reports_model_aware_diagnostics_for_real_example_roots() {
             "std geo: pro = {\n    fun area(): int;\n};\n\
              typ Rect()(geo): rec = {\n    var width: int;\n};\n\
              fun (Rect)area(): int = {\n    return 1;\n};\n\
-             fun[] main(): int = {\n    return 0;\n};\n",
+             pro[] main(): int = {\n    return 0;\n};\n",
             None,
         ),
         (
@@ -1607,27 +1609,27 @@ fn lsp_server_reports_model_aware_diagnostics_for_real_example_roots() {
              typ Rect()(geo): rec = {\n    var width: int;\n};\n\
              fun (Rect)area(): int = {\n    return 1;\n};\n\
              fun (Rect)perimeter(): int = {\n    return 4;\n};\n\
-             fun[] main(): int = {\n    return 0;\n};\n",
+             pro[] main(): int = {\n    return 0;\n};\n",
             None,
         ),
         (
             "examples/generic_type_semantic_m1m2",
-            "typ Box(T): rec = {\n    var item: T;\n};\nfun[] main(): int = {\n    return 0;\n};\n",
+            "typ Box(T): rec = {\n    var item: T;\n};\npro[] main(): int = {\n    return 0;\n};\n",
             None,
         ),
         (
             "examples/fail_generic_standard_constraint_m1m2",
-            "std geo: pro = {\n    fun area(): int;\n};\ntyp Plain(): rec = {\n    var value: int;\n};\nfun pick(T: geo)(value: T): T = {\n    return value;\n};\nfun[] main(): int = {\n    var plain: Plain = { value = 1 };\n    pick(plain);\n    return 0;\n};\n",
+            "std geo: pro = {\n    fun area(): int;\n};\ntyp Plain(): rec = {\n    var value: int;\n};\nfun pick(T: geo)(value: T): T = {\n    return value;\n};\npro[] main(): int = {\n    var plain: Plain = { value = 1 };\n    pick(plain);\n    return 0;\n};\n",
             Some("requires type 'Plain' to satisfy standard 'geo'"),
         ),
         (
             "examples/std_bundled_io",
-            "use std: pkg = {\"std\"};\nfun[] main(): int = {\n    var shown: str = std::io::echo_str(\"ok\");\n    return 7;\n};\n",
+            "use std: pkg = {\"std\"};\npro[] main(): int = {\n    var shown: str = std::io::echo_str(\"ok\");\n    return 7;\n};\n",
             None,
         ),
         (
             "examples/std_echo_min",
-            "fun[] main(): int = {\n    var shown: int = .echo(9);\n    return 9;\n};\n",
+            "pro[] main(): int = {\n    var shown: int = .echo(9);\n    return 9;\n};\n",
             None,
         ),
     ];
@@ -1719,7 +1721,7 @@ fn lsp_server_reports_missing_bundled_std_dependency_from_editor_path() {
     )
     .unwrap();
     let text =
-        "use std: pkg = {\"std\"};\nfun[] main(): int = {\n    return std::fmt::answer();\n};\n";
+        "use std: pkg = {\"std\"};\nfun[] main(): int = {\n    return std::fmt::digit_count(1234567);\n};\n";
     fs::write(root.join("src/main.fol"), text).unwrap();
     let mut server = EditorLspServer::new(EditorConfig::default());
     let diagnostics = open_document(&mut server, uri, text);
@@ -1767,16 +1769,16 @@ fn lsp_server_respects_model_completion_when_opened_at_real_example_roots() {
         ),
         (
             "examples/std_bundled_fmt",
-            "use std: pkg = {\"std\"};\nfun[] main(): int = {\n    return std::fmt::math::;\n};\n",
+            "use std: pkg = {\"std\"};\nfun[] main(): int = {\n    return std::fmt::;\n};\n",
             LspPosition {
                 line: 2,
-                character: 27,
+                character: 21,
             },
             Some(LspCompletionContext {
                 trigger_kind: Some(2),
                 trigger_character: Some(":".to_string()),
             }),
-            vec!["answer"],
+            vec!["digit_count", "int_to_str"],
             vec![],
         ),
         (

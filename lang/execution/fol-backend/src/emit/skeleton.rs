@@ -2,11 +2,12 @@ use crate::{
     mangle_package_module_name, plan_generated_crate_layout, plan_namespace_layouts,
     plan_package_layouts, render_entry_definition, render_entry_trait_impl,
     render_global_declaration, render_record_definition, render_record_trait_impl,
-    render_routine_definition, render_rust_type_in_workspace, BackendArtifact, BackendConfig,
-    BackendError, BackendErrorKind, BackendMainEntryResultObservation, BackendResult,
-    BackendRuntimeTier, BackendSession, EmittedRustFile,
+    render_rust_type_in_workspace, BackendArtifact, BackendConfig, BackendError, BackendErrorKind,
+    BackendMainEntryResultObservation, BackendResult, BackendRuntimeTier, BackendSession,
+    EmittedRustFile,
 };
 use fol_lower::{LoweredBuiltinType, LoweredType, LoweredTypeId};
+use fol_types::{TargetBoard, TargetExecution};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
@@ -36,6 +37,38 @@ pub fn emit_main_rs_for_config(
     }
     let layout = plan_generated_crate_layout(session);
     let entry_candidate = session.select_buildable_entry_candidate()?;
+    if config.machine_target.execution() == TargetExecution::BrowserWasm {
+        let entry = resolve_entry_callable(
+            session,
+            entry_candidate,
+            config.runtime_tier(),
+            TargetExecution::BrowserWasm,
+        )?;
+        return Ok(EmittedRustFile {
+            path: layout.main_rs_path,
+            module_name: "main".to_string(),
+            contents: format!(
+                "#![no_std]\nmod packages;\nmod browser;\n\n#[no_mangle]\npub extern \"C\" fn fol_abi_version() -> u32 {{ 1 }}\n\n#[no_mangle]\npub extern \"C\" fn fol_dispatch(op: i64, a: i64, b: i64, c: i64) -> i64 {{ {}(op, a, b, c) }}\n",
+                entry.rust_path,
+            ),
+        });
+    }
+    if config.board().is_some() {
+        let entry = resolve_entry_callable(
+            session,
+            entry_candidate,
+            config.runtime_tier(),
+            TargetExecution::Freestanding,
+        )?;
+        return Ok(EmittedRustFile {
+            path: layout.main_rs_path,
+            module_name: "main".to_string(),
+            contents: format!(
+                "#![no_std]\n#![no_main]\nmod packages;\nmod board;\ncore::arch::global_asm!(include_str!(\"startup.S\"));\n\n#[no_mangle]\nextern \"C\" fn __fol_board_start() -> ! {{\n    board::init();\n    {}();\n    board::halt()\n}}\n",
+                entry.rust_path,
+            ),
+        });
+    }
     let entry_name = &session.entry_identity().display_name;
     let join_tasks = matches!(config.runtime_tier(), BackendRuntimeTier::Std)
         .then_some("\n    rt::join_all_tasks();")
@@ -46,20 +79,23 @@ pub fn emit_main_rs_for_config(
     let auxiliary_entry_call = config
         .auxiliary_rust_plan
         .as_ref()
-        .map(|plan| match plan.entry_call().result_observation() {
+        .and_then(|plan| plan.entry_call())
+        .map(|entry_call| match entry_call.result_observation() {
             BackendMainEntryResultObservation::Discard => format!(
                 "\n    let _ = core::hint::black_box({}());",
-                plan.entry_call().render_rust_path(),
+                entry_call.render_rust_path(),
             ),
             BackendMainEntryResultObservation::StdoutI32 => format!(
                 "\n    let __fol_auxiliary_result: i32 = core::hint::black_box({}());\n    println!(\"{{}}\", __fol_auxiliary_result);",
-                plan.entry_call().render_rust_path(),
+                entry_call.render_rust_path(),
             ),
         })
         .unwrap_or_default();
     // `main`'s `int` return IS the process exit status, on both the plain and
     // the recoverable channel.
-    let entry_wrapper = match resolve_entry_callable(session, entry_candidate, config.runtime_tier())? {
+    let entry_wrapper = match resolve_entry_callable(
+        session, entry_candidate, config.runtime_tier(), TargetExecution::Hosted,
+    )? {
         EntryCallable {
             rust_path,
             call_args,
@@ -105,6 +141,62 @@ pub fn emit_main_rs_for_config(
 
 pub fn emit_main_rs(session: &BackendSession) -> BackendResult<EmittedRustFile> {
     emit_main_rs_for_config(session, &BackendConfig::default())
+}
+
+/// The crate root for a library or object product.
+///
+/// A library has no `main`, and -- the point of this function -- no entry
+/// routine is looked for. `emit_main_rs_for_config` calls
+/// `select_buildable_entry_candidate`, which fails when nothing is a valid
+/// entry; for a library that absence is correct, not an error.
+///
+/// The shell is deliberately bare. What makes a library useful from C is its
+/// `extern "C"` exports, and those arrive with the ABI export surface in M5.
+/// Until then this links and exports nothing, which is exactly what M3's STOP
+/// asks a C program to link against.
+pub fn emit_lib_rs_for_config(
+    session: &BackendSession,
+    config: &BackendConfig,
+) -> BackendResult<EmittedRustFile> {
+    if config.machine_target.supports_freestanding_c_archive() {
+        return Ok(EmittedRustFile {
+            path: "src/lib.rs".to_string(),
+            module_name: "lib".to_string(),
+            contents: super::c_archive::CRATE_ROOT.to_string(),
+        });
+    }
+    if let Some(plan) = &config.auxiliary_rust_plan {
+        plan.validate_for_build(&config.machine_target, config.build_profile)?;
+    }
+    let layout = plan_generated_crate_layout(session);
+    let entry_name = &session.entry_identity().display_name;
+    Ok(EmittedRustFile {
+        path: layout
+            .main_rs_path
+            .replace("src/main.rs", "src/lib.rs"),
+        module_name: "lib".to_string(),
+        contents: format!(
+            "{}\n\nmod packages;\n{}\n\n// A library product has no entry routine. The package modules above\n// carry the compiled FOL code; `abi_exports` carries the C surface, when\n// the artifact declares one.\npub fn __fol_library_identity() -> &'static str {{\n    \"{entry_name}\"\n}}\n",
+            runtime_main_use_block(config.runtime_tier()),
+            if config.abi_exports.is_some() {
+                "pub mod abi_exports;"
+            } else {
+                ""
+            },
+        ),
+    })
+}
+
+/// The crate root for whatever `config` is producing.
+pub fn emit_crate_root_for_config(
+    session: &BackendSession,
+    config: &BackendConfig,
+) -> BackendResult<EmittedRustFile> {
+    if config.product_kind().has_entry_point() {
+        emit_main_rs_for_config(session, config)
+    } else {
+        emit_lib_rs_for_config(session, config)
+    }
 }
 
 pub fn emit_package_module_shells(session: &BackendSession) -> Vec<EmittedRustFile> {
@@ -214,8 +306,12 @@ pub fn emit_namespace_module_shells_for_config(
     let mut files = Vec::new();
     let runtime_tier = config.runtime_tier();
     for namespace_plan in plan_namespace_layouts(session) {
-        let emitted_items = render_namespace_items(session, &namespace_plan)?;
-        let mut contents = format!(
+        let execution = config.machine_target.execution();
+        let emitted_items = render_namespace_items(session, &namespace_plan, execution)?;
+        let mut contents = if execution.is_portable() {
+            "use fol_runtime::core as rt;\nuse fol_runtime::core as rt_model;\n".to_string()
+        } else {
+            format!(
                 "{}\n\npub(crate) const NAMESPACE_NAME: &str = \"{}\";\npub(crate) const SOURCE_UNIT_IDS: &[usize] = &[{}];\n\npub(crate) fn namespace_runtime_marker() -> &'static str {{\n    let _ = rt::crate_name();\n    let _ = rt_model::tier_name();\n    NAMESPACE_NAME\n}}\n",
                 runtime_use_block(runtime_tier),
                 namespace_plan.full_namespace,
@@ -225,7 +321,8 @@ pub fn emit_namespace_module_shells_for_config(
                     .map(|source_unit_id| source_unit_id.0.to_string())
                     .collect::<Vec<_>>()
                     .join(", ")
-            );
+            )
+        };
         if !emitted_items.is_empty() {
             contents.push('\n');
             contents.push_str(&emitted_items);
@@ -253,12 +350,99 @@ pub fn emit_generated_crate_skeleton_for_config(
     session: &BackendSession,
     config: &BackendConfig,
 ) -> BackendResult<BackendArtifact> {
+    use super::freestanding::{validate_workspace, PortableEnvironment};
+
     let layout = plan_generated_crate_layout(session);
     let mut files = Vec::new();
-    files.push(emit_cargo_toml(session));
-    files.push(emit_main_rs_for_config(session, config)?);
+    match config.board() {
+        Some(board) => {
+            super::freestanding::validate_config(config, board)?;
+            validate_workspace(session, PortableEnvironment::Board(board))?;
+            let assets: &[(&str, &str)] = match board {
+                TargetBoard::Mps2An386 => &[
+                    ("src/board.rs", include_str!("boards/mps2_an386.rs")),
+                    ("src/startup.S", include_str!("boards/mps2_an386.S")),
+                    ("memory.ld", include_str!("boards/mps2_an386.ld")),
+                ],
+                TargetBoard::QemuVirtRv64 => &[
+                    ("src/board.rs", include_str!("boards/qemu_virt_rv64.rs")),
+                    (
+                        "src/board_fdt.rs",
+                        include_str!("boards/qemu_virt_rv64_fdt.rs"),
+                    ),
+                    (
+                        "src/board_paging.rs",
+                        include_str!("boards/qemu_virt_rv64_paging.rs"),
+                    ),
+                    (
+                        "src/board_user.rs",
+                        include_str!("boards/qemu_virt_rv64_user.rs"),
+                    ),
+                    ("src/startup.S", include_str!("boards/qemu_virt_rv64.S")),
+                    ("memory.ld", include_str!("boards/qemu_virt_rv64.ld")),
+                ],
+            };
+            for &(path, contents) in assets {
+                files.push(EmittedRustFile {
+                    path: path.to_string(),
+                    module_name: "board".to_string(),
+                    contents: contents.to_string(),
+                });
+            }
+        }
+        None if config.machine_target.supports_freestanding_c_archive() => {
+            super::c_archive::validate_config(config)?;
+            validate_workspace(
+                session,
+                PortableEnvironment::CArchive {
+                    certified_import: config.auxiliary_rust_plan.is_some(),
+                },
+            )?;
+        }
+        None if config.machine_target.execution() == TargetExecution::Freestanding => {
+            return Err(BackendError::new(
+                BackendErrorKind::Unsupported,
+                "freestanding target requires an explicit board on the resolved build artifact",
+            ));
+        }
+        None if config.machine_target.execution() == TargetExecution::BrowserWasm => {
+            super::wasm::validate_config(config)?;
+            validate_workspace(session, PortableEnvironment::Browser)?;
+            files.push(EmittedRustFile {
+                path: "src/browser.rs".to_string(),
+                module_name: "browser".to_string(),
+                contents: format!(
+                    "const ARENA_LIMIT: usize = {};\n{}",
+                    super::wasm::ARENA_WORDS,
+                    include_str!("wasm_runtime.rs")
+                ),
+            });
+        }
+        None => files.push(emit_cargo_toml(session)),
+    }
+    files.push(emit_crate_root_for_config(session, config)?);
+    // The C surface, when the artifact declares one. Emitted before the
+    // package shells so a reader sees the whole boundary in one file.
+    if let Some(request) = &config.abi_exports {
+        let surface = crate::abi::surface::resolve_surface(
+            session,
+            &config
+                .artifact_plan
+                .as_ref()
+                .map(|plan| plan.name.clone())
+                .unwrap_or_else(|| "artifact".to_string()),
+            request.major,
+            request.minor,
+            &request.exports,
+            config.machine_target.clone(),
+        )?;
+        files.push(crate::abi::surface::emit_wrapper_module(session, &surface)?);
+    }
     files.extend(emit_package_module_shells(session));
     files.extend(emit_namespace_module_shells_for_config(session, config)?);
+    if !config.machine_target.execution().is_portable() {
+        files.extend(crate::logic::emit_logic_modules(session.workspace())?);
+    }
     // A namespace that owns child namespaces emits its own code at
     // `<dir>/mod.rs` while the shell pass emits child `pub mod ...;`
     // declarations at the same path — merge them (declarations first)
@@ -395,6 +579,7 @@ fn resolve_entry_callable(
     session: &BackendSession,
     entry_candidate: &fol_lower::LoweredEntryCandidate,
     runtime_tier: BackendRuntimeTier,
+    execution: TargetExecution,
 ) -> BackendResult<EntryCallable> {
     let package = session
         .workspace()
@@ -450,6 +635,36 @@ fn resolve_entry_callable(
             ))
         }
     };
+    if execution == TargetExecution::Freestanding
+        && (!signature.params.is_empty()
+            || signature.return_type.is_some()
+            || signature.error_type.is_some())
+    {
+        return Err(BackendError::new(
+            BackendErrorKind::Unsupported,
+            "board image entry must take no parameters, return non and not report errors",
+        ));
+    }
+    if execution == TargetExecution::BrowserWasm {
+        let is_int = |id| {
+            matches!(
+                session.workspace().type_table().get(id),
+                Some(LoweredType::Builtin(LoweredBuiltinType::Int(
+                    fol_types::IntWidth::I64
+                )))
+            )
+        };
+        if signature.params.len() != 4
+            || !signature.params.iter().copied().all(is_int)
+            || !signature.return_type.is_some_and(is_int)
+            || signature.error_type.is_some()
+        {
+            return Err(BackendError::new(
+                BackendErrorKind::Unsupported,
+                "browser entry must take four int parameters, return int, and not report errors",
+            ));
+        }
+    }
     let source_unit_id = routine.source_unit_id.ok_or_else(|| {
         BackendError::new(
             BackendErrorKind::InvalidInput,
@@ -474,11 +689,12 @@ fn resolve_entry_callable(
                 ),
             )
         })?;
-    render_routine_definition(
+    crate::signatures::render_routine_definition_for_execution(
         session.workspace(),
         &entry_candidate.package_identity,
         routine,
         session.workspace().type_table(),
+        execution,
     )
     .map_err(|error| {
         BackendError::new(
@@ -509,12 +725,16 @@ fn resolve_entry_callable(
                 &entry_candidate.name
             )
         ),
-        call_args: render_entry_call_args(session, &signature.params, runtime_tier)?,
+        call_args: if execution == TargetExecution::BrowserWasm {
+            String::new()
+        } else {
+            render_entry_call_args(session, &signature.params, runtime_tier)?
+        },
         recoverable: signature.error_type.is_some(),
         returns_int: signature.return_type.is_some_and(|return_type| {
             matches!(
                 session.workspace().type_table().get(return_type),
-                Some(LoweredType::Builtin(LoweredBuiltinType::Int))
+                Some(LoweredType::Builtin(LoweredBuiltinType::Int(_)))
             )
         }),
     })
@@ -555,16 +775,22 @@ fn render_entry_arg_expr(
     // A command line that does not satisfy the entry signature is a usage
     // error, never a silent default.
     let expr = match ty {
-        LoweredType::Builtin(LoweredBuiltinType::Int) => {
-            render_parsed_entry_arg(index, "int", "raw.parse::<rt::FolInt>().ok()")
-        }
-        LoweredType::Builtin(LoweredBuiltinType::Float) => {
-            render_parsed_entry_arg(index, "flt", "raw.parse::<rt::FolFloat>().ok()")
-        }
+        // A CLI argument is parsed at the declared width, so an out-of-range
+        // argument is rejected by the parse rather than silently truncated.
+        LoweredType::Builtin(LoweredBuiltinType::Int(width)) => render_parsed_entry_arg(
+            index,
+            width.fol_spelling(),
+            &format!("raw.parse::<{}>().ok()", width.rust_primitive()),
+        ),
+        LoweredType::Builtin(LoweredBuiltinType::Float(width)) => render_parsed_entry_arg(
+            index,
+            width.fol_spelling(),
+            &format!("raw.parse::<{}>().ok()", width.rust_primitive()),
+        ),
         LoweredType::Builtin(LoweredBuiltinType::Bool) => {
             render_parsed_entry_arg(index, "bol", "__fol_parse_bool(&raw)")
         }
-        LoweredType::Builtin(LoweredBuiltinType::Char) => {
+        LoweredType::Builtin(LoweredBuiltinType::Char(_)) => {
             render_parsed_entry_arg(index, "chr", "__fol_parse_char(&raw)")
         }
         LoweredType::Builtin(LoweredBuiltinType::Str) => {
@@ -590,6 +816,7 @@ fn render_parsed_entry_arg(index: usize, spelling: &str, parse_expr: &str) -> St
 fn render_namespace_items(
     session: &BackendSession,
     namespace_plan: &crate::NamespaceLayoutPlan,
+    execution: TargetExecution,
 ) -> BackendResult<String> {
     let Some(package) = session
         .workspace()
@@ -619,6 +846,9 @@ fn render_namespace_items(
                 session.workspace().type_table(),
             )
             .and_then(|definition| {
+                if execution.is_portable() {
+                    return Ok(definition);
+                }
                 Ok(format!(
                     "{definition}\n{}",
                     render_record_trait_impl(
@@ -636,6 +866,9 @@ fn render_namespace_items(
                 session.workspace().type_table(),
             )
             .and_then(|definition| {
+                if execution.is_portable() {
+                    return Ok(definition);
+                }
                 Ok(format!(
                     "{definition}\n{}",
                     render_entry_trait_impl(
@@ -666,12 +899,25 @@ fn render_namespace_items(
         .collect::<Vec<_>>();
     globals.sort_by_key(|global| global.id.0);
     for global in &globals {
-        let rendered = render_global_declaration(
-            session.workspace(),
-            &namespace_plan.package_identity,
-            global,
-            session.workspace().type_table(),
-        )?;
+        let workspace = session.workspace();
+        let type_table = workspace.type_table();
+        let identity = &namespace_plan.package_identity;
+        let rendered = match execution {
+            TargetExecution::Hosted => {
+                render_global_declaration(workspace, identity, global, type_table)?
+            }
+            TargetExecution::Freestanding | TargetExecution::BrowserWasm => {
+                let name = crate::mangle_global_name(identity, global.id, &global.name);
+                let ty =
+                    render_rust_type_in_workspace(Some(workspace), type_table, global.type_id)?;
+                let value = crate::instructions::render_global_init_expr(
+                    Some(workspace),
+                    type_table,
+                    global,
+                )?;
+                format!("pub const {name}: {ty} = {value};")
+            }
+        };
         items.push(rendered);
     }
 
@@ -688,11 +934,12 @@ fn render_namespace_items(
     routines.sort_by_key(|routine| routine.id.0);
 
     for routine in &routines {
-        let rendered = render_routine_definition(
+        let rendered = crate::signatures::render_routine_definition_for_execution(
             session.workspace(),
             &namespace_plan.package_identity,
             routine,
             session.workspace().type_table(),
+            execution,
         )?;
         items.push(rendered);
     }

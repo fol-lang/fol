@@ -4,14 +4,16 @@ Routines are callable declarations.
 
 FOL has three routine families:
 - `pro`:
-  procedures, used for effectful work
+  procedures, the only routines that may perform effects
 - `fun`:
-  functions, intended for ordinary value-producing computation
+  functions: pure value-producing computation, checked by the compiler (see
+  [Functions](./200_functions.md#purity-is-checked))
 - `log`:
-  logical routines and relation-like callable forms
+  logicals: relations, pure like `fun` (see [Logicals](./400_logicals.md))
 
 Routine declarations support a shared structural pattern:
 
+<!-- fol: fragment -->
 ```fol
 fun[options] name(params): return_type = { body }
 pro[options] name(params): return_type = { body }
@@ -20,6 +22,7 @@ log[options] name(params): return_type = { body }
 
 FOL also allows an alternate header style:
 
+<!-- fol: fragment -->
 ```fol
 fun[options] name: return_type = (params) { body }
 ```
@@ -123,6 +126,7 @@ pro main: int = {
 
 This remains invalid:
 
+<!-- fol: fragment -->
 ```fol
 calc(el3 = 5, 4, el1 = 3)
 ```
@@ -151,7 +155,7 @@ In `V1`:
 - defaults can coexist with a final variadic parameter
 
 ```
-fun[] calc(el1, el2, el3: int, rise: bool = true): int = { result[0] = el1 + el2 * el3 | this | el1 + el2;  }
+fun[] calc(el1, el2, el3: int, rise: bol = true): int = { result[0] = el1 + el2 * el3 | this | el1 + el2;  }
 
 pro main: int = {
     calc(3,3,2);                                            // this returns 6, last positional parameter is not passed but 
@@ -170,7 +174,7 @@ In `V1`, the final variadic parameter is bound as a `seq[...]` value. Extra
 trailing call arguments are collected into that sequence.
 
 ```
-fun[] calc(rise: bool; ints: ... int): int = { result[0] = ints[0] + ints[1] + ints[2] * ints[3] | this | ints[0] + ints[1];  }
+fun[] calc(rise: bol; ints: ... int): int = { result[0] = ints[0] + ints[1] + ints[2] * ints[3] | this | ints[0] + ints[1];  }
 
 pro main: int = {
     calc(true,3,3,3,2);                                     // this returns 81, four parmeters are passed as variadic arguments
@@ -212,11 +216,11 @@ parameters, so call binding stays limited to:
 - named arguments by declared parameter name
 - one final `...sequence` unpack for the variadic tail
 
-{{% notice warn %}}
-
-Nested procedures don't have access to the outer scope, while nested function have but can't change the state of it.
-
-{{% /notice %}}
+> **Warning**
+>
+>
+> Nested procedures don't have access to the outer scope, while nested function have but can't change the state of it.
+>
 
 ## Return
 
@@ -233,20 +237,20 @@ There is no short form that omits the return type, no implicitly declared
 `result` variable, and no last-expression return: a routine body that falls off
 the end without `return` does not produce a value.
 
-{{% notice info %}}
-
-Routine summary:
-
-- routines declare a success type after `:`
-- routines may also declare a recoverable error type after `/`
-- `report expr` exits through that declared error path
-- routine call results declared with `/ ErrorType` are not `err[...]` shell
-  values
-- use `check(...)` or `expr || fallback` for those calls
-- ordinary plain-value use of `/ ErrorType` calls is rejected
-- keep postfix `[uwp]` for `opt[...]` and `err[...]` shell values
-
-{{% /notice %}}
+> **Info**
+>
+>
+> Routine summary:
+>
+> - routines declare a success type after `:`
+> - routines may also declare a recoverable error type after `/`
+> - `report expr` exits through that declared error path
+> - routine call results declared with `/ ErrorType` are not `err[...]` shell
+>   values
+> - use `check(...)` or `expr || fallback` for those calls
+> - ordinary plain-value use of `/ ErrorType` calls is rejected
+> - keep postfix `[uwp]` for `opt[...]` and `err[...]` shell values
+>
 
 Recoverable error-aware routines use the current signature form:
 

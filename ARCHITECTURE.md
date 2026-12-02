@@ -63,6 +63,9 @@ appropriate external runner. Adding bundled `std` does not affect that check.
 lang/
   compiler/       front-end: source --> typed IR
     fol-types         shared type definitions and traits
+    fol-abi           the canonical C ABI model: type table, foreign interfaces,
+                      manifests, and fingerprints. Depends only on fol-types,
+                      because the compiler and the interop stack both consume it
     fol-stream        file/directory to character-stream conversion
     fol-lexer         4-stage tokenization pipeline
     fol-parser        AST-only parser (no semantic analysis)
@@ -72,6 +75,18 @@ lang/
     fol-resolver      whole-program name resolution and scope graph
     fol-typecheck     type checking, inference, and capability enforcement
     fol-lower         typed AST to backend-oriented lowered IR
+    fol-logic         checked rule IR for logicals: safety, stratification,
+                      semi-naive and reference evaluators, derivations; the
+                      typechecker lowers every exec `log` into it, lowering
+                      carries its clause plans, and the backend emits typed
+                      Rust per plan
+    fol-kernel        the trusted proof kernel (Lean 4's type theory); no
+                      dependencies and no `unsafe`
+    fol-proof         the untrusted prover over fol-kernel: elaborator,
+                      tactics, automation, reflection of lowered exec code,
+                      verdict cache, and the front end that converts ghost and
+                      proof declarations from the parser AST; it runs after
+                      lowering in `code check` and `code build`
 
   execution/      back-end: IR --> binary + runtime
     fol-build         build graph IR, build.fol API, executor
@@ -83,11 +98,12 @@ lang/
     fol-frontend      the `folc` engine: CLI surface, workspace orchestration
     fol-editor        LSP server and tree-sitter integration
     fol-interop       checked handoff to the PARC/LINC/GERC pipeline
+    fol-testkit       RAII scratch directories for tests, removed on unwind
 ```
 
 Two binaries come out of the workspace. `fol` (from `fol-self`) is the
 toolchain manager users put on PATH: it owns `fol self …` (install, link,
-default, list, remove, which) and execs the right versioned `folc` for every
+default, list, remove, which, update) and execs the right versioned `folc` for every
 other command, selected via `+<toolchain>`, `FOL_TOOLCHAIN`, the `//fol X.Y.Z`
 pin on the first comment line of `build.fol`, or the configured default.
 `folc` (the root package's binary, built from `fol-frontend/src/main.rs`) is
@@ -202,7 +218,8 @@ LAYER 5 — type checking                                                       
   │  scalars, records, entries, containers, routines     │                        │
   │  error types, shell types, conversions               │                        │
   │                                                      │                        │
-  │  deps: diagnostics, intrinsics, parser, resolver     │                        │
+  │  deps: diagnostics, intrinsics, logic, parser,       │                        │
+  │        resolver                                      │                        │
   └──────────────────────────────────────────────────────┘                        │
        │                                                                          │
 -------│--------------------------------------------------------------------------│-----
@@ -223,7 +240,7 @@ LAYER 6 — lowering                                                            
   │    - LoweredTypeDecl   (type definitions)                │                    │
   │    - LoweredSourceMap  (source location tracking)        │                    │
   │                                                          │                    │
-  │  deps: diagnostics, intrinsics, parser, resolver,        │                    │
+  │  deps: diagnostics, intrinsics, logic, parser, resolver, │                    │
   │        typecheck                                         │                    │
   └──────────────────────────────────────────────────────────┘                    │
        │                                                                          │
@@ -247,7 +264,7 @@ LAYER 7 — code generation
   │  includes: name mangling, layout planning, type rendering,                       │
   │            terminator rendering, control flow generation                         │
   │                                                                                  │
-  │  deps: intrinsics, lower, parser, resolver, runtime                              │
+  │  deps: intrinsics, logic, lower, parser, resolver, runtime                       │
   └──────────────────────────────────────────────────────────────────────────────────┘
        │
        ▼
@@ -264,12 +281,12 @@ The tooling crates sit beside the pipeline and reach into multiple layers.
   │                                                                  │
   │  the folc engine binary (invoked through the fol manager)        │
   │  orchestrates the full pipeline: parse -> resolve -> check ->    │
-  │  lower -> backend                                                │
+  │  lower -> prove -> backend                                       │
   │  also hosts: workspace discovery, build evaluation,              │
   │              command dispatch (build, run, test, check, edit)    │
   │                                                                  │
   │  deps: package, stream, lexer, parser, resolver, typecheck,      │
-  │        lower, backend, editor, diagnostics                       │
+  │        lower, proof, backend, editor, diagnostics                │
   └──────────────────────────────────────────────────────────────────┘
        │
        │ embeds
@@ -279,10 +296,12 @@ The tooling crates sit beside the pipeline and reach into multiple layers.
   │                                                                  │
   │  LSP server: diagnostics, hover, go-to-definition, symbols       │
   │  tree-sitter syntax layer for editor highlighting                │
-  │  runs the compiler pipeline up to typecheck for diagnostics      │
+  │  runs the compiler pipeline up to typecheck for diagnostics,     │
+  │  and through lowering and the prover for `fol/goals` and         │
+  │  theorem hover                                                   │
   │                                                                  │
   │  deps: diagnostics, intrinsics, lexer, package, parser,          │
-  │        resolver, stream, typecheck, types                        │
+  │        resolver, stream, typecheck, lower, proof, types          │
   └──────────────────────────────────────────────────────────────────┘
 ```
 
@@ -503,9 +522,24 @@ See `plan/VERSIONS.md` for the full rationale.
   spawning, channels, `select`, `[mux]`, and internal eventuals through
   `| async` / `| await`.
 
-- **V4** — later interop/backend-boundary work: C ABI, Rust interop, native
-  linking contracts, foreign declarations, and related conversion/diagnostic
-  surfaces.
+- **V4** — the interop and backend-boundary release. What has landed: a
+  canonical C ABI model with preserved layout facts, real native artifact
+  families and ordered link plans, C export through generated headers with
+  status/out-parameter wrappers and contained panics, bounded C header import
+  through the pinned PARC/LINC/GERC pipeline, C structs and enums crossing
+  inbound and as results, opaque handles as linear resources in both
+  directions, callbacks invoked during the call or kept by a handle or a
+  caller-owned record, tagged unions behind a pointer, aligned records, entries
+  carrying stated ABI discriminants, pointer/length buffers pairing into one FOL
+  value, ABI manifests with separate interface and build fingerprints, and
+  release archives with checksums and provenance.
+
+  Still outside it: Rust interop, general foreign declaration syntax, adopting
+  a provider's allocation rather than copying it, and importing a C struct with
+  anonymous members. The exclusions are
+  enumerated in the
+  [Interop chapter](book/src/950_interop/_index.md) and tracked in
+  `plan/FINISHED/V4_PLAN.md`.
 
 ### V3 completeness boundary
 

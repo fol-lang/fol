@@ -1,0 +1,17 @@
+con parent: rel[str, str] = {
+    { "albert", "bob" },
+    { "bob", "carl" },
+};
+
+log grandparent(g, c: str) = {
+    via => exi p: str, parent(g, p) and parent(p, c);
+};
+
+pro[] main(): int = {
+    var known: bol = grandparent("albert", "carl");
+    if (known) {
+        return 0;
+    } else {
+        return 1;
+    };
+};

@@ -1025,7 +1025,10 @@ fn parse_build_command(
         // `--` is not swallowed here: `code build` runs nothing, so there is no
         // program to forward the tail to. It reaches parse_build_flag and is
         // rejected there, exactly as `code check` already rejects it.
-        if is_flag(token) {
+        if token == "--recheck" {
+            cursor.advance();
+            cmd.recheck = true;
+        } else if is_flag(token) {
             let token = cursor.advance().unwrap().to_string();
             parse_build_flag(
                 &mut cmd.output,
@@ -1134,6 +1137,7 @@ fn parse_test_command(
                 "--optimize" => {
                     cmd.options.build_optimize = Some(cursor.take_value(&token, "optimize")?)
                 }
+                "--sanitize" => cmd.options.sanitize = Some(cursor.take_value(&token, "sanitize")?),
                 "--build-option" => cmd
                     .options
                     .build_options
@@ -1171,7 +1175,10 @@ fn parse_check_command(
         if token == "-h" || token == "--help" {
             return Err(ParseError::help(code_subcommand_usage("check")));
         }
-        if is_flag(token) {
+        if token == "--recheck" {
+            cursor.advance();
+            cmd.recheck = true;
+        } else if is_flag(token) {
             let token = cursor.advance().unwrap().to_string();
             parse_build_flag(
                 &mut cmd.output,
@@ -1345,6 +1352,9 @@ fn parse_tool_command(cursor: &mut ArgCursor) -> Result<FrontendCommand, ParseEr
             ToolSubcommand::SemanticTokens(parse_editor_path_command(cursor, &sub)?)
         }
         "tree" => ToolSubcommand::Tree(parse_tree_command(cursor)?),
+        "bind" => ToolSubcommand::Bind(Box::new(parse_bind_command(cursor, output.clone())?)),
+        "abi" => ToolSubcommand::Abi(parse_abi_command(cursor, output.clone())?),
+        "proof" => ToolSubcommand::Proof(parse_proof_command(cursor, output.clone())?),
         "clean" | "cl" | "purge" => ToolSubcommand::Clean(UnitCommand),
         "completion" | "completions" | "comp" => {
             ToolSubcommand::Completion(parse_completion_command(cursor)?)
@@ -1361,6 +1371,246 @@ fn parse_tool_command(cursor: &mut ArgCursor) -> Result<FrontendCommand, ParseEr
         output,
         command: subcommand,
     }))
+}
+
+fn parse_bind_command(
+    cursor: &mut ArgCursor,
+    output: FrontendOutputArgs,
+) -> Result<BindCommand, ParseError> {
+    let language = cursor
+        .advance()
+        .ok_or_else(|| ParseError::help(bind_usage()))?
+        .to_string();
+    if language != "c" {
+        return Err(ParseError::invalid_subcommand(format!(
+            "unknown bind language: {language}; V4 exposes exactly one foreign contract, C"
+        )));
+    }
+
+    let mut command = BindCCommand {
+        provider_kind: "object".to_string(),
+        ..BindCCommand::default()
+    };
+    while let Some(token) = cursor.peek() {
+        if token == "--help" || token == "-h" {
+            return Err(ParseError::help(bind_usage()));
+        }
+        if !is_flag(token) {
+            break;
+        }
+        let token = cursor.advance().unwrap().to_string();
+        let (key, _) = split_eq(&token);
+        // Valueless, so it is read before a value is demanded.
+        if key == "--host-system-headers" {
+            command.host_system_headers = true;
+            continue;
+        }
+        let value = cursor.take_value(&token, key.trim_start_matches("--"))?;
+        match key {
+            "--alias" => command.alias = value,
+            "--target" => command.target = Some(value),
+            "--header" => command.header = value,
+            "--provider" => command.provider = value,
+            "--provider-kind" => command.provider_kind = value,
+            "--annotations" => command.annotations = Some(value),
+            "--out" => command.out = value,
+            "--fol-model" => command.fol_model = Some(value),
+            "--include-root" => command.include_roots.push(value),
+            "--system-include-root" => command.system_include_roots.push(value),
+            "--define" => command.defines.push(value),
+            "--sysroot" => command.sysroot = Some(value),
+            "--dialect" => command.dialect = Some(value),
+            "--library-path" => command.library_paths.push(value),
+            "--provider-dependency" => command.provider_dependencies.push(value),
+            _ => {
+                return Err(ParseError::invalid(format!(
+                    "unknown flag for tool bind c: {key}"
+                )))
+            }
+        }
+    }
+
+    for (value, flag) in [
+        (&command.alias, "--alias"),
+        (&command.header, "--header"),
+        (&command.provider, "--provider"),
+        (&command.out, "--out"),
+    ] {
+        if value.is_empty() {
+            return Err(ParseError::missing(format!(
+                "tool bind c requires {flag}; nothing is discovered from the environment"
+            )));
+        }
+    }
+
+    Ok(BindCommand {
+        output,
+        command: BindSubcommand::C(command),
+    })
+}
+
+fn bind_usage() -> String {
+    "Usage: fol tool bind c --alias <NAME> --header <PATH> --provider <PATH> \
+     --out <PATH> [--target <TRIPLE>] [--provider-kind object|static|shared] \
+     [--annotations <PATH>] [--fol-model core|memo|std] \
+     [--include-root <DIR>]... [--system-include-root <DIR>]... [--host-system-headers] \
+     [--define <NAME[=VALUE]>]... [--sysroot <DIR>] [--dialect <STD>] \
+     [--library-path <DIR>]... [--provider-dependency <PATH>]..."
+        .to_string()
+}
+
+fn parse_abi_command(
+    cursor: &mut ArgCursor,
+    output: FrontendOutputArgs,
+) -> Result<AbiCommand, ParseError> {
+    let sub = cursor
+        .advance()
+        .ok_or_else(|| ParseError::help(abi_usage()))?
+        .to_string();
+
+    let mut positional = Vec::new();
+    let mut baseline = String::new();
+    let mut candidate = String::new();
+    let mut allow_breaking = false;
+    let mut prefix = String::new();
+    let mut out = String::new();
+    let mut license = None;
+    while let Some(token) = cursor.peek() {
+        if token == "--help" || token == "-h" {
+            return Err(ParseError::help(abi_usage()));
+        }
+        if !is_flag(token) {
+            positional.push(cursor.advance().unwrap().to_string());
+            continue;
+        }
+        let token = cursor.advance().unwrap().to_string();
+        let (key, _) = split_eq(&token);
+        if key == "--allow-breaking" {
+            allow_breaking = true;
+            continue;
+        }
+        let value = cursor.take_value(&token, key.trim_start_matches("--"))?;
+        match key {
+            "--baseline" => baseline = value,
+            "--candidate" => candidate = value,
+            "--prefix" => prefix = value,
+            "--out" => out = value,
+            "--license" => license = Some(value),
+            _ => {
+                return Err(ParseError::invalid(format!(
+                    "unknown flag for tool abi {sub}: {key}"
+                )))
+            }
+        }
+    }
+
+    let command = match sub.as_str() {
+        "inspect" => {
+            // One positional path, because there is nothing else to name.
+            let manifest = positional.into_iter().next().unwrap_or_default();
+            if manifest.is_empty() {
+                return Err(ParseError::missing(
+                    "tool abi inspect requires the path to a manifest".to_string(),
+                ));
+            }
+            AbiSubcommand::Inspect(AbiInspectCommand { manifest })
+        }
+        "check" => {
+            // Named rather than positional: two paths in one order is exactly
+            // the shape a reader gets backwards, and getting it backwards
+            // reverses the verdict.
+            for (value, flag) in [(&baseline, "--baseline"), (&candidate, "--candidate")] {
+                if value.is_empty() {
+                    return Err(ParseError::missing(format!(
+                        "tool abi check requires {flag}"
+                    )));
+                }
+            }
+            AbiSubcommand::Check(AbiCheckCommand {
+                baseline,
+                candidate,
+                allow_breaking,
+            })
+        }
+        "package" => {
+            for (value, flag) in [(&prefix, "--prefix"), (&out, "--out")] {
+                if value.is_empty() {
+                    return Err(ParseError::missing(format!(
+                        "tool abi package requires {flag}"
+                    )));
+                }
+            }
+            AbiSubcommand::Package(AbiPackageCommand {
+                prefix,
+                out,
+                license,
+            })
+        }
+        other => {
+            return Err(ParseError::invalid_subcommand(format!(
+                "unknown abi subcommand: {other}"
+            )))
+        }
+    };
+    Ok(AbiCommand { output, command })
+}
+
+fn parse_proof_command(
+    cursor: &mut ArgCursor,
+    output: FrontendOutputArgs,
+) -> Result<ProofCommand, ParseError> {
+    let sub = cursor
+        .advance()
+        .ok_or_else(|| ParseError::help(proof_usage()))?
+        .to_string();
+    if matches!(sub.as_str(), "-h" | "--help") || matches!(cursor.peek(), Some("-h" | "--help")) {
+        return Err(ParseError::help(proof_usage()));
+    }
+    let arg = cursor
+        .advance()
+        .ok_or_else(|| ParseError::missing(format!("`fol tool proof {sub}` takes one argument")))?
+        .to_string();
+    let command = match sub.as_str() {
+        "axioms" => ProofSubcommand::Axioms { path: arg },
+        "show" => ProofSubcommand::Show { path: arg },
+        "goals" => {
+            let mut parts = arg.rsplitn(3, ':');
+            let column = parts.next().and_then(|c| c.parse().ok());
+            let line = parts.next().and_then(|l| l.parse().ok());
+            let file = parts.next().map(str::to_string);
+            match (file, line, column) {
+                (Some(file), Some(line), Some(column)) => {
+                    ProofSubcommand::Goals { file, line, column }
+                }
+                _ => {
+                    return Err(ParseError::missing(
+                        "`fol tool proof goals` takes <FILE>:<LINE>:<COLUMN>",
+                    ))
+                }
+            }
+        }
+        _ => {
+            return Err(ParseError::invalid_subcommand(format!(
+                "unknown proof subcommand: {sub}"
+            )))
+        }
+    };
+    Ok(ProofCommand { output, command })
+}
+
+fn proof_usage() -> String {
+    "Usage: fol tool proof axioms <THEOREM>\n\
+     \x20      fol tool proof show <ROUTINE>\n\
+     \x20      fol tool proof goals <FILE>:<LINE>:<COLUMN>"
+        .to_string()
+}
+
+fn abi_usage() -> String {
+    "Usage: fol tool abi inspect <MANIFEST>\n\
+     \x20      fol tool abi check --baseline <MANIFEST> --candidate <MANIFEST> \
+     [--allow-breaking]\n\
+     \x20      fol tool abi package --prefix <DIR> --out <ARCHIVE> [--license <PATH>]"
+        .to_string()
 }
 
 fn parse_editor_path_command(
@@ -1629,6 +1879,7 @@ fn parse_build_flag(
         "--step" => step.step = Some(cursor.take_value(token, "step")?),
         "--target" => options.build_target = Some(cursor.take_value(token, "target")?),
         "--optimize" => options.build_optimize = Some(cursor.take_value(token, "optimize")?),
+        "--sanitize" => options.sanitize = Some(cursor.take_value(token, "sanitize")?),
         "--build-option" => options
             .build_options
             .push(cursor.take_value(token, "build-option")?),

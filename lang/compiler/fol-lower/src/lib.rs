@@ -1,6 +1,7 @@
 //! Lowering from typed FOL workspaces into the backend-oriented IR used by the
 //! shipped V1, V2, and V3 language surfaces.
 
+pub mod abi;
 mod boundaries;
 pub mod control;
 pub mod decls;
@@ -16,8 +17,9 @@ mod verify;
 
 pub use boundaries::{v1_lowering_boundaries, UnsupportedLoweringSurface};
 pub use control::{
-    LoweredBinaryOp, LoweredBlock, LoweredInstr, LoweredInstrKind, LoweredLinearKind, LoweredLocal,
-    LoweredOperand, LoweredRoutine, LoweredTerminator, LoweredUnaryOp,
+    ContainerMutateOp, FinalizeEachForm, ForeignCallbacks, LoweredBinaryOp, LoweredBlock,
+    LoweredInstr, LoweredInstrKind, LoweredLinearKind, LoweredLocal, LoweredOperand,
+    LoweredQueryRelation, LoweredRoutine, LoweredTerminator, LoweredUnaryOp, RelationOp,
 };
 pub use errors::{LoweringError, LoweringErrorKind};
 pub use ids::{
@@ -26,7 +28,8 @@ pub use ids::{
 };
 pub use model::{
     LoweredConformance, LoweredEntryCandidate, LoweredExportMount, LoweredFieldLayout,
-    LoweredGlobal, LoweredGlobalInit, LoweredPackage, LoweredRecoverableAbi, LoweredSourceMap,
+    LoweredGenericType, LoweredGlobal, LoweredGlobalInit, LoweredLogic, LoweredLogicImport,
+    LoweredLogicStratum, LoweredPackage, LoweredRecoverableAbi, LoweredSourceMap,
     LoweredSourceMapEntry, LoweredSourceSymbol, LoweredSourceUnit, LoweredStandard,
     LoweredStandardRoutine, LoweredSymbolOwnership, LoweredTypeDecl, LoweredTypeDeclKind,
     LoweredVariantLayout, LoweredWorkspace,

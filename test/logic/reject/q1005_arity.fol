@@ -1,0 +1,13 @@
+// expect: Q1005
+// `parent` has two columns and the goal names one.
+
+con parent: rel[str, str] = { { "albert", "bob" } };
+
+log has_child(a: str) = {
+    parent(a);
+};
+
+pro[] main(): int = {
+    var yes: bol = has_child("albert");
+    return 0;
+};

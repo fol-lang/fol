@@ -1,6 +1,6 @@
 use crate::model::ActiveBorrow;
 use crate::{CheckedType, TypecheckError, TypecheckErrorKind, TypedProgram};
-use fol_parser::ast::{AstNode, UnaryOperator};
+use fol_parser::ast::AstNode;
 use fol_resolver::{ReferenceKind, ResolvedProgram, SymbolId};
 use std::collections::BTreeSet;
 
@@ -87,9 +87,7 @@ pub(crate) fn type_binding_initializer(
         .is_some_and(|node| {
             matches!(
                 node,
-                AstNode::AnonymousFun { .. }
-                    | AstNode::AnonymousPro { .. }
-                    | AstNode::AnonymousLog { .. }
+                AstNode::AnonymousFun { .. } | AstNode::AnonymousPro { .. }
             )
         });
     let initializer_context = TypeContext {
@@ -130,8 +128,7 @@ pub(crate) fn type_binding_initializer(
                 .map(super::helpers::strip_comments)
                 .is_some_and(|node| match node {
                     AstNode::AnonymousFun { captures, .. }
-                    | AstNode::AnonymousPro { captures, .. }
-                    | AstNode::AnonymousLog { captures, .. } => captures.iter().any(|capture| {
+                    | AstNode::AnonymousPro { captures, .. } => captures.iter().any(|capture| {
                         capture.operation == Some(fol_parser::ast::OwnershipOption::Borrow)
                     }),
                     _ => false,
@@ -235,7 +232,7 @@ pub(crate) fn type_binding_initializer(
                             TypecheckError::new(
                                 TypecheckErrorKind::Ownership,
                                 format!(
-                                    "initializer for '{name}' cannot wrap the internal eventual type in an ownership or borrow shell in V3"
+                                    "initializer for '{name}' cannot wrap the internal eventual type in an ownership or borrow shell"
                                 ),
                             )
                         },
@@ -243,7 +240,7 @@ pub(crate) fn type_binding_initializer(
                             TypecheckError::with_origin(
                                 TypecheckErrorKind::Ownership,
                                 format!(
-                                    "initializer for '{name}' cannot wrap the internal eventual type in an ownership or borrow shell in V3"
+                                    "initializer for '{name}' cannot wrap the internal eventual type in an ownership or borrow shell"
                                 ),
                                 origin,
                             )
@@ -436,7 +433,7 @@ pub(crate) fn reject_unsupported_top_level_binding_type(
         Some(CheckedType::Channel { .. })
     ) {
         let message =
-            "top-level channel bindings are not supported in V3; declare the channel inside its receiving routine";
+            "top-level channel bindings are not supported; declare the channel inside its receiving routine";
         return Err(origin.map_or_else(
             || TypecheckError::new(TypecheckErrorKind::Unsupported, message),
             |origin| TypecheckError::with_origin(TypecheckErrorKind::Unsupported, message, origin),
@@ -444,19 +441,19 @@ pub(crate) fn reject_unsupported_top_level_binding_type(
     }
     let message = if super::helpers::type_contains_fin(typed, type_id) {
         Some(
-            "top-level bindings of a 'fin' type are forbidden in V3; a finalized value must be owned by a routine scope, not global storage",
+            "top-level bindings of a 'fin' type are forbidden; a finalized value must be owned by a routine scope, not global storage",
         )
     } else if ownership_moves_on_transfer(typed, type_id) {
         Some(
-            "top-level move-only bindings are not supported in V3; global loads cannot transfer unique ownership, so declare the value inside a routine",
+            "top-level move-only bindings are not supported; global loads cannot transfer unique ownership, so declare the value inside a routine",
         )
     } else if super::helpers::type_contains_borrowed(typed, type_id) {
         Some(
-            "top-level bindings containing borrowed values are not supported in V3; global storage cannot preserve lexical borrow lifetimes",
+            "top-level bindings containing borrowed values are not supported; global storage cannot preserve lexical borrow lifetimes",
         )
     } else if super::helpers::type_contains_shared_pointer(typed, type_id) {
         Some(
-            "top-level bindings containing ptr[shared, T] are not supported in V3; Rc-backed values are not thread-safe global storage",
+            "top-level bindings containing ptr[shared, T] are not supported; Rc-backed values are not thread-safe global storage",
         )
     } else {
         None
@@ -475,23 +472,13 @@ fn is_borrow_from_expression(node: &AstNode) -> bool {
     if let AstNode::OwnershipOp { options, .. } = node {
         return options.contains(&fol_parser::ast::OwnershipOption::Borrow);
     }
-    matches!(
-        node,
-        AstNode::UnaryOp {
-            op: UnaryOperator::BorrowFrom,
-            ..
-        }
-    )
+    false
 }
 
 fn borrow_source_identifier(node: &AstNode) -> Option<(&AstNode, fol_parser::ast::SyntaxNodeId)> {
     let node = match node {
-        AstNode::UnaryOp {
-            op: UnaryOperator::BorrowFrom,
-            operand,
-        } => operand.as_ref(),
-        // The canonical borrow operation `[bor]owner` / `[mut, bor]owner` peels
-        // to its owner operand, exactly like the legacy `#owner`.
+        // The borrow operation `[bor]owner` / `[mut, bor]owner` peels to its
+        // owner operand.
         AstNode::OwnershipOp {
             options, operand, ..
         } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => operand.as_ref(),
@@ -519,11 +506,7 @@ fn borrow_source_identifier(node: &AstNode) -> Option<(&AstNode, fol_parser::ast
 pub(crate) fn borrow_source_symbol(resolved: &ResolvedProgram, node: &AstNode) -> Option<SymbolId> {
     let (_, syntax_id) = borrow_source_identifier(node)?;
     resolved
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(syntax_id) && reference.kind == ReferenceKind::Identifier
-        })?
+        .reference_at(syntax_id, ReferenceKind::Identifier)?
         .resolved
 }
 
@@ -585,7 +568,10 @@ pub(crate) fn type_contains_eventual(typed: &TypedProgram, type_id: crate::Check
                 Some(CheckedType::Error { inner }) => {
                     inner.is_some_and(|inner| contains(typed, inner, visiting))
                 }
-                Some(CheckedType::Set { member_types }) => member_types
+                Some(CheckedType::Set { member_types })
+                | Some(CheckedType::Relation {
+                    columns: member_types,
+                }) => member_types
                     .iter()
                     .any(|member| contains(typed, *member, visiting)),
                 Some(CheckedType::Map {
@@ -613,7 +599,10 @@ pub(crate) fn type_contains_eventual(typed: &TypedProgram, type_id: crate::Check
                             .error_type
                             .is_some_and(|error| contains(typed, error, visiting))
                 }
-                Some(CheckedType::Builtin(_)) | None => false,
+                // An opaque handle is an address; nothing is nested inside it.
+                Some(CheckedType::ForeignHandle { .. }) | Some(CheckedType::Builtin(_)) | None => {
+                    false
+                }
             }
         };
         visiting.remove(&type_id);
@@ -649,7 +638,7 @@ pub(crate) fn reject_nested_eventual_value(
         return Ok(());
     }
     let message = format!(
-        "{} cannot embed the internal eventual type in a composite value in V3; transfer or await the eventual directly",
+        "{} cannot embed the internal eventual type in a composite value; transfer or await the eventual directly",
         surface.into()
     );
     Err(match origin {
@@ -668,10 +657,6 @@ fn type_borrow_source(
     // `[bor]obj.field`) must be typed fully so the borrowed type is the accessed
     // place's type, not the whole aggregate's type.
     let operand = match super::helpers::strip_comments(value) {
-        AstNode::UnaryOp {
-            op: UnaryOperator::BorrowFrom,
-            operand,
-        } => operand.as_ref(),
         AstNode::OwnershipOp {
             options, operand, ..
         } if options.contains(&fol_parser::ast::OwnershipOption::Borrow) => operand.as_ref(),
@@ -700,12 +685,6 @@ fn type_borrow_source(
 fn collect_call_borrow_owners(resolved: &ResolvedProgram, node: &AstNode, out: &mut Vec<SymbolId>) {
     let node = super::helpers::strip_comments(node);
     let is_explicit_borrow = matches!(
-        node,
-        AstNode::UnaryOp {
-            op: UnaryOperator::BorrowFrom,
-            ..
-        }
-    ) || matches!(
         node,
         AstNode::OwnershipOp { options, .. }
             if options.contains(&fol_parser::ast::OwnershipOption::Borrow)
@@ -795,11 +774,7 @@ fn register_borrow_binding(
         let owner_is_mutex = typed
             .typed_symbol(*owner)
             .is_some_and(|symbol| symbol.is_mutex);
-        if mutable
-            && !typed
-                .typed_symbol(*owner)
-                .is_some_and(|symbol| symbol.is_mutable || symbol.is_mutex)
-        {
+        if mutable && !super::helpers::symbol_allows_mutable_borrow(typed, *owner) {
             return Err(TypecheckError::with_origin(
                 TypecheckErrorKind::BorrowMutability,
                 "mutable borrow requires an owner declared with 'var[mut]'",
@@ -924,10 +899,8 @@ fn track_identifier_transfer(
     if !eventual && !ownership_move {
         return Ok(());
     }
-    let Some(reference) = resolved.references.iter().find(|reference| {
-        reference.syntax_id == Some(syntax_id)
-            && reference.kind == fol_resolver::ReferenceKind::Identifier
-    }) else {
+    let Some(reference) = resolved.reference_at(syntax_id, fol_resolver::ReferenceKind::Identifier)
+    else {
         return Ok(());
     };
     let Some(symbol) = reference.resolved else {
@@ -959,12 +932,7 @@ fn track_move_only_field_transfer(
         return Ok(());
     };
     let symbol = resolved
-        .references
-        .iter()
-        .find(|reference| {
-            reference.syntax_id == Some(syntax_id)
-                && reference.kind == fol_resolver::ReferenceKind::Identifier
-        })
+        .reference_at(syntax_id, fol_resolver::ReferenceKind::Identifier)
         .and_then(|reference| reference.resolved);
     let root_symbol = symbol.and_then(|symbol| typed.typed_symbol(symbol));
     let borrowed_root = root_symbol
@@ -1053,7 +1021,7 @@ fn reject_move_only_projection_transfer(
     surface: impl std::fmt::Display,
 ) -> Result<(), TypecheckError> {
     let message =
-        format!("move-only {surface} cannot be transferred in V3; partial moves are not supported");
+        format!("move-only {surface} cannot be transferred; partial moves are not supported");
     Err(node_origin(resolved, value).map_or_else(
         || TypecheckError::new(TypecheckErrorKind::Ownership, message.clone()),
         |origin| {
@@ -1121,12 +1089,7 @@ pub(crate) fn reject_untagged_owned_transfer(
     } = super::helpers::strip_comments(value)
     {
         let escaping_closure = resolved
-            .references
-            .iter()
-            .find(|reference| {
-                reference.syntax_id == Some(*syntax_id)
-                    && reference.kind == fol_resolver::ReferenceKind::Identifier
-            })
+            .reference_at(*syntax_id, fol_resolver::ReferenceKind::Identifier)
             .and_then(|reference| reference.resolved)
             .filter(|symbol| typed.is_bor_env_closure(*symbol));
         if let Some(symbol) = escaping_closure {
@@ -1195,6 +1158,9 @@ fn ownership_moves_on_transfer_inner(
     } else {
         match typed.type_table().get(type_id) {
             Some(CheckedType::Owned { .. })
+            // An opaque handle is the sole owner of a foreign resource whose
+            // release must happen exactly once, so it moves on every transfer.
+            | Some(CheckedType::ForeignHandle { .. })
             // A unique `ptr[T]` (`shared: false, weak: false`) is the sole,
             // move-only owner. A `ptr[weak, T]` is clone-safe like the shared
             // `Rc`/`Arc` it observes (`std::rc::Weak`/`sync::Weak` are `Clone`
@@ -1207,12 +1173,24 @@ fn ownership_moves_on_transfer_inner(
             | Some(CheckedType::ChannelReceiver { .. }) => true,
             Some(CheckedType::Declared {
                 kind: crate::DeclaredTypeKind::GenericParameter,
+                symbol,
                 ..
             }) => {
-                // The generic body cannot know whether a future actual is
-                // copy-safe. Consume transfers conservatively here; call-site
-                // checking still classifies the concrete argument type.
-                true
+                // A `copy`/`clone` capability bound is the body's promise that
+                // every actual duplicates safely, and
+                // `check_generic_capability_constraints` enforces that against
+                // the concrete argument at each call site — including the `fin`
+                // conflict, which it silently missed until `662cbf86`. Honouring
+                // the bound here is what lets a generic routine read an element
+                // out of a container it owns.
+                //
+                // Without a bound the body cannot know, so transfers stay
+                // conservative; call-site checking still classifies the actual.
+                !typed
+                    .generic_capability_constraints(*symbol)
+                    .is_some_and(|bounds| {
+                        bounds.contains("copy") || bounds.contains("clone")
+                    })
             }
             Some(CheckedType::Declared { symbol, args, .. }) => {
                 args.iter()
@@ -1233,7 +1211,10 @@ fn ownership_moves_on_transfer_inner(
             | Some(CheckedType::Error { inner: Some(inner) }) => {
                 ownership_moves_on_transfer_inner(typed, *inner, visiting)
             }
-            Some(CheckedType::Set { member_types }) => member_types
+            Some(CheckedType::Set { member_types })
+            | Some(CheckedType::Relation {
+                columns: member_types,
+            }) => member_types
                 .iter()
                 .any(|member| ownership_moves_on_transfer_inner(typed, *member, visiting)),
             Some(CheckedType::Map {
@@ -1284,13 +1265,13 @@ pub(crate) fn type_record_init(
             || {
                 TypecheckError::new(
                     TypecheckErrorKind::Unsupported,
-                    "record initializers require an expected record type in V1",
+                    "record initializers require an expected record type",
                 )
             },
             |origin| {
                 TypecheckError::with_origin(
                     TypecheckErrorKind::Unsupported,
-                    "record initializers require an expected record type in V1",
+                    "record initializers require an expected record type",
                     origin,
                 )
             },
@@ -1324,6 +1305,18 @@ pub(crate) fn type_record_init(
         ));
     };
     let expected_fields = expected_fields.clone();
+    // An imported C record is declared in a mounted C-import namespace. Its
+    // fields have no FOL literal a caller could write -- an opaque pointer, a
+    // char array wider than any spelling -- so a partial initializer defaults
+    // the ones it omits: the value exists to be passed to a provider that
+    // fills it, so what FOL wrote first does not matter.
+    let is_foreign_record = matches!(
+        typed.type_table().get(expected_type),
+        Some(CheckedType::Declared { symbol, .. })
+            if resolved
+                .symbol(*symbol)
+                .is_some_and(|symbol| resolved.is_c_import_scope(symbol.scope))
+    );
     let mut seen = BTreeSet::new();
     let mut field_effects = Vec::new();
 
@@ -1455,7 +1448,7 @@ pub(crate) fn type_record_init(
         .filter(|name| !seen.contains(*name) && !defaulted.contains(*name))
         .cloned()
         .collect::<Vec<_>>();
-    if !missing.is_empty() {
+    if !missing.is_empty() && !is_foreign_record {
         return Err(initializer_origin.map_or_else(
             || {
                 TypecheckError::new(

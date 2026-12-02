@@ -9,7 +9,10 @@ use super::helpers::{
     loop_body_scope, merge_recoverable_effects, node_origin, plain_value_expr, record_symbol_type,
     reject_recoverable_error_shell_conversion, unsupported_node_surface, with_node_origin,
 };
-use super::{type_body, type_body_transferring_value, type_node, type_node_with_expectation};
+use super::{
+    type_body, type_body_transferring_value, type_inline_body, type_node,
+    type_node_with_expectation,
+};
 use super::{TypeContext, TypedExpr};
 
 pub(crate) fn type_when(
@@ -45,20 +48,8 @@ pub(crate) fn type_when(
                 "when statements require a default branch",
             ));
         };
-        let default_context = match super::helpers::inline_body_block_scope(
-            resolved,
-            context.source_unit_id,
-            context.scope_id,
-            default,
-        ) {
-            Some(scope_id) => TypeContext {
-                scope_id,
-                ..context
-            },
-            None => context,
-        };
         let entry_flow = typed.ownership_flow_state();
-        let default_expr = type_body_transferring_value(typed, resolved, default_context, default)?;
+        let default_expr = type_inline_body(typed, resolved, context, default, true)?;
         let mut branch_flows = vec![entry_flow.clone()];
         if !default_expr.is_never(typed) {
             branch_flows.push(typed.ownership_flow_state());
@@ -89,14 +80,14 @@ pub(crate) fn type_when(
                 return Err(unsupported_node_surface(
                     resolved,
                     expr,
-                    "membership when/has branches are not yet supported in V1",
+                    "membership when/has branches are not yet supported",
                 ));
             }
             WhenCase::In { .. } => {
                 return Err(unsupported_node_surface(
                     resolved,
                     expr,
-                    "range/set when/in branches are not yet supported in V1",
+                    "range/set when/in branches are not yet supported",
                 ));
             }
             WhenCase::On { channel, body } => {
@@ -171,7 +162,16 @@ pub(crate) fn type_when(
                 value: condition,
                 body,
             } => {
-                let condition_raw = type_node(typed, resolved, context, condition)?;
+                // The scrutinee is what the arm is compared against, so it is
+                // also what the arm expects. An entry variant read needs that
+                // expectation to narrow to the value it stands for.
+                let condition_raw = type_node_with_expectation(
+                    typed,
+                    resolved,
+                    context,
+                    condition,
+                    Some(selector_type),
+                )?;
                 let condition_expr = plain_value_expr(
                     typed,
                     context,
@@ -201,21 +201,8 @@ pub(crate) fn type_when(
                     return Err(node_origin(resolved, condition)
                         .map_or(error.clone(), |origin| error.with_fallback_origin(origin)));
                 }
-                // Case bodies live in their own resolver Block scope.
-                let body_context = match super::helpers::inline_body_block_scope(
-                    resolved,
-                    context.source_unit_id,
-                    context.scope_id,
-                    body,
-                ) {
-                    Some(scope_id) => TypeContext {
-                        scope_id,
-                        ..context
-                    },
-                    None => context,
-                };
                 let body_entry_flow = typed.ownership_flow_state();
-                let body_type = type_body_transferring_value(typed, resolved, body_context, body)?;
+                let body_type = type_inline_body(typed, resolved, context, body, true)?;
                 if !body_type.is_never(typed) {
                     branch_flows.push(typed.ownership_flow_state());
                 }
@@ -226,7 +213,7 @@ pub(crate) fn type_when(
                 return Err(unsupported_node_surface(
                     resolved,
                     expr,
-                    "type-matching when/of branches are not yet supported in V1",
+                    "type-matching when/of branches are not yet supported",
                 ));
             }
         }
@@ -239,19 +226,7 @@ pub(crate) fn type_when(
             "when expressions require a default branch",
         ));
     };
-    let default_context = match super::helpers::inline_body_block_scope(
-        resolved,
-        context.source_unit_id,
-        context.scope_id,
-        default,
-    ) {
-        Some(scope_id) => TypeContext {
-            scope_id,
-            ..context
-        },
-        None => context,
-    };
-    let default_expr = type_body_transferring_value(typed, resolved, default_context, default)?;
+    let default_expr = type_inline_body(typed, resolved, context, default, true)?;
     if !default_expr.is_never(typed) {
         branch_flows.push(typed.ownership_flow_state());
     }
@@ -383,7 +358,7 @@ pub(crate) fn type_loop(
                         resolved,
                         iterable,
                         TypecheckErrorKind::Ownership,
-                        "iteration over a move-only collection is not supported in V3; index-based iteration would clone move-only elements",
+                        "iteration over a move-only collection is not supported; index-based iteration would clone move-only elements",
                     ));
                 }
                 element_type
@@ -533,19 +508,25 @@ pub(crate) fn type_select(
             .type_table_mut()
             .intern(crate::CheckedType::Optional { inner: item_type });
 
-        let arm_scope = resolved
-            .scopes
-            .iter_with_ids()
-            .find_map(|(scope_id, scope)| {
-                (scope.parent == Some(context.scope_id)
-                    && scope.source_unit == Some(context.source_unit_id)
-                    && !used_scopes.contains(&scope_id)
-                    && scope.symbols.iter().any(|symbol_id| {
-                        resolved.symbol(*symbol_id).is_some_and(|symbol| {
-                            symbol.kind == SymbolKind::ValueBinding && symbol.name == arm.binding
-                        })
-                    }))
-                .then_some(scope_id)
+        let arm_scope = arm
+            .binding_syntax_id
+            .and_then(|id| resolved.scope_for_syntax(id))
+            .or_else(|| {
+                resolved
+                    .scopes
+                    .iter_with_ids()
+                    .find_map(|(scope_id, scope)| {
+                        (scope.parent == Some(context.scope_id)
+                            && scope.source_unit == Some(context.source_unit_id)
+                            && !used_scopes.contains(&scope_id)
+                            && scope.symbols.iter().any(|symbol_id| {
+                                resolved.symbol(*symbol_id).is_some_and(|symbol| {
+                                    symbol.kind == SymbolKind::ValueBinding
+                                        && symbol.name == arm.binding
+                                })
+                            }))
+                        .then_some(scope_id)
+                    })
             })
             .ok_or_else(|| {
                 TypecheckError::new(
@@ -577,14 +558,19 @@ pub(crate) fn type_select(
     }
     if let Some(default) = default {
         typed.restore_ownership_flow(&entry_flow);
-        let default_scope = resolved
-            .scopes
-            .iter_with_ids()
-            .find_map(|(scope_id, scope)| {
-                (scope.parent == Some(context.scope_id)
-                    && scope.source_unit == Some(context.source_unit_id)
-                    && !used_scopes.contains(&scope_id))
-                .then_some(scope_id)
+        let default_scope = node
+            .syntax_id()
+            .and_then(|id| resolved.scope_for_syntax(id))
+            .or_else(|| {
+                resolved
+                    .scopes
+                    .iter_with_ids()
+                    .find_map(|(scope_id, scope)| {
+                        (scope.parent == Some(context.scope_id)
+                            && scope.source_unit == Some(context.source_unit_id)
+                            && !used_scopes.contains(&scope_id))
+                        .then_some(scope_id)
+                    })
             })
             .unwrap_or(context.scope_id);
         let default_expr = type_body(
@@ -619,7 +605,7 @@ pub(crate) fn type_return(
         return match value {
             Some(_) => Err(TypecheckError::new(
                 TypecheckErrorKind::InvalidInput,
-                "return with a value requires a declared routine return type in V1",
+                "return with a value requires a declared routine return type",
             )),
             None => {
                 super::helpers::reject_all_recoverable_eventuals(
@@ -742,8 +728,19 @@ pub(crate) fn type_return(
     Ok(TypedExpr::value(typed.builtin_types().never))
 }
 
+/// The fields of the positional record a relation tuple iterates as.
+pub(crate) fn relation_row_fields(
+    columns: &[crate::CheckedTypeId],
+) -> std::collections::BTreeMap<String, crate::CheckedTypeId> {
+    columns
+        .iter()
+        .enumerate()
+        .map(|(index, column)| (format!("c{index}"), *column))
+        .collect()
+}
+
 fn iterable_element_type(
-    typed: &TypedProgram,
+    typed: &mut TypedProgram,
     iterable_type: crate::CheckedTypeId,
 ) -> Result<crate::CheckedTypeId, TypecheckError> {
     use super::helpers::{apparent_type_id, describe_type};
@@ -754,6 +751,21 @@ fn iterable_element_type(
         Some(CheckedType::Array { element_type, .. })
         | Some(CheckedType::Vector { element_type })
         | Some(CheckedType::Sequence { element_type }) => Ok(*element_type),
+        // One column iterates as its value; wider relations as a positional
+        // record with fields `c0`, `c1`, ...
+        Some(CheckedType::Relation { columns }) => match columns.as_slice() {
+            [] => Err(TypecheckError::new(
+                TypecheckErrorKind::InvalidInput,
+                "a relation without columns has no tuples to iterate; query it as a 'bol'",
+            )),
+            [single] => Ok(*single),
+            columns => {
+                let fields = relation_row_fields(columns);
+                Ok(typed
+                    .type_table_mut()
+                    .intern(CheckedType::Record { fields }))
+            }
+        },
         Some(CheckedType::Set { member_types }) => {
             let Some(first) = member_types.first().copied() else {
                 return Err(TypecheckError::new(

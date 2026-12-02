@@ -233,6 +233,7 @@ fn verify_no_generic_parameter_leak(
             | crate::LoweredInstrKind::ConstructEntry { type_id, .. }
             | crate::LoweredInstrKind::ConstructLinear { type_id, .. }
             | crate::LoweredInstrKind::ConstructSet { type_id, .. }
+            | crate::LoweredInstrKind::ConstructRelation { type_id, .. }
             | crate::LoweredInstrKind::ConstructMap { type_id, .. }
             | crate::LoweredInstrKind::ConstructOptional { type_id, .. }
             | crate::LoweredInstrKind::ConstructError { type_id, .. }

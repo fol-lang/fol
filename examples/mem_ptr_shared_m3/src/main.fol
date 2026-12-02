@@ -1,4 +1,4 @@
-fun[] main(): int = {
+pro[] main(): int = {
     var value: int = 7;
     var first: ptr[shared, int] = [ref]value;
     var second: ptr[shared, int] = first;

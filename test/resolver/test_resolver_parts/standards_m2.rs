@@ -98,7 +98,9 @@ fn test_resolver_binds_required_standard_routines_into_standard_scope() {
     let standard_scope_id = resolved
         .scopes
         .iter_with_ids()
-        .find_map(|(scope_id, scope)| matches!(scope.kind, ScopeKind::StandardDeclaration).then_some(scope_id))
+        .find_map(|(scope_id, scope)| {
+            matches!(scope.kind, ScopeKind::StandardDeclaration).then_some(scope_id)
+        })
         .expect("Resolver should create a standard-declaration scope");
     let member_names = resolved
         .symbols_in_scope(standard_scope_id)
@@ -162,7 +164,9 @@ fn test_resolver_rejects_unknown_standard_contract_headers_cleanly() {
 
     assert!(errors.iter().any(|error| {
         error.kind() == ResolverErrorKind::UnresolvedName
-            && error.to_string().contains("could not resolve standard 'geo'")
+            && error
+                .to_string()
+                .contains("could not resolve standard 'geo'")
     }));
 
     fs::remove_dir_all(&temp_root)
@@ -193,7 +197,9 @@ fn test_resolver_rejects_non_standard_contract_headers_cleanly() {
 
     assert!(errors.iter().any(|error| {
         error.kind() == ResolverErrorKind::UnresolvedName
-            && error.to_string().contains("could not resolve standard 'Geo'")
+            && error
+                .to_string()
+                .contains("could not resolve standard 'Geo'")
     }));
 
     fs::remove_dir_all(&temp_root)
@@ -222,7 +228,9 @@ fn test_resolver_keeps_multiple_standard_declarations_and_conformance_claims_in_
     let type_scope_id = resolved
         .scopes
         .iter_with_ids()
-        .find_map(|(scope_id, scope)| matches!(scope.kind, ScopeKind::TypeDeclaration).then_some(scope_id))
+        .find_map(|(scope_id, scope)| {
+            matches!(scope.kind, ScopeKind::TypeDeclaration).then_some(scope_id)
+        })
         .expect("Resolver should create a type scope");
     let contract_refs = resolved
         .references_in_scope(type_scope_id)
@@ -242,8 +250,11 @@ fn test_resolver_keeps_multiple_standard_declarations_and_conformance_claims_in_
 fn test_resolver_keeps_standard_declarations_and_conformance_claims_across_files() {
     let temp_root = unique_temp_root("resolver_standards_m2_multi_files");
     fs::create_dir_all(&temp_root).expect("Should create a temporary resolver fixture directory");
-    fs::write(temp_root.join("00_standards.fol"), "std geo: pro = { fun area(): int; };\n")
-        .expect("Should write standard fixture");
+    fs::write(
+        temp_root.join("00_standards.fol"),
+        "std geo: pro = { fun area(): int; };\n",
+    )
+    .expect("Should write standard fixture");
     fs::write(
         temp_root.join("10_types.fol"),
         "typ Rect()(geo): rec = { var width: int; };\n\
@@ -263,11 +274,14 @@ fn test_resolver_keeps_standard_declarations_and_conformance_claims_across_files
         .expect("Program scope should keep the standard symbol");
     assert!(resolved.scopes.iter_with_ids().any(|(scope_id, scope)| {
         matches!(scope.kind, ScopeKind::TypeDeclaration)
-            && resolved.references_in_scope(scope_id).into_iter().any(|reference| {
-                reference.kind == ReferenceKind::TypeName
-                    && reference.name == "geo"
-                    && reference.resolved == Some(standard_symbol.id)
-            })
+            && resolved
+                .references_in_scope(scope_id)
+                .into_iter()
+                .any(|reference| {
+                    reference.kind == ReferenceKind::TypeName
+                        && reference.name == "geo"
+                        && reference.resolved == Some(standard_symbol.id)
+                })
     }));
 
     fs::remove_dir_all(&temp_root)
@@ -283,7 +297,7 @@ fn test_resolver_resolves_conformance_claims_against_imported_standards() {
         .expect("Should create a temporary app package fixture directory");
     fs::write(
         temp_root.join("shared/lib.fol"),
-        "std[export] geo: pro = { fun area(): int; };\n",
+        "std[exp] geo: pro = { fun area(): int; };\n",
     )
     .expect("Should write shared standard fixture");
     fs::write(
@@ -313,11 +327,14 @@ fn test_resolver_resolves_conformance_claims_against_imported_standards() {
 
     assert!(resolved.scopes.iter_with_ids().any(|(scope_id, scope)| {
         matches!(scope.kind, ScopeKind::TypeDeclaration)
-            && resolved.references_in_scope(scope_id).into_iter().any(|reference| {
-                reference.kind == ReferenceKind::TypeName
-                    && reference.name == "geo"
-                    && reference.resolved == Some(imported_standard.id)
-            })
+            && resolved
+                .references_in_scope(scope_id)
+                .into_iter()
+                .any(|reference| {
+                    reference.kind == ReferenceKind::TypeName
+                        && reference.name == "geo"
+                        && reference.resolved == Some(imported_standard.id)
+                })
     }));
 
     fs::remove_dir_all(&temp_root)
@@ -348,11 +365,14 @@ fn test_resolver_resolves_case_insensitive_standard_contract_headers() {
 
     assert!(resolved.scopes.iter_with_ids().any(|(scope_id, scope)| {
         matches!(scope.kind, ScopeKind::TypeDeclaration)
-            && resolved.references_in_scope(scope_id).into_iter().any(|reference| {
-                reference.kind == ReferenceKind::TypeName
-                    && reference.name == "Geo"
-                    && reference.resolved == Some(standard_symbol.id)
-            })
+            && resolved
+                .references_in_scope(scope_id)
+                .into_iter()
+                .any(|reference| {
+                    reference.kind == ReferenceKind::TypeName
+                        && reference.name == "Geo"
+                        && reference.resolved == Some(standard_symbol.id)
+                })
     }));
 
     fs::remove_dir_all(&temp_root)
@@ -368,12 +388,12 @@ fn test_resolver_rejects_ambiguous_imported_standard_contract_headers() {
         .expect("Should create the second imported namespace fixture directory");
     fs::write(
         temp_root.join("alpha/lib.fol"),
-        "std[export] geo: pro = { fun area(): int; };\n",
+        "std[exp] geo: pro = { fun area(): int; };\n",
     )
     .expect("Should write the first imported standard fixture");
     fs::write(
         temp_root.join("beta/lib.fol"),
-        "std[export] geo: pro = { fun area(): int; };\n",
+        "std[exp] geo: pro = { fun area(): int; };\n",
     )
     .expect("Should write the second imported standard fixture");
     fs::write(

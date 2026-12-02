@@ -5,9 +5,25 @@ use crate::{
 use fol_resolver::{MountedSymbolProvenance, PackageIdentity, ScopeKind, SymbolId, SymbolKind};
 use std::collections::{BTreeMap, BTreeSet};
 
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct TypecheckSession {
     config: TypecheckConfig,
+    /// Checked C imports whose namespaces this program may call.
+    ///
+    /// Held on the session rather than in `TypecheckConfig` because it is an
+    /// input to one compilation, not a mode: the config is a small `Copy`
+    /// value that hundreds of call sites construct literally, and a per-run
+    /// list of interfaces does not belong in it.
+    c_imports: Vec<fol_abi::ImportedInterface>,
+    target_board: Option<fol_types::TargetBoard>,
+    browser_wasm: bool,
+    pointer_width: u16,
+}
+
+impl Default for TypecheckSession {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl TypecheckSession {
@@ -16,11 +32,38 @@ impl TypecheckSession {
     }
 
     pub fn with_config(config: TypecheckConfig) -> Self {
-        Self { config }
+        Self {
+            config,
+            c_imports: Vec::new(),
+            target_board: None,
+            browser_wasm: false,
+            pointer_width: fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
+        }
     }
 
-    pub fn config(&self) -> TypecheckConfig {
-        self.config
+    /// Supply the checked C imports the resolver mounted for this program.
+    pub fn with_c_imports(mut self, c_imports: Vec<fol_abi::ImportedInterface>) -> Self {
+        self.c_imports = c_imports;
+        self
+    }
+
+    pub fn config(&self) -> &TypecheckConfig {
+        &self.config
+    }
+
+    pub(crate) fn with_target_board(mut self, board: Option<fol_types::TargetBoard>) -> Self {
+        self.target_board = board;
+        self
+    }
+
+    pub(crate) fn with_browser_wasm(mut self, enabled: bool) -> Self {
+        self.browser_wasm = enabled;
+        self
+    }
+
+    pub(crate) fn with_pointer_width(mut self, pointer_width: u16) -> Self {
+        self.pointer_width = pointer_width;
+        self
     }
 
     pub fn check_resolved_program(
@@ -31,6 +74,10 @@ impl TypecheckSession {
         validate_implicit_closure_captures(&resolved)?;
         let mut typed =
             TypedProgram::from_resolved_with_model(resolved, self.config.capability_model);
+        typed.target_board = self.target_board;
+        typed.browser_wasm = self.browser_wasm;
+        typed.pointer_width = self.pointer_width;
+        crate::c_import::hydrate_c_import_symbol_types(&mut typed, &self.c_imports)?;
         decls::lower_declaration_signatures(&mut typed)?;
         exprs::type_program(&mut typed)?;
         Ok(typed)
@@ -62,6 +109,7 @@ impl TypecheckSession {
         if errors.is_empty() {
             Ok(TypedWorkspace::new(
                 self.config.capability_model,
+                self.pointer_width,
                 resolved.entry_identity().clone(),
                 typed_packages,
             ))
@@ -141,8 +189,15 @@ impl TypecheckSession {
                 package.program.clone(),
                 self.config.capability_model,
             );
+            typed.target_board = self.target_board;
+            typed.browser_wasm = self.browser_wasm;
+            typed.pointer_width = self.pointer_width;
             if let Err(mut package_errors) =
                 self.hydrate_mounted_symbol_types(&mut typed, typed_packages)
+            {
+                errors.append(&mut package_errors);
+            } else if let Err(mut package_errors) =
+                crate::c_import::hydrate_c_import_symbol_types(&mut typed, &self.c_imports)
             {
                 errors.append(&mut package_errors);
             } else if let Err(mut package_errors) = decls::lower_declaration_signatures(&mut typed)
@@ -259,6 +314,13 @@ impl TypecheckSession {
                     ),
                 )
             })?;
+        if foreign_package
+            .program
+            .is_erased_symbol(provenance.foreign_symbol)
+        {
+            typed.mark_erased_symbol(local_symbol_id);
+            return Ok(());
+        }
         let foreign_type = foreign_package
             .program
             .typed_symbol(provenance.foreign_symbol)
@@ -326,6 +388,88 @@ impl TypecheckSession {
         typed_symbol.generic_constraints = foreign_type.generic_constraints.clone();
         typed_symbol.is_channel_sender_capture = foreign_type.is_channel_sender_capture;
         typed_symbol.channel_receiver_params = foreign_type.channel_receiver_params.clone();
+        typed_symbol.is_procedure = foreign_type.is_procedure;
+        self.import_mounted_relation(
+            typed,
+            foreign_package,
+            mounted_symbol_map,
+            imported_cache,
+            local_symbol_id,
+            provenance.foreign_symbol,
+        )
+    }
+
+    /// A mounted `log` keeps its signature, and a mounted `log` or `con`
+    /// relation records the relation of the dependency's table it stands for.
+    fn import_mounted_relation(
+        &mut self,
+        typed: &mut TypedProgram,
+        foreign_package: &TypedPackage,
+        mounted_symbol_map: &BTreeMap<(PackageIdentity, SymbolId), SymbolId>,
+        imported_cache: &mut BTreeMap<(PackageIdentity, CheckedTypeId), CheckedTypeId>,
+        local_symbol_id: SymbolId,
+        foreign_symbol: SymbolId,
+    ) -> Result<(), TypecheckError> {
+        let foreign = &foreign_package.program;
+        let signature = foreign.log_signature(foreign_symbol).cloned();
+        if let Some(signature) = &signature {
+            let mut params = Vec::with_capacity(signature.params.len());
+            for param in &signature.params {
+                let type_id = self.import_type_id(
+                    typed,
+                    &foreign_package.identity,
+                    foreign,
+                    param.type_id(),
+                    mounted_symbol_map,
+                    imported_cache,
+                )?;
+                let name = param.name().to_string();
+                params.push(match param {
+                    crate::logic::LogParam::Relation { .. } => crate::logic::LogParam::Relation {
+                        symbol: local_symbol_id,
+                        name,
+                        type_id,
+                    },
+                    crate::logic::LogParam::Column { .. } => crate::logic::LogParam::Column {
+                        symbol: local_symbol_id,
+                        name,
+                        type_id,
+                    },
+                });
+            }
+            let relation_type = self.import_type_id(
+                typed,
+                &foreign_package.identity,
+                foreign,
+                signature.relation_type,
+                mounted_symbol_map,
+                imported_cache,
+            )?;
+            typed.record_log_signature(
+                local_symbol_id,
+                crate::logic::LogSignature {
+                    name: signature.name.clone(),
+                    params,
+                    relation_type,
+                },
+            );
+        }
+        if let Some(relation) = foreign
+            .logic()
+            .and_then(|logic| logic.relation_of(foreign_symbol))
+        {
+            typed.record_imported_relation(
+                local_symbol_id,
+                crate::logic::ImportedRelation {
+                    package: foreign_package.identity.clone(),
+                    relation,
+                    rules: signature.is_some(),
+                    params: signature
+                        .as_ref()
+                        .map_or(0, |signature| signature.relation_params().count()),
+                },
+            );
+        }
         Ok(())
     }
 
@@ -363,6 +507,27 @@ impl TypecheckSession {
             CheckedType::Builtin(builtin) => {
                 target_program.type_table_mut().intern_builtin(builtin)
             }
+            // A foreign handle's identity is its alias and domain, both of
+            // which travel with the type, so importing one is re-interning it.
+            // The `lin` claim travels too: the obligation belongs to the type,
+            // not to the package that happened to declare it.
+            CheckedType::ForeignHandle {
+                alias,
+                domain,
+                released,
+            } => {
+                let interned = target_program
+                    .type_table_mut()
+                    .intern(CheckedType::ForeignHandle {
+                        alias,
+                        domain,
+                        released,
+                    });
+                if released {
+                    target_program.record_lin_type(interned);
+                }
+                interned
+            }
             CheckedType::Declared {
                 symbol,
                 name,
@@ -396,63 +561,54 @@ impl TypecheckSession {
                             kind,
                             args: translated_args,
                         })
-                } else if let Some(translated_symbol) = translated_symbol_id(
-                    source_identity,
-                    source_program,
-                    symbol,
-                    mounted_symbol_map,
-                ) {
-                    target_program
-                        .type_table_mut()
-                        .intern(CheckedType::Declared {
-                            symbol: translated_symbol,
-                            name,
-                            kind,
-                            args: translated_args,
-                        })
-                } else if let Some(expanded_type) = source_program
-                    .typed_symbol(symbol)
-                    .and_then(|typed_symbol| typed_symbol.declared_type)
-                {
+                } else {
+                    let origin = source_program
+                        .declaration_origin(symbol)
+                        .cloned()
+                        .unwrap_or_else(|| MountedSymbolProvenance {
+                            package_identity: source_identity.clone(),
+                            foreign_symbol: symbol,
+                        });
+                    let key = (origin.package_identity.clone(), origin.foreign_symbol);
+                    let mounted = mounted_symbol_map.get(&key).copied();
+                    let local_symbol = mounted
+                        .unwrap_or_else(|| target_program.intern_external_declaration(origin));
                     let shell_type =
                         target_program
                             .type_table_mut()
                             .intern(CheckedType::Declared {
-                                symbol,
+                                symbol: local_symbol,
                                 name,
                                 kind,
                                 args: translated_args,
                             });
-                    // Guard against cyclic declared types: cache the shell
-                    // before expanding so re-entry terminates.
-                    imported_cache.insert((source_identity.clone(), source_type_id), shell_type);
-                    // A generic instantiation's apparent shape is the source's
-                    // own apparent override (its substituted record), not the
-                    // generic template; import that if present, else the body.
                     let source_apparent = source_program
                         .apparent_type_override(source_type_id)
-                        .unwrap_or(expanded_type);
-                    let apparent_type = self.import_type_id(
-                        target_program,
-                        source_identity,
-                        source_program,
-                        source_apparent,
-                        mounted_symbol_map,
-                        imported_cache,
-                    )?;
-                    if apparent_type != shell_type {
-                        target_program.record_apparent_type_override(shell_type, apparent_type);
+                        .or_else(|| {
+                            if mounted.is_some() {
+                                None
+                            } else {
+                                source_program
+                                    .typed_symbol(symbol)
+                                    .and_then(|t| t.declared_type)
+                            }
+                        });
+                    if let Some(source_apparent) = source_apparent {
+                        imported_cache
+                            .insert((source_identity.clone(), source_type_id), shell_type);
+                        let apparent_type = self.import_type_id(
+                            target_program,
+                            source_identity,
+                            source_program,
+                            source_apparent,
+                            mounted_symbol_map,
+                            imported_cache,
+                        )?;
+                        if apparent_type != shell_type {
+                            target_program.record_apparent_type_override(shell_type, apparent_type);
+                        }
                     }
                     shell_type
-                } else {
-                    target_program
-                        .type_table_mut()
-                        .intern(CheckedType::Declared {
-                            symbol,
-                            name,
-                            kind,
-                            args: translated_args,
-                        })
                 }
             }
             CheckedType::Array { element_type, size } => {
@@ -582,6 +738,24 @@ impl TypecheckSession {
                     .type_table_mut()
                     .intern(CheckedType::Set { member_types })
             }
+            CheckedType::Relation { columns } => {
+                let columns = columns
+                    .into_iter()
+                    .map(|column| {
+                        self.import_type_id(
+                            target_program,
+                            source_identity,
+                            source_program,
+                            column,
+                            mounted_symbol_map,
+                            imported_cache,
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                target_program
+                    .type_table_mut()
+                    .intern(CheckedType::Relation { columns })
+            }
             CheckedType::Map {
                 key_type,
                 value_type,
@@ -651,6 +825,7 @@ impl TypecheckSession {
                 shared,
                 weak,
                 sync,
+                ..
             } => {
                 let target = self.import_type_id(
                     target_program,
@@ -667,6 +842,8 @@ impl TypecheckSession {
                         shared,
                         weak,
                         sync,
+                        raw: false,
+                        mutable: false,
                     })
             }
             CheckedType::Error { inner } => {
@@ -769,11 +946,16 @@ impl TypecheckSession {
                         )
                     })
                     .transpose()?;
-                target_program
-                    .type_table_mut()
-                    .intern(CheckedType::Routine(crate::RoutineType {
-                        generic_params: Vec::new(),
-                        generic_constraints: BTreeMap::new(),
+                let interned = target_program.type_table_mut().intern(CheckedType::Routine(
+                    crate::RoutineType {
+                        // Carried across the boundary rather than dropped, so an
+                        // imported generic routine can be instantiated at the
+                        // call site. The parameter symbols stay FOREIGN ids,
+                        // matching how the generic-parameter types themselves
+                        // are imported, so both sides of a binding refer to the
+                        // same opaque placeholder and substitution matches.
+                        generic_params: signature.generic_params.clone(),
+                        generic_constraints: signature.generic_constraints.clone(),
                         param_names: signature.param_names.clone(),
                         param_defaults: signature.param_defaults.clone(),
                         variadic_index: signature.variadic_index,
@@ -782,7 +964,25 @@ impl TypecheckSession {
                         return_type,
                         error_type,
                         env_lifetime: false,
-                    }))
+                        procedure: signature.procedure,
+                    },
+                ));
+                // The capability bounds must cross with the parameters. The
+                // bound check looks each parameter symbol up in the IMPORTING
+                // program's constraint map and skips one it cannot find, so
+                // importing parameters without their bounds would accept
+                // `sort` on an unordered element and fail later in rustc.
+                for generic_symbol in &signature.generic_params {
+                    if let Some(capabilities) =
+                        source_program.generic_capability_constraints(*generic_symbol)
+                    {
+                        for capability in capabilities.clone() {
+                            target_program
+                                .record_generic_capability_constraint(*generic_symbol, capability);
+                        }
+                    }
+                }
+                interned
             }
         };
 
@@ -808,7 +1008,7 @@ fn validate_implicit_closure_captures(
     }
 
     let mut errors = Vec::new();
-    for reference in resolved.references.iter() {
+    for reference in resolved.all_references() {
         let Some(symbol_id) = reference.resolved else {
             continue;
         };
@@ -899,25 +1099,4 @@ fn validate_import_capability_model(
     } else {
         Err(errors)
     }
-}
-
-fn translated_symbol_id(
-    source_identity: &PackageIdentity,
-    source_program: &TypedProgram,
-    symbol_id: SymbolId,
-    mounted_symbol_map: &BTreeMap<(PackageIdentity, SymbolId), SymbolId>,
-) -> Option<SymbolId> {
-    let resolved_symbol = source_program.resolved().symbol(symbol_id)?;
-    let translation_key = resolved_symbol
-        .mounted_from
-        .as_ref()
-        .map(|provenance| {
-            (
-                provenance.package_identity.clone(),
-                provenance.foreign_symbol,
-            )
-        })
-        .unwrap_or_else(|| (source_identity.clone(), symbol_id));
-
-    mounted_symbol_map.get(&translation_key).copied()
 }

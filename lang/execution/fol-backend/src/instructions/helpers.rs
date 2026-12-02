@@ -115,6 +115,25 @@ pub fn render_global_init_expr(
 ) -> BackendResult<String> {
     match &global.initializer {
         Some(fol_lower::LoweredGlobalInit::Operand(operand)) => render_operand(operand),
+        Some(fol_lower::LoweredGlobalInit::Relation { tuples }) => {
+            let tuples = tuples
+                .iter()
+                .map(|tuple| {
+                    let values = tuple
+                        .iter()
+                        .map(render_operand)
+                        .collect::<BackendResult<Vec<_>>>()?;
+                    Ok(match values.as_slice() {
+                        [single] => single.clone(),
+                        _ => format!("({})", values.join(", ")),
+                    })
+                })
+                .collect::<BackendResult<Vec<_>>>()?;
+            Ok(format!(
+                "fol_runtime::logic::Relation::from_iter([{}])",
+                tuples.join(", ")
+            ))
+        }
         Some(fol_lower::LoweredGlobalInit::GlobalRef { package, symbol }) => {
             let Some(workspace_ref) = workspace else {
                 return Err(BackendError::new(
@@ -170,11 +189,16 @@ pub fn render_global_load(
     global: &LoweredGlobal,
 ) -> BackendResult<String> {
     validate_global_storage_type(type_table, global.type_id)?;
-    let global_name = format!(
-        "{}::{}",
-        render_namespace_module_path(workspace, global_identity, global.source_unit_id)?,
-        mangle_global_name(global_identity, global.id, &global.name)
-    );
+    if let Some(relation) = workspace
+        .and_then(|workspace| crate::logic::global_facts(workspace, global_identity, global))
+    {
+        return Ok(format!(
+            "{}::facts_{}().clone()",
+            crate::logic::logic_module_path(global_identity),
+            relation.0
+        ));
+    }
+    let global_name = render_global_path(workspace, global_identity, global)?;
     let init_expr = render_global_init_expr(workspace, type_table, global)?;
     if global.mutable {
         Ok(format!(
@@ -184,6 +208,19 @@ pub fn render_global_load(
     } else {
         Ok(format!("{global_name}.get_or_init(|| {init_expr}).clone()"))
     }
+}
+
+/// The path of a global's `static` cell.
+pub fn render_global_path(
+    workspace: Option<&LoweredWorkspace>,
+    global_identity: &PackageIdentity,
+    global: &LoweredGlobal,
+) -> BackendResult<String> {
+    Ok(format!(
+        "{}::{}",
+        render_namespace_module_path(workspace, global_identity, global.source_unit_id)?,
+        mangle_global_name(global_identity, global.id, &global.name)
+    ))
 }
 
 pub(crate) fn validate_global_storage_type(
@@ -320,10 +357,28 @@ pub fn render_type_default_expr_in_workspace(
     };
 
     match ty {
-        LoweredType::Builtin(LoweredBuiltinType::Int) => Ok("0_i64".to_string()),
-        LoweredType::Builtin(LoweredBuiltinType::Float) => Ok("0.0_f64".to_string()),
+        // An imported record derives `Default` like any FOL record, because the
+        // struct emitted for it is FOL's own.
+        LoweredType::ForeignRecord { .. } => Ok("Default::default()".to_string()),
+        // An address FOL holds without reading starts as no address.
+        LoweredType::Pointer { raw: true, .. } => Ok("core::ptr::null_mut()".to_string()),
+        // A null placeholder for a slot FOL has already proven is written
+        // before it is read. It is spelled null rather than left uninitialized
+        // so that if the proof were ever wrong, the result is a handle that
+        // reports `is_null` rather than one carrying an arbitrary address.
+        LoweredType::ForeignHandle { .. } => {
+            Ok("rt::FolHandle::from_raw(core::ptr::null_mut())".to_string())
+        }
+        // The zero has to be spelled at the operand's own width, or rustc
+        // infers a different one and the assignment stops compiling.
+        LoweredType::Builtin(LoweredBuiltinType::Int(width)) => {
+            Ok(format!("0_{}", width.rust_primitive()))
+        }
+        LoweredType::Builtin(LoweredBuiltinType::Float(width)) => {
+            Ok(format!("0.0_{}", width.rust_primitive()))
+        }
         LoweredType::Builtin(LoweredBuiltinType::Bool) => Ok("false".to_string()),
-        LoweredType::Builtin(LoweredBuiltinType::Char) => Ok("'\\0'".to_string()),
+        LoweredType::Builtin(LoweredBuiltinType::Char(_)) => Ok("'\\0'".to_string()),
         LoweredType::Builtin(LoweredBuiltinType::Str) => {
             Ok("rt_model::FolStr::new(\"\")".to_string())
         }
@@ -352,6 +407,7 @@ pub fn render_type_default_expr_in_workspace(
             shared,
             weak,
             sync,
+            ..
         } => {
             if *weak {
                 // An empty weak handle; upgrading it yields `None`.
@@ -381,7 +437,7 @@ pub fn render_type_default_expr_in_workspace(
             let element_default =
                 render_type_default_expr_in_workspace(workspace, type_table, *element_type)?;
             Ok(format!(
-                "std::array::from_fn(|_| ({element_default}).clone())"
+                "core::array::from_fn(|_| ({element_default}).clone())"
             ))
         }
         LoweredType::Array { size: None, .. } => Err(BackendError::new(
@@ -395,6 +451,7 @@ pub fn render_type_default_expr_in_workspace(
         LoweredType::ChannelReceiver { .. } => Ok("rt::FolReceiver::default()".to_string()),
         LoweredType::Eventual { .. } => Ok("rt::FolEventual::default()".to_string()),
         LoweredType::Set { .. } => Ok("rt_model::FolSet::from_items(vec![])".to_string()),
+        LoweredType::Relation { .. } => Ok("fol_runtime::logic::Relation::new()".to_string()),
         LoweredType::Map { .. } => Ok("rt_model::FolMap::from_pairs(vec![])".to_string()),
         LoweredType::Optional { .. } => Ok("rt::FolOption::nil()".to_string()),
         // A nil-able `err[T]` defaults to `nil` (no stored error).
@@ -490,11 +547,20 @@ pub fn render_transfer_expr(
         .get(local_id)
         .and_then(|local| local.type_id)
         .is_some_and(|type_id| type_table.moves_on_transfer(type_id));
-    Ok(if moves {
-        name
-    } else {
-        format!("{name}.clone()")
-    })
+    // Same reason `LoadLocal` takes rather than moves: generated control flow
+    // is a Rust dispatch loop, so a bare move out of a named slot is a move
+    // "in the previous iteration" as far as rustc can prove, even where FOL
+    // has proven the block runs once. The sentinel keeps the slot initialized;
+    // typecheck remains the authority that forbids reading a moved slot.
+    Ok(
+        if matches!(local_type, Some(LoweredType::ForeignHandle { .. })) {
+            format!("core::mem::take(&mut {name})")
+        } else if moves {
+            format!("std::mem::take(&mut {name})")
+        } else {
+            format!("{name}.clone()")
+        },
+    )
 }
 
 pub fn rendered_result_local(
@@ -547,8 +613,16 @@ pub fn render_operand(operand: &LoweredOperand) -> BackendResult<String> {
             BackendErrorKind::Unsupported,
             "unimplemented operand: Global",
         )),
-        LoweredOperand::Int(value) => Ok(format!("{value}_i64")),
-        LoweredOperand::Float(bits) => Ok(format!("f64::from_bits({bits})")),
+        // No suffix: the destination local is declared at the operand's own
+        // width, so rustc infers it. A fixed `_i64` here would contradict every
+        // width other than the default.
+        LoweredOperand::Int(value) => Ok(format!("{value}")),
+        LoweredOperand::UInt(value) => Ok(format!("{value}")),
+        // `as _` for the same reason the integer above carries no suffix: the
+        // destination local is declared at the operand's own width, and a bare
+        // `f64::from_bits` contradicted every `flt[32]`, which made a 32-bit
+        // float literal impossible to write.
+        LoweredOperand::Float(bits) => Ok(format!("f64::from_bits({bits}) as _")),
         LoweredOperand::Bool(value) => Ok(value.to_string()),
         LoweredOperand::Char(value) => Ok(format!("{value:?}")),
         LoweredOperand::Str(value) => Ok(format!("rt_model::FolStr::from({value:?})")),

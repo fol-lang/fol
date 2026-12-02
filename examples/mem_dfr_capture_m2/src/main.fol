@@ -6,7 +6,7 @@
 
 use std: pkg = {"std"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var seed: int = 40;
     var owned: ptr[int] = [ref]seed;
     var seen: int = 2;

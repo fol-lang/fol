@@ -5,6 +5,27 @@ pub mod fixture;
 #[path = "v3_example_inventory.rs"]
 mod v3_example_inventory;
 
+#[path = "v4_example_inventory.rs"]
+mod v4_example_inventory;
+
+#[path = "treesitter_parse_ratchet.rs"]
+mod treesitter_parse_ratchet;
+
+#[path = "treesitter_error_recovery.rs"]
+mod treesitter_error_recovery;
+
+#[path = "book_code_audit.rs"]
+mod book_code_audit;
+
+#[path = "v4_boundary_freeze.rs"]
+mod v4_boundary_freeze;
+
+#[path = "repo_guards.rs"]
+mod repo_guards;
+
+#[path = "v5_acceptance.rs"]
+mod v5_acceptance;
+
 mod stream {
     include!("stream/test_stream.rs");
 }
@@ -513,6 +534,14 @@ mod integration_tests {
     mod diagnostics_pipeline;
 
     #[cfg(test)]
+    #[path = "integration_v4_characterization.rs"]
+    mod v4_characterization;
+
+    #[cfg(test)]
+    #[path = "integration_v5_surface.rs"]
+    mod v5_surface;
+
+    #[cfg(test)]
     mod language_facts {
         #[test]
         fn builtin_type_names_are_nonempty_and_unique() {
@@ -630,10 +659,7 @@ mod integration_tests {
             let scm_intrinsics = extract_match_regex_names(&scm, "@function.builtin");
             let compiler_intrinsics: BTreeSet<String> = fol_intrinsics::intrinsic_registry()
                 .iter()
-                .filter(|e| {
-                    e.surface == fol_intrinsics::IntrinsicSurface::DotRootCall
-                        && e.status == fol_intrinsics::IntrinsicStatus::Implemented
-                })
+                .filter(|e| e.surface == fol_intrinsics::IntrinsicSurface::DotRootCall)
                 .map(|e| e.name.to_string())
                 .collect();
             assert_eq!(

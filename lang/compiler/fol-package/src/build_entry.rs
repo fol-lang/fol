@@ -152,7 +152,7 @@ pub fn validate_build_entry_parameter_shape(
     if !entry.candidate.parameter_names.is_empty() {
         return Err(vec![BuildEntryValidationError::new(
             BuildEntryValidationErrorKind::WrongParameterCount,
-            "canonical build entry must not declare parameters; use `.graph()` inside `build.fol` instead",
+            "canonical build entry must not declare parameters",
         )]);
     }
 
@@ -166,7 +166,7 @@ pub fn validate_build_entry_parameter_type(
     if !entry.candidate.parameter_type_names.is_empty() {
         return Err(vec![BuildEntryValidationError::new(
             BuildEntryValidationErrorKind::WrongParameterType,
-            "canonical build entry does not accept a public `Graph` parameter type; use `.graph()` inside `build.fol` instead",
+            "canonical build entry does not take a typed parameter",
         )]);
     }
 

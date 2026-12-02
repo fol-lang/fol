@@ -3,17 +3,32 @@
 //! the frontend; declaring bundled `standard` separately selects the effective
 //! hosted runtime tier and its source APIs.
 
-pub use crate::abi::{check_recoverable, recoverable_succeeded, FolRecover};
+pub use crate::abi::{
+    callback_context_invalid, callback_invoked_out_of_scope, callback_keep_at, callback_kept_at,
+    callback_panicked, callback_release_kept, callback_text, callback_text_list, check_recoverable,
+    foreign_string_has_interior_nul, handle_produced_null, recoverable_succeeded,
+    require_buffer_length, FolHandle, FolRecover,
+};
 pub use crate::aggregate::{
     render_echo, render_entry, render_entry_debug, render_record, render_record_debug,
     FolEchoFormat, FolEntry, FolNamedValue, FolRecord,
 };
-pub use crate::builtins::{div_int, len, mod_int, pow, pow_float, FolLength};
-pub use crate::containers::{
-    index_array, index_seq, index_set, index_vec, lookup_map, render_array, render_map, render_seq,
-    render_set, render_vec, slice_seq, slice_vec, FolArray,
+pub use crate::builtins::{
+    abs, acos, asin, atan, atan2, bit_and, bit_not, bit_or, bit_xor, checked_add, checked_div,
+    checked_mul, checked_sub, chr_to_int, chr_to_str, clz, cos, ctz, div_int, exp, flt_abs,
+    flt_bits, flt_ceil, flt_copysign, flt_floor, flt_from_bits, flt_is_finite, flt_mul_add,
+    flt_next_after, flt_rem, flt_round, flt_to_int, hypot, int_to_chr, int_to_flt, is_inf, is_nan,
+    len, ln, log10, log2, max, min, mod_int, parse_flt, pop_count, pow, pow_float, rotl, rotr,
+    saturating_add, saturating_mul, saturating_sub, shl, shr, sin, sqrt, tan, wrapping_add,
+    wrapping_mul, wrapping_sub, FolLength,
 };
-pub use crate::error::require;
+pub use crate::containers::{
+    clear_map, clear_vec, contains_map, get_map, index_array, index_seq, index_set, index_vec,
+    insert_map, insert_vec, keys_map, lookup_map, pop_vec, push_vec, remove_map, remove_vec,
+    render_array, render_map, render_seq, render_set, render_vec, reserve_vec, slice_seq,
+    slice_vec, sort_vec, store_array, store_vec, swap_vec, truncate_vec, values_map, FolArray,
+};
+pub use crate::error::{assert_message, assert_that, require};
 pub use crate::shell::{
     unwrap_error_shell, unwrap_error_shell_ref, unwrap_optional_shell, unwrap_optional_shell_ref,
     FolError, FolOption,
@@ -178,8 +193,40 @@ impl<T> FolVec<T> {
         self.0.as_slice()
     }
 
+    pub fn as_mut_slice(&mut self) -> &mut [T] {
+        self.0.as_mut_slice()
+    }
+
     pub fn into_vec(self) -> Vec<T> {
         self.0
+    }
+
+    pub fn push(&mut self, value: T) {
+        self.0.push(value);
+    }
+
+    pub fn pop(&mut self) -> Option<T> {
+        self.0.pop()
+    }
+
+    pub fn insert_at(&mut self, index: usize, value: T) {
+        self.0.insert(index, value);
+    }
+
+    pub fn remove_at(&mut self, index: usize) -> T {
+        self.0.remove(index)
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+
+    pub fn truncate(&mut self, count: usize) {
+        self.0.truncate(count);
+    }
+
+    pub fn reserve(&mut self, additional: usize) {
+        self.0.reserve(additional);
     }
 
     pub fn len(&self) -> usize {
@@ -336,6 +383,22 @@ impl<K: Ord, V> FolMap<K, V> {
 
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
+    }
+
+    pub fn insert(&mut self, key: K, value: V) -> Option<V> {
+        self.0.insert(key, value)
+    }
+
+    pub fn remove(&mut self, key: &K) -> Option<V> {
+        self.0.remove(key)
+    }
+
+    pub fn contains_key(&self, key: &K) -> bool {
+        self.0.contains_key(key)
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
     }
 
     pub fn get(&self, key: &K) -> Option<&V> {

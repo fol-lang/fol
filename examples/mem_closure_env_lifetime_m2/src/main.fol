@@ -8,7 +8,7 @@ fun run(L: lif)(callback: {fun (): int}[bor=L]): int = {
     return callback();
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var base: int = 30;
     var reader: {fun (): int} = fun()[base[bor]]: int = { return base + 12; };
     var result: int = run(reader);

@@ -154,15 +154,32 @@ fn test_parse_literal_supports_float_payloads() {
 }
 
 #[test]
+fn test_parse_literal_holds_every_magnitude_up_to_u128_max() {
+    let parser = AstParser::new();
+    for (text, value) in [
+        ("18446744073709551615", u64::MAX as u128),
+        ("0xFFFFFFFFFFFFFFFF", u64::MAX as u128),
+        ("170141183460469231731687303715884105728", 1u128 << 127),
+        ("340282366920938463463374607431768211455", u128::MAX),
+    ] {
+        assert_eq!(
+            parser.parse_literal(text).expect("literal should parse"),
+            AstNode::Literal(Literal::Integer(value)),
+            "{text} should lower to its exact magnitude"
+        );
+    }
+}
+
+#[test]
 fn test_parse_literal_rejects_out_of_range_decimal_instead_of_lowering_to_identifier() {
     let parser = AstParser::new();
     let error = parser
-        .parse_literal("9223372036854775808")
+        .parse_literal("340282366920938463463374607431768211456")
         .expect_err("Out-of-range decimal literal should fail instead of becoming an identifier");
 
     let error_msg = error.to_string();
     assert!(
-        error_msg.contains("out of range for current parser literal lowering"),
+        error_msg.contains("larger than the widest integer type"),
         "Decimal overflow should report an explicit parse failure, got: {}",
         error_msg
     );
@@ -170,12 +187,15 @@ fn test_parse_literal_rejects_out_of_range_decimal_instead_of_lowering_to_identi
 
 #[test]
 fn test_top_level_out_of_range_decimal_reports_parse_error() {
-    let error = parse_first_error_from_source("decimal_overflow", "9223372036854775808\n");
+    let error = parse_first_error_from_source(
+        "decimal_overflow",
+        "340282366920938463463374607431768211456\n",
+    );
 
     assert!(
         error
             .message
-            .contains("out of range for current parser literal lowering"),
+            .contains("larger than the widest integer type"),
         "Out-of-range decimal tokens should report a parse error, got: {}",
         error.message
     );
@@ -196,10 +216,10 @@ fn test_parse_literal_rejects_out_of_range_prefixed_integers() {
     let parser = AstParser::new();
 
     for (literal, family) in [
-        ("0x8000000000000000", "Hexadecimal"),
-        ("0o1000000000000000000000", "Octal"),
+        ("0x100000000000000000000000000000000", "Hexadecimal"),
+        ("0o4000000000000000000000000000000000000000000", "Octal"),
         (
-            "0b1000000000000000000000000000000000000000000000000000000000000000",
+            "0b100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000",
             "Binary",
         ),
     ] {
@@ -219,11 +239,11 @@ fn test_parse_literal_rejects_out_of_range_prefixed_integers() {
 #[test]
 fn test_top_level_out_of_range_prefixed_literals_report_parse_errors() {
     for (label, source, family) in [
-        ("hex_overflow", "0x8000000000000000\n", "Hexadecimal"),
-        ("octal_overflow", "0o1000000000000000000000\n", "Octal"),
+        ("hex_overflow", "0x100000000000000000000000000000000\n", "Hexadecimal"),
+        ("octal_overflow", "0o4000000000000000000000000000000000000000000\n", "Octal"),
         (
             "binary_overflow",
-            "0b1000000000000000000000000000000000000000000000000000000000000000\n",
+            "0b100000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000\n",
             "Binary",
         ),
     ] {

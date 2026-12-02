@@ -1,0 +1,23 @@
+// expect: check
+// `Cell` claims `pos` and writes no proof of its laws, and the laws have no
+// default proofs. Each is tried with `smp` over the routines it names, then
+// with `lia` after unfolding them, and each law closes that way.
+
+std pos: pro = {
+    fun size(): int;
+    thm nonneg: self.size() >= 0;
+    thm capped(n: int): n >= 9 -> self.size() <= n;
+    thm steady: self.size() == self.size();
+};
+
+typ Cell()(pos): rec = {
+    var v: int;
+};
+
+fun (Cell)size(): int = {
+    if (self.v > 0) {
+        return 1;
+    } else {
+    };
+    return 0;
+};

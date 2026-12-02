@@ -252,7 +252,7 @@ fn test_v2_standards_m2_parser_rejects_malformed_mixed_member_bodies() {
             || first.message.contains("Expected")
             || first.message.contains("Unexpected token")
             || first.message.contains(
-                "Protocol standards currently support only routine, alias, type, and constant declarations",
+                "Protocol standards currently support only routine, law, alias, type, and constant declarations",
             ),
         "malformed mixed standard members should fail explicitly, got: {}",
         first.message

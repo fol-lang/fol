@@ -202,76 +202,6 @@ fn test_shorthand_anonymous_function_immediate_invocation_parsing() {
 }
 
 #[test]
-fn test_anonymous_logical_expression() {
-    let mut file_stream = FileStream::from_file("test/parser/simple_log_anonymous_expr.fol")
-        .expect("Should read anonymous logical expression fixture");
-
-    let mut lexer = Elements::init(&mut file_stream);
-    let mut parser = AstParser::new();
-    let ast = parser
-        .parse(&mut lexer)
-        .expect("Parser should parse anonymous logical expressions");
-
-    match ast {
-        AstNode::Program { declarations } => {
-            assert!(declarations.iter().any(|node| {
-                matches!(
-                    node,
-                    AstNode::FunDecl { body, .. }
-                    if body.iter().any(|stmt| matches!(
-                        stmt,
-                        AstNode::Return { value: Some(value), .. }
-                        if matches!(
-                            value.as_ref(),
-                            AstNode::AnonymousLog { params, return_type: Some(FolType::Bool), .. }
-                            if params.len() == 1 && params[0].name == "a"
-                        )
-                    ))
-                )
-            }));
-        }
-        _ => panic!("Expected program node"),
-    }
-}
-
-#[test]
-fn test_anonymous_logical_immediate_invocation_parsing() {
-    let mut file_stream = FileStream::from_file("test/parser/simple_log_anonymous_invoke_expr.fol")
-        .expect("Should read anonymous logical invoke fixture");
-
-    let mut lexer = Elements::init(&mut file_stream);
-    let mut parser = AstParser::new();
-    let ast = parser
-        .parse(&mut lexer)
-        .expect("Parser should parse invoked anonymous logical expressions");
-
-    match ast {
-        AstNode::Program { declarations } => {
-            assert!(declarations.iter().any(|node| {
-                matches!(
-                    node,
-                    AstNode::FunDecl { body, .. }
-                    if body.iter().any(|stmt| matches!(
-                        stmt,
-                        AstNode::Return { value: Some(value), .. }
-                        if matches!(
-                            value.as_ref(),
-                            AstNode::Invoke { callee, args }
-                            if args.len() == 1
-                                && matches!(
-                                    callee.as_ref(),
-                                    AstNode::AnonymousLog { return_type: Some(FolType::Bool), .. }
-                                )
-                        )
-                    ))
-                )
-            }));
-        }
-        _ => panic!("Expected program node"),
-    }
-}
-
-#[test]
 fn test_anonymous_function_flow_body_parsing() {
     let mut file_stream = FileStream::from_file("test/parser/simple_fun_anonymous_flow_expr.fol")
         .expect("Should read anonymous function flow-body fixture");
@@ -318,33 +248,6 @@ fn test_anonymous_procedure_flow_body_parsing() {
                     stmt,
                     AstNode::VarDecl { value: Some(value), .. }
                     if matches!(value.as_ref(), AstNode::AnonymousPro { body, .. } if !body.is_empty())
-                ))
-            )));
-        }
-        _ => panic!("Expected program node"),
-    }
-}
-
-#[test]
-fn test_anonymous_logical_flow_body_parsing() {
-    let mut file_stream = FileStream::from_file("test/parser/simple_log_anonymous_flow_expr.fol")
-        .expect("Should read anonymous logical flow-body fixture");
-
-    let mut lexer = Elements::init(&mut file_stream);
-    let mut parser = AstParser::new();
-    let ast = parser
-        .parse(&mut lexer)
-        .expect("Parser should parse anonymous logical flow bodies");
-
-    match ast {
-        AstNode::Program { declarations } => {
-            assert!(declarations.iter().any(|node| matches!(
-                node,
-                AstNode::FunDecl { body, .. }
-                if body.iter().any(|stmt| matches!(
-                    stmt,
-                    AstNode::VarDecl { value: Some(value), .. }
-                    if matches!(value.as_ref(), AstNode::AnonymousLog { body, .. } if !body.is_empty())
                 ))
             )));
         }
@@ -910,42 +813,6 @@ fn test_shorthand_anonymous_function_flow_return_type_in_procedure_bodies() {
                                 body,
                                 ..
                             } if !body.is_empty())
-                        ))
-                )
-            }));
-        }
-        _ => panic!("Expected program node"),
-    }
-}
-
-#[test]
-fn test_shorthand_anonymous_function_flow_error_type_in_logical_bodies() {
-    let mut file_stream = FileStream::from_file(
-        "test/parser/simple_log_shorthand_anonymous_flow_error_type_expr.fol",
-    )
-    .expect("Should read shorthand anonymous flow error fixture in logical body");
-
-    let mut lexer = Elements::init(&mut file_stream);
-    let mut parser = AstParser::new();
-    let ast = parser
-        .parse(&mut lexer)
-        .expect("Parser should parse shorthand flow error types in logical bodies");
-
-    match ast {
-        AstNode::Program { declarations } => {
-            assert!(declarations.iter().any(|node| {
-                matches!(
-                    node,
-                    AstNode::LogDecl { name, body, .. }
-                    if name == "outer"
-                        && body.iter().any(|stmt| matches!(
-                            stmt,
-                            AstNode::Return { value: Some(value), .. }
-                            if matches!(value.as_ref(), AstNode::AnonymousFun {
-                                error_type: Some(FolType::Named { name, .. }),
-                                body,
-                                ..
-                            } if name == "Failure" && !body.is_empty())
                         ))
                 )
             }));

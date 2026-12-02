@@ -63,7 +63,9 @@ fn generic_routine_calls_infer_identity_return_types() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -161,7 +163,9 @@ fn generic_routine_calls_infer_repeated_type_params_for_same_scalar_family() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -187,7 +191,9 @@ fn generic_routine_calls_infer_across_multiple_scalar_families() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -212,7 +218,9 @@ fn generic_routine_calls_typecheck_when_nested_inside_expressions() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -238,7 +246,9 @@ fn generic_receiver_routine_calls_typecheck_with_direct_method_sugar() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -260,7 +270,9 @@ fn explicit_generic_call_turbofish_substitutes_type_argument() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -354,7 +366,9 @@ fn generic_receiver_routine_call_binds_routine_generic_through_receiver() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -380,7 +394,9 @@ fn instantiated_generic_receiver_routines_typecheck_with_direct_method_sugar() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -402,7 +418,9 @@ fn generic_routine_calls_typecheck_with_matching_default_arguments() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -433,7 +451,9 @@ fn generic_routine_calls_typecheck_with_concrete_recoverable_error_types() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -462,7 +482,9 @@ fn generic_routine_calls_typecheck_across_optional_and_vec_signature_shapes() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -489,7 +511,9 @@ fn generic_routine_calls_keep_seq_signature_shapes_on_the_current_boundary() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int)),
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        ))),
         "Generic seq[T] parameters should accept real sequence arguments"
     );
 }
@@ -873,7 +897,9 @@ fn generic_routines_accept_standard_constraints_with_conforming_calls() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -959,7 +985,7 @@ fn imported_generic_routine_calls_keep_the_current_workspace_boundary_explicit()
         error.kind() == TypecheckErrorKind::Unsupported
             && error
                 .message()
-                .contains("requires workspace-aware typechecking in V1")
+                .contains("requires workspace-aware typechecking")
     }));
 }
 
@@ -996,7 +1022,7 @@ fn imported_generic_routine_calls_keep_underconstrained_cases_behind_the_same_wo
         error.kind() == TypecheckErrorKind::Unsupported
             && error
                 .message()
-                .contains("requires workspace-aware typechecking in V1")
+                .contains("requires workspace-aware typechecking")
     }));
 }
 
@@ -1051,7 +1077,9 @@ fn generic_receiver_routines_type_self_field_access_through_the_generic() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1086,7 +1114,9 @@ fn generic_type_templates_lower_before_later_source_units_instantiate_them() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1145,7 +1175,9 @@ fn constraint_required_routines_are_callable_on_constrained_generic_params() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1207,7 +1239,9 @@ fn generic_routine_calls_substitute_instantiated_named_return_types() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1254,7 +1288,9 @@ fn generic_routine_calls_infer_bindings_through_instantiated_record_arguments() 
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1282,7 +1318,9 @@ fn same_shaped_generic_receivers_dispatch_by_nominal_identity() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
 }
 
@@ -1311,7 +1349,9 @@ fn generic_standard_used_as_generic_parameter_constraint_substitutes_its_args() 
             .typed_node(drive)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int)),
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        ))),
         "constraint call `it.next()` should substitute Iterator[int] and type as int"
     );
 }
@@ -1346,7 +1386,7 @@ fn record_type_mismatch_messages_render_without_debug_formatting() {
     // P7 regression: named/structural types must render through the shared
     // renderer instead of leaking Rust `Debug` shapes such as
     // `Record { fields: {..} }`. Passing `Box[bol]` where `Box[int]` is expected
-    // produces a record-vs-record mismatch whose message must read cleanly.
+    // produces a mismatch between the named instantiations.
     let errors = typecheck_fixture_folder_errors(&[(
         "main.fol",
         "typ Box(T): rec = { value: T };\n\
@@ -1361,7 +1401,8 @@ fn record_type_mismatch_messages_render_without_debug_formatting() {
         errors.iter().any(|error| {
             let message = error.message();
             message.contains("expects")
-                && message.contains("rec {")
+                && message.contains("Box[int]")
+                && message.contains("Box[bol]")
                 && !message.contains("Record {")
                 && !message.contains("Declared {")
         }),
@@ -1405,6 +1446,120 @@ fn two_level_constrained_generic_forwarding_typechecks() {
             .typed_node(main)
             .and_then(|node| node.inferred_type)
             .and_then(|type_id| typed.type_table().get(type_id)),
-        Some(&CheckedType::Builtin(BuiltinType::Int))
+        Some(&CheckedType::Builtin(BuiltinType::Int(
+            fol_types::IntWidth::DEFAULT
+        )))
     );
+}
+
+// A bound joins with `+`, and the parts need not be the same kind: the declared
+// standard is resolved by symbol while the capability parts are compiler-owned.
+#[test]
+fn joined_bounds_mix_a_declared_standard_with_a_capability() {
+    let typed = typecheck_fixture_folder(&[(
+        "main.fol",
+        "std Shape: pro = {\n\
+             fun area(): flt;\n\
+         };\n\
+         typ Square()(Shape, copy): rec = { side: flt };\n\
+         fun (Square)area(): flt = {\n\
+             return self.side * self.side;\n\
+         };\n\
+         fun[] wide(T: Shape + copy)(item: T): bol = {\n\
+             return [cpy]item.area() > 1.0;\n\
+         };\n\
+         fun[] main(): int = {\n\
+             var unit: Square = { side = 2.0 };\n\
+             when(wide(unit)) {\n\
+                 case(true) { }\n\
+                 * { }\n\
+             };\n\
+             return 0;\n\
+         };\n",
+    )]);
+
+    assert!(typed
+        .typed_node(find_named_routine_syntax_id(&typed, "main"))
+        .is_some());
+}
+
+#[test]
+fn joined_bounds_still_require_the_declared_standard() {
+    let errors = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        "std Shape: pro = {\n\
+             fun area(): flt;\n\
+         };\n\
+         typ Square()(copy): rec = { side: flt };\n\
+         fun[] wide(T: Shape + copy)(item: T): bol = {\n\
+             return true;\n\
+         };\n\
+         fun[] main(): int = {\n\
+             var unit: Square = { side = 2.0 };\n\
+             when(wide(unit)) {\n\
+                 case(true) { }\n\
+                 * { }\n\
+             };\n\
+             return 0;\n\
+         };\n",
+    )]);
+
+    assert!(
+        errors
+            .iter()
+            .any(|error| error.message().contains("satisfy standard 'Shape'")),
+        "Expected the standard half of the bound to be checked, got: {errors:?}"
+    );
+}
+
+// `copy` has no structural default: a `T: copy` bound must not launder the
+// declaration that `[cpy]` demands directly.
+#[test]
+fn copy_bounds_require_the_declared_claim_at_call_sites() {
+    let errors = typecheck_fixture_folder_errors(&[(
+        "main.fol",
+        "typ Tally(): rec = { hits: int };\n\
+         fun[] keep(T: copy)(item: T): int = {\n\
+             var spare: T = [cpy]item;\n\
+             return 0;\n\
+         };\n\
+         fun[] main(): int = {\n\
+             var counted: Tally = { hits = 2 };\n\
+             return keep(counted);\n\
+         };\n",
+    )]);
+
+    assert!(
+        errors.iter().any(|error| {
+            error.message().contains("satisfy the 'copy' capability")
+                && error.message().contains("'(copy)' conformance header")
+        }),
+        "Expected a copy-claim diagnostic naming the fix, got: {errors:?}"
+    );
+}
+
+// The claim requirement must not reach past nominal aggregates: builtins carry
+// `copy` without declaring it, a declared record satisfies it, and a bound
+// generic forwards it to another bound generic.
+#[test]
+fn copy_bounds_still_admit_builtins_claims_and_forwarded_generics() {
+    let typed = typecheck_fixture_folder(&[(
+        "main.fol",
+        "typ Tally()(copy): rec = { hits: int };\n\
+         fun[] inner(T: copy)(item: T): int = {\n\
+             var spare: T = [cpy]item;\n\
+             return 0;\n\
+         };\n\
+         fun[] outer(T: copy)(item: T): int = {\n\
+             return inner([cpy]item);\n\
+         };\n\
+         fun[] main(): int = {\n\
+             var counted: Tally = { hits = 2 };\n\
+             return outer(7) + inner(counted);\n\
+         };\n",
+    )]);
+
+    assert!(typed
+        .typed_node(find_named_routine_syntax_id(&typed, "main"))
+        .is_some());
 }

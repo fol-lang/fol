@@ -1,0 +1,15 @@
+// expect: Q1003
+// A computed value reaches the head of a recursive rule, so every round
+// derives a new number and the fixpoint never arrives.
+
+con start: rel[int] = { 0 };
+
+log count(n: int) = {
+    start(n);
+    exi k: int, count(k) and n == k + 1;
+};
+
+pro[] main(): int = {
+    var yes: bol = count(3);
+    return 0;
+};

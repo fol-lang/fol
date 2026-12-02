@@ -1,4 +1,5 @@
 use fol_parser::ast::AstNode;
+use fol_types::{FloatWidth, IntWidth};
 use std::{
     cmp::Ordering,
     collections::{BTreeMap, BTreeSet},
@@ -12,10 +13,12 @@ pub struct CheckedTypeId(pub usize);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BuiltinType {
-    Int,
-    Float,
+    /// Integers keep the width and sign they were written with. `int` is
+    /// `Int(IntWidth::DEFAULT)`, which is `i64`.
+    Int(IntWidth),
+    Float(FloatWidth),
     Bool,
-    Char,
+    Char(fol_types::CharEncoding),
     Str,
     Never,
 }
@@ -23,16 +26,20 @@ pub enum BuiltinType {
 impl BuiltinType {
     pub fn as_str(&self) -> &'static str {
         match self {
-            Self::Int => "int",
-            Self::Float => "flt",
+            Self::Int(width) => width.fol_spelling(),
+            Self::Float(width) => width.fol_spelling(),
             Self::Bool => "bol",
-            Self::Char => "chr",
+            Self::Char(encoding) => encoding.fol_spelling(),
             Self::Str => "str",
             Self::Never => "never",
         }
     }
 
-    pub const ALL_NAMES: &[&str] = &["int", "flt", "bol", "chr", "str", "never"];
+    /// Every spelling that names a builtin scalar, including the sized ones.
+    pub const ALL_NAMES: &[&str] = &[
+        "int", "flt", "bol", "chr", "str", "never", "utf8", "utf16", "utf32", "i8", "i16", "i32",
+        "i64", "i128", "arch", "u8", "u16", "u32", "u64", "u128", "uarch", "f32", "f64",
+    ];
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -70,6 +77,8 @@ pub struct RoutineType {
     /// (V3_MEM section 5.3): its value may hold borrowed captures whose loans
     /// are tied to the caller-provided region.
     pub env_lifetime: bool,
+    /// True for a `pro` routine type: calling a value of it is an effect.
+    pub procedure: bool,
 }
 
 impl RoutineType {
@@ -100,6 +109,7 @@ impl PartialEq for RoutineType {
             && self.return_type == other.return_type
             && self.error_type == other.error_type
             && self.env_lifetime == other.env_lifetime
+            && self.procedure == other.procedure
     }
 }
 
@@ -124,6 +134,7 @@ impl Ord for RoutineType {
             self.return_type,
             self.error_type,
             self.env_lifetime,
+            self.procedure,
         )
             .cmp(&(
                 &other.generic_params,
@@ -136,6 +147,7 @@ impl Ord for RoutineType {
                 other.return_type,
                 other.error_type,
                 other.env_lifetime,
+                other.procedure,
             ))
     }
 }
@@ -152,6 +164,7 @@ impl Hash for RoutineType {
         self.return_type.hash(state);
         self.error_type.hash(state);
         self.env_lifetime.hash(state);
+        self.procedure.hash(state);
     }
 }
 
@@ -188,6 +201,10 @@ pub enum CheckedType {
         key_type: CheckedTypeId,
         value_type: CheckedTypeId,
     },
+    /// `rel[T1, ..., Tn]`: a finite set of tuples with ordered scalar columns.
+    Relation {
+        columns: Vec<CheckedTypeId>,
+    },
     Channel {
         element_type: CheckedTypeId,
     },
@@ -220,6 +237,29 @@ pub enum CheckedType {
         /// A `ptr[shared, sync, T]` uses an `Arc` and is thread-safe, so it may
         /// cross task boundaries; `Rc`-backed shared/weak pointers cannot.
         sync: bool,
+        /// A `ptr[raw, T]` or `ptr[raw, mut, T]`: a foreign address token
+        /// rather than a managed pointer. Section 4.8 keeps it non-owning.
+        raw: bool,
+        /// Whether the pointee may be written through. Constness is an ABI fact
+        /// a C caller cannot infer, so it is carried rather than defaulted.
+        ///
+        /// Nullability is *not* here: section 4.8 makes optional wrapping the
+        /// nullability marker, so `opt ptr[raw, T]` is the nullable form.
+        mutable: bool,
+    },
+    /// An opaque foreign resource: an address FOL owns and cannot look inside.
+    ///
+    /// Nominal by construction. The alias and domain together are the identity,
+    /// so a handle from one provider is a different type from one produced by
+    /// another and cannot reach the wrong destroy at all. That is the whole
+    /// mechanism behind section 12.4's "stable identity checked by the destroy
+    /// adapter" -- no runtime tag is needed, because the check is the type.
+    ForeignHandle {
+        alias: String,
+        domain: String,
+        /// Whether the domain owes a release. Only a released handle is
+        /// linear; a borrow-only domain's handle is a token FOL may drop.
+        released: bool,
     },
     Error {
         inner: Option<CheckedTypeId>,
@@ -267,6 +307,15 @@ impl TypeTable {
         id
     }
 
+    /// The id an already-interned type has, without interning it.
+    ///
+    /// Lowering needs this: it reads a written annotation back into a checked
+    /// id after type checking has finished, and interning there would add a
+    /// type nothing was checked against.
+    pub fn find(&self, ty: &CheckedType) -> Option<CheckedTypeId> {
+        self.canonical_ids.get(ty).copied()
+    }
+
     pub fn intern_builtin(&mut self, builtin: BuiltinType) -> CheckedTypeId {
         self.intern(CheckedType::Builtin(builtin))
     }
@@ -275,6 +324,9 @@ impl TypeTable {
     pub fn render_type(&self, type_id: CheckedTypeId) -> String {
         match self.get(type_id) {
             Some(CheckedType::Builtin(builtin)) => builtin.as_str().to_string(),
+            // Qualified, because the alias is half the identity: two providers
+            // may both call their resource `Connection`.
+            Some(CheckedType::ForeignHandle { alias, domain, .. }) => format!("{alias}::{domain}"),
             Some(CheckedType::Declared { name, args, .. }) => {
                 if args.is_empty() {
                     name.clone()
@@ -325,6 +377,7 @@ impl TypeTable {
                 shared,
                 weak,
                 sync,
+                ..
             }) => {
                 if *weak {
                     format!("ptr[weak, {}]", self.render_type(*target))
@@ -364,6 +417,14 @@ impl TypeTable {
                 self.render_type(*key_type),
                 self.render_type(*value_type)
             ),
+            Some(CheckedType::Relation { columns }) => format!(
+                "rel[{}]",
+                columns
+                    .iter()
+                    .map(|column| self.render_type(*column))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
             Some(CheckedType::Routine(routine)) => {
                 let params = routine
                     .params
@@ -375,9 +436,10 @@ impl TypeTable {
                     .return_type
                     .map(|r| self.render_type(r))
                     .unwrap_or_else(|| "void".to_string());
+                let kind = if routine.procedure { "pro" } else { "fun" };
                 match routine.error_type {
-                    Some(err) => format!("fun({params}): {returns} / {}", self.render_type(err)),
-                    None => format!("fun({params}): {returns}"),
+                    Some(err) => format!("{kind}({params}): {returns} / {}", self.render_type(err)),
+                    None => format!("{kind}({params}): {returns}"),
                 }
             }
             Some(CheckedType::Record { fields }) => {
@@ -414,8 +476,8 @@ mod tests {
     fn type_table_interns_builtin_types_canonically() {
         let mut table = TypeTable::new();
 
-        let first = table.intern_builtin(BuiltinType::Int);
-        let second = table.intern_builtin(BuiltinType::Int);
+        let first = table.intern_builtin(BuiltinType::Int(fol_types::IntWidth::DEFAULT));
+        let second = table.intern_builtin(BuiltinType::Int(fol_types::IntWidth::DEFAULT));
         let third = table.intern_builtin(BuiltinType::Str);
 
         assert_eq!(first, second);
@@ -423,7 +485,9 @@ mod tests {
         assert_eq!(table.len(), 2);
         assert_eq!(
             table.get(first),
-            Some(&CheckedType::Builtin(BuiltinType::Int))
+            Some(&CheckedType::Builtin(BuiltinType::Int(
+                fol_types::IntWidth::DEFAULT
+            )))
         );
         assert_eq!(
             table.get(third),
@@ -434,7 +498,7 @@ mod tests {
     #[test]
     fn type_table_canonicalizes_declared_and_structural_shapes() {
         let mut table = TypeTable::new();
-        let int_id = table.intern_builtin(BuiltinType::Int);
+        let int_id = table.intern_builtin(BuiltinType::Int(fol_types::IntWidth::DEFAULT));
         let declared = table.intern(CheckedType::Declared {
             symbol: SymbolId(4),
             name: "Point".to_string(),
@@ -460,6 +524,7 @@ mod tests {
             return_type: Some(declared),
             error_type: None,
             env_lifetime: false,
+            procedure: false,
         }));
 
         assert_eq!(record_first, record_second);
@@ -477,17 +542,35 @@ mod tests {
 
     #[test]
     fn builtin_type_as_str_matches_language_spelling() {
-        assert_eq!(BuiltinType::Int.as_str(), "int");
-        assert_eq!(BuiltinType::Float.as_str(), "flt");
+        assert_eq!(
+            BuiltinType::Int(fol_types::IntWidth::DEFAULT).as_str(),
+            "int"
+        );
+        assert_eq!(
+            BuiltinType::Float(fol_types::FloatWidth::DEFAULT).as_str(),
+            "flt"
+        );
         assert_eq!(BuiltinType::Bool.as_str(), "bol");
-        assert_eq!(BuiltinType::Char.as_str(), "chr");
+        assert_eq!(
+            BuiltinType::Char(fol_types::CharEncoding::DEFAULT).as_str(),
+            "chr"
+        );
+        assert_eq!(
+            BuiltinType::Char(fol_types::CharEncoding::Utf16).as_str(),
+            "utf16"
+        );
         assert_eq!(BuiltinType::Str.as_str(), "str");
         assert_eq!(BuiltinType::Never.as_str(), "never");
     }
 
     #[test]
     fn builtin_type_all_names_covers_every_variant() {
-        assert_eq!(BuiltinType::ALL_NAMES.len(), 6);
+        // Six unsized spellings, every sized integer and float, and the three
+        // character encodings.
+        assert_eq!(
+            BuiltinType::ALL_NAMES.len(),
+            6 + fol_types::IntWidth::ALL.len() + 2 + fol_types::CharEncoding::ALL.len()
+        );
         for name in BuiltinType::ALL_NAMES {
             assert!(!name.is_empty());
         }
@@ -496,7 +579,7 @@ mod tests {
     #[test]
     fn render_type_handles_builtins_and_containers() {
         let mut table = TypeTable::new();
-        let int_id = table.intern_builtin(BuiltinType::Int);
+        let int_id = table.intern_builtin(BuiltinType::Int(fol_types::IntWidth::DEFAULT));
         let str_id = table.intern_builtin(BuiltinType::Str);
         let opt_id = table.intern(CheckedType::Optional { inner: int_id });
         let vec_id = table.intern(CheckedType::Vector {
@@ -516,7 +599,7 @@ mod tests {
     #[test]
     fn render_type_handles_routines() {
         let mut table = TypeTable::new();
-        let int_id = table.intern_builtin(BuiltinType::Int);
+        let int_id = table.intern_builtin(BuiltinType::Int(fol_types::IntWidth::DEFAULT));
         let str_id = table.intern_builtin(BuiltinType::Str);
         let routine_id = table.intern(CheckedType::Routine(RoutineType {
             generic_params: Vec::new(),
@@ -529,7 +612,51 @@ mod tests {
             return_type: Some(int_id),
             error_type: None,
             env_lifetime: false,
+            procedure: false,
         }));
         assert_eq!(table.render_type(routine_id), "fun(int, str): int");
+    }
+}
+
+#[cfg(test)]
+mod raw_pointer_tests {
+    use super::{CheckedType, TypeTable};
+
+    /// `ptr[raw, T]` and `ptr[raw, mut, T]` are distinct types.
+    ///
+    /// Constness is an ABI fact a C caller cannot infer, so it is part of type
+    /// identity rather than a note somewhere.
+    #[test]
+    fn raw_and_raw_mut_are_distinct_types() {
+        let mut table = TypeTable::new();
+        let int = table.intern_builtin(crate::BuiltinType::Int(fol_types::IntWidth::DEFAULT));
+
+        let read_only = table.intern(CheckedType::Pointer {
+            target: int,
+            shared: false,
+            weak: false,
+            sync: false,
+            raw: true,
+            mutable: false,
+        });
+        let writable = table.intern(CheckedType::Pointer {
+            target: int,
+            shared: false,
+            weak: false,
+            sync: false,
+            raw: true,
+            mutable: true,
+        });
+        let managed = table.intern(CheckedType::Pointer {
+            target: int,
+            shared: false,
+            weak: false,
+            sync: false,
+            raw: false,
+            mutable: false,
+        });
+
+        assert_ne!(read_only, writable, "constness must change type identity");
+        assert_ne!(read_only, managed, "raw-ness must change type identity");
     }
 }

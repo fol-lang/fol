@@ -25,10 +25,12 @@
 /// - `R` — resolver (names/imports)
 /// - `T` — typechecker (types/capabilities)
 /// - `O` — ownership and borrowing
+/// - `Q` — logicals (rule sets and relations)
 /// - `L` — lowering (typed program -> IR)
 /// - `K` — package / build-graph model
 /// - `F` — frontend / build configuration
 /// - `B` — backend (code generation)
+/// - `V` — proofs (`fol-proof`, and ghost use in exec code)
 pub fn family_for_code(code: &str) -> (&'static str, &'static str) {
     // A launched program's own failing status is not a build problem, so it
     // does not inherit the `F` family line.
@@ -55,6 +57,10 @@ pub fn family_for_code(code: &str) -> (&'static str, &'static str) {
             "OWNERSHIP",
             "an ownership or borrowing violation — a value is not accessible in this state",
         ),
+        Some(b'Q') => (
+            "LOGIC",
+            "a rule-set problem — a `log` or `rel` would not terminate, is unsafe, or is outside Datalog",
+        ),
         Some(b'L') => (
             "LOWERING",
             "a lowering problem — a construct could not be turned into runnable IR",
@@ -70,6 +76,17 @@ pub fn family_for_code(code: &str) -> (&'static str, &'static str) {
         Some(b'B') => (
             "BACKEND",
             "a code-generation problem while emitting the program",
+        ),
+        // Reserved for the V4 C ABI boundary. The family exists so producers
+        // have somewhere to emit; individual codes are registered only when a
+        // real construction site exists, per plan/FINISHED/V4_PLAN.md M0.
+        Some(b'A') => (
+            "ABI",
+            "a C ABI boundary problem — a declaration could not be projected to C",
+        ),
+        Some(b'V') => (
+            "PROOF",
+            "a proof problem — a theorem or ghost declaration did not check",
         ),
         _ => ("ERROR", "a problem the compiler could not accept"),
     }
@@ -122,7 +139,54 @@ macro_rules! explanation {
 /// - `K10*` — `fol-package` (`PackageErrorKind`)
 /// - `K11*` — `fol-build` (`BuildEvaluationErrorKind`)
 /// - `F*`  — `fol-frontend` (`FrontendErrorKind`)
+/// - `A*`  — `fol-abi` (`AbiRejection`), the C ABI boundary
+/// - `V*`  — `fol-proof` (`ProofErrorKind`); V1001 is `fol-typecheck`
 static REGISTRY: &[Explanation] = &[
+    explanation!(
+        "A1001",
+        "type cannot cross the C boundary",
+        "A declaration selected for C export or import uses a type with no canonical C\n         projection.\n\n         The diagnostic names the exact nested field rather than the declaration alone: for a\n         record of a record of a `vec`, `Outer.middle.items` is what has to change, and\n         \"this type is not projectable\" is not actionable.\n\n         Common causes, each with its own reason in the message:\n         - an internal container (`str`, `vec`, `map`, `opt`, `seq`) with no explicit projection\n         - a generic declaration or an unsubstituted parameter; wrap it in a non-generic form\n         - an anonymous aggregate, which has no name to give the generated C type\n         - `i128`/`u128`, which have no portable C counterpart\n         - `arch`/`uarch`, which are target-dependent by construction\n         - a character encoding other than `utf32`\n         - a routine, protocol, closure, channel, eventual, mutex, or task object\n         - an aggregate that contains itself by value\n\n         Section 4.6 of plan/FINISHED/V4_PLAN.md is the full matrix of what does cross."
+    ),
+    explanation!(
+        "A1002",
+        "invalid external symbol",
+        "An ABI export names an external C symbol that cannot be used.\n\n         An external name is exact: it is never mangled and never inferred from the FOL path.\n         It must be a nonempty ASCII C identifier, must not be reserved in C, and must be unique\n         within the artifact's export set.\n\n         C reserves more than its keywords: any identifier containing a double underscore, and\n         any identifier beginning with an underscore followed by an uppercase letter, belongs to\n         the implementation in every scope. A symbol that collides with one is allowed to break\n         in a future toolchain release without that being a bug.\n\n         A duplicate is reported rather than resolved by order, because which definition a linker\n         picks is not what the author wrote down."
+    ),
+    explanation!(
+        "A1003",
+        "incomplete raw pointer contract",
+        "A raw pointer crossing the C boundary is missing a fact a C caller cannot infer.\n\n         A raw address token carries four separate contracts, and none has a safe default:\n         - mutability: whether the callee may write through it\n         - nullability: `ptr[raw, T]` is non-null; `opt ptr[raw, T]` is the nullable form\n         - ownership: whether the receiver must release it, or must not\n         - escape: whether it may be retained past the call\n\n         When ownership transfers, the paired destroy routine is part of the contract too.\n         Guessing any of these produces a signature that compiles and leaks, double-frees, or\n         reads freed memory at runtime.\n\n         Section 4.8 of plan/FINISHED/V4_PLAN.md specifies the model."
+    ),
+    explanation!(
+        "A1004",
+        "invalid C import annotation overlay",
+        "The annotation file attached to a C import could not be read.\n\n         C cannot say which of its declarations are callable from FOL, what a return code\n         means, or whether a function may unwind. The overlay states those facts explicitly,\n         so it is strict: it must open with `version = 1`, every table must be\n         `[routine.<symbol>]`, and every key must be one this schema defines.\n\n         An unrecognized key is refused rather than ignored. A key nobody reads is a promise\n         the author believes was made and the compiler never saw, which is the failure mode\n         the strictness exists to prevent.\n\n         A routine using the `status` convention must give all three of `status_ok`,\n         `status_error`, and `out`: a partial mapping cannot say whether a call succeeded.\n         An `infallible` routine must give none of them.\n\n         Section 4.13 of plan/FINISHED/V4_PLAN.md specifies the overlay."
+    ),
+    explanation!(
+        "A1005",
+        "rejected C error convention",
+        "A C import declares an error convention V4 refuses to approximate.\n\n         The supported vocabulary is exactly two entries:\n         - `infallible`: the call cannot fail, and its C result is the FOL result\n         - `status`: an integer status plus a typed out-parameter, with enumerated success\n           and failure codes\n\n         Ambient `errno`, a platform last-error slot, an undocumented sentinel return, a\n         foreign exception, and `longjmp` are rejected. None of them can be checked at the\n         call boundary: `errno` is only meaningful if the callee promises to set it and the\n         caller reads it before anything else runs, a sentinel is indistinguishable from a\n         valid value without the provider's documentation, and an unwind or `longjmp` across\n         the FOL frame is undefined rather than recoverable.\n\n         Guessing any of them produces a program that compiles and silently treats failures\n         as successes. M7 may add a null-sentinel mapping, but only together with the\n         complete pointer and ownership contract that makes it checkable.\n\n         Section 4.13 of plan/FINISHED/V4_PLAN.md specifies the supported subset."
+    ),
+    explanation!(
+        "A1006",
+        "C declaration is not importable",
+        "A C declaration cannot become a callable FOL routine, because its measured shape has\n         no FOL counterpart.\n\n         Unlike an export, an import does not get to choose its signature: the provider's\n         signature is measured with the provider's own compiler, and FOL either accepts it or\n         says so. There is no adapter that can make a 24-bit integer or a `long double` into\n         something FOL has.\n\n         Common causes:\n         - an integer width other than 8, 16, 32, or 64 bits\n         - a float width other than 32 or 64 bits, which is what `long double` usually is\n         - a packed or over-aligned scalar, whose layout is not its FOL counterpart's\n         - a variadic parameter list, which FOL has no checked call form for\n         - a calling convention other than C\n\n         The declaration may stay in the header. It simply does not become a FOL symbol, and\n         removing it from the annotation overlay's selection is the fix.\n\n         Section 4.13 of plan/FINISHED/V4_PLAN.md lists the supported header subset."
+    ),
+    explanation!(
+        "A1007",
+        "C import annotation disagrees with the header",
+        "The annotation overlay and the measured C declaration describe different things.\n\n         The overlay is written by hand and the signature is measured from the header, so the\n         two can drift. This diagnostic is where they are made to agree, before any call is\n         eligible.\n\n         Causes:\n         - the overlay selects a symbol the entry headers do not declare\n         - a status mapping names an out-parameter the signature does not have\n         - a status mapping is attached to a routine that returns no integer status\n         - the named out-parameter is not a pointer FOL may write through\n\n         A status mapping whose out-parameter is `const` is the subtle one: FOL supplies the\n         storage and reads the result back out of it, which it cannot do through a pointer the\n         provider promised not to write.\n\n         Section 4.13 of plan/FINISHED/V4_PLAN.md specifies the mapping."
+    ),
+    explanation!(
+        "A1008",
+        "imported effect exceeds the capability model",
+        "An imported C routine declares an effect its artifact's capability model does not\n         permit.\n\n         The models are not advisory. A `core` artifact has no allocator, and a `memo`\n         artifact has no host I/O; a C function that allocates or opens a file does not become\n         reachable from one by being foreign. Section 4.13's rule is that an import is checked\n         against `core`/`memo`/effective `std` with no implicit upgrade -- the model is not\n         widened to fit the declaration.\n\n         The effect comes from the annotation overlay's `effects` key, not from inspection:\n         FOL cannot see what a provider does, so the header author states it. An effect that\n         is understated is a bug in the overlay, and one that is overstated only costs\n         reachability.\n\n         Either move the call to an artifact with the capability, or -- if the provider really\n         does neither -- correct the overlay."
+    ),
+    explanation!(
+        "A1009",
+        "unusable C import manifest",
+        "The checked import manifest could not be read, or no longer describes the provider.\n\n         `fol tool bind c` runs the C pipeline once and writes what it accepted to a\n         `.folabi.json` file, so ordinary compilation reads a file instead of invoking a C\n         preprocessor. That file is evidence, not a cache: the build re-runs the pipeline and\n         compares.\n\n         A stale manifest is the common case, and it is a real one -- it means the source was\n         type-checked against a surface the provider no longer has. Re-run `fol tool bind c`\n         and check the regenerated file in.\n\n         The manifest also records a fingerprint of its own contents. Editing the file by hand\n         breaks that check by design: the generated document is derived from the header, the\n         overlay, and the measurement, and a hand edit is a claim none of those three made.\n\n         Section 4.13 of plan/FINISHED/V4_PLAN.md specifies the manifest."
+    ),
     explanation!(
         "O1001",
         "ownership violation",
@@ -151,7 +215,7 @@ static REGISTRY: &[Explanation] = &[
     explanation!(
         "O2001",
         "owner accessed while borrowed",
-        "A lexical borrow is still active, so the owner is inaccessible. Let the borrow scope end or return the borrower early with `!binding`."
+        "A lexical borrow is still active, so the owner is inaccessible. Let the borrow scope end or end the borrower early with `[end]binding`."
     ),
     explanation!(
         "O2002",
@@ -166,7 +230,7 @@ static REGISTRY: &[Explanation] = &[
     explanation!(
         "O2004",
         "returned borrow reused",
-        "The borrow was returned with `!binding`; the borrower is no longer accessible after give-back."
+        "The borrow was ended with `[end]binding`; the borrower is no longer accessible after that."
     ),
     explanation!(
         "O2005",
@@ -292,10 +356,14 @@ static REGISTRY: &[Explanation] = &[
         "A name matches more than one visible declaration, so the resolver cannot\n\
          pick a single meaning.\n\n\
          Why it happens:\n\
-         - two imported modules both export the same name\n\n\
+         - two imported modules both export the same name\n\
+         - or two declarations in ONE file differ only by case or underscores:\n\
+           name lookup folds both, so 'unitScale' and 'unit_scale' are one name\n\n\
          How to fix:\n\
          - qualify the reference to select the intended declaration\n\
-         - or rename/remove one of the conflicting imports"
+         - or rename/remove one of the conflicting imports\n\
+         - or rename one declaration so the two differ by more than case\n\
+           and underscores"
     ),
     explanation!(
         "R1006",
@@ -426,12 +494,172 @@ static REGISTRY: &[Explanation] = &[
          - check the book for the current supported surface"
     ),
     explanation!(
+        "T1008",
+        "effect inside a pure routine",
+        "A `fun` or a `log` performs an effect. Both are pure: the result depends only\n\
+         on the arguments, and nothing outside the routine changes. Only a `pro` may\n\
+         perform effects.\n\n\
+         The effects are:\n\
+         - hosted intrinsics that touch the terminal, clock, environment, processes,\n\
+           signals, filesystem, network, randomness, atomics, the last host error, or\n\
+           the call stack (`.echo`, `.read_file`, `.now_ms`, ...)\n\
+         - a call to a `pro` or to a C import, including every hosted `std` routine\n\
+           built on those intrinsics (`std::io::echo_int`, `std::fs::read_file`, ...),\n\
+           and a call through a `{pro (...): T}` routine value\n\
+         - spawn (`[>]`, `[spn]`), `| async`, and `| await`\n\
+         - channel endpoints (`c[tx]`, `c[rx]`), a send through a sender, `select`\n\
+         - `.lock()` and `.unlock()` on a mutex\n\
+         - pointer construction (`[ref]`), `[weak]`, `[upg]`, and `[drf]p = v`\n\
+         - a write to a global: assignment, a mutating container method, or a\n\
+           `[mut, bor]` loan of it\n\n\
+         Reading a global is not an effect. A `{fun (...): T}` routine value is pure,\n\
+         so calling one is not an effect either; a `pro` value only fits a\n\
+         `{pro (...): T}` slot.\n\n\
+         Failing:\n\
+         \x20   fun[] shout(value: int): int = { return .echo(value); };\n\n\
+         Fixed:\n\
+         \x20   pro[] shout(value: int): int = { return .echo(value); };\n\n\
+         How to fix:\n\
+         - declare the routine `pro`, and every `fun` that calls it, up to `main`\n\
+         - or move the effect out and pass its result in as an argument"
+    ),
+    explanation!(
         "T1099",
         "internal typecheck error",
         "The typechecker hit an internal invariant it did not expect. This\n\
          indicates a compiler bug rather than a problem in your code.\n\n\
          How to fix:\n\
          - please report it with a minimal program that reproduces the error"
+    ),
+    // ── Logicals (fol-typecheck :: logic_analysis) ─────────────────────
+    explanation!(
+        "Q1001",
+        "unsafe variable in a clause",
+        "A variable of a `log` clause is not bound by any positive relation goal\n\
+         in that clause. Every head column, every `exi` variable, and every\n\
+         variable inside a `not` goal, a comparison, or a `fun` call must be\n\
+         drawn from a fact base, so that the answers stay finite. An equality\n\
+         `x == expr` also binds `x` once everything in `expr` is bound.\n\n\
+         Failing:\n\
+         \x20   log child_of(p, c: str) = {\n\
+         \x20       parent(p, _);\n\
+         \x20   };\n\n\
+         Fixed:\n\
+         \x20   log child_of(p, c: str) = {\n\
+         \x20       parent(p, c);\n\
+         \x20   };\n\n\
+         How to fix:\n\
+         - add a positive goal that mentions the variable\n\
+         - or drop the variable: use `_` for a column whose value does not matter"
+    ),
+    explanation!(
+        "Q1002",
+        "negation inside a recursive component",
+        "A `not` goal reads a relation that depends, directly or through other\n\
+         rules, on the relation being defined. Such rules have no stratification:\n\
+         whether a tuple holds would depend on whether it holds. The diagnostic\n\
+         prints the cycle.\n\n\
+         Failing:\n\
+         \x20   log odd(a: str) = { people(a) and not even(a); };\n\
+         \x20   log even(a: str) = { people(a) and not odd(a); };\n\n\
+         Fixed:\n\
+         \x20   log odd(a: str) = { people(a) and not marked(a); };\n\
+         \x20   log even(a: str) = { people(a) and marked(a); };\n\n\
+         How to fix:\n\
+         - negate only relations computed strictly before this one\n\
+         - split the rule set so the negated relation no longer depends on it"
+    ),
+    explanation!(
+        "Q1003",
+        "computed value reaches a recursive head or goal",
+        "Inside a recursive component, a value computed by arithmetic or a `fun`\n\
+         call flows into the head or into an argument of a recursive goal. Each\n\
+         round could then derive a new value, and the fixpoint would never arrive.\n\
+         Non-recursive clauses may compute freely.\n\n\
+         Failing:\n\
+         \x20   log count(n: int) = {\n\
+         \x20       start(n);\n\
+         \x20       exi k: int, count(k) and n == k + 1;\n\
+         \x20   };\n\n\
+         Fixed:\n\
+         \x20   log count(n: int) = {\n\
+         \x20       start(n);\n\
+         \x20       exi k: int, count(k) and nums(n) and n == k + 1;\n\
+         \x20   };\n\n\
+         How to fix:\n\
+         - bind the computed value by a positive goal on a finite relation too\n\
+         - or move the computation into a non-recursive rule"
+    ),
+    explanation!(
+        "Q1004",
+        "relation parameter changed inside a recursive component",
+        "A recursive goal passes a relation argument other than the caller's own\n\
+         relation parameter at the same position. Relation parameters are fixed\n\
+         through a recursive component, so the engine evaluates the component once\n\
+         per distinct argument and a proof reads it as an inductive parameter.\n\n\
+         Failing:\n\
+         \x20   log walk(edges: rel[int, int]; flipped: rel[int, int]; a, b: int) = {\n\
+         \x20       edges(a, b);\n\
+         \x20       exi m: int, edges(a, m) and walk(flipped, edges, m, b);\n\
+         \x20   };\n\n\
+         Fixed:\n\
+         \x20   log walk(edges: rel[int, int]; flipped: rel[int, int]; a, b: int) = {\n\
+         \x20       edges(a, b);\n\
+         \x20       exi m: int, edges(a, m) and walk(edges, flipped, m, b);\n\
+         \x20   };\n\n\
+         How to fix:\n\
+         - pass every relation parameter through unchanged, in the same position\n\
+         - query a separate rule set when a different fact base is needed"
+    ),
+    explanation!(
+        "Q1005",
+        "goal arity mismatch",
+        "A relation goal or query passes a different number of arguments than the\n\
+         relation has columns (plus relation parameters, for a `log` that takes\n\
+         them).\n\n\
+         Failing:\n\
+         \x20   con parent: rel[str, str] = { { \"albert\", \"bob\" } };\n\
+         \x20   log has_child(a: str) = { parent(a); };\n\n\
+         Fixed:\n\
+         \x20   con parent: rel[str, str] = { { \"albert\", \"bob\" } };\n\
+         \x20   log has_child(a: str) = { parent(a, _); };\n\n\
+         How to fix:\n\
+         - pass one argument per column, `_` for a column that does not matter"
+    ),
+    explanation!(
+        "Q1006",
+        "relation column type is not ordered",
+        "A `rel[...]` column, a `log` column, or an `exi` variable has a type the\n\
+         engine cannot order. Joins and indexes need a total order, so columns are\n\
+         ordered scalars: the `int` family up to 64 bits and `i128`, `bol`,\n\
+         `chr`, and `str`. `flt` has no total order.\n\n\
+         Failing:\n\
+         \x20   con readings: rel[flt] = { 1.5, 2.5 };\n\n\
+         Fixed:\n\
+         \x20   con readings: rel[int] = { 15, 25 };\n\n\
+         How to fix:\n\
+         - store an ordered representation, such as a scaled integer or a string"
+    ),
+    explanation!(
+        "Q1007",
+        "construct outside the Datalog subset",
+        "An executable `log` is Datalog: goals, `and`, `or`, `not` over a goal or a\n\
+         comparison, `exi` binders, `_`, comparisons, integer arithmetic, and calls\n\
+         to pure `fun`s on scalars. `all`, `->`, and `<->` belong to `log[gho]` and\n\
+         theorems, `not` cannot wrap an `exi`, and other expressions (method\n\
+         calls, intrinsics, fields, containers) have no rule reading.\n\n\
+         Failing:\n\
+         \x20   log parent_of_everyone(a: str) = {\n\
+         \x20       all c: str, parent(a, c);\n\
+         \x20   };\n\n\
+         Fixed:\n\
+         \x20   log[gho] parent_of_everyone(a: str) = {\n\
+         \x20       all c: str, parent(a, c);\n\
+         \x20   };\n\n\
+         How to fix:\n\
+         - mark rules only proofs read `log[gho]`\n\
+         - write `not r(x, _)` instead of `not exi y: T, r(x, y)`\n\
+         - compute other values in a `fun` and call it from the clause"
     ),
     // ── Lowering (fol-lower :: LoweringErrorKind) ──────────────────────
     explanation!(
@@ -607,6 +835,95 @@ static REGISTRY: &[Explanation] = &[
            the program's answer, not a toolchain error\n\n\
          `fol code run` and `fol code test` exit with the program's own status."
     ),
+    // ── Native link plan (fol-build :: LinkPlanErrorKind) ──────────────
+    explanation!(
+        "F2001",
+        "artifact links itself",
+        "An artifact names itself as one of its own link inputs.\n\n\
+         How to fix:\n\
+         - remove the `artifact.link(...)` call that names the artifact itself"
+    ),
+    explanation!(
+        "F2002",
+        "link cycle",
+        "Artifacts link each other in a cycle, so no order can satisfy the linker.\n\n\
+         How to fix:\n\
+         - break the cycle by moving the shared part into its own library"
+    ),
+    explanation!(
+        "F2003",
+        "link input of the wrong kind",
+        "A link input is not something the linker can consume as declared: an\n\
+         executable, a directory, or a file whose bytes are another kind than\n\
+         the one it is declared as (an object file declared a static library).\n\n\
+         How to fix:\n\
+         - link against a static or shared library instead of an executable\n\
+         - point the provider at a file of the declared kind, or declare the\n\
+           kind the file is"
+    ),
+    explanation!(
+        "F2004",
+        "link input built for another target",
+        "A link input was built for a different target than the artifact that\n\
+         links it. The check reads the file's own header, so a C import\n\
+         provider archive of aarch64 objects is refused for an x86_64 build\n\
+         before the C pipeline or the linker runs.\n\n\
+         How to fix:\n\
+         - build the input for the same target, or select the matching provider"
+    ),
+    explanation!(
+        "F2005",
+        "link input in the wrong object format",
+        "A link input's object format (ELF, Mach-O, COFF) is not the target's.\n\n\
+         How to fix:\n\
+         - rebuild or replace the input with one built for the target"
+    ),
+    explanation!(
+        "F2006",
+        "link input cannot be found",
+        "A link input names an artifact the graph does not contain, a\n\
+         package-owned search path that is absolute or leaves its package, or a\n\
+         dependency role path -- the file a dependency exports as a provider --\n\
+         that is absolute, leaves the dependency (by `..` or through a\n\
+         symlink), or names no file.\n\n\
+         How to fix:\n\
+         - check the artifact name and keep search paths inside the package\n\
+         - export the provider from a path inside the dependency package"
+    ),
+    explanation!(
+        "F2007",
+        "two inputs provide the same library",
+        "Two link inputs provide the same library name, so which one the linker\n\
+         picks depends on their order.\n\n\
+         How to fix:\n\
+         - keep exactly one provider for each library name"
+    ),
+    explanation!(
+        "F2008",
+        "framework outside an Apple lane",
+        "An Apple framework was named for a target that is not a promoted Apple\n\
+         lane.\n\n\
+         How to fix:\n\
+         - link frameworks only from an Apple target"
+    ),
+    explanation!(
+        "F2009",
+        "import library outside a Windows lane",
+        "A Windows import library was named for a target that is not a promoted\n\
+         MSVC or MinGW lane.\n\n\
+         How to fix:\n\
+         - link import libraries only from a Windows target"
+    ),
+    explanation!(
+        "F2010",
+        "no provider for the selected target",
+        "A C import declares its provider for one target (`target = ...` on\n\
+         `add_c_import`), and the artifact is being built for another, so the\n\
+         import's routines have nothing to link against.\n\n\
+         How to fix:\n\
+         - build for the target the provider is declared for\n\
+         - or declare the import for the selected target"
+    ),
     explanation!(
         "F1099",
         "internal frontend error",
@@ -614,6 +931,151 @@ static REGISTRY: &[Explanation] = &[
          a tooling bug rather than a problem in your code.\n\n\
          How to fix:\n\
          - please report it with the command you ran"
+    ),
+    explanation!(
+        "V1001",
+        "ghost or proof declaration used by exec code",
+        "Exec code names a `thm`, or a `typ`, `fun`, or `log` marked `[gho]`. Those\n\
+         declarations exist only for proofs: they are erased before lowering, so the\n\
+         compiled program has nothing to call. Ghost code may call exec `fun`s, never\n\
+         the other way round.\n\n\
+         Failing:\n\
+         \x20   fun[gho] twice(n: nat): nat = n + n;\n\
+         \x20   pro[] main(): int = { return twice(2); };\n\n\
+         Fixed:\n\
+         \x20   fun[] twice(n: int): int = { return n + n; };\n\
+         \x20   pro[] main(): int = { return twice(2); };\n\n\
+         How to fix:\n\
+         - write an exec `fun` for the program and state its properties as theorems\n\
+         - or drop `[gho]` when the declaration is meant to run"
+    ),
+    explanation!(
+        "V1002",
+        "unsolved goals",
+        "The proof ended, or an arm block closed, while goals were still open. The\n\
+         diagnostic points at the block and prints every remaining goal in FOL syntax:\n\
+         the hypotheses, then `|-` and the proposition still to prove.\n\n\
+         Failing:\n\
+         \x20   thm and_intro(p, q: prp): p -> q -> p and q = prf { fix hp, hq; ctr; qed hp; };\n\n\
+         Fixed:\n\
+         \x20   thm and_intro(p, q: prp): p -> q -> p and q = prf { fix hp, hq; ctr; qed hp; qed hq; };\n\n\
+         How to fix:\n\
+         - add tactics for each printed goal, or run `fol tool proof goals FILE:LINE:COL`"
+    ),
+    explanation!(
+        "V1003",
+        "exec code cannot be reflected",
+        "A theorem names an exec routine the prover cannot read. Reflection turns a\n\
+         pure, terminating `fun` over `bol`, `int`, records, and `vec` into a logic\n\
+         definition with three outcomes: it returns, it reports, or it breaks. The\n\
+         message names the first construct that stops it: a `pro` or an effect, `flt`,\n\
+         an integer width other than 64, recursion, or a `loop` without a measure.\n\
+         The same code marks a theorem over an exec `log` or `con` relation the prover\n\
+         cannot read, because a clause calls a `fun` that is not reflectable.\n\n\
+         Failing:\n\
+         \x20   fun[] count(n: int): int = { var[mut] i: int = 0; loop(i < n) { i = i + 1; }; return i; };\n\
+         \x20   thm three: count(3) == 3 = prf { evl; };\n\n\
+         Fixed:\n\
+         \x20   fun[] count(n: int): int = { var[mut] i: int = 0; loop[dec = big::nat_abs(n - i)](i < n) { i = i + 1; }; return i; };\n\
+         \x20   thm three: count(3) == 3 = prf { evl; };\n\n\
+         How to fix:\n\
+         - give every loop a `[dec = m]` measure into `nat` that falls each iteration\n\
+         - write the recursion as a `loop`, or state the property over a `fun[gho]`"
+    ),
+    explanation!(
+        "V1004",
+        "a tactic failed",
+        "A tactic could not run on the goal in front of it: `rfl` on two sides that\n\
+         do not reduce to the same value, `qed` with a term of the wrong type, `app`\n\
+         with a lemma whose conclusion does not match, `cas` on something that is not\n\
+         an inductive value. The diagnostic points at the tactic and prints the goal\n\
+         it saw. A false theorem always ends here or in V1002: no tactic can prove it.\n\n\
+         Failing:\n\
+         \x20   thm wrong(n: nat): n + 1 == n = prf { rfl; };\n\n\
+         Fixed:\n\
+         \x20   thm right(n: nat): n + 1 == nat::succ(n) = prf { rfl; };\n\n\
+         How to fix:\n\
+         - read the printed goal; the statement may be false, or need `unf`, `rew`, or `ind`"
+    ),
+    explanation!(
+        "V1005",
+        "proof fuel exhausted",
+        "Elaboration, a tactic, or kernel reduction used up its fuel. Limits are counts\n\
+         of steps, never wall-clock time, so the same source gets the same verdict on\n\
+         every machine. Evaluating a large closed proposition with `evl`, or `lia` with\n\
+         many hypotheses, is the usual cause.\n\n\
+         Failing:\n\
+         \x20   thm[lim = 1] sum: 2 + 2 == 4 = prf { evl; };\n\n\
+         Fixed:\n\
+         \x20   thm sum: 2 + 2 == 4 = prf { evl; };\n\n\
+         How to fix:\n\
+         - raise this theorem's limit with `thm[lim = N]`, or split the proof with `hav`"
+    ),
+    explanation!(
+        "V1006",
+        "not a valid inductive definition",
+        "The kernel refused a `typ[gho]` or `log[gho]` declaration. A recursive\n\
+         occurrence must be strictly positive: the type being defined may not appear\n\
+         to the left of an arrow in a constructor field. Universe levels must also fit:\n\
+         a proposition-valued `log` cannot hold a large type.\n\n\
+         Failing:\n\
+         \x20   typ[gho] bad: ent = { con mk(f: {fun (x: bad): nat}); };\n\n\
+         Fixed:\n\
+         \x20   typ[gho] good: ent = { con mk(f: {fun (x: nat): good}); };\n\n\
+         How to fix:\n\
+         - move the recursive occurrence out of argument position"
+    ),
+    explanation!(
+        "V1007",
+        "ill-formed statement or definition",
+        "A theorem statement, ghost definition, or tactic argument does not elaborate:\n\
+         an unknown name, a type mismatch, a `fun[gho]` whose recursion is neither\n\
+         structural nor measured, or a construct with no proof model.\n\n\
+         Failing:\n\
+         \x20   thm t(n: nat): n == m = prf { rfl; };\n\n\
+         Fixed:\n\
+         \x20   thm t(n: nat): n == n = prf { rfl; };\n\n\
+         How to fix:\n\
+         - check the names and types the message points at"
+    ),
+    explanation!(
+        "V1008",
+        "a standard's law is not proven",
+        "A type claims a standard whose body states laws: `thm` members about the\n\
+         standard's routines and the conforming type, which a law calls `self`. Each\n\
+         law is a proof obligation of every conforming type. `thm (T)law` proves it\n\
+         for `T`, and the kernel checks that its statement is exactly the law with\n\
+         `self` and the standard's parameters instantiated; a law with a default\n\
+         proof is proved by it when `T` writes none. A law with neither is tried\n\
+         with `smp` over the type's routines it names and then with `lia` after\n\
+         unfolding them, and the message names what was tried. When two claimed\n\
+         standards share a law name, each is proved as `thm (T)S::law`.\n\n\
+         Failing:\n\
+         \x20   std pos: pro = { fun size(): int; thm nonneg: self.size() >= 0; };\n\
+         \x20   typ Cell()(pos): rec = { var v: int; };\n\
+         \x20   fun (Cell)size(): int = { return self.v; };\n\n\
+         Fixed:\n\
+         \x20   std pos: pro = { fun size(): int; thm nonneg: self.size() >= 0; };\n\
+         \x20   typ Cell()(pos): rec = { var v: int; };\n\
+         \x20   fun (Cell)size(): int = { if (self.v < 0) { return 0; } else {}; return self.v; };\n\
+         \x20   thm (Cell)nonneg: self.size() >= 0 = prf { unf size; lia; };\n\n\
+         How to fix:\n\
+         - prove the law for the type with `thm (T)law: ... = prf { ... };`\n\
+         - or give the law a default proof in the standard\n\
+         - qualify it as `thm (T)S::law` when another claimed standard shares its name"
+    ),
+    explanation!(
+        "V9001",
+        "the kernel rejected an elaborated term",
+        "The elaborator produced a declaration that the kernel refused. The kernel is\n\
+         the only trusted checker, so nothing false was accepted, but this is a bug in\n\
+         the elaborator or a tactic rather than in your proof.\n\n\
+         Failing:\n\
+         \x20   (no source reproduces this on purpose)\n\n\
+         Fixed:\n\
+         \x20   a different tactic script usually avoids the faulty path\n\n\
+         How to fix:\n\
+         - report it with the theorem and its proof"
     ),
 ];
 
@@ -627,6 +1089,22 @@ mod tests {
         assert_eq!(explanation.code, "T1003");
         assert_eq!(explanation.title, "incompatible types");
         assert!(explanation.body.contains("do not"));
+    }
+
+    #[test]
+    fn every_logic_code_explains_with_a_failing_and_a_fixed_example() {
+        for code in (1001..=1007).map(|number| format!("Q{number}")) {
+            let entry = explanation(&code).unwrap_or_else(|| panic!("{code} should be registered"));
+            assert!(
+                entry.body.contains("Failing:"),
+                "{code} needs a failing example"
+            );
+            assert!(
+                entry.body.contains("Fixed:"),
+                "{code} needs a fixed example"
+            );
+        }
+        assert!(explanation("T1009").is_none());
     }
 
     #[test]
@@ -751,6 +1229,40 @@ mod tests {
         assert_eq!(family_for_code("B1000").0, "BACKEND");
         assert_eq!(family_for_code("t1003").0, "TYPES");
         assert_eq!(family_for_code("Z9999").0, "ERROR");
+        assert_eq!(family_for_code("A1001").0, "ABI");
+        assert_eq!(family_for_code("a1001").0, "ABI");
+        assert_eq!(family_for_code("Q1002").0, "LOGIC");
+        assert_eq!(family_for_code("q1007").0, "LOGIC");
+    }
+
+    /// The ABI family now carries registered codes.
+    ///
+    /// M0 reserved the family and asserted the registry stayed empty of it,
+    /// because registering a code with no construction site documents a
+    /// diagnostic that cannot be produced. M4 gave each of these a producer in
+    /// `fol-abi`, so the guard becomes the opposite assertion.
+    #[test]
+    fn abi_codes_are_registered_with_construction_sites() {
+        assert_eq!(family_for_code("A1001").0, "ABI");
+        for code in [
+            "A1001", "A1002", "A1003", "A1004", "A1005", "A1006", "A1007", "A1008", "A1009",
+        ] {
+            let explanation =
+                explanation(code).unwrap_or_else(|| panic!("{code} should be registered"));
+            assert_eq!(explanation.code, code);
+            assert!(!explanation.title.is_empty());
+            // An explanation that only restates the title is not an
+            // explanation.
+            assert!(explanation.body.len() > explanation.title.len() * 4);
+        }
+        // Nothing beyond the codes with producers.
+        let registered: Vec<&str> = registered_codes()
+            .filter(|code| code.starts_with('A'))
+            .collect();
+        assert_eq!(
+            registered,
+            vec!["A1001", "A1002", "A1003", "A1004", "A1005", "A1006", "A1007", "A1008", "A1009"]
+        );
     }
 
     #[test]

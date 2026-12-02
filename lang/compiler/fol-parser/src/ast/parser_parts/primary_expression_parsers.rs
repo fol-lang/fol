@@ -23,7 +23,10 @@ impl AstParser {
     ) -> Result<AstNode, ParseError> {
         let mut fields = Vec::new();
         let mut closed = false;
-        for _ in 0..256 {
+        // Bounded to stop a runaway loop on malformed input, not to cap real
+        // data: a fixed array standing in for an emulator's RAM or a font table
+        // is legitimately thousands of elements long.
+        for _ in 0..65_536 {
             self.skip_ignorable(tokens)?;
             let token = tokens.curr(false)?;
             if matches!(token.key(), KEYWORD::Symbol(SYMBOL::CurlyC)) {
@@ -444,6 +447,14 @@ impl AstParser {
             return Ok(self.attach_leading_comments(operand, leading_comments));
         }
 
+        if matches!(
+            token.key(),
+            KEYWORD::Keyword(BUILDIN::All) | KEYWORD::Keyword(BUILDIN::Exi)
+        ) {
+            let node = self.parse_quantified(tokens)?;
+            return Ok(self.attach_leading_comments(node, leading_comments));
+        }
+
         let node = if matches!(
             token.key(),
             KEYWORD::Keyword(BUILDIN::If) | KEYWORD::Keyword(BUILDIN::When)
@@ -456,8 +467,6 @@ impl AstParser {
             self.parse_pipe_lambda_expr(tokens)?
         } else if matches!(token.key(), KEYWORD::Keyword(BUILDIN::Fun)) {
             self.parse_anonymous_fun_expr(tokens)?
-        } else if matches!(token.key(), KEYWORD::Keyword(BUILDIN::Log)) {
-            self.parse_anonymous_log_expr(tokens)?
         } else if matches!(token.key(), KEYWORD::Keyword(BUILDIN::Pro)) {
             self.parse_anonymous_pro_expr(tokens)?
         } else if matches!(token.key(), KEYWORD::Symbol(SYMBOL::CurlyO)) {
@@ -471,7 +480,7 @@ impl AstParser {
             self.parse_shorthand_anonymous_fun_expr(tokens)?
         } else if matches!(token.key(), KEYWORD::Symbol(SYMBOL::RoundO)) {
             let _ = tokens.bump();
-            let inner = self.parse_logical_expression(tokens)?;
+            let inner = self.parse_proposition(tokens)?;
             let inner = self.attach_trailing_comments(
                 inner,
                 self.collect_comments_before(tokens, |key| {
@@ -558,7 +567,10 @@ impl AstParser {
         }
 
         let mut elements = Vec::new();
-        for _ in 0..256 {
+        // Bounded to stop a runaway loop on malformed input, not to cap real
+        // data: a fixed array standing in for an emulator's RAM or a font table
+        // is legitimately thousands of elements long.
+        for _ in 0..65_536 {
             self.skip_layout(tokens)?;
             let pending_comments = self.collect_comment_nodes(tokens)?;
             let token = tokens.curr(false)?;

@@ -16,12 +16,16 @@ impl AstParser {
 
         self.skip_ignorable(tokens)?;
         let fun_token = tokens.curr(false)?;
-        if !matches!(fun_token.key(), KEYWORD::Keyword(BUILDIN::Fun)) {
-            return Err(ParseError::from_token(
-                &fun_token,
-                "Expected 'fun' in function type".to_string(),
-            ));
-        }
+        let procedure = match fun_token.key() {
+            KEYWORD::Keyword(BUILDIN::Fun) => false,
+            KEYWORD::Keyword(BUILDIN::Pro) => true,
+            _ => {
+                return Err(ParseError::from_token(
+                    &fun_token,
+                    "Expected 'fun' or 'pro' in routine type".to_string(),
+                ))
+            }
+        };
         let _ = tokens.bump();
 
         self.skip_ignorable(tokens)?;
@@ -83,6 +87,7 @@ impl AstParser {
                 params: params.into_iter().map(|param| param.param_type).collect(),
                 return_type: Box::new(return_type),
                 env_lifetime: None,
+                procedure,
             },
         ))
     }
@@ -482,6 +487,24 @@ impl AstParser {
                 && self.can_start_assignment(tokens)
             {
                 body.push(self.parse_invoke_stmt(tokens)?);
+                self.consume_required_semicolon(tokens)?;
+                continue;
+            }
+
+            // Last resort: a statement that is not a declaration, a call, an
+            // assignment or any other recognised form. Taking a single token
+            // here dropped whatever followed it -- `a + b;` kept `a`, skipped
+            // the `+`, and read `b` as a separate statement, silently. When an
+            // operator follows, parse the whole expression so nothing is lost.
+            //
+            // The lone-token path stays for everything else, and deliberately:
+            // it is what lets a half-typed line (`graph.` while the editor asks
+            // for completions) still produce a document to work with.
+            if ((AstParser::token_can_be_logical_name(&key) || key.is_literal())
+                && self.statement_continues_with_operator(tokens))
+                || AstParser::is_reserved_keyword(&key)
+            {
+                body.push(self.parse_logical_expression(tokens)?);
                 self.consume_required_semicolon(tokens)?;
                 continue;
             }

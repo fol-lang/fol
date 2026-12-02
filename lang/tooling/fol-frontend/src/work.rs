@@ -105,7 +105,7 @@ pub fn work_status(
         None
     };
     let package_store_root = select_package_store_root(config, workspace);
-    let git_store_root = package_store_root.join("git");
+    let git_store_root = crate::fetch::select_git_store_root(config, workspace);
 
     let mut summary = vec![
         format!("workspace-root={}", workspace.root.root.display()),

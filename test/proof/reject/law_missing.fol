@@ -1,0 +1,17 @@
+// expect: V1008
+// `Cell` claims `pos`, whose law `nonneg` has no default proof, and proves
+// nothing. `smp size` and `unf size; lia` are tried first, but the product
+// of two remainders is out of their reach: the obligation is unproven.
+
+std pos: pro = {
+    fun size(): int;
+    thm nonneg: self.size() >= 0;
+};
+
+typ Cell()(pos): rec = {
+    var v: int;
+};
+
+fun (Cell)size(): int = {
+    return (self.v % 2) * (self.v % 2);
+};

@@ -102,6 +102,21 @@ impl AstParser {
         tokens: &mut fol_lexer::lexer::stage3::Elements,
     ) -> Result<AstNode, ParseError> {
         let current = tokens.curr(false)?;
+        if Self::token_is_underscore(&current)
+            && matches!(
+                self.next_significant_key_from_window(tokens),
+                Some(
+                    KEYWORD::Symbol(SYMBOL::Comma)
+                        | KEYWORD::Symbol(SYMBOL::Semi)
+                        | KEYWORD::Symbol(SYMBOL::RoundC)
+                )
+            )
+        {
+            let _ = tokens.bump();
+            return Ok(AstNode::Wildcard {
+                syntax_id: self.record_syntax_origin(&current),
+            });
+        }
         if current.con().trim() == "..." {
             let _ = tokens.bump();
             self.skip_layout(tokens)?;

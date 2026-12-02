@@ -1,0 +1,14 @@
+[package]
+name = "fol-logic"
+version.workspace = true
+authors = ["Trim Bresilla <trim.bresilla@gmail.com>"]
+edition = "2021"
+description = "The checked Datalog rule IR behind FOL logicals: analyses, clause plans, reference and semi-naive evaluators, derivations"
+
+[lib]
+name = "fol_logic"
+path = "src/lib.rs"
+
+# Dependency-free: the front end lowers into this IR, and both the runtime
+# engine lowering and the proof bridge read it back.
+[dependencies]

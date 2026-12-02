@@ -73,6 +73,7 @@ pub struct BuildOptionArgs {
     pub build_optimize: Option<String>,
     pub build_options: Vec<String>,
     pub define: Vec<String>,
+    pub sanitize: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -105,6 +106,8 @@ pub struct BuildCommand {
     pub step: BuildStepArgs,
     pub locked: bool,
     pub keep_build_dir: bool,
+    /// `--recheck`: ignore cached proof verdicts.
+    pub recheck: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -139,6 +142,8 @@ pub struct CheckCommand {
     pub options: BuildOptionArgs,
     pub step: BuildStepArgs,
     pub locked: bool,
+    /// `--recheck`: ignore cached proof verdicts.
+    pub recheck: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,6 +274,140 @@ pub enum ToolSubcommand {
     Tree(TreeCommand),
     Clean(UnitCommand),
     Completion(CompletionCommand),
+    Bind(Box<BindCommand>),
+    Abi(AbiCommand),
+    Proof(ProofCommand),
+}
+
+/// `fol tool proof axioms|show|goals`: queries over the checked proofs of the
+/// workspace at the working directory.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProofCommand {
+    pub output: FrontendOutputArgs,
+    pub command: ProofSubcommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProofSubcommand {
+    /// Every axiom the theorems named `path` depend on.
+    Axioms { path: String },
+    /// The reflected definition of the exec routine named `path`.
+    Show { path: String },
+    /// The goals before the tactic at a source position.
+    Goals {
+        file: String,
+        line: usize,
+        column: usize,
+    },
+}
+
+/// `fol tool bind c` and any future language lane.
+///
+/// Spelled as a subcommand rather than a `--language` flag because section
+/// 4.13 makes the C lane deliberately C-specific: another language would need
+/// its own options, not a different value for one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BindSubcommand {
+    C(BindCCommand),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BindCommand {
+    pub output: FrontendOutputArgs,
+    pub command: BindSubcommand,
+}
+
+/// Every fact the checked C pipeline needs, stated explicitly.
+///
+/// Nothing here is discovered from the environment: section 4.13 disables
+/// ambient target, `CPATH`, SDK, compiler, and sysroot discovery in
+/// reproducible mode, and this command is the reproducible mode.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BindCCommand {
+    pub alias: String,
+    pub target: Option<String>,
+    pub header: String,
+    pub provider: String,
+    pub provider_kind: String,
+    pub annotations: Option<String>,
+    pub out: String,
+    /// The capability model the import is checked against.
+    pub fol_model: Option<String>,
+    /// Quoted-include roots, repeatable. Must resolve inside the package.
+    pub include_roots: Vec<String>,
+    /// Angled-include roots, repeatable. May live outside the package.
+    pub system_include_roots: Vec<String>,
+    /// `NAME` or `NAME=VALUE`, repeatable, in the order written.
+    pub defines: Vec<String>,
+    /// Ask the C compiler for its own include roots and predefined macros.
+    ///
+    /// Off by default because §4.13 disables ambient discovery: the search
+    /// inputs are what the author wrote. This does not weaken that -- what the
+    /// compiler reports is expanded into explicit roots and defines before the
+    /// scan sees it, so the manifest records every one and the fingerprint
+    /// covers them. Two machines whose compilers disagree get *different
+    /// fingerprints*, visibly, rather than the same one over different headers.
+    ///
+    /// It exists because real system headers cannot be read without it:
+    /// `stdint.h` is written against `__INT8_TYPE__` and the rest of the
+    /// compiler's ~400 predefines, and nothing else supplies them.
+    pub host_system_headers: bool,
+    /// An external sysroot the provider was built against.
+    pub sysroot: Option<String>,
+    /// The C standard the header is read as. `None` means c17.
+    pub dialect: Option<String>,
+    /// Library search roots, repeatable. May live outside the package.
+    pub library_paths: Vec<String>,
+    /// Exact paths to libraries the provider itself needs.
+    pub provider_dependencies: Vec<String>,
+}
+
+/// `fol tool abi inspect` and `fol tool abi check`.
+///
+/// Both read written manifests and nothing else. Neither compiles, so neither
+/// takes a package root: an installed prefix or a release archive is exactly
+/// where these are useful, and requiring a source tree would make them useless
+/// there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AbiSubcommand {
+    Inspect(AbiInspectCommand),
+    Check(AbiCheckCommand),
+    Package(AbiPackageCommand),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AbiCommand {
+    pub output: FrontendOutputArgs,
+    pub command: AbiSubcommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AbiInspectCommand {
+    /// The manifest to read.
+    pub manifest: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AbiCheckCommand {
+    /// The checked-in baseline.
+    pub baseline: String,
+    /// The manifest just produced.
+    pub candidate: String,
+    /// Accept a breaking change because the major version was incremented on
+    /// purpose. Spelled as a flag so the acceptance is in the command that ran,
+    /// not in a file someone edited.
+    pub allow_breaking: bool,
+}
+
+/// `fol tool abi package`: an installed prefix becomes a release archive.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct AbiPackageCommand {
+    /// The installed prefix to publish.
+    pub prefix: String,
+    /// The archive to write.
+    pub out: String,
+    /// A license file to carry into the archive root.
+    pub license: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

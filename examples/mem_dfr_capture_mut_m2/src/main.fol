@@ -4,7 +4,7 @@
 
 use std: pkg = {"std"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var[mut] total: int = 5;
     {
         dfr[total[mut, bor]] { total = total + 37; };

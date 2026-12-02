@@ -1,0 +1,151 @@
+// Proven logicals: `fol code check` mounts this package's checked rule
+// program in the prover. A `con` relation is decidable membership in its
+// tuples, a `log` is an inductive predicate whose clauses are its
+// constructors, and a relation parameter is an inductive parameter, so a rule
+// property holds for every fact base. `evl` decides a ground query: the
+// Datalog engine proposes a derivation or a closed-world refutation, and the
+// kernel checks the term built from it.
+
+// A family tree: facts, a join, recursion, and negation.
+
+con parent: rel[str, str] = {
+    { "abe", "homer" },
+    { "mona", "homer" },
+    { "homer", "bart" },
+    { "homer", "lisa" },
+    { "homer", "maggie" },
+};
+
+con person: rel[str] = { "abe", "mona", "homer", "bart", "lisa", "maggie" };
+
+log grandparent(g, c: str) = {
+    via => exi p: str, parent(g, p) and parent(p, c);
+};
+
+log ancestor(a, d: str) = {
+    direct => parent(a, d);
+    step => exi m: str, parent(a, m) and ancestor(m, d);
+};
+
+log childless(p: str) = {
+    person(p) and not parent(p, _);
+};
+
+thm abe_bart: grandparent("abe", "bart") = prf { evl; };
+
+thm not_bart_abe: not grandparent("bart", "abe") = prf { evl; };
+
+thm mona_maggie: ancestor("mona", "maggie") = prf { evl; };
+
+thm not_lisa_homer: not ancestor("lisa", "homer") = prf { evl; };
+
+thm lisa_childless: childless("lisa") = prf { evl; };
+
+thm homer_has_children: not childless("homer") = prf { evl; };
+
+// Rule properties over a relation parameter hold for every fact base.
+
+log reach(edges: rel[int, int]; a, b: int) = {
+    base => edges(a, b);
+    step => exi m: int, edges(a, m) and reach(edges, m, b);
+};
+
+thm reach_edge(edges: rel[int, int]; a, b: big): edges(a, b) -> reach(edges, a, b) = prf {
+    fix e;
+    app reach::base;
+    qed e;
+};
+
+thm reach_trans(edges: rel[int, int]; a, b, c: big):
+    reach(edges, a, b) -> reach(edges, b, c) -> reach(edges, a, c) = prf {
+    fix h1, h2;
+    ind h1 {
+        is base(x, y, e) -> { qed reach::step(x, c, y, e, h2); };
+        is step(x, y, m, e, r, ih) -> { qed reach::step(x, c, m, e, ih(h2)); };
+    };
+};
+
+con road: rel[int, int] = { { 1, 2 }, { 2, 3 }, { 3, 4 }, { 5, 6 } };
+
+thm one_to_four: reach(road, 1, 4) = prf { evl; };
+
+thm not_four_to_one: not reach(road, 4, 1) = prf { evl; };
+
+thm not_one_to_six: not reach(road, 1, 6) = prf { evl; };
+
+log dating(likes: rel[str, str]; a, b: str) = {
+    duo => likes(a, b) and likes(b, a);
+};
+
+thm dating_sym(likes: rel[str, str]; a, b: str):
+    dating(likes, a, b) -> dating(likes, b, a) = prf {
+    fix h;
+    cas h { is duo(ab, ba) -> { ctr; qed ba; qed ab; }; };
+};
+
+log lonely(people: rel[str]; likes: rel[str, str]; a: str) = {
+    people(a) and not likes(a, _);
+};
+
+thm lonely_is_person(people: rel[str]; likes: rel[str, str]; a: str):
+    lonely(people, likes, a) -> people(a) = prf {
+    fix h;
+    cas h { is c0(p, n) -> { qed p; }; };
+};
+
+con likes: rel[str, str] = { { "bart", "lisa" }, { "lisa", "bart" }, { "homer", "bart" } };
+
+thm bart_lisa: dating(likes, "bart", "lisa") = prf { evl; };
+
+thm not_homer_bart: not dating(likes, "homer", "bart") = prf { evl; };
+
+thm maggie_lonely: lonely(person, likes, "maggie") = prf { evl; };
+
+thm not_lisa_lonely: not lonely(person, likes, "lisa") = prf { evl; };
+
+// A clause that calls exec code: `double` is reflected from the lowered
+// routine the backend compiles, so the relation and the routine share one
+// model, breaks included.
+
+fun[exp] double(n: int): int = {
+    return n * 2;
+};
+
+con sizes: rel[int] = { 1, 2, 3 };
+
+log doubled(n, m: int) = {
+    sizes(n) and m == double(n);
+};
+
+thm three_six: doubled(3, 6) = prf { evl; };
+
+thm not_three_seven: not doubled(3, 7) = prf { evl; };
+
+thm doubled_size(n, m: big): doubled(n, m) -> sizes(n) = prf {
+    fix h;
+    cas h { is c0(s, d) -> { qed s; }; };
+};
+
+thm double_breaks: .brk(double(4611686018427387904)) = prf { evl; };
+
+pro[] main(): int = {
+    var[mut] failures: int = 0;
+    if (grandparent("abe", "bart")) {
+    } else {
+        failures = failures + 1;
+    };
+    if (reach(road, 4, 1)) {
+        failures = failures + 1;
+    } else {
+    };
+    var kids: set[str] = parent("homer", _);
+    if (.len(kids) == 3) {
+    } else {
+        failures = failures + 1;
+    };
+    var alone: set[str] = lonely(person, likes, _);
+    var twins: set[int] = doubled(2, _);
+    .echo(.len(alone));
+    .echo(.len(twins));
+    return failures;
+};

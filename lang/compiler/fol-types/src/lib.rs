@@ -2,11 +2,18 @@
 
 #[macro_use]
 pub mod r#mod;
+pub mod rust_ident;
+pub mod scalar;
 pub mod target;
 
 // Basic types
 pub use r#mod::*;
-pub use target::{ResolveTargetError, ResolvedTarget};
+pub use scalar::{CharEncoding, FloatWidth, IntWidth};
+pub use target::{
+    Endianness, ObjectFormat, ResolveTargetError, ResolvedTarget, TargetArch, TargetBoard,
+    TargetEnv, TargetExecution, TargetFacts, TargetNaming, TargetOs, TargetTier, TargetVendor,
+    TARGETS,
+};
 
 pub fn canonical_identifier_key(name: &str) -> String {
     name.chars()

@@ -27,7 +27,11 @@ pub fn lower_alias_declarations(
             continue;
         }
         let source_unit_id = SourceUnitId(source_unit_index);
-        for item in &source_unit.items {
+        for item in source_unit
+            .items
+            .iter()
+            .filter(|item| !item.node.is_erased_declaration())
+        {
             let AstNode::AliasDecl { name, .. } = &item.node else {
                 continue;
             };
@@ -73,11 +77,98 @@ pub fn lower_alias_declarations(
     }
 }
 
+/// Give every mounted C record a FOL declaration to be emitted from.
+///
+/// An imported record has no AST to walk, so the loop below never sees it, and
+/// without a declaration the backend has no struct to render for a type it is
+/// asked to name.
+///
+/// The fields are put back into C's declaration order here, and that order is
+/// load-bearing: the backend emits this struct `repr(C)`, so the offsets it
+/// gets are the ones C gave the record. The checked type cannot supply the
+/// order -- it keys its fields by name -- which is why the resolver carries it
+/// down from the header.
+fn lower_foreign_record_declarations(
+    typed_package: &fol_typecheck::TypedPackage,
+    lowered_package: &mut LoweredPackage,
+) {
+    let bindings: Vec<(SymbolId, String, Vec<String>)> = typed_package
+        .program
+        .resolved()
+        .foreign_records()
+        .map(|(symbol_id, binding)| (symbol_id, binding.name.clone(), binding.field_order.clone()))
+        .collect();
+    for (symbol_id, name, field_order) in bindings {
+        let Some(runtime_type) =
+            declared_node_runtime_type(typed_package, lowered_package, symbol_id)
+        else {
+            continue;
+        };
+        let Some(CheckedType::Record { fields }) = typed_package
+            .program
+            .typed_symbol(symbol_id)
+            .and_then(|typed_symbol| typed_symbol.declared_type)
+            .and_then(|checked| typed_package.program.type_table().get(checked))
+            .cloned()
+        else {
+            continue;
+        };
+        // In C's declaration order, which is what decides the offsets. The
+        // checked type keys its fields by name, so the order is restored from
+        // the binding rather than read off the map; a field the order does not
+        // mention keeps its map position at the end, so a mismatch degrades to
+        // the old behaviour instead of dropping a field.
+        let mut ordered: Vec<(String, fol_typecheck::CheckedTypeId)> = fields.into_iter().collect();
+        ordered.sort_by_key(|(name, _)| {
+            field_order
+                .iter()
+                .position(|declared| declared == name)
+                .unwrap_or(usize::MAX)
+        });
+        let mut lowered_fields = Vec::new();
+        let mut complete = true;
+        for (field_name, field_type) in ordered {
+            match lowered_package.checked_type_map.get(&field_type).copied() {
+                Some(type_id) => lowered_fields.push(LoweredFieldLayout {
+                    name: field_name,
+                    type_id,
+                }),
+                None => {
+                    complete = false;
+                    break;
+                }
+            }
+        }
+        if !complete {
+            continue;
+        }
+        let source_unit_id = typed_package
+            .program
+            .resolved()
+            .symbol(symbol_id)
+            .map(|symbol| SourceUnitId(symbol.source_unit.0))
+            .unwrap_or(SourceUnitId(0));
+        lowered_package.type_decls.insert(
+            symbol_id,
+            LoweredTypeDecl {
+                symbol_id,
+                source_unit_id,
+                name,
+                runtime_type,
+                kind: LoweredTypeDeclKind::Record {
+                    fields: lowered_fields,
+                },
+            },
+        );
+    }
+}
+
 pub fn lower_record_declarations(
     typed_package: &fol_typecheck::TypedPackage,
     lowered_package: &mut LoweredPackage,
 ) -> LoweringResult<()> {
     let mut errors = Vec::new();
+    lower_foreign_record_declarations(typed_package, lowered_package);
 
     for (source_unit_index, source_unit) in typed_package
         .program
@@ -91,7 +182,11 @@ pub fn lower_record_declarations(
             continue;
         }
         let source_unit_id = SourceUnitId(source_unit_index);
-        for item in &source_unit.items {
+        for item in source_unit
+            .items
+            .iter()
+            .filter(|item| !item.node.is_erased_declaration())
+        {
             let AstNode::TypeDecl {
                 name,
                 type_def: TypeDefinition::Record { .. },
@@ -109,6 +204,13 @@ pub fn lower_record_declarations(
             ) {
                 Some(symbol_id) => {
                     if symbol_has_generic_params(&typed_package.program, symbol_id) {
+                        lower_generic_record_decl(
+                            typed_package,
+                            lowered_package,
+                            symbol_id,
+                            source_unit_id,
+                            name,
+                        );
                         continue;
                     }
                     match lower_record_decl(
@@ -157,7 +259,11 @@ pub fn lower_entry_declarations(
             continue;
         }
         let source_unit_id = SourceUnitId(source_unit_index);
-        for item in &source_unit.items {
+        for item in source_unit
+            .items
+            .iter()
+            .filter(|item| !item.node.is_erased_declaration())
+        {
             let AstNode::TypeDecl {
                 name,
                 type_def: TypeDefinition::Entry { .. },
@@ -303,7 +409,11 @@ pub fn lower_global_declarations(
             continue;
         }
         let source_unit_id = SourceUnitId(source_unit_index);
-        for item in &source_unit.items {
+        for item in source_unit
+            .items
+            .iter()
+            .filter(|item| !item.node.is_erased_declaration())
+        {
             let (name, kind, mutable, value) = match &item.node {
                 // `con` parses to a VarDecl carrying the Immutable option; a
                 // constant global must not classify (and render) as mutable.
@@ -393,6 +503,31 @@ pub(super) fn lower_symbol_signature(
         })
 }
 
+/// The lowered id of a type symbol's own `Declared` node, when the program
+/// interned one.
+///
+/// A generic declaration has several (`Box[int]`, `Box[str]`); those belong to
+/// their instantiations, so only an argument-free node identifies the
+/// declaration itself.
+fn declared_node_runtime_type(
+    typed_package: &fol_typecheck::TypedPackage,
+    lowered_package: &LoweredPackage,
+    symbol_id: SymbolId,
+) -> Option<crate::LoweredTypeId> {
+    let table = typed_package.program.type_table();
+    (0..table.len()).find_map(|raw| {
+        let checked_id = fol_typecheck::CheckedTypeId(raw);
+        match table.get(checked_id) {
+            Some(CheckedType::Declared { symbol, args, .. })
+                if *symbol == symbol_id && args.is_empty() =>
+            {
+                lowered_package.checked_type_map.get(&checked_id).copied()
+            }
+            _ => None,
+        }
+    })
+}
+
 fn lower_record_decl(
     typed_package: &fol_typecheck::TypedPackage,
     lowered_package: &LoweredPackage,
@@ -413,10 +548,16 @@ fn lower_record_decl(
                 ),
             )
         })?;
-    let runtime_type = lowered_package
-        .checked_type_map
-        .get(&checked_type)
-        .copied()
+    // Look the runtime type up through this symbol's own `Declared` node rather
+    // than through the bare record it resolves to. Records intern structurally,
+    // so two declarations with the same field list share one record id; only
+    // the `Declared` node carries which declaration this is, and lowering
+    // stamps that name onto the interned type. Resolving the decl from the bare
+    // record would give it the structural id while every *use* resolves to the
+    // nominal one, and the backend would then find no declaration for the type
+    // it was asked to render.
+    let runtime_type = declared_node_runtime_type(typed_package, lowered_package, symbol_id)
+        .or_else(|| lowered_package.checked_type_map.get(&checked_type).copied())
         .ok_or_else(|| {
             LoweringError::with_kind(
                 LoweringErrorKind::InvalidInput,
@@ -449,8 +590,23 @@ fn lower_record_decl(
             ),
         ));
     };
+    // Source declaration order decides every C struct offset, so the ordered
+    // layout wins over the checked map. `CheckedType::Record` stores a
+    // `BTreeMap`, and iterating it emitted fields alphabetically -- a record
+    // declared `{zulu, alpha, mike}` lowered as `{alpha, mike, zulu}`.
+    let declared_order: Vec<(String, fol_typecheck::CheckedTypeId)> = typed_package
+        .program
+        .record_layout(checked_type)
+        .map(|layout| {
+            layout
+                .iter()
+                .map(|field| (field.name.clone(), field.type_id))
+                .collect()
+        })
+        .unwrap_or_else(|| fields.clone().into_iter().collect());
+
     let mut lowered_fields = Vec::new();
-    for (field_name, field_type) in fields {
+    for (field_name, field_type) in declared_order {
         let lowered_field_type = lowered_package
             .checked_type_map
             .get(&field_type)
@@ -511,7 +667,7 @@ fn synthesize_structural_type_decl(
         }
         CheckedType::Entry { variants } => {
             let mut lowered_variants = Vec::new();
-            for (variant_name, variant_type) in variants {
+            for (index, (variant_name, variant_type)) in variants.into_iter().enumerate() {
                 let lowered_variant_type = match variant_type {
                     Some(variant_type) => Some(
                         lowered_package
@@ -524,6 +680,11 @@ fn synthesize_structural_type_decl(
                 lowered_variants.push(LoweredVariantLayout {
                     name: variant_name,
                     payload_type: lowered_variant_type,
+                    // A structural entry has no declaration to read an explicit
+                    // tag from, and the ABI rejects anonymous aggregates, so it
+                    // never reaches a manifest.
+                    discriminant: index as i64,
+                    explicit: false,
                 });
             }
             Some(LoweredTypeDecl {
@@ -542,6 +703,37 @@ fn synthesize_structural_type_decl(
 
 fn synthetic_type_decl_symbol_id(runtime_type: crate::LoweredTypeId) -> SymbolId {
     SymbolId(usize::MAX - runtime_type.0)
+}
+
+/// Records a generic record declaration over its generic parameters, for the
+/// prover; a declaration whose layout does not lower is left out.
+fn lower_generic_record_decl(
+    typed_package: &fol_typecheck::TypedPackage,
+    lowered_package: &mut LoweredPackage,
+    symbol_id: SymbolId,
+    source_unit_id: SourceUnitId,
+    name: &str,
+) {
+    let Ok(decl) = lower_record_decl(
+        typed_package,
+        lowered_package,
+        symbol_id,
+        source_unit_id,
+        name,
+    ) else {
+        return;
+    };
+    let program = &typed_package.program;
+    let generics = program
+        .typed_symbol(symbol_id)
+        .map(|typed_symbol| typed_symbol.generic_params.clone())
+        .unwrap_or_default()
+        .into_iter()
+        .filter_map(|generic| program.resolved().symbol(generic).map(|s| s.name.clone()))
+        .collect();
+    lowered_package
+        .generic_types
+        .insert(symbol_id, crate::LoweredGenericType { decl, generics });
 }
 
 fn symbol_has_generic_params(program: &fol_typecheck::TypedProgram, symbol_id: SymbolId) -> bool {
@@ -580,7 +772,10 @@ fn checked_type_contains_generic_parameter(
                 kind: fol_typecheck::DeclaredTypeKind::GenericParameter,
                 ..
             } => true,
-            CheckedType::Builtin(_) => false,
+            // An opaque handle has no generic parameter inside it.
+            CheckedType::ForeignHandle { .. }
+            | CheckedType::Relation { .. }
+            | CheckedType::Builtin(_) => false,
             // A generic INSTANTIATION (`Box[int]`, args non-empty) is generic iff
             // one of its concrete type arguments is — checking the declaration's
             // template (which always mentions `T`) would wrongly skip every
@@ -713,8 +908,36 @@ fn lower_entry_decl(
             ),
         ));
     };
+    // Declaration order and explicit tags come from the typed side table;
+    // `CheckedType::Entry` stores a `BTreeMap`, so iterating it would order
+    // variants alphabetically and number them by that order.
+    let declared: Vec<(String, Option<fol_typecheck::CheckedTypeId>, i64, bool)> = typed_package
+        .program
+        .entry_layout(checked_type)
+        .map(|layout| {
+            layout
+                .iter()
+                .map(|variant| {
+                    (
+                        variant.name.clone(),
+                        variant.payload,
+                        variant.discriminant,
+                        variant.explicit,
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_else(|| {
+            variants
+                .clone()
+                .into_iter()
+                .enumerate()
+                .map(|(index, (name, payload))| (name, payload, index as i64, false))
+                .collect()
+        });
+
     let mut lowered_variants = Vec::new();
-    for (variant_name, variant_type) in variants {
+    for (variant_name, variant_type, discriminant, explicit) in declared {
         let lowered_variant_type = variant_type
             .map(|variant_type| {
                 lowered_package
@@ -735,6 +958,8 @@ fn lower_entry_decl(
         lowered_variants.push(LoweredVariantLayout {
             name: variant_name,
             payload_type: lowered_variant_type,
+            discriminant,
+            explicit,
         });
     }
 
@@ -793,11 +1018,31 @@ pub(super) fn lower_global_decl(
     while let Some(AstNode::Commented { node, .. }) = stripped {
         stripped = Some(node);
     }
-    fn literal_operand(
+    // A text literal one character wide parses as a `chr` -- but the book has a
+    // `str` being "a single or a sequence" of characters, so a `con SEP: str =
+    // "-"` is a string and the DECLARED type decides. Every other binding site
+    // already resolves the literal against its expectation; only this one read
+    // the raw literal, and emitted a Rust `char` into a `FolStr` slot.
+    let declares_str = matches!(
+        typed_package.program.type_table().get(checked_type),
+        Some(fol_typecheck::CheckedType::Builtin(
+            fol_typecheck::BuiltinType::Str
+        ))
+    );
+    let literal_operand =
+        move |literal: &fol_parser::ast::Literal| -> Option<crate::control::LoweredOperand> {
+            if let (true, fol_parser::ast::Literal::Character(value)) = (declares_str, literal) {
+                return Some(crate::control::LoweredOperand::Str(value.to_string()));
+            }
+            literal_operand_by_shape(literal)
+        };
+    fn literal_operand_by_shape(
         literal: &fol_parser::ast::Literal,
     ) -> Option<crate::control::LoweredOperand> {
         Some(match literal {
-            fol_parser::ast::Literal::Integer(value) => crate::control::LoweredOperand::Int(*value),
+            fol_parser::ast::Literal::Integer(value) => {
+                crate::control::LoweredOperand::integer(*value)
+            }
             fol_parser::ast::Literal::Float(value) => {
                 crate::control::LoweredOperand::Float(value.to_bits())
             }
@@ -817,13 +1062,44 @@ pub(super) fn lower_global_decl(
         LoweringError::with_kind(
             LoweringErrorKind::Unsupported,
             format!(
-                "global binding '{name}' requires a literal initializer (a scalar, or a record of scalars) in V3; construct other values inside a routine"
+                "global binding '{name}' requires a literal initializer (a scalar, or a record of scalars); construct other values inside a routine"
             ),
         )
     };
+    // `-1` parses as a negation OVER a literal, not as a literal, so a global
+    // `con LIMIT: int = -1;` was refused while the same text inside a routine
+    // was fine. A negated number is a number; fold it here rather than making
+    // every caller write a routine to return one.
+    let mut negated = false;
+    if let Some(AstNode::UnaryOp {
+        op: fol_parser::ast::UnaryOperator::Neg,
+        operand,
+    }) = stripped
+    {
+        let mut inner: &AstNode = operand;
+        while let AstNode::Commented { node, .. } = inner {
+            inner = node;
+        }
+        if matches!(
+            inner,
+            AstNode::Literal(
+                fol_parser::ast::Literal::Integer(_) | fol_parser::ast::Literal::Float(_)
+            )
+        ) {
+            negated = true;
+            stripped = Some(inner);
+        }
+    }
+    let apply_sign = move |operand: crate::control::LoweredOperand| {
+        if negated {
+            operand.negated()
+        } else {
+            operand
+        }
+    };
     let initializer = match stripped {
         Some(AstNode::Literal(literal)) => Some(crate::model::LoweredGlobalInit::Operand(
-            literal_operand(literal).ok_or_else(unsupported_initializer)?,
+            apply_sign(literal_operand(literal).ok_or_else(unsupported_initializer)?),
         )),
         Some(AstNode::RecordInit { fields, .. }) => {
             let mut lowered_fields = Vec::with_capacity(fields.len());
@@ -842,6 +1118,55 @@ pub(super) fn lower_global_decl(
                 fields: lowered_fields,
             })
         }
+        Some(AstNode::ContainerLiteral { elements, .. }) => {
+            let columns = match typed_package.program.type_table().get(checked_type) {
+                Some(fol_typecheck::CheckedType::Relation { columns }) => columns.clone(),
+                _ => return Err(unsupported_initializer()),
+            };
+            let is_str = |column: fol_typecheck::CheckedTypeId| {
+                matches!(
+                    typed_package.program.type_table().get(column),
+                    Some(fol_typecheck::CheckedType::Builtin(
+                        fol_typecheck::BuiltinType::Str
+                    ))
+                )
+            };
+            let mut tuples = Vec::new();
+            for element in crate::exprs::containers::container_elements(elements) {
+                let values = match element {
+                    AstNode::ContainerLiteral { elements, .. } if columns.len() != 1 => {
+                        crate::exprs::containers::container_elements(elements)
+                    }
+                    value if columns.len() == 1 => vec![value],
+                    _ => return Err(unsupported_initializer()),
+                };
+                let mut tuple = Vec::with_capacity(values.len());
+                for (value, column) in values.into_iter().zip(&columns) {
+                    let (literal, negate) = match value {
+                        AstNode::Literal(literal) => (literal, false),
+                        AstNode::UnaryOp {
+                            op: fol_parser::ast::UnaryOperator::Neg,
+                            operand,
+                        } => match operand.as_ref() {
+                            AstNode::Literal(literal) => (literal, true),
+                            _ => return Err(unsupported_initializer()),
+                        },
+                        _ => return Err(unsupported_initializer()),
+                    };
+                    let operand = match literal {
+                        fol_parser::ast::Literal::Character(value) if is_str(*column) => {
+                            crate::control::LoweredOperand::Str(value.to_string())
+                        }
+                        literal => {
+                            literal_operand_by_shape(literal).ok_or_else(unsupported_initializer)?
+                        }
+                    };
+                    tuple.push(if negate { operand.negated() } else { operand });
+                }
+                tuples.push(tuple);
+            }
+            Some(crate::model::LoweredGlobalInit::Relation { tuples })
+        }
         Some(reference @ (AstNode::Identifier { .. } | AstNode::QualifiedIdentifier { .. })) => {
             let syntax_id = match reference {
                 AstNode::Identifier { syntax_id, .. } => *syntax_id,
@@ -852,30 +1177,40 @@ pub(super) fn lower_global_decl(
                 typed_package
                     .program
                     .resolved()
-                    .references
-                    .iter()
-                    .find(|candidate| candidate.syntax_id == Some(syntax_id))
+                    .references_at(syntax_id)
+                    .next()
                     .and_then(|candidate| candidate.resolved)
             });
             let Some(referenced) = referenced else {
                 return Err(unsupported_initializer());
             };
-            let (identity, origin_symbol) = typed_package
+            // A C enumerator initializes the global with its value.
+            if let Some(constant) = typed_package
                 .program
                 .resolved()
-                .symbol(referenced)
-                .and_then(|symbol| symbol.mounted_from.as_ref())
-                .map(|provenance| {
-                    (
-                        provenance.package_identity.clone(),
-                        provenance.foreign_symbol,
-                    )
+                .foreign_constant(referenced)
+            {
+                Some(crate::model::LoweredGlobalInit::Operand(
+                    crate::control::LoweredOperand::Int(constant.value),
+                ))
+            } else {
+                let (identity, origin_symbol) = typed_package
+                    .program
+                    .resolved()
+                    .symbol(referenced)
+                    .and_then(|symbol| symbol.mounted_from.as_ref())
+                    .map(|provenance| {
+                        (
+                            provenance.package_identity.clone(),
+                            provenance.foreign_symbol,
+                        )
+                    })
+                    .unwrap_or_else(|| (lowered_package.identity.clone(), referenced));
+                Some(crate::model::LoweredGlobalInit::GlobalRef {
+                    package: identity,
+                    symbol: origin_symbol,
                 })
-                .unwrap_or_else(|| (lowered_package.identity.clone(), referenced));
-            Some(crate::model::LoweredGlobalInit::GlobalRef {
-                package: identity,
-                symbol: origin_symbol,
-            })
+            }
         }
         Some(_) => {
             return Err(unsupported_initializer());

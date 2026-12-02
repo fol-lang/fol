@@ -1,11 +1,11 @@
 use std: pkg = {"std"};
 
-fun[] produce(channel: chn[int]): int = {
+pro[] produce(channel: chn[int]): int = {
     var sent: err[int] = 42 | channel[tx];
     return 42;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     var first: chn[int];
     var second: chn[int];
     [>]produce(second);

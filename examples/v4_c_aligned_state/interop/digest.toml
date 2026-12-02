@@ -1,0 +1,18 @@
+version = 1
+
+# The state is a caller-owned record aligned to 64 bytes; FOL's storage for it
+# carries the same alignment, so no annotation names it.
+[routine.digest_init]
+error = "infallible"
+
+[routine.digest_update]
+error = "infallible"
+buffer = ["in"]
+buffer_length = ["inlen"]
+reads = ["in"]
+
+[routine.digest_final]
+error = "infallible"
+buffer = ["out"]
+buffer_length = ["outlen"]
+writes = ["out"]

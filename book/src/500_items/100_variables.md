@@ -34,7 +34,7 @@ var[exp] aVar: int = 64
 
 however, the short version can be used too, and the compiler figures out at compute time the type:
 ```
-var shortVar = 24;                      // compiler gives this value of `int[arch]`
+var shortVar = 24;                      // compiler gives this value the type `int`
 ```
 
 When new variable is created, and uses an old variable to assign, the resulting
@@ -117,7 +117,7 @@ written as `~var`, but `~` is never accepted inside the option brackets.
 There is a shorter way for variables using alternatives, for example, instead of using `var[+]`, a leaner `+var` can be used instead.
 ```
 +var aVar: int = 55
-fun[] main(): int = {
+pro[] main(): int = {
     .echo(aVar)
     return aVar
 }
@@ -126,7 +126,7 @@ When combining options, one may use a prefix alternative. For example,
 `var[mut,exp]` may be written as `+var[mut]` or `~var[exp]`:
 ```
 +var[mut] aVar: int = 55
-fun[] main(): int = {
+pro[] main(): int = {
     .echo(aVar)
     return aVar
 }
@@ -218,7 +218,7 @@ fun sub(a, b: int): int = { return a - b }
 ```
 use shko: loc = {"../folder/shko"}
 
-fun[] main(): int = {
+pro[] main(): int = {
     .echo(add(5, 4))                    // this works, `add` is exported
     .echo(sub(5, 4))                    // this fails, `sub` is not exported
     return add(5, 4)
@@ -233,7 +233,7 @@ var[-] aVar: str = "yo, sup!"
 
 *file2.fol*
 ```
-fun[] main(): int = {
+pro[] main(): int = {
     .echo(aVar)                           // this throws, `aVar` is hidden to its own file
     return 0
 }
@@ -277,7 +277,7 @@ var oneVar, twoVar: int[8] = 2;
 However, each of them gets a copy of the variable on a new memory address:
 
 ```
-.assert([ref]oneVar == [ref]twoVar)           // this will return false
+assert [ref]oneVar == [ref]twoVar;          // this fails: the addresses differ
 ```
 
 ### One to many

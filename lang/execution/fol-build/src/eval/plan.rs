@@ -201,6 +201,46 @@ fn resolved_artifact_value(
     })
 }
 
+/// A C import's `target` as the triple it names.
+///
+/// A target option handle follows the selected target, exactly as an
+/// artifact's does; a literal names the one target the provider is for.
+fn resolve_c_import_target(
+    declared: &str,
+    request: &BuildEvaluationRequest,
+    declarations: &BuildOptionDeclarationSet,
+    options: &ResolvedBuildOptionSet,
+    origin: Option<fol_parser::ast::SyntaxOrigin>,
+) -> Result<String, BuildEvaluationError> {
+    let is_target_option = match declarations.find(declared) {
+        Some(BuildOptionDeclaration::StandardTarget(_)) => true,
+        Some(BuildOptionDeclaration::User(option)) => {
+            option.kind == crate::graph::BuildOptionKind::Target
+        }
+        _ => false,
+    };
+    let raw = match (&request.inputs.target, is_target_option) {
+        (Some(selected), true) => return Ok(selected.as_str().to_string()),
+        (None, true) => resolved_artifact_value(
+            &BuildArtifactConfigValue::OptionRef {
+                name: declared.to_string(),
+                kind: crate::graph::BuildOptionKind::Target,
+            },
+            "target",
+            &[crate::graph::BuildOptionKind::Target],
+            declarations,
+            options,
+            origin.clone(),
+        )?,
+        (_, false) => declared.to_string(),
+    };
+    fol_types::ResolvedTarget::resolve(&raw)
+        .map(|target| target.as_str().to_string())
+        .map_err(|error| {
+            evaluation_invalid_input(format!("C import target '{raw}': {error}"), origin)
+        })
+}
+
 fn resolve_artifact_fields(
     root: &BuildArtifactConfigValue,
     target: Option<&BuildArtifactConfigValue>,
@@ -235,8 +275,8 @@ fn resolve_artifact_fields(
         ));
     }
 
-    let target = if let Some(target) = &request.inputs.target {
-        target.clone()
+    let (target, _target_source) = if let Some(target) = &request.inputs.target {
+        (target.clone(), TargetSource::CommandLine)
     } else if let Some(target) = target {
         let raw = resolved_artifact_value(
             target,
@@ -246,11 +286,13 @@ fn resolve_artifact_fields(
             options,
             origin.clone(),
         )?;
-        fol_types::ResolvedTarget::resolve(&raw)
-            .map_err(|error| evaluation_invalid_input(error.to_string(), origin.clone()))?
+        let resolved = fol_types::ResolvedTarget::resolve(&raw)
+            .map_err(|error| evaluation_invalid_input(error.to_string(), origin.clone()))?;
+        (resolved, TargetSource::Artifact)
     } else {
-        fol_types::ResolvedTarget::host()
-            .map_err(|error| evaluation_invalid_input(error.to_string(), origin.clone()))?
+        let host = fol_types::ResolvedTarget::host()
+            .map_err(|error| evaluation_invalid_input(error.to_string(), origin.clone()))?;
+        (host, TargetSource::Host)
     };
     let optimize = if let Some(optimize) = request.inputs.optimize {
         optimize
@@ -320,6 +362,7 @@ pub fn evaluate_build_plan(
                         fol_model: operation_request.fol_model,
                         target: Some(target),
                         optimize: Some(optimize),
+                        board: operation_request.board,
                     })
                     .map_err(|error| evaluation_api_error(error, operation.origin.clone()))?;
                 artifact_names.insert(operation_request.name.clone(), handle);
@@ -694,7 +737,10 @@ pub fn evaluate_build_plan(
                 })?;
                 api.artifact_add_generated(artifact_id, gen_id);
             }
-            BuildEvaluationOperationKind::ArtifactAddCImport { artifact, request } => {
+            BuildEvaluationOperationKind::ArtifactAddCImport {
+                artifact,
+                request: c_import,
+            } => {
                 let artifact_id = artifact_names
                     .get(artifact)
                     .map(|handle: &crate::api::BuildArtifactHandle| handle.artifact_id)
@@ -704,8 +750,67 @@ pub fn evaluate_build_plan(
                             operation.origin.clone(),
                         )
                     })?;
-                api.add_c_import(artifact_id, request.clone())
+                let mut c_import = c_import.clone();
+                c_import.target = c_import
+                    .target
+                    .as_deref()
+                    .map(|declared| {
+                        resolve_c_import_target(
+                            declared,
+                            request,
+                            &option_declarations,
+                            &resolved_options,
+                            operation.origin.clone(),
+                        )
+                    })
+                    .transpose()?;
+                api.add_c_import(artifact_id, c_import)
                     .map_err(|error| evaluation_api_error(error, operation.origin.clone()))?;
+            }
+            BuildEvaluationOperationKind::ArtifactSetAbiVersion {
+                artifact,
+                major,
+                minor,
+            } => {
+                let artifact_id = artifact_names
+                    .get(artifact)
+                    .map(|handle: &crate::api::BuildArtifactHandle| handle.artifact_id)
+                    .ok_or_else(|| {
+                        evaluation_invalid_input(
+                            format!("unknown artifact '{artifact}' in artifact.set_abi_version"),
+                            operation.origin.clone(),
+                        )
+                    })?;
+                api.graph_mut()
+                    .set_artifact_abi_version(artifact_id, *major, *minor);
+            }
+            BuildEvaluationOperationKind::ArtifactAddAbiExport {
+                artifact,
+                routine,
+                symbol,
+                handle: handle_domain,
+                handle_role,
+                destroy,
+            } => {
+                let artifact_id = artifact_names
+                    .get(artifact)
+                    .map(|handle: &crate::api::BuildArtifactHandle| handle.artifact_id)
+                    .ok_or_else(|| {
+                        evaluation_invalid_input(
+                            format!("unknown artifact '{artifact}' in artifact.add_abi_export"),
+                            operation.origin.clone(),
+                        )
+                    })?;
+                api.graph_mut().add_artifact_abi_export(
+                    artifact_id,
+                    crate::graph::BuildAbiExport {
+                        routine: routine.clone(),
+                        symbol: symbol.clone(),
+                        handle: handle_domain.clone(),
+                        handle_role: handle_role.clone(),
+                        destroy: destroy.clone(),
+                    },
+                );
             }
             BuildEvaluationOperationKind::RunAddArg {
                 run_name,
@@ -825,4 +930,72 @@ pub fn evaluate_build_plan(
         dependency_requests,
         graph,
     ))
+}
+
+/// Which level of section 4.4's target precedence supplied an artifact's
+/// target.
+///
+/// The order is fixed and total: an explicit command-line override wins, then
+/// the artifact's own target from evaluated `build.fol`, then the resolved
+/// host. The variants are ordered so that a lower discriminant outranks a
+/// higher one, which is what `wins_over` reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum TargetSource {
+    CommandLine,
+    Artifact,
+    Host,
+}
+
+impl TargetSource {
+    pub const ORDER: &'static [Self] = &[Self::CommandLine, Self::Artifact, Self::Host];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::CommandLine => "command-line override",
+            Self::Artifact => "artifact target",
+            Self::Host => "resolved host",
+        }
+    }
+
+    /// Whether this source takes precedence over `other`.
+    pub fn wins_over(self, other: Self) -> bool {
+        self < other
+    }
+}
+
+#[cfg(test)]
+mod target_precedence_tests {
+    use super::TargetSource;
+
+    #[test]
+    fn precedence_is_command_line_then_artifact_then_host() {
+        assert_eq!(
+            TargetSource::ORDER,
+            &[
+                TargetSource::CommandLine,
+                TargetSource::Artifact,
+                TargetSource::Host
+            ]
+        );
+        assert!(TargetSource::CommandLine.wins_over(TargetSource::Artifact));
+        assert!(TargetSource::CommandLine.wins_over(TargetSource::Host));
+        assert!(TargetSource::Artifact.wins_over(TargetSource::Host));
+    }
+
+    #[test]
+    fn precedence_is_a_strict_total_order() {
+        for (index, higher) in TargetSource::ORDER.iter().enumerate() {
+            assert!(
+                !higher.wins_over(*higher),
+                "{higher:?} must not outrank itself"
+            );
+            for lower in &TargetSource::ORDER[index + 1..] {
+                assert!(higher.wins_over(*lower));
+                assert!(
+                    !lower.wins_over(*higher),
+                    "precedence must not be symmetric between {higher:?} and {lower:?}"
+                );
+            }
+        }
+    }
 }

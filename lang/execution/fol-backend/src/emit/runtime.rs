@@ -1,6 +1,6 @@
 use crate::{
-    BackendBuildPaths, BackendBuildProfile, BackendError, BackendErrorKind, BackendMachineTarget,
-    BackendResult,
+    BackendBuildPaths, BackendBuildProfile, BackendError, BackendErrorKind, BackendResult,
+    ResolvedTarget,
 };
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -62,7 +62,7 @@ pub fn backend_runtime_manifest_path() -> PathBuf {
 
 pub fn backend_runtime_build_dir(
     paths: &BackendBuildPaths,
-    machine_target: &BackendMachineTarget,
+    machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
 ) -> BackendResult<PathBuf> {
     let target_dir = machine_target.rust_target_directory_name();
@@ -73,7 +73,7 @@ pub fn backend_runtime_build_dir(
 
 pub fn prepare_backend_runtime_build_dir(
     paths: &BackendBuildPaths,
-    machine_target: &BackendMachineTarget,
+    machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
 ) -> BackendResult<PathBuf> {
     let runtime_dir = backend_runtime_build_dir(paths, machine_target, profile)?;

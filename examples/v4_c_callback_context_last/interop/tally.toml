@@ -1,0 +1,9 @@
+version = 1
+
+# `context` is handed back as the callback's last parameter; position 0 is the
+# label, text the closure receives as its own `str`.
+[routine.tally_range]
+error = "infallible"
+callback = "step"
+callback_context = "context"
+callback_strings = [0]

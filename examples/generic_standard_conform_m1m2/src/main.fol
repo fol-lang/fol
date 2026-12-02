@@ -1,0 +1,55 @@
+use std: pkg = {"std"};
+
+// Generic types conform to standards through generic receiver routines.
+// `Box(T)` and `Cup(T)` have the same fields but are two types, so a call
+// through the bound `X: sized` reaches each type's own `size` at every
+// instance. `Box(T)` also claims the generic standard `holder[T]`, so
+// `Box[int]` satisfies a `holder[int]` bound.
+std sized: pro = {
+    fun size(): int;
+};
+
+std holder(I): pro = {
+    fun fetch(): I;
+};
+
+typ Box(T)(sized, holder[T]): rec = {
+    var item: T;
+    var count: int;
+};
+
+typ Cup(T)(sized): rec = {
+    var item: T;
+    var count: int;
+};
+
+fun (Box[T])size(T)(): int = {
+    return self.count;
+};
+
+fun (Box[T])fetch(T)(): T = {
+    return self.item;
+};
+
+fun (Cup[T])size(T)(): int = {
+    return self.count * 10;
+};
+
+fun measure(X: sized)(thing: X): int = {
+    return thing.size();
+};
+
+fun pull(X: holder[int])(thing: X): int = {
+    return thing.fetch();
+};
+
+pro[] main(): int = {
+    var numbers: Box[int] = { item = 4, count = 3 };
+    var words: Box[str] = { item = "four", count = 5 };
+    var cups: Cup[int] = { item = 4, count = 2 };
+    var first: int = std::io::echo_int(measure(numbers));
+    var second: int = std::io::echo_int(measure(words));
+    var third: int = std::io::echo_int(measure(cups));
+    var held: int = std::io::echo_int(pull(numbers));
+    return first + second + third + held;
+};

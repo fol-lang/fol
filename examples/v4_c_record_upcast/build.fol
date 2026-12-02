@@ -1,0 +1,26 @@
+pro[] build(): non = {
+    var build = .build();
+    build.meta({
+        name = "v4_c_record_upcast", version = "0.1.0",
+        description = "a derived C record passed where its base is declared",
+        license = "MIT",
+    });
+    build.add_dep({ alias = "std", source = "internal", target = "standard" });
+    var graph = build.graph();
+    var app = graph.add_exe({
+        name = "v4_c_record_upcast", root = "src/main.fol", fol_model = "memo",
+    });
+    var header = graph.file_from_root("native/shape.h");
+    var provider = graph.file_from_root("native/libshape.a");
+    var overlay = graph.file_from_root("interop/shape.toml");
+    app.add_c_import({
+        alias = "shape",
+        header = header,
+        provider = provider,
+        provider_kind = "static",
+        annotations = overlay,
+    });
+    graph.install(app);
+    graph.add_run(app);
+    return;
+};

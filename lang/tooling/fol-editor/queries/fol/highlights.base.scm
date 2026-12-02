@@ -7,6 +7,32 @@
 (fun_decl "fun" @keyword.function)
 (pro_decl "pro" @keyword.function)
 (log_decl "log" @keyword.function)
+(thm_decl "thm" @keyword.function)
+(proof_block "prf" @keyword)
+(tactic name: (identifier) @keyword)
+(tactic_arm "is" @keyword.conditional)
+(tactic_arm "->" @punctuation.delimiter)
+(tactic_binding name: (identifier) @variable)
+(tactic_binding ":" @punctuation.delimiter)
+(tactic_binding "=" @operator)
+(log_clause label: (identifier) @label)
+(log_clause "=>" @punctuation.delimiter)
+(quantified_expr ["all" "exi"] @keyword.operator)
+(quantified_expr "," @punctuation.delimiter)
+(binder_group ":" @punctuation.delimiter)
+(binder_group name: (identifier) @variable.parameter)
+(implication_expr operator: "->" @operator)
+(binary_expr operator: "<->" @operator)
+(wildcard) @variable.builtin
+((quantified_expr "all" @conceal) (#set! conceal "∀"))
+((quantified_expr "exi" @conceal) (#set! conceal "∃"))
+((implication_expr operator: "->" @conceal) (#set! conceal "→"))
+((binary_expr operator: "<->" @conceal) (#set! conceal "↔"))
+((unary_expr operator: "not" @conceal) (#set! conceal "¬"))
+((binary_expr operator: "and" @conceal) (#set! conceal "∧"))
+((binary_expr operator: "or" @conceal) (#set! conceal "∨"))
+((type_expr (identifier) @conceal) (#eq? @conceal "nat") (#set! conceal "ℕ"))
+((type_expr (identifier) @conceal) (#eq? @conceal "big") (#set! conceal "ℤ"))
 (typ_decl "typ" @keyword.type)
 (ali_decl "ali" @keyword.type)
 (def_decl "def" @keyword.type)
@@ -20,7 +46,7 @@
 (turbofish_type_args "::[" @punctuation.bracket "]" @punctuation.bracket)
 (if_stmt "if" @keyword.conditional)
 (if_expr "if" @keyword.conditional)
-(if_expr "else" @keyword.conditional)
+(else_clause "else" @keyword.conditional)
 "else" @keyword.conditional
 (select_stmt "select" @keyword.conditional)
 (select_arm "when" @keyword.conditional)
@@ -62,6 +88,11 @@ __FOL_SOURCE_KIND_LINES__
 (use_decl "{" @punctuation.bracket "}" @punctuation.bracket)
 (decl_modifiers "[" @punctuation.bracket "]" @punctuation.bracket)
 (decl_modifiers (modifier_list (identifier) @attribute))
+(decl_modifiers (modifier_list (modifier_value name: (identifier) @attribute)))
+(decl_modifiers (modifier_list "gho" @attribute))
+(modifier_value "=" @operator)
+(variant_tag "tag" @attribute)
+(variant_tag (integer_literal) @number)
 
 (use_decl name: (identifier) @namespace)
 (typ_decl name: (identifier) @type.definition)
@@ -70,10 +101,10 @@ __FOL_SOURCE_KIND_LINES__
 (pro_decl declaration: (plain_pro_decl name: (identifier) @function))
 (fun_decl declaration: (method_decl name: (identifier) @function.method))
 (log_decl declaration: (plain_log_decl name: (identifier) @function))
-(log_decl declaration: (method_decl name: (identifier) @function.method))
+(thm_decl name: (identifier) @function)
 (anonymous_fun_expr "fun" @keyword.function)
 (anonymous_pro_expr "pro" @keyword.function)
-(anonymous_log_expr "log" @keyword.function)
+(function_type kind: _ @keyword.function)
 (typed_binding ":" @punctuation.delimiter)
 (param ":" @punctuation.delimiter)
 (parameter_options "[" @punctuation.bracket "]" @punctuation.bracket)
@@ -146,8 +177,6 @@ __FOL_SHELL_TYPE_LINES__
 (binary_expr operator: "nor" @operator)
 (binary_expr operator: "and" @operator)
 (binary_expr operator: "nand" @operator)
-(binary_expr operator: "as" @operator)
-(binary_expr operator: "cast" @operator)
 (binary_expr operator: "is" @operator)
 (binary_expr operator: "has" @operator)
 (binary_expr operator: "in" @operator)
@@ -161,15 +190,13 @@ __FOL_SHELL_TYPE_LINES__
 (ownership_option) @keyword.operator
 (routine_capture_list "[" @punctuation.bracket "]" @punctuation.bracket)
 (routine_capture_list "," @punctuation.delimiter)
-(routine_capture endpoint: ["tx" "rx" "mov" "move" "cpy" "copy" "cln" "clone" "bor" "borrow"] @attribute)
+(routine_capture endpoint: ["tx" "rx" "mov" "cpy" "cln" "bor"] @attribute)
 (pipe_expr "|" @operator)
 (this_expr) @variable.builtin
 (self_expr) @variable.builtin
 (where_expr) @keyword
-(get_expr) @keyword
 (async_expr) @keyword
 (await_expr) @keyword
-(do_expr) @keyword
 (qualified_path root: (identifier) @namespace)
 (qualified_path segment: (identifier) @namespace)
 (nil_literal) @constant.builtin
@@ -188,3 +215,5 @@ __FOL_SHELL_TYPE_LINES__
 (char_literal) @character
 (comment) @comment
 (doc_comment) @comment.documentation
+(get_expr) @keyword
+(do_expr) @keyword

@@ -1,4 +1,0 @@
-std geometry: ext = {
-    log valid(): bol = { return true; };
-    var color: rgb;
-};

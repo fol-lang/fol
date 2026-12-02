@@ -1,5 +1,6 @@
 const MAX_GRAPH_DEPTH: usize = 256;
 
+#[macro_export]
 macro_rules! define_graph_id {
     ($name:ident, $label:literal) => {
         #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -49,15 +50,22 @@ pub enum BuildArtifactKind {
     Object,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// How a C provider is linked. `import_library` and `framework` stay
+/// unspelled until their lane is certified, per section 4.5.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum BuildCImportProviderKind {
+    #[default]
     Object,
+    Static,
+    Shared,
 }
 
 impl BuildCImportProviderKind {
     pub fn parse(raw: &str) -> Option<Self> {
         match raw {
             "object" => Some(Self::Object),
+            "static" => Some(Self::Static),
+            "shared" => Some(Self::Shared),
             _ => None,
         }
     }
@@ -65,8 +73,34 @@ impl BuildCImportProviderKind {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Object => "object",
+            Self::Static => "static",
+            Self::Shared => "shared",
         }
     }
+
+    /// The spellings this build accepts, for a diagnostic that lists them.
+    pub const ACCEPTED: &'static [&'static str] = &["object", "static", "shared"];
+
+    /// The native link-input kind a provider of this kind must be on disk.
+    pub fn native_kind(self) -> crate::native::NativeArtifactKind {
+        match self {
+            Self::Object => crate::native::NativeArtifactKind::Object,
+            Self::Static => crate::native::NativeArtifactKind::StaticLibrary,
+            Self::Shared => crate::native::NativeArtifactKind::SharedLibrary,
+        }
+    }
+}
+
+/// The dependency alias and exported file name of a `$dep/<alias>/<name>`
+/// path, the form a `dep.file("name")` handle is recorded in.
+pub fn dependency_file_reference(path: &str) -> Option<(&str, &str)> {
+    let (alias, name) = path.strip_prefix("$dep/")?.split_once('/')?;
+    let identifier = |value: &str| {
+        let mut chars = value.chars();
+        matches!(chars.next(), Some(first) if first.is_ascii_lowercase())
+            && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
+    };
+    (identifier(alias) && identifier(name)).then_some((alias, name))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,16 +153,120 @@ pub struct BuildArtifact {
     pub fol_model: crate::artifact::BuildArtifactFolModel,
     pub target: fol_types::ResolvedTarget,
     pub optimize: crate::option::BuildOptimizeMode,
+    pub board: Option<fol_types::TargetBoard>,
     pub library_paths: Vec<NativeLibraryPath>,
     pub link_inputs: Vec<NativeLinkDirective>,
+    /// The declared ABI major/minor, when the artifact declares one.
+    pub abi_version: Option<(u32, u32)>,
+    /// The export allowlist, in declaration order.
+    pub abi_exports: Vec<BuildAbiExport>,
 }
 
+/// One checked C import attached to one artifact.
+///
+/// Every field the section 4.13 pipeline needs lives here, because the
+/// attachment is the single object that binds the synthesized namespace to its
+/// provider plan. Splitting the target or the include roots into unrelated
+/// options would let an artifact link one provider while using an interface
+/// derived from another.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BuildCImportAttachment {
     pub artifact_id: BuildArtifactId,
+    /// The FOL namespace the synthesized foreign package is mounted under.
+    pub alias: String,
     pub header: String,
+    /// A package-relative path, or `$dep/<alias>/<name>` for a file a
+    /// dependency exports; see `provider_dependency_file`.
     pub provider: String,
     pub provider_kind: BuildCImportProviderKind,
+    /// The versioned annotation overlay, when the import declares one.
+    pub annotations: Option<String>,
+    /// The target this provider is for; `None` means every target.
+    pub target: Option<String>,
+    pub dialect: Option<String>,
+    pub compiler: Option<String>,
+    pub sysroot: Option<String>,
+    pub include_roots: Vec<String>,
+    pub system_include_roots: Vec<String>,
+    pub defines: Vec<String>,
+    /// Where the C system headers come from. `Some("host")` asks the compiler
+    /// for its own roots and predefines; `None` reads only what is declared.
+    pub system_headers: Option<String>,
+    /// Directories the linker searches for the provider's own dependencies.
+    pub library_paths: Vec<String>,
+    /// Exact paths to libraries the provider itself needs.
+    pub provider_dependencies: Vec<String>,
+}
+
+impl BuildCImportAttachment {
+    /// The dependency alias and exported file name, when a dependency
+    /// package provides the provider.
+    pub fn provider_dependency_file(&self) -> Option<(&str, &str)> {
+        dependency_file_reference(&self.provider)
+    }
+}
+
+/// One `add_c_import` record before the graph binds it to an artifact.
+///
+/// `Default` exists so a caller naming three fields does not have to spell the
+/// eight optional ones, which is what keeps the frozen record cheap to extend.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BuildCImportDeclaration {
+    pub alias: String,
+    pub header: String,
+    pub provider: String,
+    pub provider_kind: Option<BuildCImportProviderKind>,
+    pub annotations: Option<String>,
+    pub target: Option<String>,
+    pub dialect: Option<String>,
+    pub compiler: Option<String>,
+    pub sysroot: Option<String>,
+    pub include_roots: Vec<String>,
+    pub system_include_roots: Vec<String>,
+    pub defines: Vec<String>,
+    /// Where the C system headers come from. `Some("host")` asks the compiler
+    /// for its own roots and predefines; `None` reads only what is declared.
+    pub system_headers: Option<String>,
+    /// Directories the linker searches for the provider's own dependencies.
+    pub library_paths: Vec<String>,
+    /// Exact paths to libraries the provider itself needs.
+    pub provider_dependencies: Vec<String>,
+}
+
+impl BuildCImportDeclaration {
+    /// Bind this declaration to an artifact without going through the graph.
+    ///
+    /// The graph's `add_c_import` is the checked path; this is the projection
+    /// on its own, for callers that already hold a validated declaration.
+    pub fn into_attachment(self, artifact_id: BuildArtifactId) -> BuildCImportAttachment {
+        BuildCImportAttachment {
+            artifact_id,
+            alias: self.alias,
+            header: self.header,
+            provider: self.provider,
+            provider_kind: self
+                .provider_kind
+                .unwrap_or(BuildCImportProviderKind::Object),
+            annotations: self.annotations,
+            target: self.target,
+            dialect: self.dialect,
+            compiler: self.compiler,
+            sysroot: self.sysroot,
+            include_roots: self.include_roots,
+            system_include_roots: self.system_include_roots,
+            defines: self.defines,
+            system_headers: self.system_headers,
+            library_paths: self.library_paths,
+            provider_dependencies: self.provider_dependencies,
+        }
+    }
+}
+
+/// The alias becomes a FOL namespace, so it has to be spellable as one.
+fn is_valid_c_import_alias(alias: &str) -> bool {
+    let mut chars = alias.chars();
+    matches!(chars.next(), Some(first) if first.is_ascii_lowercase())
+        && chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -139,7 +277,11 @@ pub enum BuildCImportAttachmentError {
         header: String,
         provider: String,
     },
-    MultipleForArtifact(BuildArtifactId),
+    DuplicateAlias {
+        artifact_id: BuildArtifactId,
+        alias: String,
+    },
+    InvalidAlias(String),
 }
 
 impl std::fmt::Display for BuildCImportAttachmentError {
@@ -156,9 +298,13 @@ impl std::fmt::Display for BuildCImportAttachmentError {
                 f,
                 "artifact '{artifact_id}' already has C import header '{header}' with provider '{provider}'"
             ),
-            Self::MultipleForArtifact(artifact_id) => write!(
+            Self::DuplicateAlias { artifact_id, alias } => write!(
                 f,
-                "artifact '{artifact_id}' cannot attach more than one C import"
+                "artifact '{artifact_id}' already imports a C namespace aliased '{alias}'"
+            ),
+            Self::InvalidAlias(alias) => write!(
+                f,
+                "C import alias '{alias}' must match [a-z][a-z0-9_]*"
             ),
         }
     }
@@ -171,6 +317,29 @@ pub struct BuildModule {
     pub id: BuildModuleId,
     pub kind: BuildModuleKind,
     pub name: String,
+}
+
+/// One entry of a library artifact's ABI export allowlist.
+///
+/// `[exp]` makes a routine selectable and never exports a native symbol on its
+/// own (section 4.10), so this is the second half: the artifact naming exactly
+/// which routines become C symbols, and under exactly which names.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct BuildAbiExport {
+    /// Fully qualified FOL routine, e.g. `api::add`.
+    pub routine: String,
+    /// The exact external C symbol. Never mangled, never inferred.
+    pub symbol: String,
+    /// The handle domain this routine produces, borrows, or consumes.
+    ///
+    /// C sees an address and nothing else, so which routine creates one and
+    /// which releases it are facts C cannot state -- exactly as on the import
+    /// side, where the annotation overlay carries them.
+    pub handle: Option<String>,
+    /// `produces`, `borrows`, or `consumes`.
+    pub handle_role: Option<String>,
+    /// On the producing routine: the symbol that releases what it made.
+    pub destroy: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -385,8 +554,11 @@ impl BuildGraph {
             fol_model,
             target,
             optimize,
+            board: None,
             library_paths: Vec::new(),
             link_inputs: Vec::new(),
+            abi_version: None,
+            abi_exports: Vec::new(),
         });
         id
     }
@@ -406,19 +578,15 @@ impl BuildGraph {
     pub fn add_c_import(
         &mut self,
         artifact_id: BuildArtifactId,
-        header: impl Into<String>,
-        provider: impl Into<String>,
-        provider_kind: BuildCImportProviderKind,
+        declaration: BuildCImportDeclaration,
     ) -> Result<BuildCImportAttachment, BuildCImportAttachmentError> {
         if self.artifact(artifact_id).is_none() {
             return Err(BuildCImportAttachmentError::UnknownArtifact(artifact_id));
         }
-        let attachment = BuildCImportAttachment {
-            artifact_id,
-            header: header.into(),
-            provider: provider.into(),
-            provider_kind,
-        };
+        if !is_valid_c_import_alias(&declaration.alias) {
+            return Err(BuildCImportAttachmentError::InvalidAlias(declaration.alias));
+        }
+        let attachment = declaration.into_attachment(artifact_id);
         if self.c_imports.contains(&attachment) {
             return Err(BuildCImportAttachmentError::Duplicate {
                 artifact_id,
@@ -426,14 +594,13 @@ impl BuildGraph {
                 provider: attachment.provider,
             });
         }
-        if self
-            .c_imports
-            .iter()
-            .any(|existing| existing.artifact_id == artifact_id)
-        {
-            return Err(BuildCImportAttachmentError::MultipleForArtifact(
+        if self.c_imports.iter().any(|existing| {
+            existing.artifact_id == artifact_id && existing.alias == attachment.alias
+        }) {
+            return Err(BuildCImportAttachmentError::DuplicateAlias {
                 artifact_id,
-            ));
+                alias: attachment.alias,
+            });
         }
         self.c_imports.push(attachment.clone());
         Ok(attachment)
@@ -553,10 +720,6 @@ impl BuildGraph {
         self.run_configs.get(&step)
     }
 
-    pub fn set_run_config(&mut self, step: BuildStepId, config: BuildRunConfig) {
-        self.run_configs.insert(step, config);
-    }
-
     pub fn run_config_mut(&mut self, step: BuildStepId) -> &mut BuildRunConfig {
         self.run_configs.entry(step).or_default()
     }
@@ -569,6 +732,20 @@ impl BuildGraph {
         {
             self.artifact_links
                 .push(BuildArtifactLink { artifact, linked });
+        }
+    }
+
+    /// Declare the artifact's ABI major/minor.
+    pub fn set_artifact_abi_version(&mut self, artifact: BuildArtifactId, major: u32, minor: u32) {
+        if let Some(artifact) = self.artifact_mut(artifact) {
+            artifact.abi_version = Some((major, minor));
+        }
+    }
+
+    /// Add one entry to the artifact's export allowlist.
+    pub fn add_artifact_abi_export(&mut self, artifact: BuildArtifactId, export: BuildAbiExport) {
+        if let Some(artifact) = self.artifact_mut(artifact) {
+            artifact.abi_exports.push(export);
         }
     }
 
@@ -843,11 +1020,11 @@ use crate::native::{NativeLibraryPath, NativeLinkDirective, NativeSearchPathOrig
 mod tests {
     use super::{
         BuildArtifactDependency, BuildArtifactId, BuildArtifactInput, BuildArtifactKind,
-        BuildCImportAttachment, BuildCImportAttachmentError, BuildCImportProviderKind,
-        BuildGeneratedFileId, BuildGeneratedFileKind, BuildGraph, BuildGraphValidationError,
-        BuildGraphValidationErrorKind, BuildInstallId, BuildInstallKind, BuildInstallTarget,
-        BuildModuleId, BuildModuleKind, BuildOptionId, BuildOptionKind, BuildStepDependency,
-        BuildStepId, BuildStepKind,
+        BuildCImportAttachment, BuildCImportAttachmentError, BuildCImportDeclaration,
+        BuildCImportProviderKind, BuildGeneratedFileId, BuildGeneratedFileKind, BuildGraph,
+        BuildGraphValidationError, BuildGraphValidationErrorKind, BuildInstallId, BuildInstallKind,
+        BuildInstallTarget, BuildModuleId, BuildModuleKind, BuildOptionId, BuildOptionKind,
+        BuildStepDependency, BuildStepId, BuildStepKind,
     };
 
     #[test]
@@ -936,21 +1113,28 @@ mod tests {
         let helper = graph.add_artifact(BuildArtifactKind::StaticLibrary, "helper");
 
         let attachment = graph
-            .add_c_import(
-                app,
-                "native/widget.h",
-                "native/widget.o",
-                BuildCImportProviderKind::Object,
-            )
+            .add_c_import(app, widget_declaration())
             .expect("known artifacts should accept exact object providers");
 
         assert_eq!(
             attachment,
             BuildCImportAttachment {
                 artifact_id: app,
+                alias: "widget".to_string(),
                 header: "native/widget.h".to_string(),
                 provider: "native/widget.o".to_string(),
                 provider_kind: BuildCImportProviderKind::Object,
+                annotations: None,
+                target: None,
+                dialect: None,
+                compiler: None,
+                sysroot: None,
+                include_roots: Vec::new(),
+                system_include_roots: Vec::new(),
+                system_headers: None,
+                library_paths: Vec::new(),
+                provider_dependencies: Vec::new(),
+                defines: Vec::new(),
             }
         );
         assert_eq!(graph.c_imports(), std::slice::from_ref(&attachment));
@@ -968,21 +1152,11 @@ mod tests {
         let mut graph = BuildGraph::new();
         let app = graph.add_artifact(BuildArtifactKind::Executable, "app");
         graph
-            .add_c_import(
-                app,
-                "native/widget.h",
-                "native/widget.o",
-                BuildCImportProviderKind::Object,
-            )
+            .add_c_import(app, widget_declaration())
             .expect("first attachment should succeed");
 
         assert!(matches!(
-            graph.add_c_import(
-                app,
-                "native/widget.h",
-                "native/widget.o",
-                BuildCImportProviderKind::Object,
-            ),
+            graph.add_c_import(app, widget_declaration()),
             Err(BuildCImportAttachmentError::Duplicate {
                 artifact_id,
                 ref header,
@@ -993,28 +1167,74 @@ mod tests {
         ));
         assert_eq!(graph.c_imports().len(), 1);
 
+        // A second import under the same alias would give one artifact two
+        // namespaces with one name; a distinct alias is the supported form.
         assert_eq!(
             graph.add_c_import(
                 app,
-                "native/other.h",
-                "native/other.o",
-                BuildCImportProviderKind::Object,
+                BuildCImportDeclaration {
+                    header: "native/other.h".to_string(),
+                    provider: "native/other.o".to_string(),
+                    ..widget_declaration()
+                },
             ),
-            Err(BuildCImportAttachmentError::MultipleForArtifact(app))
+            Err(BuildCImportAttachmentError::DuplicateAlias {
+                artifact_id: app,
+                alias: "widget".to_string(),
+            })
         );
         assert_eq!(graph.c_imports().len(), 1);
 
+        graph
+            .add_c_import(
+                app,
+                BuildCImportDeclaration {
+                    alias: "other".to_string(),
+                    header: "native/other.h".to_string(),
+                    provider: "native/other.o".to_string(),
+                    ..widget_declaration()
+                },
+            )
+            .expect("a distinct alias should attach a second namespace");
+        assert_eq!(graph.c_imports().len(), 2);
+
         let unknown = BuildArtifactId(99);
         assert_eq!(
-            graph.add_c_import(
-                unknown,
-                "native/other.h",
-                "native/other.o",
-                BuildCImportProviderKind::Object,
-            ),
+            graph.add_c_import(unknown, widget_declaration()),
             Err(BuildCImportAttachmentError::UnknownArtifact(unknown))
         );
-        assert_eq!(graph.c_imports().len(), 1);
+        assert_eq!(graph.c_imports().len(), 2);
+    }
+
+    #[test]
+    fn c_import_aliases_must_be_spellable_as_fol_namespaces() {
+        let mut graph = BuildGraph::new();
+        let app = graph.add_artifact(BuildArtifactKind::Executable, "app");
+
+        for alias in ["Widget", "9widget", "wid-get", "", "widget::inner"] {
+            assert_eq!(
+                graph.add_c_import(
+                    app,
+                    BuildCImportDeclaration {
+                        alias: alias.to_string(),
+                        ..widget_declaration()
+                    },
+                ),
+                Err(BuildCImportAttachmentError::InvalidAlias(alias.to_string())),
+                "alias '{alias}' should be refused"
+            );
+        }
+        assert!(graph.c_imports().is_empty());
+    }
+
+    fn widget_declaration() -> BuildCImportDeclaration {
+        BuildCImportDeclaration {
+            alias: "widget".to_string(),
+            header: "native/widget.h".to_string(),
+            provider: "native/widget.o".to_string(),
+            provider_kind: Some(BuildCImportProviderKind::Object),
+            ..BuildCImportDeclaration::default()
+        }
     }
 
     #[test]
@@ -1268,5 +1488,73 @@ mod tests {
             errors[0].kind,
             BuildGraphValidationErrorKind::InvalidInstallTarget
         );
+    }
+    // --- V4 M0 characterization ---------------------------------------
+    //
+    // Both tests below record hazards rather than guarantees. They exist so the
+    // milestone that fixes each one has to edit a test instead of silently
+    // changing behaviour.
+
+    /// Graph identity is the insertion index. Two generated files that declare
+    /// the same public name are both accepted and are distinguished only by
+    /// that index, so declaration order is part of the contract without ever
+    /// being stated as one. M2 gives actions real cache identity.
+    #[test]
+    fn generated_file_names_are_not_unique_and_identity_is_positional() {
+        let mut graph = BuildGraph::new();
+        let first = graph.add_generated_file(BuildGeneratedFileKind::Write, "config.fol");
+        let second = graph.add_generated_file(BuildGeneratedFileKind::Write, "config.fol");
+
+        assert_ne!(first, second);
+        assert_eq!(first.index(), 0);
+        assert_eq!(second.index(), 1);
+        assert_eq!(first.to_string(), "generated:0");
+        // The name cannot tell them apart, so nothing downstream can either.
+        assert_eq!(
+            graph.generated_files[first.index()].name,
+            graph.generated_files[second.index()].name
+        );
+    }
+
+    /// Declaring the same artifact name twice is accepted at the graph layer.
+    /// The integration characterization proves it survives all the way to a
+    /// successful `run`.
+    #[test]
+    fn artifact_names_are_not_unique_within_one_graph() {
+        let mut graph = BuildGraph::new();
+        let first = graph.add_artifact(BuildArtifactKind::Executable, "app");
+        let second = graph.add_artifact(BuildArtifactKind::Executable, "app");
+
+        assert_ne!(first, second);
+        assert_eq!(graph.artifacts.len(), 2);
+        assert!(graph.validate().is_empty());
+    }
+    /// Include paths have a type, a plan field, and no producer. The graph
+    /// cannot store one and no `build.fol` method adds one, so a C header can
+    /// never become a tracked input. Still a characterization after M1: the
+    /// resolved plan carries the field honestly empty rather than dropping it.
+    /// M2 and the C-import milestones give includes a route.
+    #[test]
+    fn include_paths_have_no_route_from_the_graph_into_a_plan() {
+        let mut graph = BuildGraph::new();
+        let artifact = graph.add_artifact(BuildArtifactKind::Executable, "app");
+        graph.add_artifact_system_library(
+            artifact,
+            &crate::native::SystemLibraryRequest {
+                name: "ssl".to_string(),
+                mode: crate::native::NativeLinkMode::Dynamic,
+                framework: false,
+                search_path: Some("/usr/include".to_string()),
+            },
+        );
+
+        let plans = crate::plan::resolve_graph_artifacts(
+            &graph,
+            &crate::plan::ResolvedProvenance::default(),
+        );
+        // The library search path reaches the plan; the include set cannot,
+        // because nothing can populate it.
+        assert!(!plans[0].native_attachments.library_paths.is_empty());
+        assert!(plans[0].native_attachments.include_paths.is_empty());
     }
 }

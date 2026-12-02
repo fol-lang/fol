@@ -1,0 +1,18 @@
+//! The proof front end: parser AST to [`crate::pre`], collected from a
+//! resolved workspace, checked after lowering with exec routines reflected
+//! from the lowered IR and exec logicals mounted from its relation tables.
+
+pub mod classes;
+pub mod collect;
+pub mod convert;
+pub mod diag;
+pub mod laws;
+pub mod run;
+pub mod source;
+
+pub use collect::{collect, LoopMeasure, ProofDecl, ProofInput};
+pub use convert::{ConvertError, Converter};
+pub use run::{check, goals_at, ProofDiagnostic, ProofOptions, ProofOutcome, Verdict};
+pub use source::SourceText;
+
+mod logic;

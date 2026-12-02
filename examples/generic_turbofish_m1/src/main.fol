@@ -4,6 +4,6 @@ fun pick(T)(value: T): T = {
     return value;
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     return std::io::echo_int(pick::[int](42));
 };
