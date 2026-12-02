@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -188,6 +188,16 @@
 compiler surface</li>
 <li>the <code>axi[...]</code> axiom container and <code>.add(...)</code> mutation shown later are not
 implemented; they are later design work, not current behavior</li>
+<li>element assignment (<code>c[i] = v</code>) IS implemented, for <code>arr[...]</code> and <code>vec[...]</code>
+only, on a mutable binding or on one field of a record reached through a
+<code>[mut, bor]</code> receiver. It replaces an element; it never makes one appear.
+<code>map</code> (a write would have to add a key), <code>set[...]</code> (each position has its own
+type) and <code>seq[...]</code> (a persistent linked list) each reject it with their own
+message, as do <code>fin</code> and move-only element types, whose displaced value could
+not be accounted for</li>
+<li><code>vec[...]</code> and <code>map[...]</code> DO grow, through the methods in
+<a href="#container-methods">Container methods</a> below. <code>arr[...]</code> carries its length in
+its type and <code>seq[...]</code>/<code>set[...]</code> have no method surface</li>
 <li>the <code>set[...]</code> tuple-member form typechecks, but only single-member sets are
 executable today; those homogeneous runtime sets support <code>.len(...)</code>,
 deterministic positional lookup, and ordinary iteration</li>
@@ -196,9 +206,10 @@ deterministic positional lookup, and ordinary iteration</li>
 <pre><code>var container: type = { element, element, element }             // declaring a container
 var varable: type = container[2]                                // accessing the last element
 </code></pre>
-<p>{{% notice note %}}</p>
+<blockquote>
+<p><strong>Note</strong></p>
 <p>Containers are always zero indexed</p>
-<p>{{% /notice %}}</p>
+</blockquote>
 <h3 id="static-arrays"><a class="header" href="#static-arrays">Static Arrays</a></h3>
 <h4 id="arrays"><a class="header" href="#arrays">Arrays</a></h4>
 <pre><code>arr[type,size]
@@ -235,11 +246,12 @@ families and remain available when bundled <code>std</code> layers hosted APIs o
 <li>runtime-backed <code>set[...]</code> and <code>map[...]</code> preserve deterministic ordering for
 rendering and backend-visible behavior in the current compiler</li>
 </ul>
-<p>{{% notice tip %}}</p>
+<blockquote>
+<p><strong>Tip</strong></p>
 <p>Dynamic containers remain heap-backed. FOL does not silently convert a
 <code>vec[...]</code> or <code>seq[...]</code> into <code>arr[...]</code> to make it legal in <code>core</code>; choose an
 explicit fixed-size array when the program needs the <code>core</code> model.</p>
-<p>{{% /notice %}}</p>
+</blockquote>
 <p>There are two implementations of dynamic arrays:</p>
 <ul>
 <li>vectors <code>vec[]</code></li>
@@ -258,13 +270,13 @@ explicit fixed-size array when the program needs the <code>core</code> model.</p
 <li>Unpredictable performance when insertion or removal requires resizing</li>
 <li>There is a bit of unused space, since dynamic array implementation usually allocates more memory than necessary (since resize is a very slow operation)</li>
 </ul>
-<p>In FOL vecotrs are represented like this:</p>
+<p>In FOL vectors are represented like this:</p>
 <pre><code>vec[type]
 </code></pre>
 <p>Example:</p>
 <pre><code>pro[] main: int = {
-    var[new] aSequence: seq[str] = { "get", "over", "it" };   // declare an array of intigers of five elements
-    var element = aSequence[3];                               // accessing the element
+    var[new] aVector: vec[str] = { "get", "over", "it" };     // declare a vector of three strings
+    var element = aVector[2];                                 // accessing the last element
 }
 </code></pre>
 <h4 id="sequences"><a class="header" href="#sequences">Sequences</a></h4>
@@ -288,6 +300,43 @@ explicit fixed-size array when the program needs the <code>core</code> model.</p
     var element = aSequence[3];                               // accessing the element
 }
 </code></pre>
+<h3 id="container-methods"><a class="header" href="#container-methods">Container methods</a></h3>
+<p>Element assignment replaces an element; these make one appear or disappear, and
+reorder what is already there. They are methods on the container — not
+<code>.dot(...)</code> intrinsics — so they are written on the binding itself, and every one
+that writes needs a binding the call can mutate: a <code>var[mut]</code> local, or one field
+of a record reached through a <code>[mut, bor]</code> receiver.</p>
+<p><code>vec[T]</code> owns nine:</p>
+<pre><code class="language-fol">var[mut] xs: vec[int] = {};
+xs.push(3);              // append
+xs.push(1);
+xs.insert_at(0, 2);      // insert before an index -&gt; {2, 3, 1}
+xs.sort();               // ascending, in place    -&gt; {1, 2, 3}
+xs.swap(0, 2);           // exchange two positions -&gt; {3, 2, 1}
+xs.reserve(16);          // room for n more; the length does not change
+var last: opt[int] = xs.pop();          // 1, leaving {3, 2}
+var head: opt[int] = xs.remove_at(0);   // 3, leaving {2}
+xs.truncate(1);          // keep the first n
+xs.clear();              // keep none
+</code></pre>
+<p><code>pop</code> and <code>remove_at</code> answer <code>opt[T]</code> because an empty vector has nothing to hand
+back. <code>sort</code> needs an element type that satisfies <code>ord</code>.</p>
+<p><code>map[K, V]</code> owns seven:</p>
+<pre><code class="language-fol">var[mut] ages: map[str, int] = {};
+var displaced: opt[int] = ages.insert("ada", 36);
+var found: opt[int] = ages.get("ada");
+var known: bol = ages.contains("ada");
+var keys: vec[str] = ages.keys();
+var values: vec[int] = ages.values();
+var dropped: opt[int] = ages.remove("ada");
+ages.clear();
+</code></pre>
+<p><code>insert</code> answers the value it displaced, so inserting over an existing key tells
+you what was there; on a fresh key the answer is nil. <code>get</code>, <code>contains</code>, <code>keys</code>
+and <code>values</code> only read, so they do not require a mutable binding.</p>
+<p><code>arr[T, N]</code> carries its length in its type, so it has none of these. <code>seq[T]</code> and
+<code>set[T]</code> have no method surface either: <code>set[...]</code> is the tuple-member form, where
+each position has its own type, and asking it to <code>.insert(...)</code> says so.</p>
 <h3 id="simd"><a class="header" href="#simd">SIMD</a></h3>
 <p>Matrixes are of type SIMD (single instruction, multiple data )</p>
 <h4 id="matrix"><a class="header" href="#matrix">Matrix</a></h4>
@@ -315,29 +364,43 @@ mat[sizex,sizey,sizez]
     .echo(element)                                            // prints: 45
 }
 </code></pre>
-<p>The number of map elements is called its length. For a map <code>aMap</code>, it can be discovered using the intrinsic <code>.len(...)</code> and may change during execution. To add a new element, we use <code>name+[element]</code> or <code>add</code>function:</p>
+<p>The number of map elements is called its length. For a map <code>aMap</code>, it can be
+discovered using the intrinsic <code>.len(...)</code>.</p>
+<p>Growing a map is <strong>design work, not current behavior</strong> — the same boundary the
+top of this chapter states for <code>.add(...)</code>. Neither form below is implemented:
+<code>aMap.add(...)</code> is rejected as an unavailable method, and <code>aMap+[...]</code> parses
+but adds nothing. A map is built once from its literal.</p>
 <pre><code>.echo(.len(aMap))           // prints: 3
-aMap.add( {"IT",55} )
-aMap+[{"RU",24}]
-.echo(.len(aMap))           // prints: 4
+aMap.add( {"IT",55} )       // NOT implemented — rejected
+aMap+[{"RU",24}]            // NOT implemented — no effect
 </code></pre>
 <p>In current <code>V1</code>, backend execution should treat <code>.len(...)</code> and runtime-visible
 container rendering as part of the <code>fol-runtime</code> contract rather than
 re-deriving container policy per backend.
-The comparison operators <code>==</code> and <code>!=</code> must be fully defined for operands of the key type; thus the key type must not be a function, map, or sequence.</p>
-<p>{{% notice tip %}}</p>
+A key type must have a total order, since the map is kept sorted by key. That
+admits the scalars and any <code>rec</code> or <code>ent</code> whose fields are themselves orderable,
+and rules out <code>flt</code> (NaN compares equal to nothing), routines, and any type
+holding a weak pointer. The same rule decides what may be a <code>set[...]</code> member.</p>
+<p>A record key needs no conformance header for this — <code>ord</code> is structural — but
+note that an aggregate compares by field <strong>name</strong> order rather than declaration
+order, because structural interning normalizes the field list. That is fine for
+key identity and wrong to rely on for presentation. See the
+<a href="../800_memory/150_capabilities.html">capabilities chapter</a>.</p>
+<blockquote>
+<p><strong>Tip</strong></p>
 <p>Maps are heap-backed <code>memo</code> containers. They are not silently converted into a
 static <code>core</code> container based on their initializer.</p>
-<p>{{% /notice %}}</p>
+</blockquote>
 <h3 id="axiom"><a class="header" href="#axiom">Axiom</a></h3>
 <pre><code>axi[typ, typ]
 </code></pre>
-<p>A axiom is a list of facts. A fact is a predicate expression that makes a declarative statement about the problem domain. And whenever a variable occurs in a expression, it is assumed to be universally quantified as <a href="/docs/700_sugar/silents/"><strong>silent</strong></a>.</p>
+<p>A axiom is a list of facts. A fact is a predicate expression that makes a declarative statement about the problem domain. And whenever a variable occurs in a expression, it is assumed to be universally quantified as <a href="../700_sugar/100_silents.html"><strong>silent</strong></a>.</p>
 <pre><code>var likes: axi[str, str] = { {"bob","alice"} , {"alice","bob"}, {"dan","sally"} };
 </code></pre>
-<p>{{% notice info %}}</p>
+<blockquote>
+<p><strong>Info</strong></p>
 <p>Accesing any container always returns the value, but if we put an <code>:</code> before the access symbol so <code>:[]</code>, then it will return  <code>true</code> or <code>false</code> if there is data or not on the specified access.</p>
-<p>{{% /notice %}}</p>
+</blockquote>
 <pre><code>likes["bob","alice"]                // will return {"bob","alice"}
 likes:["bob","alice"]               // will return true
 likes["sally","dan"]                // will return {}

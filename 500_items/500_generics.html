@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -228,6 +228,17 @@ deep-cloning a unique value</li>
 <li>an unresolved generic parameter cannot cross <code>[&gt;]</code> or <code>| async</code> until FOL
 defines a thread-safety and lifetime contract for generics; calls whose
 arguments infer concrete thread-safe types remain valid</li>
+<li>an imported generic routine <strong>is</strong> instantiable: a mounted signature keeps its
+generic parameter list and its capability bounds, so a call in one package
+binds the parameters and monomorphizes a routine declared in another. This is
+what lets the standard library export generic container routines rather than
+a concrete wrapper per element type. A signature that mentions a generic
+parameter but carries no list to bind still reports the boundary, because the
+call would otherwise type as a bare <code>T</code></li>
+<li>a generic parameter is an opaque placeholder and is never expanded to an
+underlying type. That matters most for an imported one, which keeps its
+DEFINING package’s symbol identity: expanding it could reach an unrelated
+symbol in the importing package and check the call against that type instead</li>
 <li>receiver-qualified generic routines, matching default arguments, and
 concrete instantiated generic-type receivers and concrete recoverable error
 types are now part of the executable Milestone 1 subset</li>
@@ -311,6 +322,7 @@ conformance</li>
 <p>This chapter still does not define an object-dispatch system. If later work
 uses receiver-qualified routine syntax together with constraints, that remains a
 procedural call-binding rule unless the contract changes explicitly.</p>
+<!-- fol: design -->
 <pre><code class="language-fol">std foo: pro = { fun bar(); }
 
 typ[ext] int, str: int, str;

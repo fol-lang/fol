@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -318,6 +318,8 @@ does not exist.</p>
 <li><code>fol tool tree generate &lt;PATH&gt;</code></li>
 <li><code>fol tool clean</code></li>
 <li><code>fol tool completion &lt;bash|zsh|fish&gt;</code></li>
+<li><code>fol tool abi inspect &lt;MANIFEST&gt;</code></li>
+<li><code>fol tool abi check --baseline &lt;MANIFEST&gt; --candidate &lt;MANIFEST&gt; [--allow-breaking]</code></li>
 </ul>
 <p>Examples:</p>
 <pre><code class="language-text">fol tool parse src/main.fol
@@ -330,7 +332,36 @@ fol tool semantic-tokens src/main.fol
 fol tool tree generate /tmp/fol
 fol tool lsp
 fol tool completion bash
+fol tool abi inspect prefix/share/fol/abi/libname.folabi.json
+fol tool abi check --baseline abi/baseline.folabi.json --candidate .fol/install/share/fol/abi/libname.folabi.json
 </code></pre>
+<h2 id="reading-and-comparing-an-abi-surface"><a class="header" href="#reading-and-comparing-an-abi-surface">Reading and comparing an ABI surface</a></h2>
+<p><code>fol tool abi inspect</code> prints what one installed manifest says a library’s C
+surface is: every exported symbol with its C parameter and result types, its
+error contract, and both fingerprints.</p>
+<p><code>fol tool abi check</code> compares a candidate manifest against a checked-in
+baseline and reports one of four outcomes:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Outcome</th><th>Exit</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td>unchanged</td><td>0</td><td>the public surface is byte-identical</td></tr>
+<tr><td>unchanged, build fingerprint moved</td><td>0</td><td>a compiler or profile change, not an ABI event</td></tr>
+<tr><td>compatible</td><td>0</td><td>existing symbols unchanged; the candidate only adds</td></tr>
+<tr><td>breaking</td><td>1</td><td>a symbol, type, layout, or error rule changed</td></tr>
+<tr><td>target mismatch</td><td>1</td><td>the two describe different targets, so no comparison means anything</td></tr>
+</tbody>
+</table>
+</div>
+<p>A break is accepted only with <code>--allow-breaking</code>, which says the ABI major is
+being incremented on purpose. A target mismatch is never accepted that way: the
+flag means “this break is intended”, and a mismatch is not a break to intend.</p>
+<p>Neither command needs a package root or compiles anything — an installed prefix
+and an extracted release archive are where they are useful, and neither has a
+source tree. Both read through the manifest’s own fingerprints, so a
+hand-edited file is refused rather than reported on.</p>
 <p>Use <code>tool</code> for:</p>
 <ul>
 <li>editor integration</li>
@@ -369,9 +400,8 @@ missing node</li>
 <li>the real Tree-sitter S-expression as <code>syntax_tree=...</code></li>
 </ul>
 <p>The command is error-tolerant: a source file with invalid syntax still produces
-its recovered tree and exits through the normal command-result path. For
-example, the removed <code>select(channel as value) { ... }</code> form reports an
-<code>ERROR</code> node rather than being accepted as a second select grammar.</p>
+its recovered tree and exits through the normal command-result path, with the
+unparseable region reported as an <code>ERROR</code> node.</p>
 <p><code>fol tool highlight &lt;PATH&gt;</code> runs <code>queries/fol/highlights.scm</code> against that tree
 and reports the actual capture count, capture kinds, and every capture as:</p>
 <pre><code class="language-text">capture=&lt;name&gt;@&lt;start-row&gt;:&lt;start-column&gt;-&lt;end-row&gt;:&lt;end-column&gt;:&lt;text&gt;

@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -262,7 +262,7 @@ scope’s deferred bodies.</p>
 <p><code>edf</code> registers a body for recoverable error exits only:</p>
 <pre><code class="language-fol">use std: pkg = {"std"};
 
-fun[] load(fail: bol): int / int = {
+pro[] load(fail: bol): int / int = {
     edf {
         std::io::echo_int(2);
     };

@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -178,9 +178,12 @@
 <p>Fol has a number of restricted groups of keywords:</p>
 <h2 id="bk-build-in-keywords"><a class="header" href="#bk-build-in-keywords">BK (build-in keywords)</a></h2>
 <pre><code>
+BK_NOT             `not`
 BK_OR              `or`
 BK_XOR             `xor`
+BK_NOR             `nor`
 BK_AND             `and`
+BK_NAND            `nand`
 
 BK_IF              `if`
 BK_FOR             `for`
@@ -189,8 +192,11 @@ BK_EACH            `each`
 BK_LOOP            `loop`
 
 BK_IS              `is`
+BK_AT              `at`
 BK_HAS             `has`
 BK_IN              `in`
+BK_ON              `on`
+BK_OF              `of`
 
 BK_THIS            `this`
 BK_SELF            `self`
@@ -209,7 +215,6 @@ BK_TRUE            `true`
 BK_FALSE           `false`
 
 BK_AS              `as`
-BK_CAST            `cast`
 
 BK_DO              `do`
 
@@ -233,6 +238,17 @@ AK_STD             `std`
 <pre><code>ASSIGNMENT KEYWORDS - AK:
 `(AK_USE|AK_DEF|...)`
 </code></pre>
+<h2 id="pk-proof-keywords"><a class="header" href="#pk-proof-keywords">PK (proof keywords)</a></h2>
+<pre><code>
+PK_THM             `thm`
+PK_PRF             `prf`
+PK_ALL             `all`
+PK_EXI             `exi`
+
+</code></pre>
+<p>These are reserved for theorems, proof blocks, and the <code>all</code> / <code>exi</code> binders
+(see <a href="../925_proofs/_index.html">Proofs</a>). No grammar accepts them yet, so a
+program cannot use them at all, not even as names.</p>
 <h2 id="tk-type-keywords"><a class="header" href="#tk-type-keywords">TK (type keywords)</a></h2>
 <pre><code>TK_INT             `int`
 TK_FLT             `flt`
@@ -275,8 +291,7 @@ TK_BLK             `blk`
 <pre><code>OK_EXP              `exp`
 OK_HID              `hid`
 </code></pre>
-<p>Older draft material sometimes used <code>pub</code>. The current compiler/book contract
-uses <code>exp</code> for exported visibility and <code>hid</code> for file-local visibility.</p>
+<p><code>exp</code> marks exported visibility and <code>hid</code> file-local visibility.</p>
 <pre><code>OPTION KEYWORDS - OK:
 `((OK_EXP|OK_HID|...),?)*`
 </code></pre>

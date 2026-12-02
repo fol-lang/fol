@@ -35,10 +35,10 @@
             const path_to_root = "../../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../../toc-7a86c1dd.js"></script>
+        <script src="../../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -189,7 +189,9 @@ be reused in declarations, signatures, and receiver-qualified routines.</p>
 <p>Now code can use <code>I5</code> instead of repeating <code>arr[int, 5]</code>:</p>
 <pre><code class="language-fol">var fiveIntegers: I5 = { 0, 1, 2, 3, 4 };
 </code></pre>
-<p>Another example is naming a constrained color component type:</p>
+<p>A designed-but-unbuilt example is naming a constrained colour component type.
+The limit surface it uses is <a href="../../700_sugar/400_limits.html">not implemented</a>;
+the current compiler reports “limited/constrained types are not yet supported”:</p>
 <pre><code class="language-fol">typ[ali] rgb: int[8][.range(255)];
 typ[ali] rgbSet: set[rgb, rgb, rgb];
 </code></pre>
@@ -215,15 +217,19 @@ across package boundaries uses the same option surface as <code>typ</code>, <cod
 <p><code>exp</code> is the only option an alias declaration accepts.</p>
 <p>Current milestone note:</p>
 <ul>
-<li>aliasing and extension over current <code>V1</code> built-in and declared types are part
-of the present language surface</li>
+<li>aliasing over current <code>V1</code> built-in and declared types is part of the present
+language surface</li>
+<li>extension is <strong>not</strong>: <code>typ[ext] ...</code> reports “type extension declarations are
+planned for a future release”</li>
 <li>true foreign-type interop remains later work</li>
 <li>C ABI and Rust interop belong to the planned <code>V4</code> milestone, not the current
 compiler contract</li>
 </ul>
 <h2 id="extending"><a class="header" href="#extending">Extending</a></h2>
-<p>Extensions expose an existing type under an explicit receiver surface so that
-new receiver-qualified routines can be declared for it.</p>
+<p>Extensions are designed to expose an existing type under an explicit receiver
+surface so that new receiver-qualified routines can be declared for it. <strong>This is
+future work</strong> — the current compiler rejects the declaration below. Write the
+receiver-qualified routines against the type directly instead.</p>
 <pre><code class="language-fol">typ[ext] type: type;
 </code></pre>
 <p>This is still procedural. It does not turn the type into an object or create

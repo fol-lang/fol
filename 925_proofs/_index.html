@@ -1,0 +1,905 @@
+<!DOCTYPE HTML>
+<html lang="en" class="navy sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Proofs - FOL Language Specification</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon-de23e50b.svg">
+        <link rel="shortcut icon" href="../favicon-8114d1fc.png">
+        <link rel="stylesheet" href="../css/variables-8adf115d.css">
+        <link rel="stylesheet" href="../css/general-0392ca55.css">
+        <link rel="stylesheet" href="../css/chrome-fc474251.css">
+        <link rel="stylesheet" href="../css/print-9e4910d8.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../fonts/fonts-9644e21d.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="../highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="../tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="../ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../";
+            const default_light_theme = "navy";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../toc-8a430c5b.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('navy')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">FOL Language Specification</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <span class=fa-svg id="print-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M128 0C92.7 0 64 28.7 64 64v96h64V64H354.7L384 93.3V160h64V93.3c0-17-6.7-33.3-18.7-45.3L400 18.7C388 6.7 371.7 0 354.7 0H128zM384 352v32 64H128V384 368 352H384zm64 32h32c17.7 0 32-14.3 32-32V256c0-35.3-28.7-64-64-64H64c-35.3 0-64 28.7-64 64v96c0 17.7 14.3 32 32 32H64v64c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V384zm-16-88c-13.3 0-24-10.7-24-24s10.7-24 24-24s24 10.7 24 24s-10.7 24-24 24z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="proofs"><a class="header" href="#proofs">Proofs</a></h1>
+<blockquote>
+<p><strong>Implemented</strong> (<code>plan/FINISHED/V5_PROOF.md</code>). <code>fol code check</code> and <code>fol code build</code>
+check every theorem of a package and its dependencies with a kernel that
+implements Lean 4’s type theory. Every proof in this chapter is checked by
+the book audit.</p>
+</blockquote>
+<p>FOL has a prover in the style of Lean. Propositions are types, proofs are terms,
+tactics build terms, and a small kernel checks every term. <code>fol code check</code>
+rejects a program whose proofs do not check and prints the goal that is left.
+Proofs, propositions, and proof-only definitions are erased before lowering, so
+they cost nothing at run time: a program emits byte-identical Rust with and
+without them.</p>
+<h2 id="three-modes"><a class="header" href="#three-modes">Three modes</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Mode</th><th>Declarations</th><th>Reaches the backend</th><th>May call</th></tr>
+</thead>
+<tbody>
+<tr><td>exec</td><td><code>fun</code>, <code>pro</code>, <code>log</code>, <code>typ</code>, <code>var</code>, <code>con</code></td><td>yes</td><td>exec only</td></tr>
+<tr><td>ghost</td><td><code>fun[gho]</code>, <code>typ[gho]</code>, <code>log[gho]</code></td><td>no</td><td>ghost, and reflectable exec <code>fun</code></td></tr>
+<tr><td>proof</td><td><code>thm</code></td><td>no</td><td>ghost, and exec <code>fun</code> (reflected)</td></tr>
+</tbody>
+</table>
+</div>
+<p>Executable code that names a ghost or proof declaration is error V1001. Ghost
+and proof declarations are never compiled; they exist for the checker alone.</p>
+<h2 id="declarations"><a class="header" href="#declarations">Declarations</a></h2>
+<p>A ghost type with constructor fields is an inductive type, and it may be
+recursive because it has no memory layout. A ghost <code>fun</code> is total and
+expression-bodied; recursion on a constructor field is structural, and any
+other recursion takes a measure, <code>fun[gho, dec = m]</code>. A ghost <code>log</code> is an
+inductive predicate whose clauses are its constructors, named by <code>label =&gt;</code>.</p>
+<pre><code class="language-fol">typ[gho] lst(T): ent = {
+    con nil;
+    con cons(head: T, tail: lst[T]);
+};
+
+fun[gho] len(T)(xs: lst[T]): nat = when(xs) {
+    is nil -&gt; 0;
+    is cons(_, tail) -&gt; len(tail) + 1;
+};
+
+log[gho] even(n: nat) = {
+    zero =&gt; n == 0;
+    step =&gt; exi k: nat, n == k + 2 and even(k);
+};
+</code></pre>
+<p>A theorem states a proposition and proves it:</p>
+<pre><code class="language-fol">thm[exp] even_four: even(4) = prf {
+    app even::step;
+    app even::step;
+    app even::zero;
+};
+</code></pre>
+<p>Its generic parameters and value parameters are universally quantified. <code>prp</code>
+is the sort of propositions, <code>nat</code> the unbounded naturals, and <code>big</code> the
+unbounded integers; all three exist only in proofs. <code>thm[axm]</code> states a
+proposition without proof; it is the only way to skip one, and <code>fol code check</code>
+reports every theorem that rests on it.</p>
+<p>A ghost body names other declarations by path, the prelude’s included, as a
+theorem statement does; a path that nothing declares is V1007:</p>
+<pre><code class="language-fol">fun[gho] magnitude(x: big): nat = big::nat_abs(x);
+
+thm magnitude_neg: magnitude(-3) == 3 = prf { evl; };
+</code></pre>
+<h2 id="propositions"><a class="header" href="#propositions">Propositions</a></h2>
+<p>Propositions reuse the expression grammar and add three looser levels on top:</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Level, loosest first</th><th>Form</th><th>Associativity</th></tr>
+</thead>
+<tbody>
+<tr><td>binder</td><td><code>all x: T, P</code> and <code>exi x: T, P</code></td><td>the body extends as far right as possible</td></tr>
+<tr><td>iff</td><td><code>P &lt;-&gt; Q</code></td><td>none</td></tr>
+<tr><td>implication</td><td><code>P -&gt; Q</code></td><td>right</td></tr>
+<tr><td>the expression ladder</td><td><code>or</code>, <code>xor</code>, <code>and</code>, <code>not</code>, comparisons, arithmetic</td><td>as today</td></tr>
+</tbody>
+</table>
+</div>
+<p>In a proposition <code>==</code> is equality at any type and <code>!=</code> its negation. Source is
+ASCII only; editors may render <code>all</code> as ∀, <code>exi</code> as ∃, and <code>-&gt;</code> as →.</p>
+<h2 id="tactics"><a class="header" href="#tactics">Tactics</a></h2>
+<p>A proof block <code>prf { ... }</code> is a list of tactic statements. Every tactic has
+one shape, a name followed by optional options and arguments, and the names are
+looked up in a registry rather than reserved, so <code>app</code>, <code>fix</code>, and <code>gen</code> stay
+ordinary identifiers outside <code>prf</code>.</p>
+<pre><code class="language-fol">thm[exp] zero_add(n: nat): 0 + n == n = prf {
+    ind n {
+        is zero -&gt; rfl;
+        is succ(k, ih) -&gt; { rew nat::add_succ, ih; };
+    };
+};
+
+thm[exp] and_swap(p, q: prp): p and q -&gt; q and p = prf {
+    fix h;
+    cas h { is intro(hp, hq) -&gt; { ctr; qed hq; qed hp; }; };
+};
+</code></pre>
+<p>In <code>ind</code> arms the hypothesis comes after the constructor fields. An argument
+can also bind a name: <code>hav h: P = t</code> adds the proof <code>t</code> of <code>P</code> as <code>h</code>, <code>hav h: P</code>
+opens <code>P</code> as a new goal first, <code>gen x = e</code> names a term, and
+<code>ind h, odd = fun(n: big): prp =&gt; ...</code> gives the motive of another member of a
+mutual block (see Logicals in proofs).</p>
+<pre><code class="language-fol">thm[exp] modus(p, q: prp): p -&gt; (p -&gt; q) -&gt; q = prf {
+    fix hp, hpq;
+    hav hq: q = hpq(hp);
+    qed hq;
+};
+</code></pre>
+<p>The set is three-letter throughout: <code>fix</code> (intro), <code>qed</code> (exact), <code>app</code>
+(apply), <code>rfl</code>, <code>rew</code> (rewrite), <code>unf</code> (unfold), <code>cas</code> (cases), <code>ind</code>
+(induction), <code>ctr</code> (constructor), <code>lft</code>, <code>rgt</code>, <code>wit</code> (exists), <code>hav</code> (have),
+<code>shw</code> (show), <code>exf</code> (exfalso), <code>abs</code> (contradiction), <code>asm</code> (assumption), <code>trv</code>,
+<code>spc</code>, <code>gen</code>, <code>rvt</code>, <code>spl</code>, and the automation tier <code>smp</code> (simp), <code>lia</code>
+(linear arithmetic over <code>nat</code>, <code>big</code>, and <code>int</code>), <code>evl</code> (decide), and <code>clc</code>
+(calc).</p>
+<p><code>lia</code> reasons over the integers, not only over the rationals. Before and during
+its elimination it divides each constraint by the gcd of its coefficients and
+rounds the constant toward feasibility, so an equality whose constant the gcd
+does not divide is refuted at once, and parity and divisibility facts are in
+reach:</p>
+<pre><code class="language-fol">thm no_half(n: nat): n + n != 1 = prf { lia; };
+
+thm third(x: int): 3 * x == 6 -&gt; x == 2 = prf { lia; };
+</code></pre>
+<p>It does not split on the values a variable can take, as the Omega test’s dark
+and grey shadows do. A system with no integer solution that only such a split
+shows is out of reach: <code>27 &lt;= 11 * x + 13 * y</code>, <code>11 * x + 13 * y &lt;= 45</code>,
+<code>9 * y &lt;= 7 * x + 10</code>, and <code>7 * x &lt;= 9 * y + 4</code> over <code>nat</code>.</p>
+<h3 id="calculation-chains"><a class="header" href="#calculation-chains">Calculation chains</a></h3>
+<p><code>clc</code> proves a goal from a chain of steps <code>a R1 b, b R2 c, ..., y Rn z</code>, each
+relation one of <code>==</code>, <code>&lt;=</code>, and <code>&lt;</code> over <code>nat</code>, <code>big</code>, or <code>int</code>, where every
+step starts where the one before it ends. The steps compose by transitivity: the
+chain is <code>&lt;</code> when any step is, <code>&lt;=</code> when any step is an order, and <code>==</code>
+otherwise. A goal the chain implies without spelling it, such as <code>a &lt;= z</code> from
+a <code>&lt;</code> chain, is closed by <code>lia</code> from the chain. Each step is justified by the
+first of <code>rfl</code>, <code>asm</code>, <code>lia</code>, and <code>smp</code> that closes it:</p>
+<pre><code class="language-fol">thm le_chain(a, b, c, d: nat): a &lt;= b -&gt; b &lt;= c -&gt; c &lt; d -&gt; a &lt; d = prf {
+    fix hab, hbc, hcd;
+    clc a &lt;= b, b &lt;= c, c &lt; d;
+};
+
+thm int_chain(x, y: int): x &lt;= y -&gt; x &lt; y + 2 = prf {
+    fix h;
+    clc x &lt;= y, y &lt; y + 2;
+};
+</code></pre>
+<p>An arm names a step by its number, from 1, and justifies it with its own
+tactics; the other steps stay automatic:</p>
+<pre><code class="language-fol">thm by_steps(a, b, c: nat): a == b -&gt; b &lt;= c -&gt; a &lt;= c = prf {
+    fix hab, hbc;
+    clc a == b, b &lt;= c {
+        is 1 -&gt; qed hab;
+        is 2 -&gt; { qed hbc; };
+    };
+};
+</code></pre>
+<p>A step that nothing justifies is V1004 at that step, with its goal:</p>
+<pre><code class="language-text">tactic `clc` failed in `gap`: no tactic among `rfl`, `asm`, `lia`, and `smp`
+proves the step `b &lt;= c`; justify it with an arm `is &lt;step&gt; -&gt; { ... };`
+    a, b, c: nat
+    hab: a &lt;= b
+    |- b &lt;= c
+</code></pre>
+<h2 id="theorems-about-exec-code"><a class="header" href="#theorems-about-exec-code">Theorems about exec code</a></h2>
+<p>A theorem may name an exec <code>fun</code>. The checker reflects it from the same lowered
+code the backend compiles, so the proof is about the program that ships. A call
+has three outcomes: it returns, it reports an error, or it breaks (overflow,
+division by zero, an index out of bounds, <code>assert</code>, <code>panic</code>). An atomic
+proposition over calls says every call returns and the relation holds of the
+results; <code>.ret(f(x))</code>, <code>.brk(f(x))</code>, and <code>.rpt(f(x), e)</code> state an outcome
+directly.</p>
+<pre><code class="language-fol">fun[exp] half_sum(a, b: int): int = {
+    return (a + b) / 2;
+};
+
+thm half_sum_breaks: .brk(half_sum(9223372036854775807, 1)) = prf { evl; };
+
+thm half_sum_le(a, b: int): 0 &lt;= a and a &lt;= b and b &lt;= 1000000 -&gt; half_sum(a, b) &lt;= b = prf {
+    fix h;
+    unf half_sum;
+    lia;
+};
+</code></pre>
+<p>The upper bound on <code>b</code> is needed: without it <code>a + b</code> can overflow, and
+<code>half_sum</code> breaks instead of returning. In a proposition, arithmetic on <code>int</code> is
+exact; only the reflected exec code is checked.</p>
+<p>A <code>loop</code> in a reflected routine needs a termination measure into <code>nat</code> that
+falls on every iteration, written <code>loop[dec = m]</code>. The measure is proof-only and
+erased like every ghost; <code>lia</code> proves that it falls when the routine is
+reflected, and the error shows the goal when it cannot.</p>
+<pre><code class="language-fol">fun[exp] count_up(n: int): int = {
+    var[mut] i: int = 0;
+    loop[dec = big::nat_abs(n - i)](i &lt; n) {
+        i = i + 1;
+    };
+    return i;
+};
+
+thm count_three: count_up(3) == 3 = prf { evl; };
+</code></pre>
+<p>A reflected loop is also named in proofs, as <code>count_up::loop0</code>, so a property
+of every input is proven by induction over the loop. The showcase
+<code>test/apps/showcases/proven_nums</code> proves this way that <code>std::nums::clamp_int</code>
+stays in range, that <code>std::nums::sign_int</code> matches the sign, and that
+<code>std::nums::gcd</code> is never negative when its inputs’ <code>.abs</code> fit.</p>
+<p>A routine that cannot be reflected (a <code>pro</code>, an effect, <code>flt</code>, recursion, a loop
+without a measure) is error V1003 when a theorem names it. A receiver routine
+is reflected like any other, with the receiver as its first parameter, so
+<code>x.m(y)</code> in a proposition is the routine <code>T::m</code> of <code>x</code>’s type <code>T</code>.</p>
+<p>Reflected values are <code>bol</code>, every integer width, <code>chr</code>, <code>str</code>, records, <code>opt</code>,
+and <code>vec</code>, <code>arr</code>, and <code>seq</code>, which are lists. A width’s value is a <code>big</code> with
+the width’s range as hypotheses, and its arithmetic breaks outside that range:
+<code>i8</code> from <code>-128</code> to <code>127</code>, <code>u64</code> from <code>0</code> to <code>18446744073709551615</code>, and
+<code>int[arch]</code> and <code>int[uarch]</code> at the 64 bits of every certified target.
+<code>.widen</code> reflects, and so does <code>.narrow</code> from a width <code>int</code> holds, which
+reports the value as an <code>int</code>. In a proposition, arithmetic on every width is
+exact.</p>
+<pre><code class="language-fol">fun[exp] add_bytes(a, b: i8): i8 = {
+    return a + b;
+};
+
+thm add_bytes_fits: add_bytes(100, 27) == 127 = prf { evl; };
+
+thm add_bytes_breaks: .brk(add_bytes(100, 28)) = prf { evl; };
+
+thm byte_range(a: u8): a &lt;= 255 = prf { lia; };
+</code></pre>
+<p>A <code>chr</code> compares by its code point, which <code>.chr_to_int</code> reads, and <code>.len</code> of a
+<code>str</code> counts its UTF-8 bytes, as the compiled program does. A block that several branches reach outside every loop
+is reflected once and shared, so a reflected routine grows with its code, not
+with its paths.</p>
+<pre><code class="language-fol">fun[exp] tally(word: str): int = {
+    if (word == "") {
+        return 0;
+    } else {
+    };
+    return .len(word);
+};
+
+thm tally_two: tally("ab") == 2 = prf { evl; };
+</code></pre>
+<h2 id="lawful-standards"><a class="header" href="#lawful-standards">Lawful standards</a></h2>
+<p>A standard may state laws: <code>thm</code> members about its required routines and the
+conforming type, which a law calls <code>self</code>, the way the required routines
+have an implicit receiver. Every type that claims the standard takes on each
+law as a proof obligation. It proves the law with a receiver theorem,
+<code>thm (T)law</code>, whose statement must be the law with <code>self</code> and the standard’s
+parameters instantiated at <code>T</code>; a law may also carry a default proof, which
+is checked at each type that writes none.</p>
+<pre><code class="language-fol">std ordered(T): pro = {
+    fun le(other: T): bol;
+    thm refl: self.le(self) = prf {
+        unf le;
+        lia;
+    };
+    thm total(b: T): self.le(b) or b.le(self);
+};
+
+typ Money()(ordered[Money]): rec = {
+    var cents: int;
+};
+
+fun (Money)le(other: Money): bol = {
+    return self.cents &lt;= other.cents;
+};
+
+thm (Money)total(b: Money): self.le(b) or b.le(self) = prf {
+    unf le;
+    lia;
+};
+</code></pre>
+<p>Each obligation ends as the kernel theorem <code>Money::ordered::total</code>, whose type
+is the law at <code>Money</code> and whose value is the proof, so the kernel itself checks
+that the proof states the law. Inside <code>thm (Money)...</code>, and in a default
+proof, the names of <code>Money</code>’s receiver routines resolve directly, which is why
+<code>unf le</code> works. A law that is false for the type fails its proof with the
+goal, like any theorem.</p>
+<p>A law with neither a receiver theorem nor a default proof is tried
+automatically: first <code>smp</code> over the type’s routines the law names, then <code>lia</code>
+with those routines unfolded. When neither closes it, the claim is V1008, and
+the message names the tactics that were tried; a proof of a different
+statement is V1008 as well.</p>
+<pre><code class="language-fol">std tallied: pro = {
+    fun tally(): int;
+    thm capped: self.tally() &lt;= 9;
+};
+
+typ Vote()(tallied): rec = {
+    var yes: int;
+};
+
+fun (Vote)tally(): int = {
+    return 2;
+};
+</code></pre>
+<p>A required routine may come with a default body in the standard. A type that
+writes no routine of its own takes the default, and the prover reflects the
+default body as that type’s routine, <code>T::m</code>, with the type’s value as its first
+parameter, so laws and theorems read <code>x.m()</code> the same way for either.</p>
+<p>When two standards a type claims state laws of the same name, <code>thm (T)law</code>
+would be ambiguous, so each is proved by its qualified name <code>thm (T)S::law</code>.
+The qualified name is accepted without a clash too.</p>
+<pre><code class="language-fol">std short: pro = {
+    fun width(): int;
+    thm fits: self.width() &lt;= 10;
+};
+
+std rounded: pro = {
+    fun twice(): int;
+    thm fits: self.twice() % 2 == 0;
+};
+
+typ Label()(short, rounded): rec = {
+    var text: str;
+};
+
+fun (Label)width(): int = {
+    return 4;
+};
+
+fun (Label)twice(): int = {
+    return 8;
+};
+
+thm (Label)short::fits: self.width() &lt;= 10 = prf {
+    unf width;
+    lia;
+};
+
+thm (Label)rounded::fits: self.twice() % 2 == 0 = prf {
+    unf twice;
+    evl;
+};
+</code></pre>
+<p>A law may take generics of its own, <code>thm order(U: ord)(a, b: U): ...</code>, and
+the receiver theorem that proves it declares the same generics.</p>
+<p>A lawful standard bounds a theorem’s generic parameter like <code>ord</code> does.
+<code>T: S</code> brings <code>S</code>’s required routines and laws into the theorem: <code>x.m(..)</code> on
+a value of <code>T</code> is <code>S</code>’s routine, and the law <code>S::law</code> is a hypothesis about
+<code>T</code>. A type whose every law is certified gets an instance of <code>S</code>, so the
+theorem applies to it. A standard whose parameter is the conforming type
+itself, as <code>ordered(T)</code> is when <code>Money</code> claims <code>ordered[Money]</code>, bounds as
+<code>X: ordered[X]</code>.</p>
+<pre><code class="language-fol">thm le_self(X: ordered[X])(a: X): a.le(a) = prf {
+    qed ordered::refl(a);
+};
+
+thm money_le_self(m: Money): m.le(m) = prf {
+    qed le_self(m);
+};
+</code></pre>
+<p>The built-in <code>ord</code> and <code>eq</code> are lawful. A <code>T: ord</code> bound carries the proofs
+that <code>&lt;=</code> is reflexive (<code>ord::refl</code>), antisymmetric (<code>ord::antisymm</code>),
+transitive (<code>ord::trans</code>), and total (<code>ord::total</code>); a <code>T: eq</code> bound carries
+the proofs that its boolean equality <code>eqs::beq</code> is reflexive, symmetric, and
+transitive (<code>eqs::refl</code>, <code>eqs::symm</code>, <code>eqs::trans</code>). The laws are proven once,
+for <code>nat</code>, <code>big</code>, every integer width, <code>bol</code>, <code>chr</code>, and <code>str</code>, and <code>&lt;=</code> on
+<code>bol</code> (false below true), <code>chr</code> (by code point), and <code>str</code> (lexicographic by
+code point) uses them.</p>
+<pre><code class="language-fol">thm le_both(T: ord)(a, b: T): a &lt;= b -&gt; b &lt;= a -&gt; a == b = prf {
+    fix h1, h2;
+    qed ord::antisymm(a, b, h1, h2);
+};
+
+thm chr_total(a, b: chr): a &lt;= b or b &lt;= a = prf {
+    qed ord::total(a, b);
+};
+
+thm str_trans(a, b, c: str): a &lt;= b -&gt; b &lt;= c -&gt; a &lt;= c = prf {
+    fix h1, h2;
+    qed ord::trans(a, b, c, h1, h2);
+};
+
+thm u16_total(a, b: u16): a &lt;= b or b &lt;= a = prf {
+    qed ord::total(a, b);
+};
+</code></pre>
+<h3 id="generic-types"><a class="header" href="#generic-types">Generic types</a></h3>
+<p>A generic record is one kernel structure over its generics: <code>typ Shelf(T)</code> is
+<code>ns::Shelf</code>, and <code>Shelf[int]</code> in a proposition is that structure at <code>int</code>. A
+generic receiver routine, <code>fun (Shelf[T])room(T)()</code>, is reflected once for
+every <code>T</code> at <code>ns::Shelf::room</code>, with the generics as its leading arguments, so
+<code>s.room()</code> on a <code>Shelf[int]</code> is <code>Shelf::room</code> at <code>int</code> and <code>unf Shelf::room</code>
+opens it. Each instance the program monomorphizes is also reflected from the
+code the binary runs, at <code>ns::Shelf[int]::room</code>, its type arguments spelled as
+FOL types (<code>Pair[int, str]</code>, <code>Shelf[vec[int]]</code>). The kernel checks that the
+instance is the generic routine at those arguments, so a reflected caller of
+the instance reads as the generic routine and the same <code>unf</code> proves facts
+about it.</p>
+<p>A generic type that claims a lawful standard, <code>typ Shelf(T)(S)</code>, proves each
+law once for every <code>T</code>: with a receiver theorem over the generic receiver,
+<code>thm (Shelf[T])law(T)(..)</code>, which declares the type’s generics before the
+law’s own (<code>thm (Shelf[T])order(T; U: ord)(a, b: U)</code>), by the law’s default
+proof, or automatically.
+The certificate <code>Shelf::S::law</code> is the law at <code>Shelf[T]</code> for every <code>T</code>, and
+<code>Shelf::S::inst</code> is an instance of <code>S</code> at every <code>Shelf[T]</code>, so a theorem
+bounded by <code>X: S</code> applies at any instance. Each instance the program uses,
+<code>Shelf[int]</code>, also gets its certificates <code>Shelf[int]::S::law</code> and its
+instance <code>Shelf[int]::S::inst</code>, built from the instance’s own routines. A law
+that is false for the generic type fails its receiver theorem with the goal.</p>
+<pre><code class="language-fol">std roomy: pro = {
+    fun room(): int;
+    thm spare: self.room() &gt;= 0;
+};
+
+typ Shelf(T)(roomy): rec = {
+    var top: T;
+    var slots: int;
+};
+
+fun (Shelf[T])room(T)(): int = {
+    if (self.slots &lt; 0) {
+        return 0;
+    } else {
+    };
+    return self.slots;
+};
+
+thm (Shelf[T])spare(T)(): self.room() &gt;= 0 = prf {
+    unf room;
+    lia;
+};
+
+thm room_spare(X: roomy)(s: X): s.room() &gt;= 0 = prf {
+    qed roomy::spare(s);
+};
+
+thm shelf_room(s: Shelf[str]): s.room() &gt;= 0 = prf {
+    qed room_spare(s);
+};
+
+fun shelf_slots(s: Shelf[int]): int = {
+    return s.room();
+};
+
+thm shelf_slots_exact(s: Shelf[int]): s.slots &gt;= 0 -&gt; shelf_slots(s) == s.slots = prf {
+    fix h;
+    unf shelf_slots, Shelf::room;
+    lia;
+};
+</code></pre>
+<p>A generic receiver routine is reflected for every <code>T</code> only when its body
+never needs an operation of its generic type: a routine that calls a bound’s
+routine on a value of that type is reflected per instance only, and a
+proposition that calls it is V1003. A generic parameter that no field
+mentions does not tell two instances apart in the compiled program, so they
+share one reflected instance.</p>
+<h2 id="checking"><a class="header" href="#checking">Checking</a></h2>
+<p><code>fol code check</code> and <code>fol code build</code> run the prover after lowering. Verdicts
+are cached per declaration in <code>.fol/build/proof/</code>, keyed by a fingerprint of the
+declaration and everything it mentions, including the reflected routines and,
+transitively, the routines they call, so a changed callee proves its callers’
+theorems again. Cache replay elaborates the source statement, matches its
+declaration kind, universe parameters and kernel type, then kernel-checks the
+cached proof. Malformed or mismatched entries fall back to the source proof.
+Entries with auxiliary declarations also re-run the proof instead of importing
+names that are not bound to a source declaration.
+<code>--recheck</code> ignores the cache.</p>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Code</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td>V1001</td><td>exec code names a ghost or proof declaration</td></tr>
+<tr><td>V1002</td><td>goals are left when the proof ends; they are printed in FOL syntax</td></tr>
+<tr><td>V1003</td><td>a named exec routine cannot be reflected, or a named exec logical has no rule program the prover can read</td></tr>
+<tr><td>V1004</td><td>a tactic failed; the goal before it is printed</td></tr>
+<tr><td>V1005</td><td>fuel ran out; raise one theorem’s limit with <code>thm[lim = N]</code></td></tr>
+<tr><td>V1006</td><td>a ghost inductive is not strictly positive, or its universes do not fit</td></tr>
+<tr><td>V1007</td><td>a statement or definition is ill-formed</td></tr>
+<tr><td>V1008</td><td>a type claims a standard but does not prove one of its laws</td></tr>
+<tr><td>V9001</td><td>the kernel refused an elaborated term, which is a prover bug</td></tr>
+</tbody>
+</table>
+</div>
+<p>Each has a <code>fol code explain</code> entry with a failing and a fixed example. Limits
+are step counts, never time, so the verdict is the same on every machine.</p>
+<p><code>fol tool proof axioms &lt;theorem&gt;</code> lists every axiom a theorem rests on,
+<code>fol tool proof show &lt;routine&gt;</code> prints a routine’s reflected definition, and
+<code>fol tool proof goals &lt;file&gt;:&lt;line&gt;:&lt;col&gt;</code> prints the goals in front of the
+tactic at a position. The language server answers the same question through
+the <code>fol/goals</code> request.</p>
+<h2 id="logicals-in-proofs"><a class="header" href="#logicals-in-proofs">Logicals in proofs</a></h2>
+<p><code>fol code check</code> mounts the checked rule program of every package in the
+prover, dependencies first, so a theorem names a <code>log</code> or a <code>con</code> relation by
+its path, an imported package’s included. A rule that reads a dependency’s
+relation names the dependency’s own predicate, and <code>evl</code> takes that
+relation’s tuples and closed world from the dependency’s program. A <code>con</code>
+relation is decidable membership in its tuples. An executable <code>log</code> is an
+inductive predicate: each clause is a constructor, named by its label or, when
+it has none, <code>c0</code>, <code>c1</code>, … in order; the alternatives of a labelled clause
+that <code>or</code> splits are <code>&lt;label&gt;_1</code>, <code>&lt;label&gt;_2</code>, … in source order. Its <code>exi</code>
+variables and one proof per conjunct are the constructor’s arguments. Integer
+columns are <code>big</code> in the prover, <code>str</code> columns are strings, and <code>bol</code> and
+<code>chr</code> columns are booleans and characters.</p>
+<p><code>evl</code> decides a ground query in both directions. The logicals engine answers
+it, and the answer becomes a term the kernel checks: a derivation becomes
+constructor applications, and an absent tuple is refuted by a case split over
+the finite closed world. The engine is never trusted, so a wrong answer can
+make <code>evl</code> fail but cannot prove a false query.</p>
+<pre><code class="language-fol">con parent: rel[str, str] = { { "albert", "bob" }, { "bob", "carl" } };
+
+log grandparent(g, c: str) = {
+    via =&gt; exi p: str, parent(g, p) and parent(p, c);
+};
+
+thm carl: grandparent("albert", "carl") = prf { evl; };
+
+thm not_reverse: not grandparent("carl", "albert") = prf { evl; };
+</code></pre>
+<p>A relation parameter is a parameter of the predicate, so a theorem over it
+holds for every fact base. <code>cas</code> takes a derivation apart clause by clause,
+and <code>ind</code> is induction over the derivations of a recursive <code>log</code>:</p>
+<pre><code class="language-fol">log dating(likes: rel[str, str]; a, b: str) = {
+    duo =&gt; likes(a, b) and likes(b, a);
+};
+
+thm dating_sym(likes: rel[str, str]; a, b: str):
+    dating(likes, a, b) -&gt; dating(likes, b, a) = prf {
+    fix h;
+    cas h { is duo(ab, ba) -&gt; { ctr; qed ba; qed ab; }; };
+};
+
+log reach(edges: rel[int, int]; a, b: int) = {
+    base =&gt; edges(a, b);
+    step =&gt; exi m: int, edges(a, m) and reach(edges, m, b);
+};
+
+thm reach_trans(edges: rel[int, int]; a, b, c: big):
+    reach(edges, a, b) -&gt; reach(edges, b, c) -&gt; reach(edges, a, c) = prf {
+    fix h1, h2;
+    ind h1 {
+        is base(x, y, e) -&gt; { qed reach::step(x, c, y, e, h2); };
+        is step(x, y, m, e, r, ih) -&gt; { qed reach::step(x, c, m, e, ih(h2)); };
+    };
+};
+
+con edge: rel[int, int] = { { 1, 2 }, { 2, 3 }, { 3, 4 } };
+
+thm one_four: reach(edge, 1, 4) = prf { evl; };
+
+thm not_four_one: not reach(edge, 4, 1) = prf { evl; };
+</code></pre>
+<p>In the <code>ind</code> arms each constructor’s fields come first, then the induction
+hypothesis for each recursive premise.</p>
+<p>A labelled clause that <code>or</code> splits is one constructor per alternative, and
+<code>cas</code> names each:</p>
+<pre><code class="language-fol">con road: rel[str, str] = { { "ur", "kish" } };
+con ferry: rel[str, str] = { { "kish", "lagash" } };
+
+log link(a, b: str) = {
+    way =&gt; road(a, b) or ferry(a, b);
+};
+
+thm link_is_a_way(a, b: str): link(a, b) -&gt; road(a, b) or ferry(a, b) = prf {
+    fix h;
+    cas h {
+        is way_1(r) -&gt; { lft; qed r; };
+        is way_2(f) -&gt; { rgt; qed f; };
+    };
+};
+</code></pre>
+<p>A relation literal can stand for a relation argument. It is an anonymous fact
+table, built as a <code>con</code> relation is, so <code>evl</code> decides queries over it in both
+directions. Its tuples are constants; a tuple that names a variable is V1007.</p>
+<pre><code class="language-fol">thm lit_reach: reach({ { 1, 2 }, { 2, 3 } }, 1, 3) = prf { evl; };
+
+thm lit_not_reach: not reach({ { 1, 2 } }, 2, 1) = prf { evl; };
+</code></pre>
+<p>Rule sets that name each other form one mutual block. <code>cas</code> takes a member
+apart clause by clause, as it does any <code>log</code>. <code>ind</code> on a member also proves a
+property of every member the induction reaches, so it takes a motive for each
+of them by name, a predicate over that member’s columns, and has an arm for
+every clause of each. A bare constructor name is the major premise’s own;
+another member’s constructor is named by its path. A member the motives leave
+out is V1004, with the block and the motive it needs.</p>
+<pre><code class="language-fol">con rung: rel[int, int] = { { 0, 1 }, { 1, 2 }, { 2, 3 } };
+con ground: rel[int] = { 0 };
+
+log climb(n: int) = {
+    base =&gt; ground(n);
+    up =&gt; exi m: int, rung(m, n) and climb(m);
+};
+
+log even_rung(n: int) = {
+    base =&gt; ground(n);
+    up =&gt; exi m: int, rung(m, n) and odd_rung(m);
+};
+
+log odd_rung(n: int) = {
+    up =&gt; exi m: int, rung(m, n) and even_rung(m);
+};
+
+thm odd_steps(n: big): odd_rung(n) -&gt; exi m: big, rung(m, n) = prf {
+    fix h;
+    cas h { is up(k, m, r, e) -&gt; { wit m; }; };
+};
+
+thm even_climbs(n: big): even_rung(n) -&gt; climb(n) = prf {
+    fix h;
+    ind h, odd_rung = fun(k: big): prp =&gt; climb(k) {
+        is base(k, g) -&gt; { qed climb::base(k, g); };
+        is up(k, m, r, o, ih) -&gt; { qed climb::up(k, m, r, ih); };
+        is odd_rung::up(k, m, r, e, ih) -&gt; { qed climb::up(k, m, r, ih); };
+    };
+};
+</code></pre>
+<p>A clause may call an exec <code>fun</code>. The prover reflects it from the lowered code,
+as for any theorem that names it, and models the call as the value it returns
+where it returns; where it breaks, the comparison is false. The compiled query
+reads the call the same way, in every build profile, so a theorem about the
+relation holds of every run. The engine evaluates the same reflected
+definition, and the kernel re-checks every answer:</p>
+<pre><code class="language-fol">fun[exp] triple(n: int): int = {
+    return n * 3;
+};
+
+con seeds: rel[int] = { 1, 2 };
+
+log tripled(n, m: int) = {
+    seeds(n) and m == triple(n);
+};
+
+thm two_six: tripled(2, 6) = prf { evl; };
+
+thm not_two_five: not tripled(2, 5) = prf { evl; };
+</code></pre>
+<p>A <code>fun</code> that returns <code>opt[T]</code> is modelled at <code>T</code>: the value where it returns
+one, and a false comparison where it returns <code>nil</code>, as in the compiled query.</p>
+<pre><code class="language-fol">fun[exp] third_of(n: int): opt[int] = {
+    if (n % 3 == 0) {
+        return n / 3;
+    };
+    return nil;
+};
+
+con counts: rel[int] = { 3, 4 };
+
+log thirds(n, m: int) = {
+    counts(n) and m == third_of(n);
+};
+
+thm three_one: thirds(3, 1) = prf { evl; };
+
+thm four_none: not thirds(4, 1) and not thirds(4, 0) = prf { evl; };
+</code></pre>
+<p>What the bridge does not cover:</p>
+<ul>
+<li>a clause cannot call a <code>fun</code> that is not reflectable; it is V1003 with the
+reason;</li>
+<li><code>ind</code> on a member of a mutual block does not infer the motives of the
+members it reaches, and each is given by name;</li>
+<li>the engine reads a relation literal at the column types of the parameter it
+is passed to, so a value outside them makes <code>evl</code> fail.</li>
+</ul>
+<p>The showcase <code>test/apps/showcases/proven_logic</code> proves ground queries over a
+family tree, a negated rule, reachability with transitivity for every edge
+relation, and a clause that calls exec code.</p>
+<h2 id="what-is-trusted"><a class="header" href="#what-is-trusted">What is trusted</a></h2>
+<p>Only the kernel, and the one translator that reflects lowered exec code into
+the logic, which a differential harness checks against the compiled program:
+on the same inputs, the outcome and the value returned or reported must be
+equal. The elaborator, the tactics, and the automation can fail to find a
+proof but can never admit a false one, because every theorem ends as a term the
+kernel checks. There is no way to leave a hole: the only skip is <code>thm[axm]</code>,
+which is always reported.</p>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../900_processor/200_corutines.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="../950_interop/_index.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../900_processor/200_corutines.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="../950_interop/_index.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr-ef4e11c1.min.js"></script>
+        <script src="../mark-09e88c2c.min.js"></script>
+        <script src="../searcher-09f2665d.js"></script>
+
+        <script src="../clipboard-1626706a.min.js"></script>
+        <script src="../highlight-abc7f01d.js"></script>
+        <script src="../book-c22b7243.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>

@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -237,9 +237,9 @@ var app = graph.add_exe({
 </thead>
 <tbody>
 <tr><td><code>debug</code></td><td>No optimization, full debug info</td></tr>
-<tr><td><code>release-safe</code></td><td>Optimized with safety checks</td></tr>
-<tr><td><code>release-fast</code></td><td>Maximum speed, no safety checks</td></tr>
-<tr><td><code>release-small</code></td><td>Minimize binary size</td></tr>
+<tr><td><code>release-safe</code></td><td>Optimized release build with safety checks (required for C ABI, Wasm, freestanding)</td></tr>
+<tr><td><code>release-fast</code></td><td>Optimized release build for pure hosted FOL artifacts; retains FOL safety checks</td></tr>
+<tr><td><code>release-small</code></td><td>Optimized release build for pure hosted FOL artifacts; retains FOL safety checks</td></tr>
 </tbody>
 </table>
 </div>
@@ -247,7 +247,10 @@ var app = graph.add_exe({
 <code>release-safe</code> when no explicit optimize value is present. An explicit
 <code>-Doptimize=...</code> or <code>--optimize ...</code> value takes precedence and also determines
 whether the artifact uses the debug or release output/rustc profile, so the
-directory identity cannot disagree with the compiler profile.</p>
+directory identity cannot disagree with the compiler profile. All release
+modes retain FOL runtime and overflow safety checks; artifacts that use C
+imports, C ABI library exports, Wasm, or freestanding targets require <code>debug</code>
+or <code>release-safe</code>.</p>
 <p>To pass the resolved value to an artifact:</p>
 <pre><code class="language-fol">var optimize = graph.standard_optimize();
 var app = graph.add_exe({
@@ -256,6 +259,17 @@ var app = graph.add_exe({
     optimize = optimize,
 });
 </code></pre>
+<h3 id="sanitize"><a class="header" href="#sanitize">Sanitize</a></h3>
+<p>CLI: <code>--sanitize address,undefined</code> on <code>fol code build</code>, <code>run</code>, and <code>test</code>, or
+<code>FOL_SANITIZE=address,undefined</code> in the environment.</p>
+<p>The executable or shared library is linked with the C driver’s
+<code>-fsanitize=</code> runtime, so a C provider compiled with the same flags links
+and reports its violations. The generated Rust itself is not instrumented:
+the pinned stable rustc has no sanitizer instrumentation. Every heap
+allocation in the process still goes through the sanitizer’s allocator, so
+leaks, double frees and foreign frees are reported on the Rust side too. A
+static library is unchanged, because its C consumer links the runtime. Only
+Linux GNU targets are accepted, and an unknown name is refused.</p>
 <h2 id="user-options"><a class="header" href="#user-options">User Options</a></h2>
 <p><code>graph.option(...)</code> declares a named option specific to the package.</p>
 <pre><code class="language-fol">var strip = graph.option({

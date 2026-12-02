@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -182,16 +182,19 @@ artifacts, modules, and generated files.</p>
 <div class="table-wrapper">
 <table>
 <thead>
-<tr><th>Kind</th><th>Method</th><th>Output</th></tr>
+<tr><th>Kind</th><th>Method</th><th>Output</th><th>Status</th></tr>
 </thead>
 <tbody>
-<tr><td>Executable</td><td><code>graph.add_exe</code></td><td>Binary</td></tr>
-<tr><td>Static library</td><td><code>graph.add_static_lib</code></td><td><code>.a</code> / <code>.lib</code></td></tr>
-<tr><td>Shared library</td><td><code>graph.add_shared_lib</code></td><td><code>.so</code> / <code>.dylib</code></td></tr>
-<tr><td>Test bundle</td><td><code>graph.add_test</code></td><td>Runnable test binary</td></tr>
+<tr><td>Executable</td><td><code>graph.add_exe</code></td><td>Binary</td><td>built</td></tr>
+<tr><td>Static library</td><td><code>graph.add_static_lib</code></td><td><code>.a</code> / <code>.lib</code></td><td>declared only</td></tr>
+<tr><td>Shared library</td><td><code>graph.add_shared_lib</code></td><td><code>.so</code> / <code>.dylib</code></td><td>declared only</td></tr>
+<tr><td>Test bundle</td><td><code>graph.add_test</code></td><td>Runnable test binary</td><td>built</td></tr>
 </tbody>
 </table>
 </div>
+<p>A <strong>declared only</strong> kind is accepted by the graph and produces no file. The
+output column names what it will produce once V4 milestone M3 lands, not what
+you will find in <code>.fol/build</code> today.</p>
 <p>All artifact constructors accept the same base config record:</p>
 <pre><code class="language-fol">var app = graph.add_exe({
     name     = "app",      // required: output name
@@ -221,13 +224,18 @@ build or configuration failure keeps <code>F1004</code>.</p>
 <p>The build system validates artifact names at evaluation time. Invalid names
 (uppercase, spaces, special characters) produce a build error.</p>
 <h3 id="linking"><a class="header" href="#linking">Linking</a></h3>
-<p>Static and shared libraries can be linked into executables using
-<code>artifact.link(dep)</code>:</p>
+<p>Static and shared libraries are built as real <code>.a</code> and <code>.so</code> files and
+installed under <code>.fol/install/lib/</code>. <code>artifact.link(dep)</code> adds <code>dep</code> to the
+artifact’s native link plan, which orders every provider after the artifacts
+that need it:</p>
 <pre><code class="language-fol">var core = graph.add_static_lib({ name = "core", root = "src/core/lib.fol" });
 var app  = graph.add_exe({ name = "app", root = "src/main.fol" });
 app.link(core);
 </code></pre>
-<p>Typed system-library requests can be linked the same way:</p>
+<p>Typed system-library requests use the same surface. They reach the build
+graph and the projected artifact definition, and stop there: nothing outside
+<code>fol-build</code> reads <code>native_attachments</code>, so no <code>-l</code> flag is ever passed to the
+linker.</p>
 <pre><code class="language-fol">var ssl = graph.add_system_lib({ name = "ssl", mode = "dynamic" });
 app.link(ssl);
 </code></pre>

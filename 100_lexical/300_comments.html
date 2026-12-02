@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -175,9 +175,16 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="comments"><a class="header" href="#comments">Comments</a></h1>
-<p>Backtick-delimited comments are the authoritative comment syntax in FOL.</p>
-<h2 id="normal-comments"><a class="header" href="#normal-comments">Normal comments</a></h2>
-<p>Single-line and multiline comments use the same backtick-delimited form.</p>
+<p>FOL has two comment families, and both are first-class.</p>
+<h2 id="slash-comments"><a class="header" href="#slash-comments">Slash comments</a></h2>
+<p><code>//</code> runs to the end of the line, and <code>/* ... */</code> spans lines without nesting.
+These are what most FOL source uses.</p>
+<pre><code>// a line comment
+/* a block
+   comment */
+</code></pre>
+<h2 id="backtick-comments"><a class="header" href="#backtick-comments">Backtick comments</a></h2>
+<p>A backtick-delimited comment spans as many lines as it needs:</p>
 <p>SINGLE_LINE_COMMENT:</p>
 <pre><code>`this is a single line comment`
 </code></pre>
@@ -188,15 +195,12 @@ line
 comment`
 </code></pre>
 <h2 id="doc-comments"><a class="header" href="#doc-comments">Doc comments</a></h2>
-<p>Documentation comments use the <code>[doc]</code> prefix inside the same backtick-delimited
-comment family.</p>
+<p>Documentation comments use the <code>[doc]</code> prefix inside the backtick form, which
+is the only documentation-comment spelling:</p>
 <p>DOC_COMMENT:</p>
 <pre><code>`[doc] this is a documentation comment`
 </code></pre>
-<h2 id="current-front-end-compatibility"><a class="header" href="#current-front-end-compatibility">Current front-end compatibility</a></h2>
-<p>The hardened front-end still accepts <code>//</code> and <code>/* ... */</code> comments as frozen
-compatibility syntax. They are not the authoritative book spelling, but they remain
-intentionally supported by the current lexer and parser.</p>
+<h2 id="what-the-front-end-keeps"><a class="header" href="#what-the-front-end-keeps">What the front end keeps</a></h2>
 <p>The current front-end also preserves comment kind and raw spelling past lexing. In the
 parser today, standalone root comments and standalone routine-body comments lower to
 explicit AST comment nodes, and many inline expression-owned comments now survive

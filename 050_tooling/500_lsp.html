@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -234,6 +234,19 @@ preserve surrounding structure safely instead of guessing at partial blocks.</p>
 multiline quote/comment payloads: leading blank lines are removed and repeated
 blank lines collapse to one. Payload lines are preserved, and braces inside
 quotes or compiler-recognized comments do not affect indentation.</p>
+<h2 id="where-a-declaration-is-anchored"><a class="header" href="#where-a-declaration-is-anchored">Where a declaration is anchored</a></h2>
+<p>Every position-based request resolves a symbol at the cursor, so what counts as
+“on” a declaration decides whether hover, go-to-definition, document highlight,
+go-to-implementation and the outline respond at all.</p>
+<p>A declaration is anchored at its <strong>name</strong>, not at its leading keyword. Pointing
+at <code>Ledger</code> in <code>typ Ledger: rec = { ... }</code> resolves; pointing at the <code>typ</code>
+keyword does not. The same holds for <code>ali</code>, <code>std</code>, <code>fun</code>, <code>pro</code>, <code>var</code> and <code>lab</code>,
+and each name in a multi-name declaration such as <code>typ Alpha, Beta: int</code> anchors
+separately. Document symbols and workspace symbols report that same name range,
+so a client’s outline and go-to-symbol land on the name.</p>
+<p>This is also why <code>textDocument/implementation</code> answers on a protocol standard’s
+own declaration — the gesture an editor performs — and not only where the
+standard is named in a conformance header.</p>
 <h2 id="analysis-model"><a class="header" href="#analysis-model">Analysis Model</a></h2>
 <p>The server works like this:</p>
 <ol>

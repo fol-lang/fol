@@ -35,10 +35,10 @@
             const path_to_root = "../../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../../toc-7a86c1dd.js"></script>
+        <script src="../../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -179,18 +179,21 @@
 <p>FOL has three routine families:</p>
 <ul>
 <li><code>pro</code>:
-procedures, used for effectful work</li>
+procedures, the only routines that may perform effects</li>
 <li><code>fun</code>:
-functions, intended for ordinary value-producing computation</li>
+functions: pure value-producing computation, checked by the compiler (see
+<a href="./200_functions.html#purity-is-checked">Functions</a>)</li>
 <li><code>log</code>:
-logical routines and relation-like callable forms</li>
+logicals: relations, pure like <code>fun</code> (see <a href="./400_logicals.html">Logicals</a>)</li>
 </ul>
 <p>Routine declarations support a shared structural pattern:</p>
+<!-- fol: fragment -->
 <pre><code class="language-fol">fun[options] name(params): return_type = { body }
 pro[options] name(params): return_type = { body }
 log[options] name(params): return_type = { body }
 </code></pre>
 <p>FOL also allows an alternate header style:</p>
+<!-- fol: fragment -->
 <pre><code class="language-fol">fun[options] name: return_type = (params) { body }
 </code></pre>
 <p>This chapter family covers parameters, calls, defaults, variadics, return values, and routine-specific semantics.</p>
@@ -270,6 +273,7 @@ pro main: int = {
 }
 </code></pre>
 <p>This remains invalid:</p>
+<!-- fol: fragment -->
 <pre><code class="language-fol">calc(el3 = 5, 4, el1 = 3)
 </code></pre>
 <p>But this is valid in <code>V1</code> when the last parameter is variadic:</p>
@@ -291,7 +295,7 @@ actual parameter is passed to the formal parameter.</p>
 <li>named arguments may skip over defaulted parameters</li>
 <li>defaults can coexist with a final variadic parameter</li>
 </ul>
-<pre><code>fun[] calc(el1, el2, el3: int, rise: bool = true): int = { result[0] = el1 + el2 * el3 | this | el1 + el2;  }
+<pre><code>fun[] calc(el1, el2, el3: int, rise: bol = true): int = { result[0] = el1 + el2 * el3 | this | el1 + el2;  }
 
 pro main: int = {
     calc(3,3,2);                                            // this returns 6, last positional parameter is not passed but 
@@ -306,7 +310,7 @@ declares the routine as variadic. This must appear as the last argument of the
 routine.</p>
 <p>In <code>V1</code>, the final variadic parameter is bound as a <code>seq[...]</code> value. Extra
 trailing call arguments are collected into that sequence.</p>
-<pre><code>fun[] calc(rise: bool; ints: ... int): int = { result[0] = ints[0] + ints[1] + ints[2] * ints[3] | this | ints[0] + ints[1];  }
+<pre><code>fun[] calc(rise: bol; ints: ... int): int = { result[0] = ints[0] + ints[1] + ints[2] * ints[3] | this | ints[0] + ints[1];  }
 
 pro main: int = {
     calc(true,3,3,3,2);                                     // this returns 81, four parmeters are passed as variadic arguments
@@ -341,9 +345,10 @@ parameters, so call binding stays limited to:</p>
 <li>named arguments by declared parameter name</li>
 <li>one final <code>...sequence</code> unpack for the variadic tail</li>
 </ul>
-<p>{{% notice warn %}}</p>
+<blockquote>
+<p><strong>Warning</strong></p>
 <p>Nested procedures don’t have access to the outer scope, while nested function have but can’t change the state of it.</p>
-<p>{{% /notice %}}</p>
+</blockquote>
 <h2 id="return"><a class="header" href="#return">Return</a></h2>
 <p>A routine always declares its return type after the formal parameters, and a
 value leaves the routine through an explicit <code>return</code>:</p>
@@ -354,7 +359,8 @@ value leaves the routine through an explicit <code>return</code>:</p>
 <p>There is no short form that omits the return type, no implicitly declared
 <code>result</code> variable, and no last-expression return: a routine body that falls off
 the end without <code>return</code> does not produce a value.</p>
-<p>{{% notice info %}}</p>
+<blockquote>
+<p><strong>Info</strong></p>
 <p>Routine summary:</p>
 <ul>
 <li>routines declare a success type after <code>:</code></li>
@@ -366,7 +372,7 @@ values</li>
 <li>ordinary plain-value use of <code>/ ErrorType</code> calls is rejected</li>
 <li>keep postfix <code>[uwp]</code> for <code>opt[...]</code> and <code>err[...]</code> shell values</li>
 </ul>
-<p>{{% /notice %}}</p>
+</blockquote>
 <p>Recoverable error-aware routines use the current signature form:</p>
 <pre><code>fun[] read(path: str): int / str = {
     report "missing path";

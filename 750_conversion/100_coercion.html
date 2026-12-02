@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -205,6 +205,7 @@ reject the implicit conversion</li>
 The conversion chapter in the language design is broader than the current
 compiler guarantee, and <code>V1</code> chooses explicit rejection over silent guessing.</p>
 <p>Examples that are accepted in <code>V1</code>:</p>
+<!-- fol: fragment -->
 <pre><code class="language-fol">var count: int = 1
 var ratio: flt = 1.5
 
@@ -217,6 +218,7 @@ fun[] take_float(value: flt): flt = {
 };
 </code></pre>
 <p>Examples that are rejected in <code>V1</code>:</p>
+<!-- fol: fragment -->
 <pre><code class="language-fol">var count: int = 1.5
 var ratio: flt = 1
 </code></pre>

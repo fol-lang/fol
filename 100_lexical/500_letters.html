@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -186,6 +186,18 @@ var anotherOne: str = "語\n"
 </code></pre>
 <h2 id="strings-1"><a class="header" href="#strings-1">Strings</a></h2>
 <p>A string is a <strong>single</strong> or a <strong>sequence</strong> of Unicode elements enclosed within quotes <code>U+0022</code> (<code>"</code>) with the exception of <code>U+0022</code> itself, which must be escaped by a preceding <code>U+005C</code> character (<code>\</code>).</p>
+<p>Because both readings use <code>"</code>, a <strong>one-character</strong> double-quoted literal is
+ambiguous on its face: <code>"a"</code> is a valid <code>chr</code> and a valid <code>str</code>. The type it is
+being used <em>as</em> decides, so all of these are fine:</p>
+<pre><code class="language-fol">var letter: chr = "a";
+var text: str = "a";
+var loud: str = std::strn::to_upper("a");
+var found: int = .str_find("banana", "n");
+</code></pre>
+<p>Read on its own, with nothing to shape it, such a literal is a <code>chr</code>. That
+matters in one place: a <strong>generic</strong> parameter has no concrete type to shape it
+from yet, so bind it to a typed name first. <code>'a'</code> is unambiguous when you want a
+character and nothing is telling the literal what to be.</p>
 <pre><code>var hiInEnglish: str = "Hello, world!\n"
 var hInCantonese: str = "日本語"
 </code></pre>
@@ -194,7 +206,7 @@ var hInCantonese: str = "日本語"
 var b: str = "foo\
               bar";
 
-assert(a,b);
+assert a == b;
 </code></pre>
 <h3 id="escape-sequences"><a class="header" href="#escape-sequences">Escape sequences</a></h3>
 <p>Some additional escapes are available in either character or non-raw string literals.</p>
@@ -224,7 +236,7 @@ assert(a,b);
 </table>
 </div>
 <h3 id="raw-strings"><a class="header" href="#raw-strings">Raw strings</a></h3>
-<p>Just like <a href="/docs/100_lex/strings/#raw-characters">raw characters</a>, raw string literals do not process any escapes either. They are enclosed within single-quotes <code>U+0027</code> (<code>'</code>) with the exception of <code>U+0027</code> itself:</p>
+<p>Just like <a href="#raw-characters">raw characters</a>, raw string literals do not process any escapes either. They are enclosed within single-quotes <code>U+0027</code> (<code>'</code>) with the exception of <code>U+0027</code> itself:</p>
 <pre><code>var hiInEnglish: str = 'Hello, world!'
 </code></pre>
 <h2 id="booleans"><a class="header" href="#booleans">Booleans</a></h2>

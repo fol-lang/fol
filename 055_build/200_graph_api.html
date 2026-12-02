@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -324,9 +324,19 @@ disjoint. Moving those roots into the same directory would make the <code>core</
 Only a <code>memo</code> source scope may import the declared <code>std</code> alias. Its presence in
 the package does not make <code>corelib</code> a hosted artifact.</p>
 <h3 id="graphadd_static_lib"><a class="header" href="#graphadd_static_lib"><code>graph.add_static_lib</code></a></h3>
-<p>Adds a static library artifact.</p>
+<p>Adds a static library artifact to the graph.</p>
+<p><code>fol code build</code> produces <code>lib&lt;name&gt;.a</code> and installs it under the package’s
+install prefix (<code>.fol/install/lib/</code>). A graph containing only libraries builds
+the same way; it has nothing to run, so <code>fol code run</code> has no step to take.</p>
 <pre><code class="language-fol">var core = graph.add_static_lib({ name = "core", root = "src/core/lib.fol" });
 </code></pre>
+<p>For <code>thumbv7em-none-eabi</code>, a static library must use <code>fol_model = "core"</code>,
+<code>debug</code> or <code>release-safe</code>, and an explicit C export allowlist. It does not
+select or initialize a board. Compile the generated header with a little-endian
+Thumbv7E-M compiler using base AAPCS, not the VFP register calling convention.
+The library supports fixed-width scalar and record exports without a hosted
+runtime. Ordinary errors return a status; a panic raises a CPU fault. The
+final firmware supplies its own exception handlers, startup and memory routines.</p>
 <p>Returns an <code>Artifact</code> handle.</p>
 <p>Library and test artifact config records follow the same optional fields:</p>
 <ul>
@@ -335,7 +345,11 @@ the package does not make <code>corelib</code> a hosted artifact.</p>
 <li><code>optimize</code></li>
 </ul>
 <h3 id="graphadd_shared_lib"><a class="header" href="#graphadd_shared_lib"><code>graph.add_shared_lib</code></a></h3>
-<p>Adds a shared (dynamic) library artifact.</p>
+<p>Adds a shared (dynamic) library artifact to the graph.</p>
+<blockquote>
+<p><strong>Not yet implemented</strong>, exactly as for <code>add_static_lib</code> above: the artifact
+is recorded and no <code>.so</code> is produced.</p>
+</blockquote>
 <pre><code class="language-fol">var sdk = graph.add_shared_lib({ name = "sdk", root = "src/sdk/lib.fol" });
 </code></pre>
 <p>Returns an <code>Artifact</code> handle.</p>
@@ -384,11 +398,18 @@ graph.install_file({ name = "generated-cfg", source = cfg });
 </code></pre>
 <p>Returns an <code>Install</code> handle.</p>
 <h3 id="graphinstall_dir"><a class="header" href="#graphinstall_dir"><code>graph.install_dir</code></a></h3>
-<p>Installs a source directory handle.</p>
+<p>Installs a package-local source directory under the selected install
+prefix at the same relative path. The name labels the install output;
+it does not rename the directory.</p>
 <pre><code class="language-fol">var assets = graph.dir_from_root("assets");
 graph.install_dir({ name = "assets", source = assets });
 </code></pre>
-<p>Returns an <code>Install</code> handle.</p>
+<p>Returns an <code>Install</code> handle. The default build publishes directories
+after compiling the selected artifacts. It rejects overlapping output
+paths, symlinks and special files in the source tree, and does not
+replace a destination it does not own. A reinstall replaces the
+previous managed directory rather than merging obsolete files into
+the new version.</p>
 <p>The install prefix is selected by frontend/workspace configuration, not by the
 package itself. Changing the prefix should move projected install destinations
 without changing <code>build.fol</code>.</p>
@@ -511,6 +532,14 @@ value is provided, <code>target</code> resolves to the host target.</p>
 <p>The value is provided via <code>-Doptimize=release-fast</code>. Defaults to <code>debug</code> if
 not set.</p>
 <p>Valid values: <code>debug</code>, <code>release-safe</code>, <code>release-fast</code>, <code>release-small</code>.</p>
+<p>Artifact configuration fields can take the option handles directly:</p>
+<pre><code class="language-fol">var app = graph.add_exe({
+    name = "demo",
+    root = "src/main.fol",
+    target = graph.standard_target(),
+    optimize = graph.standard_optimize(),
+});
+</code></pre>
 <h3 id="graphoption"><a class="header" href="#graphoption"><code>graph.option</code></a></h3>
 <p>Declares a named user option readable via <code>-D</code>.</p>
 <pre><code class="language-fol">var root_opt = graph.option({

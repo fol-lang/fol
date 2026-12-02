@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -188,11 +188,11 @@ Tokio dependency. Every spawned task is registered with the process and the
 program joins all outstanding tasks before its entry point exits.</p>
 <pre><code class="language-fol">use std: pkg = {"std"};
 
-fun[] worker(): int = {
+pro[] worker(): int = {
     return std::io::echo_int(17);
 };
 
-fun[] main(): int = {
+pro[] main(): int = {
     [&gt;]worker();
     return 0;
 };
@@ -233,7 +233,8 @@ explicit arguments</li>
 <a href="./_index.html#shipped-example-inventory">canonical shipped processor inventory</a>.</p>
 <h2 id="channels"><a class="header" href="#channels">Channels</a></h2>
 <p>Channels are an implemented processor surface. The contract is an unbounded
-MPSC <code>chn[T]</code> backed by <code>std::sync::mpsc</code>: <code>c[tx]</code> sends without blocking,
+MPSC <code>chn[T]</code> backed by Rust’s <code>std::sync::mpsc</code> — not FOL’s own <code>std::sync</code>,
+which is the atomic-counter module: <code>c[tx]</code> sends without blocking,
 <code>c[rx]</code> performs a blocking pull that yields <code>opt[T]</code> — its present branch owns
 a fresh payload and <code>nil</code> means every sender has closed — and receiver iteration
 runs until all sender handles are dropped. Unwrap the result with <code>c[rx][]</code> or
@@ -308,7 +309,7 @@ immediately.</p>
 <h2 id="mutex-parameters"><a class="header" href="#mutex-parameters">Mutex parameters</a></h2>
 <p>The mutex is the first-class managed type <code>mux[T]</code>. The direct handle surface
 locks and unlocks through the handle itself:</p>
-<pre><code class="language-fol">fun[] update(value: mux[Counter]): int = {
+<pre><code class="language-fol">pro[] update(value: mux[Counter]): int = {
     value.lock();
     value.total = value.total + 1;
     var result: int = value.total;
@@ -321,7 +322,7 @@ guarded fields are accessible only while that guard is active. The guard is
 released automatically at the end of the lexical scope that acquired it, or
 early with <code>.unlock()</code> in that same scope. Locking the same parameter twice is
 rejected, as is unlocking without a guard acquired in the current lexical
-scope. The historical <code>((name))</code> parameter spelling is not retained.</p>
+scope.</p>
 <p>Mutex field access and <code>.lock()</code>/<code>.unlock()</code> are not allowed inside <code>dfr</code> or
 <code>edf</code> bodies in <code>V3</code>. Guard transitions are tracked for immediate lexical
 execution and are not replayed as delayed effects at scope exit. Forwarding a
@@ -348,7 +349,7 @@ its guard; the new task waits until the caller releases it.</p>
 <p>Locking a borrowed handle produces a named, lifetime-scoped mutable guard
 bound with <code>var[mut, bor]</code>. Field access goes through the guard while the lock
 is held:</p>
-<pre><code class="language-fol">fun[] bump(state: mux[Counter]): int = {
+<pre><code class="language-fol">pro[] bump(state: mux[Counter]): int = {
     var[mut, bor] guard: Counter = ([bor]state).lock();
     guard.value = guard.value + 1;
     var snapshot: int = guard.value;
@@ -386,7 +387,7 @@ for <code>select</code> and mutexes are maintained in the
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../950_interop/_index.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../925_proofs/_index.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -400,7 +401,7 @@ for <code>select</code> and mutexes are maintained in the
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../950_interop/_index.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../925_proofs/_index.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -212,15 +212,36 @@ after the block body runs:</p>
 };
 </code></pre>
 <h2 id="what-can-own-a-fin-value"><a class="header" href="#what-can-own-a-fin-value">What can own a <code>fin</code> value</a></h2>
-<p>A finalizer runs only for a value that a binding, a parameter or a <code>dfr</code>/<code>edf</code>
-capture owns directly. A <code>fin</code> value nested inside another value — a record
-field, a <code>vec</code>/<code>arr</code>/<code>seq</code> element, a <code>set</code>/<code>map</code> member, an <code>opt</code> or <code>err</code>
-payload — has no such owner, so nothing would ever call its finalizer. The
-compiler rejects those positions instead of skipping the cleanup silently:</p>
-<pre><code class="language-fol">var handles: vec[File] = { { descriptor = 3 } };
-// rejected: a nested 'fin' value would never be finalized
+<p>A finalizer runs for a value that a binding, a parameter or a <code>dfr</code>/<code>edf</code>
+capture owns — directly, or through a record field. A record names what it
+holds, so at scope exit its owner walks the field path and runs each contained
+finalizer, deepest field first:</p>
+<pre><code class="language-fol">typ Pair: rec = { left: File, right: File };
+
+var pair: Pair = { left = { descriptor = 1 }, right = { descriptor = 2 } };
+// at scope exit: right is finalized, then left
 </code></pre>
-<p>Give each <code>fin</code> value its own binding and transfer it with <code>[mov]</code>.</p>
+<p>Ownership still decides who finalizes. Moving the holder moves the duty with it,
+so the receiving routine releases the fields at <em>its</em> scope exit and the
+original owner does not.</p>
+<p>A container finalizes what it holds too. It has no field name for each value,
+so at scope exit it hands out its elements one by one instead:</p>
+<pre><code class="language-fol">var pool: vec[File] = { { descriptor = 1 }, { descriptor = 2 } };
+// at scope exit: every element is finalized, in order
+</code></pre>
+<p>That covers <code>vec</code>/<code>arr</code>/<code>seq</code> elements, <code>set</code> members, <code>map</code> keys and values,
+and <code>opt</code>/<code>err</code> payloads — including a container reached through a record field.</p>
+<p>What is still refused is a <code>fin</code> value buried <em>below</em> one of those positions:
+inside a container’s element, an entry variant, or a generic argument. Reaching
+those would need a field walk per element at scope exit, which the compiler
+cannot emit, so the program is rejected rather than skipping the cleanup:</p>
+<pre><code class="language-fol">typ Holder: rec = { file: File };
+
+var many: vec[Holder] = { { file = { descriptor = 3 } } };
+// rejected: the 'fin' value sits below the element, out of reach
+</code></pre>
+<p>Hold such a value directly, or give it its own binding and transfer it with
+<code>[mov]</code>.</p>
 <h2 id="early-finalization"><a class="header" href="#early-finalization">Early finalization</a></h2>
 <p><code>[fin]value</code> runs the finalizer immediately and invalidates the source. The
 value is finalized exactly once, so scope-exit cleanup does not run a second
@@ -239,7 +260,7 @@ observe(handle.descriptor);
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                             </a>
 
-                            <a rel="next prefetch" href="../800_memory/200_pointers.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../800_memory/170_linear.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                             </a>
 
@@ -253,7 +274,7 @@ observe(handle.descriptor);
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
                     </a>
 
-                    <a rel="next prefetch" href="../800_memory/200_pointers.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../800_memory/170_linear.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
                     </a>
             </nav>

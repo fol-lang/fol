@@ -35,10 +35,10 @@
             const path_to_root = "../../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../../toc-7a86c1dd.js"></script>
+        <script src="../../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -213,12 +213,14 @@ parser fact, not an object model.</p>
 <p>The dedicated parser-level rejection in this hardening phase is still for special
 builtin forms such as <code>any</code>, <code>none</code>, and <code>non</code>.</p>
 <p>Invalid example:</p>
+<!-- fol: design -->
 <pre><code class="language-fol">fun (any)parse_msg(code: int): str = {
     return "ok";
 };
 </code></pre>
 <p>This form reports: <code>Method receiver type cannot be any, non, or none</code>.</p>
 <p>Method calls use standard dot syntax:</p>
+<!-- fol: design -->
 <pre><code class="language-fol">var tool: parser = parser.new()
 var msg: str = tool.parse_msg(10)
 </code></pre>
@@ -272,6 +274,7 @@ fun (Counter)read(): int = {
 procedural access to the receiver through <code>self</code></li>
 </ul>
 <p>Custom error routines also support reporting method call results when receiver-qualified signatures are available:</p>
+<!-- fol: design -->
 <pre><code class="language-fol">fun (parser)parse_err(code: int): str = {
     return "bad-input";
 };

@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -197,9 +197,14 @@ split into two different surfaces:</p>
 <li><code>report expr</code> exits through the routine error path with <code>str</code></li>
 <li>the call result is not a storable plain value</li>
 </ul>
-<p><code>report expr</code> must match the declared error type:</p>
+<p><code>report expr</code> must match the declared error type. A routine that declares one
+needs both exits — a <code>return</code> for the value and a <code>report</code> for the error:</p>
 <pre><code class="language-fol">fun read_code(path: str): int / str = {
-    report "missing path"
+    when(.len(path) == 0) {
+        case(true) { report "missing path"; }
+        * { }
+    }
+    return 0;
 };
 </code></pre>
 <p>The following is invalid because the reported value is the wrong type:</p>
@@ -211,6 +216,7 @@ split into two different surfaces:</p>
 <p>In current <code>V1</code>, <code>/ ErrorType</code> routine results do not flow through ordinary
 expressions.</p>
 <p>These are rejected:</p>
+<!-- fol: fragment -->
 <pre><code class="language-fol">read_code(path)
 var value = read_code(path)
 return read_code(path)
@@ -276,7 +282,7 @@ fun must_succeed(path: str): int = {
 no-error (success) state and a present value carries a stored error payload.
 <code>return nil</code> produces the no-error state; <code>return payload</code> stores an error.</p>
 <p>You may store it, pass it, return it, and unwrap it later:</p>
-<pre><code class="language-fol">ali Failure: err[str]
+<pre><code class="language-fol">ali Failure: err[str];
 
 fun keep(value: Failure): Failure = {
     return value

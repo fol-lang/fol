@@ -35,10 +35,10 @@
             const path_to_root = "../../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../../toc-7a86c1dd.js"></script>
+        <script src="../../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -175,12 +175,10 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="calculations"><a class="header" href="#calculations">Calculations</a></h1>
-<p>Current boundary:</p>
-<ul>
-<li>the two-argument <code>assert(a, b)</code> form used in this chapter’s examples is
-illustrative; <code>assert</code> is registry-owned but deferred, and the intrinsic is
-not yet dispatchable in the current compiler (see the intrinsics chapter)</li>
-</ul>
+<p><code>assert</code> in this chapter’s examples is the real intrinsic: it takes one boolean
+condition, optionally followed by a message, and faults when the condition does
+not hold. It is a keyword rather than a dot call, so it takes no parentheses of
+its own — <code>assert a == b;</code>, never <code>assert(a, b)</code>. See the intrinsics chapter.</p>
 <p>In fol, every calcultaion, needs to be enclosed in rounded brackets <code>( //to evaluate )</code> - except in one line evaluating, the curly brackets are allowed too <code>{ // to evaluate }</code>:</p>
 <pre><code>fun adder(a, b: int): int = {
     retun a + b                                                 // this will throw an error 
@@ -218,20 +216,25 @@ fun adder(a, b: int): int = {
 </tbody>
 </table>
 </div>
-<pre><code>assert((3 + 6), 9);
-assert((5.5 - 1.25), 4.25);
-assert((-5 * 14), -70);
-assert((14 / 3), 4);
-assert((100 % 7), 2);
+<pre><code>assert (3 + 6) == 9;
+assert (5.5 - 1.25) == 4.25;
+assert (-5 * 14) == -70;
+assert (14 / 3) == 4;
+assert (100 % 7) == 2;
 </code></pre>
 <p>Current integer semantics:</p>
 <ul>
 <li>division truncates toward zero (<code>-7 / 2</code> is <code>-3</code>)</li>
 <li>remainder takes the sign of the dividend (<code>-7 % 2</code> is <code>-1</code>)</li>
-<li>integers are 64-bit two’s-complement; overflow panics at runtime (debug)
-rather than wrapping, and division/modulo by zero panics</li>
-<li>declared widths such as <code>int[8]</code> currently share the 64-bit runtime
-representation and are not range-enforced yet</li>
+<li>integers are two’s-complement; overflow is a runtime fault rather than a
+wrap, in debug and release builds alike, and division/modulo by zero faults</li>
+<li>a declared width such as <code>int[8]</code> or <code>u32</code> is the value’s real width: a
+constant that does not fit is refused at compile time, operands of different
+widths are refused rather than silently converted, and <code>.widen(...)</code> /
+<code>.narrow(...)</code> convert between widths (see the casting chapter)</li>
+<li>an integer literal takes the width it is stored at, and without one it is
+<code>int</code>; every width’s whole range is writable, from <code>-128</code> for <code>int[8]</code> to
+<code>340282366920938463463374607431768211455</code> for <code>u128</code></li>
 <li>floats follow IEEE-754: <code>1.0 / 0.0</code> is infinity, <code>0.0 / 0.0</code> is NaN (no panic)</li>
 </ul>
 <pre><code></code></pre>
@@ -252,12 +255,12 @@ representation and are not range-enforced yet</li>
 </tbody>
 </table>
 </div>
-<pre><code>assert((123 == 123));
-assert((23 != -12));
-assert((12.5 &gt; 12.2));
-assert((1 &lt; 3));
-assert(('A' &lt;= 'B'));
-assert(("World" &gt;= "Hello"));
+<pre><code>assert 123 == 123;
+assert 23 != -12;
+assert 12.5 &gt; 12.2;
+assert 1 &lt; 3;
+assert 'A' &lt;= 'B';
+assert "World" &gt;= "Hello";
 </code></pre>
 <h2 id="logical"><a class="header" href="#logical">Logical</a></h2>
 <p>A branch of algebra in which all operations are either true or false, thus operates only on booleans, and all relationships between the operations can be expressed with logical operators such as:</p>
@@ -266,9 +269,9 @@ assert(("World" &gt;= "Hello"));
 <li><code>or</code> (disjunction), denoted <code>(x or y)</code>, satisfies <code>(x or y) = 0</code> if <code>x = y = 0</code>, and <code>(x or) = 1</code> otherwise.</li>
 <li><code>not</code> (negation), denoted <code>(not x)</code>, satisfies <code>(not x) = 0</code> if <code>x = 1</code> and (not x) = 1<code>if</code>x = 0`.</li>
 </ul>
-<pre><code>assert((true and false), (false and true));
-assert((true or false), true)
-assert((not true), false)
+<pre><code>assert (true and false) == (false and true);
+assert (true or false) == true;
+assert (not true) == false;
 </code></pre>
 <p>Current evaluation note:</p>
 <ul>

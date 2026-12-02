@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -191,7 +191,9 @@ var[new] heap_value: int = 64;
 <code>memo</code> capability model. A <code>memo</code> artifact with bundled <code>std</code> remains
 heap-capable, but allocation does not itself require hosted APIs. Ownership
 checking is a compile-time rule and is also active in <code>core</code>.</p>
-<p>There is no <code>[@]</code> binding option and no manual <code>.de_alloc()</code> or <code>.free()</code>.
+<p>There is no <code>[@]</code> binding option and no manual <code>.free()</code>. A <code>.de_alloc()</code>
+placeholder once stood here and was deleted: it named no allocator and no
+destructor provenance.
 Unique heap values lower to Rust <code>Box&lt;T&gt;</code> and are freed implicitly when their
 owning scope ends.</p>
 <h2 id="assignment-and-ownership-transfer"><a class="header" href="#assignment-and-ownership-transfer">Assignment and ownership transfer</a></h2>

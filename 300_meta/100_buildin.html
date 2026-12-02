@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -205,9 +205,10 @@ for a <code>memo</code> artifact that needs hosted source APIs.</p>
 home for it. Intrinsics are reserved for surfaces the compiler must understand
 directly.</p>
 <h2 id="surfaces"><a class="header" href="#surfaces">Surfaces</a></h2>
-<p>The current compiler recognizes three intrinsic surfaces.</p>
+<p>The current compiler recognizes two intrinsic surfaces.</p>
 <h2 id="dot-root-calls"><a class="header" href="#dot-root-calls">Dot-root calls</a></h2>
 <p>These are written with a leading dot:</p>
+<!-- fol: fragment -->
 <pre><code class="language-fol">.eq(a, b)
 .not(flag)
 .len(items)
@@ -217,17 +218,14 @@ directly.</p>
 <h2 id="keyword-calls"><a class="header" href="#keyword-calls">Keyword calls</a></h2>
 <p>These look like language keywords rather than dot calls:</p>
 <pre><code class="language-fol">check(read_code(path))
-panic("unreachable state")
+panic "unreachable state"
+assert count &gt; 0, "the queue was drained twice"
 </code></pre>
-<p>The current <code>V1</code> compiler treats <code>check</code> and <code>panic</code> as intrinsics too, even
-though they are not written with <code>.</code>.</p>
-<h2 id="operator-aliases"><a class="header" href="#operator-aliases">Operator aliases</a></h2>
-<p>Some future intrinsic surfaces are written like operators:</p>
-<pre><code class="language-fol">value as target_type
-value cast target_type
-</code></pre>
-<p>These are registry-owned now, but they are not implemented in the current <code>V1</code>
-compiler.</p>
+<p>The current compiler treats <code>check</code>, <code>panic</code>, and <code>assert</code> as intrinsics too,
+even though they are not written with <code>.</code>.</p>
+<p><code>panic</code> and <code>assert</code> take their arguments without parentheses, like the
+keywords they are. <code>assert(flag)</code> happens to parse only because <code>(flag)</code> is a
+parenthesized expression; <code>assert(flag, "message")</code> is a parse error.</p>
 <h2 id="current-v1-implemented-intrinsics"><a class="header" href="#current-v1-implemented-intrinsics">Current <code>V1</code> implemented intrinsics</a></h2>
 <p>The current compiler implements this subset end to end through type checking and
 lowering.</p>
@@ -242,6 +240,15 @@ APIs</li>
 <li>bundled <code>std</code> wrappers require a <code>memo</code> artifact plus explicit internal
 <code>standard</code> dependency</li>
 </ul>
+<p>Because that last tier is two things, the diagnostic for it names whichever half
+is missing. On a <code>core</code> artifact it asks for both; on a <code>memo</code> artifact it asks
+only for the dependency and says so, since the model is already the right one:</p>
+<pre><code class="language-text">'.chr_to_int(...)' requires hosted std support; declare
+build.add_dep({ alias = "std", source = "internal", target = "standard" })
+(current artifact model is 'memo', which is already the right one)
+</code></pre>
+<p>There is no third <code>fol_model</code> to reach for — the accepted values are <code>core</code> and
+<code>memo</code>, and hosted std is <code>memo</code> plus the dependency.</p>
 <p>All three API tiers may back executable artifacts. Process entry and
 recoverable outcome adaptation are backend-only support, not bundled-std
 intrinsics.</p>
@@ -253,6 +260,7 @@ intrinsics.</p>
 <li>scalar comparisons and <code>.not(...)</code> may lower to native target operations</li>
 </ul>
 <h3 id="comparison"><a class="header" href="#comparison">Comparison</a></h3>
+<!-- fol: fragment -->
 <pre><code class="language-fol">.eq(left, right)
 .nq(left, right)
 .lt(left, right)
@@ -292,8 +300,10 @@ families, the compiler reports an intrinsic-specific type error.</p>
 </ul>
 </li>
 </ul>
-<p>In the current compiler, <code>.len(...)</code> is the only implemented query intrinsic.
-Under the runtime model split, array <code>.len(...)</code> belongs to <code>core</code>, while
+<p><code>.len(...)</code> measures <strong>bytes</strong> for a <code>str</code>, not characters. <code>.str_char_len(...)</code>
+is the character count; see “Text and characters” below for why the two worlds
+are kept apart.</p>
+<p>Under the runtime model split, array <code>.len(...)</code> belongs to <code>core</code>, while
 string and dynamic-container <code>.len(...)</code> belongs to <code>memo</code>. It remains
 available when a <code>memo</code> artifact also declares bundled <code>std</code> because the hosted
 tier layers on top of <code>memo</code>; <code>.len(...)</code> does not itself require <code>std</code>.</p>
@@ -308,59 +318,592 @@ tier layers on top of <code>memo</code>; <code>.len(...)</code> does not itself 
 <li>it then forwards the same value unchanged</li>
 </ul>
 <p><code>.echo(...)</code> belongs to <code>std</code>, not <code>core</code> or <code>memo</code>.</p>
+<h3 id="introspection"><a class="header" href="#introspection">Introspection</a></h3>
+<!-- fol: fragment -->
+<pre><code class="language-fol">.type_name(value)
+.size_of(value)
+</code></pre>
+<p>Both read a fact about the operand’s <strong>type</strong> and never read the value, so they
+accept an operand of any type — including a generic parameter, which is what
+they exist for:</p>
+<pre><code class="language-fol">fun[exp] describe(T)(value: T): str = {
+    return .type_name(value) + " (" + .int_to_str(.size_of(value)) + " bytes)";
+};
+</code></pre>
+<p>Called with an <code>int</code> that yields <code>int (8 bytes)</code>; called with a <code>vec[int]</code>,
+<code>vec[int] (24 bytes)</code>. The answer follows the caller, not the declaration.</p>
+<p>Current rule:</p>
+<ul>
+<li><code>.type_name(...)</code> returns the FOL spelling: <code>int</code>, <code>vec[int]</code>,
+<code>map[str, int]</code>, <code>opt[int]</code>, and the declared name for a <code>rec</code> or <code>ent</code> type</li>
+<li><code>.size_of(...)</code> returns the size of the <strong>value</strong>, not of what it owns — a
+<code>str</code> and a <code>vec[int]</code> both report <code>24</code>, the size of the handle, because the
+characters and elements live on the heap</li>
+<li>both peel <code>@</code> and <code>bor</code> first, so a loaned <code>Ledger</code> describes as <code>Ledger</code> and
+measures the Ledger rather than the loan; <code>ptr[...]</code> is <em>not</em> peeled, because
+a pointer is a value you hold</li>
+<li><code>.size_of(...)</code> works in <code>core</code>; <code>.type_name(...)</code> returns <code>str</code> and so needs
+<code>memo</code>, by virtue of its return type rather than any capability gate</li>
+</ul>
 <h3 id="terminal-and-os-hooks"><a class="header" href="#terminal-and-os-hooks">Terminal and OS hooks</a></h3>
-<p>The primitive layer for interactive terminal programs shares <code>.echo(...)</code>’s
-build contract (a <code>memo</code> artifact with the explicit bundled <code>std</code>
-dependency):</p>
+<p>Everything from here down shares <code>.echo(...)</code>’s build contract: a <code>memo</code>
+artifact with the explicit bundled <code>std</code> dependency. That includes the purely
+numeric operations such as <code>.bit_and(...)</code> and <code>.sqrt(...)</code>, which touch no OS
+facility but are still gated this way today.</p>
+<p>With that build contract, this is valid:</p>
+<pre><code class="language-fol">pro[] main(flag: bol): bol = {
+    return .echo(flag);
+};
+</code></pre>
+<h4 id="how-failure-is-reported"><a class="header" href="#how-failure-is-reported">How failure is reported</a></h4>
+<p>A hosted call reports failure with a sentinel, not a recoverable error: <strong><code>-1</code>
+for an integer result, and the empty string for a text one.</strong> That is uniform —
+there is no routine here that signals failure with <code>1</code>.</p>
+<p>A sentinel says <em>that</em> something went wrong and nothing about <em>what</em>, so the
+reason is fetched afterwards, the way <code>errno</code> works:</p>
+<ul>
+<li><code>.os_error()</code> — the reason as text, or <code>""</code> when the last hosted call
+succeeded</li>
+<li><code>.os_error_kind()</code> — a stable integer code, or <code>0</code> on success</li>
+</ul>
+<pre><code class="language-fol">var text: str = .read_file(path);
+if (.len(text) == 0) {
+    .write("cannot read " + path + ": " + .os_error() + "\n");
+} else {
+};
+</code></pre>
+<p>Both are <strong>cleared by a successful call</strong>, so a stale reason is never read as a
+fresh one, and both are <strong>per-thread</strong>, so two threads failing at once do not
+overwrite each other.</p>
+<p>Branch on the code rather than the message — the text is the operating system’s
+wording and is not a contract. <code>std::os</code> exports the codes by name
+(<code>ERR_NOT_FOUND</code>, <code>ERR_DENIED</code>, …) along with <code>not_found()</code> and <code>denied()</code>:</p>
+<pre><code class="language-text"> 0  none            8  address in use
+ 1  not found       9  address unavailable
+ 2  denied         10  broken pipe
+ 3  exists         11  would block
+ 4  refused        12  timed out
+ 5  reset          13  invalid input
+ 6  aborted        14  invalid data
+ 7  not connected  15  unexpected end of file
+                   16  interrupted
+                   17  wrote zero
+                   99  anything else
+</code></pre>
+<p>The numbers are part of the surface and will not be renumbered. <code>99</code> absorbs
+every other cause, including kinds Rust has not stabilised, so a toolchain
+upgrade cannot silently change an existing code.</p>
+<p>This is what makes <code>.read_file(...)</code> usable: it returns <code>""</code> for a missing file,
+an empty file, <strong>and</strong> one that is not valid UTF-8, and the error kind is what
+tells those apart.</p>
+<h4 id="console-and-terminal"><a class="header" href="#console-and-terminal">Console and terminal</a></h4>
 <ul>
 <li><code>.write(text)</code> — write a string to stdout without a trailing newline and
 flush it; forwards the string unchanged</li>
+<li><code>.write_err(text)</code> — write to standard error without a trailing newline</li>
 <li><code>.read_key()</code> — block for one byte of standard input; yields <code>-1</code> at end of
 input</li>
-<li><code>.raw_mode(enable)</code> — enable or disable terminal raw mode; forwards the
-requested state</li>
-<li><code>.sleep_ms(ms)</code> — sleep the current thread; forwards the duration</li>
-<li><code>.now_ms()</code> — milliseconds since the unix epoch</li>
-<li><code>.term_cols()</code> / <code>.term_rows()</code> — terminal size (80×24 when it cannot be
-determined)</li>
-<li><code>.int_to_str(value)</code> — render an integer as its decimal string</li>
 <li><code>.read_key_ms(timeout)</code> — like <code>.read_key()</code> but gives up after the timeout,
 yielding <code>-2</code> on timeout and <code>-1</code> at end of input</li>
-<li><code>.str_sub(text, start, count)</code> — a byte-range slice snapped to UTF-8
-boundaries</li>
-<li><code>.str_byte(text, index)</code> / <code>.byte_to_str(value)</code> — byte inspection and
-single-byte construction</li>
-<li><code>.env_var(name)</code> — an environment variable’s value</li>
-<li><code>.shell(command)</code> — run a command through <code>sh -c</code> with inherited streams and
-yield its exit status; <code>128 + signal</code> if a signal killed it, <code>127</code> if the
-shell could not be launched</li>
-<li><code>.dir_list(path)</code> — the sorted entries of a directory, directories suffixed
-with <code>/</code></li>
-<li><code>.read_file(path)</code> — a file’s contents</li>
-<li><code>.write_file(path, contents)</code> — write text to a path, yielding <code>0</code> on success
-and <code>-1</code> when the write fails</li>
-<li><code>.arg_count()</code> / <code>.arg_at(index)</code> — the command-line arguments, excluding the
-program name; an index past the end reads as the empty string</li>
-<li><code>.write_err(text)</code> — write to standard error without a trailing newline</li>
-<li><code>.str_find(text, needle)</code> — the byte index of the first occurrence, or <code>-1</code></li>
-<li><code>.str_replace(text, from, to)</code> — replace every occurrence</li>
+<li><code>.read_line()</code> / <code>.read_all()</code> — a line, or the whole of standard input</li>
+<li><code>.raw_mode(enable)</code> — enable or disable terminal raw mode; forwards the
+requested state</li>
+<li><code>.term_cols()</code> / <code>.term_rows()</code> — terminal size (80×24 when it cannot be
+determined)</li>
+</ul>
+<h4 id="numbers"><a class="header" href="#numbers">Numbers</a></h4>
+<p>Integer helpers:</p>
+<ul>
+<li><code>.min(a, b)</code> / <code>.max(a, b)</code> / <code>.abs(value)</code></li>
 <li><code>.parse_int(text, fallback)</code> — parse an integer, or the caller’s fallback; the
 fallback is an argument because every sentinel is also a valid parse result</li>
-<li><code>.float_to_str(value, decimals)</code> — a float at a fixed number of decimals</li>
 </ul>
-<p>The bundled <code>std</code> package wraps them as <code>std::io::write</code>, <code>std::io::read_key</code>,
-<code>std::io::read_key_ms</code>, <code>std::term::raw_mode</code>, <code>std::term::cols</code>,
-<code>std::term::rows</code>, <code>std::time::sleep_ms</code>, <code>std::time::now_ms</code>,
-<code>std::fmt::int_to_str</code>, <code>std::strn::sub</code>, <code>std::strn::byte_at</code>,
-<code>std::strn::from_byte</code>, <code>std::strn::find</code>, <code>std::strn::replace</code>,
-<code>std::strn::to_int</code>, <code>std::fmt::float_to_str</code>, <code>std::os::env</code>,
-<code>std::os::shell</code>, <code>std::os::arg_count</code>, <code>std::os::arg</code>, <code>std::io::write_err</code>,
-<code>std::fs::dir_list</code>, <code>std::fs::read_file</code>, and <code>std::fs::write_file</code>.</p>
-<p>With that build contract, this is valid:</p>
-<pre><code class="language-fol">fun[] main(flag: bol): bol = {
-    return .echo(flag)
-};
+<p>Bitwise, on signed 64-bit <code>int</code> values, including negative operands. These pure
+scalar operations are available in <code>core</code>, <code>memo</code>, and hosted artifacts without
+adding a bundled <code>std</code> dependency:</p>
+<ul>
+<li><code>.bit_and(a, b)</code> / <code>.bit_or(a, b)</code> / <code>.bit_xor(a, b)</code> / <code>.bit_not(value)</code></li>
+<li><code>.shl(value, count)</code> / <code>.shr(value, count)</code> — <code>.shr(...)</code> is arithmetic, so a
+negative value shifts sign bits in</li>
+<li><code>.rotl(value, count)</code> / <code>.rotr(value, count)</code></li>
+<li><code>.pop_count(value)</code> / <code>.clz(value)</code> / <code>.ctz(value)</code> — set bits, leading
+zeros, trailing zeros</li>
+</ul>
+<p>Shifts require a count from 0 through 63 and fault otherwise in every profile.
+Rotations reduce their count modulo 64, including negative counts. Counts of
+leading or trailing zero bits in zero are both 64.</p>
+<p><code>.bit_not(...)</code> is the one that leaves the non-negative range: an <code>int</code> is 64-bit
+two’s complement, so <code>.bit_not(0)</code> is <code>-1</code>. Work at a narrower width by masking
+after each step — <code>.bit_and(value, 0xFFFFFFFF)</code> keeps a 32-bit word 32 bits wide,
+which is how <code>std::hash</code>’s SHA-256 is built out of these.</p>
+<p>Overflow-mode arithmetic. Plain <code>+</code>, <code>-</code>, and <code>*</code> fault on overflow; these are
+how you choose a different answer:</p>
+<ul>
+<li><code>.checked_add(a, b)</code> / <code>.checked_sub(a, b)</code> / <code>.checked_mul(a, b)</code> /
+<code>.checked_div(a, b)</code></li>
+<li><code>.wrapping_add(a, b)</code> / <code>.wrapping_sub(a, b)</code> / <code>.wrapping_mul(a, b)</code></li>
+<li><code>.saturating_add(a, b)</code> / <code>.saturating_sub(a, b)</code> / <code>.saturating_mul(a, b)</code></li>
+</ul>
+<p>Floating point:</p>
+<ul>
+<li><code>.sqrt(value)</code>, <code>.flt_abs(value)</code></li>
+<li><code>.sin(value)</code>, <code>.cos(value)</code>, <code>.tan(value)</code>, <code>.asin(value)</code>, <code>.acos(value)</code>,
+<code>.atan(value)</code>, <code>.atan2(y, x)</code>, <code>.hypot(x, y)</code></li>
+<li><code>.ln(value)</code>, <code>.log2(value)</code>, <code>.log10(value)</code>, <code>.exp(value)</code></li>
+<li><code>.is_nan(value)</code>, <code>.is_inf(value)</code>, <code>.flt_is_finite(value)</code></li>
+<li><code>.flt_floor(value)</code>, <code>.flt_ceil(value)</code>, <code>.flt_round(value)</code></li>
+<li><code>.flt_copysign(magnitude, sign)</code>, <code>.flt_rem(a, b)</code>,
+<code>.flt_mul_add(a, b, c)</code>, <code>.flt_next_after(from, toward)</code></li>
+<li><code>.flt_bits(value)</code> / <code>.flt_from_bits(bits)</code> — the IEEE-754 bit pattern, which
+is how you compare or hash a float exactly</li>
+</ul>
+<p>Conversions:</p>
+<ul>
+<li><code>.int_to_str(value)</code> / <code>.float_to_str(value, decimals)</code></li>
+<li><code>.flt_to_str_exact(value)</code> — the shortest text that parses back to the
+identical value. <code>.float_to_str(...)</code> takes a fixed number of decimals, which
+either loses precision or pads noise, so neither setting round-trips: <code>0.1</code>
+renders as <code>0.100000</code> at six decimals but as <code>0.1</code> here. <code>.flt_bits(...)</code>
+remains the exact <em>machine</em> form; this is the exact human-readable one</li>
+<li><code>.int_to_flt(value)</code> / <code>.flt_to_int(value)</code> / <code>.parse_flt(text, fallback)</code></li>
+</ul>
+<h4 id="text-and-characters"><a class="header" href="#text-and-characters">Text and characters</a></h4>
+<p>FOL strings are UTF-8, and the intrinsics are split into a <strong>byte</strong> world and a
+<strong>character</strong> world. Mixing them is the usual source of bugs, so the names say
+which one they belong to:</p>
+<ul>
+<li>byte world: <code>.len(text)</code>, <code>.str_sub(text, start, count)</code>,
+<code>.str_find(text, needle)</code>, <code>.str_byte(text, index)</code></li>
+<li>character world: <code>.str_char_len(text)</code>, <code>.str_char(text, index)</code>,
+<code>.str_chars(text)</code></li>
+</ul>
+<p><code>.str_char_index(text, char_index)</code> is the only bridge between them: it turns a
+character index into a byte index.</p>
+<p>There is a third measure that is neither: <strong>terminal columns</strong>. <code>日本</code> is 6
+bytes, 2 characters, and 4 columns, so padding a table with <code>.len(...)</code> or
+<code>.str_char_len(...)</code> misaligns it. <code>.str_width(text)</code> and <code>.chr_width(c)</code> are
+what a column width has to be computed from.</p>
+<ul>
+<li>
+<p><code>.str_bytes(text)</code> / <code>.str_from_bytes(bytes)</code> — text to its UTF-8 bytes and
+back. <code>.str_from_bytes(...)</code> is the <strong>only</strong> way to rebuild text from
+<code>.read_bytes(...)</code>, <code>.random_bytes(...)</code>, or <code>.file_read(...)</code>:
+<code>.byte_to_str(...)</code> handles one byte and so cannot express a multi-byte
+character at all. Invalid input yields the empty string rather than
+substituting replacement characters, so a caller never acts on
+half-decoded text</p>
+</li>
+<li>
+<p><code>.bytes_valid_utf8(bytes)</code> — whether a byte vector decodes; worth asking when
+empty input and invalid input have to be told apart</p>
+</li>
+<li>
+<p><code>.utf8_prefix_len(bytes)</code> — how many leading bytes form <em>complete</em> UTF-8.
+Required by any chunked reader: a fixed-size read splits characters across
+chunk boundaries, and a chunk ending mid-character decodes to the empty
+string. Decode the prefix, carry the remainder. <code>std::fs::decoder</code> wraps the
+whole pattern, and <code>std::fs::read_streamed</code> uses it</p>
+</li>
+<li>
+<p><code>.str_normalize(text, form)</code> / <code>.str_is_normalized(text, form)</code> — see below</p>
+</li>
+<li>
+<p><code>.str_width(text)</code> / <code>.chr_width(c)</code> — terminal columns: 0 for combining
+marks and controls, 2 for CJK, kana, Hangul, fullwidth forms and the common
+emoji planes, 1 otherwise. It is a range table, as <code>wcwidth</code> always is, so a
+rare combining mark outside the listed ranges counts as one column instead of
+zero</p>
+</li>
+<li>
+<p><code>.str_sub(text, start, count)</code> — a byte-range slice snapped to UTF-8
+boundaries</p>
+</li>
+<li>
+<p><code>.str_byte(text, index)</code> / <code>.byte_to_str(value)</code> — byte inspection and
+single-byte construction</p>
+</li>
+<li>
+<p><code>.str_byte_len(text)</code> / <code>.str_char_len(text)</code> — length in bytes, length in
+characters</p>
+</li>
+<li>
+<p><code>.str_valid_utf8(text)</code> — whether the bytes decode</p>
+</li>
+<li>
+<p><code>.str_find(text, needle)</code> — the byte index of the first occurrence, or <code>-1</code></p>
+</li>
+<li>
+<p><code>.str_replace(text, from, to)</code> — replace every occurrence</p>
+</li>
+<li>
+<p><code>.str_trim(text)</code>, <code>.str_upper(text)</code>, <code>.str_lower(text)</code></p>
+</li>
+<li>
+<p><code>.str_chars(text)</code> / <code>.str_from_chars(chars)</code> — a string as <code>vec[chr]</code> and
+back</p>
+</li>
+<li>
+<p><code>.chr_upper(c)</code> / <code>.chr_lower(c)</code> — full Unicode case, not ASCII-only</p>
+</li>
+<li>
+<p><code>.chr_is_alpha(c)</code> / <code>.chr_is_digit(c)</code> / <code>.chr_is_space(c)</code></p>
+</li>
+<li>
+<p><code>.chr_to_int(c)</code> / <code>.int_to_chr(value)</code> / <code>.chr_to_str(c)</code></p>
+</li>
+</ul>
+<h4 id="normalization"><a class="header" href="#normalization">Normalization</a></h4>
+<p>The same word can be typed two ways. <code>é</code> as <code>e</code> plus a combining accent and <code>é</code>
+precomposed look identical, compare <strong>unequal</strong>, and report different lengths:</p>
+<pre><code class="language-fol">var typed: str = "e\u{0301}llo";
+var stored: str = "éllo";
+// typed == stored          is false
+// .str_char_len(typed)     is 5
+// .str_char_len(stored)    is 4
+// std::strn::same_text(typed, stored)  is true
 </code></pre>
+<p>Any comparison against text a person typed — a login name, a search box, a
+filename — has to normalize both sides first, or it rejects input the user
+believes is correct.</p>
+<p><code>.str_normalize(text, form)</code> takes a form selector:</p>
+<ul>
+<li><code>0</code> <strong>NFC</strong> — compose. The default for storing and comparing</li>
+<li><code>1</code> <strong>NFD</strong> — decompose. Useful for stripping accents, since it separates the
+base letter from its marks</li>
+<li><code>2</code> <strong>NFKC</strong> — compose, folding compatibility variants first: <code>ﬁ</code> becomes
+<code>fi</code>, fullwidth <code>Ａ</code> becomes <code>A</code>. Lossy by design: right for a search key,
+wrong for text handed back to the user, because it discards distinctions the
+author made</li>
+<li><code>3</code> <strong>NFKD</strong> — decompose with the same folding</li>
+</ul>
+<p>An unknown form returns the input unchanged. <code>.str_is_normalized(text, form)</code>
+answers without doing the work, which is worth it for stored text where the
+answer is usually yes.</p>
+<p><code>std::strn</code> wraps these as <code>nfc</code>, <code>nfd</code>, <code>nfkc</code>, <code>nfkd</code>, <code>is_nfc</code>, plus
+<code>same_text(left, right)</code> for comparing user input and <code>search_key(text)</code> for
+duplicate detection.</p>
+<p>The Unicode data behind this is <strong>generated into the runtime</strong>, not pulled from
+a crate: the runtime is compiled by a bare <code>rustc</code> with no dependency
+resolution, so it can only carry plain data. See
+<code>fol-runtime/tools/README.md</code> to regenerate.</p>
+<h4 id="time-and-randomness"><a class="header" href="#time-and-randomness">Time and randomness</a></h4>
+<ul>
+<li>
+<p><code>.now_ms()</code> / <code>.now_ns()</code> — since the unix epoch; wall-clock, so it can jump</p>
+</li>
+<li>
+<p><code>.mono_ns()</code> — a monotonic reading, which is the one to measure durations with</p>
+</li>
+<li>
+<p><code>.sleep_ms(ms)</code> / <code>.sleep_ns(ns)</code></p>
+</li>
+<li>
+<p><code>.time_parts(epoch_secs)</code> — a timestamp split into calendar fields, in <strong>UTC</strong></p>
+</li>
+<li>
+<p><code>.time_from_parts(fields)</code> — the inverse</p>
+</li>
+<li>
+<p><code>.tz_offset_sec(epoch_secs)</code> — seconds to add to UTC for local time. Since
+<code>.time_parts(...)</code> is UTC-only, without this every timestamp a program shows
+its reader is wrong</p>
+<p>It takes the <strong>instant</strong> because the offset is not a constant: the same zone is
+<code>3600</code> in January and <code>7200</code> in July. The whole zone database applies,
+including the daylight-saving rule in force at that moment, which is the part
+a hand-rolled reader gets wrong. <code>std::time::local_parts(...)</code> combines the two</p>
+</li>
+<li>
+<p><code>.random_int(low, high)</code> / <code>.random_flt()</code> — from the operating system, so
+unpredictable and unrepeatable</p>
+</li>
+<li>
+<p><code>.random_bytes(count)</code> — raw entropy</p>
+</li>
+</ul>
+<h5 id="two-kinds-of-randomness"><a class="header" href="#two-kinds-of-randomness">Two kinds of randomness</a></h5>
+<p>The intrinsics above take entropy from the operating system, so they are
+unpredictable <em>and</em> unrepeatable. That second property is often the problem: a
+test, a simulation, or procedural generation needs to produce the same result
+twice.</p>
+<p><code>std::rand</code> is the other tool — seeded, repeatable, and written in FOL over the
+bitwise intrinsics rather than reaching the OS at all:</p>
+<pre><code class="language-fol">var[mut] rng: std::rand::Rng = std::rand::seeded(2024);
+var roll: std::rand::Draw = std::rand::next_range(rng, 1, 7);
+// roll.value is the die; roll.rng is the advanced generator
+</code></pre>
+<p>The generator is a pure routine, so it returns the advanced state alongside the
+value and the caller threads it along. Seed from <code>std::rand::from_os()</code> when you
+want a different stream each run but still want to be able to log the seed and
+reproduce a failure.</p>
+<p>The algorithm is <strong>xorshift64*</strong>: Vigna’s 12/25/27 shift triple over a full
+64-bit state, with the output passed through a multiplicative scrambler.</p>
+<p>That final multiply is not decoration. A plain xorshift is <em>linear over GF(2)</em> —
+every output is a linear function of the state — so its outputs are far more
+predictable than their frequency histogram suggests. Reading 96-bit vectors out
+of the two generators and taking the rank of a 96×96 binary matrix shows it
+plainly:</p>
+<pre><code class="language-text">plain xorshift, no scrambler:  rank 46 of 96   (on every seed)
+xorshift64* as shipped:        rank 95 of 96   (on every seed)
+</code></pre>
+<p>95 is the expected rank for a genuinely random binary matrix. A <code>%</code>-reduction
+test — die rolls, bucket indices, coin flips — cannot see the difference at
+all; both look uniform. This is why the scrambler is there.</p>
+<p>It is still <strong>not cryptography</strong>. The state is recoverable from the output,
+which is precisely what makes it repeatable. When unpredictability matters, use
+<code>.random_bytes(...)</code>.</p>
+<p>Seeds are ordinary 64-bit integers, negatives included. Only zero is special:
+it is a fixed point that would emit zeros forever, so it is replaced.</p>
+<h4 id="files-and-directories"><a class="header" href="#files-and-directories">Files and directories</a></h4>
+<p>Whole-file access:</p>
+<ul>
+<li><code>.read_file(path)</code> / <code>.write_file(path, contents)</code> / <code>.append_file(path, text)</code></li>
+<li><code>.read_bytes(path)</code> / <code>.write_bytes(path, bytes)</code> — for content that is not
+UTF-8; the text forms assume it is</li>
+<li><code>.file_exists(path)</code>, <code>.is_file(path)</code>, <code>.is_dir(path)</code>,
+<code>.file_is_link(path)</code></li>
+<li><code>.file_size(path)</code>, <code>.file_mtime(path)</code></li>
+<li><code>.make_dir(path)</code>, <code>.remove_file(path)</code>, <code>.remove_dir_all(path)</code></li>
+<li><code>.rename_file(from, to)</code>, <code>.copy_file(from, to)</code></li>
+<li><code>.dir_list(path)</code> — the sorted entries, directories suffixed with <code>/</code></li>
+<li><code>.dir_entries(path)</code> — the same as a vector</li>
+<li><code>.read_link(path)</code>, <code>.make_symlink(target, link)</code> — follow and create. Creating
+was missing, which left any program managing a <code>current -&gt; release</code> symlink
+unwritable</li>
+<li><code>.permissions(path)</code>, <code>.set_permissions(path, mode)</code></li>
+<li><code>.current_dir()</code>, <code>.set_current_dir(path)</code>, <code>.temp_dir()</code>, <code>.home_dir()</code></li>
+<li><code>.realpath(path)</code> — the absolute path with symlinks and <code>..</code> resolved <strong>on
+disk</strong>. <code>std::path::normalize</code> resolves <code>..</code> textually, which is a different
+answer whenever a symlink is involved, so only this one can decide whether a
+path stays inside an allowed directory. The path must already exist</li>
+<li><code>.temp_file(prefix)</code> — creates a uniquely named empty file in the temp
+directory and returns its path. The <em>create</em> is the point: choosing a name in
+FOL and then opening it would race, because another process could take the
+name in between. With <code>.rename_file(...)</code>, this is the safe-write pattern —
+write a temp file, then rename it over the target so a reader never sees a
+half-written one</li>
+<li><code>.file_lock(handle, exclusive, wait)</code> / <code>.file_unlock(handle)</code> — advisory
+whole-file locking, which is how a program stays single-instance: take an
+exclusive lock on a known path and exit if another process holds it. <code>wait</code>
+false returns <code>-1</code> immediately instead of blocking, so a caller can report
+“already running” rather than hang. Advisory means it binds only processes
+that also ask; it does not stop an unrelated writer</li>
+</ul>
+<p>Streaming, for a file larger than memory or one still being written — the
+whole-file forms cannot do either:</p>
+<ul>
+<li><code>.file_open(path, mode)</code> — mode <code>0</code> read, <code>1</code> truncate-or-create, <code>2</code> append,
+<code>3</code> read-write. An integer rather than <code>"r"</code>/<code>"w"</code>, matching the selector
+arguments this surface already uses in <code>.file_seek(...)</code> and
+<code>.tcp_shutdown(...)</code>. <code>std::fs</code> exports <code>MODE_READ</code>…<code>MODE_UPDATE</code> and
+<code>open_read</code>/<code>open_write</code>/<code>open_append</code>/<code>open_update</code> so nobody has to
+remember the numbers</li>
+<li><code>.file_read(handle, count)</code> — up to <code>count</code> <strong>bytes</strong>. Short reads are not EOF.
+For a positive count, an empty result is EOF only when <code>.os_error_kind()</code> is
+zero; an error also returns an empty vector. Negative counts are rejected</li>
+<li><code>.file_write(handle, bytes)</code> — the byte count written, or <code>-1</code></li>
+<li><code>.file_seek(handle, offset, whence)</code> — <code>whence</code> <code>0</code> start, <code>1</code> current, <code>2</code>
+end; returns the new absolute position</li>
+<li><code>.file_flush(handle)</code> / <code>.file_close(handle)</code></li>
+<li><code>.pipe_open()</code> — an anonymous byte pipe as <code>[read_handle, write_handle]</code> on
+Unix, or <code>[-1, -1]</code> on failure. Both ends use the file read/write/close API.
+<code>std::fs::pipe()</code> wraps it</li>
+</ul>
+<p>Open/read/write/close set the thread-local OS error on failure and clear it on
+success, including EOF. Writes may be short; callers must loop over remaining
+bytes. Pipe ends and their duplicates are close-on-exec. Closing a registry
+handle does not interrupt I/O already using a duplicated descriptor and is not
+a durable-storage synchronization operation. Every copy of a pipe writer must
+close before readers observe EOF.</p>
+<p>Reads and writes are bytes, not text, so the surface is binary-safe;
+<code>.str_bytes(...)</code> and <code>.str_from_bytes(...)</code> bridge to text. <strong>Do not feed a
+raw chunk to <code>.str_from_bytes(...)</code></strong> — see <code>.utf8_prefix_len(...)</code> above, and
+prefer <code>std::fs::read_streamed(path, chunk)</code>, which is lossless at every chunk
+size.</p>
+<h4 id="process-and-environment"><a class="header" href="#process-and-environment">Process and environment</a></h4>
+<ul>
+<li><code>.arg_count()</code> / <code>.arg_at(index)</code> — the command-line arguments, excluding the
+program name; an index past the end reads as the empty string</li>
+<li><code>.arg_program()</code> — argv[0], the path this program was invoked as. <code>arg_at(0)</code>
+is the FIRST argument, so this is what a usage message should name and what a
+program re-executes</li>
+<li><code>.env_var(name)</code>, <code>.env_vars()</code>, <code>.set_env_var(name, value)</code></li>
+<li><code>.unset_env_var(name)</code> — removing is not the same as setting to <code>""</code>. An empty
+value is still a <em>present</em> variable, and a child process can tell the
+difference</li>
+<li><code>.process_id()</code></li>
+<li><code>.shell(command)</code> — run through <code>sh -c</code> with inherited streams and yield the
+exit status; <code>128 + signal</code> if a signal killed it, <code>127</code> if the shell could
+not be launched</li>
+<li><code>.shell_out(command)</code> — the same, capturing standard output</li>
+<li><code>.run_capture(program, args)</code> / <code>.run_status(program, args)</code> — run a program
+directly, without a shell, so no quoting or word-splitting applies</li>
+<li><code>.run_input(program, args, stdin)</code> — the same, with text on the child’s
+standard input, written concurrently with stdout/stderr capture. Early
+stdin closure preserves the child’s status and captured output.
+<code>.run_capture(...)</code> gives the child a closed stdin, so every
+filter-shaped program (<code>sort</code>, <code>sha256sum</code>, <code>git hash-object --stdin</code>) needs
+this one</li>
+<li><code>.exit_process(status)</code></li>
+</ul>
+<p>Supervised children. <code>.run_capture(...)</code>, <code>.run_status(...)</code> and
+<code>.run_input(...)</code> all block until the child exits — right for a filter, useless
+for anything you intend to watch and stop. These separate starting from waiting:</p>
+<ul>
+<li><code>.child_spawn(program, args)</code> — start without waiting, yielding a handle.
+Standard streams are inherited, so the child shares this program’s terminal;
+when the output is what you want, <code>.run_capture(...)</code> is still the answer</li>
+<li><code>.child_spawn_io(program, args, streams)</code> — start with exactly three stream
+selectors <code>[stdin, stdout, stderr]</code>: <code>0</code> inherits, <code>-1</code> uses the null device,
+and positive file handles are duplicated. Caller handles are not consumed;
+close unused pipe ends after spawning. Invalid selectors or spawn failure
+return <code>-1</code> with an OS error and release temporary descriptors. Separate pipe
+read/write tasks can stream binary data while the child remains cancellable.
+<code>std::os::spawn_io</code> wraps it; waiting does not close caller-owned pipe handles</li>
+<li><code>.child_pid(handle)</code> — the unreaped child’s process id, for logging only;
+it is not an ownership token for later raw PID signaling</li>
+<li><code>.child_try_wait(handle)</code> — the exit status if it has finished, <strong><code>-2</code> while it
+is still running</strong>, <code>-1</code> for an unknown handle, signal exit or OS error.
+A finished child <strong>keeps</strong> its status, so
+reading it twice gives the same answer and a later <code>.child_wait(...)</code> still
+works</li>
+<li><code>.child_wait(handle)</code> — block until it exits, then release the handle so the
+child is never left as a zombie. Returns the kept status when a poll already
+saw it finish. The child remains available for concurrent polling/signaling
+during the wait; unrelated children remain usable. Only one waiter can consume
+a handle; a concurrent second waiter returns <code>-1</code>. An OS wait error retains
+the handle for retry</li>
+<li><code>.child_kill(handle, signum)</code> — <code>0</code> means <code>SIGKILL</code>, which cannot be caught;
+positive signed-32-bit numbers are sent as given, so <code>15</code> requests termination.
+Negative or wider numbers are rejected without signaling. Signaling is
+serialized with reaping, and a reaped/consumed handle is never signaled.
+These APIs supervise a direct child, not its process group or descendants</li>
+</ul>
+<p>Signals:</p>
+<ul>
+<li><code>.signal_trap(signum)</code> — record a signal instead of dying from it. Returns
+<code>0</code>, or <code>-1</code> for an out-of-range number or one the kernel refuses (<code>SIGKILL</code>
+and <code>SIGSTOP</code> cannot be caught)</li>
+<li><code>.signal_pending()</code> — the lowest trapped signal that has arrived since the
+last call, or <code>0</code>. Reading it clears the flag, so each delivery is reported
+once</li>
+</ul>
+<p>The surface is a poll rather than a callback on purpose: the handler itself can
+only do async-signal-safe work, and running FOL code inside one would not be
+safe. Trap the signal, then check for it at a point of your choosing — the top
+of an event loop, or between units of work.</p>
+<h4 id="network"><a class="header" href="#network">Network</a></h4>
+<p>TCP sockets are integer handles:</p>
+<ul>
+<li><code>.tcp_listen(address)</code>, <code>.tcp_accept(handle)</code>, <code>.tcp_connect(address)</code></li>
+<li><code>.tcp_connect_timeout(address, ms)</code> — connect to one numeric IPv4 or
+bracketed IPv6 endpoint with a positive millisecond budget. Returns
+<code>-1</code> on error; <code>.os_error_kind()</code> distinguishes timeout, refusal and
+invalid inputs. It does not resolve host names or set later I/O deadlines.</li>
+<li><code>.tcp_read(handle)</code>, <code>.tcp_write(handle, text)</code>, <code>.tcp_close(handle)</code></li>
+<li><code>.tcp_local_addr(handle)</code>, <code>.tcp_peer_addr(handle)</code></li>
+<li><code>.tcp_set_timeout(handle, ms)</code> — without it, a read on a peer that stopped
+talking blocks until the peer goes away</li>
+<li><code>.tcp_set_nodelay(handle, enable)</code></li>
+<li><code>.poll_read(handles, ms)</code> waits for readable sockets, EOF, or socket
+errors. A negative budget waits until a watched socket is ready or all
+watched handles are retired. Retired handles are never reported as ready.</li>
+<li><code>.tcp_try_read(handle)</code> — the text result is empty both when no data is
+available yet and when the peer closed its write side. Use the binary
+interface when the distinction matters.</li>
+<li><code>.tcp_shutdown(handle, how)</code> — half-close: <code>0</code> read, <code>1</code> write, <code>2</code> both.
+This is not <code>.tcp_close(...)</code>; shutting down the write side tells the peer no
+more data is coming while the read side stays open for its reply</li>
+</ul>
+<p>UDP and name resolution:</p>
+<ul>
+<li><code>.udp_bind(address)</code>, <code>.udp_send_to(handle, address, text)</code>,
+<code>.udp_recv_from(handle)</code> — the receive form returns the payload and the
+sender’s address</li>
+<li><code>.dns_resolve(host)</code> — every address a name resolves to; an empty vector when
+it resolves to none, rather than a fault</li>
+</ul>
+<p>For binary protocols, use these byte operations (also exported from
+<code>std::os</code>). They never interpret a payload as text.</p>
+<ul>
+<li><code>.tcp_read_bytes(handle, count)</code> performs one read with a limit from 1 to
+65,536 bytes. An empty result with <code>.os_error_kind() == 0</code> is stream EOF.
+<code>.tcp_try_read_bytes(handle, count)</code> does not change the socket’s blocking
+mode; <code>.os_error_kind() == 11</code> means nothing is ready yet.</li>
+<li><code>.tcp_write_bytes(handle, bytes)</code> accepts at most 65,536 octets and
+returns the count written. A short write leaves its suffix to the caller.
+Negative means failure. Octets must be integers from 0 to 255.</li>
+<li><code>.tcp_try_write_bytes(handle, bytes, offset)</code> attempts one write of the
+suffix starting at a byte offset in the same bounded vector. On Linux it
+does not change the socket mode. Advance the offset by the returned count;
+a would-block result is -1 with OS error kind 11 and requires no advance.</li>
+<li><code>.udp_recv_bytes(handle, limit)</code> consumes one datagram with a 1–65,536 byte
+limit and no peer address. Zero bytes with no error is a valid empty packet.
+An oversized datagram is consumed and reports invalid data (code 14);
+no partial datagram is returned.</li>
+<li><code>.udp_send_bytes(handle, address, bytes)</code> sends one datagram and returns the
+byte count or <code>-1</code>. Check <code>.os_error_kind()</code> before another hosted operation.</li>
+</ul>
+<p>Serving several connections at once:</p>
+<ul>
+<li><code>.poll_read(handles, timeout_ms)</code> — which requested sockets are readable
+or have pending EOF/error. It waits up to <code>timeout_ms</code>; negative waits
+indefinitely. Unknown and retired handles are ignored. An empty result
+can mean timeout or no live sockets; check the OS error slot for failure.
+Closing a handle does not make a waiting poll return immediately.</li>
+</ul>
+<p>Without it, serving several connections means a thread per connection — which
+FOL can do with <code>[spn]</code>, and which stops scaling once the connections outnumber
+what the scheduler should carry. This is the other shape: one thread, many
+sockets. A listener becomes ready when a connection is pending, so the same call
+covers both accepting and reading.</p>
+<h4 id="concurrency"><a class="header" href="#concurrency">Concurrency</a></h4>
+<ul>
+<li><code>.cpu_count()</code> — how many threads can genuinely run at once; sizing a worker
+pool above this adds scheduling cost, not throughput</li>
+<li><code>.thread_yield()</code> — hand back the rest of the time slice</li>
+<li><code>.thread_id()</code> — a small integer per thread, stable within a run</li>
+</ul>
+<p>Atomic counters are shared integers addressed by handle. They are deliberately
+narrower than <code>mux[T]</code>: a mutex protects arbitrary compound state and costs a
+lock, while these compile to one instruction and cannot deadlock, because there
+is no window in which the value is held. Reach for <code>mux[T]</code> the moment two
+fields have to agree.</p>
+<ul>
+<li><code>.atomic_new(initial)</code> — create one, yielding its handle</li>
+<li><code>.atomic_load(handle)</code> / <code>.atomic_store(handle, value)</code></li>
+<li><code>.atomic_add(handle, delta)</code> — returns the value <strong>before</strong> the addition, so
+concurrent callers each receive a distinct number; that is what makes it a
+ticket dispenser</li>
+<li><code>.atomic_cas(handle, expected, desired)</code> — swap if unchanged, returning the
+value it <strong>found</strong>. Equal to <code>expected</code> means the swap happened; anything
+else is the current value to retry against, which is what a lock-free update
+loop needs</li>
+</ul>
+<p>Because a handle is an ordinary <code>int</code>, a counter crosses a <code>[spn]</code> boundary
+with no reference threading. A missing handle is inert: a load reads <code>0</code> and a
+store yields <code>-1</code>.</p>
+<h4 id="hashing-and-secrets"><a class="header" href="#hashing-and-secrets">Hashing and secrets</a></h4>
+<ul>
+<li><code>.hash_bytes(text)</code> — a stable 64-bit SipHash-2-4. The same input gives the
+same number in every run and every build, so it is safe to persist or shard
+on, unlike the randomly-keyed hash behind <code>map[K, V]</code>. That stability is also
+the limit: the key is fixed, so it does <strong>not</strong> resist an attacker who
+chooses inputs to collide, and it is not a cryptographic digest. Use
+<code>std::hash</code> for SHA-256 when an adversary is involved. The result covers the
+full 64-bit range and is often negative.</li>
+<li><code>.bytes_equal_ct(left, right)</code> — compare in time that depends only on length,
+never on where the two first differ. Ordinary <code>==</code> returns as soon as it
+finds a mismatching byte, so anyone who can time it learns how many leading
+bytes they guessed correctly and can recover a secret one byte at a time. A
+FOL loop compiles to the same early exit, which is why this cannot be written
+in FOL. Use it for tokens, MACs, and password hashes; use <code>==</code> everywhere
+else, since this is slower by design.</li>
+</ul>
+<p>The bundled <code>std</code> package wraps much of this surface — <code>std::io::write</code>,
+<code>std::fs::read_file</code>, <code>std::os::env</code>, <code>std::fmt::int_to_str</code>, <code>std::strn::find</code>,
+<code>std::time::now_ms</code>, <code>std::sync::counter</code>, and so on. Prefer the wrappers: they
+are named for what you are doing rather than for the primitive underneath, and
+they are where the shared logic accumulates.</p>
 <h3 id="the-entry-points-command-line-and-exit-status"><a class="header" href="#the-entry-points-command-line-and-exit-status">The entry point’s command line and exit status</a></h3>
 <p>An entry routine’s parameters are bound, in order, to the command-line
 arguments that follow the program name. Only the scalar builtins are bound
@@ -370,7 +913,7 @@ this way: <code>int</code>, <code>flt</code>, <code>bol</code>, <code>chr</code>
 default. A missing argument, or one that does not parse as the declared type,
 writes a message naming the position and the expected type to standard error
 and exits with status <code>2</code>. Nothing silently becomes <code>0</code> or <code>""</code>.</p>
-<pre><code class="language-fol">fun[] main(count: int, label: str): int = {
+<pre><code class="language-fol">pro[] main(count: int, label: str): int = {
     return .echo(count);
 };
 </code></pre>
@@ -400,78 +943,43 @@ success by convention.</p>
 echoed value the status too. Return <code>0</code> explicitly when a program succeeds.</p>
 <h3 id="recoverable-and-control-intrinsics"><a class="header" href="#recoverable-and-control-intrinsics">Recoverable and control intrinsics</a></h3>
 <pre><code class="language-fol">check(read_code(path))
-panic("fatal")
+panic "fatal"
+assert total &gt;= 0;
+assert total &gt;= 0, "a ledger total went negative";
 </code></pre>
-<p>Current <code>V1</code> rule:</p>
+<p>Current rule:</p>
 <ul>
 <li><code>check(expr)</code> asks whether a recoverable <code>/ ErrorType</code> expression failed and
 returns <code>bol</code>; that expression may be a direct routine call or, in V3, an
 awaited recoverable eventual</li>
 <li><code>panic(...)</code> aborts control flow immediately</li>
+<li><code>assert condition</code> and <code>assert condition, message</code> fault unless the condition
+holds</li>
 </ul>
-<p>These are described in more detail in the recoverable-error chapter.</p>
-<h2 id="current-v1-deferred-intrinsics"><a class="header" href="#current-v1-deferred-intrinsics">Current <code>V1</code> deferred intrinsics</a></h2>
-<p>The registry already reserves more names than the compiler implements.</p>
-<p>That does <strong>not</strong> mean they work today.</p>
-<h3 id="reserved-but-deferred-for-likely-v1x"><a class="header" href="#reserved-but-deferred-for-likely-v1x">Reserved but deferred for likely <code>V1.x</code></a></h3>
-<ul>
-<li><code>as</code></li>
-<li><code>cast</code></li>
-<li><code>assert</code></li>
-<li><code>.cap(...)</code></li>
-<li><code>.is_empty(...)</code></li>
-<li><code>.low(...)</code></li>
-<li><code>.high(...)</code></li>
-</ul>
-<p>These are recognized as registry-owned language surfaces, but the current
-compiler rejects them with explicit milestone-boundary diagnostics.</p>
-<h3 id="reserved-for-later-v2"><a class="header" href="#reserved-for-later-v2">Reserved for later <code>V2</code></a></h3>
-<ul>
-<li>bitwise helpers such as <code>.bit_and(...)</code>, <code>.bit_or(...)</code>, <code>.shl(...)</code>,
-<code>.shr(...)</code>, <code>.rotl(...)</code>, <code>.rotr(...)</code>, <code>.pop_count(...)</code>, <code>.clz(...)</code>,
-<code>.ctz(...)</code>, <code>.byte_swap(...)</code>, <code>.bit_reverse(...)</code></li>
-<li>overflow-mode helpers such as <code>.checked_add(...)</code>, <code>.wrapping_add(...)</code>,
-<code>.saturating_add(...)</code>, <code>.overflowing_add(...)</code>, and their subtraction forms</li>
-</ul>
-<p>These are intentionally reserved now so the language can grow without
-accidental user-space name collisions, but they are not part of the current
-<code>V1</code> compiler.</p>
-<h3 id="reserved-for-v4-interop"><a class="header" href="#reserved-for-v4-interop">Reserved for <code>V4</code> interop</a></h3>
-<ul>
-<li><code>.de_alloc(...)</code></li>
-</ul>
-<p>Explicit deallocation is not part of the V3 memory model. Unique heap values
-drop implicitly, borrowing uses <code>[bor]owner</code> and <code>[end]borrow</code>, and typed pointers use
-<code>[ref]value</code> and <code>[drf]pointer</code>. The old dot-root memory spellings are not reserved or
-supported aliases.</p>
-<h2 id="library-preferred-surfaces"><a class="header" href="#library-preferred-surfaces">Library-preferred surfaces</a></h2>
-<p>Some names are kept in the registry roadmap only as placeholders while the
-language decides whether they should really stay compiler-owned.</p>
-<p>Current examples:</p>
-<ul>
-<li><code>.add(...)</code></li>
-<li><code>.sub(...)</code></li>
-<li><code>.mul(...)</code></li>
-<li><code>.div(...)</code></li>
-<li><code>.abs(...)</code></li>
-<li><code>.min(...)</code></li>
-<li><code>.max(...)</code></li>
-<li><code>.clamp(...)</code></li>
-<li><code>.floor(...)</code></li>
-<li><code>.ceil(...)</code></li>
-<li><code>.round(...)</code></li>
-<li><code>.trunc(...)</code></li>
-<li><code>.pow(...)</code></li>
-<li><code>.sqrt(...)</code></li>
-</ul>
-<p>The current direction is that many of these may fit better in <code>core</code> or <code>std</code>
-instead of becoming permanent compiler intrinsics.</p>
+<p><code>assert</code> is <strong>not</strong> a terminator the way <code>panic</code> is. Control continues when the
+condition holds, so it is an ordinary effect rather than a diverging one; the
+compiler does not treat the code after it as unreachable.</p>
+<p>A failing assert produces a normal runtime fault:</p>
+<pre><code class="language-text">fol runtime fault: assertion failed: a ledger total went negative
+</code></pre>
+<p>The bare form works in every capability model. The message form takes a <code>str</code>
+and so needs <code>memo</code>, since <code>str</code> does not exist below it.</p>
+<p><code>check</code> and <code>panic</code> are described in more detail in the recoverable-error
+chapter.</p>
+<h3 id="backtraces"><a class="header" href="#backtraces">Backtraces</a></h3>
+<pre><code class="language-fol">.backtrace()
+</code></pre>
+<p>Returns the call stack at that point as text, captured whether or not
+<code>RUST_BACKTRACE</code> is set. Frames carry the generated symbol names rather than
+FOL source spellings, and an optimized build may inline frames away entirely.
+It is a debugging aid, not something to parse. Like the other hosted hooks it
+needs a <code>memo</code> artifact with bundled <code>std</code>.</p>
 <h2 id="intrinsics-are-not-shell-operations"><a class="header" href="#intrinsics-are-not-shell-operations">Intrinsics are not shell operations</a></h2>
-<p>Do not confuse intrinsics with shell syntax such as <code>nil</code> and unwrap
-<code>!</code>.</p>
+<p>Do not confuse intrinsics with shell operations such as <code>nil</code> and <code>[uwp]</code>
+unwrapping.</p>
 <p>For example:</p>
-<pre><code class="language-fol">ali MaybeText: opt[str]
-ali Failure: err[str]
+<pre><code class="language-fol">ali MaybeText: opt[str];
+ali Failure: err[str];
 
 fun[] unwrap_optional(value: MaybeText): str = {
     return [uwp]value
@@ -481,7 +989,7 @@ fun[] unwrap_failure(value: Failure): str = {
     return [uwp]value
 };
 </code></pre>
-<p>That <code>!</code> surface is part of shell typing, not the intrinsic registry.</p>
+<p>That <code>[uwp]</code> operation is part of shell typing, not the intrinsic registry.</p>
 <p>Likewise, recoverable routine calls such as:</p>
 <pre><code class="language-fol">fun[] read_code(path: str): int / str = { ... }
 </code></pre>

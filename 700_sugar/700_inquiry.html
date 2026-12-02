@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -177,8 +177,8 @@
                         <h1 id="inquiry"><a class="header" href="#inquiry">Inquiry</a></h1>
 <p>Current boundary:</p>
 <ul>
-<li>inquiry <code>where(...)</code> clauses parse, but no inquiry body typechecks today; the
-<code>is</code> operator used inside them is gated</li>
+<li>inquiry <code>where(...)</code> clauses parse, and the checker refuses every one of
+them: nothing lowers an inquiry, so an accepted clause would never run</li>
 <li>everything below describes intended design, not current behavior; inquiries
 are later design work, not part of the current compiler surface</li>
 </ul>

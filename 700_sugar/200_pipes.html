@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -274,12 +274,12 @@ fun must_succeed(path: str): int = {
 </code></pre>
 <h2 id="v3-async-and-await-stages"><a class="header" href="#v3-async-and-await-stages">V3 async and await stages</a></h2>
 <p>V3 ships two exact processor pipe stages:</p>
-<pre><code class="language-fol">fun[] load_async(path: str): int = {
+<pre><code class="language-fol">pro[] load_async(path: str): int = {
     var pending = read_code(path) | async;
     return (pending | await) || 0;
 };
 
-fun[] async_failed(path: str): bol = {
+pro[] async_failed(path: str): bol = {
     var pending = read_code(path) | async;
     return check(pending | await);
 };

@@ -35,10 +35,10 @@
             const path_to_root = "../../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../../toc-7a86c1dd.js"></script>
+        <script src="../../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -197,9 +197,11 @@ surface, in both statement bodies and the arrow expression form
 <li>a <code>when</code> with no <code>case</code>/<code>is</code> arms is a statement-only boolean gate: its
 default body runs only when the selector is <code>true</code>; arbitrary values are not
 coerced to truth values</li>
-<li><code>in</code> (range/set matching), <code>has</code> (membership), <code>of</code> (type matching), and
-<code>on</code> are declared matching syntax whose semantics are later-milestone work;
-the compiler rejects them with explicit boundary diagnostics</li>
+<li>an <code>on(value)</code> arm binds the value inside an <code>opt[...]</code> or <code>err[...]</code> shell
+and runs when the shell holds one; <code>*</code> covers the empty or error case</li>
+<li><code>in</code> (range/set matching), <code>has</code> (membership), and <code>of</code> (type matching) are
+declared matching syntax whose semantics are later-milestone work; the
+compiler rejects them with explicit boundary diagnostics</li>
 <li>channel multiplexing is not an <code>on</code>-arm variant of ordinary <code>when</code>; the
 shipped V3 processor form is the separate <code>select { when channel as value { ... } }</code> statement shown below</li>
 </ul>

@@ -35,10 +35,10 @@
             const path_to_root = "../../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../../toc-7a86c1dd.js"></script>
+        <script src="../../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -175,160 +175,294 @@
                 <div id="mdbook-content" class="content">
                     <main>
                         <h1 id="logicals"><a class="header" href="#logicals">Logicals</a></h1>
-<p>Logicals, which are logic routines, and represent logic programming, state the routine as a set of logical relations (e.g., a grandparent is the parent of a parent of someone). Such rutines are similar to the database languages. A program is executed by an “inference engine” that answers a query by searching these relations systematically to make inferences that will answer a query.</p>
-<p>{{% notice info %}}</p>
-<p>One of the main goals of the development of symbolic logic hasbeen to capture the notion of logical consequence with formal, mechanical, means. If the conditions for a certain class of problems can be formalized within a suitable logic as a set of premises, and if a problem to be solved can bestated as a sentence in the logic, then a solution might be found by constructing a formal proof of the problem statement from the premises</p>
-<p>{{% /notice %}}</p>
-<h2 id="declaration"><a class="header" href="#declaration">Declaration</a></h2>
-<p>In FOL, logic programming is considered as a first class citzen with axioms (<code>axi</code>) as facts and logicals (<code>log</code>) as rules, thus resembling Prolog language. For example:</p>
-<h3 id="facts"><a class="header" href="#facts">Facts</a></h3>
-<p>Declaring a list of facts (axioms)</p>
-<pre><code>var likes: axi[str, str] = { {"bob","alice"} , {"alice","bob"}, {"dan","sally"} };
-</code></pre>
-<h3 id="rules"><a class="header" href="#rules">Rules</a></h3>
-<p>Declaring a rule that states if A likes B and B likes A, they are dating</p>
-<pre><code>log dating(a, b: str): bol = {
-    likes:[a,b] and
-    likes:[b,a]
-}
-</code></pre>
-<p>Declaring a rule that states if A likes B and B likes A, they are just friends</p>
-<pre><code>log frends(a, b): bol = {
-    likes:[a,b] or
-    likes:[b,a]
-}
+<p>A logical is a <strong>relation</strong>. Facts are relation values, rules are <code>log</code>
+declarations, and a query is a call. The model is Datalog with stratified
+negation:</p>
+<ul>
+<li>every rule set the checker accepts terminates on every finite fact base, so a
+query can never hang;</li>
+<li>answers are sets: clause order and goal order change the cost of a query,
+never its answers, and there is no cut and no first-solution commitment;</li>
+<li>unsafe variables, negation cycles, and value invention are reported by
+<code>fol code check</code>, not discovered at run time.</li>
+</ul>
+<p>Facts and rules have one spelling. A caller cannot tell whether the relation it
+queries is a stored fact base or a rule.</p>
+<p>The code blocks on this page read in order as one program, and the book audit
+type-checks them that way.</p>
+<h2 id="relations"><a class="header" href="#relations">Relations</a></h2>
+<p><code>rel[T1, ..., Tn]</code> is a finite set of tuples. Its columns are positional and
+typed, and every column type must satisfy <code>ord</code>, because joins and indexes need
+a total order. A column is an ordered scalar: an <code>int</code> width up to 64 bits or
+<code>i128</code>, <code>bol</code>, <code>chr</code>, or <code>str</code>. A <code>flt</code> column is error Q1006.</p>
+<pre><code class="language-fol">con[exp] parent: rel[str, str] = {
+    { "albert", "bob" },
+    { "albert", "betty" },
+    { "alice", "bob" },
+    { "alice", "betty" },
+    { "bob", "carl" },
+    { "bob", "tom" },
+};
 
+con dances: rel[str] = { "albert", "alice", "carl" };
 </code></pre>
-<p>{{% notice warn %}}</p>
-<p>Rules can have <strong>only</strong> facts and varibles within</p>
-<p>{{% /notice %}}</p>
-<h2 id="return"><a class="header" href="#return">Return</a></h2>
-<p>A logical <code>log</code> can return different values, but they are either of type <code>bol</code>, or of type container (axioms <code>axi</code> or vectors <code>vec</code>):</p>
-<p>Lets define a axiom of parents and childrens called <code>parents</code> and another one of parents that can dance called <code>dances</code>:</p>
-<pre><code>var parent: axi[str, str] = { {"albert","bob"}, 
-                              {"albert","betty"},
-                              {"albert","bill"},
-                              {"alice","bob"},
-                              {"alice","betty"},
-                              {"alice","bill"},
-                              {"bob","carl"},
-                              {"bob","tom"} };
-var dances axi[str] = { "albert", "alice", "carl" };
+<ul>
+<li>A <code>con</code> relation is a compile-time constant fact base. Its initializer is a
+literal of constants, which the checker evaluates.</li>
+<li>A <code>var[mut]</code> relation is a runtime fact base, changed with methods on the
+binding:</li>
+</ul>
+<pre><code class="language-fol">pro[] edges_demo(): int = {
+    var[mut] edges: rel[int, int] = {};
+    edges.add(1, 2);
+    edges.add(2, 3);
+    edges.add(2, 3);
+    edges.remove(1, 2);
+    var known: bol = edges.has(2, 3);
+    var[mut] total: int = 0;
+    each (edge in edges) {
+        total = total + edge.c0 + edge.c1;
+    };
+    return edges.len() + total;
+};
 </code></pre>
-<h3 id="boolean"><a class="header" href="#boolean">Boolean</a></h3>
-<p>Here we return a boolean <code>bol</code>. This rule check if a parent can dance:</p>
-<pre><code>log can_parent_dance(a: str): bol = {
-    parent:[a,_] and dances:[a]
-}
+<ul>
+<li><code>.add</code> and <code>.remove</code> take one value per column, <code>.has</code> answers membership,
+and <code>.len()</code> counts distinct tuples: duplicates collapse. <code>.add</code> and
+<code>.remove</code> change a binding in a routine; a file-scope relation is read with
+<code>.has</code>, <code>.len()</code>, and queries.</li>
+<li><code>each (t in edges) { ... }</code> visits tuples in column order. A one-column
+relation yields its element type; a wider one yields a positional record
+whose fields are <code>c0</code>, <code>c1</code>, and so on.</li>
+<li><code>rel</code> needs the heap, so it is available from <code>fol_model = "memo"</code> up. A
+relation copies (<code>cpy</code>) when every column does, which a <code>str</code> column does
+not; it always clones and is <code>send</code> and <code>share</code>, since every column is a
+scalar.</li>
+<li>A rule never reads ambient mutable state. A <code>var</code> relation reaches a rule only
+as an argument (see <a href="#relation-parameters">Relation parameters</a>).</li>
+</ul>
+<h2 id="rules"><a class="header" href="#rules">Rules</a></h2>
+<p>A <code>log</code> body is a list of clauses separated by <code>;</code>. A tuple belongs to the
+relation when <strong>any</strong> clause holds for it. An optional <code>label =&gt;</code> names a
+clause.</p>
+<pre><code class="language-fol">log[exp] grandparent(g, c: str) = {
+    exi p: str, parent(g, p) and parent(p, c);
+};
 
-can_parent_dance("albert")          // return true, "albert" is both a parent and can dance
-can_parent_dance("bob")             // return false, "bob" is a parent but can't dance
-can_parent_dance("carl")            // return false, "carl" is not a parent
+log[exp] ancestor(a, d: str) = {
+    direct =&gt; parent(a, d);
+    step =&gt; exi m: str, parent(a, m) and ancestor(m, d);
+};
 </code></pre>
-<p>Lets examine this:
-<code>parent:[a,_] and dances:[a]</code>
-this is a combintion of two facts. Here we say if <code>a</code> is parent of anyone (we dont care whose, that’s why we use meh symbol <code>[a,_]</code>) and if true, then we check if parent <code>a</code> (since he is a parent now, we fact-checked) can dance.</p>
-<h3 id="vector"><a class="header" href="#vector">Vector</a></h3>
-<p>The same, we can create a vector of elements. For example, if we want to get the list of parents that dance:</p>
-<pre><code>log all_parents_that_dance(): vec[str] = {
-    parent:[*-&gt;X,_] and
-    dances:[X-&gt;Y]
-    Y
-}
+<p>A <code>log</code> has no return type: it is always a relation, and its head parameters
+are its columns. It is not generic.</p>
+<p>A clause body is a formula, not a statement. It may contain:</p>
+<ul>
+<li>relation goals <code>r(args)</code>, where <code>r</code> is a <code>rel</code> binding, a <code>rel</code> parameter, or
+another <code>log</code>;</li>
+<li><code>and</code>, <code>or</code>, <code>not</code>, and parentheses;</li>
+<li><code>exi x: T, formula</code>, which introduces a clause-local variable;</li>
+<li><code>_</code> as a goal argument, an anonymous variable that is projected away;</li>
+<li>comparisons <code>== != &lt; &lt;= &gt; &gt;=</code> and integer arithmetic <code>+ - * / %</code> on bound
+values;</li>
+<li>calls to pure <code>fun</code>s that take ordered scalars and return an ordered scalar
+or an <code>opt</code> of one.</li>
+</ul>
+<p><code>or</code> is distributed into one clause per alternative, and <code>not</code> is pushed
+through <code>and</code> and <code>or</code> onto goals and comparisons, where <code>not a &lt; b</code> becomes
+<code>a &gt;= b</code>. The alternatives of a labelled clause that <code>or</code> splits are labelled
+<code>&lt;label&gt;_1</code>, <code>&lt;label&gt;_2</code>, and so on in source order, so a proof names each
+one. <code>not</code> cannot wrap an <code>exi</code>: write <code>not r(x, _)</code> for “no <code>r(x, y)</code> for
+any <code>y</code>”. <code>all</code>, <code>-&gt;</code>, and <code>&lt;-&gt;</code> belong to ghost logicals and theorems (see
+<a href="../../925_proofs/_index.html">Proofs</a>); an executable <code>log</code> rejects them as
+Q1007, as it does any other expression with no rule reading.</p>
+<p>More rules over the same facts:</p>
+<pre><code class="language-fol">log dancing_parent(a: str) = {
+    parent(a, _) and dances(a);
+};
 
-all_parents_that_dance()            // this will return a string vector {"albert", "alice"}
+log sibling(a, b: str) = {
+    exi p: str, parent(p, a) and parent(p, b) and a != b;
+};
+
+con brothers: rel[str, str] = { { "bob", "bill" }, { "bill", "bob" } };
+
+log uncle(u, c: str) = {
+    exi p: str, parent(p, c) and brothers(p, u);
+};
 </code></pre>
-<p>Now lets analyze the body of the rule:</p>
-<pre><code>parent:[*-&gt;X,_] and
-dances:[X-&gt;Y]
-Y
+<p><code>dancing_parent(a)</code> holds when <code>a</code> is the parent of anyone, which <code>_</code> leaves
+unnamed, and <code>a</code> dances.</p>
+<p>A rule that derives new facts from old ones is just another clause:</p>
+<pre><code class="language-fol">con stabs: rel[str, str, str] = { { "tybalt", "mercutio", "sword" } };
+con friends: rel[str, str] = { { "romeo", "mercutio" } };
+
+log hates(a, b: str) = {
+    friends(a, _) and stabs(b, "mercutio", _);
+};
 </code></pre>
-<p>Here are a combination of facts and variable assignment through <a href="/docs/700_sugar/silents/"><strong>silents</strong></a>. Silents are a single letter identifiers. If a silent constant is not declared, it gets declared and assigned <strong>in-place</strong>.</p>
-<p>Taking a look each line:
-<code>parent:[X,_] and</code>
-this gets all parents (<code>[*-&gt;X,_]</code>),and assign them to <strong>silent</strong> <code>X</code>. So, <code>X</code> is a list of all parents.
-then:
-<code>dances[X-&gt;Y]:</code>
-this takes the list of parents <code>X</code> and checks each if they can dance, and filter it by assigning it to <code>Y</code> so <code>[X-&gt;Y]</code> it will have only the parents that can dance.
-then:
-<code>Y</code>
-this just returns the list <code>Y</code> of parents that can dance.</p>
-<h2 id="relationship"><a class="header" href="#relationship">Relationship</a></h2>
-<p>If <code>A</code> is <code>object</code> and <code>objects</code> can be destroyed, then <code>A</code> can be destroyed. As a result axioms can be related or conditioned to other axioms too, much like facts.</p>
-<p>For example: if <code>carl</code> is the son of <code>bob</code> and <code>bob</code> is the son of <code>albert</code> then <code>carl</code> must be the grandson of <code>albert</code>:</p>
-<pre><code>log grandparent(a: str): vec[str] = {
-    parent[*-&gt;X,a]: and 
-    parent[*-&gt;Y,X]:
-    Y
-}
+<h2 id="variables"><a class="header" href="#variables">Variables</a></h2>
+<ul>
+<li>Head parameters are the relation’s columns.</li>
+<li><code>exi x: T,</code> introduces a variable local to one clause. Its type annotation is
+required.</li>
+<li><code>_</code> in a goal is a fresh anonymous variable, so <code>not likes(a, _)</code> reads
+“<code>a</code> likes nobody”. Outside a goal or a query argument, <code>_</code> is an error.</li>
+<li>A name that resolves to nothing is an ordinary unresolved-name error. No
+variable is ever invented from a spelling.</li>
+<li>An expression goal argument, as in <code>edges(a, b + 1)</code>, reads as a fresh
+variable that equals the expression.</li>
+</ul>
+<h2 id="negation-and-stratification"><a class="header" href="#negation-and-stratification">Negation and stratification</a></h2>
+<p><code>not goal</code> is allowed when the goal’s relation does not depend, directly or
+transitively, on the relation being defined. The checker builds the dependency
+graph between relations and computes its strongly connected components; a
+negative edge inside one component is error Q1002, which prints the cycle.</p>
+<pre><code class="language-fol">log lonely(people: rel[str]; likes: rel[str, str]; a: str) = {
+    people(a) and not likes(a, _);
+};
 </code></pre>
-<p>Or: if <code>bob</code> is the son of <code>albert</code> and <code>betty</code> is the doughter of <code>albert</code>, then <code>bob</code> and <code>betty</code> must be syblings:</p>
-<pre><code>log are_syblings(a, b: str): vec[str] = {
-    parent[*-&gt;X,a]: and
-    parent[X-&gt;Y,b]:
-    Y
-}
+<h2 id="safety"><a class="header" href="#safety">Safety</a></h2>
+<p>Every head variable, every variable inside a <code>not</code>, and every variable used in
+a comparison or a <code>fun</code> call must be bound by a positive relation goal in the
+same clause. An equality <code>x == expr</code> binds <code>x</code> once everything in <code>expr</code> is
+bound. Otherwise the clause is error Q1001, which names the variable and the
+goal that needs it. Safety is what keeps every answer drawn from the finite
+fact bases.</p>
+<h2 id="arithmetic-and-value-invention"><a class="header" href="#arithmetic-and-value-invention">Arithmetic and value invention</a></h2>
+<p>A clause may compute a value from bound variables:</p>
+<pre><code class="language-fol">log next_hop(edges: rel[int, int]; a, b: int) = {
+    exi k: int, edges(a, k) and b == k + 1;
+};
 </code></pre>
-<p>Same with uncle relationship:</p>
-<pre><code>var brothers: axi[str] = { {"bob":"bill"}, {"bill","bob"} };
+<p>Inside a recursive component a computed value may not reach the head or a
+recursive goal’s argument, because <code>count(n + 1)</code> style rules never terminate.
+Crossing that line is error Q1003. A non-recursive clause may compute freely,
+since it fires a finite number of times.</p>
+<p>Arithmetic that overflows its column type, divides by zero, or takes a
+remainder by zero is undefined, and the comparison that holds it does not hold:
+answers never depend on the order goals run in. A call to a <code>fun</code> that breaks
+is undefined the same way, so a query never breaks because a clause call did.</p>
+<p>A call to a <code>fun</code> that returns <code>opt[T]</code> compares at <code>T</code>, as a side of a
+comparison, a goal argument, or a <code>bol</code> condition. The comparison holds when
+the call returns a value that satisfies it, and <code>nil</code> is undefined, as a break
+is: the comparison does not hold whichever way it points.</p>
+<pre><code class="language-fol">fun[] half(n: int): opt[int] = {
+    if (n % 2 == 0) {
+        return n / 2;
+    };
+    return nil;
+};
 
-log has_uncle(a: str): vec[str] = {
-    parent[*-&gt;Y,a]: and
-    brothers[Y,*-&gt;Z]:;
-    Z
-}
+con sizes: rel[int] = { 2, 3, 4 };
+
+log halves(n, m: int) = {
+    sizes(n) and m == half(n);
+};
 </code></pre>
-<h2 id="conditional-facts"><a class="header" href="#conditional-facts">Conditional facts</a></h2>
-<p>Here an example, the axioms <code>hates</code> will add a memeber <code>romeo</code> only if the relation <code>x</code> is satisfied:</p>
-<pre><code>var stabs: axi = {{"tybalt","mercutio","sword"}}
-var hates: axi;
+<p><code>halves</code> holds <code>{ 2, 1 }</code> and <code>{ 4, 2 }</code>; 3 has no half, so no tuple starts
+with it.</p>
+<h2 id="queries"><a class="header" href="#queries">Queries</a></h2>
+<p>A query is a call. With every argument bound it returns <code>bol</code>. Each <code>_</code> marks
+an output column: one free column returns <code>set[T]</code>, and several return a
+<code>rel[...]</code> of the free columns in order.</p>
+<pre><code class="language-fol">fun[] reach_count(edges: rel[int, int]): int = {
+    var pairs: rel[int, int] = reach(edges, _, _);
+    return pairs.len();
+};
 
-log romeHates(X: str): bol = {
-    stabs[X,"mercutio",_]:
-}
-
-hates+["romeo",X] if (romeHates(X));
+pro[] main(): int = {
+    var yes: bol = grandparent("albert", "carl");
+    var kids: set[str] = parent("albert", _);
+    var pairs: rel[str, str] = ancestor(_, _);
+    var dancers: set[str] = dancing_parent(_);
+    var cousins: set[str] = uncle("bill", _);
+    var[mut] ring: rel[int, int] = {};
+    ring.add(1, 2);
+    ring.add(2, 1);
+    var hops: int = reach_count(ring);
+    return hops;
+};
 </code></pre>
-<h3 id="anonymous-logicals"><a class="header" href="#anonymous-logicals">Anonymous logicals</a></h3>
-<p>Conditional facts can be added with the help of anonymous logicals/rules:</p>
-<pre><code>eats+[x,"cheesburger"] if (eats[x,"bread"] and eats[X,"cheese"]);
-
-eats+[x:"cheesburger"] if (log (a: str): bol = {
-    eats[a,"bread"]: and
-    eats[a,"cheese"]:
-}(x));
-
+<p>A query is a pure expression, so a <code>fun</code> may run one.</p>
+<h2 id="relation-parameters"><a class="header" href="#relation-parameters">Relation parameters</a></h2>
+<p>A <code>log</code> may take <code>rel</code> parameters: its input fact bases, passed as loans. In a
+goal or a query the relation arguments come in the parameters’ positions.</p>
+<pre><code class="language-fol">log reach(edges: rel[int, int]; a, b: int) = {
+    edges(a, b);
+    exi m: int, edges(a, m) and reach(edges, m, b);
+};
 </code></pre>
-<h2 id="nested-facts"><a class="header" href="#nested-facts">Nested facts</a></h2>
-<pre><code>var line: axi = { {{4,5},{4,8}}, {{8,5},{4,5}} }
+<p>Inside a recursive component a relation parameter must be passed through
+unchanged (Q1004). It is then a fixed parameter of the whole component: the
+engine evaluates the component once per distinct argument, and the prover reads
+it as an inductive parameter, so a theorem about <code>reach</code> holds for every edge
+relation. Inside a clause, a relation argument names a relation parameter, a
+<code>con</code> relation, or a <code>log</code> without relation parameters.</p>
+<h2 id="relations-of-other-packages"><a class="header" href="#relations-of-other-packages">Relations of other packages</a></h2>
+<p>A rule reads the <code>log</code> and <code>con</code> relations a dependency exports through the
+dependency’s namespace, and ordinary code queries them the same way:</p>
+<pre><code class="language-text">// graph/lib.fol
+con[exp] edge: rel[int, int] = { { 1, 2 }, { 2, 3 }, { 3, 4 } };
 
-log vertical(line: axi): bol = {
-    line[*-&gt;A,*-&gt;B]: and 
-    A[*-&gt;X,Y*-&gt;]: and
-    B[X,*-&gt;Y2]:
-}
+log[exp] reach(a, b: int) = {
+    edge(a, b);
+    exi m: int, edge(a, m) and reach(m, b);
+};
 
-log horizontal(line: axi): bol = {
-    line[*-&gt;A,*-&gt;B]: and 
-    A[*-&gt;X,*-&gt;Y]: and
-    B[*-&gt;X2,Y]:
-}
+// app/src/main.fol
+use graph: loc = {"../../graph"};
 
-assert(vertical(line.at(0))
-assert(horizontal(line.at(1))
+log far(a: int) = {
+    graph::reach(a, 4) and not graph::edge(a, 4);
+};
+
+pro[] main(): int = {
+    var pairs: rel[int, int] = graph::reach(_, _);
+    return pairs.len() - 6;
+};
 </code></pre>
-<h2 id="filtering"><a class="header" href="#filtering">Filtering</a></h2>
-<p>Another example of filtering a more complex axion:</p>
-<pre><code>var class: axi;
-
-class.add({"cs340","spring",{"tue","thur"},{12,13},"john","coor_5"})
-class.add({"cs340",winter,{"wed","fri"},{15,16},"bruce","coor_3"})
-
-log instructor(class: str): vec[str] = {
-    class[class,_,[_,"fri"],_,*-&gt;X,_]
-    X
-}
-</code></pre>
+<p>A dependency never reads its dependents, so each package’s strata are
+computed on their own, in dependency order. To the dependent’s rules, a
+dependency’s relation is an input fact base: a <code>con</code> relation’s tuples, or the
+answers of the dependency’s own compiled rules. A dependency’s <code>log</code> that takes
+relation parameters is not read by a rule of another package; ordinary code
+queries it with its relation arguments.</p>
+<h2 id="evaluation"><a class="header" href="#evaluation">Evaluation</a></h2>
+<ul>
+<li>The checker lowers every exec <code>log</code> and every file-scope relation of a
+package into one checked rule IR, the same IR the prover reads.</li>
+<li>The backend emits typed Rust for each component of rule sets: one nested
+loop per clause plan, scanning or probing an index keyed by the bound
+columns, filtering, assigning, and antijoining for <code>not</code>.</li>
+<li>A recursive component runs semi-naive iteration to a fixpoint: each round
+joins only the tuples the previous round derived.</li>
+<li>A component that takes no relation parameters is computed once per process;
+one that does is computed per query.</li>
+</ul>
+<h2 id="diagnostics"><a class="header" href="#diagnostics">Diagnostics</a></h2>
+<div class="table-wrapper">
+<table>
+<thead>
+<tr><th>Code</th><th>Meaning</th></tr>
+</thead>
+<tbody>
+<tr><td>Q1001</td><td>unsafe variable: not bound by a positive goal</td></tr>
+<tr><td>Q1002</td><td>negation inside a recursive component (the cycle is printed)</td></tr>
+<tr><td>Q1003</td><td>a computed value reaches a recursive head or goal</td></tr>
+<tr><td>Q1004</td><td>a relation parameter changes inside a recursive component</td></tr>
+<tr><td>Q1005</td><td>goal, query, or relation-method arity mismatch</td></tr>
+<tr><td>Q1006</td><td>a column type is not an ordered scalar</td></tr>
+<tr><td>Q1007</td><td>a construct outside the Datalog subset in an executable <code>log</code></td></tr>
+</tbody>
+</table>
+</div>
+<p>Each code has a <code>fol code explain</code> entry with a failing and a fixed example.</p>
+<h2 id="logicals-in-proofs"><a class="header" href="#logicals-in-proofs">Logicals in proofs</a></h2>
+<p>Inside a proof, a <code>log</code> is an inductive predicate: each clause is a constructor,
+each <code>exi</code> binder a constructor argument, and each relation parameter an
+inductive parameter. A <code>con</code> relation is decidable membership in its literal.
+The <a href="../../925_proofs/_index.html">Proofs</a> chapter shows both readings.</p>
 
                     </main>
 

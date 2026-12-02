@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -215,6 +215,8 @@ error telling you both ways out.</li>
 │   │   └── runtime/       ← the runtime crate sources folc compiles against
 │   └── dev.toml           ← a *linked* toolchain (see below)
 ├── pkg/                   ← third-party packages, shared by all versions
+│   ├── cache/git/         ← one clone per git repository
+│   └── git/               ← one checkout per repository and revision
 └── config                 ← the default toolchain (`default = 0.2.1`)
 </code></pre>
 <p>A toolchain directory is <strong>self-contained</strong>: <code>folc</code> resolves <code>std/</code> and
@@ -237,8 +239,18 @@ wrong path fails loudly instead of silently resolving somewhere else. The
 remaining candidates are skipped unless they actually contain packages — an
 empty <code>$FOL_HOME/pkg</code> must never shadow the toolchain’s own store.</p>
 <p>A <strong>write</strong> — where <code>fol pack fetch</code> materializes packages — stops at step 3:
-explicit, then declared, then <code>&lt;project&gt;/.fol/pkg</code>. A fetch can therefore never
-write into the shared home store or into an installed toolchain.</p>
+explicit, then declared, then <code>&lt;project&gt;/.fol/pkg</code>. The package a project
+resolves under its alias therefore never lands in a shared store or an
+installed toolchain.</p>
+<p>The download behind it is shared. With <code>FOL_HOME</code> set, <code>fol pack fetch</code> clones a
+git dependency once into <code>$FOL_HOME/pkg/cache/git</code> and checks each revision out
+once into <code>$FOL_HOME/pkg/git</code>, keyed by repository and revision rather than by
+any project’s alias. Every project that needs that revision, under any
+toolchain version, reuses it and copies it into its own <code>.fol/pkg/&lt;alias&gt;</code>.
+Concurrent fetches take turns on a per-repository lock, and a revision appears
+in the shared store whole or not at all, so a fetch that dies half-way leaves
+nothing behind for the next one to trust. Without <code>FOL_HOME</code>, or with an
+explicit or declared store, the download stays in the project.</p>
 <h2 id="pinning-a-version"><a class="header" href="#pinning-a-version">Pinning a version</a></h2>
 <p>A project declares which toolchain it wants on the <strong>first comment line of
 <code>build.fol</code></strong>:</p>
@@ -277,6 +289,21 @@ fetched fol 0.2.1 -&gt; ~/.fol/toolchains/v0.2.1
 <code>$FOL_HOME/toolchains/v&lt;version&gt;/</code></li>
 <li><code>fol-v&lt;version&gt;-&lt;target&gt;</code> — the <code>fol</code> binary itself, ready to drop on <code>PATH</code></li>
 </ul>
+<h2 id="updating-the-manager"><a class="header" href="#updating-the-manager">Updating the manager</a></h2>
+<p><code>fol self update</code> replaces the <code>fol</code> binary you ran with the newest release’s;
+<code>fol self update &lt;version&gt;</code> picks a specific one. The download is checked
+against the release’s <code>SHA256SUMS-&lt;target&gt;</code> and swapped in with a single
+rename next to the old binary, so a failed or interrupted update leaves the old
+manager working. A <code>fol</code> installed by a package manager, in a directory you
+cannot write, is refused with a pointer to that package manager.</p>
+<h2 id="system-toolchains"><a class="header" href="#system-toolchains">System toolchains</a></h2>
+<p>A distribution can ship complete toolchains read-only in
+<code>/usr/lib/fol/toolchains/</code> (or the absolute directory <code>FOL_SYSTEM_TOOLCHAINS</code>
+names), laid out exactly like <code>$FOL_HOME/toolchains/</code> — <code>v&lt;version&gt;/folc</code>,
+<code>std/</code>, <code>runtime/</code>. <code>fol self list</code> shows them as <code>(system, read-only)</code>, they
+take part in selection and can be the default, and <code>fol self remove</code> refuses
+them. A version installed in <code>FOL_HOME</code> takes precedence over the system copy
+of the same version.</p>
 <h2 id="the-fol-self-commands"><a class="header" href="#the-fol-self-commands">The <code>fol self</code> commands</a></h2>
 <pre><code class="language-console">fol self install 0.2.1              # fetch a released toolchain
 fol self install 0.2.1 --from .     # copy folc + std + runtime from a built source tree

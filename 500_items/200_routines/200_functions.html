@@ -35,10 +35,10 @@
             const path_to_root = "../../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../../toc-7a86c1dd.js"></script>
+        <script src="../../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -193,6 +193,52 @@ later design work, not part of the current compiler surface</li>
 <li>nested and anonymous routine bodies cannot implicitly capture an outer local
 in the shipped compiler; pass the value through a declared parameter instead</li>
 </ul>
+<h2 id="purity-is-checked"><a class="header" href="#purity-is-checked">Purity is checked</a></h2>
+<p>The compiler enforces purity: a <code>fun</code> (named or anonymous) whose body performs
+an effect is error <code>T1008</code>, which names the effect and asks for <code>pro</code>. The
+effects are:</p>
+<ul>
+<li>hosted intrinsics that touch the terminal, the clock, the environment, child
+processes, signals, the filesystem, the network, randomness, atomics, the last
+host error, or the call stack: <code>.echo</code>, <code>.write</code>, <code>.read_file</code>, <code>.now_ms</code>,
+<code>.random_int</code>, and the rest of that family. Pure hooks such as <code>.len</code>,
+<code>.str_find</code>, <code>.parse_int</code>, and the arithmetic and conversion intrinsics are
+not effects, and neither are <code>panic</code>, <code>assert</code>, and <code>report</code>;</li>
+<li>a call to a <code>pro</code> or to a C import, directly, through a namespace, or as a
+method. Hosted <code>std</code> routines built on effectful intrinsics, such as
+<code>std::io::echo_int</code> and <code>std::fs::read_file</code>, are <code>pro</code>;</li>
+<li>spawning (<code>[&gt;]</code>, <code>[spn]</code>), <code>| async</code>, and <code>| await</code>;</li>
+<li>channels: <code>c[tx]</code>, <code>c[rx]</code>, a send through a sender value, and <code>select</code>;</li>
+<li><code>.lock()</code> and <code>.unlock()</code> on a mutex;</li>
+<li>pointers: <code>[ref]</code>, <code>[weak]</code>, <code>[upg]</code>, and writing through <code>[drf]p = v</code>;</li>
+<li>writes to a global binding: assignment, a mutating container method such as
+<code>.push</code>, or a <code>[mut, bor]</code> loan of it. Reading a global is not an effect.</li>
+</ul>
+<pre><code class="language-fol">fun[] add(a, b: int): int = {
+    return a + b;
+};
+
+pro[] main(): int = {
+    return .echo(add(2, 3));
+};
+</code></pre>
+<p>Declaring <code>main</code> as <code>fun</code> here is rejected, because <code>.echo</code> is terminal output.
+A <code>log</code> is checked the same way.</p>
+<p>Routine values carry the same split. A <code>{fun (...): T}</code> value is pure, so a
+<code>fun</code> may call one. A <code>{pro (...): T}</code> value may perform effects, so calling it
+is itself an effect. A <code>fun</code> value fits a <code>{pro ...}</code> slot, and a <code>pro</code> value
+never fits a <code>{fun ...}</code> slot:</p>
+<pre><code class="language-fol">pro[] run(step: {pro (n: int): int}): int = {
+    return step(1);
+};
+
+pro[] main(): int = {
+    var loud: {pro (n: int): int} = pro(n: int): int = { return .echo(n); };
+    return run(loud);
+};
+</code></pre>
+<p>A C import’s callback parameter is a <code>{pro ...}</code> slot, so either kind of
+closure may be handed to C.</p>
 <p>When a function has a custom recoverable error type, use <code>/</code> after the result type:</p>
 <pre><code>fun[] read(path: str): str / io_err = {
     report "file not found";
@@ -206,19 +252,21 @@ shell value</li>
 <li>it returns through a recoverable routine error path</li>
 <li>handle that path immediately with <code>check(...)</code> or <code>expr || fallback</code></li>
 <li>plain assignment, return, and ordinary expression use are rejected</li>
-<li>postfix <code>!</code> stays reserved for <code>opt[...]</code> and <code>err[...]</code> shell values
-{{% notice warn %}}</li>
+<li>postfix <code>!</code> stays reserved for <code>opt[...]</code> and <code>err[...]</code> shell values</li>
 </ul>
+<blockquote>
+<p><strong>Warning</strong></p>
 <p>Functions in FOL are lazy-initialized.</p>
-<p>{{% /notice %}}</p>
+</blockquote>
 <p>So it is an evaluation strategy which delays the evaluation of the function until its value is needed. You call a function passing it some arguments that were expensive to calculate and then the function don’t need all of them due to some other arguments.</p>
 <p>Consider a function that logs a message:</p>
 <pre><code>log.debug("Called foo() passing it " + .to_string(argument_a) + " and " + .to_string(argument_b));
 </code></pre>
 <p>The log library has various log levels like “debug”, “warning”, “error” etc. This allows you to control how much is actually logged; the above message will only be visible if the log level is set to the “debug” level. However, even when it is not shown the string will still be constructed and then discarded, which is wasteful.</p>
-<p>{{% notice tip %}}</p>
+<blockquote>
+<p><strong>Tip</strong></p>
 <p>Since Fol supports first class functions, it allows functions to be assigned to variables, passed as arguments to other functions and returned from other functions.</p>
-<p>{{% /notice %}}</p>
+</blockquote>
 <h3 id="anonymous-functoins"><a class="header" href="#anonymous-functoins">Anonymous functoins</a></h3>
 <p>Anonymous function is a function definition that is not bound to an identifier. These are a form of nested function, in allowing access to variables in the scope of the containing function (non-local functions).</p>
 <p>Staring by assigning a anonymous function to a vriable:</p>
@@ -234,13 +282,13 @@ var f: int = (a, b: int){                                               // this 
 <p>It is also possible to call a anonymous function without assigning it to a variable.</p>
 <pre><code>`version 1`
 fun[] (a, b: int) = {                                                   `define anonymous function`
-    .echo(a + b)
+    return a + b
 }(5, 6)                                                                 `calling anonymous function`
 
 
 `version 2`
 (a, b: int){                                                            `define anonymous function`
-    .echo(a + b)
+    return a + b
 }(5, 6)                                                                 `calling anonymous function`
 </code></pre>
 <h3 id="closures"><a class="header" href="#closures">Closures</a></h3>

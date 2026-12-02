@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -214,12 +214,14 @@ editor tests consume that shared machine inventory.</p>
 <li><code>examples/proc_spawn_detached_m1</code></li>
 <li><code>examples/proc_shared_sync_ptr_m1</code></li>
 <li><code>examples/proc_spawn_borrow_m1</code></li>
+<li><code>examples/proc_generic_send_spawn_m1</code></li>
 </ul>
 <p>Negative:</p>
 <ul>
 <li><code>examples/fail_proc_spawn_detached_borrow_m1</code></li>
 <li><code>examples/fail_proc_spawn_fin_m1</code></li>
 <li><code>examples/fail_proc_spawn_borrow_mutate_m1</code></li>
+<li><code>examples/fail_proc_generic_capture_send_m1</code></li>
 <li><code>examples/fail_proc_spawn_weak_m3</code></li>
 <li><code>examples/fail_proc_spawn_heap_use_after_move_m1</code></li>
 <li><code>examples/fail_proc_spawn_in_core_m1</code></li>
@@ -254,6 +256,7 @@ editor tests consume that shared machine inventory.</p>
 <ul>
 <li><code>examples/proc_mutex_explicit_unlock_m3</code></li>
 <li><code>examples/proc_mutex_local_m3</code></li>
+<li><code>examples/proc_mutex_local_loop_m3</code></li>
 <li><code>examples/proc_mutex_guard_m3</code></li>
 <li><code>examples/proc_mutex_guard_end_m3</code></li>
 <li><code>examples/proc_mutex_m3</code></li>
@@ -267,7 +270,6 @@ editor tests consume that shared machine inventory.</p>
 <li><code>examples/fail_proc_mutex_deferred_forward_m3</code></li>
 <li><code>examples/fail_proc_mutex_deferred_lock_m3</code></li>
 <li><code>examples/fail_proc_mutex_deferred_unlock_m3</code></li>
-<li><code>examples/fail_proc_mutex_double_paren_m3</code></li>
 <li><code>examples/fail_proc_mutex_guard_await_m3</code></li>
 <li><code>examples/fail_proc_mutex_guard_move_m3</code></li>
 <li><code>examples/fail_proc_mutex_in_core_m3</code></li>
@@ -275,7 +277,6 @@ editor tests consume that shared machine inventory.</p>
 <li><code>examples/fail_proc_select_empty_m3</code></li>
 <li><code>examples/fail_proc_select_in_core_m3</code></li>
 <li><code>examples/fail_proc_select_in_memo_m3</code></li>
-<li><code>examples/fail_proc_select_old_form_m3</code></li>
 </ul>
 <h3 id="p4-eventuals"><a class="header" href="#p4-eventuals">P4: eventuals</a></h3>
 <p>Positive:</p>

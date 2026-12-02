@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -176,54 +176,60 @@
                     <main>
                         <h1 id="casting"><a class="header" href="#casting">Casting</a></h1>
 <p>Casting is the explicit side of value conversion.</p>
-<p>The long-term language direction is:</p>
+<p>The language direction is:</p>
 <ul>
 <li>coercion stays implicit and narrow</li>
 <li>casting stays explicit and source-visible</li>
 </ul>
-<p>For the current <code>V1</code> compiler milestone, casting syntax is parsed, but casting
-semantics are not implemented yet.</p>
-<p>That means:</p>
+<p>FOL has no general cast operator. The explicit conversions that exist are named
+intrinsics with checked semantics: <code>.widen(...)</code> and <code>.narrow(...)</code> for integer
+widths below, and the text and number conversions in the library chapters.</p>
+<p>A general cast would need a legality contract answering questions such as:</p>
 <ul>
-<li><code>value as target</code></li>
-<li><code>value cast target</code></li>
-</ul>
-<p>are both valid syntax surfaces, but they are not part of the supported <code>V1</code>
-type system.</p>
-<p>The current compiler behavior is explicit:</p>
-<ul>
-<li>it does not silently reinterpret these expressions</li>
-<li>it does not treat them as ordinary coercions</li>
-<li>it reports them as unsupported <code>V1</code> typecheck surfaces</li>
-</ul>
-<p>Example:</p>
-<pre><code class="language-fol">fun[] bad_as(value: int): int = {
-    return value as text;
-};
-
-fun[] bad_cast(value: int): int = {
-    return value cast target;
-};
-</code></pre>
-<p>Both forms currently fail during typechecking.</p>
-<p>This boundary is intentional.
-Before FOL can support casting for real, the compiler needs a stable legality
-contract answering questions such as:</p>
-<ul>
-<li>which scalar casts are allowed</li>
+<li>which scalar casts are allowed beyond the width conversions below</li>
 <li>whether lossy casts are permitted</li>
 <li>whether container casts exist</li>
 <li>how aliases interact with explicit conversion</li>
-<li>how future foreign/ABI types participate in conversion</li>
+<li>how foreign/ABI types participate in conversion</li>
 </ul>
-<p>That last point is deliberately later work:</p>
-<ul>
-<li>C ABI and Rust interop are planned <code>V4</code> features</li>
-<li>casting rules for foreign or ABI-facing types should be specified together
-with that <code>V4</code> interop contract, not guessed earlier</li>
-</ul>
-<p>Until that contract exists, <code>V1</code> treats cast syntax as parsed-but-unsupported
-instead of guessing semantics.</p>
+<p>Until that contract exists, conversions are added one named intrinsic at a
+time, each with its own checks, rather than through an operator whose meaning
+would have to be guessed.</p>
+<h2 id="integer-widths"><a class="header" href="#integer-widths">Integer widths</a></h2>
+<p>Integer widths never mix implicitly. <code>i32</code> and <code>int</code> are different types, and
+adding them is a type error rather than a silent promotion:</p>
+<pre><code class="language-fol">var small: i32 = 1;
+var big: int = 2;
+var sum: int = small + big;   // rejected: 'i32' and 'int'
+</code></pre>
+<p><code>.widen(...)</code> converts a value to a wider type. It takes its result width from
+the context, so the binding or parameter it fills decides the target:</p>
+<pre><code class="language-fol">var small: i32 = 2000000000;
+var wide: i64 = .widen(small);
+
+var byte: u8 = 200;
+var signed: i16 = .widen(byte);   // every u8 fits an i16
+</code></pre>
+<p>Widening is checked in both directions rather than assumed. The compiler
+refuses a conversion that could lose value, one where nothing could be lost, and
+one with no target to read:</p>
+<pre><code class="language-text">'i32' does not hold every 'int', so this is not a widening
+the value is already 'i32', so it needs no conversion
+'.widen(...)' takes its result width from the context
+</code></pre>
+<p>“Wider” means the target holds every value of the source, not that it has more
+bits. <code>u8</code> widens to <code>i16</code> because every byte is a valid <code>i16</code>; <code>i32</code> does not
+widen to <code>u32</code>, and <code>u32</code> does not widen to <code>i32</code>, because each holds values the
+other cannot.</p>
+<p><code>.narrow(...)</code> converts the other way. It can lose the value, so it reports
+through the ordinary error channel and the failure has to be handled:</p>
+<pre><code class="language-fol">var wide: i64 = 5000000000;
+var fitted: i32 = .narrow(wide) || 0;   // 5000000000 does not fit, so 0
+</code></pre>
+<p>The direction is checked here too. Narrowing to a type that holds every value
+of the source is refused, because nothing could be lost:</p>
+<pre><code class="language-text">'int' holds every 'i32', so nothing can be lost; use '.widen(...)'
+</code></pre>
 
                     </main>
 

@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -180,7 +180,7 @@
 non-lexical borrows, static places and partial moves, named and elided
 lifetimes, capability standards, custom finalization, closure environments,
 and the unique/shared/weak/synchronized pointer family. The normative contract
-is <code>plan/V3_MEM.md</code>; the first-shipped historical subset is recorded in its
+is <code>plan/FINISHED/V3_MEM.md</code>; the first-shipped historical subset is recorded in its
 Appendix A.</p>
 <p>The main topics are:</p>
 <ul>
@@ -207,6 +207,8 @@ and the repository-level <code>docs/editor-sync.md</code> matrix.</p>
 <ul>
 <li><code>examples/mem_owner_reinitialize_m1</code></li>
 <li><code>examples/mem_set_observation_m1</code></li>
+<li><code>examples/mem_index_assign_m1</code></li>
+<li><code>examples/mem_generic_ord_bound_m1</code></li>
 <li><code>examples/mem_when_bool_gate_m1</code></li>
 <li><code>examples/mem_linked_list_m1</code></li>
 <li><code>examples/mem_tree_m1</code></li>
@@ -216,6 +218,7 @@ and the repository-level <code>docs/editor-sync.md</code> matrix.</p>
 <li><code>examples/mem_fin_move_m1</code></li>
 <li><code>examples/mem_fin_early_m1</code></li>
 <li><code>examples/mem_fin_deferred_m1</code></li>
+<li><code>examples/mem_fin_field_m1</code></li>
 </ul>
 <p>Negative:</p>
 <ul>
@@ -235,6 +238,8 @@ and the repository-level <code>docs/editor-sync.md</code> matrix.</p>
 <li><code>examples/fail_mem_fin_nested_m1</code></li>
 <li><code>examples/fail_mem_clone_fin_m1</code></li>
 <li><code>examples/fail_mem_clone_fin_claim_m1</code></li>
+<li><code>examples/fail_mem_generic_ord_operand_m1</code></li>
+<li><code>examples/fail_mem_generic_copy_operand_m1</code></li>
 <li><code>examples/fail_mem_generic_copy_bound_m1</code></li>
 <li><code>examples/fail_mem_generic_send_bound_transitive_m1</code></li>
 </ul>
@@ -252,6 +257,7 @@ and the repository-level <code>docs/editor-sync.md</code> matrix.</p>
 <li><code>examples/mem_borrow_receiver_m2</code></li>
 <li><code>examples/mem_mut_receiver_m2</code></li>
 <li><code>examples/mem_receiver_ops_m2</code></li>
+<li><code>examples/mem_nested_receiver_call_m2</code></li>
 <li><code>examples/mem_reborrow_m2</code></li>
 <li><code>examples/mem_nll_last_use_m2</code></li>
 <li><code>examples/mem_named_lifetime_m2</code></li>

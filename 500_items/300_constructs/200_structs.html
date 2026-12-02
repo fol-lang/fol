@@ -35,10 +35,10 @@
             const path_to_root = "../../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../../toc-7a86c1dd.js"></script>
+        <script src="../../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -197,6 +197,7 @@
 objects with hidden behavior, inheritance, or class-owned method bodies. If a
 record has operations associated with it, those operations are still declared
 as ordinary receiver-qualified routines outside the record body.</p>
+<!-- fol: design -->
 <pre><code class="language-fol">typ computer: rec = {
     brand: str;
     memory: int
@@ -237,6 +238,21 @@ if( something == color.BLUE ) { doathing } else { donothing }
     var BLUE, RED, BLACK, WHITE: int[8] = {..3}
 }
 </code></pre>
+<h4 id="abi-discriminants"><a class="header" href="#abi-discriminants">ABI discriminants</a></h4>
+<p>A variant is numbered by its declaration position, which is fine inside FOL and
+cannot be promised to anyone outside it: inserting a variant renumbers every
+later one. An entry that crosses the C boundary states each tag instead.</p>
+<pre><code>typ[exp] Lookup: ent = {
+    con[tag = 4] MISSING;
+    con[tag = 1] FOUND;
+    con[tag = 9] DENIED;
+};
+</code></pre>
+<p><code>[tag = N]</code> is not a default value. <code>con NAME: int = 7</code> gives the variant a
+default payload; the tag is a separate thing with a separate spelling. Either
+every variant states one or none does, tags cannot repeat, and a tag lives in
+the 32-bit range the discriminant carries. See
+<a href="../../950_interop/_index.html">the interop chapter</a> for what crosses.</p>
 <h2 id="initializaion"><a class="header" href="#initializaion">Initializaion</a></h2>
 <p>To use a record after we’ve defined it, we create an instance of that record by specifying concrete values for each of the fields. We create an instance by stating the name of the record and then add curly brackets containing key: value pairs, where the keys are the names of the fields and the values are the data we want to store in those fields. We don’t have to specify the fields in the same order in which we declared them in the record. In other words, the record definition is like a general template for the type, and instances fill in that template with particular data to create values of the type.</p>
 <pre><code>@var user1: user = {

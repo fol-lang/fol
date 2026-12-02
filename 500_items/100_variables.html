@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -202,7 +202,7 @@ var picked = names[1]
 <pre><code>var[exp] aVar: int = 64
 </code></pre>
 <p>however, the short version can be used too, and the compiler figures out at compute time the type:</p>
-<pre><code>var shortVar = 24;                      // compiler gives this value of `int[arch]`
+<pre><code>var shortVar = 24;                      // compiler gives this value the type `int`
 </code></pre>
 <p>When new variable is created, and uses an old variable to assign, the resulting
 binding is a new value binding rather than an alias to the old name:</p>
@@ -270,7 +270,7 @@ written as <code>~var</code>, but <code>~</code> is never accepted inside the op
 <h3 id="alternatives"><a class="header" href="#alternatives">Alternatives</a></h3>
 <p>There is a shorter way for variables using alternatives, for example, instead of using <code>var[+]</code>, a leaner <code>+var</code> can be used instead.</p>
 <pre><code>+var aVar: int = 55
-fun[] main(): int = {
+pro[] main(): int = {
     .echo(aVar)
     return aVar
 }
@@ -278,7 +278,7 @@ fun[] main(): int = {
 <p>When combining options, one may use a prefix alternative. For example,
 <code>var[mut,exp]</code> may be written as <code>+var[mut]</code> or <code>~var[exp]</code>:</p>
 <pre><code>+var[mut] aVar: int = 55
-fun[] main(): int = {
+pro[] main(): int = {
     .echo(aVar)
     return aVar
 }
@@ -355,7 +355,7 @@ fun sub(a, b: int): int = { return a - b }
 <p><em>package <strong>vij</strong>, file1.fol</em></p>
 <pre><code>use shko: loc = {"../folder/shko"}
 
-fun[] main(): int = {
+pro[] main(): int = {
     .echo(add(5, 4))                    // this works, `add` is exported
     .echo(sub(5, 4))                    // this fails, `sub` is not exported
     return add(5, 4)
@@ -366,7 +366,7 @@ fun[] main(): int = {
 <pre><code>var[-] aVar: str = "yo, sup!"
 </code></pre>
 <p><em>file2.fol</em></p>
-<pre><code>fun[] main(): int = {
+<pre><code>pro[] main(): int = {
     .echo(aVar)                           // this throws, `aVar` is hidden to its own file
     return 0
 }
@@ -394,7 +394,7 @@ fun[] main(): int = {
 <pre><code>var oneVar, twoVar: int[8] = 2;
 </code></pre>
 <p>However, each of them gets a copy of the variable on a new memory address:</p>
-<pre><code>.assert([ref]oneVar == [ref]twoVar)           // this will return false
+<pre><code>assert [ref]oneVar == [ref]twoVar;          // this fails: the addresses differ
 </code></pre>
 <h3 id="one-to-many"><a class="header" href="#one-to-many">One to many</a></h3>
 <p>And lastly, one variable can be assigned to multiple ones. This by using container types:</p>

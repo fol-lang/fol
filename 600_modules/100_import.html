@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -250,7 +250,6 @@ The difference is that the package layer evaluates one canonical build routine i
 <ul>
 <li><code>fol code build/run/test/check</code> starts from <code>build.fol</code></li>
 <li>the canonical entry is <code>pro[] build(): non</code></li>
-<li>old <code>def root: loc = ...</code> and <code>def build(...)</code> forms are not the build model</li>
 </ul>
 <p>So:</p>
 <ul>
@@ -286,20 +285,20 @@ declare it only when source code needs a shipped hosted API.</p>
 <pre><code>use std: pkg = {"std"};
 
 fun[] main(): int = {
-    return std::fmt::answer();
+    return std::fmt::digit_count(1234567);
 };
 </code></pre>
-<p>To use only one namespace of <code>fmt</code>:</p>
+<p>One import reaches every module of <code>std</code>; name the one you want after the alias:</p>
 <pre><code>use std: pkg = {"std"};
 
 fun[] main(): int = {
-    return std::fmt::math::answer();
+    return std::nums::gcd(84, 36);
 };
 </code></pre>
 <p>Using the bundled <code>std.io</code> bootstrap surface:</p>
 <pre><code>use std: pkg = {"std"};
 
-fun[] main(): int = {
+pro[] main(): int = {
     var shown: str = std::io::echo_str("hello");
     return 7;
 };
@@ -321,9 +320,6 @@ But if the target directory already defines <code>build.fol</code> at its root, 
 </code></pre>
 <p>Nested installed package paths use the same quoted target rule:</p>
 <pre><code>use nested: pkg = {"other/package/nested"};
-</code></pre>
-<p>Old unquoted targets are invalid and should fail in the parser:</p>
-<pre><code class="language-fol">use std: pkg = {std};
 </code></pre>
 <p><code>pkg</code> imports are different from <code>loc</code>:</p>
 <ul>

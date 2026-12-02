@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -285,9 +285,47 @@ ordinary receiver-qualified routine calls, not through a runtime object model</l
 standards examples while keeping broader required-routine hover support out
 of the claimed contract</li>
 </ul>
+<p>A generic type conforms through generic receiver routines. A routine whose
+receiver is the type over its own generics, <code>fun (Box[T])size(T)()</code>, supplies
+the requirement for every instance; a routine of one instance, <code>fun (Box[int])size()</code>, does not, and the claim stays “missing required routine”.
+A claim of a generic standard may name the type’s generics, <code>holder[T]</code>, and
+each instance claims it at its own arguments, so <code>Box[int]</code> satisfies a
+<code>holder[int]</code> bound and <code>Box[str]</code> does not. A call through a bound reaches
+each instance’s own routine, also for two generic types with the same fields;
+<code>examples/generic_standard_conform_m1m2</code> runs this.</p>
+<pre><code class="language-fol">std sized: pro = {
+    fun size(): int;
+};
+
+std holder(I): pro = {
+    fun fetch(): I;
+};
+
+typ Box(T)(sized, holder[T]): rec = {
+    var item: T;
+    var count: int;
+};
+
+fun (Box[T])size(T)(): int = {
+    return self.count;
+};
+
+fun (Box[T])fetch(T)(): T = {
+    return self.item;
+};
+
+fun measure(X: sized)(thing: X): int = {
+    return thing.size();
+};
+
+fun pull(X: holder[int])(thing: X): int = {
+    return thing.fetch();
+};
+</code></pre>
 <p>The broader design remains future work. Later milestones may allow a type to
 declare that it satisfies richer standards and check required data and
 receiver-qualified routines together.</p>
+<!-- fol: design -->
 <pre><code class="language-fol">std geo: pro = {
     fun area(): flt[64];
     fun perim(): flt[64];
@@ -300,6 +338,7 @@ std rect(geo): rec[] = {
 </code></pre>
 <p>Under that design, <code>rect</code> would need matching receiver-qualified routines such
 as:</p>
+<!-- fol: design -->
 <pre><code class="language-fol">fun (rect)area(): flt[64] = { result = self.width + self.heigh }
 fun (rect)perim(): flt[64] = { result = 2 * self.width + 2 * self.heigh }
 </code></pre>
@@ -307,6 +346,14 @@ fun (rect)perim(): flt[64] = { result = 2 * self.width + 2 * self.heigh }
 receiver-qualified routine call, not an object-owned virtual method.</p>
 <p>For the current full <code>V2</code> target, broader dispatch and inference semantics stay
 outside the shipped contract.</p>
+<h2 id="laws"><a class="header" href="#laws">Laws</a></h2>
+<p>A standard may also state laws: <code>thm</code> members about its required routines and
+the conforming type, which a law calls <code>self</code>. Each law is a proof obligation of
+every type that claims the standard, proven with <code>thm (T)law</code> or by the law’s
+default proof, and <code>fol code check</code> refuses a type that leaves one unproven
+(V1008). A generic type proves each law once for every instance, with
+<code>thm (Box[T])law(T)(..)</code>. The Proofs chapter has the details and a worked
+example.</p>
 
                     </main>
 

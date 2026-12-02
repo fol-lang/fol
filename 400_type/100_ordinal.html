@@ -35,10 +35,10 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-561cb04e.js";
+            window.path_to_searchindex_js = "../searchindex-e22cdc86.js";
         </script>
         <!-- Start loading toc.js asap -->
-        <script src="../toc-7a86c1dd.js"></script>
+        <script src="../toc-8a430c5b.js"></script>
     </head>
     <body>
     <div id="mdbook-help-container">
@@ -235,9 +235,12 @@ Current `V1` intrinsic note:
 
 - `.eq(...)` is implemented for scalar equality
 - `.len(...)` is implemented for strings and supported containers
-- string `.len(...)` counts UTF-8 BYTES, not characters (`.len("héllo")` is 6)
-- older helper surfaces such as `.assert(...)`, `.typeof(...)`, and related
-  compile-time queries are not part of the current implemented intrinsic subset
+- string `.len(...)` counts UTF-8 BYTES, not characters (`.len("héllo")` is 6);
+  `.str_char_len("héllo")` is 5
+- `assert` is a keyword, not a dot call: `assert a == b;`, optionally with a
+  message as `assert a == b, "why this matters";`
+- `.type_name(value)` reports a value's type as its FOL spelling, and
+  `.size_of(value)` its size in bytes; both accept an operand of any type
 </code></pre>
 <h3 id="boolean-type"><a class="header" href="#boolean-type">Boolean type</a></h3>
 <p>The boolean type is named <code>bol</code> in Fol and can be one of the two pre-defined values <code>true</code> and <code>false</code>.</p>
