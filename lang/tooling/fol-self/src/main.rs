@@ -959,9 +959,7 @@ fn dispatch(override_spec: Option<&str>, rest: &[String]) -> i32 {
     let resolved = match fol_home() {
         Ok(home) => match select_toolchain_spec(&home, override_spec) {
             Ok(spec) => resolve_toolchain(&home, &spec, !help_like),
-            Err(err) if !explicit_home && !explicit_spec => {
-                resolve_sibling_folc().ok_or(err)
-            }
+            Err(err) if !explicit_home && !explicit_spec => resolve_sibling_folc().ok_or(err),
             Err(err) => Err(err),
         },
         Err(home_err) => resolve_without_home(override_spec).ok_or(home_err),
