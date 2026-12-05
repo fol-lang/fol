@@ -1297,6 +1297,78 @@ fn a_system_toolchain_is_listed_resolved_and_never_removed() {
         system.join("v0.7.0/folc").is_file(),
         "the system toolchain must be left alone"
     );
+
+    let no_home = manager()
+        .args(["code", "build"])
+        .env_remove("FOL_HOME")
+        .env("FOL_SYSTEM_TOOLCHAINS", &system)
+        .env_remove("FOL_TOOLCHAIN")
+        .current_dir(&root)
+        .output()
+        .expect("the fol manager should run");
+    assert_succeeded(&no_home, "dispatching to a system toolchain without FOL_HOME");
+    assert!(stdout_of(&no_home).contains("system folc: code build"));
+
+    let project = root.join("project");
+    write(&project.join("build.fol"), "pro[] build(graph: Graph): non = {};\n");
+    let in_project = manager()
+        .args(["code", "build"])
+        .env_remove("FOL_HOME")
+        .env("FOL_SYSTEM_TOOLCHAINS", &system)
+        .env_remove("FOL_TOOLCHAIN")
+        .current_dir(&project)
+        .output()
+        .expect("the fol manager should run");
+    assert_succeeded(&in_project, "dispatching to a system toolchain inside a project");
+    assert!(stdout_of(&in_project).contains("system folc: code build"));
+    assert!(
+        !project.join(".fol").exists(),
+        "dispatching to a system toolchain should not create .fol"
+    );
+}
+
+#[test]
+fn a_sibling_folc_dispatches_without_fol_home_outside_and_inside_projects() {
+    let root = temp_root("sibling_folc");
+    let bin = manager_copy(&root);
+    write_executable(
+        &bin.parent().expect("bin dir").join("folc"),
+        "#!/bin/sh\necho \"sibling folc: $*\"\n",
+    );
+
+    let outside = Command::new(&bin)
+        .args(["tool", "lsp"])
+        .env_remove("FOL_HOME")
+        .env_remove("FOL_TOOLCHAIN")
+        .env(
+            "FOL_SYSTEM_TOOLCHAINS",
+            "/nonexistent/fol-test-system-toolchains",
+        )
+        .current_dir(&root)
+        .output()
+        .expect("the manager copy should run");
+    assert_succeeded(&outside, "dispatching to sibling folc outside a project");
+    assert!(stdout_of(&outside).contains("sibling folc: tool lsp"));
+
+    let project = root.join("project");
+    write(&project.join("build.fol"), "pro[] build(graph: Graph): non = {};\n");
+    let inside = Command::new(&bin)
+        .args(["code", "check"])
+        .env_remove("FOL_HOME")
+        .env_remove("FOL_TOOLCHAIN")
+        .env(
+            "FOL_SYSTEM_TOOLCHAINS",
+            "/nonexistent/fol-test-system-toolchains",
+        )
+        .current_dir(&project)
+        .output()
+        .expect("the manager copy should run");
+    assert_succeeded(&inside, "dispatching to sibling folc inside a project");
+    assert!(stdout_of(&inside).contains("sibling folc: code check"));
+    assert!(
+        !project.join(".fol").exists(),
+        "dispatching to sibling folc should not create .fol"
+    );
 }
 
 #[test]

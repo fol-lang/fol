@@ -207,19 +207,27 @@
             mkdir -p "$out/bin/runtime"
             cp -r lang/execution/fol-runtime/. "$out/bin/runtime/"
 
+            # Expose the built toolchain under lib/fol/toolchains/v<version>.
+            mkdir -p "$out/lib/fol/toolchains/v${folVersion}"
+            ln -s ../../../bin/folc "$out/lib/fol/toolchains/v${folVersion}/folc"
+            ln -s ../../../bin/std "$out/lib/fol/toolchains/v${folVersion}/std"
+            ln -s ../../../bin/runtime "$out/lib/fol/toolchains/v${folVersion}/runtime"
+
             # A FOL build shells out to rustc and a linker. Wrapping them in
             # means `nix run` works without the caller assembling a toolchain.
-            for binary in folc fol; do
-              wrapProgram "$out/bin/$binary" \
-                --prefix PATH : "${pkgs.lib.makeBinPath [ folRust pkgs.gcc ]}"
-            done
+            wrapProgram "$out/bin/folc" \
+              --prefix PATH : "${pkgs.lib.makeBinPath [ folRust pkgs.gcc ]}"
+            wrapProgram "$out/bin/fol" \
+              --set-default FOL_SYSTEM_TOOLCHAINS "$out/lib/fol/toolchains" \
+              --prefix PATH : "${pkgs.lib.makeBinPath [ folRust pkgs.gcc ]}"
           '';
 
           doInstallCheck = true;
           installCheckPhase = ''
             runHook preInstallCheck
             test "$("$out/bin/folc" --version)" = "fol ${folVersion}"
-            "$out/bin/folc" --help >/dev/null
+            test "$("$out/bin/fol" --version)" = "fol ${folVersion}"
+            "$out/bin/fol" --help >/dev/null
             test "$("$out/bin/fol" self version)" = "fol ${folVersion} (toolchain manager)"
             "$out/bin/fol" self --help >/dev/null
             test -d "$out/bin/std"
@@ -230,7 +238,7 @@
           meta = with pkgs.lib; {
             description = "The FOL programming language compiler and toolchain";
             homepage = "https://github.com/fol-lang/fol";
-            mainProgram = "folc";
+            mainProgram = "fol";
             platforms = systems;
           };
         };
@@ -243,15 +251,15 @@
 
         apps.default = {
           type = "app";
+          program = "${folPackage}/bin/fol";
+          meta.description = "Run the FOL CLI";
+        };
+        apps.folc = {
+          type = "app";
           program = "${folPackage}/bin/folc";
           meta.description = "Run the FOL compiler";
         };
-        apps.folc = self.apps.${system}.default;
-        apps.fol = {
-          type = "app";
-          program = "${folPackage}/bin/fol";
-          meta.description = "Run the FOL toolchain manager";
-        };
+        apps.fol = self.apps.${system}.default;
 
         checks = {
           fol = folPackage;
