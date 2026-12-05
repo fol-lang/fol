@@ -28,7 +28,7 @@ always type `fol`; it forwards `code`/`work`/`pack`/`tool` commands to the
 right engine and handles `fol self …` itself.
 
 ```console
-$ VERSION=0.2.6   # newest tag at https://github.com/fol-lang/fol/releases
+$ VERSION=0.3.2   # newest tag at https://github.com/fol-lang/fol/releases
 $ curl -fL -o ~/.local/bin/fol \
     "https://github.com/fol-lang/fol/releases/download/v$VERSION/fol-v$VERSION-x86_64-linux"
 $ chmod +x ~/.local/bin/fol
@@ -56,14 +56,12 @@ linker are wrapped into the binaries, because a FOL build shells out to both.
 
 ```console
 $ nix run github:fol-lang/fol -- code run   # compile and run a package
-$ nix profile install github:fol-lang/fol    # put `folc` on PATH
+$ nix profile install github:fol-lang/fol    # put `fol` on PATH
 ```
 
-Under Nix you talk to **`folc`** directly. `fol`, the toolchain manager
-described above, is packaged too, but nix is already doing its job: pinning
-the flake input selects the version, so there is nothing for `fol self` to
-install or choose between. A `//fol` pin in `build.fol` is likewise inert
-here — the input decides.
+Under Nix you still run **`fol`** directly: the package exposes its built
+toolchain as a read-only system toolchain via `FOL_SYSTEM_TOOLCHAINS`, so
+`fol` dispatches straight to the pinned version with no `FOL_HOME` setup.
 
 #### As an input to another flake
 
@@ -92,7 +90,7 @@ dev shell.
 }
 ```
 
-Then `nix develop` puts `folc` on `PATH` and `folc code run` builds the
+Then `nix develop` puts `fol` on `PATH` and `fol code run` builds the
 project.
 
 To track this repository during development, point at a checkout instead. Use

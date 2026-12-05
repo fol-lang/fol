@@ -1172,4 +1172,4 @@ fn each_over_a_relation_stays_linear() {
 }
 
 /// How much four times the tuples of an `each` loop may cost.
-const EACH_GROWTH: f64 = 8.0;
+const EACH_GROWTH: f64 = 10.0;

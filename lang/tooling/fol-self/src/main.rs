@@ -619,6 +619,9 @@ fn parse_link_manifest(content: &str) -> Vec<(String, String)> {
 }
 
 fn resolve_linked(home: &Path, spec: &Spec) -> Result<Option<ResolvedToolchain>, String> {
+    if !toolchains_root(home).is_dir() {
+        return Ok(None);
+    }
     let manifest_path = link_manifest_path(home, spec)?;
     if !manifest_path.is_file() {
         return Ok(None);
@@ -735,6 +738,7 @@ fn resolve_toolchain(
         return Ok(system);
     }
     if spec.is_version() && allow_fetch {
+        ensure_home_layout(home)?;
         eprintln!("toolchain {spec} not installed, fetching...");
         install_from_network(home, spec)?;
         return resolve_installed(home, spec)
@@ -891,6 +895,43 @@ fn ensure_not_self(bin: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn resolve_sibling_folc() -> Option<ResolvedToolchain> {
+    let exe = env::current_exe().ok()?.canonicalize().ok()?;
+    let dir = exe.parent()?;
+    let bin = dir.join("folc");
+    if !bin.is_file() {
+        return None;
+    }
+    let spec = validated_version(env!("CARGO_PKG_VERSION")).ok()?;
+    Some(ResolvedToolchain {
+        spec,
+        bin,
+        std_root: dir.join("std"),
+        std_explicit: false,
+        linked: false,
+        system: true,
+    })
+}
+
+fn resolve_without_home(override_spec: Option<&str>) -> Option<ResolvedToolchain> {
+    let explicit = override_spec.map(str::to_string).or_else(|| {
+        env::var(TOOLCHAIN_ENV)
+            .ok()
+            .filter(|value| !value.is_empty())
+    });
+    if let Some(raw) = explicit {
+        let spec = validated_spec(&raw).ok()?;
+        return resolve_system(&spec);
+    }
+    let versions = system_versions();
+    if versions.len() == 1 {
+        if let Some(tc) = resolve_system(&versions[0]) {
+            return Some(tc);
+        }
+    }
+    resolve_sibling_folc()
+}
+
 fn dispatch(override_spec: Option<&str>, rest: &[String]) -> i32 {
     let depth = dispatch_depth();
     if depth >= MAX_DISPATCH_DEPTH {
@@ -906,11 +947,23 @@ fn dispatch(override_spec: Option<&str>, rest: &[String]) -> i32 {
     let help_like =
         rest.is_empty() || matches!(rest[0].as_str(), "-h" | "--help" | "-V" | "--version");
 
-    let resolved = fol_home().and_then(|home| {
-        ensure_home_layout(&home)?;
-        let spec = select_toolchain_spec(&home, override_spec)?;
-        resolve_toolchain(&home, &spec, !help_like)
-    });
+    let explicit_home = env::var_os("FOL_HOME")
+        .filter(|value| !value.is_empty())
+        .is_some();
+    let explicit_spec = override_spec.is_some()
+        || env::var(TOOLCHAIN_ENV)
+            .ok()
+            .is_some_and(|value| !value.is_empty())
+        || pinned_toolchain().is_some();
+
+    let resolved = match fol_home() {
+        Ok(home) => match select_toolchain_spec(&home, override_spec) {
+            Ok(spec) => resolve_toolchain(&home, &spec, !help_like),
+            Err(err) if !explicit_home && !explicit_spec => resolve_sibling_folc().ok_or(err),
+            Err(err) => Err(err),
+        },
+        Err(home_err) => resolve_without_home(override_spec).ok_or(home_err),
+    };
     let toolchain = match resolved {
         Ok(toolchain) => toolchain,
         Err(message) => {

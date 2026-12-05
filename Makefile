@@ -188,6 +188,7 @@ test:
 
 # Every crate except `fol` and `fol-editor`.
 test-crates:
+	@cargo build --bin folc
 	@cargo test --workspace --exclude fol --exclude fol-editor $(TEST_ARGS)
 
 # The editor: tree-sitter, formatter, and LSP.

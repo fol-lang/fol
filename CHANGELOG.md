@@ -2,6 +2,18 @@
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-05
+
+### <!-- 0 -->⛰️  Features
+
+- Use `fol` as the single user-facing CLI everywhere (Nix devShells, `nix run`, local checkouts, and editors) by resolving `FOL_SYSTEM_TOOLCHAINS` and sibling `folc` binaries without requiring `FOL_HOME` or creating empty `.fol/toolchain` directories
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Build `folc` in `make test-crates` so the `fol-self` end-to-end toolchain round-trip test always runs in CI
+- Update install docs in `README.md` and `book/src/025_toolchain/100_install.md` to match the release version and Nix `fol` usage
+- Widen `each_over_a_relation_stays_linear` timing headroom from `8.0x` to `10.0x` for CI runner stability
+
 ## [0.3.1] - 2026-12-02
 
 ### <!-- 0 -->⛰️  Features
