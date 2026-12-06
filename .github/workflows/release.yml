@@ -112,7 +112,7 @@ jobs:
         run: |
           for binary in "target/${{ matrix.triple }}/release/folc" "target/${{ matrix.triple }}/release/fol"; do
             file "$binary"
-            if ! file "$binary" | grep -q "statically linked"; then
+            if ! file "$binary" | grep -Eq "statically linked|static-pie linked"; then
               echo "$binary is not statically linked" >&2
               exit 1
             fi
