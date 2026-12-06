@@ -1853,3 +1853,259 @@ fn a_generic_routine_over_a_pointer_target_compiles_and_runs() {
     let run_output = compile_and_run_app(&fixture);
     assert_exit_code(&run_output, 7);
 }
+
+#[test]
+fn unix_std_roundtrip_fixture_compiles_and_runs() {
+    let root = fixture_root("unix_std_roundtrip");
+    let app_root = root.join("app");
+    let compile_output = compile_app_with_roots_keep_build_dir_expect_success(
+        &app_root,
+        None,
+        Some(&bundled_std_store_root()),
+    );
+    let binary = built_binary_path(&compile_output);
+    let temp = fol_testkit::TempFixture::new("unix_std_roundtrip");
+    std::fs::create_dir_all(&temp).expect("temp dir should exist");
+
+    let run_output = Command::new(&binary)
+        .env("FOL_UNIX_TEST_DIR", temp.as_os_str())
+        .output()
+        .expect("unix_std_roundtrip binary should execute");
+    assert_eq!(
+        run_output.status.code(),
+        Some(0),
+        "unix_std_roundtrip failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run_output.stdout),
+        String::from_utf8_lossy(&run_output.stderr),
+    );
+}
+
+#[test]
+fn unix_wayland_term_showcase_runs_end_to_end_against_mock_compositor() {
+    use fol_runtime::std as rt;
+    let showcase =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("test/apps/showcases/unix_wayland_term");
+    let temp = fol_testkit::TempFixture::new("unix_wayland_term");
+    let work = temp.join("work");
+    let runtime_dir = PathBuf::from(format!("/tmp/fol-wl-{}", std::process::id()));
+    std::fs::create_dir_all(work.join("src/wire")).expect("work src dir should exist");
+    std::fs::create_dir_all(&runtime_dir).expect("runtime dir should exist");
+    let sock_name = "wl-0";
+    let sock_path = runtime_dir.join(sock_name);
+    let _ = std::fs::remove_file(&sock_path);
+    for rel in ["build.fol", "src/main.fol", "src/wire/lib.fol"] {
+        std::fs::copy(showcase.join(rel), work.join(rel)).expect("showcase file should copy");
+    }
+
+    let build_output = Command::new(env!("CARGO_BIN_EXE_folc"))
+        .current_dir(&work)
+        .arg("code")
+        .arg("build")
+        .output()
+        .expect("folc should build unix_wayland_term");
+    assert!(
+        build_output.status.success(),
+        "unix_wayland_term build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&build_output.stdout),
+        String::from_utf8_lossy(&build_output.stderr),
+    );
+    let binary = work.join(".fol/install/bin/unix-wayland-term");
+    assert!(
+        binary.is_file(),
+        "expected installed binary at {}",
+        binary.display()
+    );
+
+    let listener = rt::unix_listen(
+        rt::FolStr::new(sock_path.to_string_lossy().into_owned()),
+        1,
+        4,
+    );
+    assert!(listener >= 100, "mock wayland listener should bind");
+
+    fn push_u32(out: &mut Vec<i64>, v: u32) {
+        for b in v.to_le_bytes() {
+            out.push(b as i64);
+        }
+    }
+    fn push_str(out: &mut Vec<i64>, s: &str) {
+        let len = (s.len() + 1) as u32;
+        push_u32(out, len);
+        for b in s.as_bytes() {
+            out.push(*b as i64);
+        }
+        out.push(0);
+        let rem = (len as usize) % 4;
+        if rem != 0 {
+            for _ in 0..(4 - rem) {
+                out.push(0);
+            }
+        }
+    }
+    fn wl_msg(obj: u32, op: u16, payload: &[i64]) -> Vec<i64> {
+        let size = (8 + payload.len()) as u32;
+        let mut out = Vec::with_capacity(8 + payload.len());
+        push_u32(&mut out, obj);
+        push_u32(&mut out, (size << 16) | (op as u32));
+        out.extend_from_slice(payload);
+        out
+    }
+    fn read_u32(buf: &[u8], off: usize) -> u32 {
+        u32::from_le_bytes([buf[off], buf[off + 1], buf[off + 2], buf[off + 3]])
+    }
+
+    let server = std::thread::spawn(move || {
+        let conn = rt::unix_accept(listener);
+        assert!(conn >= 100);
+        let mut rx: Vec<u8> = Vec::new();
+        let mut received_fds: Vec<i64> = Vec::new();
+        let mut sent_globals = false;
+        let mut sent_configure = false;
+        let mut saw_pong = false;
+        let mut saw_ack = false;
+        let mut saw_pool_fd = false;
+        let mut verified_pixels = false;
+
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
+            let ready = rt::fd_poll(
+                rt::FolVec::from_items(vec![conn]),
+                rt::FolVec::from_items(vec![1]),
+                100,
+            );
+            if ready.as_slice().is_empty() {
+                continue;
+            }
+            let pkt = rt::unix_recv_fds(conn, 4096, 8);
+            if pkt.as_slice().is_empty() {
+                break;
+            }
+            let nbytes = pkt.as_slice()[0] as usize;
+            for &b in &pkt.as_slice()[1..1 + nbytes] {
+                rx.push(b as u8);
+            }
+            let fd_idx = 1 + nbytes;
+            let nfds = pkt.as_slice()[fd_idx] as usize;
+            for &h in &pkt.as_slice()[fd_idx + 1..fd_idx + 1 + nfds] {
+                received_fds.push(h);
+            }
+            if nbytes == 0 && nfds == 0 {
+                break;
+            }
+
+            let mut pos = 0;
+            while pos + 8 <= rx.len() {
+                let obj = read_u32(&rx, pos);
+                let hdr = read_u32(&rx, pos + 4);
+                let msize = (hdr >> 16) as usize;
+                let mop = (hdr & 0xffff) as u16;
+                if msize < 8 || pos + msize > rx.len() {
+                    break;
+                }
+                if obj == 1 && mop == 0 && !sent_globals {
+                    let cb_id = read_u32(&rx, pos + 8);
+                    let mut reply = Vec::new();
+                    for (name, iface) in [
+                        (1u32, "wl_compositor"),
+                        (2u32, "wl_shm"),
+                        (3u32, "xdg_wm_base"),
+                    ] {
+                        let mut pl = Vec::new();
+                        push_u32(&mut pl, name);
+                        push_str(&mut pl, iface);
+                        push_u32(&mut pl, 1);
+                        reply.extend(wl_msg(2, 0, &pl));
+                    }
+                    let mut done_pl = Vec::new();
+                    push_u32(&mut done_pl, 1);
+                    reply.extend(wl_msg(cb_id, 0, &done_pl));
+                    assert!(rt::fd_write(conn, rt::FolVec::from_items(reply)) > 0);
+                    sent_globals = true;
+                } else if obj == 7 && mop == 6 && !sent_configure {
+                    let mut reply = Vec::new();
+                    let mut ping_pl = Vec::new();
+                    push_u32(&mut ping_pl, 42);
+                    reply.extend(wl_msg(6, 0, &ping_pl));
+                    let mut cfg_pl = Vec::new();
+                    push_u32(&mut cfg_pl, 77);
+                    reply.extend(wl_msg(8, 0, &cfg_pl));
+                    assert!(rt::fd_write(conn, rt::FolVec::from_items(reply)) > 0);
+                    sent_configure = true;
+                } else if obj == 6 && mop == 3 {
+                    assert_eq!(read_u32(&rx, pos + 8), 42);
+                    saw_pong = true;
+                } else if obj == 8 && mop == 4 {
+                    assert_eq!(read_u32(&rx, pos + 8), 77);
+                    saw_ack = true;
+                } else if obj == 5 && mop == 0 {
+                    let pool_size = read_u32(&rx, pos + 12) as i64;
+                    assert_eq!(pool_size, 320 * 200 * 4);
+                    if let Some(mfd) = received_fds.pop() {
+                        saw_pool_fd = true;
+                        let map = rt::mmap_open(mfd, 0, pool_size, 1, true);
+                        assert!(map > 0);
+                        assert_eq!(rt::mmap_read_u32(map, 0) as u32, 0xFF1E1E2E);
+                        assert_eq!(
+                            rt::mmap_read_u32(map, (16 * 320 + 16) * 4) as u32,
+                            0xFF89B4FA
+                        );
+                        assert_eq!(rt::mmap_read_u32(map, (4 * 320 + 4) * 4) as u32, 0xFFFFFFFF);
+                        verified_pixels = true;
+                        assert_eq!(rt::mmap_close(map), 0);
+                        assert_eq!(rt::fd_close(mfd), 0);
+                    }
+                } else if obj == 1 && mop == 0 && sent_configure {
+                    let cb_id = read_u32(&rx, pos + 8);
+                    let mut done_pl = Vec::new();
+                    push_u32(&mut done_pl, 2);
+                    let reply = wl_msg(cb_id, 0, &done_pl);
+                    assert!(rt::fd_write(conn, rt::FolVec::from_items(reply)) > 0);
+                    break;
+                }
+                pos += msize;
+            }
+            if pos > 0 {
+                rx.drain(..pos);
+            }
+        }
+        for leftover in received_fds {
+            let _ = rt::fd_close(leftover);
+        }
+        let _ = rt::fd_close(conn);
+        let _ = rt::fd_close(listener);
+        (saw_pong, saw_ack, saw_pool_fd, verified_pixels)
+    });
+
+    let run_output = Command::new(&binary)
+        .env("XDG_RUNTIME_DIR", runtime_dir.as_os_str())
+        .env("WAYLAND_DISPLAY", sock_name)
+        .output()
+        .expect("unix_wayland_term binary should run");
+    let (saw_pong, saw_ack, saw_pool_fd, verified_pixels) = server.join().unwrap();
+    let _ = std::fs::remove_dir_all(&runtime_dir);
+    assert_eq!(
+        run_output.status.code(),
+        Some(0),
+        "unix_wayland_term failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&run_output.stdout),
+        String::from_utf8_lossy(&run_output.stderr),
+    );
+    assert!(
+        String::from_utf8_lossy(&run_output.stdout).contains("FOL_WAYLAND_PTY_OK"),
+        "stdout={}",
+        String::from_utf8_lossy(&run_output.stdout),
+    );
+    assert!(saw_pong, "mock compositor did not receive xdg_wm_base.pong");
+    assert!(
+        saw_ack,
+        "mock compositor did not receive xdg_surface.ack_configure"
+    );
+    assert!(
+        saw_pool_fd,
+        "mock compositor did not receive memfd via SCM_RIGHTS"
+    );
+    assert!(
+        verified_pixels,
+        "mock compositor did not verify drawn ARGB pixels"
+    );
+}

@@ -240,6 +240,7 @@ pub mod process;
 pub mod shell;
 pub mod std;
 pub(crate) mod unicode_tables;
+pub(crate) mod unix;
 pub mod value;
 
 pub const CRATE_NAME: &str = "fol-runtime";

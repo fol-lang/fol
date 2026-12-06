@@ -152,3 +152,124 @@ pro[exp] udp_recv_bytes(handle: int, limit: int): vec[int] = {
 pro[exp] udp_send_bytes(handle: int, address: str, bytes: vec[int]): int = {
     return .udp_send_bytes(handle, address, bytes);
 };
+
+// POSIX signals, job control, socket options, and host system inspection.
+
+con[exp] SIGHUP: int = 1;
+con[exp] SIGINT: int = 2;
+con[exp] SIGQUIT: int = 3;
+con[exp] SIGKILL: int = 9;
+con[exp] SIGUSR1: int = 10;
+con[exp] SIGUSR2: int = 12;
+con[exp] SIGPIPE: int = 13;
+con[exp] SIGALRM: int = 14;
+con[exp] SIGTERM: int = 15;
+con[exp] SIGCHLD: int = 17;
+con[exp] SIGCONT: int = 18;
+con[exp] SIGSTOP: int = 19;
+con[exp] SIGTSTP: int = 20;
+con[exp] SIGWINCH: int = 28;
+
+con[exp] SPAWN_NEW_PGROUP: int = 1;
+con[exp] SPAWN_NEW_SESSION: int = 2;
+con[exp] SPAWN_CLEAR_ENV: int = 4;
+
+con[exp] OPT_REUSEADDR: int = 1;
+con[exp] OPT_REUSEPORT: int = 2;
+con[exp] OPT_KEEPALIVE: int = 3;
+con[exp] OPT_TCP_NODELAY: int = 4;
+con[exp] OPT_RCVBUF: int = 5;
+con[exp] OPT_SNDBUF: int = 6;
+con[exp] OPT_RCVTIMEO_MS: int = 7;
+con[exp] OPT_SNDTIMEO_MS: int = 8;
+con[exp] OPT_PASSCRED: int = 9;
+
+con[exp] RLIMIT_NOFILE: int = 1;
+con[exp] RLIMIT_AS: int = 2;
+con[exp] RLIMIT_CORE: int = 3;
+con[exp] RLIMIT_STACK: int = 4;
+con[exp] RLIMIT_NPROC: int = 5;
+
+con[exp] SC_PAGESIZE: int = 1;
+con[exp] SC_OPEN_MAX: int = 2;
+con[exp] SC_CLK_TCK: int = 3;
+con[exp] SC_NPROCESSORS_ONLN: int = 4;
+
+pro[exp] ppid(): int = {
+    return .process_ppid();
+};
+
+pro[exp] ids(): vec[int] = {
+    return .process_ids();
+};
+
+pro[exp] getpgid(pid: int): int = {
+    return .process_getpgid(pid);
+};
+
+pro[exp] setpgid(pid: int, pgid: int): int = {
+    return .process_setpgid(pid, pgid);
+};
+
+pro[exp] setsid(): int = {
+    return .process_setsid();
+};
+
+pro[exp] kill_pid(pid: int, signum: int): int = {
+    return .kill_pid(pid, signum);
+};
+
+pro[exp] spawn_ex(
+    program: str,
+    args: vec[str],
+    cwd: str,
+    env: vec[str],
+    stdio: vec[int],
+    flags: int,
+): int = {
+    return .child_spawn_ex(program, args, cwd, env, stdio, flags);
+};
+
+pro[exp] wait_info(handle: int, block: bol): vec[int] = {
+    return .child_wait_info(handle, block);
+};
+
+pro[exp] set_name(name: str): int = {
+    return .process_set_name(name);
+};
+
+pro[exp] set_pdeathsig(signum: int): int = {
+    return .process_set_pdeathsig(signum);
+};
+
+pro[exp] sock_set_opt(handle: int, opt: int, value: int): int = {
+    return .sock_set_opt(handle, opt, value);
+};
+
+pro[exp] sock_get_opt(handle: int, opt: int): int = {
+    return .sock_get_opt(handle, opt);
+};
+
+pro[exp] uname(): vec[str] = {
+    return .sys_uname();
+};
+
+pro[exp] hostname(): str = {
+    return .sys_hostname();
+};
+
+pro[exp] getrlimit(resource: int): vec[int] = {
+    return .sys_getrlimit(resource);
+};
+
+pro[exp] setrlimit(resource: int, soft: int, hard: int): int = {
+    return .sys_setrlimit(resource, soft, hard);
+};
+
+pro[exp] getrusage(children: bol): vec[int] = {
+    return .sys_getrusage(children);
+};
+
+pro[exp] sysconf(name: int): int = {
+    return .sys_conf(name);
+};

@@ -1876,6 +1876,15 @@ pub(crate) fn render_core_instruction_for_execution(
                 ("read_key" | "now_ms" | "term_cols" | "term_rows", []) => {
                     format!("rt::{}()", entry.name)
                 }
+                (name, args) if matches!(entry.id.index(), 266..=352) => {
+                    let values = args
+                        .iter()
+                        .map(|value| {
+                            render_transfer_expr(type_table, package_identity, routine, *value)
+                        })
+                        .collect::<BackendResult<Vec<_>>>()?;
+                    format!("rt::{name}({})", values.join(", "))
+                }
                 (other, _) => {
                     return Err(BackendError::new(
                         BackendErrorKind::Unsupported,

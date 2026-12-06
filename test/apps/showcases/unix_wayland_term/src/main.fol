@@ -1,0 +1,428 @@
+use std: pkg = {"std"};
+use wire: loc = {"wire"};
+
+// Pure-FOL Wayland client + PTY + epoll + memfd/SCM_RIGHTS integration demo.
+
+con OBJ_DISPLAY: int = 1;
+con OBJ_REGISTRY: int = 2;
+con OBJ_SYNC_INIT: int = 3;
+con OBJ_COMPOSITOR: int = 4;
+con OBJ_SHM: int = 5;
+con OBJ_XDG_BASE: int = 6;
+con OBJ_SURFACE: int = 7;
+con OBJ_XDG_SURFACE: int = 8;
+con OBJ_XDG_TOPLEVEL: int = 9;
+con OBJ_SHM_POOL: int = 10;
+con OBJ_BUFFER: int = 11;
+con OBJ_SYNC_COMMIT: int = 12;
+
+con FB_WIDTH: int = 320;
+con FB_HEIGHT: int = 200;
+con COLOR_BG: int = 4280163886;
+con COLOR_ACCENT: int = 4287214842;
+con RGB_FG: int = 16777215;
+con RGB_BG: int = 1973806;
+
+pro resolve_wayland_socket(): str = {
+    var display: str = std::os::env("WAYLAND_DISPLAY");
+    if (.len(display) == 0) {
+        return "";
+    } else {
+    };
+    if (std::path::is_absolute(display)) {
+        return display;
+    } else {
+    };
+    var runtime_dir: str = std::os::env("XDG_RUNTIME_DIR");
+    if (.len(runtime_dir) == 0) {
+        return "";
+    } else {
+    };
+    return std::path::join(runtime_dir, display);
+};
+
+pro write_all(fd: int, data: vec[int]): int = {
+    var[mut] sent: int = 0;
+    var total: int = .len(data);
+    loop (sent < total) {
+        var slice: vec[int] = std::vecs::slice(data, sent, total - sent);
+        var n: int = std::unix::write(fd, slice);
+        if (n <= 0) {
+            return 0 - 1;
+        } else {
+        };
+        sent = sent + n;
+    };
+    return sent;
+};
+
+pro open_fd_count(): int = {
+    return .len(.dir_entries("/proc/self/fd"));
+};
+
+pro[] main(): int = {
+    var before_fds: int = open_fd_count();
+    var sock_path: str = resolve_wayland_socket();
+    if (.len(sock_path) == 0) {
+        std::io::write_err("WAYLAND_DISPLAY or XDG_RUNTIME_DIR not set\n");
+        return 1;
+    } else {
+    };
+
+    var wl_fd: int = std::unix::connect(sock_path, std::unix::SOCK_STREAM);
+    if (wl_fd < 0) {
+        std::io::write_err("unix connect failed: " + std::os::error() + "\n");
+        return 2;
+    } else {
+    };
+    var nb_wl: int = std::unix::set_nonblock(wl_fd, true);
+    if (nb_wl != 0) {
+        var c0: int = std::unix::close(wl_fd);
+        return 3;
+    } else {
+    };
+
+    var pty_pair: vec[int] = std::term::pty_open(80, 24, 0, 0);
+    if (.len(pty_pair) != 2) {
+        var c1: int = std::unix::close(wl_fd);
+        return 4;
+    } else {
+    };
+    var pty_master: int = pty_pair[0];
+    var pty_slave: int = pty_pair[1];
+    var sh_args: vec[str] = {
+        "-c",
+        "trap 'stty size; exit 0' WINCH; stty size; sleep 3 & wait $!",
+    };
+    var sh_env: vec[str] = {};
+    var child: int = std::term::pty_spawn(pty_slave, "/bin/sh", sh_args, "", sh_env);
+    var closed_slave: int = std::unix::close(pty_slave);
+    if (child <= 0) {
+        var cm0: int = std::unix::close(pty_master);
+        var cw0: int = std::unix::close(wl_fd);
+        return 5;
+    } else {
+    };
+    var nb_pty: int = std::unix::set_nonblock(pty_master, true);
+
+    var ep: int = std::unix::epoll_open();
+    var timer: int = std::unix::timerfd_open(true);
+    var sigs: vec[int] = { std::os::SIGUSR2 };
+    var sigfd: int = std::unix::signalfd_open(sigs);
+    var arm_rc: int = std::unix::timerfd_arm(timer, 3000, 0);
+    var e1: int = std::unix::epoll_ctl(ep, std::unix::EPOLL_ADD, wl_fd, std::unix::EPOLL_IN);
+    var e2: int = std::unix::epoll_ctl(ep, std::unix::EPOLL_ADD, pty_master, std::unix::EPOLL_IN);
+    var e3: int = std::unix::epoll_ctl(ep, std::unix::EPOLL_ADD, timer, std::unix::EPOLL_IN);
+    var e4: int = std::unix::epoll_ctl(ep, std::unix::EPOLL_ADD, sigfd, std::unix::EPOLL_IN);
+
+    var get_reg: vec[int] = wire::encode_message(
+        OBJ_DISPLAY,
+        1,
+        wire::append_u32({}, OBJ_REGISTRY),
+    );
+    var sync_init: vec[int] = wire::encode_message(
+        OBJ_DISPLAY,
+        0,
+        wire::append_u32({}, OBJ_SYNC_INIT),
+    );
+    var w1: int = write_all(wl_fd, get_reg);
+    var w2: int = write_all(wl_fd, sync_init);
+
+    var[mut] comp_name: int = 0;
+    var[mut] shm_name: int = 0;
+    var[mut] xdg_name: int = 0;
+    var[mut] bound_globals: bol = false;
+    var[mut] committed: bol = false;
+    var[mut] wl_done: bol = false;
+    var[mut] pty_resized: bol = false;
+    var[mut] pty_done: bol = false;
+    var[mut] proto_err: bol = false;
+    var[mut] memfd: int = 0 - 1;
+    var[mut] fb_map: int = 0 - 1;
+    var[mut] rx_buf: vec[int] = {};
+    var[mut] pty_text: str = "";
+    var[mut] timed_out: bol = false;
+
+    loop ((not (wl_done and pty_done)) and (not timed_out) and (not proto_err)) {
+        var ready: vec[int] = std::unix::epoll_wait(ep, 8, 250);
+        var[mut] idx: int = 0;
+        loop (idx + 1 < .len(ready)) {
+            var handle: int = ready[idx];
+            var mask: int = ready[idx + 1];
+            idx = idx + 2;
+
+            if (handle == wl_fd) {
+                var packet: vec[int] = std::unix::recv_fds(wl_fd, 4096, 8);
+                if (.len(packet) > 0) {
+                    var byte_cnt: int = packet[0];
+                    var[mut] bi: int = 0;
+                    loop (bi < byte_cnt) {
+                        rx_buf.push(packet[1 + bi]);
+                        bi = bi + 1;
+                    };
+                    var fd_cnt_idx: int = 1 + byte_cnt;
+                    if (fd_cnt_idx < .len(packet)) {
+                        var fd_cnt: int = packet[fd_cnt_idx];
+                        var[mut] fi: int = 0;
+                        loop (fi < fd_cnt) {
+                            var extra_fd: int = packet[fd_cnt_idx + 1 + fi];
+                            var ce: int = std::unix::close(extra_fd);
+                            fi = fi + 1;
+                        };
+                    } else {
+                    };
+                } else {
+                };
+
+                var[mut] pos: int = 0;
+                loop (pos + 8 <= .len(rx_buf)) {
+                    var obj: int = wire::read_u32(rx_buf, pos);
+                    var hdr: int = wire::read_u32(rx_buf, pos + 4);
+                    var msize: int = wire::msg_size(hdr);
+                    var mop: int = wire::msg_opcode(hdr);
+                    if (msize < 8) {
+                        proto_err = true;
+                        break;
+                    } else {
+                    };
+                    if (pos + msize > .len(rx_buf)) {
+                        break;
+                    } else {
+                    };
+
+                    if ((obj == OBJ_DISPLAY) and (mop == 0)) {
+                        proto_err = true;
+                    } else {
+                    };
+
+                    if ((obj == OBJ_REGISTRY) and (mop == 0)) {
+                        var gname: int = wire::read_u32(rx_buf, pos + 8);
+                        var iface: str = wire::read_string(rx_buf, pos + 12);
+                        if (iface == "wl_compositor") {
+                            comp_name = gname;
+                        } else {
+                        };
+                        if (iface == "wl_shm") {
+                            shm_name = gname;
+                        } else {
+                        };
+                        if (iface == "xdg_wm_base") {
+                            xdg_name = gname;
+                        } else {
+                        };
+                    } else {
+                    };
+
+                    if ((obj == OBJ_SYNC_INIT) and (mop == 0) and (not bound_globals)) {
+                        if ((comp_name > 0) and (shm_name > 0) and (xdg_name > 0)) {
+                            bound_globals = true;
+                            var b1: int = write_all(wl_fd, wire::encode_bind(OBJ_REGISTRY, comp_name, "wl_compositor", 1, OBJ_COMPOSITOR));
+                            var b2: int = write_all(wl_fd, wire::encode_bind(OBJ_REGISTRY, shm_name, "wl_shm", 1, OBJ_SHM));
+                            var b3: int = write_all(wl_fd, wire::encode_bind(OBJ_REGISTRY, xdg_name, "xdg_wm_base", 1, OBJ_XDG_BASE));
+
+                            var mk_surf: vec[int] = wire::encode_message(
+                                OBJ_COMPOSITOR,
+                                0,
+                                wire::append_u32({}, OBJ_SURFACE),
+                            );
+                            var[mut] xsurf_pl: vec[int] = wire::append_u32({}, OBJ_XDG_SURFACE);
+                            xsurf_pl = wire::append_u32(xsurf_pl, OBJ_SURFACE);
+                            var mk_xsurf: vec[int] = wire::encode_message(OBJ_XDG_BASE, 2, xsurf_pl);
+                            var mk_top: vec[int] = wire::encode_message(
+                                OBJ_XDG_SURFACE,
+                                1,
+                                wire::append_u32({}, OBJ_XDG_TOPLEVEL),
+                            );
+                            var set_title: vec[int] = wire::encode_message(
+                                OBJ_XDG_TOPLEVEL,
+                                2,
+                                wire::append_string({}, "fol-term"),
+                            );
+                            var init_commit: vec[int] = wire::encode_message(OBJ_SURFACE, 6, {});
+                            var s1: int = write_all(wl_fd, mk_surf);
+                            var s2: int = write_all(wl_fd, mk_xsurf);
+                            var s3: int = write_all(wl_fd, mk_top);
+                            var s4: int = write_all(wl_fd, set_title);
+                            var s5: int = write_all(wl_fd, init_commit);
+                        } else {
+                            proto_err = true;
+                        };
+                    } else {
+                    };
+
+                    if ((obj == OBJ_XDG_BASE) and (mop == 0)) {
+                        var ping_serial: int = wire::read_u32(rx_buf, pos + 8);
+                        var pong: vec[int] = wire::encode_message(
+                            OBJ_XDG_BASE,
+                            3,
+                            wire::append_u32({}, ping_serial),
+                        );
+                        var wp: int = write_all(wl_fd, pong);
+                    } else {
+                    };
+
+                    if ((obj == OBJ_XDG_SURFACE) and (mop == 0) and (not committed)) {
+                        var cfg_serial: int = wire::read_u32(rx_buf, pos + 8);
+                        var ack: vec[int] = wire::encode_message(
+                            OBJ_XDG_SURFACE,
+                            4,
+                            wire::append_u32({}, cfg_serial),
+                        );
+                        var wa: int = write_all(wl_fd, ack);
+
+                        var stride: int = FB_WIDTH * 4;
+                        var fb_bytes: int = stride * FB_HEIGHT;
+                        memfd = std::unix::memfd_create("fol-wl-fb", fb_bytes);
+                        fb_map = std::unix::mmap_open(
+                            memfd,
+                            0,
+                            fb_bytes,
+                            std::unix::PROT_READ + std::unix::PROT_WRITE,
+                            true,
+                        );
+                        var f0: int = std::unix::mmap_fill_u32(fb_map, 0, FB_WIDTH * FB_HEIGHT, COLOR_BG);
+                        var f1: int = std::unix::mmap_fill_rect_u32(fb_map, FB_WIDTH, 16, 16, 64, 32, COLOR_ACCENT);
+                        var glyph: vec[int] = { 255, 255, 255, 255 };
+                        var f2: int = std::unix::mmap_blit_alpha(fb_map, FB_WIDTH, 4, 4, 2, 2, glyph, RGB_FG, RGB_BG);
+
+                        var[mut] pool_pl: vec[int] = wire::append_u32({}, OBJ_SHM_POOL);
+                        pool_pl = wire::append_u32(pool_pl, fb_bytes);
+                        var mk_pool: vec[int] = wire::encode_message(OBJ_SHM, 0, pool_pl);
+                        var pass_fds: vec[int] = { memfd };
+                        var sf: int = std::unix::send_fds(wl_fd, mk_pool, pass_fds);
+
+                        var[mut] buf_pl: vec[int] = wire::append_u32({}, OBJ_BUFFER);
+                        buf_pl = wire::append_u32(buf_pl, 0);
+                        buf_pl = wire::append_u32(buf_pl, FB_WIDTH);
+                        buf_pl = wire::append_u32(buf_pl, FB_HEIGHT);
+                        buf_pl = wire::append_u32(buf_pl, stride);
+                        buf_pl = wire::append_u32(buf_pl, 0);
+                        var mk_buf: vec[int] = wire::encode_message(OBJ_SHM_POOL, 0, buf_pl);
+
+                        var[mut] att_pl: vec[int] = wire::append_u32({}, OBJ_BUFFER);
+                        att_pl = wire::append_u32(att_pl, 0);
+                        att_pl = wire::append_u32(att_pl, 0);
+                        var attach: vec[int] = wire::encode_message(OBJ_SURFACE, 1, att_pl);
+
+                        var[mut] dmg_pl: vec[int] = wire::append_u32({}, 0);
+                        dmg_pl = wire::append_u32(dmg_pl, 0);
+                        dmg_pl = wire::append_u32(dmg_pl, FB_WIDTH);
+                        dmg_pl = wire::append_u32(dmg_pl, FB_HEIGHT);
+                        var damage: vec[int] = wire::encode_message(OBJ_SURFACE, 2, dmg_pl);
+
+                        var commit: vec[int] = wire::encode_message(OBJ_SURFACE, 6, {});
+                        var sync_end: vec[int] = wire::encode_message(
+                            OBJ_DISPLAY,
+                            0,
+                            wire::append_u32({}, OBJ_SYNC_COMMIT),
+                        );
+
+                        var wb1: int = write_all(wl_fd, mk_buf);
+                        var wb2: int = write_all(wl_fd, attach);
+                        var wb3: int = write_all(wl_fd, damage);
+                        var wb4: int = write_all(wl_fd, commit);
+                        var wb5: int = write_all(wl_fd, sync_end);
+                        committed = true;
+                    } else {
+                    };
+
+                    if ((obj == OBJ_SYNC_COMMIT) and (mop == 0)) {
+                        wl_done = true;
+                    } else {
+                    };
+
+                    pos = pos + msize;
+                };
+
+                if (pos > 0) {
+                    rx_buf = std::vecs::slice(rx_buf, pos, .len(rx_buf) - pos);
+                } else {
+                };
+            } else {
+            };
+
+            if (handle == pty_master) {
+                var chunk: vec[int] = std::unix::read(pty_master, 256);
+                if (.len(chunk) > 0) {
+                    pty_text = pty_text + .str_from_bytes(chunk);
+                    if ((not pty_resized) and (.str_find(pty_text, "24 80") >= 0)) {
+                        var rz: int = std::term::pty_resize(pty_master, 120, 40, 0, 0);
+                        pty_resized = true;
+                    } else {
+                    };
+                    if (.str_find(pty_text, "40 120") >= 0) {
+                        pty_done = true;
+                    } else {
+                    };
+                } else {
+                    if (.bit_and(mask, std::unix::POLL_HUP) != 0) {
+                        var del_rc: int = std::unix::epoll_ctl(ep, std::unix::EPOLL_DEL, pty_master, 0);
+                    } else {
+                    };
+                };
+            } else {
+            };
+
+            if (handle == sigfd) {
+                var sinfo: vec[int] = std::unix::signalfd_read(sigfd);
+            } else {
+            };
+
+            if (handle == timer) {
+                var exp: int = std::unix::timerfd_read(timer);
+                timed_out = true;
+            } else {
+            };
+        };
+    };
+
+    var exit_code: int = std::os::await_child(child);
+    if (fb_map >= 0) {
+        var mc: int = std::unix::mmap_close(fb_map);
+    } else {
+    };
+    if (memfd >= 0) {
+        var mfc: int = std::unix::close(memfd);
+    } else {
+    };
+    var cl1: int = std::unix::close(ep);
+    var cl2: int = std::unix::close(sigfd);
+    var cl3: int = std::unix::close(timer);
+    var cl4: int = std::unix::close(pty_master);
+    var cl5: int = std::unix::close(wl_fd);
+
+    var after_fds: int = open_fd_count();
+    if (proto_err) {
+        std::io::write_err("wayland protocol error\n");
+        return 10;
+    } else {
+    };
+    if (not wl_done) {
+        std::io::write_err("wayland frame commit not confirmed\n");
+        return 11;
+    } else {
+    };
+    if (not pty_done) {
+        std::io::write_err("pty resize sequence incomplete: " + pty_text + "\n");
+        return 12;
+    } else {
+    };
+    if (exit_code != 0) {
+        std::io::write_err("pty child non-zero exit\n");
+        return 13;
+    } else {
+    };
+    if (after_fds != before_fds) {
+        std::io::write_err(
+            "fd leak detected: before="
+                + std::fmt::int_to_str(before_fds)
+                + " after="
+                + std::fmt::int_to_str(after_fds)
+                + "\n",
+        );
+        return 14;
+    } else {
+    };
+    std::io::write("FOL_WAYLAND_PTY_OK\n");
+    return 0;
+};

@@ -1,0 +1,99 @@
+// Wayland binary wire protocol encoder and decoder.
+
+fun[exp] append_u32(buf: vec[int], value: int): vec[int] = {
+    var[mut] out: vec[int] = buf;
+    out.push(.bit_and(value, 255));
+    out.push(.bit_and(.shr(value, 8), 255));
+    out.push(.bit_and(.shr(value, 16), 255));
+    out.push(.bit_and(.shr(value, 24), 255));
+    return out;
+};
+
+fun[exp] read_u32(buf: vec[int], offset: int): int = {
+    var b0: int = .bit_and(buf[offset], 255);
+    var b1: int = .bit_and(buf[offset + 1], 255);
+    var b2: int = .bit_and(buf[offset + 2], 255);
+    var b3: int = .bit_and(buf[offset + 3], 255);
+    return .bit_or(
+        .bit_or(b0, .shl(b1, 8)),
+        .bit_or(.shl(b2, 16), .shl(b3, 24)),
+    );
+};
+
+fun[exp] append_string(buf: vec[int], text: str): vec[int] = {
+    var raw: vec[int] = .str_bytes(text);
+    var with_nul: int = .len(raw) + 1;
+    var[mut] out: vec[int] = append_u32(buf, with_nul);
+    var[mut] i: int = 0;
+    loop (i < .len(raw)) {
+        out.push(raw[i]);
+        i = i + 1;
+    };
+    out.push(0);
+    var rem: int = with_nul % 4;
+    if (rem != 0) {
+        var[mut] pad: int = 4 - rem;
+        loop (pad > 0) {
+            out.push(0);
+            pad = pad - 1;
+        };
+    } else {
+    };
+    return out;
+};
+
+fun[exp] read_string(buf: vec[int], offset: int): str = {
+    var total: int = read_u32(buf, offset);
+    if (total <= 1) {
+        return "";
+    } else {
+    };
+    var[mut] bytes: vec[int] = {};
+    var[mut] i: int = 0;
+    var limit: int = total - 1;
+    loop (i < limit) {
+        bytes.push(buf[offset + 4 + i]);
+        i = i + 1;
+    };
+    return .str_from_bytes(bytes);
+};
+
+fun[exp] padded_len(n: int): int = {
+    var rem: int = n % 4;
+    if (rem == 0) {
+        return n;
+    } else {
+    };
+    return n + (4 - rem);
+};
+
+fun[exp] encode_message(obj_id: int, opcode: int, payload: vec[int]): vec[int] = {
+    var total_size: int = 8 + .len(payload);
+    var size_op: int = .bit_or(.shl(total_size, 16), .bit_and(opcode, 65535));
+    var[mut] out: vec[int] = {};
+    out = append_u32(out, obj_id);
+    out = append_u32(out, size_op);
+    var[mut] i: int = 0;
+    loop (i < .len(payload)) {
+        out.push(payload[i]);
+        i = i + 1;
+    };
+    return out;
+};
+
+fun[exp] msg_size(header_word: int): int = {
+    return .bit_and(.shr(header_word, 16), 65535);
+};
+
+fun[exp] msg_opcode(header_word: int): int = {
+    return .bit_and(header_word, 65535);
+};
+
+fun[exp] encode_bind(registry_id: int, name: int, iface: str, version: int, new_id: int): vec[int] = {
+    var[mut] payload: vec[int] = {};
+    payload = append_u32(payload, name);
+    payload = append_string(payload, iface);
+    payload = append_u32(payload, version);
+    payload = append_u32(payload, new_id);
+    return encode_message(registry_id, 0, payload);
+};

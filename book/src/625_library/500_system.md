@@ -131,7 +131,8 @@ Use it in preference to hand-rolling the loop.
 ```fol
 pro[exp] resolve(path: str): str
 pro[exp] temp_path(prefix: str): str
-pro[exp] write_atomic(path: str, contents: str): int
+pro[exp] temp_path_in(dir: str, prefix: str): str
+pro[exp] write_atomic(target: str, contents: str): int
 pro[exp] make_link(target: str, link: str): int
 pro[exp] lock_exclusive(handle: int): int
 pro[exp] try_lock_exclusive(handle: int): int
@@ -144,17 +145,13 @@ really are. `std::path::normalize` does it textually and is a different answer
 whenever a symlink is involved — use `resolve` for any decision about whether a
 path stays inside an allowed directory.
 
-`write_atomic` writes a temp file and renames it over the target, so a reader
-never sees a half-written file:
+`write_atomic` creates a temporary file in the target's parent directory via
+`temp_path_in`, writes the payload, calls `sync`, and renames it over the target
+on the same filesystem so a reader never sees a half-written file:
 
 ```fol
 var wrote: int = std::fs::write_atomic("config.toml", rendered);
 ```
-
-Rename is atomic only *within* a filesystem. `write_atomic` uses the temp
-directory, so writing across a mount boundary falls back to a copy and loses the
-guarantee; when that matters, make the temp file next to the target yourself with
-`temp_path` and call `rename_file`.
 
 Atomic visibility is separate from durable publication. `std::fs::flush`
 flushes buffers; `std::fs::sync(handle)` asks the OS to synchronize data and
@@ -162,6 +159,65 @@ metadata and returns `-1` on error. To publish a staged Linux file durably,
 sync the staged file, rename it, and sync its containing directory using an
 open directory handle. Treat a directory sync failure after rename as an
 unconfirmed publication, not as evidence that the old file remains visible.
+
+### POSIX metadata, positional I/O, and inotify
+
+<!-- fol: fragment -->
+```fol
+typ[exp] Stat: rec = {
+    dev: int,
+    ino: int,
+    mode: int,
+    nlink: int,
+    uid: int,
+    gid: int,
+    rdev: int,
+    size: int,
+    blksize: int,
+    blocks: int,
+    atime_ns: int,
+    mtime_ns: int,
+    ctime_ns: int,
+};
+
+fun[exp] stat_from_vec(raw: vec[int]): Stat
+fun[exp] is_reg(mode: int): bol
+fun[exp] is_dir_mode(mode: int): bol
+fun[exp] is_lnk(mode: int): bol
+fun[exp] is_fifo(mode: int): bol
+fun[exp] is_sock(mode: int): bol
+fun[exp] is_chr(mode: int): bol
+fun[exp] is_blk(mode: int): bol
+
+pro[exp] stat(target: str): vec[int]
+pro[exp] lstat(target: str): vec[int]
+pro[exp] fstat(handle: int): vec[int]
+pro[exp] chmod(target: str, mode: int): int
+pro[exp] fchmod(handle: int, mode: int): int
+pro[exp] chown(target: str, uid: int, gid: int, follow: bol): int
+pro[exp] fchown(handle: int, uid: int, gid: int): int
+pro[exp] truncate(target: str, length: int): int
+pro[exp] ftruncate(handle: int, length: int): int
+pro[exp] hard_link(src: str, dst: str): int
+pro[exp] mkfifo(target: str, mode: int): int
+pro[exp] utimens(target: str, atime_ns: int, mtime_ns: int): int
+pro[exp] umask(mask: int): int
+pro[exp] statvfs(target: str): vec[int]
+pro[exp] pread(handle: int, offset: int, count: int): vec[int]
+pro[exp] pwrite(handle: int, offset: int, bytes: vec[int]): int
+
+pro[exp] inotify_open(): int
+pro[exp] inotify_watch(handle: int, target: str, mask: int): int
+pro[exp] inotify_unwatch(handle: int, wd: int): int
+pro[exp] inotify_read(handle: int): vec[str]
+```
+
+`stat`, `lstat`, and `fstat` return a 13-element vector matching the `Stat`
+record fields; `stat_from_vec` unpacks it, and `is_reg` through `is_blk` inspect
+the mode bits. `pread` and `pwrite` transfer bytes at a fixed file offset
+without advancing the file cursor. `inotify_open` returns a unified descriptor
+handle that can be registered directly with `std::unix::poll` or
+`std::unix::epoll_ctl`; `inotify_read` drains pending events as flat triples `[wd, mask, name, ...]`.
 
 `try_lock_exclusive` returns `-1` immediately instead of blocking, which is how a
 program reports "already running" rather than hanging:
@@ -311,6 +367,40 @@ the command is subject to quoting and word-splitting — when the arguments come
 from user input, use the `.run_capture(...)` or `.run_status(...)` intrinsics
 instead, which execute a program directly with no shell in between.
 
+### Signals, job control, socket options, and host inspection
+
+<!-- fol: fragment -->
+```fol
+pro[exp] ppid(): int
+pro[exp] ids(): vec[int]
+pro[exp] getpgid(pid: int): int
+pro[exp] setpgid(pid: int, pgid: int): int
+pro[exp] setsid(): int
+pro[exp] kill_pid(pid: int, signum: int): int
+pro[exp] spawn_ex(program: str, args: vec[str], cwd: str, env: vec[str], stdio: vec[int], flags: int): int
+pro[exp] wait_info(handle: int, block: bol): vec[int]
+pro[exp] set_name(name: str): int
+pro[exp] set_pdeathsig(signum: int): int
+
+pro[exp] sock_set_opt(handle: int, opt: int, value: int): int
+pro[exp] sock_get_opt(handle: int, opt: int): int
+
+pro[exp] uname(): vec[str]
+pro[exp] hostname(): str
+pro[exp] getrlimit(resource: int): vec[int]
+pro[exp] setrlimit(resource: int, soft: int, hard: int): int
+pro[exp] getrusage(children: bol): vec[int]
+pro[exp] sysconf(name: int): int
+```
+
+POSIX signal constants `SIGHUP`, `SIGINT`, `SIGQUIT`, `SIGKILL`, `SIGUSR1`,
+`SIGUSR2`, `SIGPIPE`, `SIGALRM`, `SIGTERM`, `SIGCHLD`, `SIGCONT`, `SIGSTOP`,
+`SIGTSTP`, and `SIGWINCH` are exported alongside `SPAWN_NEW_PGROUP`,
+`SPAWN_NEW_SESSION`, `SPAWN_CLEAR_ENV`, `OPT_*`, `RLIMIT_*`, and `SC_*`.
+`wait_info` returns `[kind, value]` where `kind` is `0` (running), `1`
+(exited with exit code `value`), or `2` (killed by signal `value`). `kill_pid`
+accepts a positive pid or a negative process-group id.
+
 ## `std::path` — path surgery
 
 Pure string manipulation. It never touches the filesystem, so it works on paths
@@ -338,13 +428,31 @@ for tidying displayed paths, not for security decisions.
 `extension` returns `""` when there is no dot, and `file_stem` is the file name
 without it.
 
-## `std::term` — terminal
+## `std::term` — terminal and PTYs
 
 <!-- fol: fragment -->
 ```fol
+con[exp] STDIN: int = 0;
+con[exp] STDOUT: int = 1;
+con[exp] STDERR: int = 2;
+
+con[exp] TCSANOW: int = 0;
+con[exp] TCSADRAIN: int = 1;
+con[exp] TCSAFLUSH: int = 2;
+
 pro[exp] raw_mode(enable: bol): bol
 pro[exp] cols(): int
 pro[exp] rows(): int
+pro[exp] pty_open(cols: int, rows: int, xpixel: int, ypixel: int): vec[int]
+pro[exp] pty_spawn(slave: int, program: str, args: vec[str], cwd: str, env: vec[str]): int
+pro[exp] pty_resize(master: int, cols: int, rows: int, xpixel: int, ypixel: int): int
+pro[exp] isatty(handle: int): bol
+pro[exp] tty_name(handle: int): str
+pro[exp] tty_size(handle: int): vec[int]
+pro[exp] getattr(handle: int): vec[int]
+pro[exp] setattr(handle: int, action: int, attrs: vec[int]): int
+pro[exp] getpgrp(handle: int): int
+pro[exp] setpgrp(handle: int, pgid: int): int
 ```
 
 `cols` and `rows` report 80×24 when the size cannot be determined, so a
@@ -352,6 +460,72 @@ redirected program still gets usable numbers.
 
 Column counts are **not** string lengths: pad with `.str_width(...)`, since
 `日本` occupies four columns while `.len(...)` reports six bytes.
+
+`pty_open` returns `[master, slave]` as unified descriptor handles. `pty_spawn`
+starts a child in its own session with the slave attached as controlling TTY and
+stdin/stdout/stderr; close the parent's slave handle after spawning so EOF
+propagates when the child exits. `pty_resize` updates the PTY window dimensions
+and delivers `SIGWINCH` to the child foreground group.
+
+## `std::unix` — descriptors, epoll, AF_UNIX, and shared memory
+
+Unified file-descriptor handles cover stdio (`0`, `1`, `2`), files, pipes, TCP
+and UDP sockets, AF_UNIX sockets, PTYs, memfds, epoll, signalfd, timerfd,
+eventfd, and inotify descriptors. Every handle opened by the runtime sets
+`CLOEXEC` unconditionally.
+
+<!-- fol: fragment -->
+```fol
+pro[exp] poll(handles: vec[int], events: vec[int], timeout_ms: int): vec[int]
+pro[exp] set_nonblock(handle: int, enable: bol): int
+pro[exp] read(handle: int, count: int): vec[int]
+pro[exp] write(handle: int, bytes: vec[int]): int
+pro[exp] close(handle: int): int
+pro[exp] dup(handle: int): int
+pro[exp] dup2(from: int, to_fd: int): int
+
+pro[exp] epoll_open(): int
+pro[exp] epoll_ctl(ep: int, op: int, fd: int, events: int): int
+pro[exp] epoll_wait(ep: int, max_events: int, timeout_ms: int): vec[int]
+
+pro[exp] signalfd_open(signals: vec[int]): int
+pro[exp] signalfd_read(handle: int): vec[int]
+pro[exp] timerfd_open(monotonic: bol): int
+pro[exp] timerfd_arm(handle: int, initial_ms: int, interval_ms: int): int
+pro[exp] timerfd_read(handle: int): int
+pro[exp] eventfd_open(initial: int): int
+pro[exp] eventfd_signal(handle: int, value: int): int
+pro[exp] eventfd_read(handle: int): int
+
+pro[exp] connect(path: str, kind: int): int
+pro[exp] listen(path: str, kind: int, backlog: int): int
+pro[exp] accept(listener: int): int
+pro[exp] socketpair(kind: int): vec[int]
+pro[exp] send_fds(sock: int, bytes: vec[int], fds: vec[int]): int
+pro[exp] recv_fds(sock: int, max_bytes: int, max_fds: int): vec[int]
+pro[exp] peer_cred(sock: int): vec[int]
+
+pro[exp] memfd_create(name: str, initial_size: int): int
+pro[exp] shm_open(name: str, create: int, mode: int): int
+pro[exp] shm_unlink(name: str): int
+pro[exp] mmap_open(fd: int, offset: int, length: int, prot: int, shared: bol): int
+pro[exp] mmap_close(map: int): int
+pro[exp] mmap_len(map: int): int
+pro[exp] mmap_sync(map: int): int
+pro[exp] mmap_read_bytes(map: int, offset: int, count: int): vec[int]
+pro[exp] mmap_write_bytes(map: int, offset: int, bytes: vec[int]): int
+pro[exp] mmap_read_u32(map: int, byte_offset: int): int
+pro[exp] mmap_write_u32(map: int, byte_offset: int, value: int): int
+pro[exp] mmap_fill_u32(map: int, byte_offset: int, count: int, value: int): int
+pro[exp] mmap_fill_rect_u32(map: int, stride_px: int, x: int, y: int, w: int, h: int, color: int): int
+pro[exp] mmap_blit_alpha(map: int, stride_px: int, x: int, y: int, w: int, h: int, alpha: vec[int], fg_rgb: int, bg_rgb: int): int
+```
+
+`std::unix` exports `POLL_*`, `EPOLL_*`, `SOCK_*`, and `PROT_*` constants.
+AF_UNIX paths prefixed with `@` bind or connect in the Linux abstract socket
+namespace. `send_fds` and `recv_fds` pass descriptors via `SCM_RIGHTS` with
+`MSG_CMSG_CLOEXEC` enforced on received handles. `mmap_*` operations enforce
+runtime bounds and write-protection checks without exposing raw pointers.
 
 ## `std::time` — clock
 

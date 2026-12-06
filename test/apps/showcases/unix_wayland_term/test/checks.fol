@@ -1,0 +1,49 @@
+use std: pkg = {"std"};
+use wire: loc = {"../src/wire"};
+
+pro expect_int(label: str, got: int, want: int): int = {
+    if (got == want) {
+        std::io::echo_str("ok   " + label);
+        return 0;
+    } else {
+        std::io::echo_str("FAIL " + label);
+        return 1;
+    };
+};
+
+pro expect_str(label: str, got: str, want: str): int = {
+    if (got == want) {
+        std::io::echo_str("ok   " + label);
+        return 0;
+    } else {
+        std::io::echo_str("FAIL " + label);
+        return 1;
+    };
+};
+
+pro[] main(): int = {
+    var[mut] fails: int = 0;
+
+    var w: vec[int] = wire::append_u32({}, 305419896);
+    fails = fails + expect_int("u32 len", .len(w), 4);
+    fails = fails + expect_int("u32 roundtrip", wire::read_u32(w, 0), 305419896);
+
+    var s: vec[int] = wire::append_string({}, "wl_shm");
+    fails = fails + expect_int("string padded len", .len(s), 12);
+    fails = fails + expect_str("string roundtrip", wire::read_string(s, 0), "wl_shm");
+
+    var msg: vec[int] = wire::encode_message(1, 1, wire::append_u32({}, 2));
+    fails = fails + expect_int("msg len", .len(msg), 12);
+    fails = fails + expect_int("msg obj", wire::read_u32(msg, 0), 1);
+    var hdr: int = wire::read_u32(msg, 4);
+    fails = fails + expect_int("msg size", wire::msg_size(hdr), 12);
+    fails = fails + expect_int("msg opcode", wire::msg_opcode(hdr), 1);
+    fails = fails + expect_int("msg arg", wire::read_u32(msg, 8), 2);
+
+    var bind: vec[int] = wire::encode_bind(2, 7, "wl_compositor", 1, 4);
+    fails = fails + expect_int("bind obj", wire::read_u32(bind, 0), 2);
+    fails = fails + expect_int("bind name", wire::read_u32(bind, 8), 7);
+    fails = fails + expect_str("bind iface", wire::read_string(bind, 12), "wl_compositor");
+
+    return fails;
+};

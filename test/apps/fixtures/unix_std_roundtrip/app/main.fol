@@ -1,0 +1,147 @@
+use std: pkg = {"std"};
+
+pro check_ok(label: str, cond: bol): int = {
+    if (cond) {
+        return 0;
+    } else {
+        std::io::write_err("FAIL " + label + "\n");
+        return 1;
+    };
+};
+
+pro[] main(): int = {
+    var[mut] fails: int = 0;
+    var root: str = std::os::env("FOL_UNIX_TEST_DIR");
+    fails = fails + check_ok("test dir set", .len(root) > 0);
+
+    // M0 + M5: write_atomic, temp_path_in, stat, chmod, truncate, hard_link, mkfifo, utimens, pread/pwrite, inotify.
+    var atomic_file: str = std::path::join(root, "atomic.txt");
+    fails = fails + check_ok("write_atomic", std::fs::write_atomic(atomic_file, "hello-unix") == 0);
+    fails = fails + check_ok("write_atomic content", std::fs::read_file(atomic_file) == "hello-unix");
+
+    var st_raw: vec[int] = std::fs::stat(atomic_file);
+    var st: std::fs::Stat = std::fs::stat_from_vec(st_raw);
+    fails = fails + check_ok("stat size", st.size == 10);
+    fails = fails + check_ok("stat is_reg", std::fs::is_reg(st.mode));
+    fails = fails + check_ok("chmod", std::fs::chmod(atomic_file, 384) == 0);
+    fails = fails + check_ok("truncate", std::fs::truncate(atomic_file, 5) == 0);
+    var st2: std::fs::Stat = std::fs::stat_from_vec(std::fs::lstat(atomic_file));
+    fails = fails + check_ok("lstat truncated", st2.size == 5);
+
+    var link_path: str = std::path::join(root, "hard.txt");
+    fails = fails + check_ok("hard_link", std::fs::hard_link(atomic_file, link_path) == 0);
+    var st_link: std::fs::Stat = std::fs::stat_from_vec(std::fs::stat(link_path));
+    fails = fails + check_ok("hard_link ino", st_link.ino == st2.ino);
+    fails = fails + check_ok("hard_link nlink", st_link.nlink == 2);
+
+    var fifo_path: str = std::path::join(root, "pipe.fifo");
+    fails = fails + check_ok("mkfifo", std::fs::mkfifo(fifo_path, 384) == 0);
+    var st_fifo: std::fs::Stat = std::fs::stat_from_vec(std::fs::lstat(fifo_path));
+    fails = fails + check_ok("fifo is_fifo", std::fs::is_fifo(st_fifo.mode));
+
+    fails = fails + check_ok("utimens", std::fs::utimens(atomic_file, 1700000000000000000, 0 - 1) == 0);
+    var st_time: std::fs::Stat = std::fs::stat_from_vec(std::fs::stat(atomic_file));
+    fails = fails + check_ok("utimens atime", st_time.atime_ns == 1700000000000000000);
+
+    var prev_mask: int = std::fs::umask(18);
+    fails = fails + check_ok("umask restore", std::fs::umask(prev_mask) == 18);
+
+    var vfs: vec[int] = std::fs::statvfs(root);
+    fails = fails + check_ok("statvfs len", .len(vfs) == 8);
+    fails = fails + check_ok("statvfs bsize", vfs[0] > 0);
+
+    var fh: int = std::fs::open_update(std::path::join(root, "pos.bin"));
+    fails = fails + check_ok("open_update", fh >= 100);
+    var payload: vec[int] = { 11, 22, 33, 44 };
+    fails = fails + check_ok("pwrite", std::fs::pwrite(fh, 4, payload) == 4);
+    var got_bytes: vec[int] = std::fs::pread(fh, 4, 4);
+    fails = fails + check_ok("pread len", .len(got_bytes) == 4);
+    fails = fails + check_ok("pread val", got_bytes[0] == 11 and got_bytes[3] == 44);
+    fails = fails + check_ok("ftruncate", std::fs::ftruncate(fh, 6) == 0);
+    fails = fails + check_ok("fchmod", std::fs::fchmod(fh, 416) == 0);
+    var fst: std::fs::Stat = std::fs::stat_from_vec(std::fs::fstat(fh));
+    fails = fails + check_ok("fstat size", fst.size == 6);
+    fails = fails + check_ok("close fh", std::fs::close(fh) == 0);
+
+    var ino: int = std::fs::inotify_open();
+    var wd: int = std::fs::inotify_watch(ino, root, std::fs::IN_CREATE);
+    var note_path: str = std::path::join(root, "created.txt");
+    var wn: int = std::fs::write_file(note_path, "x");
+    var evs: vec[str] = std::fs::inotify_read(ino);
+    fails = fails + check_ok("inotify events", .len(evs) >= 3 and evs[2] == "created.txt");
+    fails = fails + check_ok("inotify unwatch", std::fs::inotify_unwatch(ino, wd) == 0);
+    fails = fails + check_ok("close ino", std::unix::close(ino) == 0);
+
+    // M1 + M2 + M3 + M4: socketpair, peer_cred, eventfd, poll, dup, memfd, mmap, pty/tty.
+    var pair: vec[int] = std::unix::socketpair(std::unix::SOCK_STREAM);
+    fails = fails + check_ok("socketpair", .len(pair) == 2);
+    var cred: vec[int] = std::unix::peer_cred(pair[0]);
+    fails = fails + check_ok("peer_cred pid", .len(cred) == 3 and cred[0] == .process_id());
+    fails = fails + check_ok("sock_set_opt", std::os::sock_set_opt(pair[0], std::os::OPT_RCVBUF, 32768) == 0);
+    fails = fails + check_ok("sock_get_opt", std::os::sock_get_opt(pair[0], std::os::OPT_RCVBUF) > 0);
+    var dup_s: int = std::unix::dup(pair[0]);
+    fails = fails + check_ok("dup", dup_s >= 100);
+    var cd0: int = std::unix::close(dup_s);
+    var cs0: int = std::unix::close(pair[0]);
+    var cs1: int = std::unix::close(pair[1]);
+
+    var evfd: int = std::unix::eventfd_open(0);
+    fails = fails + check_ok("eventfd_signal", std::unix::eventfd_signal(evfd, 7) == 0);
+    var polled: vec[int] = std::unix::poll({ evfd }, { std::unix::POLL_IN }, 100);
+    fails = fails + check_ok("poll eventfd", .len(polled) == 2 and polled[0] == evfd);
+    fails = fails + check_ok("eventfd_read", std::unix::eventfd_read(evfd) == 7);
+    var cev: int = std::unix::close(evfd);
+
+    var mfd: int = std::unix::memfd_create("unit", 4096);
+    var mp: int = std::unix::mmap_open(mfd, 0, 4096, std::unix::PROT_READ + std::unix::PROT_WRITE, true);
+    fails = fails + check_ok("mmap_len", std::unix::mmap_len(mp) == 4096);
+    fails = fails + check_ok("mmap_write_u32", std::unix::mmap_write_u32(mp, 0, 305419896) == 0);
+    fails = fails + check_ok("mmap_read_u32", std::unix::mmap_read_u32(mp, 0) == 305419896);
+    fails = fails + check_ok("mmap_write_bytes", std::unix::mmap_write_bytes(mp, 16, { 9, 8, 7 }) == 3);
+    var mb: vec[int] = std::unix::mmap_read_bytes(mp, 16, 3);
+    fails = fails + check_ok("mmap_read_bytes", .len(mb) == 3 and mb[0] == 9 and mb[2] == 7);
+    fails = fails + check_ok("mmap_sync", std::unix::mmap_sync(mp) == 0);
+    fails = fails + check_ok("mmap_close", std::unix::mmap_close(mp) == 0);
+    var cmf: int = std::unix::close(mfd);
+
+    var pty: vec[int] = std::term::pty_open(80, 24, 0, 0);
+    fails = fails + check_ok("tty_isatty", std::term::isatty(pty[1]));
+    fails = fails + check_ok("tty_name", .str_find(std::term::tty_name(pty[1]), "/dev/pts/") == 0);
+    var tsz: vec[int] = std::term::tty_size(pty[0]);
+    fails = fails + check_ok("tty_size", .len(tsz) == 4 and tsz[0] == 80 and tsz[1] == 24);
+    var attrs: vec[int] = std::term::getattr(pty[1]);
+    fails = fails + check_ok("tty_getattr", .len(attrs) == 6);
+    fails = fails + check_ok("tty_setattr", std::term::setattr(pty[1], std::term::TCSANOW, attrs) == 0);
+    var cp0: int = std::unix::close(pty[0]);
+    var cp1: int = std::unix::close(pty[1]);
+
+    // M6 + M7: process ids, spawn_ex, wait_info, uname, hostname, rlimit, rusage, sysconf, set_name.
+    fails = fails + check_ok("ppid", std::os::ppid() > 0);
+    var pids: vec[int] = std::os::ids();
+    fails = fails + check_ok("ids", .len(pids) == 4);
+    fails = fails + check_ok("getpgid", std::os::getpgid(0) > 0);
+
+    var ch: int = std::os::spawn_ex(
+        "/bin/sh",
+        { "-c", "exit 7" },
+        root,
+        { "FOL_CHILD_MARK=1" },
+        { 0 - 1, 0 - 1, 0 - 1 },
+        std::os::SPAWN_NEW_PGROUP,
+    );
+    fails = fails + check_ok("spawn_ex", ch > 0);
+    var wi: vec[int] = std::os::wait_info(ch, true);
+    fails = fails + check_ok("wait_info exited 7", .len(wi) == 2 and wi[0] == 1 and wi[1] == 7);
+
+    var un: vec[str] = std::os::uname();
+    fails = fails + check_ok("uname", .len(un) == 5 and un[0] == "Linux");
+    fails = fails + check_ok("hostname", .len(std::os::hostname()) > 0);
+    var rl: vec[int] = std::os::getrlimit(std::os::RLIMIT_NOFILE);
+    fails = fails + check_ok("getrlimit", .len(rl) == 2 and rl[0] > 0);
+    var ru: vec[int] = std::os::getrusage(false);
+    fails = fails + check_ok("getrusage", .len(ru) == 5 and ru[2] > 0);
+    fails = fails + check_ok("sysconf pagesize", std::os::sysconf(std::os::SC_PAGESIZE) >= 4096);
+    fails = fails + check_ok("set_name", std::os::set_name("fol-unix-test") == 0);
+
+    return fails;
+};
