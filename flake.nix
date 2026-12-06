@@ -209,9 +209,9 @@
 
             # Expose the built toolchain under lib/fol/toolchains/v<version>.
             mkdir -p "$out/lib/fol/toolchains/v${folVersion}"
-            ln -s ../../../bin/folc "$out/lib/fol/toolchains/v${folVersion}/folc"
-            ln -s ../../../bin/std "$out/lib/fol/toolchains/v${folVersion}/std"
-            ln -s ../../../bin/runtime "$out/lib/fol/toolchains/v${folVersion}/runtime"
+            ln -s "$out/bin/folc" "$out/lib/fol/toolchains/v${folVersion}/folc"
+            ln -s "$out/bin/std" "$out/lib/fol/toolchains/v${folVersion}/std"
+            ln -s "$out/bin/runtime" "$out/lib/fol/toolchains/v${folVersion}/runtime"
 
             # A FOL build shells out to rustc and a linker. Wrapping them in
             # means `nix run` works without the caller assembling a toolchain.
