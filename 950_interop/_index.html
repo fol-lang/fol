@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-7dce8fbc.js";
+            window.path_to_searchindex_js = "../searchindex-67e244d7.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-8a430c5b.js"></script>
@@ -177,9 +177,12 @@
                         <h1 id="interop-toolchain-boundary"><a class="header" href="#interop-toolchain-boundary">Interop Toolchain Boundary</a></h1>
 <p>FOL exports a real C ABI and imports real C libraries. A C program links a FOL
 static or shared library and calls it through a generated header; a FOL package
-calls a C provider through a manifest that <code>fol tool bind c</code> wrote from that
-provider’s own header and archive. Both directions are proven by lanes in
-<code>make verify</code> that compile and run the result, not by reading generated text.</p>
+declares its C import contract inline in <code>build.fol</code>, and <code>fol code check</code>,
+<code>build</code>, and <code>run</code> automatically synchronize the checked manifest in
+<code>.fol/abi/&lt;alias&gt;.folabi.json</code> (or <code>fol tool bind c</code> refreshes it explicitly,
+and <code>--frozen-abi</code> refuses any missing or stale manifest in CI). Both directions
+are proven by lanes in <code>make verify</code> that compile and run the result, not by
+reading generated text.</p>
 <p>What crosses each way is listed under <a href="#what-crosses">What crosses</a>, together
 with what is refused. The exclusions are as load-bearing as the inclusions:
 FOL rejects a construct it cannot model rather than approximating it.</p>
@@ -231,18 +234,17 @@ That is also why a header including <code>&lt;stdio.h&gt;</code> does not read �
 the file is missing, but because <code>stdint.h</code> is written against the compiler’s
 predefined macros (<code>__INT8_TYPE__</code> and some four hundred others) and nothing
 else supplies them.</p>
-<p><code>--host-system-headers</code> asks the C compiler for its own include roots and
-predefines and <strong>expands them into explicit roots and defines</strong> before the scan
-runs. The scan keeps its rule, the manifest records every root and macro, and
-the fingerprint covers them – so two machines whose compilers disagree produce
-visibly different identities rather than the same identity over different
-headers. The author’s own <code>--define</code>s are written last and are never displaced.</p>
+<p>Setting <code>system_headers = "host"</code> on an <code>add_c_import</code> record in <code>build.fol</code>
+asks the C compiler for its own include roots and predefines and <strong>expands them
+into explicit roots and defines</strong> before the scan runs. The scan keeps its rule,
+the manifest records every root and macro, and the fingerprint covers them – so
+two machines whose compilers disagree produce visibly different identities
+rather than the same identity over different headers. Any explicit <code>defines</code>
+declared on <code>add_c_import</code> are written last and are never displaced.</p>
 <p>It is off by default because it trades hermeticity for reach, and that trade
-should be a decision rather than a default.</p>
-<p>A <code>build.fol</code> asks for the same thing with <code>system_headers = "host"</code> on its
-<code>add_c_import</code> record, and reaches the same expansion – so a header that binds
-by hand also builds from the graph. Any other value is refused rather than
-ignored: a declaration nobody reads is one the author believes is in force.</p>
+should be a decision rather than a default. Any value other than <code>"host"</code> is
+refused rather than ignored: a declaration nobody reads is one the author
+believes is in force.</p>
 <p>The three components are <strong>git dependencies pinned by revision</strong>, not sibling
 path dependencies, so a fresh clone of this repository builds and tests without
 any of them checked out. A pinned revision is content-binding, which makes
@@ -276,15 +278,19 @@ to it:</p>
     header = header,
     provider = provider,
     provider_kind = "shared",
-    annotations = overlay,
+    system_headers = "host",
     provider_dependencies = {
         "/nix/store/.../lib/libm.so.6",
         "/nix/store/.../lib/libc.so.6",
         "/nix/store/.../lib/ld-linux-x86-64.so.2",
     },
+    default_error = "infallible",
+    routines = { XML_Parse = { buffer = "s", buffer_length = "len" } },
 });
 </code></pre>
-<p><code>fol tool bind c</code> takes the same thing as a repeatable <code>--provider-dependency</code>.</p>
+<p><code>fol tool bind c [--alias &lt;NAME&gt;] [--target &lt;TRIPLE&gt;]</code> reads the same
+<code>build.fol</code> declaration directly and writes <code>.fol/abi/&lt;alias&gt;.folabi.json</code>.
+There is no separate flag surface to keep in sync with <code>build.fol</code>.</p>
 <p>Each one is an <strong>exact path</strong>, and that is the whole distinction from
 <code>library_paths</code>, which is refused. A search path asks the resolver to go
 looking, and the certified analysis profile resolves exact paths only —
@@ -308,11 +314,13 @@ one executable artifact with one C object provider
 LINC measures every layout by compiling probes with the caller’s own compiler
 rather than modelling it, so the same evidence certifies both. Each lane has
 its own link-and-run smoke; neither stands in for the other.</p>
-<p>The caller supplies normalized absolute paths for the compiler and the bounded
-LINC probe workspace. LINC observes and fingerprints the compiler rather than
-FOL guessing its identity, and accepts the GCC and clang families. The selected
-FOL target must equal every sibling target fingerprint before generated files
-or backend compilation are allowed.</p>
+<p>The compiler resolves in order: <code>c_import.compiler</code> in <code>build.fol</code>,
+<code>FOL_INTEROP_GCC</code>, or <code>gcc</code>/<code>clang</code> found and canonicalized on <code>PATH</code>. The LINC
+probe workspace defaults to <code>&lt;package_root&gt;/.fol/tmp</code> unless <code>FOL_INTEROP_TEMP</code>
+overrides it. LINC observes and fingerprints the compiler rather than FOL
+guessing its identity, and accepts the GCC and clang families. The selected FOL
+target must equal every sibling target fingerprint before generated files or
+backend compilation are allowed.</p>
 <p>Other Linux architectures, Apple targets, Windows targets, frameworks, import
 libraries, and multiple imports per artifact remain uncertified.</p>
 <h2 id="what-crosses"><a class="header" href="#what-crosses">What crosses</a></h2>
@@ -429,22 +437,34 @@ providers, and GERC generation rejection stop before generated/backend files
 are written. Target mismatch is rejected before compiler or output-directory
 I/O. A skipped system test is not success: the required Make target sets
 <code>FOL_H7_REQUIRED=1</code> and supplies an explicit canonical GCC path.</p>
-<h2 id="the-annotation-overlay"><a class="header" href="#the-annotation-overlay">The annotation overlay</a></h2>
+<h2 id="the-inline-buildfol-contract"><a class="header" href="#the-inline-buildfol-contract">The inline <code>build.fol</code> contract</a></h2>
 <p>C cannot say which of its declarations FOL may call, what a return code means,
-or who releases a pointer. The overlay is where a header author states those
-facts explicitly; the compiler never guesses them. It is a strict subset of
-TOML, and every key it does not recognize is refused rather than ignored.</p>
-<pre><code class="language-toml">version = 1
-
-[routine.c_math_add_one]
-error = "infallible"
-
-[routine.c_math_checked_div]
-error = "status"
-status_ok = [0]
-status_error = [1, 2]
-out = "result"
-effects = ["allocates"]
+or who releases a pointer. Those facts live inline on <code>add_c_import</code> in
+<code>build.fol</code> (<code>default_error</code>, <code>handles</code>, <code>buffers</code>, and <code>routines</code>); the
+compiler never guesses them, and every unknown field is refused rather than
+ignored. Running <code>fol code check</code>, <code>fol code build</code>, or <code>fol code run</code>
+automatically generates and refreshes <code>.fol/abi/&lt;alias&gt;.folabi.json</code> whenever
+the header, included headers, provider, provider dependencies, compiler, target,
+or inline contract change. Passing <code>--frozen-abi</code> (or setting
+<code>FOL_FROZEN_ABI=1</code>) refuses any missing or stale manifest instead of running
+the C toolchain.</p>
+<pre><code class="language-fol">app.add_c_import({
+    alias = "c_math",
+    header = graph.file_from_root("native/c_math.h"),
+    provider = graph.file_from_root("native/libc_math.a"),
+    provider_kind = "static",
+    default_error = "infallible",
+    routines = {
+        c_math_add_one = {},
+        c_math_checked_div = {
+            error = "status",
+            status_ok = { 0 },
+            status_error = { 1, 2 },
+            out = "result",
+            effects = { "allocates" },
+        },
+    },
+});
 </code></pre>
 <p><code>error</code> admits exactly two conventions. <code>errno</code>, a last-error slot, an
 undocumented sentinel, <code>unwind</code>, and <code>longjmp</code> are each refused <em>by name</em>, with
@@ -452,24 +472,23 @@ the reason, rather than falling through to “unknown value”: a convention FOL
 cannot check is one FOL will get wrong.</p>
 <h3 id="handle-domains"><a class="header" href="#handle-domains">Handle domains</a></h3>
 <p>A pointer to an incomplete type is C’s opaque handle, and the pointer itself
-carries no ownership information at all. A domain declares one:</p>
-<pre><code class="language-toml">[handle.Widget]
-destroy = "widget_free"
-
-[routine.widget_new]
-error = "infallible"
-handle = "Widget"
-handle_role = "produces"
-
-[routine.widget_size]
-error = "infallible"
-handle = "Widget"
-handle_role = "borrows"
-
-[routine.widget_free]
-error = "infallible"
-handle = "Widget"
-handle_role = "consumes"
+carries no ownership information at all. A domain declares one inside
+<code>add_c_import</code>:</p>
+<pre><code class="language-fol">app.add_c_import({
+    alias = "widget",
+    header = header,
+    provider = provider,
+    provider_kind = "static",
+    default_error = "infallible",
+    handles = {
+        Widget = { destroy = "widget_free" },
+    },
+    routines = {
+        widget_new = { handle = "Widget", handle_role = "produces" },
+        widget_size = { handle = "Widget", handle_role = "borrows" },
+        widget_free = { handle = "Widget", handle_role = "consumes" },
+    },
+});
 </code></pre>
 <p>The role is per routine, not per type, because the same <code>Widget *</code> is produced
 by one call, lent to many, and released by one. A producer’s handle is its
@@ -491,13 +510,16 @@ statement is prepared from a connection, so <code>sqlite3_prepare_v2</code> is h
 handle and produces another; libgit2 spells nearly its whole API that way:</p>
 <pre><code class="language-c">int st_make(DB *db, ST **out);
 </code></pre>
-<pre><code class="language-toml">[routine.st_make]
-error = "status"
-status_ok = [0]
-out = "out"
-handle = "ST"
-handle_role = "produces"
-handle_borrows = ["db"]
+<pre><code class="language-fol">routines = {
+    st_make = {
+        error = "status",
+        status_ok = { 0 },
+        out = "out",
+        handle = "ST",
+        handle_role = "produces",
+        handle_borrows = { "db" },
+    },
+};
 </code></pre>
 <p>Only the <em>parameters</em> are named, never their domains. Which domain a pointer
 belongs to was measured from the header – a domain’s record is the pointee of
@@ -515,7 +537,7 @@ from one provider can never reach another provider’s destroy — that is a typ
 error rather than a runtime hazard. Four ways of making the identity incoherent
 are refused: a domain whose destroy is not a selected routine, a destroy that
 does not declare itself the consumer, a second consumer of one domain, and a
-routine naming a domain no <code>[handle.&lt;Name&gt;]</code> table declares.</p>
+routine naming a domain no <code>handles</code> entry declares.</p>
 <p>Which routine owes the release is part of the <strong>interface</strong> fingerprint, so
 changing <code>borrows</code> to <code>consumes</code> invalidates every caller.</p>
 <p>On the FOL side a handle is a <a href="../800_memory/170_linear.html">linear resource</a>:
@@ -527,14 +549,17 @@ four <code>examples/fail_v4_c_handle_*</code> packages are the misuses C would c
 <p>Some handles are not opaque at all: FreeType’s <code>FT_Face</code> points at a record
 whose <code>num_glyphs</code> and <code>glyph</code> a program is meant to read. A domain lists them,
 and names its record so the scan asks for the definition:</p>
-<pre><code class="language-toml">[handle.FT_Face]
-destroy = "FT_Done_Face"
-record = "FT_FaceRec_"
-fields = ["num_glyphs", "glyph"]
-
-[handle.FT_GlyphSlot]
-record = "FT_GlyphSlotRec_"
-fields = ["outline"]
+<pre><code class="language-fol">handles = {
+    FT_Face = {
+        destroy = "FT_Done_Face",
+        record = "FT_FaceRec_",
+        fields = { "num_glyphs", "glyph" },
+    },
+    FT_GlyphSlot = {
+        record = "FT_GlyphSlotRec_",
+        fields = { "outline" },
+    },
+};
 </code></pre>
 <p>Each field becomes a routine named <code>&lt;domain&gt;_&lt;field&gt;</code> that borrows the handle
 and reads the field, with no provider call behind it:</p>
@@ -554,11 +579,14 @@ into it. It reaches FOL through the status convention, because that is what
 says when the writes are worth reading:</p>
 <pre><code class="language-c">int probe(int32_t v, struct S *out);
 </code></pre>
-<pre><code class="language-toml">[routine.probe]
-error = "status"
-status_ok = [0]
-status_error = [1]
-out = "out"
+<pre><code class="language-fol">routines = {
+    probe = {
+        error = "status",
+        status_ok = { 0 },
+        status_error = { 1 },
+        out = "out",
+    },
+};
 </code></pre>
 <p>The record comes back as FOL’s own value. The call site hands over the address
 of its own storage — FOL’s struct has the provider’s layout, checked at compile
@@ -585,10 +613,13 @@ imported-record-only; FOL’s own records still require every field. See
 <p>libuv declares <code>uv_close(uv_handle_t *)</code>, and every handle type begins with the
 same <code>UV_HANDLE_FIELDS</code>, so C code casts: <code>uv_close((uv_handle_t *)&amp;timer, cb)</code>.
 The overlay says which record a parameter accepts instead:</p>
-<pre><code class="language-toml">[routine.uv_close]
-error = "infallible"
-upcast = ["handle"]
-upcast_from = ["uv_timer_t"]
+<pre><code class="language-fol">routines = {
+    uv_close = {
+        error = "infallible",
+        upcast = { "handle" },
+        upcast_from = { "uv_timer_t" },
+    },
+};
 </code></pre>
 <p>The bind checks that the derived record begins with every field of the base, by
 name, offset, and size, and refuses it otherwise; the parameter then takes the
@@ -644,8 +675,9 @@ optional out-parameters nobody wants the answer from, reserved slots kept for a
 future version. <code>sqlite3_prepare_v2</code> has one – <code>pzTail</code> is where the unused
 tail of the SQL would go, and there is none when the string holds one
 statement.</p>
-<pre><code class="language-toml">[routine.sqlite3_prepare_v2]
-pass_null = ["pzTail"]
+<pre><code class="language-fol">routines = {
+    sqlite3_prepare_v2 = { pass_null = { "pzTail" } },
+};
 </code></pre>
 <p>The parameter leaves FOL’s signature entirely. The adapter passes a null typed
 by the provider’s own declaration, which is the only place the pointee is
@@ -658,11 +690,14 @@ nothing there.</p>
 <h3 id="text-coming-back"><a class="header" href="#text-coming-back">Text coming back</a></h3>
 <p>A returned <code>const char *</code> is how every C library reports what went wrong:
 <code>sqlite3_errmsg</code>, <code>lua_tostring</code>, <code>curl_easy_strerror</code>, <code>git_error_last</code>.</p>
-<pre><code class="language-toml">[routine.sqlite3_errmsg]
-error = "infallible"
-string_result = true
-handle = "sqlite3"
-handle_role = "borrows"
+<pre><code class="language-fol">routines = {
+    sqlite3_errmsg = {
+        error = "infallible",
+        string_result = true,
+        handle = "sqlite3",
+        handle_role = "borrows",
+    },
+};
 </code></pre>
 <p>It is declared for the same reason a string <em>parameter</em> is: <code>const char *</code> is
 how C spells text and equally how it spells a pointer to one byte, so nothing
@@ -685,11 +720,14 @@ and one bad byte in an error message is not a reason to end a process.</p>
 <p>C carries a buffer as two parameters with nothing joining them:
 <code>checksum(const uint8_t *bytes, size_t count)</code> could as easily be a pointer and
 an unrelated tally. The overlay pairs them:</p>
-<pre><code class="language-toml">[routine.digest_sum]
-error = "infallible"
-buffer = "bytes"
-buffer_length = "count"
-reads = ["bytes"]
+<pre><code class="language-fol">routines = {
+    digest_sum = {
+        error = "infallible",
+        buffer = "bytes",
+        buffer_length = "count",
+        reads = { "bytes" },
+    },
+};
 </code></pre>
 <p><code>count</code> then stops being a FOL parameter. The length is <strong>derived</strong> from the
 value FOL passes, so there is no second number a caller can get wrong and no
@@ -710,12 +748,15 @@ it after; the provider only reads it. See <code>examples/v4_c_handle_array</code
 <code>EVP_DigestFinal_ex(ctx, unsigned char *md, unsigned int *s)</code> writes up to
 <code>EVP_MAX_MD_SIZE</code> bytes and says through <code>s</code> how many. The overlay names the
 buffer, the pointer the count returns through, and the room the provider needs:</p>
-<pre><code class="language-toml">[routine.EVP_DigestFinal_ex]
-error = "infallible"
-handle_borrows = ["ctx"]
-written_buffer = "md"
-written_length = "s"
-written_capacity = 64
+<pre><code class="language-fol">routines = {
+    EVP_DigestFinal_ex = {
+        error = "infallible",
+        handle_borrows = { "ctx" },
+        written_buffer = "md",
+        written_length = "s",
+        written_capacity = 64,
+    },
+};
 </code></pre>
 <p>The caller passes a mutable loan of a vector with at least that much room; a
 shorter one is refused before the call, since C would write past its end. The
@@ -727,17 +768,20 @@ comes back shortened to exactly what was written. See
 does, <code>written_length_in = "capacity"</code> starts the count at the vector’s length.
 A written buffer may sit under a status convention; its <code>out</code> is then the
 count, and the count is the success value:</p>
-<pre><code class="language-toml">[routine.compress]
-error = "status"
-status_ok = [0]
-status_error = [-2, -4, -5]
-out = "destLen"
-written_buffer = "dest"
-written_length = "destLen"
-written_length_in = "capacity"
-written_capacity = 1
-buffer = "source"
-buffer_length = "sourceLen"
+<pre><code class="language-fol">routines = {
+    compress = {
+        error = "status",
+        status_ok = { 0 },
+        status_error = { -2, -4, -5 },
+        out = "destLen",
+        written_buffer = "dest",
+        written_length = "destLen",
+        written_length_in = "capacity",
+        written_capacity = 1,
+        buffer = "source",
+        buffer_length = "sourceLen",
+    },
+};
 </code></pre>
 <pre><code class="language-text">var packed_length: u64 = zz::compress([mut, bor]packed, [bor]data) || 0;
 </code></pre>
@@ -751,21 +795,29 @@ writes looks like either. A declaration C contradicts – <code>writes</code> on
 pointee, or any direction on a by-value parameter – is refused.</p>
 <p>An <strong>owned</strong> buffer is memory the provider allocated, and it gets a domain and
 a release, exactly like a handle:</p>
-<pre><code class="language-toml">[buffer.Bytes]
-destroy = "digest_release"
-
-[routine.digest_take]
-error = "infallible"
-buffer_domain = "Bytes"
-buffer_role = "produces"
-buffer_length = "out_len"
-buffer_capacity = "out_capacity"
-
-[routine.digest_release]
-error = "infallible"
-buffer_domain = "Bytes"
-buffer_role = "consumes"
-buffer_length = "count"
+<pre><code class="language-fol">app.add_c_import({
+    alias = "digest",
+    header = header,
+    provider = provider,
+    provider_kind = "static",
+    default_error = "infallible",
+    buffers = {
+        Bytes = { destroy = "digest_release" },
+    },
+    routines = {
+        digest_take = {
+            buffer_domain = "Bytes",
+            buffer_role = "produces",
+            buffer_length = "out_len",
+            buffer_capacity = "out_capacity",
+        },
+        digest_release = {
+            buffer_domain = "Bytes",
+            buffer_role = "consumes",
+            buffer_length = "count",
+        },
+    },
+});
 </code></pre>
 <p>FOL never adopts that memory. Its allocator did not make the allocation and
 must not free it, so the adapter <strong>validates the report, copies out of it, and
@@ -782,7 +834,7 @@ unfalsifiable.</p>
 <p>The domain gets the same four cross-checks a handle domain does: a destroy that
 is not a selected routine, a destroy that does not declare itself the consumer,
 a domain with no producer or more than one, and a routine naming a domain no
-<code>[buffer.&lt;Name&gt;]</code> table declares.</p>
+<code>buffers</code> entry declares.</p>
 <p><code>examples/v4_c_buffer</code> runs all three shapes and asks the provider how many
 allocations are outstanding afterwards – the answer is 0, and FOL cannot see
 C’s heap any other way. <code>examples/fail_v4_c_buffer_capacity</code> and
@@ -856,10 +908,13 @@ directions; <code>examples/fail_v4_c_entry_error</code> is the untagged refusal.
 <p>A C routine that calls back needs a function pointer and somewhere to keep the
 caller’s state. C cannot say which <code>void *</code> belongs to which function pointer,
 so the overlay does:</p>
-<pre><code class="language-toml">[routine.tally_range]
-error = "infallible"
-callback = "step"
-callback_context = "context"
+<pre><code class="language-fol">routines = {
+    tally_range = {
+        error = "infallible",
+        callback = "step",
+        callback_context = "context",
+    },
+};
 </code></pre>
 <p>Neither position is a FOL parameter. FOL passes a closure and fills the context
 itself, with that closure’s address, so the pairing cannot be got wrong:</p>
@@ -908,12 +963,15 @@ slot empty and is refused. Real libraries keep callbacks on purpose. SQLite’s
 busy handler and hooks, expat’s element handlers, and Lua’s C functions are all
 installed by one call and invoked by others, and every one of them binds
 today and ends the process on first use. The overlay says who keeps it:</p>
-<pre><code class="language-toml">[routine.relay_on]
-error = "infallible"
-handle_borrows = ["r"]
-callback = "handler"
-callback_context = "context"
-callback_kept_by = "r"
+<pre><code class="language-fol">routines = {
+    relay_on = {
+        error = "infallible",
+        handle_borrows = { "r" },
+        callback = "handler",
+        callback_context = "context",
+        callback_kept_by = "r",
+    },
+};
 </code></pre>
 <p>A routine that installs several callbacks at once – expat’s
 <code>XML_SetElementHandler(parser, start, end)</code> – names them as a list:
@@ -947,12 +1005,15 @@ handler is one: SQLite keeps it on the connection and fires it from inside
 keeps it. Lua’s C functions are the shape: <code>int (*)(lua_State *)</code>, installed
 by <code>lua_pushcclosure(L, fn, 0)</code> and invoked with the same <code>L</code>. The overlay
 says the keeper is the key:</p>
-<pre><code class="language-toml">[routine.lua_pushcclosure]
-error = "infallible"
-handle_borrows = ["L"]
-callback = "fn"
-callback_context = "keeper"
-callback_kept_by = "L"
+<pre><code class="language-fol">routines = {
+    lua_pushcclosure = {
+        error = "infallible",
+        handle_borrows = { "L" },
+        callback = "fn",
+        callback_context = "keeper",
+        callback_kept_by = "L",
+    },
+};
 </code></pre>
 <p><code>callback_context = "keeper"</code> requires <code>callback_kept_by</code>, and the callback’s
 first parameter must be a pointer to the keeper’s own record; it is refused
@@ -966,16 +1027,27 @@ computed inside a FOL closure.</p>
 <p>expat is the third shape: its handlers receive a <code>void *userData</code>, but no
 handler setter takes one – <code>XML_SetUserData(parser, p)</code> installs it once,
 and the parser hands it to every handler. The overlay says the slot is FOL’s:</p>
-<pre><code class="language-toml">[handle.XML_Parser]
-destroy = "XML_ParserFree"
-context_setter = "XML_SetUserData"
-
-[routine.XML_SetStartElementHandler]
-error = "infallible"
-handle_borrows = ["parser"]
-callback = "handler"
-callback_context = "keeper"
-callback_kept_by = "parser"
+<pre><code class="language-fol">app.add_c_import({
+    alias = "xp",
+    header = header,
+    provider = provider,
+    provider_kind = "shared",
+    default_error = "infallible",
+    handles = {
+        XML_Parser = {
+            destroy = "XML_ParserFree",
+            context_setter = "XML_SetUserData",
+        },
+    },
+    routines = {
+        XML_SetStartElementHandler = {
+            handle_borrows = { "parser" },
+            callback = "handler",
+            callback_context = "keeper",
+            callback_kept_by = "parser",
+        },
+    },
+});
 </code></pre>
 <p><code>context_setter</code> names a selected routine that takes exactly the domain’s
 handle and a <code>void *</code>; anything else is refused. Installing a kept handler
@@ -989,12 +1061,15 @@ handler’s <code>void *</code> is hidden from the closure, as a context always 
 <p>FreeType walks an outline through <code>FT_Outline_Decompose(outline, const FT_Outline_Funcs *funcs, void *user)</code>: the callbacks are <em>fields</em> of a struct
 the caller fills, all handed <code>user</code> back. <code>callback_table</code> names that
 parameter, and <code>callback</code> then names its fields:</p>
-<pre><code class="language-toml">[routine.FT_Outline_Decompose]
-error = "infallible"
-handle_borrows = ["outline"]
-callback_table = "func_interface"
-callback = ["move_to", "line_to", "conic_to", "cubic_to"]
-callback_context = "user"
+<pre><code class="language-fol">routines = {
+    FT_Outline_Decompose = {
+        error = "infallible",
+        handle_borrows = { "outline" },
+        callback_table = "func_interface",
+        callback = { "move_to", "line_to", "conic_to", "cubic_to" },
+        callback_context = "user",
+    },
+};
 </code></pre>
 <p>FOL passes one closure per named field, in that order. The adapter builds the
 struct around their trampolines, leaves every other field – which must be a
@@ -1016,13 +1091,16 @@ its own way, and Rust casts no function pointer to another. See
 provider’s bytes are valid only during the callback. A function pointer’s
 parameters have no names, so the overlay names the text by position in the C
 signature, counting from zero with the context slot included:</p>
-<pre><code class="language-toml">[routine.XML_SetStartElementHandler]
-error = "infallible"
-handle_borrows = ["parser"]
-callback = "handler"
-callback_context = "keeper"
-callback_kept_by = "parser"
-callback_strings = [1]
+<pre><code class="language-fol">routines = {
+    XML_SetStartElementHandler = {
+        error = "infallible",
+        handle_borrows = { "parser" },
+        callback = "handler",
+        callback_context = "keeper",
+        callback_kept_by = "parser",
+        callback_strings = { 1 },
+    },
+};
 </code></pre>
 <p>A NULL-terminated list of text – expat’s attribute pairs, <code>const char **</code>
 – is <code>callback_string_lists</code>, and reaches the closure as a <code>vec[str]</code> of its
