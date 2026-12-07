@@ -140,17 +140,6 @@ const BIND_ARGS: &[&str] = &[
     "lu",
     "--target",
     "x86_64-unknown-linux-gnu",
-    "--header",
-    "native/lauxlib.h",
-    "--provider",
-    "native/liblua.a",
-    "--provider-kind",
-    "static",
-    "--annotations",
-    "interop/lu.toml",
-    "--out",
-    "interop/lu.folabi.json",
-    "--host-system-headers",
 ];
 
 /// Lua calls a function FOL gave it, and that function reads and writes the

@@ -196,10 +196,14 @@ lanes in `make verify` that compile and run the result.
 lib.set_abi_version({ major = 1, minor = 0 });
 lib.add_abi_export({ routine = "add", symbol = "mylib_add" });
 
-// Importing: the manifest `fol tool bind c` wrote is what compilation reads.
+// Importing: declare the C contract inline in `build.fol`; `.fol/abi/` syncs automatically.
 app.add_c_import({
-    alias = "c_math", header = header, provider = provider,
-    provider_kind = "static", annotations = overlay,
+    alias = "c_math",
+    header = graph.file_from_root("native/c_math.h"),
+    provider = graph.file_from_root("native/libc_math.a"),
+    provider_kind = "static",
+    default_error = "infallible",
+    routines = { c_math_add_one = { fol_name = "add_one" } },
 });
 ```
 

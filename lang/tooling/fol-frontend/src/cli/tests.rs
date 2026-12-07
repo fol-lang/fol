@@ -80,6 +80,7 @@ fn run_command_preserves_passthrough_args() {
                 step: BuildStepArgs::default(),
                 locked: false,
                 keep_build_dir: false,
+                frozen_abi: false,
                 args: vec!["--flag".to_string(), "value".to_string()],
             }),
         }))
@@ -728,6 +729,7 @@ fn build_commands_parse_build_option_overrides() {
                 locked: false,
                 keep_build_dir: false,
                 recheck: false,
+                frozen_abi: false,
             }),
         }))
     );
@@ -997,6 +999,7 @@ fn build_command_owns_direct_compile_flags() {
                 locked: false,
                 keep_build_dir: true,
                 recheck: false,
+                frozen_abi: false,
             }),
         }))
     );
@@ -1038,6 +1041,7 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
                 locked: true,
                 keep_build_dir: false,
                 recheck: false,
+                frozen_abi: false,
             }),
         }))
     );
@@ -1055,6 +1059,7 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
                 step: BuildStepArgs::default(),
                 locked: true,
                 keep_build_dir: false,
+                frozen_abi: false,
                 args: Vec::new(),
             }),
         }))
@@ -1071,6 +1076,7 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
                 step: BuildStepArgs::default(),
                 path: None,
                 locked: true,
+                frozen_abi: false,
             }),
         }))
     );
@@ -1088,6 +1094,7 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
                 step: BuildStepArgs::default(),
                 locked: true,
                 recheck: false,
+                frozen_abi: false,
             }),
         }))
     );

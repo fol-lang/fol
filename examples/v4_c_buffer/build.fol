@@ -12,13 +12,37 @@ pro[] build(): non = {
     });
     var header = graph.file_from_root("native/digest.h");
     var provider = graph.file_from_root("native/libdigest.a");
-    var overlay = graph.file_from_root("interop/digest.toml");
     app.add_c_import({
         alias = "digest",
         header = header,
         provider = provider,
         provider_kind = "static",
-        annotations = overlay,
+        default_error = "infallible",
+        buffers = {
+            Bytes = { destroy = "digest_release" },
+        },
+        routines = {
+            digest_sum = { buffer = "bytes", buffer_length = "count", reads = { "bytes" } },
+            digest_fill = { buffer = "bytes", buffer_length = "count", writes = { "bytes" } },
+            digest_take = {
+                buffer_domain = "Bytes",
+                buffer_role = "produces",
+                buffer_length = "out_len",
+                buffer_capacity = "out_capacity",
+            },
+            digest_release = {
+                buffer_domain = "Bytes",
+                buffer_role = "consumes",
+                buffer_length = "count",
+            },
+            digest_live = {},
+            digest_copy = {
+                buffer = { "out", "in" },
+                buffer_length = { "out_count", "in_count" },
+                writes = { "out" },
+                reads = { "in" },
+            },
+        },
     });
     graph.install(app);
     graph.add_run(app);

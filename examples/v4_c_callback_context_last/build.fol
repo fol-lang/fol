@@ -12,13 +12,19 @@ pro[] build(): non = {
     });
     var header = graph.file_from_root("native/tally.h");
     var provider = graph.file_from_root("native/libtally.a");
-    var overlay = graph.file_from_root("interop/tally.toml");
     app.add_c_import({
         alias = "tally",
         header = header,
         provider = provider,
         provider_kind = "static",
-        annotations = overlay,
+        default_error = "infallible",
+        routines = {
+            tally_range = {
+                callback = "step",
+                callback_context = "context",
+                callback_strings = { 0 },
+            },
+        },
     });
     graph.install(app);
     graph.add_run(app);

@@ -229,22 +229,26 @@ pub(crate) fn frontend_config_from_cli(
             CodeSubcommand::Build(command) => {
                 config.locked_fetch = command.locked;
                 config.proof_recheck = command.recheck;
+                config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
             }
             CodeSubcommand::Run(command) => {
                 config.locked_fetch = command.locked;
+                config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
             }
             CodeSubcommand::Test(command) => {
                 config.locked_fetch = command.locked;
+                config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
             }
             CodeSubcommand::Check(command) => {
                 config.locked_fetch = command.locked;
                 config.proof_recheck = command.recheck;
+                config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
             }

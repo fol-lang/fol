@@ -110,6 +110,8 @@ pub(crate) struct MemberCheckScope {
     pub board: Option<fol_types::TargetBoard>,
     pub browser_wasm: bool,
     pub pointer_width: u16,
+    pub target: fol_types::ResolvedTarget,
+    pub c_imports: Vec<fol_package::BuildCImportAttachment>,
 }
 
 pub(crate) fn build_evaluation_inputs(
@@ -164,7 +166,7 @@ pub(crate) fn build_evaluation_inputs(
     Ok(inputs)
 }
 
-fn evaluate_package_build(
+pub(crate) fn evaluate_package_build(
     root: &Path,
     config: &FrontendConfig,
 ) -> FrontendResult<Option<fol_build::EvaluatedBuildSource>> {
@@ -660,6 +662,8 @@ pub fn check_workspace_with_config(
                 source_scope.board,
                 source_scope.browser_wasm,
                 source_scope.pointer_width,
+                Some(&source_scope.target),
+                Some(&source_scope.c_imports),
             )?;
             proofs.absorb(summary);
         }
@@ -703,37 +707,50 @@ pub(crate) fn member_check_scopes(
     // Check each declared artifact under the same source scope build uses,
     // so namespaces agree between `check` and `build`.
     if declared.artifacts.is_empty() {
-        let pointer_width = config
-            .backend_machine_target()
-            .map_err(|error| {
-                FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
-            })?
-            .pointer_width();
+        let target = config.backend_machine_target().map_err(|error| {
+            FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
+        })?;
         return Ok((
             contract.fol_model,
             vec![MemberCheckScope {
                 root: member_root.to_path_buf(),
                 board: None,
                 browser_wasm: false,
-                pointer_width,
+                pointer_width: target.pointer_width(),
+                target,
+                c_imports: Vec::new(),
             }],
         ));
     }
+    let evaluated = evaluate_package_build(member_root, config)?;
+    let evaluated_artifacts = evaluated
+        .as_ref()
+        .map(|source| source.evaluated.artifacts.as_slice())
+        .unwrap_or(&[]);
     let mut scopes = Vec::new();
-    for artifact in &declared.artifacts {
-        // The scope only -- not build's entry-point requirement, which a
-        // library artifact like the bundled std cannot satisfy.
+    for (index, artifact) in declared.artifacts.iter().enumerate() {
         let (source_scope, _) = isolated_artifact_source_scope(
             member_root,
             &artifact.root_module,
             contract.fol_model,
             &declared.artifacts,
         )?;
+        let (target, c_imports) = match evaluated_artifacts.get(index) {
+            Some(eval_art) => (eval_art.target.clone(), eval_art.c_imports.clone()),
+            None => (
+                config.backend_machine_target().map_err(|error| {
+                    FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
+                })?,
+                Vec::new(),
+            ),
+        };
         scopes.push(MemberCheckScope {
             root: source_scope,
             board: artifact.board,
             browser_wasm: artifact.browser_wasm,
             pointer_width: artifact.pointer_width,
+            target,
+            c_imports,
         });
     }
     Ok((contract.fol_model, scopes))
@@ -1619,10 +1636,9 @@ fn compile_member_source_scope_for_model(
     source_scope: &Path,
     fol_model: fol_backend::BackendFolModel,
 ) -> FrontendResult<fol_lower::LoweredWorkspace> {
-    let pointer_width = config
+    let target = config
         .backend_machine_target()
-        .map_err(|error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()))?
-        .pointer_width();
+        .map_err(|error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()))?;
     compile_member_source_scope_with_proofs(
         workspace,
         config,
@@ -1631,7 +1647,9 @@ fn compile_member_source_scope_for_model(
         fol_model,
         None,
         false,
-        pointer_width,
+        target.pointer_width(),
+        Some(&target),
+        None,
     )
     .map(|(lowered, _)| lowered)
 }
@@ -1647,6 +1665,8 @@ pub(crate) fn compile_member_source_scope_with_proofs(
     board: Option<fol_types::TargetBoard>,
     browser_wasm: bool,
     pointer_width: u16,
+    target: Option<&fol_types::ResolvedTarget>,
+    artifact_c_imports: Option<&[fol_package::BuildCImportAttachment]>,
 ) -> FrontendResult<(fol_lower::LoweredWorkspace, crate::proof::ProofSummary)> {
     let (input, lowered) = front_end_member(
         workspace,
@@ -1657,6 +1677,8 @@ pub(crate) fn compile_member_source_scope_with_proofs(
         board,
         browser_wasm,
         pointer_width,
+        target,
+        artifact_c_imports,
     )?;
     let summary = crate::proof::run_proof_pass(workspace, config, package_root, &input, &lowered)?;
     Ok((lowered, summary))
@@ -1674,6 +1696,8 @@ pub(crate) fn front_end_member(
     board: Option<fol_types::TargetBoard>,
     browser_wasm: bool,
     pointer_width: u16,
+    target: Option<&fol_types::ResolvedTarget>,
+    artifact_c_imports: Option<&[fol_package::BuildCImportAttachment]>,
 ) -> FrontendResult<(fol_proof::front::ProofInput, fol_lower::LoweredWorkspace)> {
     validate_build_dependency_queries(workspace, config, package_root)?;
     let display_name = package_root
@@ -1711,7 +1735,14 @@ pub(crate) fn front_end_member(
 
     // The C imports this package declares are mounted as namespaces before
     // resolution, so ordinary `use ...: pkg` lookup reaches them.
-    let c_imports = package_c_import_interfaces(package_root, config)?;
+    let c_imports = resolve_scoped_c_import_interfaces(
+        workspace,
+        package_root,
+        fol_model,
+        target,
+        artifact_c_imports,
+        config,
+    )?;
     if browser_wasm && !c_imports.is_empty() {
         return Err(FrontendError::new(
             FrontendErrorKind::InvalidInput,
@@ -1849,7 +1880,7 @@ fn check_c_import_providers(
 }
 
 /// A dependency's root and the role path of one file it exports.
-fn resolve_dependency_file(
+pub(crate) fn resolve_dependency_file(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
     package_root: &Path,
@@ -2075,6 +2106,8 @@ fn compile_member_workspace_targeted(
         board,
         browser_wasm,
         selection.target.pointer_width(),
+        Some(&selection.target),
+        Some(&selection.c_imports),
     )?;
 
     let matching_candidates = lowered
@@ -2134,39 +2167,54 @@ fn resolver_config(
     crate::roots::workspace_resolver_config(config, workspace)
 }
 
-/// The checked import interfaces this package's `build.fol` attaches.
-///
-/// A package with no `build.fol` and a package that attaches no C import both
-/// yield an empty list, which is what keeps every ordinary compilation from
-/// paying for this.
-fn package_c_import_interfaces(
+fn resolve_scoped_c_import_interfaces(
+    workspace: &FrontendWorkspace,
     package_root: &Path,
+    fol_model: fol_backend::BackendFolModel,
+    target: Option<&fol_types::ResolvedTarget>,
+    artifact_c_imports: Option<&[fol_package::BuildCImportAttachment]>,
     config: &FrontendConfig,
 ) -> FrontendResult<Vec<fol_abi::ImportedInterface>> {
-    let Some(evaluated) = evaluate_package_build(package_root, config)? else {
-        return Ok(Vec::new());
+    let owned_attachments;
+    let attachments = match artifact_c_imports {
+        Some(scoped) => scoped,
+        None => {
+            let Some(evaluated) = evaluate_package_build(package_root, config)? else {
+                return Ok(Vec::new());
+            };
+            owned_attachments = evaluated.result.graph.c_imports().to_vec();
+            owned_attachments.as_slice()
+        }
     };
-    // Only an import with an annotation overlay has a callable namespace: the
-    // overlay is what selects declarations and states how they report failure.
-    // Without one there is nothing to mount and no manifest to require, which
-    // is the H7 smoke's shape -- it proves a symbol survives to the binary and
-    // exposes no FOL surface at all.
-    let mut aliases: Vec<String> = evaluated
-        .result
-        .graph
-        .c_imports()
+    if !attachments
         .iter()
-        .filter(|attachment| attachment.annotations.is_some())
-        .map(|attachment| attachment.alias.clone())
-        .collect();
-    if aliases.is_empty() {
+        .any(|attachment| attachment.overlay.is_some())
+    {
         return Ok(Vec::new());
     }
-    // Two artifacts in one package may import the same namespace; it is one
-    // manifest either way.
-    aliases.sort();
-    aliases.dedup();
-    crate::bind::load_c_import_interfaces(package_root, &aliases)
+    let resolved_target;
+    let target = match target {
+        Some(target) => target,
+        None => {
+            resolved_target = config.backend_machine_target().map_err(|error| {
+                FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
+            })?;
+            &resolved_target
+        }
+    };
+    let model = match fol_model {
+        fol_backend::BackendFolModel::Core => fol_abi::CapabilityModel::Core,
+        fol_backend::BackendFolModel::Memo => fol_abi::CapabilityModel::Memo,
+        fol_backend::BackendFolModel::Std => fol_abi::CapabilityModel::Std,
+    };
+    crate::bind::load_c_import_interfaces(
+        Some(workspace),
+        package_root,
+        attachments,
+        target,
+        model,
+        config,
+    )
 }
 
 pub(crate) fn typecheck_capability_model(

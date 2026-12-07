@@ -136,62 +136,12 @@ fn run_folc(root: &Path, compiler: &str, temp: &Path, args: &[&str]) -> (bool, S
     (output.status.success(), text)
 }
 
-const OVERLAY: &str = r#"version = 1
-
-[handle.XML_Parser]
-destroy = "XML_ParserFree"
-context_setter = "XML_SetUserData"
-
-[routine.XML_ParserCreate]
-error = "infallible"
-pass_null = ["encoding"]
-handle = "XML_Parser"
-handle_role = "produces"
-
-[routine.XML_ParserFree]
-error = "infallible"
-handle = "XML_Parser"
-handle_role = "consumes"
-
-[routine.XML_SetUserData]
-error = "infallible"
-handle_borrows = ["parser"]
-
-[routine.XML_SetCommentHandler]
-error = "infallible"
-handle_borrows = ["parser"]
-callback = "handler"
-callback_context = "keeper"
-callback_kept_by = "parser"
-callback_strings = [1]
-
-# The paired setter installs two handlers at once. Both share the user data;
-# the name is one string in each, and only the start handler has the
-# attribute list -- a NULL-terminated list of name/value pairs.
-[routine.XML_SetElementHandler]
-error = "infallible"
-handle_borrows = ["parser"]
-callback = ["start", "end"]
-callback_context = "keeper"
-callback_kept_by = "parser"
-callback_strings = [1]
-callback_string_lists = [2]
-
-[routine.XML_Parse]
-error = "infallible"
-buffer = "s"
-buffer_length = "len"
-handle = "XML_Parser"
-handle_role = "borrows"
-"#;
-
 /// Write the package: the system header and library beside a program whose
 /// comment handler echoes what expat hands it.
 fn stage(fixture: &Path, library: &Path, include: &Path) -> (PathBuf, Vec<PathBuf>) {
     let root = fixture.join("v4_c_expat");
     let native = root.join("native");
     std::fs::create_dir_all(&native).expect("native directory");
-    std::fs::create_dir_all(root.join("interop")).expect("interop directory");
     std::fs::create_dir_all(root.join("src")).expect("src directory");
     for header in ["expat.h", "expat_external.h", "expat_config.h"] {
         let source = include.join(header);
@@ -219,12 +169,33 @@ fn stage(fixture: &Path, library: &Path, include: &Path) -> (PathBuf, Vec<PathBu
              \x20   var app = graph.add_exe({{ name = \"v4_c_expat\", root = \"src/main.fol\", fol_model = \"memo\" }});\n\
              \x20   var header = graph.file_from_root(\"native/expat.h\");\n\
              \x20   var provider = graph.file_from_root(\"native/libexpat.so\");\n\
-             \x20   var overlay = graph.file_from_root(\"interop/xp.toml\");\n\
              \x20   app.add_c_import({{\n\
              \x20       alias = \"xp\", header = header, provider = provider,\n\
-             \x20       provider_kind = \"shared\", annotations = overlay,\n\
+             \x20       provider_kind = \"shared\",\n\
              \x20       system_headers = \"host\",\n\
              \x20       provider_dependencies = {{{listed}}},\n\
+             \x20       default_error = \"infallible\",\n\
+             \x20       handles = {{\n\
+             \x20           XML_Parser = {{ destroy = \"XML_ParserFree\", context_setter = \"XML_SetUserData\" }},\n\
+             \x20       }},\n\
+             \x20       routines = {{\n\
+             \x20           XML_ParserCreate = {{ pass_null = {{ \"encoding\" }}, handle = \"XML_Parser\", handle_role = \"produces\" }},\n\
+             \x20           XML_ParserFree = {{ handle = \"XML_Parser\", handle_role = \"consumes\" }},\n\
+             \x20           XML_SetUserData = {{ handle_borrows = {{ \"parser\" }} }},\n\
+             \x20           XML_SetCommentHandler = {{\n\
+             \x20               handle_borrows = {{ \"parser\" }}, callback = \"handler\",\n\
+             \x20               callback_context = \"keeper\", callback_kept_by = \"parser\", callback_strings = {{ 1 }},\n\
+             \x20           }},\n\
+             \x20           XML_SetElementHandler = {{\n\
+             \x20               handle_borrows = {{ \"parser\" }}, callback = {{ \"start\", \"end\" }},\n\
+             \x20               callback_context = \"keeper\", callback_kept_by = \"parser\",\n\
+             \x20               callback_strings = {{ 1 }}, callback_string_lists = {{ 2 }},\n\
+             \x20           }},\n\
+             \x20           XML_Parse = {{\n\
+             \x20               buffer = \"s\", buffer_length = \"len\",\n\
+             \x20               handle = \"XML_Parser\", handle_role = \"borrows\",\n\
+             \x20           }},\n\
+             \x20       }},\n\
              \x20   }});\n\
              \x20   graph.install(app);\n\
              \x20   return;\n\
@@ -232,7 +203,6 @@ fn stage(fixture: &Path, library: &Path, include: &Path) -> (PathBuf, Vec<PathBu
         ),
     )
     .expect("write build.fol");
-    std::fs::write(root.join("interop/xp.toml"), OVERLAY).expect("write the overlay");
     // `<a><!--hello from expat--></a>`, as the bytes `XML_Parse` takes.
     let document = b"<a x=\"1\" y=\"2\"><!--hello from expat--><b/></a>"
         .iter()
@@ -285,37 +255,22 @@ fn expat_hands_a_kept_handler_the_comment_text() {
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_expat");
     std::fs::create_dir_all(fixture.path()).expect("fixture root");
-    let (root, dependencies) = stage(fixture.path(), &library, &include);
+    let (root, _dependencies) = stage(fixture.path(), &library, &include);
 
-    let mut bind = vec![
-        "tool",
-        "bind",
-        "c",
-        "--alias",
-        "xp",
-        "--target",
-        "x86_64-unknown-linux-gnu",
-        "--header",
-        "native/expat.h",
-        "--provider",
-        "native/libexpat.so",
-        "--provider-kind",
-        "shared",
-        "--annotations",
-        "interop/xp.toml",
-        "--out",
-        "interop/xp.folabi.json",
-        "--host-system-headers",
-    ];
-    let listed: Vec<String> = dependencies
-        .iter()
-        .map(|path| path.display().to_string())
-        .collect();
-    for path in &listed {
-        bind.push("--provider-dependency");
-        bind.push(path);
-    }
-    let (ok, output) = run_folc(&root, &compiler, &temp, &bind);
+    let (ok, output) = run_folc(
+        &root,
+        &compiler,
+        &temp,
+        &[
+            "tool",
+            "bind",
+            "c",
+            "--alias",
+            "xp",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+        ],
+    );
     assert!(ok, "binding real expat should succeed:\n{output}");
     assert!(
         output.contains("bound 6 routine(s)"),

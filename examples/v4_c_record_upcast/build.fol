@@ -12,13 +12,16 @@ pro[] build(): non = {
     });
     var header = graph.file_from_root("native/shape.h");
     var provider = graph.file_from_root("native/libshape.a");
-    var overlay = graph.file_from_root("interop/shape.toml");
     app.add_c_import({
         alias = "shape",
         header = header,
         provider = provider,
         provider_kind = "static",
-        annotations = overlay,
+        default_error = "infallible",
+        routines = {
+            square_init = {},
+            shape_area = { upcast = { "shape" }, upcast_from = { "square_t" } },
+        },
     });
     graph.install(app);
     graph.add_run(app);

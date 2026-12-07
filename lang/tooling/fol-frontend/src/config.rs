@@ -30,6 +30,8 @@ pub struct FrontendConfig {
     pub refresh_fetch: bool,
     /// Ignore cached proof verdicts (`--recheck`).
     pub proof_recheck: bool,
+    /// Refuse to re-run PARC/LINC/GERC when `.fol/abi/` is missing or stale (`--frozen-abi`).
+    pub frozen_abi: bool,
 }
 
 impl Default for FrontendConfig {
@@ -56,6 +58,7 @@ impl Default for FrontendConfig {
             offline_fetch: false,
             refresh_fetch: false,
             proof_recheck: false,
+            frozen_abi: false,
         }
     }
 }
@@ -116,6 +119,9 @@ impl FrontendConfig {
             .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
         config.locked_fetch = std::env::var_os("FOL_LOCKED")
+            .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
+            .unwrap_or(false);
+        config.frozen_abi = std::env::var_os("FOL_FROZEN_ABI")
             .map(|value| value == "1" || value.eq_ignore_ascii_case("true"))
             .unwrap_or(false);
         config.offline_fetch = std::env::var_os("FOL_OFFLINE")

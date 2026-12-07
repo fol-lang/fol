@@ -472,4 +472,49 @@ mod tests {
     fn registry_validation_accepts_the_canonical_registry() {
         assert!(validate_intrinsic_registry(intrinsic_registry()).is_ok());
     }
+
+    #[test]
+    fn unix_systems_intrinsics_stay_stable_and_hosted() {
+        let samples = [
+            ("temp_file_in", 266, 2),
+            ("fd_poll", 267, 3),
+            ("epoll_open", 274, 0),
+            ("epoll_wait", 276, 3),
+            ("signalfd_open", 277, 1),
+            ("timerfd_arm", 280, 3),
+            ("eventfd_signal", 283, 2),
+            ("unix_connect", 285, 2),
+            ("unix_send_fds", 289, 3),
+            ("unix_recv_fds", 290, 3),
+            ("memfd_create", 292, 2),
+            ("mmap_open", 295, 5),
+            ("mmap_fill_rect_u32", 304, 7),
+            ("mmap_blit_alpha", 305, 9),
+            ("pty_open", 306, 4),
+            ("pty_spawn", 307, 5),
+            ("pty_resize", 308, 5),
+            ("file_stat", 314, 2),
+            ("inotify_open", 329, 0),
+            ("inotify_read", 332, 1),
+            ("child_spawn_ex", 339, 6),
+            ("child_wait_info", 340, 2),
+            ("sock_set_opt", 343, 3),
+            ("sys_uname", 345, 0),
+            ("process_set_pdeathsig", 352, 1),
+        ];
+        for (name, id, arity) in samples {
+            let entry = intrinsic_by_canonical_name(name)
+                .unwrap_or_else(|| panic!("unix intrinsic '{name}' should exist"));
+            assert_eq!(entry.id, IntrinsicId::new(id));
+            assert_eq!(entry.category, IntrinsicCategory::Host);
+            assert_eq!(entry.surface, IntrinsicSurface::DotRootCall);
+            assert_eq!(entry.arity, IntrinsicArity::Exactly(arity));
+            assert_eq!(entry.lowering_mode, IntrinsicLoweringMode::RuntimeHook);
+            assert_eq!(
+                backend_role_for_intrinsic(entry.id),
+                Some(IntrinsicBackendRole::RuntimeHook)
+            );
+            assert!(intrinsic_effect(entry).is_some());
+        }
+    }
 }

@@ -2,15 +2,15 @@
 //
 // `struct widget` is declared but never defined in the header, so C's own type
 // system says only "an address". Which routine creates one, which may borrow
-// it, and which releases it are facts C cannot state, so they come from the
-// annotation overlay in `interop/widget.toml`:
+// it, and which releases it are facts C cannot state, so they are declared
+// inline on `add_c_import` in `build.fol`:
 //
-//     [handle.Widget]
-//     destroy = "widget_free"
-//
-//     [routine.widget_new]     handle_role = "produces"
-//     [routine.widget_size]    handle_role = "borrows"
-//     [routine.widget_free]    handle_role = "consumes"
+//     handles = { Widget = { destroy = "widget_free" } }
+//     routines = {
+//         widget_new = { handle = "Widget", handle_role = "produces" },
+//         widget_size = { handle = "Widget", handle_role = "borrows" },
+//         widget_free = { handle = "Widget", handle_role = "consumes" },
+//     }
 //
 // From that, `wid::Widget` is a FOL type claiming `lin`. The compiler then
 // proves what C could not: the handle is released on every path, exactly once,

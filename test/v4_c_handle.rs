@@ -175,16 +175,6 @@ fn bind(root: &Path, compiler: &str, temp: &Path) -> (bool, String) {
             "widget",
             "--target",
             "x86_64-unknown-linux-gnu",
-            "--header",
-            "native/widget.h",
-            "--provider",
-            "native/libwidget.a",
-            "--provider-kind",
-            "static",
-            "--annotations",
-            "interop/widget.toml",
-            "--out",
-            "interop/widget.folabi.json",
         ],
     )
 }
@@ -232,7 +222,7 @@ fn the_manifest_records_the_domain_and_every_role() {
     let (ok, output) = bind(&root, &compiler, &temp);
     assert!(ok, "binding should succeed:\n{output}");
 
-    let manifest = std::fs::read_to_string(root.join("interop/widget.folabi.json"))
+    let manifest = std::fs::read_to_string(root.join(".fol/abi/widget.folabi.json"))
         .expect("the manifest should be written");
     for expected in [
         r#""handle":{"domain":"Widget","role":"produces"}"#,
@@ -414,14 +404,36 @@ const ADDRESS_SOURCE: &str = "#include <stdlib.h>\n#include \"widget.h\"\n\
     \x20   (*w)->magic = 0; free(*w); *w = 0; live_count--;\n\
     }\n\
     int32_t widget_live(void) { return live_count; }\n";
-const ADDRESS_OVERLAY: &str = "version = 1\n\n\
-    [handle.algorithm]\nrecord = \"algorithm\"\n\n\
-    [handle.widget]\ndestroy = \"widget_free\"\n\n\
-    [routine.default_algorithm]\nerror = \"infallible\"\nhandle = \"algorithm\"\nhandle_role = \"produces\"\n\n\
-    [routine.widget_make]\nerror = \"infallible\"\nhandle = \"widget\"\nhandle_role = \"produces\"\nhandle_borrows = [\"alg\"]\n\n\
-    [routine.widget_value]\nerror = \"infallible\"\nhandle = \"widget\"\nhandle_role = \"borrows\"\n\n\
-    [routine.widget_free]\nerror = \"infallible\"\nhandle = \"widget\"\nhandle_role = \"consumes\"\n\n\
-    [routine.widget_live]\nerror = \"infallible\"\n";
+const ADDRESS_BUILD: &str = r#"pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "v4_c_handle_address", version = "0.1.0", description = "handle address", license = "MIT" });
+    build.add_dep({ alias = "std", source = "internal", target = "standard" });
+    var graph = build.graph();
+    var app = graph.add_exe({ name = "v4_c_handle_address", root = "src/main.fol", fol_model = "memo" });
+    var header = graph.file_from_root("native/widget.h");
+    var provider = graph.file_from_root("native/libwidget.a");
+    app.add_c_import({
+        alias = "widget",
+        header = header,
+        provider = provider,
+        provider_kind = "static",
+        default_error = "infallible",
+        handles = {
+            algorithm = { record = "algorithm" },
+            widget = { destroy = "widget_free" },
+        },
+        routines = {
+            default_algorithm = { handle = "algorithm", handle_role = "produces" },
+            widget_make = { handle = "widget", handle_role = "produces", handle_borrows = { "alg" } },
+            widget_value = { handle = "widget", handle_role = "borrows" },
+            widget_free = { handle = "widget", handle_role = "consumes" },
+            widget_live = {},
+        },
+    });
+    graph.install(app);
+    return;
+};
+"#;
 const ADDRESS_PROGRAM: &str = "use std: pkg = {\"std\"};\n\
     use wid: pkg = {\"widget\"};\n\n\
     pro[] main(): int = {\n\
@@ -454,30 +466,13 @@ fn a_getter_handle_needs_no_release_and_a_destroy_can_take_the_address() {
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_c_handle_address");
     let root = fixture.path().join("v4_c_handle_address");
-    for directory in ["native", "interop", "src"] {
+    for directory in ["native", "src"] {
         std::fs::create_dir_all(root.join(directory)).expect("fixture dir");
     }
     std::fs::write(root.join("native/widget.h"), ADDRESS_HEADER).expect("header");
     std::fs::write(root.join("native/widget.c"), ADDRESS_SOURCE).expect("source");
-    std::fs::write(root.join("interop/widget.toml"), ADDRESS_OVERLAY).expect("overlay");
     std::fs::write(root.join("src/main.fol"), ADDRESS_PROGRAM).expect("program");
-    std::fs::write(
-        root.join("build.fol"),
-        "pro[] build(): non = {\n\
-         \x20   var build = .build();\n\
-         \x20   build.meta({ name = \"v4_c_handle_address\", version = \"0.1.0\", description = \"handle address\", license = \"MIT\" });\n\
-         \x20   build.add_dep({ alias = \"std\", source = \"internal\", target = \"standard\" });\n\
-         \x20   var graph = build.graph();\n\
-         \x20   var app = graph.add_exe({ name = \"v4_c_handle_address\", root = \"src/main.fol\", fol_model = \"memo\" });\n\
-         \x20   var header = graph.file_from_root(\"native/widget.h\");\n\
-         \x20   var provider = graph.file_from_root(\"native/libwidget.a\");\n\
-         \x20   var overlay = graph.file_from_root(\"interop/widget.toml\");\n\
-         \x20   app.add_c_import({ alias = \"widget\", header = header, provider = provider, provider_kind = \"static\", annotations = overlay });\n\
-         \x20   graph.install(app);\n\
-         \x20   return;\n\
-         };\n",
-    )
-    .expect("build.fol");
+    std::fs::write(root.join("build.fol"), ADDRESS_BUILD).expect("build.fol");
     build_provider(&root, &compiler);
 
     let (ok, output) = bind(&root, &compiler, &temp);

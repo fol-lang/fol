@@ -91,14 +91,8 @@ pub(crate) fn prepare_h7_interop_for_selection(
         )));
     }
 
-    let compiler = required_normalized_path(
-        config.interop_compiler_override.as_deref(),
-        "FOL_INTEROP_GCC",
-    )?;
-    let temporary_parent = required_normalized_path(
-        config.interop_temporary_parent_override.as_deref(),
-        "FOL_INTEROP_TEMP",
-    )?;
+    let compiler = resolve_interop_compiler(selection.c_imports[0].compiler.as_deref(), config)?;
+    let temporary_parent = resolve_interop_temporary_parent(&selection.package_root, config)?;
     if !normalized_absolute(&selection.package_root) || !normalized_absolute(output_root) {
         return Err(invalid_input(
             "C import package and build roots must be normalized absolute paths",
@@ -119,8 +113,8 @@ pub(crate) fn prepare_h7_interop_for_selection(
         &binding.graph,
         binding.artifact_id,
         &selection.package_root,
-        compiler,
-        temporary_parent,
+        &compiler,
+        &temporary_parent,
         &generated_output_root,
     );
     if let Some(provider) = dependency_provider {
@@ -182,22 +176,98 @@ pub(crate) fn prepare_h7_interop_for_selection(
     }))
 }
 
-fn required_normalized_path<'a>(
-    path: Option<&'a Path>,
-    variable: &'static str,
-) -> FrontendResult<&'a Path> {
-    let path = path.ok_or_else(|| {
+/// Resolves the C compiler for interop: `build.fol` `compiler`, then `FOL_INTEROP_GCC`,
+/// then canonicalized `gcc` or `clang` on `PATH`.
+pub(crate) fn resolve_interop_compiler(
+    declared: Option<&str>,
+    config: &FrontendConfig,
+) -> FrontendResult<PathBuf> {
+    if let Some(raw) = declared {
+        let path = Path::new(raw);
+        if !normalized_absolute(path) {
+            return Err(invalid_input(format!(
+                "C import compiler must be a normalized absolute path, got '{}'",
+                path.display()
+            )));
+        }
+        return path.canonicalize().map_err(|error| {
+            invalid_input(format!(
+                "could not resolve C import compiler '{}': {error}",
+                path.display()
+            ))
+        });
+    }
+    if let Some(path) = config.interop_compiler_override.as_deref() {
+        if !normalized_absolute(path) {
+            return Err(invalid_input(format!(
+                "FOL_INTEROP_GCC must be a normalized absolute path, got '{}'",
+                path.display()
+            )));
+        }
+        return Ok(path.to_path_buf());
+    }
+    if let Some(found) = find_compiler_on_path(&["gcc", "clang"]) {
+        return Ok(found);
+    }
+    Err(invalid_input(
+        "could not locate a C compiler ('gcc' or 'clang') on PATH; install gcc/clang or set FOL_INTEROP_GCC",
+    ))
+}
+
+/// Resolves the interop temporary parent: `FOL_INTEROP_TEMP`, or `<package_root>/.fol/tmp`.
+pub(crate) fn resolve_interop_temporary_parent(
+    package_root: &Path,
+    config: &FrontendConfig,
+) -> FrontendResult<PathBuf> {
+    if let Some(path) = config.interop_temporary_parent_override.as_deref() {
+        if !normalized_absolute(path) {
+            return Err(invalid_input(format!(
+                "FOL_INTEROP_TEMP must be a normalized absolute path, got '{}'",
+                path.display()
+            )));
+        }
+        return Ok(path.to_path_buf());
+    }
+    let canonical_root = package_root.canonicalize().map_err(|error| {
         invalid_input(format!(
-            "certified C imports require explicit {variable} configuration"
+            "failed to resolve package root '{}': {error}",
+            package_root.display()
         ))
     })?;
-    if !normalized_absolute(path) {
-        return Err(invalid_input(format!(
-            "{variable} must be a normalized absolute path, got '{}'",
-            path.display()
-        )));
+    let temp_dir = canonical_root.join(".fol").join("tmp");
+    std::fs::create_dir_all(&temp_dir).map_err(|error| {
+        FrontendError::new(
+            FrontendErrorKind::CommandFailed,
+            format!(
+                "failed to create interop temporary directory '{}': {error}",
+                temp_dir.display()
+            ),
+        )
+    })?;
+    temp_dir.canonicalize().map_err(|error| {
+        FrontendError::new(
+            FrontendErrorKind::CommandFailed,
+            format!(
+                "failed to canonicalize interop temporary directory '{}': {error}",
+                temp_dir.display()
+            ),
+        )
+    })
+}
+
+fn find_compiler_on_path(names: &[&str]) -> Option<PathBuf> {
+    let path_var = std::env::var_os("PATH")?;
+    for name in names {
+        for dir in std::env::split_paths(&path_var) {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                if let Ok(canonical) = candidate.canonicalize() {
+                    return Some(canonical);
+                }
+            }
+        }
     }
-    Ok(path)
+    None
 }
 
 fn normalized_absolute(path: &Path) -> bool {

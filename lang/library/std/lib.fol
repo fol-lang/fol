@@ -19,3 +19,5 @@ use maps: loc = {"maps"};
 use jsondoc: loc = {"jsondoc"};
 use rand: loc = {"rand"};
 use sync: loc = {"sync"};
+use term: loc = {"term"};
+use unix: loc = {"unix"};

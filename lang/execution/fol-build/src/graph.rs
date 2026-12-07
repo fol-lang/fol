@@ -179,8 +179,8 @@ pub struct BuildCImportAttachment {
     /// dependency exports; see `provider_dependency_file`.
     pub provider: String,
     pub provider_kind: BuildCImportProviderKind,
-    /// The versioned annotation overlay, when the import declares one.
-    pub annotations: Option<String>,
+    /// Inline C import contract overlay validated from `build.fol`.
+    pub overlay: Option<fol_abi::AnnotationOverlay>,
     /// The target this provider is for; `None` means every target.
     pub target: Option<String>,
     pub dialect: Option<String>,
@@ -216,7 +216,7 @@ pub struct BuildCImportDeclaration {
     pub header: String,
     pub provider: String,
     pub provider_kind: Option<BuildCImportProviderKind>,
-    pub annotations: Option<String>,
+    pub overlay: Option<fol_abi::AnnotationOverlay>,
     pub target: Option<String>,
     pub dialect: Option<String>,
     pub compiler: Option<String>,
@@ -247,7 +247,7 @@ impl BuildCImportDeclaration {
             provider_kind: self
                 .provider_kind
                 .unwrap_or(BuildCImportProviderKind::Object),
-            annotations: self.annotations,
+            overlay: self.overlay,
             target: self.target,
             dialect: self.dialect,
             compiler: self.compiler,
@@ -1124,7 +1124,7 @@ mod tests {
                 header: "native/widget.h".to_string(),
                 provider: "native/widget.o".to_string(),
                 provider_kind: BuildCImportProviderKind::Object,
-                annotations: None,
+                overlay: None,
                 target: None,
                 dialect: None,
                 compiler: None,

@@ -1038,12 +1038,27 @@ impl CapabilityModel {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::annotation::AnnotationOverlay;
+    use crate::annotation::{AnnotationOverlay, AnnotationOverlayBuilder, RoutineSpec};
     use crate::interface::AbiDirection;
     use crate::types::{AbiEscape, AbiMutability, AbiNullability, AbiOwnership, AbiType};
 
-    fn overlay(text: &str) -> AnnotationOverlay {
-        AnnotationOverlay::parse(text).expect("test overlay should parse")
+    fn single_overlay(symbol: &str, spec: RoutineSpec) -> AnnotationOverlay {
+        let mut builder = AnnotationOverlayBuilder::new();
+        builder.add_routine(symbol, spec).unwrap();
+        builder.build().unwrap()
+    }
+
+    fn status_overlay(out: &str) -> AnnotationOverlay {
+        single_overlay(
+            "div",
+            RoutineSpec {
+                error: Some("status".to_string()),
+                status_ok: Some(vec![0]),
+                status_error: Some(vec![1]),
+                out: Some(out.to_string()),
+                ..RoutineSpec::default()
+            },
+        )
     }
 
     #[test]
@@ -1149,13 +1164,10 @@ mod tests {
         (types, parameters, i32_id)
     }
 
-    const STATUS_OVERLAY: &str = "version = 1\n[routine.div]\nerror = \"status\"\n\
-                                  status_ok = [0]\nstatus_error = [1]\nout = \"result\"\n";
-
     #[test]
     fn a_complete_status_mapping_matches_its_measured_signature() {
         let (types, parameters, result) = status_fixture();
-        let overlay = overlay(STATUS_OVERLAY);
+        let overlay = status_overlay("result");
 
         assert_eq!(
             verify_status_mapping(
@@ -1171,8 +1183,7 @@ mod tests {
     #[test]
     fn a_status_mapping_naming_a_parameter_the_signature_lacks_is_refused() {
         let (types, parameters, result) = status_fixture();
-        let text = STATUS_OVERLAY.replace("\"result\"", "\"answer\"");
-        let overlay = overlay(&text);
+        let overlay = status_overlay("answer");
 
         assert_eq!(
             verify_status_mapping(
@@ -1192,7 +1203,7 @@ mod tests {
     fn a_status_mapping_on_a_routine_that_returns_no_integer_is_refused() {
         let (mut types, parameters, _) = status_fixture();
         let void = types.intern(AbiType::Void);
-        let overlay = overlay(STATUS_OVERLAY);
+        let overlay = status_overlay("result");
 
         let error = verify_status_mapping(
             overlay.routine("div").expect("selected"),
@@ -1221,7 +1232,7 @@ mod tests {
             type_id: const_ptr,
             direction: AbiDirection::Out,
         }];
-        let overlay = overlay(STATUS_OVERLAY);
+        let overlay = status_overlay("result");
 
         assert_eq!(
             verify_status_mapping(
@@ -1240,7 +1251,13 @@ mod tests {
     #[test]
     fn an_infallible_routine_needs_no_status_check() {
         let (types, parameters, result) = status_fixture();
-        let overlay = overlay("version = 1\n[routine.div]\nerror = \"infallible\"\n");
+        let overlay = single_overlay(
+            "div",
+            RoutineSpec {
+                error: Some("infallible".to_string()),
+                ..RoutineSpec::default()
+            },
+        );
 
         assert_eq!(
             verify_status_mapping(
@@ -1255,8 +1272,13 @@ mod tests {
 
     #[test]
     fn a_core_artifact_cannot_reach_an_allocating_import() {
-        let overlay = overlay(
-            "version = 1\n[routine.f]\nerror = \"infallible\"\neffects = [\"allocates\"]\n",
+        let overlay = single_overlay(
+            "f",
+            RoutineSpec {
+                error: Some("infallible".to_string()),
+                effects: vec!["allocates".to_string()],
+                ..RoutineSpec::default()
+            },
         );
         let routine = overlay.routine("f").expect("selected");
 
@@ -1274,8 +1296,14 @@ mod tests {
 
     #[test]
     fn only_std_reaches_a_hosted_import() {
-        let overlay =
-            overlay("version = 1\n[routine.f]\nerror = \"infallible\"\neffects = [\"hosted\"]\n");
+        let overlay = single_overlay(
+            "f",
+            RoutineSpec {
+                error: Some("infallible".to_string()),
+                effects: vec!["hosted".to_string()],
+                ..RoutineSpec::default()
+            },
+        );
         let routine = overlay.routine("f").expect("selected");
 
         for model in [CapabilityModel::Core, CapabilityModel::Memo] {
@@ -1293,7 +1321,13 @@ mod tests {
 
     #[test]
     fn a_declared_core_safe_scalar_call_is_accepted_by_every_model() {
-        let overlay = overlay("version = 1\n[routine.f]\nerror = \"infallible\"\n");
+        let overlay = single_overlay(
+            "f",
+            RoutineSpec {
+                error: Some("infallible".to_string()),
+                ..RoutineSpec::default()
+            },
+        );
         let routine = overlay.routine("f").expect("selected");
 
         for model in [
@@ -1308,7 +1342,7 @@ mod tests {
     #[test]
     fn a_status_call_hides_its_out_parameter_from_fol_callers() {
         let (types, parameters, result) = status_fixture();
-        let overlay = overlay(STATUS_OVERLAY);
+        let overlay = status_overlay("result");
         let annotation = overlay.routine("div").expect("selected");
         verify_status_mapping(annotation, &parameters, result, &types).expect("mapping is valid");
 

@@ -64,17 +64,9 @@ pub struct ImportProvenance {
     /// `object`, `static`, or `shared`.
     pub provider_kind: String,
     /// Exact paths to the provider's own dependencies, each with its digest.
-    ///
-    /// Recorded for the same reason the provider is: a dependency decides what
-    /// code actually runs, so a swapped one has to be visible. Absolute rather
-    /// than package-relative, because these are system artifacts the package
-    /// does not contain -- the compiler path beside them is absolute for the
-    /// same reason.
     pub provider_dependencies: Vec<ProviderDependency>,
-    /// The annotation overlay, package-relative, when there is one.
-    pub annotations: Option<String>,
-    /// Content digest of the annotation overlay, when there is one.
-    pub annotations_digest: Option<String>,
+    /// Canonical SHA-256 digest of the inline C import contract in `build.fol`.
+    pub contract_digest: Option<String>,
     /// The C compiler that measured the layouts.
     pub compiler: String,
     /// Content digest of that compiler.
@@ -154,10 +146,11 @@ impl std::fmt::Display for StaleImportInput {
     }
 }
 
-/// Where a package keeps the checked manifest of its C import `alias`.
+/// Where a package caches the generated ABI manifest for its C import `alias`.
 pub fn import_manifest_path(package_root: &std::path::Path, alias: &str) -> std::path::PathBuf {
     package_root
-        .join("interop")
+        .join(".fol")
+        .join("abi")
         .join(format!("{alias}.folabi.json"))
 }
 
@@ -224,8 +217,8 @@ impl ImportManifest {
             .join(",");
         format!(
             "{{\"interface\":{interface},\"interface_fingerprint\":{},\
-             \"provenance\":{{\"annotations\":{},\"annotations_digest\":{},\
-             \"compiler\":{},\"compiler_digest\":{},\"components\":[{components}],\"defines\":[{}],\
+             \"provenance\":{{\"compiler\":{},\"compiler_digest\":{},\"components\":[{components}],\
+             \"contract_digest\":{},\"defines\":[{}],\
              \"dialect\":{},\"header\":{},\"header_digest\":{},\
              \"include_roots\":[{}],\"includes\":[{includes}],\
              \"provider\":{},\"provider_dependencies\":[{dependencies}],\
@@ -233,10 +226,9 @@ impl ImportManifest {
              \"system_include_roots\":[{}],\"sysroot\":{},\"target\":{}}},\
              \"provenance_fingerprint\":{}}}",
             quoted(&self.interface_fingerprint()),
-            optional(&self.provenance.annotations),
-            optional(&self.provenance.annotations_digest),
             quoted(&self.provenance.compiler),
             quoted(&self.provenance.compiler_digest),
+            optional(&self.provenance.contract_digest),
             list(&self.provenance.defines),
             quoted(&self.provenance.dialect),
             quoted(&self.provenance.header),
@@ -266,8 +258,7 @@ impl ImportManifest {
             self.provenance.provider.as_str(),
             self.provenance.provider_digest.as_str(),
             self.provenance.provider_kind.as_str(),
-            self.provenance.annotations.as_deref().unwrap_or(""),
-            self.provenance.annotations_digest.as_deref().unwrap_or(""),
+            self.provenance.contract_digest.as_deref().unwrap_or(""),
             self.provenance.compiler.as_str(),
             self.provenance.compiler_digest.as_str(),
             self.provenance.target.as_str(),
@@ -281,6 +272,12 @@ impl ImportManifest {
             rendered.push_str(&include.path);
             rendered.push('=');
             rendered.push_str(&include.digest);
+            rendered.push('\n');
+        }
+        for dep in &self.provenance.provider_dependencies {
+            rendered.push_str(&dep.path);
+            rendered.push('=');
+            rendered.push_str(&dep.digest);
             rendered.push('\n');
         }
         // Order is significant for all three: an include root that comes first
@@ -351,8 +348,7 @@ impl ImportManifest {
                 }
                 resolved
             },
-            annotations: optional("annotations")?,
-            annotations_digest: optional("annotations_digest")?,
+            contract_digest: optional("contract_digest")?,
             compiler: provenance_value.string_field("compiler")?.to_string(),
             compiler_digest: provenance_value
                 .string_field("compiler_digest")?
@@ -403,28 +399,18 @@ impl ImportManifest {
         Ok(manifest)
     }
 
-    /// Which recorded input no longer matches what is on disk.
-    ///
-    /// Comparing digests costs two file reads, so ordinary compilation can
-    /// afford it on every build; re-running the C pipeline to compare
-    /// interfaces cannot. This catches the case that actually happens -- the
-    /// header was edited and the manifest was not regenerated -- before the
-    /// stale interface is used to compile a caller.
+    /// Reports the first recorded input whose bytes or contract no longer match.
+    #[allow(clippy::too_many_arguments)]
     pub fn stale_input(
         &self,
         header_digest: &str,
-        annotations_digest: Option<&str>,
+        contract_digest: Option<&str>,
         provider_digest: &str,
         includes: &std::collections::BTreeMap<String, String>,
+        provider_dependencies: &[ProviderDependency],
+        compiler_digest: Option<&str>,
+        target: Option<&str>,
     ) -> Option<StaleImportInput> {
-        // The compiler is deliberately *not* checked here, though its digest is
-        // recorded. The inputs above are package-relative and checked in, so
-        // every machine reads the same bytes; the compiler is an absolute path
-        // into whatever toolchain this machine has. Gating on it would refuse a
-        // manifest bound on one machine and built on another, which is the
-        // normal case for a checked-in manifest. It reaches cache identity
-        // instead, through `provenance_fingerprint`, so a local rebuild after a
-        // compiler change re-measures rather than reusing.
         if self.provenance.header_digest != header_digest {
             return Some(StaleImportInput {
                 alias: self.interface.alias.clone(),
@@ -448,16 +434,40 @@ impl ImportManifest {
                 });
             }
         }
-        if self.provenance.annotations_digest.as_deref() != annotations_digest {
+        if self.provenance.provider_dependencies != provider_dependencies {
             return Some(StaleImportInput {
                 alias: self.interface.alias.clone(),
-                input: "annotation overlay",
-                path: self
-                    .provenance
-                    .annotations
-                    .clone()
-                    .unwrap_or_else(|| "<none>".to_string()),
+                input: "provider dependency",
+                path: provider_dependencies
+                    .first()
+                    .map(|dep| dep.path.clone())
+                    .unwrap_or_else(|| self.provenance.provider.clone()),
             });
+        }
+        if self.provenance.contract_digest.as_deref() != contract_digest {
+            return Some(StaleImportInput {
+                alias: self.interface.alias.clone(),
+                input: "build.fol contract",
+                path: "build.fol".to_string(),
+            });
+        }
+        if let Some(expected_compiler) = compiler_digest {
+            if self.provenance.compiler_digest != expected_compiler {
+                return Some(StaleImportInput {
+                    alias: self.interface.alias.clone(),
+                    input: "compiler",
+                    path: self.provenance.compiler.clone(),
+                });
+            }
+        }
+        if let Some(expected_target) = target {
+            if self.provenance.target != expected_target {
+                return Some(StaleImportInput {
+                    alias: self.interface.alias.clone(),
+                    input: "target",
+                    path: expected_target.to_string(),
+                });
+            }
         }
         None
     }
@@ -1935,8 +1945,7 @@ mod tests {
                 provider_digest: digest(b"!<arch>\n"),
                 provider_dependencies: Vec::new(),
                 provider_kind: "static".to_string(),
-                annotations: Some("interop/c_math.toml".to_string()),
-                annotations_digest: Some(digest(b"[routine.c_math_add_one]\n")),
+                contract_digest: Some(digest(b"{\"routines\":[]}")),
                 compiler: "/usr/bin/gcc".to_string(),
                 compiler_digest: "0f1e2d3c4b5a6978".to_string(),
                 includes: Vec::new(),
@@ -2398,5 +2407,71 @@ mod tests {
             },
         );
         assert!(ImportManifest::parse(&manifest.canonical_json()).is_ok());
+    }
+
+    #[test]
+    fn manifest_path_lives_under_dot_fol_abi_and_stale_input_tracks_contract_compiler_and_target() {
+        let root = std::path::Path::new("/tmp/pkg");
+        assert_eq!(
+            import_manifest_path(root, "win"),
+            root.join(".fol").join("abi").join("win.folabi.json")
+        );
+
+        let manifest = scalar_manifest();
+        let empty = std::collections::BTreeMap::new();
+        assert_eq!(
+            manifest.stale_input(
+                &manifest.provenance.header_digest,
+                manifest.provenance.contract_digest.as_deref(),
+                &manifest.provenance.provider_digest,
+                &empty,
+                &[],
+                Some(&manifest.provenance.compiler_digest),
+                Some(&manifest.provenance.target),
+            ),
+            None
+        );
+        assert_eq!(
+            manifest
+                .stale_input(
+                    &manifest.provenance.header_digest,
+                    Some("changed-contract"),
+                    &manifest.provenance.provider_digest,
+                    &empty,
+                    &[],
+                    Some(&manifest.provenance.compiler_digest),
+                    Some(&manifest.provenance.target),
+                )
+                .map(|s| s.input),
+            Some("build.fol contract")
+        );
+        assert_eq!(
+            manifest
+                .stale_input(
+                    &manifest.provenance.header_digest,
+                    manifest.provenance.contract_digest.as_deref(),
+                    &manifest.provenance.provider_digest,
+                    &empty,
+                    &[],
+                    Some("other-compiler"),
+                    Some(&manifest.provenance.target),
+                )
+                .map(|s| s.input),
+            Some("compiler")
+        );
+        assert_eq!(
+            manifest
+                .stale_input(
+                    &manifest.provenance.header_digest,
+                    manifest.provenance.contract_digest.as_deref(),
+                    &manifest.provenance.provider_digest,
+                    &empty,
+                    &[],
+                    Some(&manifest.provenance.compiler_digest),
+                    Some("x86_64-unknown-linux-musl"),
+                )
+                .map(|s| s.input),
+            Some("target")
+        );
     }
 }

@@ -1,6 +1,7 @@
 // Filesystem reads.
 
 use vecs: loc = {"../vecs"};
+use path: loc = {"../path"};
 
 pro[exp] dir_list(path: str): str = {
     return .dir_list(path);
@@ -155,22 +156,53 @@ pro[exp] temp_path(prefix: str): str = {
     return .temp_file(prefix);
 };
 
-// Write a file so a reader never sees a half-written one: write a temp file,
-// then rename it over the target. Rename is atomic within a filesystem, which
-// is why the temp file has to be made in the same directory as the target
-// rather than in the temp directory.
-pro[exp] write_atomic(path: str, contents: str): int = {
-    var scratch: str = .temp_file("fol-atomic-");
+pro[exp] temp_path_in(dir: str, prefix: str): str = {
+    return .temp_file_in(dir, prefix);
+};
+
+pro[exp] write_atomic(target: str, contents: str): int = {
+    var parent_dir: str = path::parent(target);
+    var[mut] dir: str = parent_dir;
+    if (.len(dir) == 0) {
+        dir = ".";
+    } else {
+    };
+    var scratch: str = .temp_file_in(dir, "fol-atomic-");
     if (.len(scratch) == 0) {
         return 0 - 1;
     } else {
     };
-    if (.write_file(scratch, contents) != 0) {
-        var discarded: int = .remove_file(scratch);
+    var handle: int = open_write(scratch);
+    if (handle < 0) {
+        var ignored_open: int = .remove_file(scratch);
         return 0 - 1;
     } else {
     };
-    return .rename_file(scratch, path);
+    var bytes: vec[int] = .str_bytes(contents);
+    var written: int = write_chunk(handle, bytes);
+    if (written != .len(bytes)) {
+        var ignored_close: int = close(handle);
+        var ignored_write: int = .remove_file(scratch);
+        return 0 - 1;
+    } else {
+    };
+    if (sync(handle) != 0) {
+        var ignored_sync_close: int = close(handle);
+        var ignored_sync_rm: int = .remove_file(scratch);
+        return 0 - 1;
+    } else {
+    };
+    if (close(handle) != 0) {
+        var ignored_rm: int = .remove_file(scratch);
+        return 0 - 1;
+    } else {
+    };
+    if (.rename_file(scratch, target) != 0) {
+        var ignored_ren: int = .remove_file(scratch);
+        return 0 - 1;
+    } else {
+    };
+    return 0;
 };
 
 pro[exp] make_link(target: str, link: str): int = {
@@ -198,4 +230,188 @@ pro[exp] lock_shared(handle: int): int = {
 
 pro[exp] unlock(handle: int): int = {
     return .file_unlock(handle);
+};
+
+// POSIX file metadata, mode predicates, positional I/O, and inotify watches.
+
+con[exp] S_IFMT: int = 61440;
+con[exp] S_IFIFO: int = 4096;
+con[exp] S_IFCHR: int = 8192;
+con[exp] S_IFDIR: int = 16384;
+con[exp] S_IFBLK: int = 24576;
+con[exp] S_IFREG: int = 32768;
+con[exp] S_IFLNK: int = 40960;
+con[exp] S_IFSOCK: int = 49152;
+
+con[exp] IN_ACCESS: int = 1;
+con[exp] IN_MODIFY: int = 2;
+con[exp] IN_ATTRIB: int = 4;
+con[exp] IN_CLOSE_WRITE: int = 8;
+con[exp] IN_CLOSE_NOWRITE: int = 16;
+con[exp] IN_OPEN: int = 32;
+con[exp] IN_MOVED_FROM: int = 64;
+con[exp] IN_MOVED_TO: int = 128;
+con[exp] IN_CREATE: int = 256;
+con[exp] IN_DELETE: int = 512;
+con[exp] IN_DELETE_SELF: int = 1024;
+con[exp] IN_MOVE_SELF: int = 2048;
+
+typ[exp] Stat: rec = {
+    dev: int,
+    ino: int,
+    mode: int,
+    nlink: int,
+    uid: int,
+    gid: int,
+    rdev: int,
+    size: int,
+    blksize: int,
+    blocks: int,
+    atime_ns: int,
+    mtime_ns: int,
+    ctime_ns: int,
+};
+
+fun[exp] stat_from_vec(raw: vec[int]): Stat = {
+    if (.len(raw) < 13) {
+        return {
+            dev = 0,
+            ino = 0,
+            mode = 0,
+            nlink = 0,
+            uid = 0,
+            gid = 0,
+            rdev = 0,
+            size = 0,
+            blksize = 0,
+            blocks = 0,
+            atime_ns = 0,
+            mtime_ns = 0,
+            ctime_ns = 0,
+        };
+    } else {
+    };
+    return {
+        dev = raw[0],
+        ino = raw[1],
+        mode = raw[2],
+        nlink = raw[3],
+        uid = raw[4],
+        gid = raw[5],
+        rdev = raw[6],
+        size = raw[7],
+        blksize = raw[8],
+        blocks = raw[9],
+        atime_ns = raw[10],
+        mtime_ns = raw[11],
+        ctime_ns = raw[12],
+    };
+};
+
+fun[exp] is_reg(mode: int): bol = {
+    return .bit_and(mode, S_IFMT) == S_IFREG;
+};
+
+fun[exp] is_dir_mode(mode: int): bol = {
+    return .bit_and(mode, S_IFMT) == S_IFDIR;
+};
+
+fun[exp] is_lnk(mode: int): bol = {
+    return .bit_and(mode, S_IFMT) == S_IFLNK;
+};
+
+fun[exp] is_fifo(mode: int): bol = {
+    return .bit_and(mode, S_IFMT) == S_IFIFO;
+};
+
+fun[exp] is_sock(mode: int): bol = {
+    return .bit_and(mode, S_IFMT) == S_IFSOCK;
+};
+
+fun[exp] is_chr(mode: int): bol = {
+    return .bit_and(mode, S_IFMT) == S_IFCHR;
+};
+
+fun[exp] is_blk(mode: int): bol = {
+    return .bit_and(mode, S_IFMT) == S_IFBLK;
+};
+
+pro[exp] stat(target: str): vec[int] = {
+    return .file_stat(target, true);
+};
+
+pro[exp] lstat(target: str): vec[int] = {
+    return .file_stat(target, false);
+};
+
+pro[exp] fstat(handle: int): vec[int] = {
+    return .fd_stat(handle);
+};
+
+pro[exp] chmod(target: str, mode: int): int = {
+    return .file_chmod(target, mode);
+};
+
+pro[exp] fchmod(handle: int, mode: int): int = {
+    return .fd_chmod(handle, mode);
+};
+
+pro[exp] chown(target: str, uid: int, gid: int, follow: bol): int = {
+    return .file_chown(target, uid, gid, follow);
+};
+
+pro[exp] fchown(handle: int, uid: int, gid: int): int = {
+    return .fd_chown(handle, uid, gid);
+};
+
+pro[exp] truncate(target: str, length: int): int = {
+    return .file_truncate(target, length);
+};
+
+pro[exp] ftruncate(handle: int, length: int): int = {
+    return .fd_truncate(handle, length);
+};
+
+pro[exp] hard_link(src: str, dst: str): int = {
+    return .file_hard_link(src, dst);
+};
+
+pro[exp] mkfifo(target: str, mode: int): int = {
+    return .file_mkfifo(target, mode);
+};
+
+pro[exp] utimens(target: str, atime_ns: int, mtime_ns: int): int = {
+    return .file_utimens(target, atime_ns, mtime_ns);
+};
+
+pro[exp] umask(mask: int): int = {
+    return .fs_umask(mask);
+};
+
+pro[exp] statvfs(target: str): vec[int] = {
+    return .fs_statvfs(target);
+};
+
+pro[exp] pread(handle: int, offset: int, count: int): vec[int] = {
+    return .file_pread(handle, offset, count);
+};
+
+pro[exp] pwrite(handle: int, offset: int, bytes: vec[int]): int = {
+    return .file_pwrite(handle, offset, bytes);
+};
+
+pro[exp] inotify_open(): int = {
+    return .inotify_open();
+};
+
+pro[exp] inotify_watch(handle: int, target: str, mask: int): int = {
+    return .inotify_watch(handle, target, mask);
+};
+
+pro[exp] inotify_unwatch(handle: int, wd: int): int = {
+    return .inotify_unwatch(handle, wd);
+};
+
+pro[exp] inotify_read(handle: int): vec[str] = {
+    return .inotify_read(handle);
 };

@@ -14,8 +14,7 @@
 use std::path::{Path, PathBuf};
 
 use fol_abi::{
-    AnnotationError, AnnotationOverlay, CapabilityModel, ImportManifest, ImportProvenance,
-    ImportRejection,
+    AnnotationOverlay, CapabilityModel, ImportManifest, ImportProvenance, ImportRejection,
 };
 
 use crate::{
@@ -41,7 +40,7 @@ pub struct BindCRequest<'a> {
     pub header: &'a Path,
     pub provider: &'a Path,
     pub provider_kind: fol_build::BuildCImportProviderKind,
-    pub annotations: Option<&'a Path>,
+    pub overlay: Option<&'a AnnotationOverlay>,
     pub compiler: &'a Path,
     pub temporary_parent: &'a Path,
     pub model: CapabilityModel,
@@ -83,20 +82,9 @@ pub fn bind_c(request: BindCRequest<'_>) -> Result<ImportManifest, BindCError> {
         });
     }
 
-    // The overlay is read before any external process runs: a typo in it is
-    // cheap to report and should not cost a preprocessor invocation.
-    let overlay = match request.annotations {
-        Some(path) => {
-            let text = std::fs::read_to_string(path).map_err(|source| BindCError::Io {
-                path: path.to_owned(),
-                source,
-            })?;
-            AnnotationOverlay::parse(&text).map_err(|error| BindCError::Annotation {
-                path: path.to_owned(),
-                error,
-            })?
-        }
-        None => AnnotationOverlay::default(),
+    let overlay = match request.overlay {
+        Some(overlay) => overlay,
+        None => return Err(BindCError::EmptySelection),
     };
     if overlay.is_empty() {
         return Err(BindCError::EmptySelection);
@@ -234,7 +222,7 @@ pub fn bind_c(request: BindCRequest<'_>) -> Result<ImportManifest, BindCError> {
         request.target,
         &source,
         &bundle,
-        &overlay,
+        overlay,
         request.model,
     )
     .map_err(BindCError::Rejected)?;
@@ -257,14 +245,7 @@ pub fn bind_c(request: BindCRequest<'_>) -> Result<ImportManifest, BindCError> {
                     })
                 })
                 .collect::<Result<Vec<_>, BindCError>>()?,
-            annotations: request
-                .annotations
-                .and_then(|path| path.canonicalize().ok())
-                .map(|path| relative_to(&package_root, &path)),
-            annotations_digest: match request.annotations {
-                Some(path) => Some(content_digest(path)?),
-                None => None,
-            },
+            contract_digest: Some(overlay.digest()),
             compiler: compiler.display().to_string(),
             compiler_digest: content_digest(&compiler)?,
             includes: package_includes(&package_root, &source)?,
@@ -307,6 +288,41 @@ fn relative_to(root: &Path, path: &Path) -> String {
         .replace('\\', "/")
 }
 
+/// Atomically writes a bound import manifest to `.fol/abi/<alias>.folabi.json`.
+pub fn write_import_manifest_atomic(
+    path: &Path,
+    manifest: &ImportManifest,
+) -> Result<(), BindCError> {
+    let parent = path.parent().unwrap_or_else(|| Path::new("."));
+    std::fs::create_dir_all(parent).map_err(|source| BindCError::Io {
+        path: parent.to_owned(),
+        source,
+    })?;
+    let file_name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("manifest.folabi.json");
+    let pid = std::process::id();
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let tmp = parent.join(format!(".{file_name}.{pid}.{nanos}.tmp"));
+    let mut rendered = manifest.canonical_json();
+    rendered.push('\n');
+    std::fs::write(&tmp, rendered.as_bytes()).map_err(|source| BindCError::Io {
+        path: tmp.clone(),
+        source,
+    })?;
+    std::fs::rename(&tmp, path).map_err(|source| {
+        let _ = std::fs::remove_file(&tmp);
+        BindCError::Io {
+            path: path.to_owned(),
+            source,
+        }
+    })
+}
+
 fn canonical_directory(path: &Path) -> Result<PathBuf, BindCError> {
     let canonical = path.canonicalize().map_err(|source| BindCError::Io {
         path: path.to_owned(),
@@ -341,10 +357,6 @@ pub enum BindCError {
     },
     NotADirectory(PathBuf),
     NotAFile(PathBuf),
-    Annotation {
-        path: PathBuf,
-        error: AnnotationError,
-    },
     EmptySelection,
     /// The import declares library search paths the certified analysis profile
     /// cannot use.
@@ -488,13 +500,10 @@ impl std::fmt::Display for BindCError {
             Self::Io { path, source } => write!(f, "could not read {}: {source}", path.display()),
             Self::NotADirectory(path) => write!(f, "{} is not a directory", path.display()),
             Self::NotAFile(path) => write!(f, "{} is not a file", path.display()),
-            Self::Annotation { path, error } => {
-                write!(f, "{}: {error}", path.display())
-            }
             Self::EmptySelection => write!(
                 f,
-                "the annotation overlay selects no routines, so the import would define nothing; \
-                 add a [routine.<symbol>] table for each declaration FOL should call"
+                "the C import contract selects no routines, so the import would define nothing; \
+                 add entries under `routines = {{ ... }}` in build.fol"
             ),
             Self::LibrarySearchPathsUnsupported { first } => write!(
                 f,

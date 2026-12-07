@@ -301,7 +301,12 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
         .artifact(request.artifact)
         .ok_or(H7InteropError::UnknownArtifact(request.artifact))?;
     let cortex_m = is_cortex_m_static_import_artifact(artifact);
-    if !cortex_m && artifact.kind != BuildArtifactKind::Executable {
+    if !cortex_m
+        && !matches!(
+            artifact.kind,
+            BuildArtifactKind::Executable | BuildArtifactKind::Test
+        )
+    {
         return Err(H7InteropError::UnsupportedArtifactKind(artifact.kind));
     }
     let certified_triple = if cortex_m {
@@ -335,30 +340,11 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
             || !c_import.library_paths.is_empty()
             || c_import.sysroot.is_some()
             || c_import.system_headers.is_some()
-            || c_import.annotations.is_none())
+            || c_import.overlay.is_none())
     {
         return Err(H7InteropError::CortexMProviderPolicy);
     }
-    // Read the overlay before any external process runs: a typo in it is cheap
-    // to report and should not cost a preprocessor invocation.
-    let overlay = match c_import.annotations.as_deref() {
-        Some(relative) => {
-            let path = std::path::Path::new(request.package_root).join(relative);
-            let text = std::fs::read_to_string(&path).map_err(|error| {
-                H7InteropError::AnnotationUnreadable {
-                    path: path.clone(),
-                    detail: error.to_string(),
-                }
-            })?;
-            Some(fol_abi::AnnotationOverlay::parse(&text).map_err(|error| {
-                H7InteropError::AnnotationUnreadable {
-                    path,
-                    detail: error.to_string(),
-                }
-            })?)
-        }
-        None => None,
-    };
+    let overlay = c_import.overlay.clone();
     if request
         .graph
         .artifact_inputs_for(request.artifact)
@@ -902,10 +888,6 @@ pub enum H7InteropError {
     FingerprintMismatch(&'static str),
     UnexpectedLinkPlan,
     MissingAnchor,
-    AnnotationUnreadable {
-        path: PathBuf,
-        detail: String,
-    },
     /// Selected declarations that cannot become callable FOL routines.
     ImportRejected(Vec<fol_abi::ImportRejection>),
     Adapter(crate::adapter::AdapterError),
@@ -1001,9 +983,6 @@ impl std::fmt::Display for H7InteropError {
             ),
             Self::MissingAnchor => {
                 formatter.write_str("H7 interop materialization omitted its mandatory anchor")
-            }
-            Self::AnnotationUnreadable { path, detail } => {
-                write!(formatter, "{}: {detail}", path.display())
             }
             Self::ImportRejected(rejections) => {
                 writeln!(

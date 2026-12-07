@@ -2275,6 +2275,441 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
         IntrinsicLoweringMode::RuntimeHook, "find a substring at or after a UTF-8 byte boundary",
     ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(266), "temp_file_in", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "create an exclusive temporary file inside a directory",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(267), "fd_poll", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "poll unified file descriptor handles for readiness events",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(268), "fd_set_nonblock", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "toggle O_NONBLOCK on a unified file descriptor handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(269), "fd_read", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "read raw bytes from a unified file descriptor handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(270), "fd_write", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "write raw bytes to a unified file descriptor handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(271), "fd_close", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "close a unified file descriptor handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(272), "fd_dup", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "duplicate a unified file descriptor handle with CLOEXEC",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(273), "fd_dup2", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "duplicate a handle onto a specific OS descriptor number",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(274), "epoll_open", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(0),
+        IntrinsicLoweringMode::RuntimeHook, "create an epoll instance handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(275), "epoll_ctl", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(4),
+        IntrinsicLoweringMode::RuntimeHook, "add, modify, or delete a descriptor in an epoll set",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(276), "epoll_wait", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "wait for ready descriptors on an epoll instance",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(277), "signalfd_open", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "block signals and open a nonblocking signalfd handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(278), "signalfd_read", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "read one queued signal record from a signalfd handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(279), "timerfd_open", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "create a nonblocking timerfd handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(280), "timerfd_arm", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "arm or disarm a timerfd handle in milliseconds",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(281), "timerfd_read", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "read expiration count from a timerfd handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(282), "eventfd_open", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "create a nonblocking eventfd handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(283), "eventfd_signal", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "increment an eventfd counter",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(284), "eventfd_read", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "read and reset an eventfd counter",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(285), "unix_connect", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "connect an AF_UNIX socket to a filesystem or abstract path",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(286), "unix_listen", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "bind and listen on an AF_UNIX socket",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(287), "unix_accept", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "accept a client connection on an AF_UNIX listener",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(288), "unix_socketpair", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "create a connected pair of AF_UNIX sockets",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(289), "unix_send_fds", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "send bytes and file descriptors over an AF_UNIX socket",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(290), "unix_recv_fds", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "receive bytes and file descriptors over an AF_UNIX socket",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(291), "unix_peer_cred", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "query peer pid, uid, and gid on an AF_UNIX socket",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(292), "memfd_create", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "create an anonymous memory-backed file descriptor",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(293), "shm_open", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "open or create a POSIX shared-memory object",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(294), "shm_unlink", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "unlink a POSIX shared-memory object name",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(295), "mmap_open", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(5),
+        IntrinsicLoweringMode::RuntimeHook, "map a file or shared memory descriptor into address space",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(296), "mmap_close", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "unmap and release a memory mapping handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(297), "mmap_len", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "query mapped byte length of a mapping handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(298), "mmap_sync", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "flush a memory mapping to backing storage",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(299), "mmap_read_bytes", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "read a checked byte slice from a memory mapping",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(300), "mmap_write_bytes", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "write a checked byte slice into a memory mapping",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(301), "mmap_read_u32", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "read a native u32 word from a memory mapping",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(302), "mmap_write_u32", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "write a native u32 word into a memory mapping",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(303), "mmap_fill_u32", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(4),
+        IntrinsicLoweringMode::RuntimeHook, "fill a contiguous run of u32 words in a mapping",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(304), "mmap_fill_rect_u32", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(7),
+        IntrinsicLoweringMode::RuntimeHook, "fill a 2D pixel rectangle in a u32 framebuffer mapping",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(305), "mmap_blit_alpha", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(9),
+        IntrinsicLoweringMode::RuntimeHook, "alpha-blend an 8-bit coverage mask into a u32 mapping",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(306), "pty_open", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(4),
+        IntrinsicLoweringMode::RuntimeHook, "open a pseudoterminal master and slave handle pair",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(307), "pty_spawn", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(5),
+        IntrinsicLoweringMode::RuntimeHook, "spawn a child process attached to a PTY slave session",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(308), "pty_resize", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(5),
+        IntrinsicLoweringMode::RuntimeHook, "update PTY window dimensions and deliver SIGWINCH",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(309), "tty_isatty", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "test whether a descriptor handle refers to a TTY",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(310), "tty_name", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "return the device path name of a TTY handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(311), "tty_size", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "query columns, rows, and pixel size of a TTY handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(312), "tty_getattr", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "read termios flag vector from a TTY handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(313), "tty_setattr", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "apply termios flag vector to a TTY handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(314), "file_stat", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "read POSIX stat metadata for a filesystem path",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(315), "fd_stat", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "read POSIX stat metadata for an open descriptor handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(316), "file_chmod", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "change mode bits on a filesystem path",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(317), "fd_chmod", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "change mode bits on an open descriptor handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(318), "file_chown", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(4),
+        IntrinsicLoweringMode::RuntimeHook, "change owner uid and gid on a filesystem path",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(319), "fd_chown", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "change owner uid and gid on an open descriptor handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(320), "file_truncate", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "resize a file by path to a specified byte length",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(321), "fd_truncate", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "resize an open file handle to a specified byte length",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(322), "file_hard_link", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "create a hard link to an existing filesystem path",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(323), "file_mkfifo", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "create a named pipe FIFO at a filesystem path",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(324), "file_utimens", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "set nanosecond access and modification timestamps",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(325), "fs_umask", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "set the process file creation mask and return the prior one",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(326), "fs_statvfs", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "query mounted filesystem capacity and block statistics",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(327), "file_pread", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "read bytes at a fixed offset without moving the cursor",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(328), "file_pwrite", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "write bytes at a fixed offset without moving the cursor",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(329), "inotify_open", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(0),
+        IntrinsicLoweringMode::RuntimeHook, "create a nonblocking inotify instance handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(330), "inotify_watch", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "add a filesystem watch descriptor to an inotify handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(331), "inotify_unwatch", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "remove a watch descriptor from an inotify handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(332), "inotify_read", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "drain pending events from an inotify handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(333), "process_ppid", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(0),
+        IntrinsicLoweringMode::RuntimeHook, "return the parent process identifier",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(334), "process_ids", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(0),
+        IntrinsicLoweringMode::RuntimeHook, "return uid, euid, gid, and egid of the process",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(335), "process_getpgid", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "query the process group identifier of a process",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(336), "process_setpgid", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "set the process group identifier of a process",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(337), "process_setsid", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(0),
+        IntrinsicLoweringMode::RuntimeHook, "start a new session and return its session identifier",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(338), "kill_pid", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "send a POSIX signal to a process or process group",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(339), "child_spawn_ex", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(6),
+        IntrinsicLoweringMode::RuntimeHook, "spawn a child process with stdio, cwd, env, and flags",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(340), "child_wait_info", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "query or wait for structured exit and signal status",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(341), "tty_getpgrp", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "query the foreground process group of a TTY handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(342), "tty_setpgrp", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "set the foreground process group of a TTY handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(343), "sock_set_opt", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "set a typed integer socket option on a socket handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(344), "sock_get_opt", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "get a typed integer socket option from a socket handle",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(345), "sys_uname", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(0),
+        IntrinsicLoweringMode::RuntimeHook, "query operating system and kernel identification strings",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(346), "sys_hostname", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(0),
+        IntrinsicLoweringMode::RuntimeHook, "query the system hostname string",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(347), "sys_getrlimit", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "query soft and hard resource limits",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(348), "sys_setrlimit", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
+        IntrinsicLoweringMode::RuntimeHook, "update soft and hard resource limits",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(349), "sys_getrusage", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "query CPU time, RSS, and fault resource usage counters",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(350), "sys_conf", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "query POSIX sysconf host configuration values",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(351), "process_set_name", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "set the current thread or process comm name",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(352), "process_set_pdeathsig", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "configure the parent-death signal for this process",
+    ),
 ];
 
 pub fn is_browser_device(entry: &IntrinsicEntry) -> bool {
@@ -2349,7 +2784,7 @@ pub fn backend_role_for_intrinsic(id: IntrinsicId) -> Option<IntrinsicBackendRol
         // 235 = widen: it goes through the hook dispatch but emits an inline
         // cast, because its target width comes from the destination local and
         // no runtime function could know it.
-        8 | 11 | 23 | 24 | 30 | 36..=46 | 49..=54 | 57..=197 | 200..=243 | 261..=265 => {
+        8 | 11 | 23 | 24 | 30 | 36..=46 | 49..=54 | 57..=197 | 200..=243 | 261..=352 => {
             Some(IntrinsicBackendRole::RuntimeHook)
         }
         13 => Some(IntrinsicBackendRole::ControlEffect),

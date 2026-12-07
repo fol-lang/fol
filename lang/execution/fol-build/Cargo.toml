@@ -6,6 +6,7 @@ edition = "2021"
 description = "Build system execution for FOL language"
 
 [dependencies]
+fol-abi = { path = "../../compiler/fol-abi" }
 fol-diagnostics = { path = "../../compiler/fol-diagnostics" }
 fol-lexer = { path = "../../compiler/fol-lexer" }
 fol-parser = { path = "../../compiler/fol-parser" }

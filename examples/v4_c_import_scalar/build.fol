@@ -15,13 +15,21 @@ pro[] build(): non = {
     });
     var header = graph.file_from_root("native/c_math.h");
     var provider = graph.file_from_root("native/libc_math.a");
-    var overlay = graph.file_from_root("interop/c_math.toml");
     app.add_c_import({
         alias = "c_math",
         header = header,
         provider = provider,
         provider_kind = "static",
-        annotations = overlay,
+        routines = {
+            c_math_add_one = { fol_name = "add_one", error = "infallible" },
+            c_math_checked_div = {
+                fol_name = "checked_div",
+                error = "status",
+                status_ok = { 0 },
+                status_error = { 1 },
+                out = "result",
+            },
+        },
     });
     graph.install(app);
     graph.add_run(app);

@@ -12,13 +12,22 @@ pro[] build(): non = {
     });
     var header = graph.file_from_root("native/tick.h");
     var provider = graph.file_from_root("native/libtick.a");
-    var overlay = graph.file_from_root("interop/tick.toml");
     app.add_c_import({
         alias = "tick",
         header = header,
         provider = provider,
         provider_kind = "static",
-        annotations = overlay,
+        default_error = "infallible",
+        routines = {
+            tick_init = {},
+            tick_start = {
+                callback = "cb",
+                callback_context = "keeper",
+                callback_kept_by = "handle",
+            },
+            tick_run = {},
+            tick_stop = { releases_kept = "handle" },
+        },
     });
     graph.install(app);
     graph.add_run(app);

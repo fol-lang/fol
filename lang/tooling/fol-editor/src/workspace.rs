@@ -572,7 +572,6 @@ fn recover_active_fol_model(package_root: &Path, document_path: &Path) -> Active
         .graph
         .c_imports()
         .iter()
-        .filter(|attachment| attachment.annotations.is_some())
         .map(|attachment| attachment.alias.clone())
         .collect::<BTreeSet<_>>()
         .into_iter()

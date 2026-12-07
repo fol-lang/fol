@@ -104,7 +104,6 @@ fn run_folc(root: &Path, compiler: &str, temp: &Path, args: &[&str]) -> (bool, S
 
 const HEADER: &[u8] = b"#include <math.h>\ndouble wave(double x);\n";
 const SOURCE: &[u8] = b"#include \"wave.h\"\ndouble wave(double x){ return cos(x); }\n";
-const OVERLAY: &[u8] = b"version = 1\n\n[routine.wave]\nerror = \"infallible\"\n";
 const PROGRAM: &[u8] = b"use std: pkg = {\"std\"};\n\
     use wave: pkg = {\"wave\"};\n\n\
     pro[] main(): int = {\n\
@@ -130,12 +129,11 @@ fn fol_binds_a_header_that_includes_glibc_math() {
     let fixture = fol_testkit::TempFixture::new("fol_v4_math");
     let root = fixture.path().join("v4_c_math");
     let native = root.join("native");
-    for directory in [&native, &root.join("interop"), &root.join("src")] {
+    for directory in [&native, &root.join("src")] {
         std::fs::create_dir_all(directory).expect("fixture dir");
     }
     std::fs::write(native.join("wave.h"), HEADER).expect("header");
     std::fs::write(native.join("wave.c"), SOURCE).expect("source");
-    std::fs::write(root.join("interop/wave.toml"), OVERLAY).expect("overlay");
     std::fs::write(root.join("src/main.fol"), PROGRAM).expect("program");
 
     let library = native.join("libwave.so");
@@ -175,8 +173,7 @@ fn fol_binds_a_header_that_includes_glibc_math() {
              \x20   var app = graph.add_exe({{ name = \"v4_c_math\", root = \"src/main.fol\", fol_model = \"memo\" }});\n\
              \x20   var header = graph.file_from_root(\"native/wave.h\");\n\
              \x20   var provider = graph.file_from_root(\"native/libwave.so\");\n\
-             \x20   var overlay = graph.file_from_root(\"interop/wave.toml\");\n\
-             \x20   app.add_c_import({{ alias = \"wave\", header = header, provider = provider, provider_kind = \"shared\", annotations = overlay, system_headers = \"host\", provider_dependencies = {{{listed}}} }});\n\
+             \x20   app.add_c_import({{ alias = \"wave\", header = header, provider = provider, provider_kind = \"shared\", system_headers = \"host\", provider_dependencies = {{{listed}}}, default_error = \"infallible\", routines = {{ wave = {{}} }} }});\n\
              \x20   graph.install(app);\n\
              \x20   return;\n\
              }};\n"
@@ -184,31 +181,20 @@ fn fol_binds_a_header_that_includes_glibc_math() {
     )
     .expect("build.fol");
 
-    let mut bind = vec![
-        "tool",
-        "bind",
-        "c",
-        "--alias",
-        "wave",
-        "--target",
-        "x86_64-unknown-linux-gnu",
-        "--header",
-        "native/wave.h",
-        "--provider",
-        "native/libwave.so",
-        "--provider-kind",
-        "shared",
-        "--annotations",
-        "interop/wave.toml",
-        "--out",
-        "interop/wave.folabi.json",
-        "--host-system-headers",
-    ];
-    for path in &dependencies {
-        bind.push("--provider-dependency");
-        bind.push(path);
-    }
-    let (ok, output) = run_folc(&root, &compiler, &temp, &bind);
+    let (ok, output) = run_folc(
+        &root,
+        &compiler,
+        &temp,
+        &[
+            "tool",
+            "bind",
+            "c",
+            "--alias",
+            "wave",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+        ],
+    );
     assert!(ok, "a header including <math.h> should bind:\n{output}");
     assert!(
         output.contains("bound 1 routine"),

@@ -12,13 +12,51 @@ pro[] build(): non = {
     });
     var header = graph.file_from_root("native/sqlite3.h");
     var provider = graph.file_from_root("native/libsqlite3.a");
-    var overlay = graph.file_from_root("interop/sq.toml");
     app.add_c_import({
         alias = "sq",
         header = header,
         provider = provider,
         provider_kind = "static",
-        annotations = overlay,
+        default_error = "infallible",
+        handles = {
+            sqlite3 = { destroy = "sqlite3_close" },
+            sqlite3_stmt = { destroy = "sqlite3_finalize" },
+        },
+        routines = {
+            sqlite3_open = {
+                error = "status",
+                status_ok = { 0 },
+                status_error = { 1 },
+                out = "ppDb",
+                string = { "filename" },
+                handle = "sqlite3",
+                handle_role = "produces",
+            },
+            sqlite3_total_changes = { handle = "sqlite3", handle_role = "borrows" },
+            sqlite3_close = { handle = "sqlite3", handle_role = "consumes" },
+            sqlite3_prepare_v2 = {
+                error = "status",
+                status_ok = { 0 },
+                status_error = { 1 },
+                out = "ppStmt",
+                string = { "zSql" },
+                handle = "sqlite3_stmt",
+                handle_role = "produces",
+                handle_borrows = { "db" },
+                pass_null = { "pzTail" },
+            },
+            sqlite3_step = { handle = "sqlite3_stmt", handle_role = "borrows" },
+            sqlite3_column_int = { handle = "sqlite3_stmt", handle_role = "borrows" },
+            sqlite3_finalize = { handle = "sqlite3_stmt", handle_role = "consumes" },
+            sqlite3_errmsg = { string_result = true, handle = "sqlite3", handle_role = "borrows" },
+            sqlite3_libversion = { string_result = true },
+            sqlite3_progress_handler = {
+                handle_borrows = { "arg0" },
+                callback = "arg2",
+                callback_context = "arg3",
+                callback_kept_by = "arg0",
+            },
+        },
     });
     graph.install(app);
     return;

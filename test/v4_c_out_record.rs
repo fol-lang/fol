@@ -134,12 +134,6 @@ fn build_bind_and_run(example: &str, stem: &str) -> Option<(bool, String)> {
         "the C provider should archive"
     );
 
-    let (header, provider, overlay, manifest) = (
-        format!("native/{stem}.h"),
-        format!("native/lib{stem}.a"),
-        format!("interop/{stem}.toml"),
-        format!("interop/{stem}.folabi.json"),
-    );
     let (ok, output) = run_folc(
         &root,
         &compiler,
@@ -152,16 +146,6 @@ fn build_bind_and_run(example: &str, stem: &str) -> Option<(bool, String)> {
             stem,
             "--target",
             "x86_64-unknown-linux-gnu",
-            "--header",
-            &header,
-            "--provider",
-            &provider,
-            "--provider-kind",
-            "static",
-            "--annotations",
-            &overlay,
-            "--out",
-            &manifest,
         ],
     );
     assert!(ok, "binding '{example}' should succeed:\n{output}");

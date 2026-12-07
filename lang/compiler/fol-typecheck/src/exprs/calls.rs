@@ -619,6 +619,36 @@ const CONTAINER_TYPED_INTRINSICS: &[&str] = &[
     "tcp_try_write_bytes",
     "udp_recv_bytes",
     "udp_send_bytes",
+    "fd_poll",
+    "fd_read",
+    "fd_write",
+    "epoll_wait",
+    "signalfd_open",
+    "signalfd_read",
+    "unix_socketpair",
+    "unix_send_fds",
+    "unix_recv_fds",
+    "unix_peer_cred",
+    "mmap_read_bytes",
+    "mmap_write_bytes",
+    "mmap_blit_alpha",
+    "pty_open",
+    "pty_spawn",
+    "tty_size",
+    "tty_getattr",
+    "tty_setattr",
+    "file_stat",
+    "fd_stat",
+    "fs_statvfs",
+    "file_pread",
+    "file_pwrite",
+    "inotify_read",
+    "process_ids",
+    "child_spawn_ex",
+    "child_wait_info",
+    "sys_uname",
+    "sys_getrlimit",
+    "sys_getrusage",
 ];
 
 /// Fixed (params, result) signature for a terminal/OS runtime hook, or None
@@ -791,6 +821,72 @@ fn terminal_intrinsic_signature(
         )),
         "parse_int" => Some((vec![builtins.str_, builtins.int], builtins.int)),
         "float_to_str" => Some((vec![builtins.float, builtins.int], builtins.str_)),
+        "temp_file_in" | "file_hard_link" => {
+            let ret = if name == "temp_file_in" {
+                builtins.str_
+            } else {
+                builtins.int
+            };
+            Some((vec![builtins.str_, builtins.str_], ret))
+        }
+        "fd_set_nonblock" => Some((vec![builtins.int, builtins.bool_], builtins.int)),
+        "fd_close"
+        | "fd_dup"
+        | "timerfd_read"
+        | "eventfd_open"
+        | "eventfd_read"
+        | "unix_accept"
+        | "mmap_close"
+        | "mmap_len"
+        | "mmap_sync"
+        | "fs_umask"
+        | "process_getpgid"
+        | "tty_getpgrp"
+        | "sys_conf"
+        | "process_set_pdeathsig" => Some((vec![builtins.int], builtins.int)),
+        "fd_dup2" | "eventfd_signal" | "mmap_read_u32" | "fd_chmod" | "fd_truncate"
+        | "inotify_unwatch" | "process_setpgid" | "kill_pid" | "tty_setpgrp" | "sock_get_opt" => {
+            Some((vec![builtins.int, builtins.int], builtins.int))
+        }
+        "epoll_open" | "inotify_open" | "process_ppid" | "process_setsid" => {
+            Some((Vec::new(), builtins.int))
+        }
+        "epoll_ctl" | "mmap_fill_u32" => Some((vec![builtins.int; 4], builtins.int)),
+        "timerfd_open" => Some((vec![builtins.bool_], builtins.int)),
+        "timerfd_arm" | "mmap_write_u32" | "fd_chown" | "sock_set_opt" | "sys_setrlimit" => {
+            Some((vec![builtins.int; 3], builtins.int))
+        }
+        "unix_connect" | "memfd_create" | "file_chmod" | "file_truncate" | "file_mkfifo" => {
+            Some((vec![builtins.str_, builtins.int], builtins.int))
+        }
+        "unix_listen" | "shm_open" | "file_utimens" => Some((
+            vec![builtins.str_, builtins.int, builtins.int],
+            builtins.int,
+        )),
+        "shm_unlink" | "process_set_name" => Some((vec![builtins.str_], builtins.int)),
+        "mmap_open" => Some((
+            vec![
+                builtins.int,
+                builtins.int,
+                builtins.int,
+                builtins.int,
+                builtins.bool_,
+            ],
+            builtins.int,
+        )),
+        "mmap_fill_rect_u32" => Some((vec![builtins.int; 7], builtins.int)),
+        "pty_resize" => Some((vec![builtins.int; 5], builtins.int)),
+        "tty_isatty" => Some((vec![builtins.int], builtins.bool_)),
+        "tty_name" => Some((vec![builtins.int], builtins.str_)),
+        "file_chown" => Some((
+            vec![builtins.str_, builtins.int, builtins.int, builtins.bool_],
+            builtins.int,
+        )),
+        "inotify_watch" => Some((
+            vec![builtins.int, builtins.str_, builtins.int],
+            builtins.int,
+        )),
+        "sys_hostname" => Some((Vec::new(), builtins.str_)),
         _ => None,
     }
 }
@@ -977,6 +1073,31 @@ fn type_terminal_intrinsic(
             "tcp_write_bytes" => (vec![int_, ints], int_),
             "tcp_try_write_bytes" => (vec![int_, ints, int_], int_),
             "udp_send_bytes" => (vec![int_, str_, ints], int_),
+            "fd_poll" => (vec![ints, ints, int_], ints),
+            "fd_read" => (vec![int_, int_], ints),
+            "fd_write" => (vec![int_, ints], int_),
+            "epoll_wait" => (vec![int_, int_, int_], ints),
+            "signalfd_open" => (vec![ints], int_),
+            "signalfd_read" | "unix_socketpair" | "unix_peer_cred" | "tty_size" | "tty_getattr"
+            | "fd_stat" | "sys_getrlimit" => (vec![int_], ints),
+            "sys_getrusage" => (vec![typed.builtin_types().bool_], ints),
+            "unix_send_fds" => (vec![int_, ints, ints], int_),
+            "unix_recv_fds" | "mmap_read_bytes" | "file_pread" => (vec![int_, int_, int_], ints),
+            "mmap_write_bytes" | "file_pwrite" => (vec![int_, int_, ints], int_),
+            "mmap_blit_alpha" => (
+                vec![int_, int_, int_, int_, int_, int_, ints, int_, int_],
+                int_,
+            ),
+            "pty_open" => (vec![int_, int_, int_, int_], ints),
+            "pty_spawn" => (vec![int_, str_, strs, str_, strs], int_),
+            "tty_setattr" => (vec![int_, int_, ints], int_),
+            "file_stat" => (vec![str_, typed.builtin_types().bool_], ints),
+            "fs_statvfs" => (vec![str_], ints),
+            "inotify_read" => (vec![int_], strs),
+            "process_ids" => (Vec::new(), ints),
+            "child_spawn_ex" => (vec![str_, strs, str_, strs, ints, int_], int_),
+            "child_wait_info" => (vec![int_, typed.builtin_types().bool_], ints),
+            "sys_uname" => (Vec::new(), strs),
             other => unreachable!("container-typed intrinsic '{other}' has no signature"),
         }
     } else {

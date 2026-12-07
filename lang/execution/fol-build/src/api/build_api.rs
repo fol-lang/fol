@@ -272,9 +272,6 @@ impl<'a> BuildApi<'a> {
         if crate::graph::dependency_file_reference(&request.provider.relative_path).is_none() {
             validate_c_import_source_path("provider", &request.provider.relative_path)?;
         }
-        if let Some(annotations) = request.annotations.as_ref() {
-            validate_c_import_source_path("annotations", &annotations.relative_path)?;
-        }
         for root in &request.include_roots {
             validate_c_import_source_path("include_roots", root)?;
         }
@@ -286,7 +283,7 @@ impl<'a> BuildApi<'a> {
                     header: request.header.relative_path,
                     provider: request.provider.relative_path,
                     provider_kind: Some(request.provider_kind),
-                    annotations: request.annotations.map(|handle| handle.relative_path),
+                    overlay: request.overlay,
                     target: request.target,
                     dialect: request.dialect,
                     compiler: request.compiler,

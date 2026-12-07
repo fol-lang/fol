@@ -12,13 +12,27 @@ pro[] build(): non = {
     });
     var header = graph.file_from_root("native/relay.h");
     var provider = graph.file_from_root("native/librelay.a");
-    var overlay = graph.file_from_root("interop/relay.toml");
     app.add_c_import({
         alias = "relay",
         header = header,
         provider = provider,
         provider_kind = "static",
-        annotations = overlay,
+        default_error = "infallible",
+        handles = {
+            relay = { destroy = "relay_close", context_setter = "relay_set_user" },
+        },
+        routines = {
+            relay_open = { handle = "relay", handle_role = "produces" },
+            relay_set_user = { handle_borrows = { "r" } },
+            relay_on = {
+                handle_borrows = { "r" },
+                callback = "handler",
+                callback_context = "keeper",
+                callback_kept_by = "r",
+            },
+            relay_signal = { handle_borrows = { "r" } },
+            relay_close = { handle = "relay", handle_role = "consumes" },
+        },
     });
     graph.install(app);
     graph.add_run(app);

@@ -1028,6 +1028,9 @@ fn parse_build_command(
         if token == "--recheck" {
             cursor.advance();
             cmd.recheck = true;
+        } else if token == "--frozen-abi" {
+            cursor.advance();
+            cmd.frozen_abi = true;
         } else if is_flag(token) {
             let token = cursor.advance().unwrap().to_string();
             parse_build_flag(
@@ -1071,7 +1074,10 @@ fn parse_run_command(
         if token == "-h" || token == "--help" {
             return Err(ParseError::help(code_subcommand_usage("run")));
         }
-        if is_flag(token) {
+        if token == "--frozen-abi" {
+            cursor.advance();
+            cmd.frozen_abi = true;
+        } else if is_flag(token) {
             let token = cursor.advance().unwrap().to_string();
             parse_build_flag(
                 &mut cmd.output,
@@ -1132,6 +1138,7 @@ fn parse_test_command(
                 "--release" => cmd.profile.release = true,
                 "--path" => cmd.path = Some(cursor.take_value(&token, "path")?),
                 "--locked" => cmd.locked = true,
+                "--frozen-abi" => cmd.frozen_abi = true,
                 "--step" => cmd.step.step = Some(cursor.take_value(&token, "step")?),
                 "--target" => cmd.options.build_target = Some(cursor.take_value(&token, "target")?),
                 "--optimize" => {
@@ -1178,6 +1185,9 @@ fn parse_check_command(
         if token == "--recheck" {
             cursor.advance();
             cmd.recheck = true;
+        } else if token == "--frozen-abi" {
+            cursor.advance();
+            cmd.frozen_abi = true;
         } else if is_flag(token) {
             let token = cursor.advance().unwrap().to_string();
             parse_build_flag(
@@ -1387,10 +1397,7 @@ fn parse_bind_command(
         )));
     }
 
-    let mut command = BindCCommand {
-        provider_kind: "object".to_string(),
-        ..BindCCommand::default()
-    };
+    let mut command = BindCCommand::default();
     while let Some(token) = cursor.peek() {
         if token == "--help" || token == "-h" {
             return Err(ParseError::help(bind_usage()));
@@ -1400,46 +1407,15 @@ fn parse_bind_command(
         }
         let token = cursor.advance().unwrap().to_string();
         let (key, _) = split_eq(&token);
-        // Valueless, so it is read before a value is demanded.
-        if key == "--host-system-headers" {
-            command.host_system_headers = true;
-            continue;
-        }
         let value = cursor.take_value(&token, key.trim_start_matches("--"))?;
         match key {
-            "--alias" => command.alias = value,
+            "--alias" => command.alias = Some(value),
             "--target" => command.target = Some(value),
-            "--header" => command.header = value,
-            "--provider" => command.provider = value,
-            "--provider-kind" => command.provider_kind = value,
-            "--annotations" => command.annotations = Some(value),
-            "--out" => command.out = value,
-            "--fol-model" => command.fol_model = Some(value),
-            "--include-root" => command.include_roots.push(value),
-            "--system-include-root" => command.system_include_roots.push(value),
-            "--define" => command.defines.push(value),
-            "--sysroot" => command.sysroot = Some(value),
-            "--dialect" => command.dialect = Some(value),
-            "--library-path" => command.library_paths.push(value),
-            "--provider-dependency" => command.provider_dependencies.push(value),
             _ => {
                 return Err(ParseError::invalid(format!(
                     "unknown flag for tool bind c: {key}"
                 )))
             }
-        }
-    }
-
-    for (value, flag) in [
-        (&command.alias, "--alias"),
-        (&command.header, "--header"),
-        (&command.provider, "--provider"),
-        (&command.out, "--out"),
-    ] {
-        if value.is_empty() {
-            return Err(ParseError::missing(format!(
-                "tool bind c requires {flag}; nothing is discovered from the environment"
-            )));
         }
     }
 
@@ -1450,13 +1426,7 @@ fn parse_bind_command(
 }
 
 fn bind_usage() -> String {
-    "Usage: fol tool bind c --alias <NAME> --header <PATH> --provider <PATH> \
-     --out <PATH> [--target <TRIPLE>] [--provider-kind object|static|shared] \
-     [--annotations <PATH>] [--fol-model core|memo|std] \
-     [--include-root <DIR>]... [--system-include-root <DIR>]... [--host-system-headers] \
-     [--define <NAME[=VALUE]>]... [--sysroot <DIR>] [--dialect <STD>] \
-     [--library-path <DIR>]... [--provider-dependency <PATH>]..."
-        .to_string()
+    "Usage: fol tool bind c [--alias <NAME>] [--target <TRIPLE>]".to_string()
 }
 
 fn parse_abi_command(

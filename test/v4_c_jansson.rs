@@ -133,27 +133,6 @@ fn run_folc(root: &Path, compiler: &str, temp: &Path, args: &[&str]) -> (bool, S
     (output.status.success(), text)
 }
 
-const OVERLAY: &str = r#"version = 1
-
-[handle.json_t]
-destroy = "json_delete"
-
-[routine.json_integer]
-error = "infallible"
-handle = "json_t"
-handle_role = "produces"
-
-[routine.json_integer_value]
-error = "infallible"
-handle = "json_t"
-handle_role = "borrows"
-
-[routine.json_delete]
-error = "infallible"
-handle = "json_t"
-handle_role = "consumes"
-"#;
-
 const PROGRAM: &[u8] = b"use std: pkg = {\"std\"};\n\
     use js: pkg = {\"js\"};\n\n\
     pro[] main(): int = {\n\
@@ -183,7 +162,6 @@ fn fol_uses_a_json_value_through_an_opaque_handle() {
     let root = fixture.path().join("v4_c_jansson");
     let native = root.join("native");
     std::fs::create_dir_all(&native).expect("native dir");
-    std::fs::create_dir_all(root.join("interop")).expect("interop dir");
     std::fs::create_dir_all(root.join("src")).expect("src dir");
     for header in ["jansson.h", "jansson_config.h"] {
         let source = include.join(header);
@@ -193,7 +171,6 @@ fn fol_uses_a_json_value_through_an_opaque_handle() {
     }
     std::fs::copy(&library, native.join("libjansson.so")).expect("copy the jansson library");
     let _ = std::os::unix::fs::symlink("libjansson.so", native.join("libjansson.so.4"));
-    std::fs::write(root.join("interop/js.toml"), OVERLAY).expect("overlay");
     std::fs::write(root.join("src/main.fol"), PROGRAM).expect("program");
 
     let dependencies = loader_dependencies(&library);
@@ -213,8 +190,17 @@ fn fol_uses_a_json_value_through_an_opaque_handle() {
              \x20   var app = graph.add_exe({{ name = \"v4_c_jansson\", root = \"src/main.fol\", fol_model = \"memo\" }});\n\
              \x20   var header = graph.file_from_root(\"native/jansson.h\");\n\
              \x20   var provider = graph.file_from_root(\"native/libjansson.so\");\n\
-             \x20   var overlay = graph.file_from_root(\"interop/js.toml\");\n\
-             \x20   app.add_c_import({{ alias = \"js\", header = header, provider = provider, provider_kind = \"shared\", annotations = overlay, system_headers = \"host\", provider_dependencies = {{{listed}}} }});\n\
+             \x20   app.add_c_import({{\n\
+             \x20       alias = \"js\", header = header, provider = provider, provider_kind = \"shared\",\n\
+             \x20       system_headers = \"host\", provider_dependencies = {{{listed}}},\n\
+             \x20       default_error = \"infallible\",\n\
+             \x20       handles = {{ json_t = {{ destroy = \"json_delete\" }} }},\n\
+             \x20       routines = {{\n\
+             \x20           json_integer = {{ handle = \"json_t\", handle_role = \"produces\" }},\n\
+             \x20           json_integer_value = {{ handle = \"json_t\", handle_role = \"borrows\" }},\n\
+             \x20           json_delete = {{ handle = \"json_t\", handle_role = \"consumes\" }},\n\
+             \x20       }},\n\
+             \x20   }});\n\
              \x20   graph.install(app);\n\
              \x20   return;\n\
              }};\n"
@@ -222,35 +208,20 @@ fn fol_uses_a_json_value_through_an_opaque_handle() {
     )
     .expect("build.fol");
 
-    let mut bind = vec![
-        "tool",
-        "bind",
-        "c",
-        "--alias",
-        "js",
-        "--target",
-        "x86_64-unknown-linux-gnu",
-        "--header",
-        "native/jansson.h",
-        "--provider",
-        "native/libjansson.so",
-        "--provider-kind",
-        "shared",
-        "--annotations",
-        "interop/js.toml",
-        "--out",
-        "interop/js.folabi.json",
-        "--host-system-headers",
-    ];
-    let listed: Vec<String> = dependencies
-        .iter()
-        .map(|p| p.display().to_string())
-        .collect();
-    for path in &listed {
-        bind.push("--provider-dependency");
-        bind.push(path);
-    }
-    let (ok, output) = run_folc(&root, &compiler, &temp, &bind);
+    let (ok, output) = run_folc(
+        &root,
+        &compiler,
+        &temp,
+        &[
+            "tool",
+            "bind",
+            "c",
+            "--alias",
+            "js",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+        ],
+    );
     assert!(ok, "binding real jansson should succeed:\n{output}");
     assert!(
         output.contains("bound 3 routine(s)"),

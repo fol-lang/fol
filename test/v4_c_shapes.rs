@@ -1447,11 +1447,117 @@ const CALLS: &[Call] = &[
         prints: &["42"] },
 ];
 
+fn overlay_spec_to_build_fields(spec: &str) -> String {
+    enum Section {
+        Handle,
+        Buffer,
+        Routine,
+    }
+    let mut handles: Vec<(String, Vec<String>)> = Vec::new();
+    let mut buffers: Vec<(String, Vec<String>)> = Vec::new();
+    let mut routines: Vec<(String, Vec<String>)> = Vec::new();
+    let mut current: Option<Section> = None;
+
+    for raw in spec.lines() {
+        let line = raw.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some(rest) = line
+            .strip_prefix("[handle.")
+            .and_then(|s| s.strip_suffix(']'))
+        {
+            handles.push((rest.to_string(), Vec::new()));
+            current = Some(Section::Handle);
+        } else if let Some(rest) = line
+            .strip_prefix("[buffer.")
+            .and_then(|s| s.strip_suffix(']'))
+        {
+            buffers.push((rest.to_string(), Vec::new()));
+            current = Some(Section::Buffer);
+        } else if let Some(rest) = line
+            .strip_prefix("[routine.")
+            .and_then(|s| s.strip_suffix(']'))
+        {
+            routines.push((rest.to_string(), Vec::new()));
+            current = Some(Section::Routine);
+        } else if let Some((key, value)) = line.split_once('=') {
+            let key = key.trim();
+            let value = value.trim().replace('[', "{ ").replace(']', " }");
+            let entry = format!("{key} = {value}");
+            match &current {
+                Some(Section::Handle) => handles.last_mut().expect("handle").1.push(entry),
+                Some(Section::Buffer) => buffers.last_mut().expect("buffer").1.push(entry),
+                Some(Section::Routine) => routines.last_mut().expect("routine").1.push(entry),
+                None => panic!("overlay field outside section: {line}"),
+            }
+        }
+    }
+
+    let format_map = |label: &str, items: &[(String, Vec<String>)]| -> String {
+        if items.is_empty() {
+            return String::new();
+        }
+        let entries = items
+            .iter()
+            .map(|(name, fields)| format!("            {name} = {{ {} }},", fields.join(", ")))
+            .collect::<Vec<_>>()
+            .join("\n");
+        format!("        {label} = {{\n{entries}\n        }},\n")
+    };
+
+    format!(
+        "{}{}{}",
+        format_map("handles", &handles),
+        format_map("buffers", &buffers),
+        format_map("routines", &routines),
+    )
+}
+
+fn write_shape_build_fol(root: &Path, overlay_spec: &str) {
+    let fields = overlay_spec_to_build_fields(overlay_spec);
+    std::fs::write(
+        root.join("build.fol"),
+        format!(
+            r#"pro[] build(): non = {{
+    var build = .build();
+    build.meta({{
+        name = "shape_app", version = "0.1.0",
+        description = "one construct, mounted", license = "MIT",
+    }});
+    build.add_dep({{ alias = "std", source = "internal", target = "standard" }});
+    var graph = build.graph();
+    var app = graph.add_exe({{
+        name = "shape_app", root = "src/main.fol", fol_model = "memo",
+    }});
+    var header = graph.file_from_root("native/probe.h");
+    var provider = graph.file_from_root("native/libprobe.a");
+    app.add_c_import({{
+        alias = "probe",
+        header = header,
+        provider = provider,
+        provider_kind = "static",
+{fields}    }});
+    graph.install(app);
+    return;
+}};
+"#
+        ),
+    )
+    .expect("build.fol writable");
+}
+
 /// Bind one shape and report what happened.
 fn bind_shape(root: &Path, shape: &Shape, compiler: &str, temp: &Path) -> (bool, String) {
     let native = root.join("native");
+    let src = root.join("src");
     std::fs::create_dir_all(&native).expect("native directory");
-    std::fs::create_dir_all(root.join("interop")).expect("interop directory");
+    std::fs::create_dir_all(&src).expect("src directory");
+    if !src.join("main.fol").exists() {
+        std::fs::write(src.join("main.fol"), "pro[] main(): int = { return 0; };\n")
+            .expect("stub main.fol writable");
+    }
+    write_shape_build_fol(root, shape.overlay);
     std::fs::write(
         native.join("probe.h"),
         format!(
@@ -1465,11 +1571,6 @@ fn bind_shape(root: &Path, shape: &Shape, compiler: &str, temp: &Path) -> (bool,
         format!("#include \"probe.h\"\n{}\n", shape.defs),
     )
     .expect("source writable");
-    std::fs::write(
-        root.join("interop/probe.toml"),
-        format!("version = 1\n\n{}", shape.overlay),
-    )
-    .expect("overlay writable");
 
     let object = native.join("probe.o");
     let compiled = Command::new(compiler)
@@ -1506,16 +1607,6 @@ fn bind_shape(root: &Path, shape: &Shape, compiler: &str, temp: &Path) -> (bool,
             "probe",
             "--target",
             "x86_64-unknown-linux-gnu",
-            "--header",
-            "native/probe.h",
-            "--provider",
-            "native/libprobe.a",
-            "--provider-kind",
-            "static",
-            "--annotations",
-            "interop/probe.toml",
-            "--out",
-            "interop/probe.folabi.json",
         ])
         .current_dir(root)
         .env("FOL_INTEROP_GCC", compiler)
@@ -1531,10 +1622,6 @@ fn bind_shape(root: &Path, shape: &Shape, compiler: &str, temp: &Path) -> (bool,
 }
 
 /// Whether a FOL package can mount what the bind produced.
-///
-/// Binding writes a manifest; mounting is where the surface becomes callable
-/// FOL. They are different gates, and four shapes pass the first and fail the
-/// second -- which is invisible unless something builds a package.
 fn mounts(root: &Path, compiler: &str, temp: &Path) -> (bool, String) {
     build_package(
         root,
@@ -1556,40 +1643,11 @@ fn build_package(root: &Path, compiler: &str, temp: &Path, body: &str) -> (bool,
     folc_in(root, compiler, temp, "build")
 }
 
-/// Write the package that imports the bound probe as `prb`, with `main` as its
-/// entry source.
+/// Write `main` as the package's entry source, preserving the `build.fol` that
+/// `bind_shape` wrote.
 fn write_package(root: &Path, main: &str) {
     let src = root.join("src");
     std::fs::create_dir_all(&src).expect("src directory");
-    std::fs::write(
-        root.join("build.fol"),
-        r#"pro[] build(): non = {
-    var build = .build();
-    build.meta({
-        name = "shape_app", version = "0.1.0",
-        description = "one construct, mounted", license = "MIT",
-    });
-    build.add_dep({ alias = "std", source = "internal", target = "standard" });
-    var graph = build.graph();
-    var app = graph.add_exe({
-        name = "shape_app", root = "src/main.fol", fol_model = "memo",
-    });
-    var header = graph.file_from_root("native/probe.h");
-    var provider = graph.file_from_root("native/libprobe.a");
-    var overlay = graph.file_from_root("interop/probe.toml");
-    app.add_c_import({
-        alias = "probe",
-        header = header,
-        provider = provider,
-        provider_kind = "static",
-        annotations = overlay,
-    });
-    graph.install(app);
-    return;
-};
-"#,
-    )
-    .expect("build.fol writable");
     std::fs::write(src.join("main.fol"), main).expect("main.fol writable");
 }
 

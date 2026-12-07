@@ -1,3 +1,11 @@
+con[exp] STDIN: int = 0;
+con[exp] STDOUT: int = 1;
+con[exp] STDERR: int = 2;
+
+con[exp] TCSANOW: int = 0;
+con[exp] TCSADRAIN: int = 1;
+con[exp] TCSAFLUSH: int = 2;
+
 pro[exp] raw_mode(enable: bol): bol = {
     return .raw_mode(enable);
 };
@@ -8,4 +16,50 @@ pro[exp] cols(): int = {
 
 pro[exp] rows(): int = {
     return .term_rows();
+};
+
+pro[exp] pty_open(cols: int, rows: int, xpixel: int, ypixel: int): vec[int] = {
+    return .pty_open(cols, rows, xpixel, ypixel);
+};
+
+pro[exp] pty_spawn(
+    slave: int,
+    program: str,
+    args: vec[str],
+    cwd: str,
+    env: vec[str],
+): int = {
+    return .pty_spawn(slave, program, args, cwd, env);
+};
+
+pro[exp] pty_resize(master: int, cols: int, rows: int, xpixel: int, ypixel: int): int = {
+    return .pty_resize(master, cols, rows, xpixel, ypixel);
+};
+
+pro[exp] isatty(handle: int): bol = {
+    return .tty_isatty(handle);
+};
+
+pro[exp] tty_name(handle: int): str = {
+    return .tty_name(handle);
+};
+
+pro[exp] tty_size(handle: int): vec[int] = {
+    return .tty_size(handle);
+};
+
+pro[exp] getattr(handle: int): vec[int] = {
+    return .tty_getattr(handle);
+};
+
+pro[exp] setattr(handle: int, action: int, attrs: vec[int]): int = {
+    return .tty_setattr(handle, action, attrs);
+};
+
+pro[exp] getpgrp(handle: int): int = {
+    return .tty_getpgrp(handle);
+};
+
+pro[exp] setpgrp(handle: int, pgid: int): int = {
+    return .tty_setpgrp(handle, pgid);
 };

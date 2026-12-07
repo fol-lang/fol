@@ -22,7 +22,7 @@ mod toolchain;
 pub use adapter::{adapter_module_name, render_adapter_module, AdapterError};
 pub use analysis::InteropAnalysisPolicyError;
 pub use anchor::H7InteropAnchorError;
-pub use bind::{bind_c, BindCError, BindCRequest};
+pub use bind::{bind_c, write_import_manifest_atomic, BindCError, BindCRequest};
 pub use interface::project_imported_interface;
 pub use lock::{LOCKED_GERC_REVISION, LOCKED_LINC_REVISION, LOCKED_PARC_REVISION};
 pub use materialization::InteropMaterializationPlanError;

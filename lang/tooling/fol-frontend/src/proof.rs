@@ -135,6 +135,8 @@ fn outcomes(
                 scope.board,
                 scope.browser_wasm,
                 scope.pointer_width,
+                Some(&scope.target),
+                Some(&scope.c_imports),
             )?;
             let mut opts = options(workspace, config, &member.root, lowered.pointer_width());
             opts.recheck |= recheck;
@@ -221,6 +223,8 @@ fn show(
                 scope.board,
                 scope.browser_wasm,
                 scope.pointer_width,
+                Some(&scope.target),
+                Some(&scope.c_imports),
             )?;
             let measures = fol_proof::front::run::measures(&input, &lowered);
             let mut reflector = fol_proof::reflect::Reflector::new(&lowered, measures);

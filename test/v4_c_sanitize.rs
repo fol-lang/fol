@@ -475,8 +475,8 @@ mod import_side {
     /// Copy an importing example, build its provider instrumented, and bind it.
     ///
     /// Every importing example spells its import the same way: `native/<alias>.c`
-    /// archived as `native/lib<alias>.a`, with `native/<alias>.h` and
-    /// `interop/<alias>.toml`.
+    /// archived as `native/lib<alias>.a`, with `native/<alias>.h` and its inline
+    /// contract in `build.fol`.
     fn stage_instrumented_import(
         fixture: &Path,
         example: &str,
@@ -519,10 +519,6 @@ mod import_side {
             .expect("ar should run");
         assert!(archived.success(), "{example}: the provider should archive");
 
-        let header = format!("native/{alias}.h");
-        let provider = format!("native/lib{alias}.a");
-        let overlay = format!("interop/{alias}.toml");
-        let manifest = format!("interop/{alias}.folabi.json");
         let (ok, text) = folc_in(
             root,
             compiler,
@@ -535,16 +531,6 @@ mod import_side {
                 alias,
                 "--target",
                 "x86_64-unknown-linux-gnu",
-                "--header",
-                &header,
-                "--provider",
-                &provider,
-                "--provider-kind",
-                "static",
-                "--annotations",
-                &overlay,
-                "--out",
-                &manifest,
             ],
         );
         assert!(

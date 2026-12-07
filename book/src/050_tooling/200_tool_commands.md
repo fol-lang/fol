@@ -167,6 +167,7 @@ Tooling commands:
 - `fol tool completion <bash|zsh|fish>`
 - `fol tool abi inspect <MANIFEST>`
 - `fol tool abi check --baseline <MANIFEST> --candidate <MANIFEST> [--allow-breaking]`
+- `fol tool bind c [--alias <NAME>] [--target <TRIPLE>]`
 
 Examples:
 

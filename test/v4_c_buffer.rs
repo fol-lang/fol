@@ -182,18 +182,48 @@ fn bind(root: &Path, compiler: &str, temp: &Path) -> (bool, String) {
             "digest",
             "--target",
             "x86_64-unknown-linux-gnu",
-            "--header",
-            "native/digest.h",
-            "--provider",
-            "native/libdigest.a",
-            "--provider-kind",
-            "static",
-            "--annotations",
-            "interop/digest.toml",
-            "--out",
-            "interop/digest.folabi.json",
         ],
     )
+}
+
+fn write_digest_build(
+    root: &Path,
+    provider: &str,
+    provider_kind: &str,
+    buffers_body: &str,
+    routines_body: &str,
+) {
+    let build = format!(
+        r#"pro[] build(): non = {{
+    var build = .build();
+    build.meta({{
+        name = "v4_c_buffer", version = "0.1.0",
+        description = "a C routine taking a buffer as a paired address and length",
+        license = "MIT",
+    }});
+    build.add_dep({{ alias = "std", source = "internal", target = "standard" }});
+    var graph = build.graph();
+    var app = graph.add_exe({{
+        name = "v4_c_buffer", root = "src/main.fol", fol_model = "memo",
+    }});
+    var header = graph.file_from_root("native/digest.h");
+    var provider = graph.file_from_root("{provider}");
+    app.add_c_import({{
+        alias = "digest",
+        header = header,
+        provider = provider,
+        provider_kind = "{provider_kind}",
+        default_error = "infallible",
+        buffers = {{ {buffers_body} }},
+        routines = {{ {routines_body} }},
+    }});
+    graph.install(app);
+    graph.add_run(app);
+    return;
+}};
+"#
+    );
+    std::fs::write(root.join("build.fol"), build).expect("build.fol writable");
 }
 
 /// The length reaches C from the FOL value, and C reads exactly that many.
@@ -276,7 +306,7 @@ fn the_manifest_records_the_pairing_and_the_element() {
     let (ok, output) = bind(&root, &compiler, &temp);
     assert!(ok, "binding should succeed:\n{output}");
 
-    let manifest = std::fs::read_to_string(root.join("interop/digest.folabi.json"))
+    let manifest = std::fs::read_to_string(root.join(".fol/abi/digest.folabi.json"))
         .expect("the manifest should be written");
     assert!(
         manifest.contains(r#""buffer":{"length":"count","parameter":"bytes"}"#),
@@ -313,15 +343,15 @@ fn incoherent_buffer_pairings_are_refused() {
     let fixture = fol_testkit::TempFixture::new("fol_v4_buffer_reject");
     std::fs::create_dir_all(fixture.path()).expect("fixture root");
 
-    for (name, overlay, expected) in [
+    for (name, routine_fields, expected) in [
         (
             "unknown",
-            "buffer = \"nope\"\nbuffer_length = \"count\"",
+            "buffer = \"nope\", buffer_length = \"count\"",
             "names 'nope' as its buffer address, which is not one of its parameters",
         ),
         (
             "self_paired",
-            "buffer = \"bytes\"\nbuffer_length = \"bytes\"",
+            "buffer = \"bytes\", buffer_length = \"bytes\"",
             "names 'bytes' as both its buffer and its length",
         ),
         (
@@ -331,7 +361,7 @@ fn incoherent_buffer_pairings_are_refused() {
         ),
         (
             "writes_const",
-            "buffer = \"bytes\"\nbuffer_length = \"count\"\nwrites = [\"bytes\"]",
+            "buffer = \"bytes\", buffer_length = \"count\", writes = { \"bytes\" }",
             "C declares its pointee const, so the provider cannot write through it",
         ),
     ] {
@@ -340,11 +370,13 @@ fn incoherent_buffer_pairings_are_refused() {
             "v4_c_buffer",
             &compiler,
         );
-        std::fs::write(
-            root.join("interop/digest.toml"),
-            format!("version = 1\n\n[routine.digest_sum]\nerror = \"infallible\"\n{overlay}\n"),
-        )
-        .expect("overlay writable");
+        write_digest_build(
+            &root,
+            "native/libdigest.a",
+            "static",
+            "",
+            &format!("digest_sum = {{ {routine_fields} }}"),
+        );
 
         let (ok, output) = bind(&root, &compiler, &temp);
         assert!(!ok, "{name} should be refused:\n{output}");
@@ -463,34 +495,34 @@ fn incoherent_buffer_domains_are_refused() {
     let fixture = fol_testkit::TempFixture::new("fol_v4_buffer_domain");
     std::fs::create_dir_all(fixture.path()).expect("fixture root");
 
-    const DOMAIN: &str = "version = 1\n\n[buffer.Bytes]\ndestroy = \"digest_release\"\n\n";
-    const PRODUCER: &str = "[routine.digest_take]\nerror = \"infallible\"\n\
-        buffer_domain = \"Bytes\"\nbuffer_role = \"produces\"\nbuffer_length = \"out_len\"\n\n";
-    const CONSUMER: &str = "[routine.digest_release]\nerror = \"infallible\"\n\
-        buffer_domain = \"Bytes\"\nbuffer_role = \"consumes\"\nbuffer_length = \"count\"\n";
+    const DOMAIN: &str = "Bytes = { destroy = \"digest_release\" }";
+    const PRODUCER: &str = "digest_take = { buffer_domain = \"Bytes\", buffer_role = \"produces\", buffer_length = \"out_len\" }";
+    const CONSUMER: &str = "digest_release = { buffer_domain = \"Bytes\", buffer_role = \"consumes\", buffer_length = \"count\" }";
 
-    for (name, overlay, expected) in [
+    for (name, buffers_body, routines_body, expected) in [
         (
             "destroy_unselected",
-            format!("{DOMAIN}{PRODUCER}"),
+            DOMAIN,
+            PRODUCER.to_string(),
             "names destroy 'digest_release', which the overlay does not select",
         ),
         (
             "domain_undeclared",
-            format!("version = 1\n\n{PRODUCER}"),
-            "which no [buffer.Bytes] table declares",
+            "",
+            PRODUCER.to_string(),
+            "uses undeclared buffer domain 'Bytes'",
         ),
         (
             "no_producer",
-            format!("{DOMAIN}{CONSUMER}"),
+            DOMAIN,
+            CONSUMER.to_string(),
             "has 0 producers; exactly one is needed",
         ),
         (
             "owned_and_borrowed",
+            DOMAIN,
             format!(
-                "{DOMAIN}{CONSUMER}\n[routine.digest_take]\nerror = \"infallible\"\n\
-                 buffer_domain = \"Bytes\"\nbuffer_role = \"produces\"\n\
-                 buffer_length = \"out_len\"\nbuffer = \"start\"\n"
+                "{CONSUMER}, digest_take = {{ buffer_domain = \"Bytes\", buffer_role = \"produces\", buffer_length = \"out_len\", buffer = \"start\" }}"
             ),
             "declares both a borrowed buffer and an owned one",
         ),
@@ -500,7 +532,13 @@ fn incoherent_buffer_domains_are_refused() {
             "v4_c_buffer",
             &compiler,
         );
-        std::fs::write(root.join("interop/digest.toml"), overlay).expect("overlay writable");
+        write_digest_build(
+            &root,
+            "native/libdigest.a",
+            "static",
+            buffers_body,
+            &routines_body,
+        );
 
         let (ok, output) = bind(&root, &compiler, &temp);
         assert!(!ok, "{name} should be refused:\n{output}");
@@ -627,13 +665,16 @@ fn a_missing_provider_symbol_names_its_header_line() {
         text.replace("#endif", "uint32_t digest_absent(uint8_t seed);\n\n#endif"),
     )
     .expect("digest.h writable");
-    let overlay = root.join("interop/digest.toml");
-    let text = std::fs::read_to_string(&overlay).expect("overlay readable");
+    let build_file = root.join("build.fol");
+    let text = std::fs::read_to_string(&build_file).expect("build.fol readable");
     std::fs::write(
-        &overlay,
-        format!("{text}\n[routine.digest_absent]\nerror = \"infallible\"\n"),
+        &build_file,
+        text.replace(
+            "            digest_live = {},",
+            "            digest_live = {},\n            digest_absent = {},",
+        ),
     )
-    .expect("overlay writable");
+    .expect("build.fol writable");
 
     let (ok, output) = bind(&root, &compiler, &temp);
     assert!(
@@ -669,31 +710,14 @@ fn each_provider_failure_says_which_one_it_is() {
     std::fs::create_dir_all(fixture.path()).expect("fixture root");
     let root = stage(fixture.path(), "v4_c_buffer", &compiler);
 
+    let base_build = std::fs::read_to_string(root.join("build.fol")).expect("build.fol readable");
     let bind_with = |provider: &str, kind: &str| -> (bool, String) {
-        run_folc(
-            &root,
-            &compiler,
-            &temp,
-            &[
-                "tool",
-                "bind",
-                "c",
-                "--alias",
-                "digest",
-                "--target",
-                "x86_64-unknown-linux-gnu",
-                "--header",
-                "native/digest.h",
-                "--provider",
-                provider,
-                "--provider-kind",
-                kind,
-                "--annotations",
-                "interop/digest.toml",
-                "--out",
-                "interop/digest.folabi.json",
-            ],
-        )
+        let updated = base_build.replace("native/libdigest.a", provider).replace(
+            "provider_kind = \"static\"",
+            &format!("provider_kind = \"{kind}\""),
+        );
+        std::fs::write(root.join("build.fol"), updated).expect("build.fol writable");
+        bind(&root, &compiler, &temp)
     };
 
     // Not there at all: the path the author wrote, and why it could not be read.
@@ -791,16 +815,6 @@ fn fol_text_crosses_as_a_nul_terminated_string() {
             "text",
             "--target",
             "x86_64-unknown-linux-gnu",
-            "--header",
-            "native/text.h",
-            "--provider",
-            "native/libtext.a",
-            "--provider-kind",
-            "static",
-            "--annotations",
-            "interop/text.toml",
-            "--out",
-            "interop/text.folabi.json",
         ],
     );
     assert!(ok, "binding a declared string should succeed:\n{output}");
@@ -841,9 +855,10 @@ fn an_undeclared_char_pointer_is_not_text() {
         .arg(native.join("text.o"))
         .status();
 
-    let overlay = root.join("interop/text.toml");
-    let text = std::fs::read_to_string(&overlay).expect("overlay readable");
-    std::fs::write(&overlay, text.replace("string = [\"s\"]\n", "")).expect("overlay writable");
+    let build_file = root.join("build.fol");
+    let text = std::fs::read_to_string(&build_file).expect("build.fol readable");
+    std::fs::write(&build_file, text.replace(" string = { \"s\" } ", ""))
+        .expect("build.fol writable");
 
     let (ok, output) = run_folc(
         &root,
@@ -857,16 +872,6 @@ fn an_undeclared_char_pointer_is_not_text() {
             "text",
             "--target",
             "x86_64-unknown-linux-gnu",
-            "--header",
-            "native/text.h",
-            "--provider",
-            "native/libtext.a",
-            "--provider-kind",
-            "static",
-            "--annotations",
-            "interop/text.toml",
-            "--out",
-            "interop/text.folabi.json",
         ],
     );
     assert!(ok, "an undeclared pointer still binds:\n{output}");
