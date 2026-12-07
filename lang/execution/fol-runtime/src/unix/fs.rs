@@ -1,4 +1,4 @@
-use std::ffi::CStr;
+use std::ffi::{c_char, CStr};
 use std::io;
 use std::mem::{size_of, zeroed};
 use std::os::fd::{FromRawFd, OwnedFd};
@@ -48,22 +48,27 @@ struct InotifyEvent {
 }
 
 extern "C" {
-    fn chmod(path: *const i8, mode: u32) -> i32;
+    fn chmod(path: *const c_char, mode: u32) -> i32;
     fn fchmod(fd: i32, mode: u32) -> i32;
-    fn chown(path: *const i8, owner: u32, group: u32) -> i32;
-    fn lchown(path: *const i8, owner: u32, group: u32) -> i32;
+    fn chown(path: *const c_char, owner: u32, group: u32) -> i32;
+    fn lchown(path: *const c_char, owner: u32, group: u32) -> i32;
     fn fchown(fd: i32, owner: u32, group: u32) -> i32;
-    fn truncate(path: *const i8, length: i64) -> i32;
+    fn truncate(path: *const c_char, length: i64) -> i32;
     fn ftruncate(fd: i32, length: i64) -> i32;
-    fn link(oldpath: *const i8, newpath: *const i8) -> i32;
-    fn mkfifo(path: *const i8, mode: u32) -> i32;
-    fn utimensat(dirfd: i32, pathname: *const i8, times: *const [Timespec; 2], flags: i32) -> i32;
+    fn link(oldpath: *const c_char, newpath: *const c_char) -> i32;
+    fn mkfifo(path: *const c_char, mode: u32) -> i32;
+    fn utimensat(
+        dirfd: i32,
+        pathname: *const c_char,
+        times: *const [Timespec; 2],
+        flags: i32,
+    ) -> i32;
     fn umask(mask: u32) -> u32;
-    fn statvfs(path: *const i8, buf: *mut StatVfs) -> i32;
+    fn statvfs(path: *const c_char, buf: *mut StatVfs) -> i32;
     fn pread(fd: i32, buf: *mut u8, count: usize, offset: i64) -> isize;
     fn pwrite(fd: i32, buf: *const u8, count: usize, offset: i64) -> isize;
     fn inotify_init1(flags: i32) -> i32;
-    fn inotify_add_watch(fd: i32, pathname: *const i8, mask: u32) -> i32;
+    fn inotify_add_watch(fd: i32, pathname: *const c_char, mask: u32) -> i32;
     fn inotify_rm_watch(fd: i32, wd: i32) -> i32;
     fn read(fd: i32, buf: *mut u8, count: usize) -> isize;
 }
@@ -488,7 +493,7 @@ mod tests {
     use std::mem::size_of;
 
     #[test]
-    fn fs_abi_struct_sizes_match_linux_x86_64() {
+    fn fs_abi_struct_sizes_match_linux_abi() {
         assert_eq!(size_of::<StatVfs>(), 112);
         assert_eq!(size_of::<InotifyEvent>(), 16);
     }

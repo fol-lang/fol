@@ -34,7 +34,8 @@ struct PollFd {
     revents: i16,
 }
 
-#[repr(C, packed)]
+#[cfg_attr(target_arch = "x86_64", repr(C, packed))]
+#[cfg_attr(not(target_arch = "x86_64"), repr(C))]
 #[derive(Clone, Copy)]
 struct EpollEvent {
     events: u32,
@@ -584,7 +585,8 @@ mod tests {
 
     #[test]
     fn poll_and_event_struct_sizes_match_linux_abi() {
-        assert_eq!(std::mem::size_of::<EpollEvent>(), 12);
+        let expected_epoll = if cfg!(target_arch = "x86_64") { 12 } else { 16 };
+        assert_eq!(std::mem::size_of::<EpollEvent>(), expected_epoll);
         assert_eq!(std::mem::size_of::<SignalfdSiginfo>(), 128);
     }
 }

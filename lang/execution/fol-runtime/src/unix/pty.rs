@@ -1,4 +1,4 @@
-use std::ffi::CStr;
+use std::ffi::{c_char, CStr};
 use std::io;
 use std::os::fd::{FromRawFd, OwnedFd};
 use std::os::unix::process::CommandExt;
@@ -47,10 +47,10 @@ extern "C" {
     fn posix_openpt(flags: i32) -> i32;
     fn grantpt(fd: i32) -> i32;
     fn unlockpt(fd: i32) -> i32;
-    fn ptsname_r(fd: i32, buf: *mut i8, buflen: usize) -> i32;
-    fn open(path: *const i8, oflag: i32, ...) -> i32;
+    fn ptsname_r(fd: i32, buf: *mut c_char, buflen: usize) -> i32;
+    fn open(path: *const c_char, oflag: i32, ...) -> i32;
     fn isatty(fd: i32) -> i32;
-    fn ttyname_r(fd: i32, buf: *mut i8, buflen: usize) -> i32;
+    fn ttyname_r(fd: i32, buf: *mut c_char, buflen: usize) -> i32;
     fn tcgetattr(fd: i32, termios: *mut Termios) -> i32;
     fn tcsetattr(fd: i32, optional_actions: i32, termios: *const Termios) -> i32;
     fn tcgetpgrp(fd: i32) -> i32;
@@ -110,7 +110,7 @@ pub fn pty_open(cols: FolInt, rows: FolInt, xpix: FolInt, ypix: FolInt) -> FolVe
         if unsafe { grantpt(master_raw) } < 0 || unsafe { unlockpt(master_raw) } < 0 {
             return Err(io::Error::last_os_error());
         }
-        let mut name_buf = [0i8; 256];
+        let mut name_buf = [0 as c_char; 256];
         let rc = unsafe { ptsname_r(master_raw, name_buf.as_mut_ptr(), name_buf.len()) };
         if rc != 0 {
             return Err(io::Error::from_raw_os_error(rc));
@@ -230,7 +230,7 @@ pub fn tty_isatty(handle: FolInt) -> FolBool {
 pub fn tty_name(handle: FolInt) -> FolStr {
     let result = (|| -> io::Result<String> {
         let entry = fd_table().resolve(handle)?;
-        let mut buf = [0i8; 256];
+        let mut buf = [0 as c_char; 256];
         let rc = unsafe { ttyname_r(entry.raw_fd(), buf.as_mut_ptr(), buf.len()) };
         if rc != 0 {
             return Err(io::Error::from_raw_os_error(rc));

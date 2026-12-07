@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.4] - 2026-12-07
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Use c_char and portable linux ABI
+
 ## [0.3.3] - 2026-12-07
 
 ### <!-- 0 -->⛰️  Features

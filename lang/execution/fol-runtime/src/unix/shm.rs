@@ -23,10 +23,12 @@ const MAP_PRIVATE: i32 = 0x02;
 const MS_SYNC: i32 = 4;
 
 mod raw_shm {
+    use std::ffi::c_char;
+
     extern "C" {
-        pub(super) fn memfd_create(name: *const i8, flags: u32) -> i32;
-        pub(super) fn open(path: *const i8, oflag: i32, ...) -> i32;
-        pub(super) fn unlink(path: *const i8) -> i32;
+        pub(super) fn memfd_create(name: *const c_char, flags: u32) -> i32;
+        pub(super) fn open(path: *const c_char, oflag: i32, ...) -> i32;
+        pub(super) fn unlink(path: *const c_char) -> i32;
         pub(super) fn ftruncate(fd: i32, length: i64) -> i32;
         pub(super) fn mmap(
             addr: *mut u8,
