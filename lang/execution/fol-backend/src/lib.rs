@@ -20,6 +20,7 @@ mod logic;
 mod mangle;
 mod model;
 pub mod preflight;
+pub mod progress;
 mod session;
 mod signatures;
 mod trace;
@@ -82,6 +83,7 @@ pub use model::{
     BackendArtifact, BackendBuildPaths, BackendProductKind, EmittedRustFile, ProducedArtifact,
     ProducedOutput,
 };
+pub use progress::{with_progress_observer, BackendProgressEvent};
 pub use session::BackendSession;
 pub use signatures::{
     render_global_declaration, render_routine_definition, render_routine_shell,

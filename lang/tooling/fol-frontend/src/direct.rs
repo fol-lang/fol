@@ -91,19 +91,41 @@ pub fn run_direct_compile(
     }
     let fol_model =
         crate::compile::runtime_model_for_direct_input(Path::new(&config.input), frontend_config)?;
+    let stem = Path::new(&config.input)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(&config.input)
+        .to_string();
+    let total_steps = match config.mode {
+        DirectCompileMode::Check | DirectCompileMode::EmitLowered => 5,
+        DirectCompileMode::EmitRust { .. } => 6,
+        _ => 8,
+    };
+    let progress = crate::progress::BuildProgress::start(
+        frontend_config.output.mode,
+        total_steps,
+        stem.clone(),
+    );
     let mut diagnostics = DiagnosticReport::new();
-    let lowered = match compile_file(
-        &config.input,
-        &crate::roots::direct_resolver_config(frontend_config, Path::new(&config.input)),
-        fol_model,
-        machine_target.pointer_width(),
-        &mut diagnostics,
-    ) {
+    let lowered = crate::progress::with_active_progress(progress.handle(), || {
+        compile_file(
+            &config.input,
+            &crate::roots::direct_resolver_config(frontend_config, Path::new(&config.input)),
+            fol_model,
+            machine_target.pointer_width(),
+            &mut diagnostics,
+        )
+    });
+    let lowered = match lowered {
         Ok(lowered) => lowered,
-        Err(()) => return Err(FrontendError::from_errors(diagnostics.diagnostics)),
+        Err(()) => {
+            let _ = progress.finish();
+            return Err(FrontendError::from_errors(diagnostics.diagnostics));
+        }
     };
 
     if diagnostics.has_errors() {
+        let _ = progress.finish();
         return Err(FrontendError::from_errors(diagnostics.diagnostics));
     }
 
@@ -161,27 +183,33 @@ pub fn run_direct_compile(
 
             let backend_session = BackendSession::new(lowered);
             let output_root = frontend_config.working_directory.join("target");
-            let artifact = emit_backend_artifact(
-                &backend_session,
-                &BackendConfig {
-                    machine_target: machine_target.clone(),
-                    build_profile: backend_profile_for_direct_compile(frontend_config),
-                    mode: if *emit_rust {
-                        BackendMode::EmitSource
-                    } else {
-                        BackendMode::BuildArtifact
-                    },
-                    fol_model,
-                    keep_build_dir: *keep_build_dir,
-                    ..BackendConfig::default()
-                },
-                &output_root,
-            )
+            let artifact = crate::progress::with_active_progress(progress.handle(), || {
+                crate::progress::with_backend_progress(&stem, || {
+                    emit_backend_artifact(
+                        &backend_session,
+                        &BackendConfig {
+                            machine_target: machine_target.clone(),
+                            build_profile: backend_profile_for_direct_compile(frontend_config),
+                            mode: if *emit_rust {
+                                BackendMode::EmitSource
+                            } else {
+                                BackendMode::BuildArtifact
+                            },
+                            fol_model,
+                            keep_build_dir: *keep_build_dir,
+                            ..BackendConfig::default()
+                        },
+                        &output_root,
+                    )
+                })
+            })
             .map_err(|error| {
                 FrontendError::new(FrontendErrorKind::CommandFailed, error.to_string())
             })?;
+            let timing = progress.finish();
 
             result.summary = summarize_emitted_artifact(&artifact);
+            result = result.with_timing(timing);
             match artifact {
                 fol_backend::BackendArtifact::FirmwareImage { .. }
                 | fol_backend::BackendArtifact::BrowserModule { .. } => {
@@ -216,8 +244,10 @@ pub fn run_direct_compile(
             Ok(result)
         }
         DirectCompileMode::Check => {
+            let timing = progress.finish();
             let mut result =
-                FrontendCommandResult::new("check", format!("checked {}", config.input));
+                FrontendCommandResult::new("check", format!("checked {}", config.input))
+                    .with_timing(timing);
             if lowered.entry_candidates().is_empty() {
                 result.summary = format!("checked {} without runnable entrypoint", config.input);
             }
@@ -280,21 +310,26 @@ pub fn run_direct_compile(
                 DirectCompileMode::EmitRust { .. } => BackendMode::EmitSource,
                 _ => BackendMode::BuildArtifact,
             };
-            let artifact = emit_backend_artifact(
-                &backend_session,
-                &BackendConfig {
-                    machine_target: machine_target.clone(),
-                    build_profile: backend_profile_for_direct_compile(frontend_config),
-                    mode: backend_mode,
-                    fol_model,
-                    keep_build_dir: *keep_build_dir,
-                    ..BackendConfig::default()
-                },
-                &output_root,
-            )
+            let artifact = crate::progress::with_active_progress(progress.handle(), || {
+                crate::progress::with_backend_progress(&stem, || {
+                    emit_backend_artifact(
+                        &backend_session,
+                        &BackendConfig {
+                            machine_target: machine_target.clone(),
+                            build_profile: backend_profile_for_direct_compile(frontend_config),
+                            mode: backend_mode,
+                            fol_model,
+                            keep_build_dir: *keep_build_dir,
+                            ..BackendConfig::default()
+                        },
+                        &output_root,
+                    )
+                })
+            })
             .map_err(|error| {
                 FrontendError::new(FrontendErrorKind::CommandFailed, error.to_string())
             })?;
+            let timing = progress.finish();
 
             match (&config.mode, artifact) {
                 (
@@ -304,7 +339,8 @@ pub fn run_direct_compile(
                     let mut result = FrontendCommandResult::new(
                         "emit rust",
                         format!("emitted Rust backend for {}", config.input),
-                    );
+                    )
+                    .with_timing(timing);
                     result.artifacts.push(FrontendArtifactSummary::new(
                         FrontendArtifactKind::EmittedRust,
                         "emitted-rust",
@@ -325,7 +361,8 @@ pub fn run_direct_compile(
                             crate_root: crate_root.clone(),
                             binary_path: binary_path.clone(),
                         }),
-                    );
+                    )
+                    .with_timing(timing);
                     result.artifacts.push(FrontendArtifactSummary::new(
                         FrontendArtifactKind::EmittedRust,
                         "backend-crate",
@@ -351,7 +388,8 @@ pub fn run_direct_compile(
                         frontend_config.output.mode == OutputMode::Json,
                     )?;
                     let mut result =
-                        FrontendCommandResult::new("run", format!("ran {}", binary_path));
+                        FrontendCommandResult::new("run", format!("ran {}", binary_path))
+                            .with_timing(timing);
                     result.artifacts.push(FrontendArtifactSummary::new(
                         FrontendArtifactKind::EmittedRust,
                         "backend-crate",
@@ -413,8 +451,36 @@ pub fn run_direct_compile_with_io(
         }
     };
 
-    if frontend_config.output.mode != OutputMode::Json {
-        let _ = writeln!(stdout, "=== FOL Compiler (Modular) ===");
+    use crate::ansi::Colored;
+    let stem = Path::new(&config.input)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(&config.input)
+        .to_string();
+    let total_steps = match config.mode {
+        DirectCompileMode::Check | DirectCompileMode::EmitLowered => 5,
+        DirectCompileMode::EmitRust { .. }
+        | DirectCompileMode::Auto {
+            emit_rust: true, ..
+        } => 6,
+        _ => 8,
+    };
+    let progress = crate::progress::BuildProgress::start(
+        frontend_config.output.mode,
+        total_steps,
+        stem.clone(),
+    );
+
+    if frontend_config.output.mode == OutputMode::Human {
+        let _ = writeln!(
+            stdout,
+            "{} {} {} {}",
+            " FOL ".black().on_cyan().bold(),
+            "compiling".dim(),
+            config.input.as_str().cyan().bold(),
+            format!("[{}]", machine_target.as_str()).bright_black(),
+        );
+    } else if frontend_config.output.mode == OutputMode::Plain {
         let _ = writeln!(stdout, "Compiling: {}", config.input);
     }
 
@@ -424,6 +490,7 @@ pub fn run_direct_compile_with_io(
     ) {
         Ok(model) => model,
         Err(error) => {
+            let _ = progress.finish();
             diagnostics.add_from(&error);
             let rendered = match frontend_config.output.mode {
                 OutputMode::Human => crate::pretty::render_report_pretty(&diagnostics),
@@ -436,13 +503,16 @@ pub fn run_direct_compile_with_io(
             return 1;
         }
     };
-    if let Ok(lowered) = compile_file(
-        &config.input,
-        &resolver_config,
-        fol_model,
-        machine_target.pointer_width(),
-        &mut diagnostics,
-    ) {
+    let compiled = crate::progress::with_active_progress(progress.handle(), || {
+        compile_file(
+            &config.input,
+            &resolver_config,
+            fol_model,
+            machine_target.pointer_width(),
+            &mut diagnostics,
+        )
+    });
+    if let Ok(lowered) = compiled {
         if matches!(
             config.mode,
             DirectCompileMode::EmitLowered
@@ -463,10 +533,20 @@ pub fn run_direct_compile_with_io(
                 )
             {
                 if matches!(config.mode, DirectCompileMode::Auto { .. }) {
-                    if frontend_config.output.mode != OutputMode::Json {
-                        let _ = writeln!(stdout, "✓ Compilation successful!");
+                    let timing = progress.finish();
+                    if frontend_config.output.mode == OutputMode::Human {
+                        let _ = writeln!(
+                            stdout,
+                            "{} {} {}",
+                            " OK ".black().on_green().bold(),
+                            "Compilation successful".green().bold(),
+                            crate::progress::format_duration(timing.total_elapsed).bright_black(),
+                        );
+                    } else if frontend_config.output.mode == OutputMode::Plain {
+                        let _ = writeln!(stdout, "Compilation successful");
                     }
                 } else {
+                    let _ = progress.finish();
                     diagnostics.add_coded_error(
                         "F1001",
                         format!("{} does not contain a runnable entrypoint", config.input),
@@ -480,8 +560,17 @@ pub fn run_direct_compile_with_io(
                     ..
                 }
             ) {
-                if frontend_config.output.mode != OutputMode::Json {
-                    let _ = writeln!(stdout, "✓ Emitted lowered snapshot!");
+                let timing = progress.finish();
+                if frontend_config.output.mode == OutputMode::Human {
+                    let _ = writeln!(
+                        stdout,
+                        "{} {} {}",
+                        " OK ".black().on_green().bold(),
+                        "Emitted lowered snapshot".green().bold(),
+                        crate::progress::format_duration(timing.total_elapsed).bright_black(),
+                    );
+                } else if frontend_config.output.mode == OutputMode::Plain {
+                    let _ = writeln!(stdout, "Emitted lowered snapshot");
                 }
             } else if !matches!(
                 config.mode,
@@ -489,42 +578,78 @@ pub fn run_direct_compile_with_io(
             ) {
                 let backend_session = BackendSession::new(lowered);
                 let output_root = frontend_config.working_directory.join("target");
-                match emit_backend_artifact(
-                    &backend_session,
-                    &BackendConfig {
-                        machine_target: machine_target.clone(),
-                        build_profile: backend_profile_for_direct_compile(frontend_config),
-                        mode: match config.mode {
-                            DirectCompileMode::Auto {
-                                emit_rust: true, ..
-                            }
-                            | DirectCompileMode::EmitRust { .. } => BackendMode::EmitSource,
-                            _ => BackendMode::BuildArtifact,
-                        },
-                        fol_model,
-                        keep_build_dir: match &config.mode {
-                            DirectCompileMode::Auto { keep_build_dir, .. }
-                            | DirectCompileMode::Build { keep_build_dir }
-                            | DirectCompileMode::Run { keep_build_dir, .. }
-                            | DirectCompileMode::EmitRust { keep_build_dir } => *keep_build_dir,
-                            _ => false,
-                        },
-                        ..BackendConfig::default()
-                    },
-                    &output_root,
-                ) {
+                let emitted = crate::progress::with_active_progress(progress.handle(), || {
+                    crate::progress::with_backend_progress(&stem, || {
+                        emit_backend_artifact(
+                            &backend_session,
+                            &BackendConfig {
+                                machine_target: machine_target.clone(),
+                                build_profile: backend_profile_for_direct_compile(frontend_config),
+                                mode: match config.mode {
+                                    DirectCompileMode::Auto {
+                                        emit_rust: true, ..
+                                    }
+                                    | DirectCompileMode::EmitRust { .. } => BackendMode::EmitSource,
+                                    _ => BackendMode::BuildArtifact,
+                                },
+                                fol_model,
+                                keep_build_dir: match &config.mode {
+                                    DirectCompileMode::Auto { keep_build_dir, .. }
+                                    | DirectCompileMode::Build { keep_build_dir }
+                                    | DirectCompileMode::Run { keep_build_dir, .. }
+                                    | DirectCompileMode::EmitRust { keep_build_dir } => {
+                                        *keep_build_dir
+                                    }
+                                    _ => false,
+                                },
+                                ..BackendConfig::default()
+                            },
+                            &output_root,
+                        )
+                    })
+                });
+                let timing = progress.finish();
+                match emitted {
                     Ok(artifact) => {
-                        if frontend_config.output.mode != OutputMode::Json {
+                        if frontend_config.output.mode == OutputMode::Human {
+                            let summary = summarize_emitted_artifact(&artifact);
+                            if !timing.stages.is_empty() {
+                                let _ = writeln!(
+                                    stdout,
+                                    "  {} {} {}",
+                                    "├─".bright_black(),
+                                    "stages".bright_black(),
+                                    crate::progress::render_stage_timeline(&timing.stages),
+                                );
+                            }
+                            let _ =
+                                writeln!(stdout, "  {} {}", "├─".bright_black(), summary.cyan(),);
+                            let _ = writeln!(
+                                stdout,
+                                "  {} {} {} {}",
+                                "└─".bright_black(),
+                                " OK ".black().on_green().bold(),
+                                "Compilation successful".green().bold(),
+                                crate::progress::format_duration(timing.total_elapsed)
+                                    .bright_black(),
+                            );
+                        } else if frontend_config.output.mode == OutputMode::Plain {
                             let _ = writeln!(stdout, "{}", summarize_emitted_artifact(&artifact));
-                            let _ = writeln!(stdout, "✓ Compilation successful!");
+                            let _ = writeln!(stdout, "Compilation successful");
                         }
                     }
                     Err(error) => {
                         diagnostics.add_coded_error("F1004", error.to_string(), None);
                     }
                 }
+            } else {
+                let _ = progress.finish();
             }
+        } else {
+            let _ = progress.finish();
         }
+    } else {
+        let _ = progress.finish();
     }
 
     let rendered = match frontend_config.output.mode {
@@ -586,6 +711,11 @@ fn compile_file(
         })?
     };
 
+    let stem = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or(file_path);
+    crate::progress::report_stage(crate::progress::StageKind::Parse, stem, None, true);
     let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut file_stream);
     let mut ast_parser = AstParser::new();
     match ast_parser.parse_package(&mut lexer) {
@@ -603,32 +733,60 @@ fn compile_file(
                     return Err(());
                 }
             };
+            crate::progress::report_stage(crate::progress::StageKind::Resolve, stem, None, true);
             match fol_resolver::resolve_prepared_workspace_with_config(
                 prepared,
                 resolver_config.clone(),
             ) {
-                Ok(resolved) => match (
-                    fol_proof::front::collect(&resolved),
-                    Typechecker::with_config(fol_typecheck::TypecheckConfig {
+                Ok(resolved) => {
+                    let proofs = fol_proof::front::collect(&resolved);
+                    crate::progress::report_stage(
+                        crate::progress::StageKind::Check,
+                        stem,
+                        None,
+                        true,
+                    );
+                    match Typechecker::with_config(fol_typecheck::TypecheckConfig {
                         capability_model: crate::compile::typecheck_capability_model(fol_model),
                     })
                     .with_pointer_width(pointer_width)
-                    .check_resolved_workspace(resolved),
-                ) {
-                    (proofs, Ok(typed)) => match Lowerer::new().lower_typed_workspace(typed) {
-                        Ok(lowered) => {
-                            let outcome = fol_proof::front::check(
-                                &proofs,
-                                Some(&lowered),
-                                &fol_proof::front::ProofOptions::default(),
+                    .check_resolved_workspace(resolved)
+                    {
+                        Ok(typed) => {
+                            crate::progress::report_stage(
+                                crate::progress::StageKind::Lower,
+                                stem,
+                                None,
+                                true,
                             );
-                            if outcome.is_ok() {
-                                Ok(lowered)
-                            } else {
-                                for d in &outcome.diagnostics {
-                                    diagnostics.add_from(d);
+                            match Lowerer::new().lower_typed_workspace(typed) {
+                                Ok(lowered) => {
+                                    crate::progress::report_stage(
+                                        crate::progress::StageKind::Prove,
+                                        stem,
+                                        None,
+                                        true,
+                                    );
+                                    let outcome = fol_proof::front::check(
+                                        &proofs,
+                                        Some(&lowered),
+                                        &fol_proof::front::ProofOptions::default(),
+                                    );
+                                    if outcome.is_ok() {
+                                        Ok(lowered)
+                                    } else {
+                                        for d in &outcome.diagnostics {
+                                            diagnostics.add_from(d);
+                                        }
+                                        Err(())
+                                    }
                                 }
-                                Err(())
+                                Err(errors) => {
+                                    for error in errors {
+                                        diagnostics.add_from(&error);
+                                    }
+                                    Err(())
+                                }
                             }
                         }
                         Err(errors) => {
@@ -637,14 +795,8 @@ fn compile_file(
                             }
                             Err(())
                         }
-                    },
-                    (_, Err(errors)) => {
-                        for error in errors {
-                            diagnostics.add_from(&error);
-                        }
-                        Err(())
                     }
-                },
+                }
                 Err(errors) => {
                     for error in errors {
                         diagnostics.add_from(&error);

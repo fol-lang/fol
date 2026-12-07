@@ -8,12 +8,16 @@ pub fn clean_workspace_with_config(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
 ) -> FrontendResult<FrontendCommandResult> {
+    let progress = crate::progress::BuildProgress::start(config.output.mode, 3, "workspace");
+    progress.set_stage(crate::progress::StageKind::Clean, "build-root", None, true);
     remove_dir_if_present(&workspace.build_root)?;
+    progress.set_stage(crate::progress::StageKind::Clean, "cache-root", None, true);
     remove_dir_if_present(&workspace.cache_root)?;
     let git_cache_root = config
         .git_cache_root_override
         .clone()
         .unwrap_or_else(|| workspace.git_cache_root.clone());
+    progress.set_stage(crate::progress::StageKind::Clean, "caches", None, true);
     let git_cache_removed = clean_workspace_local_root(workspace, Some(&git_cache_root))?;
     let package_store_root = config
         .package_store_root_override
@@ -21,6 +25,7 @@ pub fn clean_workspace_with_config(
         .or_else(|| workspace.package_store_root_override.clone());
     let package_store_removed =
         clean_workspace_local_root(workspace, package_store_root.as_deref())?;
+    let timing = progress.finish();
 
     let mut result = FrontendCommandResult::new(
         "clean",
@@ -51,7 +56,8 @@ pub fn clean_workspace_with_config(
                 })
                 .unwrap_or_default()
         ),
-    );
+    )
+    .with_timing(timing);
     result.artifacts.push(FrontendArtifactSummary::new(
         FrontendArtifactKind::BuildRoot,
         "build-root",

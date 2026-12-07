@@ -490,6 +490,9 @@ pub(super) fn build_auxiliary_rust_plan(
 
     let mut compiled_rlibs = BTreeMap::new();
     for auxiliary_crate in plan.crates() {
+        crate::progress::notify(crate::BackendProgressEvent::AuxCrateCompiling {
+            name: auxiliary_crate.crate_name().to_string(),
+        });
         let mut command = configure_auxiliary_crate_rustc_command(
             auxiliary_crate,
             &build_dir,
@@ -922,6 +925,17 @@ fn build_generated_crate_with_rustc_impl(
     if auxiliary_plan.is_some_and(BackendAuxiliaryRustPlan::has_late_native_objects) {
         command.args(late_musl_libc_args(machine_target, product_kind)?);
     }
+    let product = match product_kind {
+        crate::model::BackendProductKind::Executable
+        | crate::model::BackendProductKind::TestExecutable => "executable",
+        crate::model::BackendProductKind::StaticLibrary => "staticlib",
+        crate::model::BackendProductKind::SharedLibrary => "sharedlib",
+        crate::model::BackendProductKind::Object => "object",
+    };
+    crate::progress::notify(crate::BackendProgressEvent::CompileAndLink {
+        product,
+        target: machine_target.rust_target_triple().to_string(),
+    });
     let output = command.output().map_err(|error| {
         BackendError::new(
             BackendErrorKind::BuildFailure,
@@ -959,6 +973,7 @@ pub fn emit_backend_artifact(
     output_root: &Path,
 ) -> BackendResult<BackendArtifact> {
     if config.machine_target.execution() == fol_types::TargetExecution::BrowserWasm {
+        crate::progress::notify(crate::BackendProgressEvent::Codegen);
         let source = emit_generated_crate_skeleton_for_config(session, config)?;
         if config.mode != BackendMode::BuildArtifact {
             return Err(BackendError::new(
@@ -966,9 +981,13 @@ pub fn emit_backend_artifact(
                 "browser Wasm requires backend build-artifact mode",
             ));
         }
+        crate::progress::notify(crate::BackendProgressEvent::WasmLink {
+            target: config.machine_target.rust_target_triple().to_string(),
+        });
         return super::wasm::build_module(&source, config, output_root);
     }
     if let Some(board) = config.board() {
+        crate::progress::notify(crate::BackendProgressEvent::Codegen);
         let source = emit_generated_crate_skeleton_for_config(session, config)?;
         if config.mode != BackendMode::BuildArtifact {
             return Err(BackendError::new(
@@ -976,9 +995,13 @@ pub fn emit_backend_artifact(
                 "board images require backend build-artifact mode",
             ));
         }
+        crate::progress::notify(crate::BackendProgressEvent::FirmwareLink {
+            board: board.as_str().to_string(),
+        });
         return super::freestanding::build_image(&source, config, board, output_root);
     }
     if config.machine_target.supports_freestanding_c_archive() {
+        crate::progress::notify(crate::BackendProgressEvent::Codegen);
         let source = emit_generated_crate_skeleton_for_config(session, config)?;
         if config.mode != BackendMode::BuildArtifact {
             return Err(BackendError::new(
@@ -986,6 +1009,9 @@ pub fn emit_backend_artifact(
                 "freestanding C archives require backend build-artifact mode",
             ));
         }
+        crate::progress::notify(crate::BackendProgressEvent::ArchiveLink {
+            target: config.machine_target.rust_target_triple().to_string(),
+        });
         return super::c_archive::build_library(&source, config, output_root);
     }
     if let Some(plan) = &config.auxiliary_rust_plan {
@@ -999,6 +1025,7 @@ pub fn emit_backend_artifact(
     }
     let paths = prepare_backend_build_paths(output_root)?;
     let build_root = PathBuf::from(&paths.build_root);
+    crate::progress::notify(crate::BackendProgressEvent::Codegen);
     let source_artifact = emit_generated_crate_skeleton_for_config(session, config)?;
     let crate_root = write_generated_crate(&build_root, &source_artifact)?;
 

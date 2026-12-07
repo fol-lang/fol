@@ -285,8 +285,16 @@ pub fn fetch_workspace_with_config(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
 ) -> FrontendResult<FrontendCommandResult> {
+    let progress = crate::progress::BuildProgress::start(config.output.mode, 2, "packages");
+    progress.set_stage(
+        crate::progress::StageKind::Fetch,
+        "dependencies",
+        None,
+        true,
+    );
     let resolution = resolve_workspace_fetch(workspace, config)
         .map_err(|error| with_fetch_guidance(error, config))?;
+    progress.set_stage(crate::progress::StageKind::Install, "fol.lock", None, true);
     if !config.locked_fetch {
         write_file_atomically(
             &resolution.lockfile_path,
@@ -304,6 +312,7 @@ pub fn fetch_workspace_with_config(
         })?;
     }
     let stale_pruned = prune_stale_git_materializations(workspace, config, &resolution.lockfile)?;
+    let timing = progress.finish();
 
     let mut result = FrontendCommandResult::new(
         "fetch",
@@ -335,7 +344,8 @@ pub fn fetch_workspace_with_config(
                         .unwrap_or_default()
                 })
         ),
-    );
+    )
+    .with_timing(timing);
     result.artifacts.push(FrontendArtifactSummary::new(
         FrontendArtifactKind::PackageRoot,
         "package-store-root",

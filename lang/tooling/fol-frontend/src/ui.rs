@@ -9,7 +9,8 @@ pub struct FrontendOutput {
 
 impl FrontendOutput {
     pub fn new(config: FrontendOutputConfig) -> Self {
-        crate::ansi::set_enabled(matches!(config.mode, OutputMode::Human));
+        let no_color = std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty());
+        crate::ansi::set_enabled(matches!(config.mode, OutputMode::Human) && !no_color);
         Self { config }
     }
 
@@ -26,11 +27,26 @@ impl FrontendOutput {
     }
 
     fn styled_section(&self, title: &str) -> String {
-        format!("{}", title.cyan().bold())
+        format!(
+            "{} {}",
+            " OK ".black().on_green().bold(),
+            title.cyan().bold()
+        )
     }
 
     fn styled_label(&self, label: &str, width: usize) -> String {
-        format!("{}", format!("{label:<width$}").yellow().bold())
+        let padded = format!("{label:<width$}");
+        let styled = match label {
+            "binary" | "firmware-image" | "wasm-module" | "installed" => padded.green().bold(),
+            "static-library" | "shared-library" | "object" | "release-archive" => {
+                padded.bright_cyan().bold()
+            }
+            "c-header" | "abi-manifest" | "symbol-allowlist" | "interop-evidence" | "wasm-abi" => {
+                padded.magenta().bold()
+            }
+            _ => padded.yellow().bold(),
+        };
+        format!("{styled}")
     }
 
     fn styled_action(&self, action: &str) -> String {
@@ -48,7 +64,7 @@ impl FrontendOutput {
     pub fn render_human_status(&self, action: &str, detail: &str) -> String {
         format!(
             "{} {}",
-            self.styled_label(action, 12),
+            self.styled_label(action, 14),
             self.styled_path(detail)
         )
     }
@@ -156,19 +172,65 @@ impl FrontendOutput {
         }
         match self.config.mode {
             OutputMode::Human => {
-                let mut lines = vec![self.render_human_header(&result.command)];
-                lines.push(format!(
+                let header = match &result.timing {
+                    Some(timing) => format!(
+                        "{}  {}  {}",
+                        self.render_human_header(&result.command),
+                        "·".bright_black(),
+                        crate::progress::format_duration(timing.total_elapsed).bright_black(),
+                    ),
+                    None => self.render_human_header(&result.command),
+                };
+                let mut rows: Vec<String> = Vec::new();
+                rows.push(format!(
                     "{} {}",
                     self.styled_action("Done:"),
                     result.summary
                 ));
+                if let Some(timing) = &result.timing {
+                    if !timing.stages.is_empty() {
+                        rows.push(format!(
+                            "{} {}",
+                            format!("{:<14}", "stages").bright_black(),
+                            crate::progress::render_stage_timeline(&timing.stages),
+                        ));
+                    }
+                }
                 for artifact in &result.artifacts {
                     let detail = artifact
                         .path
                         .as_ref()
                         .map(|path| path.to_string_lossy().to_string())
                         .unwrap_or_else(|| artifact.label.clone());
-                    lines.push(self.render_human_status(artifact.kind.as_str(), &detail));
+                    let size_suffix = artifact
+                        .path
+                        .as_ref()
+                        .and_then(|path| std::fs::metadata(path).ok())
+                        .filter(|meta| meta.is_file())
+                        .map(|meta| {
+                            format!(
+                                "  {}",
+                                crate::progress::format_bytes(meta.len()).bright_black()
+                            )
+                        })
+                        .unwrap_or_default();
+                    rows.push(format!(
+                        "{}{}",
+                        self.render_human_status(artifact.kind.as_str(), &detail),
+                        size_suffix
+                    ));
+                }
+                let mut lines = vec![header];
+                let count = rows.len();
+                for (index, row) in rows.into_iter().enumerate() {
+                    let branch = if index + 1 == count {
+                        "└─"
+                    } else if index == 0 {
+                        "┌─"
+                    } else {
+                        "├─"
+                    };
+                    lines.push(format!("  {} {}", branch.bright_black(), row));
                 }
                 Ok(lines.join("\n"))
             }

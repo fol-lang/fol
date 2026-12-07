@@ -74,10 +74,21 @@ pub fn bind_c_command(
         });
     }
 
+    let progress = crate::progress::BuildProgress::start(
+        effective_config.output.mode,
+        selected.len(),
+        "c-imports",
+    );
     let mut bound_count = 0usize;
     let mut result = FrontendCommandResult::new("tool bind c", String::new());
     let mut summaries = Vec::new();
     for (attachment, target, model) in &selected {
+        progress.set_stage(
+            crate::progress::StageKind::Bind,
+            attachment.alias.clone(),
+            Some(target.as_str().to_string()),
+            true,
+        );
         let manifest = bind_one_attachment(
             Some(&workspace),
             &package_root,
@@ -105,13 +116,14 @@ pub fn bind_c_command(
             Some(out),
         ));
     }
+    let timing = progress.finish();
     result.summary = format!(
         "bound {} routine(s) across {} C import(s): {}",
         bound_count,
         selected.len(),
         summaries.join(", ")
     );
-    Ok(result)
+    Ok(result.with_timing(timing))
 }
 
 /// Ensures `.fol/abi/<alias>.folabi.json` is present and fresh for every C import attached to an artifact.

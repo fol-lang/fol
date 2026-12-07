@@ -465,7 +465,9 @@ where
         .collect();
 
     // Enable ANSI colors when stdout is a terminal (before help text is rendered).
-    crate::ansi::set_enabled(std::io::IsTerminal::is_terminal(&std::io::stdout()));
+    crate::ansi::set_enabled(crate::ansi::default_enabled_for_terminal(
+        std::io::IsTerminal::is_terminal(&std::io::stdout()),
+    ));
 
     match FrontendCli::try_parse_from(args.clone()) {
         Err(error)
