@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.5] - 2026-12-07
+
+### <!-- 0 -->⛰️  Features
+
+- Animated build progress and summaries
+
 ## [0.3.4] - 2026-12-07
 
 ### <!-- 1 -->🐛 Bug Fixes
