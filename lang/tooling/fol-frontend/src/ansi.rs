@@ -13,7 +13,7 @@ use std::cell::Cell;
 use std::io::IsTerminal;
 
 std::thread_local! {
-    static ENABLED: Cell<bool> = Cell::new(std::io::stdout().is_terminal());
+    static ENABLED: Cell<bool> = Cell::new(default_enabled_for_terminal(std::io::stdout().is_terminal()));
 }
 
 pub fn set_enabled(on: bool) {
@@ -37,14 +37,34 @@ const FG_RED: &str = "31";
 const FG_GREEN: &str = "32";
 const FG_YELLOW: &str = "33";
 const FG_BLUE: &str = "34";
+const FG_MAGENTA: &str = "35";
 const FG_CYAN: &str = "36";
 
 const FG_BRIGHT_BLACK: &str = "90";
 const FG_BRIGHT_BLUE: &str = "94";
+const FG_BRIGHT_CYAN: &str = "96";
+const FG_BRIGHT_WHITE: &str = "97";
 
 const BG_RED: &str = "41";
+const BG_GREEN: &str = "42";
 const BG_YELLOW: &str = "43";
 const BG_BLUE: &str = "44";
+const BG_CYAN: &str = "46";
+
+pub fn default_enabled_for_terminal(is_terminal: bool) -> bool {
+    if std::env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    for key in ["CLICOLOR_FORCE", "FORCE_COLOR"] {
+        if std::env::var(key)
+            .ok()
+            .is_some_and(|v| !v.is_empty() && v != "0")
+        {
+            return true;
+        }
+    }
+    is_terminal
+}
 
 // ── Styled wrapper ──────────────────────────────────────────────────
 
@@ -94,6 +114,9 @@ impl Styled {
     pub fn blue(self) -> Self {
         self.with(FG_BLUE)
     }
+    pub fn magenta(self) -> Self {
+        self.with(FG_MAGENTA)
+    }
     pub fn cyan(self) -> Self {
         self.with(FG_CYAN)
     }
@@ -105,16 +128,28 @@ impl Styled {
     pub fn bright_blue(self) -> Self {
         self.with(FG_BRIGHT_BLUE)
     }
+    pub fn bright_cyan(self) -> Self {
+        self.with(FG_BRIGHT_CYAN)
+    }
+    pub fn bright_white(self) -> Self {
+        self.with(FG_BRIGHT_WHITE)
+    }
 
     // background colors (for chips/badges)
     pub fn on_red(self) -> Self {
         self.with(BG_RED)
+    }
+    pub fn on_green(self) -> Self {
+        self.with(BG_GREEN)
     }
     pub fn on_yellow(self) -> Self {
         self.with(BG_YELLOW)
     }
     pub fn on_blue(self) -> Self {
         self.with(BG_BLUE)
+    }
+    pub fn on_cyan(self) -> Self {
+        self.with(BG_CYAN)
     }
 }
 
@@ -185,6 +220,12 @@ pub trait Colored {
     {
         self.styled().blue()
     }
+    fn magenta(self) -> Styled
+    where
+        Self: Sized,
+    {
+        self.styled().magenta()
+    }
     fn cyan(self) -> Styled
     where
         Self: Sized,
@@ -203,6 +244,18 @@ pub trait Colored {
         Self: Sized,
     {
         self.styled().bright_blue()
+    }
+    fn bright_cyan(self) -> Styled
+    where
+        Self: Sized,
+    {
+        self.styled().bright_cyan()
+    }
+    fn bright_white(self) -> Styled
+    where
+        Self: Sized,
+    {
+        self.styled().bright_white()
     }
 }
 

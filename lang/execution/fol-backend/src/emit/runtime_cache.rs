@@ -50,7 +50,14 @@ pub(crate) fn cached_runtime_rlib(
     let entry = domain.join(&key);
     let rlib = entry.join(RUNTIME_RLIB);
     if !rlib.is_file() {
+        crate::progress::notify(crate::BackendProgressEvent::RuntimeCompiling {
+            target: machine_target.rust_target_triple().to_string(),
+        });
         compile_entry(&runtime_source, &domain, &key, machine_target, profile)?;
+    } else {
+        crate::progress::notify(crate::BackendProgressEvent::RuntimeCached {
+            target: machine_target.rust_target_triple().to_string(),
+        });
     }
     // Marks the entry as in use, so the sweep keeps it.
     let _ = fs::write(entry.join(LAST_USED), b"");

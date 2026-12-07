@@ -24,6 +24,7 @@ mod interop;
 mod output;
 mod pretty;
 mod process;
+pub(crate) mod progress;
 mod proof;
 mod result;
 mod roots;

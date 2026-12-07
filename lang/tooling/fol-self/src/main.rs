@@ -56,12 +56,123 @@ fn split_toolchain_override(args: &[String]) -> (Option<String>, &[String]) {
 
 // Styling that matches the frontend's help look (colors off when stdout is
 // not a terminal, same as fol-frontend's ansi module).
+fn color_allowed(is_terminal: bool) -> bool {
+    if env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    for key in ["CLICOLOR_FORCE", "FORCE_COLOR"] {
+        if env::var(key)
+            .ok()
+            .is_some_and(|v| !v.is_empty() && v != "0")
+        {
+            return true;
+        }
+    }
+    is_terminal
+}
+
 fn styled(code: &str, text: &str) -> String {
     use std::io::IsTerminal;
-    if std::io::stdout().is_terminal() {
+    if color_allowed(std::io::stdout().is_terminal()) {
         format!("\x1b[{code}m{text}\x1b[0m")
     } else {
         text.to_string()
+    }
+}
+
+fn styled_err(code: &str, text: &str, color: bool) -> String {
+    if color {
+        format!("\x1b[{code}m{text}\x1b[0m")
+    } else {
+        text.to_string()
+    }
+}
+
+struct SelfProgress {
+    interactive: bool,
+    color: bool,
+    total: usize,
+    done: usize,
+    started: std::time::Instant,
+}
+
+impl SelfProgress {
+    fn start(total: usize) -> Self {
+        use std::io::{IsTerminal, Write};
+        let interactive = std::io::stderr().is_terminal();
+        let color = color_allowed(interactive);
+        if interactive {
+            let _ = write!(std::io::stderr(), "\x1b[?25l");
+            let _ = std::io::stderr().flush();
+        }
+        Self {
+            interactive,
+            color,
+            total,
+            done: 0,
+            started: std::time::Instant::now(),
+        }
+    }
+
+    fn step(&mut self, verb: &str, detail: &str) {
+        use std::io::Write;
+        if self.done < self.total {
+            self.done += 1;
+        }
+        if !self.interactive {
+            return;
+        }
+        const WIDTH: usize = 20;
+        let filled = if self.total == 0 {
+            0
+        } else {
+            ((self.done as f64 / self.total as f64) * WIDTH as f64).round() as usize
+        }
+        .min(WIDTH);
+        let bar = if self.done >= self.total && self.total > 0 {
+            styled_err("32;1", &"━".repeat(WIDTH), self.color)
+        } else if filled == 0 {
+            styled_err("90", &"─".repeat(WIDTH), self.color)
+        } else {
+            let solid = filled.saturating_sub(1);
+            let empty = WIDTH.saturating_sub(filled);
+            format!(
+                "{}{}{}",
+                styled_err("36;1", &"━".repeat(solid), self.color),
+                styled_err("96;1", "╸", self.color),
+                styled_err("90", &"─".repeat(empty), self.color),
+            )
+        };
+        let elapsed = format!("{:.2}s", self.started.elapsed().as_secs_f64());
+        let line = format!(
+            " {}  {}{}{} {}{}{}  {} {}  {}",
+            styled_err("96;1", "▸", self.color),
+            styled_err("90", "[", self.color),
+            bar,
+            styled_err("90", "]", self.color),
+            styled_err("97;1", &format!("{:>2}", self.done), self.color),
+            styled_err("90", "/", self.color),
+            styled_err("90", &format!("{:<2}", self.total), self.color),
+            styled_err("36;1", &format!("{verb:<10}"), self.color),
+            styled_err("1", detail, self.color),
+            styled_err("2", &elapsed, self.color),
+        );
+        let mut err = std::io::stderr().lock();
+        let _ = write!(err, "\r\x1b[2K{line}");
+        let _ = err.flush();
+    }
+
+    fn finish(self) {}
+}
+
+impl Drop for SelfProgress {
+    fn drop(&mut self) {
+        use std::io::Write;
+        if self.interactive {
+            let mut err = std::io::stderr().lock();
+            let _ = write!(err, "\r\x1b[2K\x1b[?25h");
+            let _ = err.flush();
+        }
     }
 }
 
@@ -1209,8 +1320,12 @@ fn install_from_source(home: &Path, spec: &Spec, repo: &Path) -> Result<(), Stri
     let staged = staging(&root, "src")?;
     let staged_root = staged.path();
 
+    let mut progress = SelfProgress::start(4);
+    progress.step("Staging", &format!("fol {}", spec.bare()));
     copy_file_preserving_mode(&bin, &staged_root.join("folc"))?;
+    progress.step("Copying", "std");
     copy_tree(&std_source, &staged_root.join("std"), 0)?;
+    progress.step("Copying", "fol-runtime");
     let runtime_destination = staged_root.join("runtime");
     fs::create_dir_all(&runtime_destination)
         .map_err(|error| format!("cannot create {}: {error}", runtime_destination.display()))?;
@@ -1224,13 +1339,17 @@ fn install_from_source(home: &Path, spec: &Spec, repo: &Path) -> Result<(), Stri
         0,
     )?;
 
+    progress.step("Installing", &destination.display().to_string());
     validate_toolchain_layout(staged_root)?;
     swap_into_place(staged_root, &destination, &root)?;
+    progress.finish();
     println!(
-        "installed fol {} -> {} (from {})",
-        spec.bare(),
-        destination.display(),
-        repo.display()
+        "{} installed fol {} {} {} {}",
+        styled("30;42;1", " OK "),
+        styled("1", spec.bare()),
+        styled("90", "->"),
+        styled("36", &destination.display().to_string()),
+        styled("2", &format!("(from {})", repo.display())),
     );
     Ok(())
 }
@@ -1253,21 +1372,26 @@ fn install_from_network(home: &Path, spec: &Spec) -> Result<(), String> {
     let archive = staged.path().join(&archive_name);
     let sums = staged.path().join(&sums_name);
 
+    let mut progress = SelfProgress::start(5);
+    progress.step("Fetching", &archive_name);
     fetch(&archive_url, &archive).map_err(|error| {
         format!(
             "cannot fetch fol {version} from {archive_url}\n  {error}\n  \
              if you have a source checkout, use: fol self install {version} --from <repo>"
         )
     })?;
+    progress.step("Fetching", &sums_name);
     fetch(&sums_url, &sums).map_err(|error| {
         format!(
             "cannot fetch the checksums for fol {version} from {sums_url}\n  {error}\n  \
              a release without {sums_name} cannot be verified and will not be installed"
         )
     })?;
+    progress.step("Verifying", "SHA256SUMS");
     verify_download(&archive, &sums, &archive_name)?;
     audit_archive_members(&archive)?;
 
+    progress.step("Unpacking", &archive_name);
     let unpacked = staged.path().join("unpack");
     fs::create_dir_all(&unpacked)
         .map_err(|error| format!("cannot create {}: {error}", unpacked.display()))?;
@@ -1289,10 +1413,18 @@ fn install_from_network(home: &Path, spec: &Spec) -> Result<(), String> {
         Err(error) => return Err(format!("cannot run tar: {error}")),
     }
 
+    progress.step("Installing", &destination.display().to_string());
     validate_toolchain_layout(&unpacked)
         .map_err(|error| format!("the archive from {archive_url} is incomplete: {error}"))?;
     swap_into_place(&unpacked, &destination, &root)?;
-    println!("fetched fol {version} -> {}", destination.display());
+    progress.finish();
+    println!(
+        "{} fetched fol {} {} {}",
+        styled("30;42;1", " OK "),
+        styled("1", version),
+        styled("90", "->"),
+        styled("36", &destination.display().to_string()),
+    );
     Ok(())
 }
 

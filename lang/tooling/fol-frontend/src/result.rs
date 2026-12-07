@@ -1,3 +1,4 @@
+use crate::progress::ProgressSummary;
 use std::path::PathBuf;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +97,7 @@ pub struct FrontendCommandResult {
     /// Human and plain rendering print it raw with no status envelope so it can
     /// be piped or `eval`'d; JSON carries it in a `payload` field.
     pub payload: Option<String>,
+    pub timing: Option<ProgressSummary>,
 }
 
 impl FrontendCommandResult {
@@ -105,6 +107,7 @@ impl FrontendCommandResult {
             summary: summary.into(),
             artifacts: Vec::new(),
             payload: None,
+            timing: None,
         }
     }
 
@@ -115,6 +118,11 @@ impl FrontendCommandResult {
 
     pub fn with_payload(mut self, payload: impl Into<String>) -> Self {
         self.payload = Some(payload.into());
+        self
+    }
+
+    pub fn with_timing(mut self, timing: ProgressSummary) -> Self {
+        self.timing = Some(timing);
         self
     }
 }

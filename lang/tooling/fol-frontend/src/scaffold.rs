@@ -92,6 +92,7 @@ pub fn new_project_with_mode(
         summary: format!("created project '{}'", name),
         artifacts: result.artifacts,
         payload: None,
+        timing: None,
     })
 }
 
