@@ -163,6 +163,7 @@ dependencies = [
 name = "fol-build"
 version = "0.3.2"
 dependencies = [
+ "fol-abi",
  "fol-diagnostics",
  "fol-lexer",
  "fol-parser",
@@ -186,6 +187,7 @@ dependencies = [
  "cc",
  "fol-abi",
  "fol-diagnostics",
+ "fol-interop",
  "fol-intrinsics",
  "fol-lexer",
  "fol-lower",

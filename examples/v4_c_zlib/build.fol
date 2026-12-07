@@ -12,13 +12,40 @@ pro[] build(): non = {
     });
     var header = graph.file_from_root("native/zlib.h");
     var provider = graph.file_from_root("native/libz.a");
-    var overlay = graph.file_from_root("interop/z.toml");
     app.add_c_import({
         alias = "z",
         header = header,
         provider = provider,
         provider_kind = "static",
-        annotations = overlay,
+        default_error = "infallible",
+        routines = {
+            crc32 = { buffer = "buf", buffer_length = "len" },
+            adler32 = { buffer = "buf", buffer_length = "len" },
+            compress = {
+                error = "status",
+                status_ok = { 0 },
+                status_error = { -2, -4, -5 },
+                out = "destLen",
+                written_buffer = "dest",
+                written_length = "destLen",
+                written_length_in = "capacity",
+                written_capacity = 1,
+                buffer = "source",
+                buffer_length = "sourceLen",
+            },
+            uncompress = {
+                error = "status",
+                status_ok = { 0 },
+                status_error = { -2, -3, -4, -5 },
+                out = "destLen",
+                written_buffer = "dest",
+                written_length = "destLen",
+                written_length_in = "capacity",
+                written_capacity = 1,
+                buffer = "source",
+                buffer_length = "sourceLen",
+            },
+        },
     });
     graph.install(app);
     return;

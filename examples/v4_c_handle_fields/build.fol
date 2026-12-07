@@ -12,13 +12,25 @@ pro[] build(): non = {
     });
     var header = graph.file_from_root("native/widget.h");
     var provider = graph.file_from_root("native/libwidget.a");
-    var overlay = graph.file_from_root("interop/widget.toml");
     app.add_c_import({
         alias = "widget",
         header = header,
         provider = provider,
         provider_kind = "static",
-        annotations = overlay,
+        default_error = "infallible",
+        handles = {
+            widget_t = {
+                destroy = "widget_free",
+                record = "widget_s",
+                fields = { "sides", "area", "part", "origin" },
+            },
+            widget_part = { record = "widget_part_s", fields = { "weight" } },
+            widget_point = { record = "widget_point", fields = { "x", "y" } },
+        },
+        routines = {
+            widget_new = { handle = "widget_t", handle_role = "produces" },
+            widget_free = { handle = "widget_t", handle_role = "consumes" },
+        },
     });
     graph.install(app);
     graph.add_run(app);

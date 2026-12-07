@@ -13,7 +13,6 @@ pro[] build(): non = {
     });
     var header = graph.file_from_root("native/widget.h");
     var provider = graph.file_from_root("native/libwidget.a");
-    var overlay = graph.file_from_root("interop/widget.toml");
     app.add_c_import({
         alias = "widget",
         header = header,
@@ -23,7 +22,7 @@ pro[] build(): non = {
         include_roots = { "native/include" },
         system_include_roots = { "/usr/include" },
         defines = { "NDEBUG=1" },
-        annotations = overlay,
+        default_error = "infallible",
     });
     graph.install(app);
     graph.add_run(app);
@@ -180,20 +179,6 @@ pro[] build(): non = {
                       (expr_atom
                         (string_literal)))))))))
         (stmt
-          (var_decl
-            (typed_binding
-              (identifier))
-            (expr
-              (expr_atom
-                (call_expr
-                  (field_access
-                    (identifier)
-                    (identifier))
-                  (call_arg
-                    (expr
-                      (expr_atom
-                        (string_literal)))))))))
-        (stmt
           (expr
             (expr_atom
               (call_expr
@@ -257,7 +242,7 @@ pro[] build(): non = {
                           (identifier)
                           (expr
                             (expr_atom
-                              (identifier))))))))))))
+                              (string_literal))))))))))))
         (stmt
           (expr
             (expr_atom

@@ -5,9 +5,11 @@ use super::super::{
 use super::helpers::{copied_example_package_root, open_document};
 use crate::EditorConfig;
 use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 
-/// V4 C-import examples whose checked manifest is in the tree and whose
-/// program the compiler accepts.
+/// V4 C-import examples whose inline `build.fol` contracts bind cleanly and
+/// whose program the compiler accepts.
 const CLEAN_IMPORT_EXAMPLES: &[&str] = &[
     "examples/v4_c_aligned_state",
     "examples/v4_c_callback",
@@ -43,6 +45,93 @@ const HANDLE_MISUSE_EXAMPLES: &[(&str, &str)] = &[
         "is a linear resource and cannot be duplicated",
     ),
 ];
+
+fn find_c_compiler() -> PathBuf {
+    if let Ok(explicit) = std::env::var("FOL_INTEROP_GCC") {
+        let path = PathBuf::from(explicit);
+        if path.is_file() {
+            return fs::canonicalize(&path).unwrap_or(path);
+        }
+    }
+    let path_var = std::env::var_os("PATH").expect("PATH should be set");
+    for candidate in ["gcc", "clang"] {
+        for dir in std::env::split_paths(&path_var) {
+            let full = dir.join(candidate);
+            if full.is_file() {
+                return fs::canonicalize(&full).unwrap_or(full);
+            }
+        }
+    }
+    panic!("no gcc or clang found on PATH for LSP C-import test");
+}
+
+fn prepare_example_abi(root: &Path) {
+    let build_path = root.join("build.fol");
+    let build_source = fs::read_to_string(&build_path).expect("build.fol should be readable");
+    let root_text = root.to_string_lossy().to_string();
+    let evaluated = fol_package::evaluate_build_source(
+        &fol_package::BuildEvaluationRequest {
+            package_root: root_text.clone(),
+            inputs: fol_package::BuildEvaluationInputs {
+                working_directory: root_text,
+                ..fol_package::BuildEvaluationInputs::default()
+            },
+            operations: Vec::new(),
+        },
+        &build_path,
+        &build_source,
+    )
+    .expect("build.fol should evaluate")
+    .expect("build.fol should produce a graph");
+
+    let compiler = find_c_compiler();
+    let temp_parent = root.join(".fol/tmp");
+    fs::create_dir_all(&temp_parent).expect(".fol/tmp should be creatable");
+
+    for c_import in evaluated.result.graph.c_imports() {
+        let header = root.join(&c_import.header);
+        let provider = root.join(&c_import.provider);
+        if !provider.exists() {
+            let source = header.with_extension("c");
+            let object = temp_parent.join(format!("{}.o", c_import.alias));
+            let cc = Command::new(&compiler)
+                .args(["-c", "-std=c17"])
+                .arg(&source)
+                .arg("-o")
+                .arg(&object)
+                .status()
+                .expect("C compiler should run");
+            assert!(cc.success(), "compiling {} failed", source.display());
+            let ar = Command::new("ar")
+                .args(["rcs"])
+                .arg(&provider)
+                .arg(&object)
+                .status()
+                .expect("ar should run");
+            assert!(ar.success(), "archiving {} failed", provider.display());
+        }
+        let manifest = fol_interop::bind_c(fol_interop::BindCRequest {
+            alias: &c_import.alias,
+            target: fol_types::ResolvedTarget::host().expect("host target should resolve"),
+            package_root: root,
+            header: &header,
+            provider: &provider,
+            provider_kind: c_import.provider_kind,
+            overlay: c_import.overlay.as_ref(),
+            compiler: &compiler,
+            temporary_parent: &temp_parent,
+            model: fol_abi::CapabilityModel::Memo,
+            search: fol_interop::HeaderSearch::default(),
+            dialect: c_import.dialect.as_deref(),
+            library_paths: &[],
+            provider_dependencies: &[],
+        })
+        .unwrap_or_else(|error| panic!("bind_c failed for '{}': {error}", c_import.alias));
+        let manifest_path = fol_abi::import_manifest_path(root, &c_import.alias);
+        fol_interop::write_import_manifest_atomic(&manifest_path, &manifest)
+            .expect("manifest should write");
+    }
+}
 
 fn position_of(text: &str, needle: &str, ordinal: usize) -> LspPosition {
     let (byte_index, _) = text
@@ -82,6 +171,7 @@ fn hover(server: &mut EditorLspServer, uri: &str, position: LspPosition) -> Stri
 
 fn open_example(example: &str) -> (fol_testkit::TempFixture, EditorLspServer, String, String) {
     let (root, uri) = copied_example_package_root(example);
+    prepare_example_abi(&root);
     let text = fs::read_to_string(root.join("src/main.fol")).unwrap();
     let mut server = EditorLspServer::new(EditorConfig::default());
     let published = open_document(&mut server, uri.clone(), &text);
@@ -108,6 +198,7 @@ fn lsp_resolves_c_imports_from_their_checked_manifests() {
 fn lsp_reports_handle_misuse_the_way_the_compiler_does() {
     for (example, expected) in HANDLE_MISUSE_EXAMPLES {
         let (root, uri) = copied_example_package_root(example);
+        prepare_example_abi(&root);
         let text = fs::read_to_string(root.join("src/main.fol")).unwrap();
         let mut server = EditorLspServer::new(EditorConfig::default());
         let published = open_document(&mut server, uri, &text);

@@ -15,7 +15,6 @@ pro[] build(): non = {
     });
     var header = graph.file_from_root("native/c_math.h");
     var provider = graph.file_from_root("native/c_math.o");
-    var overlay = graph.file_from_root("interop/c_math.toml");
     library.add_c_import({
         alias = "c_math",
         header = header,
@@ -28,7 +27,10 @@ pro[] build(): non = {
         include_roots = { "native/include" },
         system_include_roots = { "/usr/include" },
         defines = { "NDEBUG=1" },
-        annotations = overlay,
+        default_error = "infallible",
+        handles = {},
+        buffers = {},
+        routines = {},
     });
     graph.install(library);
     return;

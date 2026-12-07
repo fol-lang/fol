@@ -12,13 +12,22 @@ pro[] build(): non = {
     });
     var header = graph.file_from_root("native/path.h");
     var provider = graph.file_from_root("native/libpath.a");
-    var overlay = graph.file_from_root("interop/path.toml");
     app.add_c_import({
         alias = "path",
         header = header,
         provider = provider,
         provider_kind = "static",
-        annotations = overlay,
+        default_error = "infallible",
+        handles = {
+            path_point = { record = "path_point", fields = { "x", "y" } },
+        },
+        routines = {
+            path_walk = {
+                callback_table = "walker",
+                callback = { "move_to", "line_to" },
+                callback_context = "user",
+            },
+        },
     });
     graph.install(app);
     graph.add_run(app);

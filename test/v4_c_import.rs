@@ -1,11 +1,8 @@
 //! M6: the scalar C import vertical slice, proven by running the program.
 //!
 //! Every test here builds the real C provider, runs the real
-//! PARC -> LINC -> GERC pipeline through `fol tool bind c`, compiles a FOL
-//! program that calls the result, and runs it. M6's STOP rules out anything
-//! less: an imported function cannot ship if its provider path, target,
-//! effect, calling convention, error mapping, or safety contract is unknown,
-//! and the only way to show they are known is to execute the call.
+//! PARC -> LINC -> GERC pipeline through auto-bind or `fol tool bind c`,
+//! compiles a FOL program that calls the result, and runs it.
 //!
 //! Run by `make test-v4-c-import`.
 
@@ -38,9 +35,6 @@ fn strip_ansi(value: &str) -> String {
     out
 }
 
-/// The interop pipeline needs a real C compiler and a probe directory, and
-/// section 4.13 forbids discovering either. Without them the lane is skipped
-/// unless `FOL_H7_REQUIRED` says it must run.
 fn interop_environment() -> Option<(String, PathBuf)> {
     let compiler = std::env::var_os("FOL_INTEROP_GCC")
         .and_then(|value| value.to_str().map(str::to_string))
@@ -88,10 +82,6 @@ fn folc() -> PathBuf {
     PathBuf::from(env!("CARGO_BIN_EXE_folc"))
 }
 
-/// Copy the checked-in example into a scratch directory.
-///
-/// Copied rather than used in place so the repository keeps no `.fol` tree and
-/// no built provider archive, both of which a source-only guard enforces.
 fn stage_example() -> PathBuf {
     let root = std::env::temp_dir().join(format!(
         "fol-v4-c-import-{}-{}",
@@ -119,7 +109,6 @@ fn copy_tree(from: &Path, to: &Path) {
     }
 }
 
-/// Build the C provider the example imports.
 fn build_provider(root: &Path, compiler: &str) {
     let native = root.join("native");
     let object = native.join("c_math.o");
@@ -140,11 +129,6 @@ fn build_provider(root: &Path, compiler: &str) {
     assert!(status.success(), "the C provider should archive");
 }
 
-/// Run `folc` with the interop environment set.
-///
-/// `--package-store-root` is a compile-route flag, so it is added only for the
-/// commands that accept one: `tool bind c` takes every input explicitly and
-/// rejects flags it does not own.
 fn run_folc(root: &Path, compiler: &str, temp: &Path, args: &[&str]) -> (bool, String) {
     let mut command = Command::new(folc());
     command
@@ -164,59 +148,84 @@ fn run_folc(root: &Path, compiler: &str, temp: &Path, args: &[&str]) -> (bool, S
     (output.status.success(), text)
 }
 
-fn bind(root: &Path, compiler: &str, temp: &Path, overlay: &str, out: &str) -> (bool, String) {
+fn bind(root: &Path, compiler: &str, temp: &Path) -> (bool, String) {
     run_folc(
         root,
         compiler,
         temp,
-        &[
-            "tool",
-            "bind",
-            "c",
-            "--alias",
-            "c_math",
-            "--target",
-            "x86_64-unknown-linux-gnu",
-            "--header",
-            "native/c_math.h",
-            "--provider",
-            "native/libc_math.a",
-            "--provider-kind",
-            "static",
-            "--annotations",
-            overlay,
-            "--out",
-            out,
-        ],
+        &["tool", "bind", "c", "--target", "x86_64-unknown-linux-gnu"],
     )
 }
 
-/// The whole slice: bind, build, run, and check what the program printed.
-///
-/// The three printed lines are the three contracts M6 owes: an infallible
-/// call returns its value, a status call's success reaches FOL as a value, and
-/// a status call's failure reaches FOL as a failure rather than as whatever
-/// the provider left in the out-parameter.
+fn write_scalar_build(root: &Path, routines_body: &str) {
+    let build = format!(
+        r#"pro[] build(): non = {{
+    var build = .build();
+    build.meta({{
+        name = "v4_c_import_scalar", version = "0.1.0", kind = "exe",
+        description = "FOL calls a checked C scalar library",
+        license = "MIT",
+    }});
+    build.add_dep({{ alias = "std", source = "internal", target = "standard" }});
+    var graph = build.graph();
+    var target = graph.standard_target();
+    var optimize = graph.standard_optimize();
+    var app = graph.add_exe({{
+        name = "v4_c_import_scalar", root = "src/main.fol",
+        fol_model = "memo", target = target, optimize = optimize,
+    }});
+    var header = graph.file_from_root("native/c_math.h");
+    var provider = graph.file_from_root("native/libc_math.a");
+    app.add_c_import({{
+        alias = "c_math",
+        header = header,
+        provider = provider,
+        provider_kind = "static",
+        routines = {{
+            {routines_body}
+        }},
+    }});
+    graph.install(app);
+    graph.add_run(app);
+    return;
+}};
+"#
+    );
+    std::fs::write(root.join("build.fol"), build).expect("build.fol writable");
+}
+
 #[test]
 fn fol_calls_a_checked_c_scalar_library_and_observes_both_outcomes() {
-    let Some((compiler, temp)) = require_or_skip() else {
+    let Some((compiler, _temp)) = require_or_skip() else {
         fol_testkit::skip("no C toolchain for the interop lane");
         return;
     };
     let root = stage_example();
     build_provider(&root, &compiler);
 
-    let (ok, text) = bind(
-        &root,
-        &compiler,
-        &temp,
-        "interop/c_math.toml",
-        "interop/c_math.folabi.json",
+    // Zero manual `fol tool bind c` and zero FOL_INTEROP_* env vars: auto-bind
+    // resolves gcc/clang from PATH and writes `.fol/abi/c_math.folabi.json`.
+    let output = Command::new(folc())
+        .current_dir(&root)
+        .env_remove("FOL_INTEROP_GCC")
+        .env_remove("FOL_INTEROP_TEMP")
+        .args(["code", "build", "--package-store-root"])
+        .arg(store_root())
+        .output()
+        .expect("folc should run");
+    let text = strip_ansi(&format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    ));
+    assert!(
+        output.status.success(),
+        "the importing package should auto-bind and build:\n{text}"
     );
-    assert!(ok, "binding the checked C import should succeed:\n{text}");
-
-    let (ok, text) = run_folc(&root, &compiler, &temp, &["code", "build"]);
-    assert!(ok, "the importing package should build:\n{text}");
+    assert!(
+        root.join(".fol/abi/c_math.folabi.json").is_file(),
+        "auto-bind should write .fol/abi/c_math.folabi.json"
+    );
 
     let binary = root.join(".fol/install/bin/v4_c_import_scalar");
     let output = Command::new(&binary).output().expect("run the program");
@@ -237,15 +246,9 @@ fn fol_calls_a_checked_c_scalar_library_and_observes_both_outcomes() {
 
     let _ = std::fs::remove_dir_all(&root);
 }
-/// The provider is the one input whose *contents* nothing else re-checks.
-///
-/// A changed header or overlay changes the projected interface, so a stale
-/// manifest shows up as a type error sooner or later. A swapped archive need
-/// not: it can carry the same symbol names with different code behind them,
-/// and the manifest would still name the same path and still verify against
-/// itself. Its digest is what closes that.
+
 #[test]
-fn swapping_the_provider_after_binding_is_refused() {
+fn swapping_the_provider_after_binding_is_refused_when_frozen_and_refreshed_otherwise() {
     let Some((compiler, temp)) = require_or_skip() else {
         fol_testkit::skip("no C toolchain for the interop lane");
         return;
@@ -253,40 +256,35 @@ fn swapping_the_provider_after_binding_is_refused() {
     let root = stage_example();
     build_provider(&root, &compiler);
 
-    let (ok, text) = bind(
-        &root,
-        &compiler,
-        &temp,
-        "interop/c_math.toml",
-        "interop/c_math.folabi.json",
-    );
+    let (ok, text) = bind(&root, &compiler, &temp);
     assert!(ok, "the initial bind should succeed:\n{text}");
-    let (ok, text) = run_folc(&root, &compiler, &temp, &["code", "build"]);
+    let (ok, text) = run_folc(&root, &compiler, &temp, &["code", "build", "--frozen-abi"]);
     assert!(ok, "the package should build before the swap:\n{text}");
 
-    // Same declarations, different code behind them: the archive that gets
-    // linked is not the one that was measured.
     let source = root.join("native/c_math.c");
     let original = std::fs::read_to_string(&source).expect("readable provider source");
     std::fs::write(&source, original.replace("+ 1", "+ 2")).expect("writable provider source");
     build_provider(&root, &compiler);
 
-    let (ok, text) = run_folc(&root, &compiler, &temp, &["code", "build"]);
-    assert!(!ok, "a swapped provider must be refused:\n{text}");
+    let (ok, text) = run_folc(&root, &compiler, &temp, &["code", "build", "--frozen-abi"]);
+    assert!(
+        !ok,
+        "a swapped provider must be refused under --frozen-abi:\n{text}"
+    );
     assert!(
         text.contains("provider") && text.contains("was bound"),
         "the refusal should name the provider; got:\n{text}"
     );
 
+    // Without --frozen-abi, building refreshes `.fol/abi/` automatically.
+    let (ok, text) = run_folc(&root, &compiler, &temp, &["code", "build"]);
+    assert!(ok, "auto-refresh should rebuild cleanly:\n{text}");
+
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A manifest's own fingerprints prove only that nobody edited the manifest.
-/// Whether it still describes the header is a different question, and it used
-/// to go unasked: editing the header left the checked-in interface in force,
-/// so callers compiled against a surface the header no longer had.
 #[test]
-fn editing_the_header_after_binding_is_refused_at_compile_time() {
+fn editing_the_header_after_binding_is_refused_when_frozen() {
     let Some((compiler, temp)) = require_or_skip() else {
         fol_testkit::skip("no C toolchain for the interop lane");
         return;
@@ -294,32 +292,24 @@ fn editing_the_header_after_binding_is_refused_at_compile_time() {
     let root = stage_example();
     build_provider(&root, &compiler);
 
-    let (ok, text) = bind(
-        &root,
-        &compiler,
-        &temp,
-        "interop/c_math.toml",
-        "interop/c_math.folabi.json",
-    );
+    let (ok, text) = bind(&root, &compiler, &temp);
     assert!(ok, "the initial bind should succeed:\n{text}");
 
-    let (ok, text) = run_folc(&root, &compiler, &temp, &["code", "build"]);
+    let (ok, text) = run_folc(&root, &compiler, &temp, &["code", "build", "--frozen-abi"]);
     assert!(
         ok,
         "the package should build before the header changes:\n{text}"
     );
 
-    // Any change at all: the check is on the bytes, not on whether the change
-    // happens to alter the projected interface.
     let header = root.join("native/c_math.h");
     let original = std::fs::read_to_string(&header).expect("readable header");
     std::fs::write(&header, format!("{original}\n/* edited after binding */\n"))
         .expect("writable header");
 
-    let (ok, text) = run_folc(&root, &compiler, &temp, &["code", "build"]);
+    let (ok, text) = run_folc(&root, &compiler, &temp, &["code", "build", "--frozen-abi"]);
     assert!(
         !ok,
-        "building against a header edited after the bind must be refused:\n{text}"
+        "building against a header edited after the bind must be refused under --frozen-abi:\n{text}"
     );
     assert!(
         text.contains("has changed since C import 'c_math' was bound"),
@@ -330,17 +320,9 @@ fn editing_the_header_after_binding_is_refused_at_compile_time() {
         "the refusal should name the command that fixes it; got:\n{text}"
     );
 
-    // Re-binding makes it current again, so the refusal is a staleness check
-    // and not a permanent wedge.
-    let (ok, text) = bind(
-        &root,
-        &compiler,
-        &temp,
-        "interop/c_math.toml",
-        "interop/c_math.folabi.json",
-    );
+    let (ok, text) = bind(&root, &compiler, &temp);
     assert!(ok, "re-binding should succeed:\n{text}");
-    let (ok, text) = run_folc(&root, &compiler, &temp, &["code", "build"]);
+    let (ok, text) = run_folc(&root, &compiler, &temp, &["code", "build", "--frozen-abi"]);
     assert!(
         ok,
         "the package should build again after re-binding:\n{text}"
@@ -349,10 +331,8 @@ fn editing_the_header_after_binding_is_refused_at_compile_time() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// The annotation overlay is the other half of the contract, so a change to it
-/// goes stale the same way.
 #[test]
-fn editing_the_annotation_overlay_after_binding_is_refused() {
+fn editing_the_inline_contract_after_binding_is_refused_when_frozen() {
     let Some((compiler, temp)) = require_or_skip() else {
         fol_testkit::skip("no C toolchain for the interop lane");
         return;
@@ -360,39 +340,30 @@ fn editing_the_annotation_overlay_after_binding_is_refused() {
     let root = stage_example();
     build_provider(&root, &compiler);
 
-    let (ok, text) = bind(
-        &root,
-        &compiler,
-        &temp,
-        "interop/c_math.toml",
-        "interop/c_math.folabi.json",
-    );
+    let (ok, text) = bind(&root, &compiler, &temp);
     assert!(ok, "the initial bind should succeed:\n{text}");
 
-    let overlay = root.join("interop/c_math.toml");
-    let original = std::fs::read_to_string(&overlay).expect("readable overlay");
-    std::fs::write(&overlay, format!("{original}\n# edited after binding\n"))
-        .expect("writable overlay");
+    let build_path = root.join("build.fol");
+    let original = std::fs::read_to_string(&build_path).expect("readable build.fol");
+    std::fs::write(
+        &build_path,
+        original.replace("fol_name = \"add_one\"", "fol_name = \"add_one_v2\""),
+    )
+    .expect("writable build.fol");
 
-    let (ok, text) = run_folc(&root, &compiler, &temp, &["code", "build"]);
-    assert!(!ok, "an edited overlay must be refused:\n{text}");
+    let (ok, text) = run_folc(&root, &compiler, &temp, &["code", "build", "--frozen-abi"]);
     assert!(
-        text.contains("annotation overlay") && text.contains("was bound"),
-        "the refusal should name the overlay; got:\n{text}"
+        !ok,
+        "an edited build.fol contract must be refused under --frozen-abi:\n{text}"
+    );
+    assert!(
+        text.contains("build.fol contract") && text.contains("was bound"),
+        "the refusal should name the build.fol contract; got:\n{text}"
     );
 
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// Section 4.13 lets unsupported declarations stay in an imported header: only
-/// the overlay's chosen symbols have to be translatable. That guarantee held
-/// for `tool bind c` and was lost on the compile path, which scanned the whole
-/// header and rejected it outright -- so a header bound cleanly and then
-/// failed to build, which is the worst place to find out.
-///
-/// A variadic the overlay never names is the cheapest unsupported declaration
-/// to add, and it is added to the staged copy so the checked-in example keeps
-/// showing the ordinary case.
 #[test]
 fn an_unselected_unsupported_declaration_does_not_break_the_build() {
     let Some((compiler, temp)) = require_or_skip() else {
@@ -411,16 +382,10 @@ fn an_unselected_unsupported_declaration_does_not_break_the_build() {
     widened.insert_str(guard, "int c_math_log(const char *fmt, ...);\n");
     std::fs::write(&header, &widened).expect("the header should be writable");
 
-    let (ok, text) = bind(
-        &root,
-        &compiler,
-        &temp,
-        "interop/c_math.toml",
-        "interop/c_math.folabi.json",
-    );
+    let (ok, text) = bind(&root, &compiler, &temp);
     assert!(
         ok,
-        "binding must ignore a declaration the overlay does not name:\n{text}"
+        "binding must ignore a declaration the contract does not name:\n{text}"
     );
 
     let (ok, text) = run_folc(&root, &compiler, &temp, &["code", "build"]);
@@ -442,20 +407,20 @@ fn an_unselected_unsupported_declaration_does_not_break_the_build() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// The checked manifest is evidence, not decoration: without it the source
-/// does not compile, and the diagnostic says what to run.
 #[test]
-fn compiling_without_a_checked_manifest_names_the_command_that_writes_one() {
+fn compiling_without_a_checked_manifest_when_frozen_names_the_command_that_writes_one() {
     let Some((compiler, temp)) = require_or_skip() else {
         fol_testkit::skip("no C toolchain for the interop lane");
         return;
     };
     let root = stage_example();
     build_provider(&root, &compiler);
-    std::fs::remove_file(root.join("interop/c_math.folabi.json")).expect("remove the manifest");
 
-    let (ok, text) = run_folc(&root, &compiler, &temp, &["code", "check"]);
-    assert!(!ok, "a missing manifest must fail the build:\n{text}");
+    let (ok, text) = run_folc(&root, &compiler, &temp, &["code", "check", "--frozen-abi"]);
+    assert!(
+        !ok,
+        "a missing manifest under --frozen-abi must fail the check:\n{text}"
+    );
     assert!(
         text.contains("has no checked manifest"),
         "the diagnostic should say the manifest is missing; got:\n{text}"
@@ -468,10 +433,8 @@ fn compiling_without_a_checked_manifest_names_the_command_that_writes_one() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A hand-edited manifest is refused. The file is derived from the header, the
-/// overlay, and the measurement; an edit is a claim none of those three made.
 #[test]
-fn a_hand_edited_manifest_is_refused() {
+fn a_hand_edited_manifest_is_refused_when_frozen() {
     let Some((compiler, temp)) = require_or_skip() else {
         fol_testkit::skip("no C toolchain for the interop lane");
         return;
@@ -479,7 +442,10 @@ fn a_hand_edited_manifest_is_refused() {
     let root = stage_example();
     build_provider(&root, &compiler);
 
-    let manifest_path = root.join("interop/c_math.folabi.json");
+    let (ok, text) = bind(&root, &compiler, &temp);
+    assert!(ok, "binding should succeed:\n{text}");
+
+    let manifest_path = root.join(".fol/abi/c_math.folabi.json");
     let manifest = std::fs::read_to_string(&manifest_path).expect("read the manifest");
     std::fs::write(
         &manifest_path,
@@ -487,8 +453,11 @@ fn a_hand_edited_manifest_is_refused() {
     )
     .expect("write the edited manifest");
 
-    let (ok, text) = run_folc(&root, &compiler, &temp, &["code", "check"]);
-    assert!(!ok, "an edited manifest must fail the build:\n{text}");
+    let (ok, text) = run_folc(&root, &compiler, &temp, &["code", "check", "--frozen-abi"]);
+    assert!(
+        !ok,
+        "an edited manifest must fail under --frozen-abi:\n{text}"
+    );
     assert!(
         text.contains("fingerprint"),
         "the diagnostic should report the fingerprint mismatch; got:\n{text}"
@@ -497,7 +466,6 @@ fn a_hand_edited_manifest_is_refused() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// Section 4.13 rejects every error convention it cannot check, by name.
 #[test]
 fn a_guessed_error_convention_is_refused_by_name() {
     let Some((compiler, temp)) = require_or_skip() else {
@@ -508,19 +476,12 @@ fn a_guessed_error_convention_is_refused_by_name() {
     build_provider(&root, &compiler);
 
     for convention in ["errno", "sentinel", "unwind", "longjmp"] {
-        std::fs::write(
-            root.join("interop/guessed.toml"),
-            format!("version = 1\n[routine.c_math_add_one]\nerror = \"{convention}\"\n"),
-        )
-        .expect("write the overlay");
-
-        let (ok, text) = bind(
+        write_scalar_build(
             &root,
-            &compiler,
-            &temp,
-            "interop/guessed.toml",
-            "interop/guessed.folabi.json",
+            &format!("c_math_add_one = {{ error = \"{convention}\" }},"),
         );
+
+        let (ok, text) = bind(&root, &compiler, &temp);
         assert!(!ok, "'{convention}' must be refused:\n{text}");
         assert!(
             text.contains(convention),
@@ -535,8 +496,6 @@ fn a_guessed_error_convention_is_refused_by_name() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// An overlay entry with no declaration behind it is a typo, and saying so at
-/// bind time is much better than a missing symbol at link time.
 #[test]
 fn an_overlay_naming_an_absent_declaration_is_refused() {
     let Some((compiler, temp)) = require_or_skip() else {
@@ -546,20 +505,12 @@ fn an_overlay_naming_an_absent_declaration_is_refused() {
     let root = stage_example();
     build_provider(&root, &compiler);
 
-    std::fs::write(
-        root.join("interop/ghost.toml"),
-        "version = 1\n[routine.c_math_add_one]\nerror = \"infallible\"\n\
-         [routine.c_math_absent]\nerror = \"infallible\"\n",
-    )
-    .expect("write the overlay");
-
-    let (ok, text) = bind(
+    write_scalar_build(
         &root,
-        &compiler,
-        &temp,
-        "interop/ghost.toml",
-        "interop/ghost.folabi.json",
+        "c_math_add_one = { error = \"infallible\" },\n            c_math_absent = { error = \"infallible\" },",
     );
+
+    let (ok, text) = bind(&root, &compiler, &temp);
     assert!(!ok, "a phantom selection must be refused:\n{text}");
     assert!(
         text.contains("c_math_absent") && text.contains("do not declare"),
@@ -569,8 +520,6 @@ fn an_overlay_naming_an_absent_declaration_is_refused() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A declaration the overlay does not select stays out of the FOL namespace,
-/// and is not callable however it is spelled.
 #[test]
 fn an_unselected_declaration_does_not_become_callable() {
     let Some((compiler, temp)) = require_or_skip() else {
@@ -580,20 +529,10 @@ fn an_unselected_declaration_does_not_become_callable() {
     let root = stage_example();
     build_provider(&root, &compiler);
 
-    // Select only `add_one`, then call `checked_div` anyway.
-    std::fs::write(
-        root.join("interop/c_math.toml"),
-        "version = 1\n[routine.c_math_add_one]\nfol_name = \"add_one\"\nerror = \"infallible\"\n",
-    )
-    .expect("write the narrowed overlay");
-    let (ok, text) = bind(
+    write_scalar_build(
         &root,
-        &compiler,
-        &temp,
-        "interop/c_math.toml",
-        "interop/c_math.folabi.json",
+        "c_math_add_one = { fol_name = \"add_one\", error = \"infallible\" },",
     );
-    assert!(ok, "a narrowed overlay should still bind:\n{text}");
 
     let (ok, text) = run_folc(&root, &compiler, &temp, &["code", "check"]);
     assert!(
@@ -608,12 +547,6 @@ fn an_unselected_declaration_does_not_become_callable() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A C enum crosses as the integer the target measured it at.
-///
-/// Deliberately not as a FOL entry: a C enum is an integer with named
-/// constants, and projecting it as a tagged union would invent a discriminant
-/// contract C never made -- the same trap M12 exists to avoid on the export
-/// side.
 #[test]
 fn a_c_enum_crosses_at_its_measured_width() {
     let Some((compiler, temp)) = require_or_skip() else {
@@ -633,11 +566,10 @@ fn a_c_enum_crosses_at_its_measured_width() {
         b"#include \"c_math.h\"\nint c_math_level(enum shade s) { return (int)s * 2; }\n",
     )
     .expect("provider writable");
-    std::fs::write(
-        root.join("interop/c_math.toml"),
-        b"version = 1\n[routine.c_math_level]\nfol_name = \"level\"\nerror = \"infallible\"\n",
-    )
-    .expect("overlay writable");
+    write_scalar_build(
+        &root,
+        "c_math_level = { fol_name = \"level\", error = \"infallible\" },",
+    );
     std::fs::write(
         root.join("src/main.fol"),
         b"use std: pkg = {\"std\"};\nuse cm: pkg = {\"c_math\"};\n\n\
@@ -656,16 +588,10 @@ fn a_c_enum_crosses_at_its_measured_width() {
     .expect("source writable");
     build_provider(&root, &compiler);
 
-    let (ok, text) = bind(
-        &root,
-        &compiler,
-        &temp,
-        "interop/c_math.toml",
-        "interop/c_math.folabi.json",
-    );
+    let (ok, text) = bind(&root, &compiler, &temp);
     assert!(ok, "an enum parameter should bind:\n{text}");
 
-    let manifest = std::fs::read_to_string(root.join("interop/c_math.folabi.json"))
+    let manifest = std::fs::read_to_string(root.join(".fol/abi/c_math.folabi.json"))
         .expect("manifest readable");
     assert!(
         manifest.contains("\"scalar\":\"u32\""),
@@ -679,30 +605,11 @@ fn a_c_enum_crosses_at_its_measured_width() {
     let output = Command::new(&binary).output().expect("run the program");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "the program should run:\n{stdout}");
-    // 9 doubled is 18: the value can only be right if the enum crossed intact.
     assert!(stdout.contains('7'), "the enum call went wrong:\n{stdout}");
 
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A C struct crosses inbound as an ordinary FOL value.
-///
-/// The struct FOL emits for it is FOL's own -- FOL layout, FOL derives -- and
-/// the provider's struct is rebuilt from the fields inside the adapter, which
-/// is the same discipline the export wrapper follows in the other direction:
-/// field by field, never transmuted.
-///
-/// 6 * 7 can only be 42 if the struct FOL built reached C intact, and reading
-/// `p.x` afterwards can only give 6 if a C struct passes by value the way C
-/// A C struct crosses inbound with its fields where the header put them.
-///
-/// The field names are deliberately **not** alphabetical, and the C side
-/// computes `zulu * 100 + alpha` rather than a product. Both are load-bearing:
-/// the original fixture used `x, y` with a multiplication, so it could not see
-/// a transposition -- and there was one. The adapter took the provider's
-/// declaration order while the call site emitted FOL's own sorted order, so
-/// any struct whose fields were not already alphabetical arrived swapped,
-/// silently, for a whole milestone.
 #[test]
 fn a_c_record_crosses_inbound_and_survives_the_call() {
     let Some((compiler, temp)) = require_or_skip() else {
@@ -722,11 +629,10 @@ fn a_c_record_crosses_inbound_and_survives_the_call() {
         b"#include \"c_math.h\"\nint c_math_area(struct point p) { return p.zulu * 100 + p.alpha; }\n",
     )
     .expect("provider writable");
-    std::fs::write(
-        root.join("interop/c_math.toml"),
-        b"version = 1\n[routine.c_math_area]\nfol_name = \"area\"\nerror = \"infallible\"\n",
-    )
-    .expect("overlay writable");
+    write_scalar_build(
+        &root,
+        "c_math_area = { fol_name = \"area\", error = \"infallible\" },",
+    );
     std::fs::write(
         root.join("src/main.fol"),
         b"use std: pkg = {\"std\"};\nuse cm: pkg = {\"c_math\"};\n\n\
@@ -752,16 +658,10 @@ fn a_c_record_crosses_inbound_and_survives_the_call() {
     .expect("source writable");
     build_provider(&root, &compiler);
 
-    let (ok, text) = bind(
-        &root,
-        &compiler,
-        &temp,
-        "interop/c_math.toml",
-        "interop/c_math.folabi.json",
-    );
+    let (ok, text) = bind(&root, &compiler, &temp);
     assert!(ok, "a record parameter should bind:\n{text}");
 
-    let manifest = std::fs::read_to_string(root.join("interop/c_math.folabi.json"))
+    let manifest = std::fs::read_to_string(root.join(".fol/abi/c_math.folabi.json"))
         .expect("manifest readable");
     assert!(
         manifest.contains("\"kind\":\"record\"") && manifest.contains("\"name\":\"point\""),
@@ -775,8 +675,6 @@ fn a_c_record_crosses_inbound_and_survives_the_call() {
     let output = Command::new(&binary).output().expect("run the program");
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(output.status.success(), "the program should run:\n{stdout}");
-    // 2 would mean the struct crossed but did not survive the call; 1 would
-    // mean it never crossed correctly at all.
     assert!(
         stdout.contains('7'),
         "the record did not cross intact:\n{stdout}"
@@ -785,13 +683,96 @@ fn a_c_record_crosses_inbound_and_survives_the_call() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// A struct that refers to itself is refused before it can recurse.
-///
-/// `struct node { struct node *next; }` is an ordinary header shape and a cycle
-/// in the type graph: the pointer's target resolves back to the record being
-/// projected. It crosses because the back-pointer is an address token FOL
-/// carries and never follows, so the cycle has no infinite shape to project --
-/// the projection tokenizes the field rather than recursing into it.
+#[test]
+fn pure_test_target_does_not_inherit_sibling_executable_c_imports() {
+    let Some((compiler, _temp)) = require_or_skip() else {
+        fol_testkit::skip("no C toolchain for the interop lane");
+        return;
+    };
+    let root = stage_example();
+    std::fs::create_dir_all(root.join("tests")).expect("tests dir");
+    std::fs::write(
+        root.join("native/c_math.h"),
+        b"#ifndef C_MATH_H\n#define C_MATH_H\n\
+          struct point { int zulu; int alpha; };\n\
+          int c_math_area(struct point p);\n#endif\n",
+    )
+    .expect("header writable");
+    std::fs::write(
+        root.join("native/c_math.c"),
+        b"#include \"c_math.h\"\nint c_math_area(struct point p) { return p.zulu * 100 + p.alpha; }\n",
+    )
+    .expect("provider writable");
+    std::fs::write(
+        root.join("src/main.fol"),
+        b"use cm: pkg = {\"c_math\"};\n\
+          pro[] main(): int = {\n\
+          \x20   var p: cm::point = { zulu = 6, alpha = 7 };\n\
+          \x20   var _area: int[32] = cm::area(p);\n\
+          \x20   return 0;\n};\n",
+    )
+    .expect("main.fol writable");
+    std::fs::write(
+        root.join("tests/unit.fol"),
+        b"pro[] main(): int = {\n    return 0;\n};\n",
+    )
+    .expect("tests/unit.fol writable");
+    std::fs::write(
+        root.join("build.fol"),
+        r#"pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "v4_c_import_scalar", version = "0.1.0", kind = "exe" });
+    build.add_dep({ alias = "std", source = "internal", target = "standard" });
+    var graph = build.graph();
+    var target = graph.standard_target();
+    var optimize = graph.standard_optimize();
+    var app = graph.add_exe({
+        name = "v4_c_import_scalar", root = "src/main.fol",
+        fol_model = "memo", target = target, optimize = optimize,
+    });
+    app.add_c_import({
+        alias = "c_math",
+        header = graph.file_from_root("native/c_math.h"),
+        provider = graph.file_from_root("native/libc_math.a"),
+        provider_kind = "static",
+        default_error = "infallible",
+        routines = {
+            c_math_area = { fol_name = "area" },
+        },
+    });
+    var unit = graph.add_test({
+        name = "unit", root = "tests/unit.fol",
+        fol_model = "memo", target = target, optimize = optimize,
+    });
+    graph.install(app);
+    return;
+};
+"#,
+    )
+    .expect("build.fol writable");
+    build_provider(&root, &compiler);
+
+    let output = Command::new(folc())
+        .current_dir(&root)
+        .env_remove("FOL_INTEROP_GCC")
+        .env_remove("FOL_INTEROP_TEMP")
+        .env("FOL_PACKAGE_STORE_ROOT", store_root())
+        .args(["code", "test"])
+        .output()
+        .expect("folc code test should run");
+    let text = strip_ansi(&format!(
+        "{}{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    ));
+    assert!(
+        output.status.success(),
+        "a pure add_test target alongside a C-struct-importing exe must pass `fol code test`:\n{text}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn a_self_referential_record_crosses_by_tokenizing_its_back_pointer() {
     let Some((compiler, temp)) = require_or_skip() else {
@@ -811,20 +792,13 @@ fn a_self_referential_record_crosses_by_tokenizing_its_back_pointer() {
         b"#include \"c_math.h\"\nint c_math_chain(struct node n) { return n.value; }\n",
     )
     .expect("provider writable");
-    std::fs::write(
-        root.join("interop/c_math.toml"),
-        b"version = 1\n[routine.c_math_chain]\nfol_name = \"chain\"\nerror = \"infallible\"\n",
-    )
-    .expect("overlay writable");
+    write_scalar_build(
+        &root,
+        "c_math_chain = { fol_name = \"chain\", error = \"infallible\" },",
+    );
     build_provider(&root, &compiler);
 
-    let (ok, text) = bind(
-        &root,
-        &compiler,
-        &temp,
-        "interop/c_math.toml",
-        "interop/c_math.folabi.json",
-    );
+    let (ok, text) = bind(&root, &compiler, &temp);
     assert!(
         ok,
         "a self-referential record should cross by tokenizing its pointer:\n{text}"
@@ -837,18 +811,6 @@ fn a_self_referential_record_crosses_by_tokenizing_its_back_pointer() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// The compiler that measured the layouts is recorded by content, not by path.
-///
-/// Every offset, width, and signedness in the interface came out of that
-/// binary. Replace it at the same path -- a different major version, a
-/// different vendor -- and the path still matches while the measurements it
-/// would produce may not.
-///
-/// It is recorded and folded into cache identity, and deliberately *not* a
-/// staleness gate: the header, provider, and overlay are package-relative and
-/// checked in, so every machine reads the same bytes, while the compiler is an
-/// absolute path into whatever toolchain this machine has. Gating on it would
-/// refuse a manifest bound on one machine and built on another.
 #[test]
 fn the_compiler_is_recorded_by_content() {
     let Some((compiler, temp)) = require_or_skip() else {
@@ -858,16 +820,10 @@ fn the_compiler_is_recorded_by_content() {
     let root = stage_example();
     build_provider(&root, &compiler);
 
-    let (ok, output) = bind(
-        &root,
-        &compiler,
-        &temp,
-        "interop/c_math.toml",
-        "interop/c_math.folabi.json",
-    );
+    let (ok, output) = bind(&root, &compiler, &temp);
     assert!(ok, "binding should succeed:\n{output}");
 
-    let manifest = std::fs::read_to_string(root.join("interop/c_math.folabi.json"))
+    let manifest = std::fs::read_to_string(root.join(".fol/abi/c_math.folabi.json"))
         .expect("the manifest should be written");
     let digest = manifest
         .split("\"compiler_digest\":\"")
@@ -878,21 +834,16 @@ fn the_compiler_is_recorded_by_content() {
         digest.len() >= 16 && digest.chars().all(|c| c.is_ascii_hexdigit()),
         "the digest should be a content hash, got {digest:?}"
     );
-    // The path alone was what this replaced, so both are present and differ.
+    let canonical_compiler = std::fs::canonicalize(&compiler)
+        .map(|p| p.to_string_lossy().into_owned())
+        .unwrap_or_else(|_| compiler.clone());
     assert!(
-        manifest.contains(&compiler) && !manifest.contains(&format!("\"{compiler}\",\"{digest}\"")),
+        manifest.contains(&canonical_compiler)
+            && !manifest.contains(&format!("\"{canonical_compiler}\",\"{digest}\"")),
         "the path and the digest are separate facts:\n{manifest}"
     );
 }
 
-/// A declaration can live in a header the entry includes, and editing that one
-/// used to be invisible.
-///
-/// Only the entry header's digest was checked, so a change to an included file
-/// left every recorded digest matching. The build re-ran the C pipeline, picked
-/// up the new signature in the raw bindings, and then failed as a *Rust type
-/// error in generated code* -- the right build outcome for entirely the wrong
-/// reason, and with nothing telling the author to re-bind.
 #[test]
 fn an_edited_include_is_reported_as_staleness() {
     let Some((compiler, temp)) = require_or_skip() else {
@@ -902,14 +853,8 @@ fn an_edited_include_is_reported_as_staleness() {
     let root = stage_example();
     build_provider(&root, &compiler);
 
-    // Move one declaration into a second header the entry includes.
     let header = root.join("native/c_math.h");
     let text = std::fs::read_to_string(&header).expect("c_math.h readable");
-    // Asserted, not skipped. The first version of this test looked for a line
-    // starting with `int32_t`; the fixture declares `int c_math_add_one(int)`,
-    // so it found nothing, returned early, and printed `ok` in every run --
-    // local and CI alike -- while testing nothing at all. A fixture that
-    // cannot carry the test is a broken test, not an absent toolchain.
     let moved = text
         .lines()
         .find(|line| line.trim_end().ends_with(");") && line.contains('('))
@@ -925,45 +870,30 @@ fn an_edited_include_is_reported_as_staleness() {
     std::fs::write(&header, text.replace(&moved, "#include \"shapes.h\""))
         .expect("c_math.h writable");
 
-    let (ok, output) = bind(
-        &root,
-        &compiler,
-        &temp,
-        "interop/c_math.toml",
-        "interop/c_math.folabi.json",
-    );
+    let (ok, output) = bind(&root, &compiler, &temp);
     assert!(ok, "binding a split header should succeed:\n{output}");
-    let manifest = std::fs::read_to_string(root.join("interop/c_math.folabi.json"))
+    let manifest = std::fs::read_to_string(root.join(".fol/abi/c_math.folabi.json"))
         .expect("the manifest should be written");
     assert!(
         manifest.contains("native/shapes.h"),
         "the included header should be recorded:\n{manifest}"
     );
 
-    // Touch only the include. Every previously recorded digest still matches.
     let shapes = root.join("native/shapes.h");
     let text = std::fs::read_to_string(&shapes).expect("shapes.h readable");
     std::fs::write(&shapes, format!("{text}\n/* edited */\n")).expect("shapes.h rewritable");
 
-    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "build"]);
-    assert!(!ok, "an edited include should be refused:\n{output}");
+    let (ok, output) = run_folc(&root, &compiler, &temp, &["code", "build", "--frozen-abi"]);
+    assert!(
+        !ok,
+        "an edited include should be refused under --frozen-abi:\n{output}"
+    );
     assert!(
         output.contains("included header") && output.contains("native/shapes.h"),
         "the changed include should be named:\n{output}"
     );
 }
 
-/// Generated headers across the refusal list: a named refusal, never a panic.
-///
-/// The corpus is deliberately hostile -- forty levels of typedef, qualifier
-/// stacks, unions, bitfields, packed and flexible-array members, variadics,
-/// function-pointer results, `long double`, `_Atomic`, and self-referential
-/// structs. What matters is not which way each goes but that every one of them
-/// goes *somewhere nameable*.
-///
-/// Two of these were accepted at bind and failed much later, with a message
-/// that said only "a record type" -- which reads as though no record crossed
-/// at all. Both are refused here now, where unions and incomplete types are.
 #[test]
 fn hostile_headers_are_refused_by_name_and_never_panic() {
     let Some((compiler, temp)) = require_or_skip() else {
@@ -972,7 +902,6 @@ fn hostile_headers_are_refused_by_name_and_never_panic() {
     };
     let fixture = fol_testkit::TempFixture::new("fol_v4_import_fuzz");
 
-    // (name, header body, definition, expected verdict)
     let cases: &[(&str, &str, &str, Option<&str>)] = &[
         (
             "anonymous_member",
@@ -980,9 +909,6 @@ fn hostile_headers_are_refused_by_name_and_never_panic() {
             "int probe(struct outer o) { return o.x + o.z; }",
             Some("anonymous struct member"),
         ),
-        // Ordinary C, and it binds: a record crosses as its fields, and a
-        // field that is itself a record contributes its own the same way.
-        // Only an *anonymous* member is refused, and for a different reason.
         (
             "nested_record",
             "struct inner { int a; };\nstruct outer2 { struct inner i; };\nint probe(struct outer2 v);",
@@ -996,19 +922,12 @@ fn hostile_headers_are_refused_by_name_and_never_panic() {
             Some("is a union"),
         ),
         (
-            // A function pointer as a *parameter* is still refused: handing the
-            // provider an address back would need a cast this tree does not
-            // make. A fn-pointer *result* binds now (it is an address token),
-            // so the parameter is the hostile case.
             "function_pointer_param",
             "int probe(int (*f)(int));",
             "int probe(int (*f)(int)) { return f(1); }",
             Some("function pointer"),
         ),
         (
-            // A self-referential struct crosses: its `next` back-pointer is an
-            // address token, so there is no infinite shape and no cycle to
-            // refuse. `None` means the hostile header is accepted.
             "self_referential",
             "struct node { struct node *next; int v; };\nint probe(const struct node *n);",
             "int probe(const struct node *n) { return n->v; }",
@@ -1032,8 +951,6 @@ fn hostile_headers_are_refused_by_name_and_never_panic() {
             "int probe(struct b v) { return (int)v.a; }",
             Some("bitfield"),
         ),
-        // These cross, and saying so is half the value: a refusal list that
-        // also refused ordinary C would be useless.
         (
             "deep_typedef",
             &{
@@ -1059,7 +976,33 @@ fn hostile_headers_are_refused_by_name_and_never_panic() {
         let root = fixture.path().join(name);
         let native = root.join("native");
         std::fs::create_dir_all(&native).expect("native directory");
-        std::fs::create_dir_all(root.join("interop")).expect("interop directory");
+        std::fs::create_dir_all(root.join("src")).expect("src directory");
+        std::fs::write(
+            root.join("src/main.fol"),
+            "pro[] main(): int = { return 0; };\n",
+        )
+        .expect("main.fol writable");
+        std::fs::write(
+            root.join("build.fol"),
+            r#"pro[] build(): non = {
+    var build = .build();
+    build.meta({ name = "probe", version = "0.1.0" });
+    var graph = build.graph();
+    var app = graph.add_exe({ name = "probe", root = "src/main.fol", fol_model = "memo" });
+    app.add_c_import({
+        alias = "probe",
+        header = graph.file_from_root("native/probe.h"),
+        provider = graph.file_from_root("native/libprobe.a"),
+        provider_kind = "static",
+        default_error = "infallible",
+        routines = { probe = {} },
+    });
+    graph.install(app);
+    return;
+};
+"#,
+        )
+        .expect("build.fol writable");
         std::fs::write(
             native.join("probe.h"),
             format!("#ifndef PROBE_H\n#define PROBE_H\n#include <stdint.h>\n{header}\n#endif\n"),
@@ -1070,11 +1013,6 @@ fn hostile_headers_are_refused_by_name_and_never_panic() {
             format!("#include \"probe.h\"\n{definition}\n"),
         )
         .expect("source writable");
-        std::fs::write(
-            root.join("interop/probe.toml"),
-            "version = 1\n\n[routine.probe]\nerror = \"infallible\"\n",
-        )
-        .expect("overlay writable");
 
         let object = native.join("probe.o");
         let compiled = Command::new(&compiler)
@@ -1084,7 +1022,6 @@ fn hostile_headers_are_refused_by_name_and_never_panic() {
             .arg(native.join("probe.c"))
             .status();
         if !compiled.is_ok_and(|status| status.success()) {
-            // C itself refused it; there is nothing for FOL to judge.
             continue;
         }
         assert!(
@@ -1098,30 +1035,7 @@ fn hostile_headers_are_refused_by_name_and_never_panic() {
             "{name}: the provider should archive"
         );
 
-        let (ok, output) = run_folc(
-            &root,
-            &compiler,
-            &temp,
-            &[
-                "tool",
-                "bind",
-                "c",
-                "--alias",
-                "probe",
-                "--target",
-                "x86_64-unknown-linux-gnu",
-                "--header",
-                "native/probe.h",
-                "--provider",
-                "native/libprobe.a",
-                "--provider-kind",
-                "static",
-                "--annotations",
-                "interop/probe.toml",
-                "--out",
-                "interop/probe.folabi.json",
-            ],
-        );
+        let (ok, output) = bind(&root, &compiler, &temp);
         assert!(
             !output.contains("panicked") && !output.contains("RUST_BACKTRACE"),
             "{name} panicked instead of reporting:\n{output}"
@@ -1139,16 +1053,6 @@ fn hostile_headers_are_refused_by_name_and_never_panic() {
     }
 }
 
-/// A header including the host's real `<stdio.h>` binds, and only with the flag.
-///
-/// Real system headers are not readable without the compiler's predefined
-/// macros: `stdint.h` is written against `__INT8_TYPE__` and ~400 others, so
-/// without them every typedef in it fails and the declarations that depend on
-/// them vanish -- reported, unhelpfully, as a header that declares nothing.
-///
-/// Both halves are asserted. Without `--host-system-headers` this must still
-/// fail, or the flag is not what made the difference and the test proves
-/// nothing about it.
 #[test]
 fn the_hosts_real_system_headers_are_readable_only_with_its_predefines() {
     let Some((compiler, temp)) = require_or_skip() else {
@@ -1159,7 +1063,12 @@ fn the_hosts_real_system_headers_are_readable_only_with_its_predefines() {
     let root = fixture.path().join("host");
     let native = root.join("native");
     std::fs::create_dir_all(&native).expect("native directory");
-    std::fs::create_dir_all(root.join("interop")).expect("interop directory");
+    std::fs::create_dir_all(root.join("src")).expect("src directory");
+    std::fs::write(
+        root.join("src/main.fol"),
+        "pro[] main(): int = { return 0; };\n",
+    )
+    .expect("main.fol writable");
     std::fs::write(
         native.join("probe.h"),
         "#ifndef PROBE_H\n#define PROBE_H\n#include <stdio.h>\nint probe(int n);\n#endif\n",
@@ -1170,11 +1079,6 @@ fn the_hosts_real_system_headers_are_readable_only_with_its_predefines() {
         "#include \"probe.h\"\nint probe(int n) { return n + 1; }\n",
     )
     .expect("source writable");
-    std::fs::write(
-        root.join("interop/probe.toml"),
-        "version = 1\n\n[routine.probe]\nerror = \"infallible\"\n",
-    )
-    .expect("overlay writable");
 
     let object = native.join("probe.o");
     let compiled = Command::new(&compiler)
@@ -1194,39 +1098,49 @@ fn the_hosts_real_system_headers_are_readable_only_with_its_predefines() {
         .status()
         .is_ok_and(|status| status.success()));
 
-    let args = [
-        "tool",
-        "bind",
-        "c",
-        "--alias",
-        "probe",
-        "--target",
-        "x86_64-unknown-linux-gnu",
-        "--header",
-        "native/probe.h",
-        "--provider",
-        "native/libprobe.a",
-        "--provider-kind",
-        "static",
-        "--annotations",
-        "interop/probe.toml",
-        "--out",
-        "interop/probe.folabi.json",
-    ];
+    let write_build = |host_headers: bool| {
+        let extra = if host_headers {
+            "        system_headers = \"host\",\n"
+        } else {
+            ""
+        };
+        std::fs::write(
+            root.join("build.fol"),
+            format!(
+                r#"pro[] build(): non = {{
+    var build = .build();
+    build.meta({{ name = "probe", version = "0.1.0" }});
+    var graph = build.graph();
+    var app = graph.add_exe({{ name = "probe", root = "src/main.fol", fol_model = "memo" }});
+    app.add_c_import({{
+        alias = "probe",
+        header = graph.file_from_root("native/probe.h"),
+        provider = graph.file_from_root("native/libprobe.a"),
+        provider_kind = "static",
+{extra}        default_error = "infallible",
+        routines = {{ probe = {{}} }},
+    }});
+    graph.install(app);
+    return;
+}};
+"#
+            ),
+        )
+        .expect("build.fol writable");
+    };
 
-    let (ok, output) = run_folc(&root, &compiler, &temp, &args);
+    write_build(false);
+    let (ok, output) = bind(&root, &compiler, &temp);
     assert!(
         !ok,
-        "without the compiler's predefines the host's headers are unreadable, \
-         so this must fail or the flag below is not what fixed it:\n{output}"
+        "without host system headers the host's headers are unreadable:\n{output}"
     );
 
-    let mut with_flag = args.to_vec();
-    with_flag.push("--host-system-headers");
-    let (ok, output) = run_folc(&root, &compiler, &temp, &with_flag);
+    write_build(true);
+    let (ok, output) = bind(&root, &compiler, &temp);
     assert!(
         ok,
-        "with the compiler's own roots and predefines it should bind:\n{output}"
+        "with system_headers = \"host\" it should bind:\n{output}"
     );
     assert!(
         output.contains("bound 1 routine(s)"),

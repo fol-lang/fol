@@ -86,21 +86,8 @@ impl BuildBodyExecutor {
             .collect()
     }
 
-    fn resolve_optional_local_c_import_file(
-        &self,
-        method: &str,
-        fields: &[fol_parser::ast::RecordInitField],
-        field_name: &str,
-    ) -> Result<Option<SourceFileHandle>, BuildEvaluationError> {
-        if !fields.iter().any(|field| field.name == field_name) {
-            return Ok(None);
-        }
-        self.resolve_local_c_import_file(method, fields, field_name)
-            .map(Some)
-    }
-
     fn resolve_local_c_import_file(
-        &self,
+        &mut self,
         method: &str,
         fields: &[fol_parser::ast::RecordInitField],
         field_name: &str,
@@ -108,10 +95,9 @@ impl BuildBodyExecutor {
         self.resolve_c_import_file(method, fields, field_name, false)
     }
 
-    /// The provider may also be a file a dependency exports; the frontend
-    /// resolves its role path inside that dependency.
+    /// Resolves `provider` from either a local file handle or a dependency-exported file handle.
     fn resolve_c_import_provider_file(
-        &self,
+        &mut self,
         method: &str,
         fields: &[fol_parser::ast::RecordInitField],
     ) -> Result<SourceFileHandle, BuildEvaluationError> {
@@ -119,7 +105,7 @@ impl BuildBodyExecutor {
     }
 
     fn resolve_c_import_file(
-        &self,
+        &mut self,
         method: &str,
         fields: &[fol_parser::ast::RecordInitField],
         field_name: &str,
@@ -139,21 +125,25 @@ impl BuildBodyExecutor {
                     format!("missing required source-file field '{field_name}'"),
                 )
             })?;
-        let AstNode::Identifier { name, .. } = &field.value else {
-            return Err(self.invalid_config(method, format!("'{field_name}' must be {expected}")));
+        let evaluated = match &field.value {
+            AstNode::Identifier { name, .. } => self.scope.get(name.as_str()).cloned(),
+            AstNode::MethodCall { .. } | AstNode::FunctionCall { .. } => {
+                self.eval_expr(&field.value)?
+            }
+            _ => None,
         };
-        match self.scope.get(name.as_str()) {
+        match evaluated {
             Some(ExecValue::SourceFile {
                 path,
                 provenance: PathHandleProvenance::Source,
             }) => Ok(SourceFileHandle {
-                relative_path: path.clone(),
+                relative_path: path,
             }),
             Some(ExecValue::SourceFile {
                 path,
                 provenance: PathHandleProvenance::DependencyFile,
             }) if dependency_file => Ok(SourceFileHandle {
-                relative_path: path.clone(),
+                relative_path: path,
             }),
             Some(ExecValue::SourceFile {
                 provenance: PathHandleProvenance::DependencyFile,
@@ -167,7 +157,7 @@ impl BuildBodyExecutor {
                 format!("'{field_name}' must be {expected}, not a dependency-path handle"),
             )),
             Some(ExecValue::SourceDir { provenance, .. }) => {
-                let actual = if *provenance == PathHandleProvenance::DependencyDir {
+                let actual = if provenance == PathHandleProvenance::DependencyDir {
                     "dependency-dir handle"
                 } else {
                     "source-dir handle"
@@ -195,6 +185,410 @@ impl BuildBodyExecutor {
             }
             _ => Err(self.invalid_config(method, format!("'{field_name}' must be {expected}"))),
         }
+    }
+
+    fn resolve_i64_node(node: &AstNode) -> Option<i64> {
+        match node {
+            AstNode::Literal(fol_parser::ast::Literal::Integer(value)) => {
+                i64::try_from(*value).ok()
+            }
+            AstNode::UnaryOp {
+                op: fol_parser::ast::UnaryOperator::Neg,
+                operand,
+            } => {
+                if let AstNode::Literal(fol_parser::ast::Literal::Integer(value)) = operand.as_ref()
+                {
+                    if *value == (i64::MIN as i128).unsigned_abs() {
+                        return Some(i64::MIN);
+                    }
+                }
+                Self::resolve_i64_node(operand)?.checked_neg()
+            }
+            AstNode::BinaryOp {
+                op: fol_parser::ast::BinaryOperator::Sub,
+                left,
+                right,
+            } => Self::resolve_i64_node(left)?.checked_sub(Self::resolve_i64_node(right)?),
+            _ => None,
+        }
+    }
+
+    fn resolve_bool_node(&self, node: &AstNode) -> Option<bool> {
+        match node {
+            AstNode::Literal(fol_parser::ast::Literal::Boolean(value)) => Some(*value),
+            _ => None,
+        }
+    }
+
+    fn resolve_string_list_node(
+        &self,
+        method: &str,
+        node: &AstNode,
+        field_name: &str,
+    ) -> Result<Vec<String>, BuildEvaluationError> {
+        let AstNode::ContainerLiteral { elements, .. } = node else {
+            return Err(self.invalid_config(
+                method,
+                format!("'{field_name}' must be a container literal of strings"),
+            ));
+        };
+        elements
+            .iter()
+            .map(|element| {
+                self.resolve_string(element).ok_or_else(|| {
+                    self.invalid_config(
+                        method,
+                        format!("every '{field_name}' entry must be a string"),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    fn resolve_string_or_list_node(
+        &self,
+        method: &str,
+        node: &AstNode,
+        field_name: &str,
+    ) -> Result<Vec<String>, BuildEvaluationError> {
+        if let Some(single) = self.resolve_string(node) {
+            return Ok(vec![single]);
+        }
+        self.resolve_string_list_node(method, node, field_name)
+    }
+
+    fn resolve_i64_list_node(
+        &self,
+        method: &str,
+        node: &AstNode,
+        field_name: &str,
+    ) -> Result<Vec<i64>, BuildEvaluationError> {
+        let AstNode::ContainerLiteral { elements, .. } = node else {
+            return Err(self.invalid_config(
+                method,
+                format!("'{field_name}' must be a container literal of integers"),
+            ));
+        };
+        elements
+            .iter()
+            .map(|element| {
+                Self::resolve_i64_node(element).ok_or_else(|| {
+                    self.invalid_config(
+                        method,
+                        format!("every '{field_name}' entry must be an integer"),
+                    )
+                })
+            })
+            .collect()
+    }
+
+    fn resolve_record_entries<'a>(
+        &self,
+        method: &str,
+        node: &'a AstNode,
+        field_name: &str,
+    ) -> Result<&'a [fol_parser::ast::RecordInitField], BuildEvaluationError> {
+        match node {
+            AstNode::RecordInit { fields, .. } => Ok(fields.as_slice()),
+            AstNode::ContainerLiteral { elements, .. } if elements.is_empty() => Ok(&[]),
+            _ => Err(self.invalid_config(method, format!("'{field_name}' must be a record"))),
+        }
+    }
+
+    fn resolve_c_import_overlay(
+        &self,
+        method: &str,
+        fields: &[fol_parser::ast::RecordInitField],
+    ) -> Result<Option<fol_abi::AnnotationOverlay>, BuildEvaluationError> {
+        let default_error =
+            self.resolve_optional_c_import_string(method, fields, "default_error")?;
+        let handles_field = fields.iter().find(|field| field.name == "handles");
+        let buffers_field = fields.iter().find(|field| field.name == "buffers");
+        let routines_field = fields.iter().find(|field| field.name == "routines");
+        if default_error.is_none()
+            && handles_field.is_none()
+            && buffers_field.is_none()
+            && routines_field.is_none()
+        {
+            return Ok(None);
+        }
+
+        let mut builder = fol_abi::AnnotationOverlayBuilder::new();
+        let map_ann_err = |error: fol_abi::AnnotationError| {
+            self.invalid_config(method, format!("[{}] {error}", error.diagnostic_code()))
+        };
+
+        if let Some(convention) = default_error {
+            builder.set_default_error(convention).map_err(map_ann_err)?;
+        }
+
+        if let Some(field) = handles_field {
+            for entry in self.resolve_record_entries(method, &field.value, "handles")? {
+                let mut spec = fol_abi::HandleDomainSpec::default();
+                let domain_fields =
+                    self.resolve_record_entries(method, &entry.value, &entry.name)?;
+                for prop in domain_fields {
+                    match prop.name.as_str() {
+                        "destroy" => {
+                            spec.destroy =
+                                Some(self.resolve_string(&prop.value).ok_or_else(|| {
+                                    self.invalid_config(
+                                        method,
+                                        format!(
+                                            "handle '{}' field 'destroy' must be a string",
+                                            entry.name
+                                        ),
+                                    )
+                                })?);
+                        }
+                        "record" => {
+                            spec.record =
+                                Some(self.resolve_string(&prop.value).ok_or_else(|| {
+                                    self.invalid_config(
+                                        method,
+                                        format!(
+                                            "handle '{}' field 'record' must be a string",
+                                            entry.name
+                                        ),
+                                    )
+                                })?);
+                        }
+                        "context_setter" => {
+                            spec.context_setter =
+                                Some(self.resolve_string(&prop.value).ok_or_else(|| {
+                                    self.invalid_config(
+                                        method,
+                                        format!(
+                                            "handle '{}' field 'context_setter' must be a string",
+                                            entry.name
+                                        ),
+                                    )
+                                })?);
+                        }
+                        "fields" => {
+                            spec.fields =
+                                self.resolve_string_list_node(method, &prop.value, "fields")?;
+                        }
+                        other => {
+                            return Err(self.invalid_config(
+                                method,
+                                format!(
+                                    "unknown handle key '{other}' on handle domain '{}'",
+                                    entry.name
+                                ),
+                            ));
+                        }
+                    }
+                }
+                builder
+                    .add_handle(entry.name.clone(), spec)
+                    .map_err(map_ann_err)?;
+            }
+        }
+
+        if let Some(field) = buffers_field {
+            for entry in self.resolve_record_entries(method, &field.value, "buffers")? {
+                let mut destroy = None;
+                let domain_fields =
+                    self.resolve_record_entries(method, &entry.value, &entry.name)?;
+                for prop in domain_fields {
+                    match prop.name.as_str() {
+                        "destroy" => {
+                            destroy = Some(self.resolve_string(&prop.value).ok_or_else(|| {
+                                self.invalid_config(
+                                    method,
+                                    format!(
+                                        "buffer '{}' field 'destroy' must be a string",
+                                        entry.name
+                                    ),
+                                )
+                            })?);
+                        }
+                        other => {
+                            return Err(self.invalid_config(
+                                method,
+                                format!(
+                                    "unknown buffer key '{other}' on buffer domain '{}'",
+                                    entry.name
+                                ),
+                            ));
+                        }
+                    }
+                }
+                let destroy = destroy.ok_or_else(|| {
+                    self.invalid_config(
+                        method,
+                        format!(
+                            "buffer domain '{}' is missing required key 'destroy'",
+                            entry.name
+                        ),
+                    )
+                })?;
+                builder
+                    .add_buffer(entry.name.clone(), destroy)
+                    .map_err(map_ann_err)?;
+            }
+        }
+
+        if let Some(field) = routines_field {
+            for entry in self.resolve_record_entries(method, &field.value, "routines")? {
+                let mut spec = fol_abi::RoutineSpec::default();
+                let routine_fields =
+                    self.resolve_record_entries(method, &entry.value, &entry.name)?;
+                for prop in routine_fields {
+                    let key = prop.name.as_str();
+                    let expect_str = || {
+                        self.resolve_string(&prop.value).ok_or_else(|| {
+                            self.invalid_config(
+                                method,
+                                format!("routine '{}' field '{key}' must be a string", entry.name),
+                            )
+                        })
+                    };
+                    match key {
+                        "fol_name" => spec.fol_name = Some(expect_str()?),
+                        "error" => spec.error = Some(expect_str()?),
+                        "status_ok" => {
+                            spec.status_ok =
+                                Some(self.resolve_i64_list_node(method, &prop.value, key)?);
+                        }
+                        "status_error" => {
+                            spec.status_error =
+                                Some(self.resolve_i64_list_node(method, &prop.value, key)?);
+                        }
+                        "out" => spec.out = Some(expect_str()?),
+                        "effects" => {
+                            spec.effects =
+                                self.resolve_string_list_node(method, &prop.value, key)?;
+                        }
+                        "handle" => spec.handle = Some(expect_str()?),
+                        "handle_role" => spec.handle_role = Some(expect_str()?),
+                        "handle_borrows" => {
+                            spec.handle_borrows.extend(self.resolve_string_list_node(
+                                method,
+                                &prop.value,
+                                key,
+                            )?);
+                        }
+                        "callback" => {
+                            spec.callback =
+                                Some(self.resolve_string_or_list_node(method, &prop.value, key)?);
+                        }
+                        "callback_context" => spec.callback_context = Some(expect_str()?),
+                        "callback_context_slot" => {
+                            spec.callback_context_slot = Some(expect_str()?);
+                        }
+                        "callback_kept_by" => spec.callback_kept_by = Some(expect_str()?),
+                        "callback_strings" => {
+                            spec.callback_strings =
+                                self.resolve_i64_list_node(method, &prop.value, key)?;
+                        }
+                        "callback_string_lists" => {
+                            spec.callback_string_lists =
+                                self.resolve_i64_list_node(method, &prop.value, key)?;
+                        }
+                        "callback_table" => spec.callback_table = Some(expect_str()?),
+                        "releases_kept" => spec.releases_kept = Some(expect_str()?),
+                        "buffer" => {
+                            spec.buffer =
+                                Some(self.resolve_string_or_list_node(method, &prop.value, key)?);
+                        }
+                        "buffer_length" => {
+                            spec.buffer_length =
+                                Some(self.resolve_string_or_list_node(method, &prop.value, key)?);
+                        }
+                        "buffer_domain" => spec.buffer_domain = Some(expect_str()?),
+                        "buffer_role" => spec.buffer_role = Some(expect_str()?),
+                        "buffer_capacity" => spec.buffer_capacity = Some(expect_str()?),
+                        "written_buffer" => spec.written_buffer = Some(expect_str()?),
+                        "written_length" => spec.written_length = Some(expect_str()?),
+                        "written_length_in" => spec.written_length_in = Some(expect_str()?),
+                        "written_capacity" => {
+                            let cap = Self::resolve_i64_node(&prop.value).ok_or_else(|| {
+                                self.invalid_config(
+                                    method,
+                                    format!(
+                                        "routine '{}' field 'written_capacity' must be an integer",
+                                        entry.name
+                                    ),
+                                )
+                            })?;
+                            spec.written_capacity = Some(cap);
+                        }
+                        "string" => {
+                            spec.strings.extend(self.resolve_string_list_node(
+                                method,
+                                &prop.value,
+                                key,
+                            )?);
+                        }
+                        "string_result" => {
+                            spec.string_result =
+                                self.resolve_bool_node(&prop.value).ok_or_else(|| {
+                                    self.invalid_config(
+                                        method,
+                                        format!(
+                                            "routine '{}' field 'string_result' must be a boolean",
+                                            entry.name
+                                        ),
+                                    )
+                                })?;
+                        }
+                        "pass_null" => {
+                            spec.pass_null.extend(self.resolve_string_list_node(
+                                method,
+                                &prop.value,
+                                key,
+                            )?);
+                        }
+                        "nullable" | "transferred" | "retained" | "reads" | "writes"
+                        | "reads_writes" => {
+                            let names = self.resolve_string_list_node(method, &prop.value, key)?;
+                            for name in names {
+                                let contract = spec.pointers.entry(name).or_default();
+                                match key {
+                                    "nullable" => contract.nullable = true,
+                                    "transferred" => contract.transferred = true,
+                                    "retained" => contract.retained = true,
+                                    "reads" => {
+                                        contract.direction = Some(fol_abi::AbiDirection::In);
+                                    }
+                                    "writes" => {
+                                        contract.direction = Some(fol_abi::AbiDirection::Out);
+                                    }
+                                    _ => {
+                                        contract.direction = Some(fol_abi::AbiDirection::InOut);
+                                    }
+                                }
+                            }
+                        }
+                        "upcast" => {
+                            spec.upcast =
+                                Some(self.resolve_string_list_node(method, &prop.value, key)?);
+                        }
+                        "upcast_from" => {
+                            spec.upcast_from =
+                                Some(self.resolve_string_list_node(method, &prop.value, key)?);
+                        }
+                        other => {
+                            return Err(self.invalid_config(
+                                method,
+                                format!(
+                                    "unknown routine key '{other}' on routine '{}'",
+                                    entry.name
+                                ),
+                            ));
+                        }
+                    }
+                }
+                builder
+                    .add_routine(entry.name.clone(), spec)
+                    .map_err(map_ann_err)?;
+            }
+        }
+
+        let overlay = builder.build().map_err(map_ann_err)?;
+        Ok(Some(overlay))
     }
 
     fn record_dependency_export(
@@ -834,8 +1228,7 @@ impl BuildBodyExecutor {
                 let alias = self.resolve_c_import_alias(method, fields)?;
                 let header = self.resolve_local_c_import_file(method, fields, "header")?;
                 let provider = self.resolve_c_import_provider_file(method, fields)?;
-                let annotations =
-                    self.resolve_optional_local_c_import_file(method, fields, "annotations")?;
+                let overlay = self.resolve_c_import_overlay(method, fields)?;
                 let provider_kind_field = fields
                     .iter()
                     .find(|field| field.name == "provider_kind")
@@ -887,7 +1280,7 @@ impl BuildBodyExecutor {
                             header,
                             provider,
                             provider_kind,
-                            annotations,
+                            overlay,
                             target,
                             dialect,
                             compiler,

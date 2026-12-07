@@ -167,16 +167,6 @@ fn fol_calls_real_zlib_and_agrees_with_it() {
             "z",
             "--target",
             "x86_64-unknown-linux-gnu",
-            "--header",
-            "native/zlib.h",
-            "--provider",
-            "native/libz.a",
-            "--provider-kind",
-            "static",
-            "--annotations",
-            "interop/z.toml",
-            "--out",
-            "interop/z.folabi.json",
         ],
     );
     assert!(ok, "binding real zlib should succeed:\n{output}");
@@ -246,16 +236,6 @@ fn a_blocked_header_names_the_lines_that_blocked_it() {
             "z",
             "--target",
             "x86_64-unknown-linux-gnu",
-            "--header",
-            "native/zlib.h",
-            "--provider",
-            "native/libz.a",
-            "--provider-kind",
-            "static",
-            "--annotations",
-            "interop/z.toml",
-            "--out",
-            "interop/z.folabi.json",
         ],
     );
     assert!(
@@ -307,7 +287,37 @@ fn a_system_include_root_is_reachable() {
     let root = fixture.path().join("case");
     let native = root.join("native");
     std::fs::create_dir_all(&native).expect("native directory");
-    std::fs::create_dir_all(root.join("interop")).expect("interop directory");
+    std::fs::create_dir_all(root.join("src")).expect("src directory");
+    std::fs::write(
+        root.join("src/main.fol"),
+        "pro[] main(): int = { return 0; };\n",
+    )
+    .expect("main writable");
+    std::fs::write(
+        root.join("build.fol"),
+        format!(
+            r#"pro[] build(): non = {{
+    var build = .build();
+    build.meta({{ name = "probe", version = "0.1.0" }});
+    var graph = build.graph();
+    var app = graph.add_exe({{ name = "probe", root = "src/main.fol", fol_model = "memo" }});
+    app.add_c_import({{
+        alias = "p",
+        header = graph.file_from_root("native/p.h"),
+        provider = graph.file_from_root("native/libp.a"),
+        provider_kind = "static",
+        system_include_roots = {{ "{}" }},
+        default_error = "infallible",
+        routines = {{ probe = {{}} }},
+    }});
+    graph.install(app);
+    return;
+}};
+"#,
+            gcc_include.to_string_lossy()
+        ),
+    )
+    .expect("build.fol writable");
     std::fs::write(
         native.join("p.h"),
         "#ifndef P_H\n#define P_H\n#include <stdarg.h>\nint probe(int v);\n\
@@ -320,11 +330,6 @@ fn a_system_include_root_is_reachable() {
          int probe_v(const char *f, va_list a){ (void)f;(void)a; return 0; }\n",
     )
     .expect("source writable");
-    std::fs::write(
-        root.join("interop/p.toml"),
-        "version = 1\n\n[routine.probe]\nerror = \"infallible\"\n",
-    )
-    .expect("overlay writable");
     assert!(Command::new(&compiler)
         .arg("-c")
         .arg("-o")
@@ -353,18 +358,6 @@ fn a_system_include_root_is_reachable() {
             "p",
             "--target",
             "x86_64-unknown-linux-gnu",
-            "--header",
-            "native/p.h",
-            "--provider",
-            "native/libp.a",
-            "--provider-kind",
-            "static",
-            "--annotations",
-            "interop/p.toml",
-            "--system-include-root",
-            &gcc_include.to_string_lossy(),
-            "--out",
-            "interop/p.folabi.json",
         ],
     );
     assert!(
@@ -376,12 +369,7 @@ fn a_system_include_root_is_reachable() {
         "the selected routine binds beside an unselected `va_list` neighbour:\n{output}"
     );
 
-    // The root reached the manifest as the author wrote it, which is what the
-    // scan is reproducible against. Its *logical* name is an internal identity
-    // that surfaces only when a file from the root contributes a declaration or
-    // a diagnostic; the mapping rule's existence is what the absence of
-    // "outside every configured mapping root" above proves.
-    let manifest = std::fs::read_to_string(root.join("interop/p.folabi.json"))
+    let manifest = std::fs::read_to_string(root.join(".fol/abi/p.folabi.json"))
         .expect("the bind should have written a manifest");
     assert!(
         manifest.contains(&*gcc_include.to_string_lossy()),

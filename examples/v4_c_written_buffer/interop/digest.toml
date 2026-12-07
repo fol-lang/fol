@@ -1,9 +1,0 @@
-version = 1
-
-# The digest lands in a caller buffer of at least 16 bytes, and how many were
-# written comes back through `written`.
-[routine.digest_final]
-error = "infallible"
-written_buffer = "out"
-written_length = "written"
-written_capacity = 16

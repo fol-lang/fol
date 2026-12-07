@@ -109,7 +109,6 @@ const HEADER: &[u8] = b"#include <stdint.h>\nint32_t versioned_add(int32_t a, in
 const SOURCE: &[u8] =
     b"#include \"adder.h\"\nint32_t versioned_add(int32_t a, int32_t b){ return a + b; }\n";
 const MAP: &[u8] = b"ADDER_1 {\n    global: versioned_add;\n    local: *;\n};\n";
-const OVERLAY: &[u8] = b"version = 1\n\n[routine.versioned_add]\nerror = \"infallible\"\n";
 const PROGRAM: &[u8] = b"use std: pkg = {\"std\"};\n\
     use add: pkg = {\"add\"};\n\n\
     pro[] main(): int = {\n\
@@ -136,12 +135,10 @@ fn fol_binds_a_version_scripted_shared_library() {
     let root = fixture.path().join("v4_c_versioned");
     let native = root.join("native");
     std::fs::create_dir_all(&native).expect("native dir");
-    std::fs::create_dir_all(root.join("interop")).expect("interop dir");
     std::fs::create_dir_all(root.join("src")).expect("src dir");
     std::fs::write(native.join("adder.h"), HEADER).expect("header");
     std::fs::write(native.join("adder.c"), SOURCE).expect("source");
     std::fs::write(native.join("adder.map"), MAP).expect("version script");
-    std::fs::write(root.join("interop/adder.toml"), OVERLAY).expect("overlay");
     std::fs::write(root.join("src/main.fol"), PROGRAM).expect("program");
 
     let library = native.join("libadder.so");
@@ -176,8 +173,7 @@ fn fol_binds_a_version_scripted_shared_library() {
              \x20   var app = graph.add_exe({{ name = \"v4_c_versioned\", root = \"src/main.fol\", fol_model = \"memo\" }});\n\
              \x20   var header = graph.file_from_root(\"native/adder.h\");\n\
              \x20   var provider = graph.file_from_root(\"native/libadder.so\");\n\
-             \x20   var overlay = graph.file_from_root(\"interop/adder.toml\");\n\
-             \x20   app.add_c_import({{ alias = \"add\", header = header, provider = provider, provider_kind = \"shared\", annotations = overlay, system_headers = \"host\", provider_dependencies = {{{listed}}} }});\n\
+             \x20   app.add_c_import({{ alias = \"add\", header = header, provider = provider, provider_kind = \"shared\", system_headers = \"host\", provider_dependencies = {{{listed}}}, default_error = \"infallible\", routines = {{ versioned_add = {{}} }} }});\n\
              \x20   graph.install(app);\n\
              \x20   return;\n\
              }};\n"
@@ -185,35 +181,20 @@ fn fol_binds_a_version_scripted_shared_library() {
     )
     .expect("build.fol");
 
-    let mut bind = vec![
-        "tool",
-        "bind",
-        "c",
-        "--alias",
-        "add",
-        "--target",
-        "x86_64-unknown-linux-gnu",
-        "--header",
-        "native/adder.h",
-        "--provider",
-        "native/libadder.so",
-        "--provider-kind",
-        "shared",
-        "--annotations",
-        "interop/adder.toml",
-        "--out",
-        "interop/add.folabi.json",
-        "--host-system-headers",
-    ];
-    let listed: Vec<String> = dependencies
-        .iter()
-        .map(|p| p.display().to_string())
-        .collect();
-    for path in &listed {
-        bind.push("--provider-dependency");
-        bind.push(path);
-    }
-    let (ok, output) = run_folc(&root, &compiler, &temp, &bind);
+    let (ok, output) = run_folc(
+        &root,
+        &compiler,
+        &temp,
+        &[
+            "tool",
+            "bind",
+            "c",
+            "--alias",
+            "add",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+        ],
+    );
     assert!(
         ok,
         "binding a versioned shared library should succeed:\n{output}"
@@ -235,7 +216,6 @@ const DEP_SOURCE: &[u8] = b"#include <stdint.h>\nint32_t dep_twice(int32_t v){ r
 const PROV_HEADER: &[u8] = b"#include <stdint.h>\nint32_t prov_quad(int32_t v);\n";
 const PROV_SOURCE: &[u8] = b"#include \"prov.h\"\nint32_t dep_twice(int32_t v);\n\
     int32_t prov_quad(int32_t v){ return dep_twice(dep_twice(v)); }\n";
-const PROV_OVERLAY: &[u8] = b"version = 1\n\n[routine.prov_quad]\nerror = \"infallible\"\n";
 const PROV_PROGRAM: &[u8] = b"use std: pkg = {\"std\"};\n\
     use quad: pkg = {\"quad\"};\n\n\
     pro[] main(): int = {\n\
@@ -265,13 +245,12 @@ fn fol_binds_a_provider_whose_dependency_is_needed_through_a_symlink() {
     let root = fixture.path().join("v4_c_symlinked");
     let native = root.join("native");
     let stub = root.join("stub");
-    for directory in [&native, &stub, &root.join("interop"), &root.join("src")] {
+    for directory in [&native, &stub, &root.join("src")] {
         std::fs::create_dir_all(directory).expect("fixture dir");
     }
     std::fs::write(native.join("dep.c"), DEP_SOURCE).expect("dep source");
     std::fs::write(native.join("prov.h"), PROV_HEADER).expect("provider header");
     std::fs::write(native.join("prov.c"), PROV_SOURCE).expect("provider source");
-    std::fs::write(root.join("interop/prov.toml"), PROV_OVERLAY).expect("overlay");
     std::fs::write(root.join("src/main.fol"), PROV_PROGRAM).expect("program");
 
     let compile = |args: &[&str]| {
@@ -354,8 +333,7 @@ fn fol_binds_a_provider_whose_dependency_is_needed_through_a_symlink() {
              \x20   var app = graph.add_exe({{ name = \"v4_c_symlinked\", root = \"src/main.fol\", fol_model = \"memo\" }});\n\
              \x20   var header = graph.file_from_root(\"native/prov.h\");\n\
              \x20   var provider = graph.file_from_root(\"native/libprov.so\");\n\
-             \x20   var overlay = graph.file_from_root(\"interop/prov.toml\");\n\
-             \x20   app.add_c_import({{ alias = \"quad\", header = header, provider = provider, provider_kind = \"shared\", annotations = overlay, system_headers = \"host\", provider_dependencies = {{{listed}}} }});\n\
+             \x20   app.add_c_import({{ alias = \"quad\", header = header, provider = provider, provider_kind = \"shared\", system_headers = \"host\", provider_dependencies = {{{listed}}}, default_error = \"infallible\", routines = {{ prov_quad = {{}} }} }});\n\
              \x20   graph.install(app);\n\
              \x20   return;\n\
              }};\n"
@@ -363,31 +341,20 @@ fn fol_binds_a_provider_whose_dependency_is_needed_through_a_symlink() {
     )
     .expect("build.fol");
 
-    let mut bind = vec![
-        "tool",
-        "bind",
-        "c",
-        "--alias",
-        "quad",
-        "--target",
-        "x86_64-unknown-linux-gnu",
-        "--header",
-        "native/prov.h",
-        "--provider",
-        "native/libprov.so",
-        "--provider-kind",
-        "shared",
-        "--annotations",
-        "interop/prov.toml",
-        "--out",
-        "interop/quad.folabi.json",
-        "--host-system-headers",
-    ];
-    for path in &dependencies {
-        bind.push("--provider-dependency");
-        bind.push(path);
-    }
-    let (ok, output) = run_folc(&root, &compiler, &temp, &bind);
+    let (ok, output) = run_folc(
+        &root,
+        &compiler,
+        &temp,
+        &[
+            "tool",
+            "bind",
+            "c",
+            "--alias",
+            "quad",
+            "--target",
+            "x86_64-unknown-linux-gnu",
+        ],
+    );
     assert!(ok, "a symlink-named dependency should resolve:\n{output}");
     assert!(
         output.contains("bound 1 routine"),

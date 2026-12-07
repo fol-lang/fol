@@ -382,9 +382,9 @@ pub(super) fn analyze_document_semantics<'a>(
     }
 }
 
-/// The checked interface of each annotated C import, read from the manifest
-/// beside its overlay. A manifest that is missing, unreadable, or names
-/// another alias is skipped, and resolution reports the namespace it lacks.
+/// Reads each C import's cached manifest from `.fol/abi/<alias>.folabi.json`.
+/// Never spawns a C compiler during editing; missing caches are skipped until
+/// `fol code check` or `fol tool bind c` generates them.
 fn checked_c_imports(package_root: &Path, aliases: &[String]) -> Vec<fol_abi::ImportedInterface> {
     aliases
         .iter()

@@ -19,10 +19,10 @@ pub mod types;
 pub mod verify;
 
 pub use annotation::{
-    AnnotationError, AnnotationOverlay, BufferDomain, BufferRole, BufferUse, CallbackContext,
-    CallbackUse, HandleDomain, HandleRole, HandleUse, ImportEffects, ImportErrorConvention,
-    OwnedBufferUse, PointerContract, RoutineAnnotation, Upcast, WrittenBuffer, WrittenLengthIn,
-    ANNOTATION_SCHEMA_VERSION,
+    is_c_identifier, AnnotationError, AnnotationOverlay, AnnotationOverlayBuilder, BufferDomain,
+    BufferRole, BufferUse, CallbackContext, CallbackUse, HandleDomain, HandleDomainSpec,
+    HandleRole, HandleUse, ImportEffects, ImportErrorConvention, OwnedBufferUse, PointerContract,
+    RoutineAnnotation, RoutineSpec, Upcast, WrittenBuffer, WrittenLengthIn,
 };
 pub use compat::{
     classify_duplicate_symbols, classify_external_symbol, is_reserved_c_identifier,

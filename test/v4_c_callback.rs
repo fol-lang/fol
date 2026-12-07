@@ -161,10 +161,6 @@ fn bind(root: &Path, compiler: &str, temp: &Path) -> (bool, String) {
 /// The same, for a provider whose alias, header, archive, and overlay all
 /// carry its name.
 fn bind_provider(root: &Path, compiler: &str, temp: &Path, provider: &str) -> (bool, String) {
-    let header = format!("native/{provider}.h");
-    let archive = format!("native/lib{provider}.a");
-    let overlay = format!("interop/{provider}.toml");
-    let manifest = format!("interop/{provider}.folabi.json");
     run_folc(
         root,
         compiler,
@@ -177,16 +173,6 @@ fn bind_provider(root: &Path, compiler: &str, temp: &Path, provider: &str) -> (b
             provider,
             "--target",
             "x86_64-unknown-linux-gnu",
-            "--header",
-            &header,
-            "--provider",
-            &archive,
-            "--provider-kind",
-            "static",
-            "--annotations",
-            &overlay,
-            "--out",
-            &manifest,
         ],
     )
 }
@@ -378,7 +364,7 @@ fn the_manifest_records_the_pairing_and_the_callback_signature() {
     let (ok, output) = bind(&root, &compiler, &temp);
     assert!(ok, "binding should succeed:\n{output}");
 
-    let manifest = std::fs::read_to_string(root.join("interop/tally.folabi.json"))
+    let manifest = std::fs::read_to_string(root.join(".fol/abi/tally.folabi.json"))
         .expect("the manifest should be written");
     assert!(
         manifest.contains(r#""callback":{"context":{"kind":"parameter","name":"context"},"context_setter":null,"kept_by":null,"parameters":["step"],"string_lists":[],"strings":[]}"#),
@@ -502,13 +488,13 @@ fn an_ambiguous_context_slot_is_refused_without_a_declaration() {
     let fixture = fol_testkit::TempFixture::new("fol_v4_cb_ambiguous");
     std::fs::create_dir_all(fixture.path()).expect("fixture root");
     let root = stage(fixture.path(), "v4_c_callback_context_slot", &compiler);
-    let overlay = root.join("interop/tally.toml");
-    let text = std::fs::read_to_string(&overlay).expect("overlay readable");
+    let build_file = root.join("build.fol");
+    let text = std::fs::read_to_string(&build_file).expect("build.fol readable");
     std::fs::write(
-        &overlay,
-        text.replace("callback_context_slot = \"last\"\n", ""),
+        &build_file,
+        text.replace("                callback_context_slot = \"last\",\n", ""),
     )
-    .expect("overlay writable");
+    .expect("build.fol writable");
 
     let (ok, output) = bind(&root, &compiler, &temp);
     assert!(!ok, "an ambiguous context slot must be refused:\n{output}");

@@ -15,13 +15,40 @@ pro[] build(): non = {
     });
     var header = graph.file_from_root("native/v4_c_export_scalar.h");
     var provider = graph.file_from_root("native/libv4_c_export_scalar.a");
-    var overlay = graph.file_from_root("interop/folslice.toml");
     app.add_c_import({
         alias = "folslice",
         header = header,
         provider = provider,
         provider_kind = "static",
-        annotations = overlay,
+        routines = {
+            fol_slice_add_i8 = {
+                fol_name = "add_i8", error = "status", status_ok = { 0 }, status_error = { 1 }, out = "out_result",
+            },
+            fol_slice_add_i16 = {
+                fol_name = "add_i16", error = "status", status_ok = { 0 }, status_error = { 1 }, out = "out_result",
+            },
+            fol_slice_add_i32 = {
+                fol_name = "add_i32", error = "status", status_ok = { 0 }, status_error = { 1 }, out = "out_result",
+            },
+            fol_slice_add_i64 = {
+                fol_name = "add_i64", error = "status", status_ok = { 0 }, status_error = { 1 }, out = "out_result",
+            },
+            fol_slice_add_u8 = {
+                fol_name = "add_u8", error = "status", status_ok = { 0 }, status_error = { 1 }, out = "out_result",
+            },
+            fol_slice_add_u32 = {
+                fol_name = "add_u32", error = "status", status_ok = { 0 }, status_error = { 1 }, out = "out_result",
+            },
+            fol_slice_scale_f64 = {
+                fol_name = "scale_f64", error = "status", status_ok = { 0 }, status_error = { 1 }, out = "out_result",
+            },
+            fol_slice_negate = {
+                fol_name = "negate", error = "status", status_ok = { 0 }, status_error = { 1 }, out = "out_result",
+            },
+            fol_slice_code_point = {
+                fol_name = "code_point", error = "status", status_ok = { 0 }, status_error = { 1 }, out = "out_result",
+            },
+        },
     });
     graph.install(app);
     graph.add_run(app);

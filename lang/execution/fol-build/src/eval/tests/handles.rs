@@ -1832,3 +1832,178 @@ fn evaluated_build_program_surface_keeps_runtime_metadata_and_graph_result() {
     assert_eq!(evaluated.step_bindings.len(), 1);
     assert_eq!(evaluated.result.package_root, "/pkg");
 }
+
+#[test]
+fn build_source_evaluator_parses_inline_c_import_contracts_and_rejects_removed_annotations_field() {
+    let source = concat!(
+        "pro[] build(): non = {\n",
+        "    var graph = .build().graph();\n",
+        "    var app = graph.add_exe({ name = \"app\", root = \"src/main.fol\" });\n",
+        "    app.add_c_import({\n",
+        "        alias = \"win\",\n",
+        "        header = graph.file_from_root(\"native/window.h\"),\n",
+        "        provider = graph.file_from_root(\"native/libwin.a\"),\n",
+        "        provider_kind = \"static\",\n",
+        "        default_error = \"infallible\",\n",
+        "        handles = {\n",
+        "            Window = { destroy = \"win_close\", context_setter = \"win_set_ud\" },\n",
+        "            View = { record = \"view_s\", fields = { \"width\", \"height\" } },\n",
+        "        },\n",
+        "        buffers = {\n",
+        "            OwnedBuf = { destroy = \"buf_free\" },\n",
+        "        },\n",
+        "        routines = {\n",
+        "            sqlite3_prepare_v2 = {\n",
+        "                error = \"status\",\n",
+        "                status_ok = { 0 },\n",
+        "                status_error = { -2, -4, -5 },\n",
+        "                out = \"out_win\",\n",
+        "                string = { \"title\" },\n",
+        "                handle = \"Window\",\n",
+        "                handle_role = \"produces\",\n",
+        "                effects = { \"allocates\" },\n",
+        "            },\n",
+        "            win_close = { handle = \"Window\", handle_role = \"consumes\" },\n",
+        "            win_set_ud = { handle = \"Window\", handle_role = \"borrows\" },\n",
+        "            FT_Outline_Decompose = {\n",
+        "                callback = { \"move_to\", \"line_to\" },\n",
+        "                callback_context = \"user\",\n",
+        "                callback_context_slot = \"last\",\n",
+        "                callback_table = \"funcs\",\n",
+        "                upcast = { \"base\" },\n",
+        "                upcast_from = { \"derived\" },\n",
+        "            },\n",
+        "            XML_SetElementHandler = {\n",
+        "                handle = \"Window\",\n",
+        "                handle_role = \"borrows\",\n",
+        "                callback = { \"start\", \"end\" },\n",
+        "                callback_context = \"keeper\",\n",
+        "                callback_kept_by = \"parser\",\n",
+        "                callback_strings = { 1 },\n",
+        "                callback_string_lists = { 2 },\n",
+        "                string_result = true,\n",
+        "            },\n",
+        "            compress = {\n",
+        "                error = \"status\",\n",
+        "                status_ok = { 0 },\n",
+        "                status_error = { -5 },\n",
+        "                out = \"destLen\",\n",
+        "                buffer = \"src\",\n",
+        "                buffer_length = \"srcLen\",\n",
+        "                written_buffer = \"dest\",\n",
+        "                written_length = \"destLen\",\n",
+        "                written_length_in = \"capacity\",\n",
+        "                written_capacity = 64,\n",
+        "            },\n",
+        "            buf_new = { buffer_domain = \"OwnedBuf\", buffer_role = \"produces\", buffer_length = \"len\" },\n",
+        "            buf_free = { buffer_domain = \"OwnedBuf\", buffer_role = \"consumes\", buffer_length = \"len\" },\n",
+        "        },\n",
+        "    });\n",
+        "    return;\n",
+        "};\n",
+    );
+
+    let (package_root, build_path) = temp_build_package(source);
+    let request = BuildEvaluationRequest {
+        package_root: package_root.display().to_string(),
+        inputs: BuildEvaluationInputs {
+            working_directory: package_root.display().to_string(),
+            ..BuildEvaluationInputs::default()
+        },
+        operations: Vec::new(),
+    };
+    let evaluated = evaluate_build_source(&request, &build_path, source)
+        .expect("inline C import contract should evaluate")
+        .expect("build body should produce operations");
+    let c_import = &evaluated.result.graph.c_imports()[0];
+    assert_eq!(c_import.header, "native/window.h");
+    assert_eq!(c_import.provider, "native/libwin.a");
+    let overlay = c_import
+        .overlay
+        .as_ref()
+        .expect("inline contract should produce validated overlay");
+    assert_eq!(overlay.len(), 8);
+    assert_eq!(
+        overlay.routine("sqlite3_prepare_v2").unwrap().error,
+        fol_abi::ImportErrorConvention::Status {
+            success: vec![0],
+            failure: vec![-2, -4, -5],
+            out_parameter: "out_win".to_string(),
+        }
+    );
+    assert!(
+        overlay
+            .routine("XML_SetElementHandler")
+            .unwrap()
+            .string_result
+    );
+    assert_eq!(
+        overlay
+            .routine("compress")
+            .unwrap()
+            .written
+            .as_ref()
+            .unwrap()
+            .capacity,
+        64
+    );
+
+    // `annotations = ...` is rejected as an unknown field.
+    let bad_annotations = concat!(
+        "pro[] build(): non = {\n",
+        "    var graph = .build().graph();\n",
+        "    var app = graph.add_exe({ name = \"app\", root = \"src/main.fol\" });\n",
+        "    var ann = graph.file_from_root(\"native/win.toml\");\n",
+        "    app.add_c_import({\n",
+        "        alias = \"win\",\n",
+        "        header = graph.file_from_root(\"native/window.h\"),\n",
+        "        provider = graph.file_from_root(\"native/libwin.a\"),\n",
+        "        provider_kind = \"static\",\n",
+        "        annotations = ann,\n",
+        "    });\n",
+        "    return;\n",
+        "};\n",
+    );
+    let (bad_root, bad_path) = temp_build_package(bad_annotations);
+    let bad_req = BuildEvaluationRequest {
+        package_root: bad_root.display().to_string(),
+        inputs: BuildEvaluationInputs {
+            working_directory: bad_root.display().to_string(),
+            ..BuildEvaluationInputs::default()
+        },
+        operations: Vec::new(),
+    };
+    let err = evaluate_build_source(&bad_req, &bad_path, bad_annotations).unwrap_err();
+    assert!(
+        err.message().contains("unknown field 'annotations'"),
+        "{}",
+        err.message()
+    );
+
+    // Rejected error convention reports A1005 during build.fol evaluation.
+    let bad_conv = concat!(
+        "pro[] build(): non = {\n",
+        "    var graph = .build().graph();\n",
+        "    var app = graph.add_exe({ name = \"app\", root = \"src/main.fol\" });\n",
+        "    app.add_c_import({\n",
+        "        alias = \"win\",\n",
+        "        header = graph.file_from_root(\"native/window.h\"),\n",
+        "        provider = graph.file_from_root(\"native/libwin.a\"),\n",
+        "        provider_kind = \"static\",\n",
+        "        routines = { foo = { error = \"errno\" } },\n",
+        "    });\n",
+        "    return;\n",
+        "};\n",
+    );
+    let (conv_root, conv_path) = temp_build_package(bad_conv);
+    let conv_req = BuildEvaluationRequest {
+        package_root: conv_root.display().to_string(),
+        inputs: BuildEvaluationInputs {
+            working_directory: conv_root.display().to_string(),
+            ..BuildEvaluationInputs::default()
+        },
+        operations: Vec::new(),
+    };
+    let err = evaluate_build_source(&conv_req, &conv_path, bad_conv).unwrap_err();
+    assert!(err.message().contains("A1005"), "{}", err.message());
+}

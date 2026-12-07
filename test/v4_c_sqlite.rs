@@ -150,16 +150,6 @@ const BIND_ARGS: &[&str] = &[
     "sq",
     "--target",
     "x86_64-unknown-linux-gnu",
-    "--header",
-    "native/sqlite3.h",
-    "--provider",
-    "native/libsqlite3.a",
-    "--provider-kind",
-    "static",
-    "--annotations",
-    "interop/sq.toml",
-    "--out",
-    "interop/sq.folabi.json",
 ];
 
 /// FOL opens a real database, runs a query through it, and gives both handles

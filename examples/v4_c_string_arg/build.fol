@@ -12,13 +12,16 @@ pro[] build(): non = {
     });
     var header = graph.file_from_root("native/text.h");
     var provider = graph.file_from_root("native/libtext.a");
-    var overlay = graph.file_from_root("interop/text.toml");
     app.add_c_import({
         alias = "text",
         header = header,
         provider = provider,
         provider_kind = "static",
-        annotations = overlay,
+        default_error = "infallible",
+        routines = {
+            text_len = { string = { "s" } },
+            text_first = { string = { "s" } },
+        },
     });
     graph.install(app);
     graph.add_run(app);

@@ -374,6 +374,7 @@ fn the_frozen_c_import_field_spelling_is_implemented() {
         &[
             "code",
             "check",
+            "--frozen-abi",
             "--package-store-root",
             store_root().to_str().expect("store root should be utf-8"),
         ],
@@ -390,13 +391,16 @@ fn the_frozen_c_import_field_spelling_is_implemented() {
     );
     for field in [
         "alias",
-        "annotations",
         "dialect",
         "compiler",
         "sysroot",
         "include_roots",
         "system_include_roots",
         "defines",
+        "default_error",
+        "handles",
+        "buffers",
+        "routines",
     ] {
         assert!(
             !text.contains(&format!("unknown field '{field}'")),

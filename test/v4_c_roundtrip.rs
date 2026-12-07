@@ -169,16 +169,6 @@ fn bind(root: &Path, compiler: &str, temp: &Path) -> (bool, String) {
             "folslice",
             "--target",
             "x86_64-unknown-linux-gnu",
-            "--header",
-            "native/v4_c_export_scalar.h",
-            "--provider",
-            "native/libv4_c_export_scalar.a",
-            "--provider-kind",
-            "static",
-            "--annotations",
-            "interop/folslice.toml",
-            "--out",
-            "interop/folslice.folabi.json",
         ],
     )
 }
@@ -244,7 +234,7 @@ fn a_typedef_resolves_to_the_type_it_names() {
     // `fol_status_t` is `int32_t` is `int`, so the manifest must record the
     // measured 32-bit integer and not a named type of any kind.
     let manifest =
-        std::fs::read_to_string(consumer.join("interop/folslice.folabi.json")).expect("manifest");
+        std::fs::read_to_string(consumer.join(".fol/abi/folslice.folabi.json")).expect("manifest");
     assert!(
         !manifest.contains("fol_status_t") && !manifest.contains("int32_t"),
         "the manifest kept a C spelling instead of the measured type:\n{manifest}"
@@ -289,7 +279,7 @@ fn the_measured_surface_matches_the_declared_export_surface() {
     )
     .expect("the export manifest should parse");
     let import: serde_json::Value = serde_json::from_str(
-        &std::fs::read_to_string(consumer.join("interop/folslice.folabi.json"))
+        &std::fs::read_to_string(consumer.join(".fol/abi/folslice.folabi.json"))
             .expect("the import manifest should be written"),
     )
     .expect("the import manifest should parse");

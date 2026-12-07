@@ -13,7 +13,6 @@ use super::{require_or_skip, run_folc, which};
 const HEADER: &[u8] = b"#include <stdint.h>\nint32_t prov_triple(int32_t v);\n";
 const SOURCE: &[u8] = b"#include \"prov.h\"\nint32_t prov_triple(int32_t v){ return v * 3; }\n";
 const FOREIGN_SOURCE: &[u8] = b"int prov_triple(int v){ return v * 3; }\n";
-const OVERLAY: &[u8] = b"version = 1\n\n[routine.prov_triple]\nerror = \"infallible\"\n";
 const PROGRAM: &[u8] = b"use std: pkg = {\"std\"};\n\
     use prov: pkg = {\"prov\"};\n\n\
     pro[] main(): int = {\n\
@@ -59,11 +58,10 @@ fn run_in(root: &Path, program: &str, args: &[&str]) {
 
 /// The import package: header, overlay, and program, under `root`.
 fn write_import_package(root: &Path, program: &[u8]) {
-    for directory in ["native", "interop", "src"] {
+    for directory in ["native", "src"] {
         std::fs::create_dir_all(root.join(directory)).expect("package dir");
     }
     std::fs::write(root.join("native/prov.h"), HEADER).expect("header");
-    std::fs::write(root.join("interop/prov.toml"), OVERLAY).expect("overlay");
     std::fs::write(root.join("src/main.fol"), program).expect("program");
 }
 
@@ -113,13 +111,11 @@ fn import_build(name: &str, dependency: Option<&str>, provider: &str, extra: &st
     )
 }
 
-const OVERLAID: &str = ", annotations = overlay, system_headers = \"host\"";
+const OVERLAID: &str =
+    ", system_headers = \"host\", default_error = \"infallible\", routines = { prov_triple = {} }";
 
 fn with_overlay(build: String) -> String {
-    build.replace(
-        "    var provider =",
-        "    var overlay = graph.file_from_root(\"interop/prov.toml\");\n    var provider =",
-    )
+    build
 }
 
 /// A dependency package exporting `role` as its file `archive`.
@@ -146,7 +142,7 @@ fn vendor_package(root: &Path, role: &str) {
     .expect("vendor source");
 }
 
-fn bind(root: &Path, compiler: &str, temp: &Path, provider: &str) -> (bool, String) {
+fn bind(root: &Path, compiler: &str, temp: &Path, _provider: &str) -> (bool, String) {
     run_folc(
         root,
         compiler,
@@ -159,17 +155,6 @@ fn bind(root: &Path, compiler: &str, temp: &Path, provider: &str) -> (bool, Stri
             "prov",
             "--target",
             "x86_64-unknown-linux-gnu",
-            "--header",
-            "native/prov.h",
-            "--provider",
-            provider,
-            "--provider-kind",
-            "static",
-            "--annotations",
-            "interop/prov.toml",
-            "--out",
-            "interop/prov.folabi.json",
-            "--host-system-headers",
         ],
     )
 }

@@ -314,7 +314,7 @@ pub struct BuildCImportRequest {
     pub header: SourceFileHandle,
     pub provider: SourceFileHandle,
     pub provider_kind: crate::graph::BuildCImportProviderKind,
-    pub annotations: Option<SourceFileHandle>,
+    pub overlay: Option<fol_abi::AnnotationOverlay>,
     pub target: Option<String>,
     pub dialect: Option<String>,
     pub compiler: Option<String>,

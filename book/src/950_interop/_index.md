@@ -2,9 +2,12 @@
 
 FOL exports a real C ABI and imports real C libraries. A C program links a FOL
 static or shared library and calls it through a generated header; a FOL package
-calls a C provider through a manifest that `fol tool bind c` wrote from that
-provider's own header and archive. Both directions are proven by lanes in
-`make verify` that compile and run the result, not by reading generated text.
+declares its C import contract inline in `build.fol`, and `fol code check`,
+`build`, and `run` automatically synchronize the checked manifest in
+`.fol/abi/<alias>.folabi.json` (or `fol tool bind c` refreshes it explicitly,
+and `--frozen-abi` refuses any missing or stale manifest in CI). Both directions
+are proven by lanes in `make verify` that compile and run the result, not by
+reading generated text.
 
 What crosses each way is listed under [What crosses](#what-crosses), together
 with what is refused. The exclusions are as load-bearing as the inclusions:
@@ -60,20 +63,18 @@ the file is missing, but because `stdint.h` is written against the compiler's
 predefined macros (`__INT8_TYPE__` and some four hundred others) and nothing
 else supplies them.
 
-`--host-system-headers` asks the C compiler for its own include roots and
-predefines and **expands them into explicit roots and defines** before the scan
-runs. The scan keeps its rule, the manifest records every root and macro, and
-the fingerprint covers them -- so two machines whose compilers disagree produce
-visibly different identities rather than the same identity over different
-headers. The author's own `--define`s are written last and are never displaced.
+Setting `system_headers = "host"` on an `add_c_import` record in `build.fol`
+asks the C compiler for its own include roots and predefines and **expands them
+into explicit roots and defines** before the scan runs. The scan keeps its rule,
+the manifest records every root and macro, and the fingerprint covers them -- so
+two machines whose compilers disagree produce visibly different identities
+rather than the same identity over different headers. Any explicit `defines`
+declared on `add_c_import` are written last and are never displaced.
 
 It is off by default because it trades hermeticity for reach, and that trade
-should be a decision rather than a default.
-
-A `build.fol` asks for the same thing with `system_headers = "host"` on its
-`add_c_import` record, and reaches the same expansion -- so a header that binds
-by hand also builds from the graph. Any other value is refused rather than
-ignored: a declaration nobody reads is one the author believes is in force.
+should be a decision rather than a default. Any value other than `"host"` is
+refused rather than ignored: a declaration nobody reads is one the author
+believes is in force.
 
 The three components are **git dependencies pinned by revision**, not sibling
 path dependencies, so a fresh clone of this repository builds and tests without
@@ -113,16 +114,20 @@ app.add_c_import({
     header = header,
     provider = provider,
     provider_kind = "shared",
-    annotations = overlay,
+    system_headers = "host",
     provider_dependencies = {
         "/nix/store/.../lib/libm.so.6",
         "/nix/store/.../lib/libc.so.6",
         "/nix/store/.../lib/ld-linux-x86-64.so.2",
     },
+    default_error = "infallible",
+    routines = { XML_Parse = { buffer = "s", buffer_length = "len" } },
 });
 ```
 
-`fol tool bind c` takes the same thing as a repeatable `--provider-dependency`.
+`fol tool bind c [--alias <NAME>] [--target <TRIPLE>]` reads the same
+`build.fol` declaration directly and writes `.fol/abi/<alias>.folabi.json`.
+There is no separate flag surface to keep in sync with `build.fol`.
 
 Each one is an **exact path**, and that is the whole distinction from
 `library_paths`, which is refused. A search path asks the resolver to go
@@ -154,11 +159,13 @@ LINC measures every layout by compiling probes with the caller's own compiler
 rather than modelling it, so the same evidence certifies both. Each lane has
 its own link-and-run smoke; neither stands in for the other.
 
-The caller supplies normalized absolute paths for the compiler and the bounded
-LINC probe workspace. LINC observes and fingerprints the compiler rather than
-FOL guessing its identity, and accepts the GCC and clang families. The selected
-FOL target must equal every sibling target fingerprint before generated files
-or backend compilation are allowed.
+The compiler resolves in order: `c_import.compiler` in `build.fol`,
+`FOL_INTEROP_GCC`, or `gcc`/`clang` found and canonicalized on `PATH`. The LINC
+probe workspace defaults to `<package_root>/.fol/tmp` unless `FOL_INTEROP_TEMP`
+overrides it. LINC observes and fingerprints the compiler rather than FOL
+guessing its identity, and accepts the GCC and clang families. The selected FOL
+target must equal every sibling target fingerprint before generated files or
+backend compilation are allowed.
 
 Other Linux architectures, Apple targets, Windows targets, frameworks, import
 libraries, and multiple imports per artifact remain uncertified.
@@ -271,25 +278,37 @@ are written. Target mismatch is rejected before compiler or output-directory
 I/O. A skipped system test is not success: the required Make target sets
 `FOL_H7_REQUIRED=1` and supplies an explicit canonical GCC path.
 
-## The annotation overlay
+## The inline `build.fol` contract
 
 C cannot say which of its declarations FOL may call, what a return code means,
-or who releases a pointer. The overlay is where a header author states those
-facts explicitly; the compiler never guesses them. It is a strict subset of
-TOML, and every key it does not recognize is refused rather than ignored.
+or who releases a pointer. Those facts live inline on `add_c_import` in
+`build.fol` (`default_error`, `handles`, `buffers`, and `routines`); the
+compiler never guesses them, and every unknown field is refused rather than
+ignored. Running `fol code check`, `fol code build`, or `fol code run`
+automatically generates and refreshes `.fol/abi/<alias>.folabi.json` whenever
+the header, included headers, provider, provider dependencies, compiler, target,
+or inline contract change. Passing `--frozen-abi` (or setting
+`FOL_FROZEN_ABI=1`) refuses any missing or stale manifest instead of running
+the C toolchain.
 
-```toml
-version = 1
-
-[routine.c_math_add_one]
-error = "infallible"
-
-[routine.c_math_checked_div]
-error = "status"
-status_ok = [0]
-status_error = [1, 2]
-out = "result"
-effects = ["allocates"]
+```fol
+app.add_c_import({
+    alias = "c_math",
+    header = graph.file_from_root("native/c_math.h"),
+    provider = graph.file_from_root("native/libc_math.a"),
+    provider_kind = "static",
+    default_error = "infallible",
+    routines = {
+        c_math_add_one = {},
+        c_math_checked_div = {
+            error = "status",
+            status_ok = { 0 },
+            status_error = { 1, 2 },
+            out = "result",
+            effects = { "allocates" },
+        },
+    },
+});
 ```
 
 `error` admits exactly two conventions. `errno`, a last-error slot, an
@@ -300,26 +319,25 @@ cannot check is one FOL will get wrong.
 ### Handle domains
 
 A pointer to an incomplete type is C's opaque handle, and the pointer itself
-carries no ownership information at all. A domain declares one:
+carries no ownership information at all. A domain declares one inside
+`add_c_import`:
 
-```toml
-[handle.Widget]
-destroy = "widget_free"
-
-[routine.widget_new]
-error = "infallible"
-handle = "Widget"
-handle_role = "produces"
-
-[routine.widget_size]
-error = "infallible"
-handle = "Widget"
-handle_role = "borrows"
-
-[routine.widget_free]
-error = "infallible"
-handle = "Widget"
-handle_role = "consumes"
+```fol
+app.add_c_import({
+    alias = "widget",
+    header = header,
+    provider = provider,
+    provider_kind = "static",
+    default_error = "infallible",
+    handles = {
+        Widget = { destroy = "widget_free" },
+    },
+    routines = {
+        widget_new = { handle = "Widget", handle_role = "produces" },
+        widget_size = { handle = "Widget", handle_role = "borrows" },
+        widget_free = { handle = "Widget", handle_role = "consumes" },
+    },
+});
 ```
 
 The role is per routine, not per type, because the same `Widget *` is produced
@@ -350,14 +368,17 @@ handle and produces another; libgit2 spells nearly its whole API that way:
 int st_make(DB *db, ST **out);
 ```
 
-```toml
-[routine.st_make]
-error = "status"
-status_ok = [0]
-out = "out"
-handle = "ST"
-handle_role = "produces"
-handle_borrows = ["db"]
+```fol
+routines = {
+    st_make = {
+        error = "status",
+        status_ok = { 0 },
+        out = "out",
+        handle = "ST",
+        handle_role = "produces",
+        handle_borrows = { "db" },
+    },
+};
 ```
 
 Only the *parameters* are named, never their domains. Which domain a pointer
@@ -378,7 +399,7 @@ from one provider can never reach another provider's destroy — that is a type
 error rather than a runtime hazard. Four ways of making the identity incoherent
 are refused: a domain whose destroy is not a selected routine, a destroy that
 does not declare itself the consumer, a second consumer of one domain, and a
-routine naming a domain no `[handle.<Name>]` table declares.
+routine naming a domain no `handles` entry declares.
 
 Which routine owes the release is part of the **interface** fingerprint, so
 changing `borrows` to `consumes` invalidates every caller.
@@ -395,15 +416,18 @@ Some handles are not opaque at all: FreeType's `FT_Face` points at a record
 whose `num_glyphs` and `glyph` a program is meant to read. A domain lists them,
 and names its record so the scan asks for the definition:
 
-```toml
-[handle.FT_Face]
-destroy = "FT_Done_Face"
-record = "FT_FaceRec_"
-fields = ["num_glyphs", "glyph"]
-
-[handle.FT_GlyphSlot]
-record = "FT_GlyphSlotRec_"
-fields = ["outline"]
+```fol
+handles = {
+    FT_Face = {
+        destroy = "FT_Done_Face",
+        record = "FT_FaceRec_",
+        fields = { "num_glyphs", "glyph" },
+    },
+    FT_GlyphSlot = {
+        record = "FT_GlyphSlotRec_",
+        fields = { "outline" },
+    },
+};
 ```
 
 Each field becomes a routine named `<domain>_<field>` that borrows the handle
@@ -433,12 +457,15 @@ says when the writes are worth reading:
 int probe(int32_t v, struct S *out);
 ```
 
-```toml
-[routine.probe]
-error = "status"
-status_ok = [0]
-status_error = [1]
-out = "out"
+```fol
+routines = {
+    probe = {
+        error = "status",
+        status_ok = { 0 },
+        status_error = { 1 },
+        out = "out",
+    },
+};
 ```
 
 The record comes back as FOL's own value. The call site hands over the address
@@ -471,11 +498,14 @@ libuv declares `uv_close(uv_handle_t *)`, and every handle type begins with the
 same `UV_HANDLE_FIELDS`, so C code casts: `uv_close((uv_handle_t *)&timer, cb)`.
 The overlay says which record a parameter accepts instead:
 
-```toml
-[routine.uv_close]
-error = "infallible"
-upcast = ["handle"]
-upcast_from = ["uv_timer_t"]
+```fol
+routines = {
+    uv_close = {
+        error = "infallible",
+        upcast = { "handle" },
+        upcast_from = { "uv_timer_t" },
+    },
+};
 ```
 
 The bind checks that the derived record begins with every field of the base, by
@@ -548,9 +578,10 @@ future version. `sqlite3_prepare_v2` has one -- `pzTail` is where the unused
 tail of the SQL would go, and there is none when the string holds one
 statement.
 
-```toml
-[routine.sqlite3_prepare_v2]
-pass_null = ["pzTail"]
+```fol
+routines = {
+    sqlite3_prepare_v2 = { pass_null = { "pzTail" } },
+};
 ```
 
 The parameter leaves FOL's signature entirely. The adapter passes a null typed
@@ -568,12 +599,15 @@ nothing there.
 A returned `const char *` is how every C library reports what went wrong:
 `sqlite3_errmsg`, `lua_tostring`, `curl_easy_strerror`, `git_error_last`.
 
-```toml
-[routine.sqlite3_errmsg]
-error = "infallible"
-string_result = true
-handle = "sqlite3"
-handle_role = "borrows"
+```fol
+routines = {
+    sqlite3_errmsg = {
+        error = "infallible",
+        string_result = true,
+        handle = "sqlite3",
+        handle_role = "borrows",
+    },
+};
 ```
 
 It is declared for the same reason a string *parameter* is: `const char *` is
@@ -602,12 +636,15 @@ C carries a buffer as two parameters with nothing joining them:
 `checksum(const uint8_t *bytes, size_t count)` could as easily be a pointer and
 an unrelated tally. The overlay pairs them:
 
-```toml
-[routine.digest_sum]
-error = "infallible"
-buffer = "bytes"
-buffer_length = "count"
-reads = ["bytes"]
+```fol
+routines = {
+    digest_sum = {
+        error = "infallible",
+        buffer = "bytes",
+        buffer_length = "count",
+        reads = { "bytes" },
+    },
+};
 ```
 
 `count` then stops being a FOL parameter. The length is **derived** from the
@@ -636,13 +673,16 @@ it after; the provider only reads it. See `examples/v4_c_handle_array`.
 `EVP_MAX_MD_SIZE` bytes and says through `s` how many. The overlay names the
 buffer, the pointer the count returns through, and the room the provider needs:
 
-```toml
-[routine.EVP_DigestFinal_ex]
-error = "infallible"
-handle_borrows = ["ctx"]
-written_buffer = "md"
-written_length = "s"
-written_capacity = 64
+```fol
+routines = {
+    EVP_DigestFinal_ex = {
+        error = "infallible",
+        handle_borrows = { "ctx" },
+        written_buffer = "md",
+        written_length = "s",
+        written_capacity = 64,
+    },
+};
 ```
 
 The caller passes a mutable loan of a vector with at least that much room; a
@@ -657,18 +697,21 @@ does, `written_length_in = "capacity"` starts the count at the vector's length.
 A written buffer may sit under a status convention; its `out` is then the
 count, and the count is the success value:
 
-```toml
-[routine.compress]
-error = "status"
-status_ok = [0]
-status_error = [-2, -4, -5]
-out = "destLen"
-written_buffer = "dest"
-written_length = "destLen"
-written_length_in = "capacity"
-written_capacity = 1
-buffer = "source"
-buffer_length = "sourceLen"
+```fol
+routines = {
+    compress = {
+        error = "status",
+        status_ok = { 0 },
+        status_error = { -2, -4, -5 },
+        out = "destLen",
+        written_buffer = "dest",
+        written_length = "destLen",
+        written_length_in = "capacity",
+        written_capacity = 1,
+        buffer = "source",
+        buffer_length = "sourceLen",
+    },
+};
 ```
 
 ```text
@@ -689,22 +732,30 @@ pointee, or any direction on a by-value parameter -- is refused.
 An **owned** buffer is memory the provider allocated, and it gets a domain and
 a release, exactly like a handle:
 
-```toml
-[buffer.Bytes]
-destroy = "digest_release"
-
-[routine.digest_take]
-error = "infallible"
-buffer_domain = "Bytes"
-buffer_role = "produces"
-buffer_length = "out_len"
-buffer_capacity = "out_capacity"
-
-[routine.digest_release]
-error = "infallible"
-buffer_domain = "Bytes"
-buffer_role = "consumes"
-buffer_length = "count"
+```fol
+app.add_c_import({
+    alias = "digest",
+    header = header,
+    provider = provider,
+    provider_kind = "static",
+    default_error = "infallible",
+    buffers = {
+        Bytes = { destroy = "digest_release" },
+    },
+    routines = {
+        digest_take = {
+            buffer_domain = "Bytes",
+            buffer_role = "produces",
+            buffer_length = "out_len",
+            buffer_capacity = "out_capacity",
+        },
+        digest_release = {
+            buffer_domain = "Bytes",
+            buffer_role = "consumes",
+            buffer_length = "count",
+        },
+    },
+});
 ```
 
 FOL never adopts that memory. Its allocator did not make the allocation and
@@ -724,7 +775,7 @@ unfalsifiable.
 The domain gets the same four cross-checks a handle domain does: a destroy that
 is not a selected routine, a destroy that does not declare itself the consumer,
 a domain with no producer or more than one, and a routine naming a domain no
-`[buffer.<Name>]` table declares.
+`buffers` entry declares.
 
 `examples/v4_c_buffer` runs all three shapes and asks the provider how many
 allocations are outstanding afterwards -- the answer is 0, and FOL cannot see
@@ -820,11 +871,14 @@ A C routine that calls back needs a function pointer and somewhere to keep the
 caller's state. C cannot say which `void *` belongs to which function pointer,
 so the overlay does:
 
-```toml
-[routine.tally_range]
-error = "infallible"
-callback = "step"
-callback_context = "context"
+```fol
+routines = {
+    tally_range = {
+        error = "infallible",
+        callback = "step",
+        callback_context = "context",
+    },
+};
 ```
 
 Neither position is a FOL parameter. FOL passes a closure and fills the context
@@ -887,13 +941,16 @@ busy handler and hooks, expat's element handlers, and Lua's C functions are all
 installed by one call and invoked by others, and every one of them binds
 today and ends the process on first use. The overlay says who keeps it:
 
-```toml
-[routine.relay_on]
-error = "infallible"
-handle_borrows = ["r"]
-callback = "handler"
-callback_context = "context"
-callback_kept_by = "r"
+```fol
+routines = {
+    relay_on = {
+        error = "infallible",
+        handle_borrows = { "r" },
+        callback = "handler",
+        callback_context = "context",
+        callback_kept_by = "r",
+    },
+};
 ```
 
 A routine that installs several callbacks at once -- expat's
@@ -933,13 +990,16 @@ keeps it. Lua's C functions are the shape: `int (*)(lua_State *)`, installed
 by `lua_pushcclosure(L, fn, 0)` and invoked with the same `L`. The overlay
 says the keeper is the key:
 
-```toml
-[routine.lua_pushcclosure]
-error = "infallible"
-handle_borrows = ["L"]
-callback = "fn"
-callback_context = "keeper"
-callback_kept_by = "L"
+```fol
+routines = {
+    lua_pushcclosure = {
+        error = "infallible",
+        handle_borrows = { "L" },
+        callback = "fn",
+        callback_context = "keeper",
+        callback_kept_by = "L",
+    },
+};
 ```
 
 `callback_context = "keeper"` requires `callback_kept_by`, and the callback's
@@ -958,17 +1018,28 @@ expat is the third shape: its handlers receive a `void *userData`, but no
 handler setter takes one -- `XML_SetUserData(parser, p)` installs it once,
 and the parser hands it to every handler. The overlay says the slot is FOL's:
 
-```toml
-[handle.XML_Parser]
-destroy = "XML_ParserFree"
-context_setter = "XML_SetUserData"
-
-[routine.XML_SetStartElementHandler]
-error = "infallible"
-handle_borrows = ["parser"]
-callback = "handler"
-callback_context = "keeper"
-callback_kept_by = "parser"
+```fol
+app.add_c_import({
+    alias = "xp",
+    header = header,
+    provider = provider,
+    provider_kind = "shared",
+    default_error = "infallible",
+    handles = {
+        XML_Parser = {
+            destroy = "XML_ParserFree",
+            context_setter = "XML_SetUserData",
+        },
+    },
+    routines = {
+        XML_SetStartElementHandler = {
+            handle_borrows = { "parser" },
+            callback = "handler",
+            callback_context = "keeper",
+            callback_kept_by = "parser",
+        },
+    },
+});
 ```
 
 `context_setter` names a selected routine that takes exactly the domain's
@@ -988,13 +1059,16 @@ FT_Outline_Funcs *funcs, void *user)`: the callbacks are *fields* of a struct
 the caller fills, all handed `user` back. `callback_table` names that
 parameter, and `callback` then names its fields:
 
-```toml
-[routine.FT_Outline_Decompose]
-error = "infallible"
-handle_borrows = ["outline"]
-callback_table = "func_interface"
-callback = ["move_to", "line_to", "conic_to", "cubic_to"]
-callback_context = "user"
+```fol
+routines = {
+    FT_Outline_Decompose = {
+        error = "infallible",
+        handle_borrows = { "outline" },
+        callback_table = "func_interface",
+        callback = { "move_to", "line_to", "conic_to", "cubic_to" },
+        callback_context = "user",
+    },
+};
 ```
 
 FOL passes one closure per named field, in that order. The adapter builds the
@@ -1023,14 +1097,17 @@ provider's bytes are valid only during the callback. A function pointer's
 parameters have no names, so the overlay names the text by position in the C
 signature, counting from zero with the context slot included:
 
-```toml
-[routine.XML_SetStartElementHandler]
-error = "infallible"
-handle_borrows = ["parser"]
-callback = "handler"
-callback_context = "keeper"
-callback_kept_by = "parser"
-callback_strings = [1]
+```fol
+routines = {
+    XML_SetStartElementHandler = {
+        error = "infallible",
+        handle_borrows = { "parser" },
+        callback = "handler",
+        callback_context = "keeper",
+        callback_kept_by = "parser",
+        callback_strings = { 1 },
+    },
+};
 ```
 
 A NULL-terminated list of text -- expat's attribute pairs, `const char **`
