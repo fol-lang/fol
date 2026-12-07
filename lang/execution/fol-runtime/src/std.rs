@@ -1016,7 +1016,7 @@ struct CTm {
     yday: i32,
     isdst: i32,
     gmtoff: i64,
-    zone: *const i8,
+    zone: *const std::ffi::c_char,
 }
 
 pub fn tz_offset_sec(epoch_secs: crate::value::FolInt) -> crate::value::FolInt {

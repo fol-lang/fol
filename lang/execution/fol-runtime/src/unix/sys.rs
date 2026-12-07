@@ -1,4 +1,4 @@
-use std::ffi::CStr;
+use std::ffi::{c_char, CStr};
 use std::io;
 use std::mem::zeroed;
 
@@ -24,12 +24,12 @@ const SC_NPROCESSORS_ONLN: i32 = 84;
 
 #[repr(C)]
 struct UtsName {
-    sysname: [i8; 65],
-    nodename: [i8; 65],
-    release: [i8; 65],
-    version: [i8; 65],
-    machine: [i8; 65],
-    domainname: [i8; 65],
+    sysname: [c_char; 65],
+    nodename: [c_char; 65],
+    release: [c_char; 65],
+    version: [c_char; 65],
+    machine: [c_char; 65],
+    domainname: [c_char; 65],
 }
 
 #[repr(C)]
@@ -69,14 +69,14 @@ struct RUsage {
 
 extern "C" {
     fn uname(buf: *mut UtsName) -> i32;
-    fn gethostname(name: *mut i8, len: usize) -> i32;
+    fn gethostname(name: *mut c_char, len: usize) -> i32;
     fn getrlimit(resource: i32, rlim: *mut RLimit) -> i32;
     fn setrlimit(resource: i32, rlim: *const RLimit) -> i32;
     fn getrusage(who: i32, usage: *mut RUsage) -> i32;
     fn sysconf(name: i32) -> i64;
 }
 
-fn cbuf_to_string(buf: &[i8]) -> String {
+fn cbuf_to_string(buf: &[c_char]) -> String {
     unsafe { CStr::from_ptr(buf.as_ptr()) }
         .to_string_lossy()
         .into_owned()
@@ -99,7 +99,7 @@ pub fn sys_uname() -> FolVec<FolStr> {
 }
 
 pub fn sys_hostname() -> FolStr {
-    let mut buf = [0i8; 256];
+    let mut buf = [0 as c_char; 256];
     if unsafe { gethostname(buf.as_mut_ptr(), buf.len() - 1) } < 0 {
         note_os_error(&io::Error::last_os_error());
         return FolStr::new("");
@@ -237,7 +237,7 @@ mod tests {
     use std::mem::size_of;
 
     #[test]
-    fn sys_abi_struct_sizes_match_linux_x86_64() {
+    fn sys_abi_struct_sizes_match_linux_abi() {
         assert_eq!(size_of::<UtsName>(), 390);
         assert_eq!(size_of::<RUsage>(), 272);
     }

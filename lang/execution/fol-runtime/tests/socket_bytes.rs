@@ -8,7 +8,10 @@ fn bytes(values: &[i64]) -> FolVec<i64> {
     FolVec::from_items(values.to_vec())
 }
 
-#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+#[cfg(all(
+    target_os = "linux",
+    any(target_arch = "x86_64", target_arch = "aarch64")
+))]
 #[test]
 fn indefinite_poll_ignores_retired_fd_activity_and_wakes_when_empty() {
     use std::{
@@ -56,14 +59,18 @@ fn indefinite_poll_ignores_retired_fd_activity_and_wakes_when_empty() {
         let tid = ready_rx.recv_timeout(Duration::from_secs(2)).unwrap();
         let syscall = format!("/proc/self/task/{tid}/syscall");
         let entered = Instant::now();
+        let poll_syscalls: &[&str] = if cfg!(target_arch = "x86_64") {
+            &["7", "271"]
+        } else {
+            &["73"]
+        };
         loop {
-            if matches!(
-                fs::read_to_string(&syscall)
-                    .unwrap()
-                    .split_whitespace()
-                    .next(),
-                Some("7" | "271")
-            ) {
+            if fs::read_to_string(&syscall)
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .is_some_and(|nr| poll_syscalls.contains(&nr))
+            {
                 break;
             }
             assert!(entered.elapsed() < Duration::from_secs(2));
