@@ -1,5 +1,581 @@
 # Changelog
 
+## [0.3.3] - 2026-12-07
+
+### <!-- 0 -->⛰️  Features
+
+- Inline C import contracts
+- Add Unix systems runtime and std API
+- Use fol as frontend CLI without home
+- Rust grammar generator and full v5
+- Complete stress campaign fixes and G3 pins
+- Reflect and prove generic types
+- Conform generic types by receivers
+- Close the lawful standard gaps
+- Parse qualified law proofs
+- Read relations of dependency packages
+- Read opt clause calls, nil is false
+- Number or-split clause labels
+- Close reflection coverage gaps
+- Fold callee fingerprints into callers
+- Resolve ghost bodies best-effort
+- Relation literals as fact tables
+- Mutual recursors for cas and ind
+- Tighten lia constraints by their gcd
+- Add logicals and the Lean-style prover
+- Share git downloads and self update
+- Close out the c boundary milestone
+- Cross a tagged union behind a pointer
+- Cross a union behind a pointer as a blob
+- Bind enum-alias enumerators (Vulkan)
+- Bind returned, nulled, and void-buffer handles
+- Bind ABI-inert attrs and inline functions
+- Bind typedef-void handles and deprecated attrs
+- A complete struct declared a handle stays opaque
+- Every record pointer field is a token
+- A partial initializer for imported records
+- A function pointer returned as a result
+- A struct the provider fills
+- A record field FOL never reads
+- Several callbacks in one routine
+- A list of text inside a callback
+- Text inside a callback signature
+- A kept callback found through user data
+- A kept callback found by its keeper
+- A callback the provider keeps
+- A record crosses by address
+- A handle the caller never frees
+- A struct returned by value
+- A struct field that is a struct
+- A struct the provider fills in
+- Accept a signed buffer length
+- Name a provider's own dependencies
+- Zlib binds without Z_SOLO
+- SQLite's own error text reaches FOL
+- A returned C string reaches FOL
+- Query SQLite across two domains
+- Handle_borrows and pass_null keys
+- A handle crosses a callback boundary
+- A handle domain reaches into callbacks
+- System_headers on add_c_import
+- Read the host's own system headers
+- Bind and run the real sqlite
+- Produce handles through out parameters
+- Bind and call the real zlib
+- Import a callback that takes no context
+- Cross FOL text as a C string
+- Digest the compiler and included headers
+- Own a C buffer by copying and releasing it
+- Pair a C buffer's address and length
+- Parse and highlight entry variant tags
+- State ABI discriminants with con[tag = N]
+- Export callbacks C supplies and FOL invokes
+- Export FOL resources as opaque C handles
+- Import C records and enums as FOL values
+- Import C enums and refuse records by reason
+- Project C structs and enums inbound
+- Declare library search paths on c imports
+- Document and lint generated unsafe
+- Complete config fields from the registry
+- Declare pointer contracts in the overlay
+- Carry PARC codes and ranges into rejections
+- Fol tool abi package for release archives
+- Add SHA-256 for release checksums
+- Resolve C typedefs to measured types
+- Detect stale C import manifests
+- Honour the declared C dialect
+- Set SONAME on installed shared libraries
+- Explicit header search roots and defines
+- Synchronous C callbacks into FOL closures
+- Fol tool abi inspect and check
+- Opaque C handles as linear resources
+- Lin linear resource capability
+- Borrowed string views cross inbound
+- Project entries and refuse unstable tags
+- Project POD records as canonical C structs
+- Generate adapters and link real C imports
+- Load checked import manifests during compile
+- Generate FOL-owned safe C adapters
+- ForeignCall IR and backend adapter dispatch
+- Synthesize and type foreign C namespaces
+- Fol tool bind c writes a checked manifest
+- Checked import manifest with strict json reader
+- Project measured C decls into an import surface
+- General C-import record and import model
+- Package the toolchain as a flake output
+- Report, panic, roles, and the abi-check gate
+- Install header, manifest, and symbol allowlist
+- FOL library exports real C symbols
+- C wrapper and header emitters
+- Map rejections to diagnostic codes
+- Metadata API and export selection
+- Pre-emission verifier and ABI diagnostics
+- Raw pointer rawness and mutability
+- Entry variant order and stable tags
+- Preserve char encoding and record order
+- Add the fol-abi canonical model crate
+- Execute compile as a graph action
+- Ordered native link plan and build fingerprint
+- Target-aware native names; library build step
+- Real static and shared library products
+- Tool trust, fingerprints, install roles
+- Materializer with lock and atomic publish
+- Typed build actions with validation
+- Precise library error and pre-build summary
+- Carry the resolved plan into the backend
+- Add ResolvedArtifactPlan and identity
+- Name and test target precedence
+- Refuse unbuildable targets before any output
+- One target table with full ABI facts
+- Reject unknown config fields
+- Add fallible narrowing conversion
+- Add checked widening conversion
+- Preserve scalar width and signedness
+- Prove the clang lane end to end
+- Certify musl and clang alongside gnu
+- Let send-bounded values cross task boundaries
+- Emit send and share as Rust bounds
+- Carry capability bounds into codegen
+- Full compiler surface parity
+- Close every measured parity gap
+- Immediate routine invocation
+- Type refinements and bracket generics
+- Chained and bare pipe stages
+- Routines nested in blocks
+- Declarations inside routine blocks
+- Pipe lambda parameters
+- Bare pointer types and kind args
+- Rolling filters and template suffix
+- Routine captures and template suffix
+- Type shorthands and split sigils
+- Assignment targets and reverse slices
+- Trailing separators in every list
+- Module bodies and bare diagnostics
+- Anonymous routines and pipe stages
+- Compound assign, loops, arm bodies
+- Grouped and destructuring var decls
+- Availability suffix and unary plus
+- Quoted names and module scopes
+- Grouped and multi-name type decls
+- Inquiry scopes and multi-target where
+- Alternate routine headers
+- Full import declaration surface
+- Multi-item index access
+- Definitions may bind a value
+- Multi-name vars, inquiry bodies, shorthand errors
+- Block pipe stages, trailing type separators
+- Arm declarations, typed binders, quoted paths
+- Sigil routines, mat, quoted types, multi-use
+- Control-flow arms, else-if, grouped params
+- Quoted members, block arms, type-body routines
+- Con and lab declarations in blocks
+- Obj types, patterns, binding pipe stages
+- Lambdas, separators, contextual keywords
+- Arrow arms, any separator, pipe lambdas
+- Inquiry, rolling, shorthand, availability
+- Accept the alternate routine header
+- Accept quoted declaration names
+- Add the transposition table
+- Add bit_not bitwise complement
+- Report os errors and add process controls
+- Instantiate imported generics across packages
+- Add unicode normalization intrinsics
+- Add byte text streaming and signal intrinsics
+- Add type_name and size_of introspection
+- Add ct compare siphash backtrace assert
+- Add cpu count yield and atomics
+- Add tcp options udp and dns
+- Add float internals and integer overflow ops
+- Add binary io dir entries and argv spawn
+- Add monotonic clock and utc calendar
+- Add os entropy and a seeded prng
+- Add native vec sort swap and reserve
+- Add unicode case and category intrinsics
+- Add char-indexed string intrinsics
+- Collapse vecs sort onto one generic
+- Add ord capability and multi-bound generics
+- Monomorphize generic container reads
+- Honour copy bounds on generic transfers
+- Add tcp socket intrinsics
+- Add json value tree over an arena
+- Add maps iteration and overflow helpers
+- Add csv and json modules in fol
+- Add fmt digit_count
+- Add nums grid heap and gate keyword names
+- Implement sha256 and fnv1a in fol
+- Add hex base64 and crc32 codecs in fol
+- Add min max abs overflow and trig intrinsics
+- Add growable sets over sorted vectors
+- Add eager iterator adapters in fol
+- Add radix and number formatting in fol
+- Add chars and path modules in fol
+- Add vecs sort and search in fol
+- Write string helpers in fol
+- Add stdin fs and process intrinsics
+- Add bitwise intrinsics
+- Add float math intrinsics
+- Add int flt chr conversion intrinsics
+- Give map a full insert get remove API
+- Add pop insert_at remove_at clear truncate
+- Grow vectors with values.push(x)
+- Typ[hid] hides a type from importers
+- Format every fol file in a directory
+- Translate 10 real programs to fol
+- Assign container elements by index
+- Land 10 dogfooding packages
+- Reject statements with no effect
+- Land 24 real packages, fix grammar gaps
+- Finalize fin values held in containers
+- Finalize fin values held in record fields
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Fix toolchain symlinks and static-pie
+- Build folc in crates lane and sync docs
+- Divide and echo at every int width
+- Import BTreeMap in the logic tests
+- Breaking clause calls and linear each
+- Declare static sqlite and zlib archives
+- Close B38, B60, B67 and B68
+- Find foreign handle types by binding
+- Scope C imports to their package
+- Give each loan its own lifetime
+- Make containers of linear values linear
+- Close B44, B54 and B59
+- Make analysis overlay roots unique
+- Cross aligned and packed C records
+- Release closures a record keeps
+- Bind and run libuv
+- Bind and run libsodium
+- Bind and run FreeType
+- Bind context-last callbacks (libgit2)
+- Mount record typedef names
+- Bind sizeof bounds and fn typedefs
+- Run B42 libs, fix getter and T** handles
+- Bind glibc math headers (B42)
+- A vector annotation in a closure
+- Symlink roots skip covered targets
+- A borrowed annotation in a closure
+- Symlinked system header roots map
+- A moved closure keeps its loans local
+- An unnamed callback parameter is argN
+- A closure body's declared types
+- An imported handle domain lowers
+- Resolve aliases when finding a handle
+- A handle is the unclaimed pointer
+- Render float literals at width
+- Type negative literals at their width
+- A C import alias outranks the package name
+- Scope selection and name every blocker
+- Assert a system root is accepted, not refused
+- Map every declared system include root
+- Cross a struct by const pointer, in field order
+- Wait longer for rustc output to appear
+- Assert the include fixture instead of skipping
+- Refuse nested and anonymous record members
+- Remove dead accessors and false coverage
+- Explain a shared provider's unresolvable deps
+- Name an unopenable link input
+- Summarize link failures instead of dumping rustc
+- Refuse callbacks invoked outside their call
+- Contain search paths and settle tool paths
+- Empty // no longer swallows the next line
+- Inspect native inputs and digest providers
+- A non-projectable export is a diagnostic
+- Build selects the overlay closure
+- Regenerate import manifest for handle field
+- Restore the displaced clippy allow
+- Render every scalar width in records
+- Require a manifest only for annotated imports
+- Make the c-import freeze assert the spelling
+- Check import manifests in beside their overlay
+- Add alias to remaining c-import fixtures
+- Filter the package source to what builds
+- Keep publish and copy sources correct
+- Drop duplicated test helpers
+- Export TargetSource so it is real API
+- Gate targets at build, not at check
+- Check integer overflow in release builds
+- Reject writes through borrowed captures
+- Require declared copy on generic bounds
+- Join qualified standards in generic bounds
+- Resolve declared standards in joined bounds
+- Check ownership on container receivers
+- Make both clamps total and agree
+- Name the keyword used as a binding name
+- Cap parse depth so deep input cannot abort
+- Drop the error kind from user faults
+- Local_parts passed seconds to a ms intrinsic
+- Reject a reused intrinsic id
+- Require send for generic task captures
+- Drop the dead receiver reborrow (E0502)
+- Keep std usable as a type name
+- Scan only committed sources in the ratchet
+- Anchor type declarations at their name
+- Parse container slice expressions
+- Correct fetch command and document is_space_byte
+- Repair stale code and guard against rot
+- Stop advising the model already set
+- Name the missing std dep, not the model
+- Shape literal operands from their expected type
+- Accept a negated number as a global initializer
+- Shape intrinsic literal args from the parameter
+- Ord bound implies equality on generics
+- Scramble rand output with wrapping_mul
+- Fin types cannot satisfy copy or clone
+- A syntax slip reports as a syntax error
+- Build a package path through its build graph
+- Value binding no longer hides an ent type
+- Closed stdout is not a program fault
+- Ent narrowing in comparison intrinsics
+- Reborrow a mutable loan for self methods
+- Mutable loan reborrows for shared methods
+- Ignore brackets inside string literals
+- Borrow mux guard value for receivers
+- Indexed write through a mutex guard
+- Take mutable receiver loan after args
+- Arrays larger than rust default limit
+- Accept hex, binary, octal literals
+- Index assignment past the lookahead window
+- Keyword gate skips receiver methods
+- Stop dropping statement expression tails
+- Rename routine off a keyword
+- Accurate no-effect, keywords, R1005
+- Reject routines named for a keyword
+- Container growth is not implemented
+- Keep continuation indent in wrapped calls
+- Assign through a held mutex guard
+- Early fin no longer finalizes twice
+- Con str global emitted a rust char
+- Locals declared in a when on-arm
+- Constraint call keeps its generic receiver
+- Compare ent variants as the value they carry
+- Mux local no longer breaks borrowck
+- Keep same-named loc packages apart
+- Give declared records nominal identity
+- Short-circuit and/or, align check with build
+
+### <!-- 2 -->🚜 Refactor
+
+- Replace projection with resolved plans
+- Delete the cast and de_alloc placeholders
+- Make grammar.json the only grammar source
+- Serve over a real tcp listener
+- Real sha256 and a growable chain
+- Receiver methods and growable name table
+- Use sqrt and real conversions
+- Flat memory, real masks, bitwise words
+- Name characters and size tokens at runtime
+- Real bitwise ops and flat memory
+- Use sqrt and in-place sort
+- Make maps generic over key and value
+- Collapse container routines to generics
+- Delete fmt bootstrap placeholders
+
+### <!-- 3 -->📚 Documentation
+
+- Move the v5 gaps plan into FINISHED/
+- Close the v5 gaps plan
+- State generic conforming types
+- Record gap T9
+- State lawful standard closures
+- Record gap T5
+- Opt clause calls and split labels
+- Record gaps T7 and T8
+- State the closed reflection limits
+- Record gaps T3 and T4
+- Mutual induction and relation literals
+- Record gaps T1, T2, and T6
+- Take the recommended v5 gaps answers
+- Close v5 plans and add the gaps plan
+- Move finished plans into FINISHED/
+- Mark the v4 close-out done
+- Track the v4 close-out and v5 plans
+- Record the v4 close-out
+- Record ffmpeg blocked by glibc math macros (B42)
+- Record the opaque handle over a complete struct
+- Record versioned symbols and the jansson handle gap
+- Record the self-typedef fix
+- Record the partial initializer
+- Record the function pointer result slice
+- Record the out parameter slice
+- Record the address token slice
+- Record the paired callback slice
+- Measure after the callback slices
+- Record the string list slice
+- Record the callback text slice
+- Record the user data slice
+- Record the keeper slice
+- Record the kept callback slice
+- Record the array field slice
+- Record the SQLite coverage measurement
+- Record the nested struct field
+- Record the out-parameter struct
+- Record the expat findings
+- Record the unsigned #if fix
+- Record the C library binding plan
+- Scan the C boundary and plan the gaps
+- Record the completed V4_PLAN claim audit
+- Annotate the two claims the audit falsified
+- Correct the shipped C boundary in README and arch
+- Record M16 completion
+- Record M15 completion
+- Record M14 completion
+- Document buffer pairing and ownership
+- Record M13 borrowed-buffer half
+- Document entry discriminants
+- Record M11 completion
+- Record M10 completion
+- Continue V4 with M10-M16
+- Add the V5 boundary completion plan
+- Close the M7 callback lifetime task
+- Record callback scope enforcement
+- Correct the tool symlink framing
+- Record library search path findings
+- Record generated-unsafe hardening
+- Record path containment fixes
+- Scope the record import gap
+- Record toolchain release metadata
+- Record the null handle check
+- Close the documentation matrix task
+- Record registry-driven completion
+- Record the pointer contract keys
+- Record the diagnostics slice
+- State the shipped C interop matrix
+- Record the supply-chain fixes
+- Audit the supply-chain checklist
+- Document ABI versioning and packaging
+- State the C surface matrix and exclusions
+- Record install and release gating
+- Record the surface correlation
+- Record the M9 release lane
+- Record CI pinning and skip policy
+- Record the M9 round trip
+- Record M8 progress and open gaps
+- Record the M9 platform lane
+- Reconcile the lane list with reality
+- Document the nix flake usage
+- Record M5 consumer test coverage
+- Record M2 verification and fixes
+- Resolve dangling M0 freeze references
+- Freeze platform tiers and skip policy
+- Correct linking claims; add ABI family
+- Re-run truth snapshot and revalidate ABI
+- Adopt preserved scalar widths
+- Record the scalar-width decision
+- Adopt linear handles for fallible release
+- Record the fallible-release decision
+- Re-anchor the V4 truth snapshot
+- Correct the release output claim
+- Document fol-testkit, guard the crate map
+- Install instructions name current release
+- Record the measured grammar boundaries
+- Clarify grammar.json is the real input
+- Document slice forms and declaration anchoring
+- Document container methods and bit_not
+- Correct stale container claims
+- Describe literal shaping by expected type
+- Document os errors and process controls
+- Document ord capability and generic imports
+- Add the standard library chapter
+- Describe the xorshift64 star generator
+- Document bytes streaming and signals
+- Document the new intrinsic surface
+
+### <!-- 4 -->⚡ Performance
+
+- Slice parts instead of growing them
+
+### <!-- 5 -->🎨 Styling
+
+- Format the T5 changes
+- Format changed files as the gate checks them
+- Drop a single-element loop
+- Strip trailing whitespace from parser tests
+- Keep doc comments on their functions
+- Wrap showcase guard diagnostic
+- Rustfmt the bit_not re-exports
+- Apply formatter to drifted files
+- Apply the corrected formatter
+
+### <!-- 6 -->🧪 Testing
+
+- Compare the each budget at its ends
+- Await the lock release past spawns
+- Cover SDL_Event union, record glibc-fortify gap
+- Jansson through an opaque handle
+- A version-scripted shared library binds
+- Lua_Debug built and filled
+- An out-record with an opaque field
+- A real expat handler receives text
+- A real SQLite hook is kept
+- The typedef handle idiom binds
+- Lock the C construct corpus and its gaps
+- Guard the C boundary matrix against drift
+- Stress lifecycles and widen the sanitizer sweep
+- Probe scalar range edges and reproducibility
+- Install prefixes hold only declared roles
+- Correlate measured and declared surfaces
+- Run C consumers against shared libraries
+- Compare export lists across clean builds
+- Add the ASan/UBSan boundary lane
+- Gate the C import slice end to end
+- Exclude attachment configs from base checks
+- Convert the frozen export spelling fixture
+- Real C consumer gate for the scalar slice
+- Scalar survival and M4 coverage record
+- Verify file formats and frontend roles
+- Assert kind-isolated output directories
+- Symlink escape, parallel, and atomicity
+- Pick a buildable non-host target
+- Freeze boundary, header, and install layout
+- Characterize dropped inputs and field order
+- Characterize lossy build routes
+- Lock native attachments in projection
+- Size the builtin table by width count
+- Guard unicode slicing and dead sections
+- Guard float corners and zero identities
+- Pin clamp bound-swapping
+- Guard against use-after-close
+- Render must survive the deepest document
+- Pin the depth cap and document it
+- Guard text index boundaries
+- Guard decoders against hostile input
+- Guard parser robustness, document leniency
+- Cover the remaining unrun routines
+- Pin ordering, set and grid invariants
+- Pin known-answer vectors for unrun routines
+- Cover git dep versions, drop stale hoists
+- Guard error recovery on half-typed code
+- Refresh the symbols node count
+- Ratchet the grammar parse gaps
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Rebind manifests to the new pins
+- Rebind manifests to the new gerc pin
+- Repin parc, linc and gerc
+- Cleanup
+- Repin parc, linc and gerc
+- Publish toolchain provenance and SBOM
+- Make certified-lane skips fail and pin runners
+- Drop the fmt math placeholder module
+- Keep the v prefix in headings
+
+### Build
+
+- Use minimal rust toolchain in package
+- Add linux-only fol check
+- Require every promoted interop lane
+- Drop the duplicate lock file
+- Take the toolchain from the flake
+- Generate the parser instead of tracking it
+
+### Deps
+
+- Repin linc and gerc to the versioned-symbol fix
+- Repin gerc to the self-typedef fix
+
 ## [Unreleased]
 
 ## [0.3.2] - 2026-12-05
