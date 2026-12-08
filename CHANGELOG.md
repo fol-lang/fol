@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.9] - 2026-12-08
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Export zeromq pkg-config path in flake
+- Wrap indexed borrows in option slot
+
+### <!-- 3 -->📚 Documentation
+
+- List new routines and bump 0.3.9 docs
+
 ## [0.3.8] - 2026-12-08
 
 ### <!-- 0 -->⛰️  Features

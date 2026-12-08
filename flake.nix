@@ -269,11 +269,13 @@
         devShells.default = pkgs.mkShell {
           strictDeps = true;
           packages = commonPackages;
+          buildInputs = [ pkgs.zeromq ];
 
           RUST_SRC_PATH = "${rustToolchain}/lib/rustlib/src/rust/library";
 
           shellHook = ''
             export PATH="$PATH:$PWD:$PWD/target/debug:$PWD/target/release"
+            export PKG_CONFIG_PATH="${pkgs.zeromq}/lib/pkgconfig''${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
             # The H7 interop smoke hands this compiler to LINC's ABI probe, and
             # it must be the real binary rather than the nix wrapper script.
             export FOL_H7_GCC="${pkgs.gcc.cc}/bin/gcc"

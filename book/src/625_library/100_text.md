@@ -63,6 +63,9 @@ fun[exp] join(parts: vec[str], sep: str): str
 fun[exp] to_upper(text: str): str
 fun[exp] to_lower(text: str): str
 fun[exp] to_int(text: str, fallback: int): int
+fun[exp] to_flt(text: str, fallback: flt): flt
+fun[exp] parse_flt(text: str): flt / str
+fun[exp] parse_u64(text: str): u64 / str
 ```
 
 `to_upper` and `to_lower` are full Unicode mappings, not per-character ASCII:
