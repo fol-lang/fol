@@ -461,7 +461,7 @@ const SHAPES: &[Shape] = &[
         header: "struct T { int32_t n; }; void probe(struct T *h);",
         defs: "void probe(struct T *h){ h->n = 0; }" },
     Shape { name: "release_of_what_a_scalar_keeps",
-        verdict: Verdict::Refused("not a record this routine is lent by address"),
+        verdict: Verdict::Refused("not a record or handle parameter this routine receives"),
         overlay: "[routine.probe]\nerror = \"infallible\"\nreleases_kept = \"h\"\n",
         header: "void probe(int32_t h);",
         defs: "void probe(int32_t h){ (void)h; }" },

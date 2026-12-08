@@ -486,6 +486,8 @@ pro[exp] write(handle: int, bytes: vec[u8]): int
 pro[exp] close(handle: int): int
 pro[exp] dup(handle: int): int
 pro[exp] dup2(from: int, to_fd: int): int
+pro[exp] adopt_fd(raw_fd: int): int
+pro[exp] raw_fd(handle: int): int
 pro[exp] ioctl(handle: int, req: int, arg[mut, bor]: vec[u8]): int
 pro[exp] ioctl_int(handle: int, req: int, value: int): int
 
