@@ -1121,3 +1121,121 @@ fn core_instruction_rendering_emits_call_indirect_with_callee_local() {
         "(l__pkg__entry__app__r12__l0__callback.as_ref())(l__pkg__entry__app__r12__l1__arg);"
     );
 }
+
+#[test]
+fn const_global_loads_emit_direct_path_without_once_lock() {
+    let package_identity = package_identity("app", PackageSourceKind::Entry, "/workspace/app");
+    let mut table = LoweredTypeTable::new();
+    let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
+    let str_id = table.intern_builtin(LoweredBuiltinType::Str);
+    let mut routine = LoweredRoutine::new(LoweredRoutineId(17), "main", LoweredBlockId(0));
+    let int_local = routine.locals.push(LoweredLocal {
+        id: LoweredLocalId(0),
+        type_id: Some(int_id),
+        name: Some("n".to_string()),
+    });
+    let str_local = routine.locals.push(LoweredLocal {
+        id: LoweredLocalId(1),
+        type_id: Some(str_id),
+        name: Some("s".to_string()),
+    });
+
+    let mut package = LoweredPackage::new(fol_lower::LoweredPackageId(0), package_identity.clone());
+    package.source_units.push(LoweredSourceUnit {
+        source_unit_id: SourceUnitId(0),
+        path: "app/main.fol".to_string(),
+        package: "app".to_string(),
+        namespace: "app".to_string(),
+    });
+    package.global_decls.insert(
+        fol_lower::LoweredGlobalId(0),
+        fol_lower::LoweredGlobal {
+            id: fol_lower::LoweredGlobalId(0),
+            symbol_id: SymbolId(30),
+            source_unit_id: SourceUnitId(0),
+            name: "op_add".to_string(),
+            type_id: int_id,
+            mutable: false,
+            initializer: Some(fol_lower::LoweredGlobalInit::Operand(LoweredOperand::Int(
+                7,
+            ))),
+        },
+    );
+    package.global_decls.insert(
+        fol_lower::LoweredGlobalId(1),
+        fol_lower::LoweredGlobal {
+            id: fol_lower::LoweredGlobalId(1),
+            symbol_id: SymbolId(31),
+            source_unit_id: SourceUnitId(0),
+            name: "tag".to_string(),
+            type_id: str_id,
+            mutable: false,
+            initializer: Some(fol_lower::LoweredGlobalInit::Operand(LoweredOperand::Str(
+                "add".to_string(),
+            ))),
+        },
+    );
+    package.global_decls.insert(
+        fol_lower::LoweredGlobalId(2),
+        fol_lower::LoweredGlobal {
+            id: fol_lower::LoweredGlobalId(2),
+            symbol_id: SymbolId(32),
+            source_unit_id: SourceUnitId(0),
+            name: "op_add_alias".to_string(),
+            type_id: int_id,
+            mutable: false,
+            initializer: Some(fol_lower::LoweredGlobalInit::GlobalRef {
+                package: package_identity.clone(),
+                symbol: SymbolId(30),
+            }),
+        },
+    );
+    let workspace = LoweredWorkspace::new(
+        package_identity.clone(),
+        BTreeMap::from([(package_identity.clone(), package)]),
+        Vec::new(),
+        table.clone(),
+        LoweredSourceMap::new(),
+        LoweredRecoverableAbi::v1(int_id),
+    );
+
+    let load_int = LoweredInstr {
+        id: LoweredInstrId(30),
+        result: Some(int_local),
+        kind: LoweredInstrKind::LoadGlobal {
+            global: fol_lower::LoweredGlobalId(2),
+        },
+    };
+    let load_str = LoweredInstr {
+        id: LoweredInstrId(31),
+        result: Some(str_local),
+        kind: LoweredInstrKind::LoadGlobal {
+            global: fol_lower::LoweredGlobalId(1),
+        },
+    };
+    let rendered_int = render_core_instruction_in_workspace(
+        Some(&workspace),
+        &package_identity,
+        &table,
+        &routine,
+        &load_int,
+    )
+    .expect("const int alias load");
+    let rendered_str = render_core_instruction_in_workspace(
+        Some(&workspace),
+        &package_identity,
+        &table,
+        &routine,
+        &load_str,
+    )
+    .expect("const str load");
+
+    assert_eq!(
+        rendered_int,
+        "l__pkg__entry__app__r17__l0__n = crate::packages::pkg__entry__app::root::g__pkg__entry__app__g2__op_add_alias;"
+    );
+    assert_eq!(
+        rendered_str,
+        "l__pkg__entry__app__r17__l1__s = crate::packages::pkg__entry__app::root::g__pkg__entry__app__g1__tag;"
+    );
+}

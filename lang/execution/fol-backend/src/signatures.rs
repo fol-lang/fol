@@ -268,6 +268,12 @@ pub fn render_global_declaration(
     let name = mangle_global_name(package_identity, global.id, &global.name);
     let value_type = render_rust_type_in_workspace(Some(workspace), type_table, global.type_id)?;
 
+    if crate::instructions::is_const_global(Some(workspace), type_table, package_identity, global) {
+        let init_expr =
+            crate::instructions::render_global_init_expr(Some(workspace), type_table, global)?;
+        return Ok(format!("pub const {name}: {value_type} = {init_expr};\n"));
+    }
+
     Ok(if global.mutable {
         format!(
             "pub static {name}: std::sync::OnceLock<std::sync::Mutex<{value_type}>> = std::sync::OnceLock::new();\n"
@@ -498,6 +504,15 @@ pub(crate) fn render_routine_definition_for_execution(
         .join("\n");
 
     let extra_top_decls = [mutex_guard_decls.clone(), walk_decls.clone()];
+    let inline_attr = if !routine.blocks.is_empty()
+        && routine.blocks.len() <= 6
+        && routine.instructions.len() <= 32
+    {
+        "#[inline]\n"
+    } else {
+        ""
+    };
+
     if let Some(structured_body) = crate::structurer::try_render_structured_routine(
         workspace,
         package_identity,
@@ -506,7 +521,7 @@ pub(crate) fn render_routine_definition_for_execution(
         execution,
         &extra_top_decls,
     )? {
-        return Ok(format!("{header} {{\n{structured_body}}}\n"));
+        return Ok(format!("{inline_attr}{header} {{\n{structured_body}}}\n"));
     }
 
     let local_decls = routine
@@ -931,16 +946,42 @@ mod tests {
     use fol_resolver::{PackageSourceKind, SourceUnitId, SymbolId};
 
     #[test]
-    fn global_declaration_rendering_emits_lazy_shells_for_mutable_and_immutable_globals() {
+    fn global_declaration_rendering_emits_const_for_scalars_and_lazy_shells_otherwise() {
         let mut table = LoweredTypeTable::new();
         let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
+        let str_id = table.intern_builtin(LoweredBuiltinType::Str);
+        let vec_id = table.intern(LoweredType::Vector {
+            element_type: int_id,
+        });
         let package_identity = package_identity("app", PackageSourceKind::Entry, "/workspace/app");
-        let immutable = LoweredGlobal {
+        let immutable_int = LoweredGlobal {
             id: LoweredGlobalId(0),
             symbol_id: SymbolId(20),
             source_unit_id: SourceUnitId(0),
             name: "answer".to_string(),
             type_id: int_id,
+            mutable: false,
+            initializer: Some(fol_lower::LoweredGlobalInit::Operand(
+                fol_lower::LoweredOperand::Int(42),
+            )),
+        };
+        let immutable_str = LoweredGlobal {
+            id: LoweredGlobalId(2),
+            symbol_id: SymbolId(22),
+            source_unit_id: SourceUnitId(0),
+            name: "greeting".to_string(),
+            type_id: str_id,
+            mutable: false,
+            initializer: Some(fol_lower::LoweredGlobalInit::Operand(
+                fol_lower::LoweredOperand::Str("hello".to_string()),
+            )),
+        };
+        let immutable_vec = LoweredGlobal {
+            id: LoweredGlobalId(3),
+            symbol_id: SymbolId(23),
+            source_unit_id: SourceUnitId(0),
+            name: "items".to_string(),
+            type_id: vec_id,
             mutable: false,
             initializer: None,
         };
@@ -955,15 +996,31 @@ mod tests {
         };
         let workspace = sample_lowered_workspace();
 
-        let immutable_rendered =
-            render_global_declaration(&workspace, &package_identity, &immutable, &table)
+        let immutable_int_rendered =
+            render_global_declaration(&workspace, &package_identity, &immutable_int, &table)
+                .expect("global");
+        let immutable_str_rendered =
+            render_global_declaration(&workspace, &package_identity, &immutable_str, &table)
+                .expect("global");
+        let immutable_vec_rendered =
+            render_global_declaration(&workspace, &package_identity, &immutable_vec, &table)
                 .expect("global");
         let mutable_rendered =
             render_global_declaration(&workspace, &package_identity, &mutable, &table)
                 .expect("global");
 
-        assert!(immutable_rendered.contains("pub static g__pkg__entry__app__g0__answer"));
-        assert!(immutable_rendered.contains("std::sync::OnceLock<rt::FolInt>"));
+        assert_eq!(
+            immutable_int_rendered,
+            "pub const g__pkg__entry__app__g0__answer: rt::FolInt = 42;\n"
+        );
+        assert_eq!(
+            immutable_str_rendered,
+            "pub const g__pkg__entry__app__g2__greeting: rt_model::FolStr = rt_model::FolStr::from_static(\"hello\");\n"
+        );
+        assert!(immutable_vec_rendered.contains("pub static g__pkg__entry__app__g3__items"));
+        assert!(
+            immutable_vec_rendered.contains("std::sync::OnceLock<rt_model::FolVec<rt::FolInt>>")
+        );
         assert!(mutable_rendered.contains("pub static g__pkg__entry__app__g1__counter"));
         assert!(mutable_rendered.contains("std::sync::OnceLock<std::sync::Mutex<rt::FolInt>>"));
 
@@ -994,7 +1051,7 @@ mod tests {
         ] {
             let rejected = LoweredGlobal {
                 type_id,
-                ..immutable.clone()
+                ..immutable_int.clone()
             };
             let error = render_global_declaration(&workspace, &package_identity, &rejected, &table)
                 .expect_err("unsupported global storage must stop before static emission");

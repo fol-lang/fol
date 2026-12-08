@@ -10,34 +10,34 @@ pub trait FolLength {
     fn fol_length(&self) -> FolInt;
 }
 
-#[inline]
+#[inline(always)]
 pub fn len<T: FolLength + ?Sized>(value: &T) -> FolInt {
     value.fol_length()
 }
 
 impl FolLength for FolStr {
-    #[inline]
+    #[inline(always)]
     fn fol_length(&self) -> FolInt {
         self.len() as FolInt
     }
 }
 
 impl<T, const N: usize> FolLength for FolArray<T, N> {
-    #[inline]
+    #[inline(always)]
     fn fol_length(&self) -> FolInt {
         self.len() as FolInt
     }
 }
 
 impl<T> FolLength for FolVec<T> {
-    #[inline]
+    #[inline(always)]
     fn fol_length(&self) -> FolInt {
         self.len() as FolInt
     }
 }
 
 impl<T> FolLength for FolSeq<T> {
-    #[inline]
+    #[inline(always)]
     fn fol_length(&self) -> FolInt {
         self.len() as FolInt
     }
@@ -67,12 +67,12 @@ pub fn pow_float(base: f64, exponent: f64) -> f64 {
     base.powf(exponent)
 }
 
-#[inline]
+#[inline(always)]
 pub fn int_to_flt(value: FolInt) -> crate::value::FolFloat {
     value as crate::value::FolFloat
 }
 
-#[inline]
+#[inline(always)]
 pub fn flt_to_int(value: crate::value::FolFloat) -> FolInt {
     value.trunc() as FolInt
 }
@@ -191,12 +191,12 @@ pub fn checked_sub(left: FolInt, right: FolInt) -> FolInt {
     }
 }
 
-#[inline]
+#[inline(always)]
 pub fn wrapping_add(left: FolInt, right: FolInt) -> FolInt {
     left.wrapping_add(right)
 }
 
-#[inline]
+#[inline(always)]
 pub fn wrapping_sub(left: FolInt, right: FolInt) -> FolInt {
     left.wrapping_sub(right)
 }
@@ -314,7 +314,7 @@ pub fn checked_mul(left: FolInt, right: FolInt) -> FolInt {
     }
 }
 
-#[inline]
+#[inline(always)]
 pub fn wrapping_mul(left: FolInt, right: FolInt) -> FolInt {
     left.wrapping_mul(right)
 }

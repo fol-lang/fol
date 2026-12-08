@@ -1447,6 +1447,15 @@ fn lower_when_case_condition(
     subject: &LoweredValue,
     condition: &AstNode,
 ) -> Result<LoweredValue, LoweringError> {
+    if matches!(
+        type_table.get(subject.type_id),
+        Some(crate::LoweredType::Builtin(crate::LoweredBuiltinType::Bool))
+    ) && matches!(
+        strip_comments_ast(condition),
+        AstNode::Literal(Literal::Boolean(true))
+    ) {
+        return Ok(*subject);
+    }
     let lowered_condition = lower_expression_observed(
         typed_package,
         type_table,
@@ -1829,7 +1838,12 @@ enum PlannedSwitchArm<'a> {
     },
 }
 
-fn extract_const_int(typed_package: &fol_typecheck::TypedPackage, node: &AstNode) -> Option<i64> {
+fn extract_const_int(
+    typed_package: &fol_typecheck::TypedPackage,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    node: &AstNode,
+) -> Option<i64> {
     match strip_comments_ast(node) {
         AstNode::Literal(Literal::Integer(value)) => i64::try_from(*value).ok(),
         AstNode::UnaryOp {
@@ -1841,7 +1855,8 @@ fn extract_const_int(typed_package: &fol_typecheck::TypedPackage, node: &AstNode
                     return Some(i64::MIN);
                 }
             }
-            extract_const_int(typed_package, operand).and_then(i64::checked_neg)
+            extract_const_int(typed_package, current_identity, decl_index, operand)
+                .and_then(i64::checked_neg)
         }
         AstNode::Identifier {
             name,
@@ -1851,12 +1866,23 @@ fn extract_const_int(typed_package: &fol_typecheck::TypedPackage, node: &AstNode
             let symbol_id = resolved
                 .reference_at(*syntax_id, fol_resolver::ReferenceKind::Identifier)?
                 .resolved?;
+            if let Some(constant) = resolved.foreign_constant(symbol_id) {
+                return i64::try_from(constant.value).ok();
+            }
             let symbol = resolved.symbol(symbol_id)?;
             if !matches!(
                 symbol.kind,
                 SymbolKind::ValueBinding | SymbolKind::LabelBinding
             ) {
                 return None;
+            }
+            let (target_identity, target_symbol) = symbol
+                .mounted_from
+                .as_ref()
+                .map(|provenance| (&provenance.package_identity, provenance.foreign_symbol))
+                .unwrap_or((current_identity, symbol_id));
+            if let Some(value) = decl_index.global_const_int(target_identity, target_symbol) {
+                return Some(value);
             }
             let unit = resolved.syntax().source_units.get(symbol.source_unit.0)?;
             for item in &unit.items {
@@ -1869,19 +1895,52 @@ fn extract_const_int(typed_package: &fol_typecheck::TypedPackage, node: &AstNode
                     } if decl_name == name
                         && options.contains(&fol_parser::ast::VarOption::Immutable) =>
                     {
-                        return extract_const_int(typed_package, init);
+                        return extract_const_int(
+                            typed_package,
+                            current_identity,
+                            decl_index,
+                            init,
+                        );
                     }
                     AstNode::LabDecl {
                         name: decl_name,
                         value: Some(init),
                         ..
                     } if decl_name == name => {
-                        return extract_const_int(typed_package, init);
+                        return extract_const_int(
+                            typed_package,
+                            current_identity,
+                            decl_index,
+                            init,
+                        );
                     }
                     _ => {}
                 }
             }
             None
+        }
+        AstNode::QualifiedIdentifier { path } => {
+            let syntax_id = path.syntax_id()?;
+            let resolved = typed_package.program.resolved();
+            let symbol_id = resolved
+                .reference_at(syntax_id, fol_resolver::ReferenceKind::QualifiedIdentifier)?
+                .resolved?;
+            if let Some(constant) = resolved.foreign_constant(symbol_id) {
+                return i64::try_from(constant.value).ok();
+            }
+            let symbol = resolved.symbol(symbol_id)?;
+            if !matches!(
+                symbol.kind,
+                SymbolKind::ValueBinding | SymbolKind::LabelBinding
+            ) {
+                return None;
+            }
+            let (target_identity, target_symbol) = symbol
+                .mounted_from
+                .as_ref()
+                .map(|provenance| (&provenance.package_identity, provenance.foreign_symbol))
+                .unwrap_or((current_identity, symbol_id));
+            decl_index.global_const_int(target_identity, target_symbol)
         }
         _ => None,
     }
@@ -2028,6 +2087,8 @@ fn plan_entry_switch_arms<'a>(
 
 fn plan_int_switch_arms<'a>(
     typed_package: &fol_typecheck::TypedPackage,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
     cases: &'a [fol_parser::ast::WhenCase],
 ) -> Option<Vec<PlannedSwitchArm<'a>>> {
     if cases.len() < 2 {
@@ -2041,7 +2102,7 @@ fn plan_int_switch_arms<'a>(
             fol_parser::ast::WhenCase::Is { value, body } => (value, body.as_slice()),
             _ => return None,
         };
-        let value = extract_const_int(typed_package, cond)?;
+        let value = extract_const_int(typed_package, current_identity, decl_index, cond)?;
         if !seen.insert(value) {
             return None;
         }
@@ -2064,10 +2125,12 @@ fn try_lower_when_statement_switch(
     cases: &[fol_parser::ast::WhenCase],
     default: Option<&[AstNode]>,
 ) -> Result<bool, LoweringError> {
+    let mut is_int_switch = false;
     let planned = if is_lowered_entry_type(type_table, decl_index, subject.type_id) {
         plan_entry_switch_arms(typed_package, checked_type_map, source_unit_id, cases)?
-    } else if is_lowered_int_type(type_table, decl_index, subject.type_id) && default.is_some() {
-        plan_int_switch_arms(typed_package, cases)
+    } else if is_lowered_int_type(type_table, decl_index, subject.type_id) {
+        is_int_switch = true;
+        plan_int_switch_arms(typed_package, current_identity, decl_index, cases)
     } else {
         None
     };
@@ -2098,15 +2161,22 @@ fn try_lower_when_statement_switch(
         switch_cases.push((switch_case, block));
         arm_blocks.push(block);
     }
-    let default_block = default.map(|_| cursor.create_block());
+    let mut after_block = None;
+    let mut has_fallthrough = false;
+    let default_block = match default {
+        Some(_) => Some(cursor.create_block()),
+        None if is_int_switch => {
+            let after = ensure_after_block(cursor, &mut after_block);
+            has_fallthrough = true;
+            Some(after)
+        }
+        None => None,
+    };
     cursor.terminate_current_block(crate::LoweredTerminator::Switch {
         scrutinee: subject.local_id,
         cases: switch_cases,
         default: default_block,
     })?;
-
-    let mut after_block = None;
-    let mut has_fallthrough = false;
     for (arm, block) in planned.iter().zip(arm_blocks.into_iter()) {
         cursor.switch_block(block)?;
         let (body, body_scope) = match arm {
@@ -2190,7 +2260,7 @@ fn try_lower_when_expression_switch(
     let planned = if is_lowered_entry_type(type_table, decl_index, subject.type_id) {
         plan_entry_switch_arms(typed_package, checked_type_map, source_unit_id, cases)?
     } else if is_lowered_int_type(type_table, decl_index, subject.type_id) && default.is_some() {
-        plan_int_switch_arms(typed_package, cases)
+        plan_int_switch_arms(typed_package, current_identity, decl_index, cases)
     } else {
         None
     };

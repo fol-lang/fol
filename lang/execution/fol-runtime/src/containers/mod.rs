@@ -23,24 +23,24 @@ fn index_out_of_bounds(index: FolInt, len: usize) -> ! {
 
 #[inline(always)]
 pub fn arr_get_ref<T, const N: usize>(values: &FolArray<T, N>, index: FolInt) -> &T {
-    match checked_index(index, N) {
-        Some(i) => &values[i],
+    match checked_index(index, N).and_then(|i| values.get(i)) {
+        Some(item) => item,
         None => index_out_of_bounds(index, N),
     }
 }
 
 #[inline(always)]
 pub fn arr_get_mut<T, const N: usize>(values: &mut FolArray<T, N>, index: FolInt) -> &mut T {
-    match checked_index(index, N) {
-        Some(i) => &mut values[i],
+    match checked_index(index, N).and_then(|i| values.get_mut(i)) {
+        Some(item) => item,
         None => index_out_of_bounds(index, N),
     }
 }
 
 #[inline(always)]
 pub fn arr_set<T, const N: usize>(values: &mut FolArray<T, N>, index: FolInt, value: T) {
-    match checked_index(index, N) {
-        Some(i) => values[i] = value,
+    match checked_index(index, N).and_then(|i| values.get_mut(i)) {
+        Some(slot) => *slot = value,
         None => index_out_of_bounds(index, N),
     }
 }
@@ -48,9 +48,10 @@ pub fn arr_set<T, const N: usize>(values: &mut FolArray<T, N>, index: FolInt, va
 #[inline(always)]
 pub fn vec_get_ref<T>(values: &FolVec<T>, index: FolInt) -> &T {
     let slice = values.as_slice();
-    match checked_index(index, slice.len()) {
-        Some(i) => &slice[i],
-        None => index_out_of_bounds(index, slice.len()),
+    let len = slice.len();
+    match checked_index(index, len).and_then(|i| slice.get(i)) {
+        Some(item) => item,
+        None => index_out_of_bounds(index, len),
     }
 }
 
@@ -58,8 +59,8 @@ pub fn vec_get_ref<T>(values: &FolVec<T>, index: FolInt) -> &T {
 pub fn vec_get_mut<T>(values: &mut FolVec<T>, index: FolInt) -> &mut T {
     let slice = values.as_mut_slice();
     let len = slice.len();
-    match checked_index(index, len) {
-        Some(i) => &mut slice[i],
+    match checked_index(index, len).and_then(|i| slice.get_mut(i)) {
+        Some(item) => item,
         None => index_out_of_bounds(index, len),
     }
 }
@@ -68,8 +69,8 @@ pub fn vec_get_mut<T>(values: &mut FolVec<T>, index: FolInt) -> &mut T {
 pub fn vec_set<T>(values: &mut FolVec<T>, index: FolInt, value: T) {
     let slice = values.as_mut_slice();
     let len = slice.len();
-    match checked_index(index, len) {
-        Some(i) => slice[i] = value,
+    match checked_index(index, len).and_then(|i| slice.get_mut(i)) {
+        Some(slot) => *slot = value,
         None => index_out_of_bounds(index, len),
     }
 }
@@ -77,9 +78,10 @@ pub fn vec_set<T>(values: &mut FolVec<T>, index: FolInt, value: T) {
 #[inline(always)]
 pub fn seq_get_ref<T>(values: &FolSeq<T>, index: FolInt) -> &T {
     let slice = values.as_slice();
-    match checked_index(index, slice.len()) {
-        Some(i) => &slice[i],
-        None => index_out_of_bounds(index, slice.len()),
+    let len = slice.len();
+    match checked_index(index, len).and_then(|i| slice.get(i)) {
+        Some(item) => item,
+        None => index_out_of_bounds(index, len),
     }
 }
 

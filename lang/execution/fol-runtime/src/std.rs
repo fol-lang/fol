@@ -40,8 +40,8 @@ pub use crate::containers::{
 pub use crate::error::{assert_message, assert_that, require};
 pub use crate::memo::{FolMap, FolSeq, FolSet, FolStr, FolVec};
 pub use crate::shell::{
-    unwrap_error_shell, unwrap_error_shell_ref, unwrap_optional_shell, unwrap_optional_shell_ref,
-    FolError, FolOption,
+    unwrap_error_shell, unwrap_error_shell_ref, unwrap_option, unwrap_optional_shell,
+    unwrap_optional_shell_ref, FolError, FolOption,
 };
 pub use crate::unix::*;
 pub use crate::value::{impossible, FolBool, FolChar, FolFloat, FolInt, FolNever};
@@ -2164,14 +2164,16 @@ pub fn utf8_prefix_len(bytes: FolVec<u8>) -> crate::value::FolInt {
 /// than substituting replacement characters, so a caller never acts on
 /// half-decoded text by accident. Pair it with `bytes_valid_utf8` when empty
 /// input and invalid input have to be told apart.
+#[inline]
 pub fn str_from_bytes(bytes: FolVec<u8>) -> FolStr {
-    match std::str::from_utf8(bytes.as_slice()) {
+    match String::from_utf8(bytes.into_vec()) {
         Ok(text) => FolStr::new(text),
-        Err(_) => FolStr::new(""),
+        Err(_) => FolStr::from_static(""),
     }
 }
 
 /// Text as its UTF-8 bytes.
+#[inline]
 pub fn str_bytes(text: FolStr) -> FolVec<u8> {
     FolVec::from_items(text.as_str().as_bytes().to_vec())
 }
@@ -2579,6 +2581,7 @@ pub fn str_trim(text: FolStr) -> FolStr {
 }
 
 /// The byte value at an index, or -1 outside the string.
+#[inline]
 pub fn str_byte(text: impl AsRef<str>, index: crate::value::FolInt) -> crate::value::FolInt {
     if index < 0 {
         return -1;

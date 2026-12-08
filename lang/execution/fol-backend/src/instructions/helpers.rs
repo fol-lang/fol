@@ -182,6 +182,80 @@ pub fn render_global_init_expr(
     }
 }
 
+pub fn is_const_global(
+    workspace: Option<&LoweredWorkspace>,
+    type_table: &LoweredTypeTable,
+    global_identity: &PackageIdentity,
+    global: &LoweredGlobal,
+) -> bool {
+    let mut seen = std::collections::BTreeSet::new();
+    seen.insert((global_identity.clone(), global.symbol_id));
+    is_const_global_inner(workspace, type_table, global_identity, global, &mut seen)
+}
+
+fn is_const_global_inner(
+    workspace: Option<&LoweredWorkspace>,
+    type_table: &LoweredTypeTable,
+    global_identity: &PackageIdentity,
+    global: &LoweredGlobal,
+    seen: &mut std::collections::BTreeSet<(PackageIdentity, fol_resolver::SymbolId)>,
+) -> bool {
+    if global.mutable {
+        return false;
+    }
+    if workspace
+        .and_then(|ws| crate::logic::global_facts(ws, global_identity, global))
+        .is_some()
+    {
+        return false;
+    }
+    let Some(LoweredType::Builtin(builtin)) = type_table.get(global.type_id) else {
+        return false;
+    };
+    if !matches!(
+        builtin,
+        LoweredBuiltinType::Int(_)
+            | LoweredBuiltinType::Float(_)
+            | LoweredBuiltinType::Bool
+            | LoweredBuiltinType::Char(_)
+            | LoweredBuiltinType::Str
+    ) {
+        return false;
+    }
+    match &global.initializer {
+        None => true,
+        Some(fol_lower::LoweredGlobalInit::Operand(operand)) => matches!(
+            (builtin, operand),
+            (
+                LoweredBuiltinType::Int(_),
+                LoweredOperand::Int(_) | LoweredOperand::UInt(_)
+            ) | (LoweredBuiltinType::Float(_), LoweredOperand::Float(_))
+                | (LoweredBuiltinType::Bool, LoweredOperand::Bool(_))
+                | (LoweredBuiltinType::Char(_), LoweredOperand::Char(_))
+                | (LoweredBuiltinType::Str, LoweredOperand::Str(_))
+        ),
+        Some(fol_lower::LoweredGlobalInit::GlobalRef { package, symbol }) => {
+            if !seen.insert((package.clone(), *symbol)) {
+                return false;
+            }
+            let Some(referenced) =
+                workspace
+                    .and_then(|ws| ws.package(package))
+                    .and_then(|lowered| {
+                        lowered
+                            .global_decls
+                            .values()
+                            .find(|candidate| candidate.symbol_id == *symbol)
+                    })
+            else {
+                return false;
+            };
+            is_const_global_inner(workspace, type_table, package, referenced, seen)
+        }
+        _ => false,
+    }
+}
+
 pub fn render_global_load(
     workspace: Option<&LoweredWorkspace>,
     type_table: &LoweredTypeTable,
@@ -199,6 +273,9 @@ pub fn render_global_load(
         ));
     }
     let global_name = render_global_path(workspace, global_identity, global)?;
+    if is_const_global(workspace, type_table, global_identity, global) {
+        return Ok(global_name);
+    }
     let init_expr = render_global_init_expr(workspace, type_table, global)?;
     if global.mutable {
         Ok(format!(
@@ -564,11 +641,39 @@ pub(crate) fn render_local_list_with_moves(
         .map(|items| items.join(", "))
 }
 
+std::thread_local! {
+    static DIRECT_BORROWS: std::cell::RefCell<std::collections::BTreeSet<fol_lower::LoweredLocalId>> =
+        const { std::cell::RefCell::new(std::collections::BTreeSet::new()) };
+}
+
+pub(crate) struct DirectBorrowsGuard {
+    previous: std::collections::BTreeSet<fol_lower::LoweredLocalId>,
+}
+
+impl Drop for DirectBorrowsGuard {
+    fn drop(&mut self) {
+        DIRECT_BORROWS.with(|slot| {
+            *slot.borrow_mut() = std::mem::take(&mut self.previous);
+        });
+    }
+}
+
+pub(crate) fn with_direct_borrows(
+    locals: &std::collections::BTreeSet<fol_lower::LoweredLocalId>,
+) -> DirectBorrowsGuard {
+    let previous =
+        DIRECT_BORROWS.with(|slot| std::mem::replace(&mut *slot.borrow_mut(), locals.clone()));
+    DirectBorrowsGuard { previous }
+}
+
 pub(crate) fn is_optional_borrow_slot(
     type_table: &LoweredTypeTable,
     routine: &LoweredRoutine,
     local_id: fol_lower::LoweredLocalId,
 ) -> bool {
+    if DIRECT_BORROWS.with(|slot| slot.borrow().contains(&local_id)) {
+        return false;
+    }
     routine.blocks.len() > 1
         && !routine.params.contains(&local_id)
         && routine

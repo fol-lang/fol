@@ -13,22 +13,22 @@ impl<T: Default, E> Default for FolRecover<T, E> {
 }
 
 impl<T, E> FolRecover<T, E> {
-    #[inline]
+    #[inline(always)]
     pub fn ok(value: T) -> Self {
         Self::Ok(value)
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn err(error: E) -> Self {
         Self::Err(error)
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn is_ok(&self) -> bool {
         matches!(self, Self::Ok(_))
     }
 
-    #[inline]
+    #[inline(always)]
     pub fn is_err(&self) -> bool {
         matches!(self, Self::Err(_))
     }
@@ -92,12 +92,12 @@ impl<T, E> From<FolRecover<T, E>> for Result<T, E> {
     }
 }
 
-#[inline]
+#[inline(always)]
 pub fn check_recoverable<T, E>(value: &FolRecover<T, E>) -> FolBool {
     value.is_err()
 }
 
-#[inline]
+#[inline(always)]
 pub fn recoverable_succeeded<T, E>(value: &FolRecover<T, E>) -> FolBool {
     value.is_ok()
 }

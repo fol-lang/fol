@@ -34,8 +34,8 @@ pub use crate::containers::{
 };
 pub use crate::error::{assert_message, assert_that, require};
 pub use crate::shell::{
-    unwrap_error_shell, unwrap_error_shell_ref, unwrap_optional_shell, unwrap_optional_shell_ref,
-    FolError, FolOption,
+    unwrap_error_shell, unwrap_error_shell_ref, unwrap_option, unwrap_optional_shell,
+    unwrap_optional_shell_ref, FolError, FolOption,
 };
 pub use crate::value::{impossible, FolBool, FolChar, FolFloat, FolInt, FolNever};
 pub use crate::{crate_name, CRATE_NAME};

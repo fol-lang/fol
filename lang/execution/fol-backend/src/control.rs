@@ -323,7 +323,7 @@ fn render_switch_terminator(
     ))
 }
 
-fn routine_error_type(
+pub(crate) fn routine_error_type(
     type_table: &LoweredTypeTable,
     routine: &LoweredRoutine,
 ) -> BackendResult<Option<LoweredTypeId>> {
