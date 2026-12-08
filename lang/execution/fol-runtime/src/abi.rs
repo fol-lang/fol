@@ -571,10 +571,21 @@ mod kept_callbacks {
     thread_local! {
         static KEPT: RefCell<HashMap<(usize, usize), Box<dyn std::any::Any>>> =
             RefCell::new(HashMap::new());
+        static ALIASES: RefCell<HashMap<usize, Vec<usize>>> = RefCell::new(HashMap::new());
     }
 
     pub(super) fn keep(keeper: usize, site: usize, closure: Box<dyn std::any::Any>) {
         KEPT.with(|kept| kept.borrow_mut().insert((keeper, site), closure));
+    }
+
+    pub(super) fn bind_alias(keeper: usize, context_key: usize) {
+        ALIASES.with(|aliases| {
+            aliases
+                .borrow_mut()
+                .entry(keeper)
+                .or_default()
+                .push(context_key);
+        });
     }
 
     pub(super) fn find<F: Clone + 'static>(keeper: usize, site: usize) -> Option<F> {
@@ -587,9 +598,19 @@ mod kept_callbacks {
     }
 
     pub(super) fn release(keeper: usize) {
+        let mut keys = vec![keeper];
+        ALIASES.with(|aliases| {
+            if let Some(extra) = aliases.borrow_mut().remove(&keeper) {
+                keys.extend(extra);
+            }
+        });
         let dropped: Vec<_> = KEPT.with(|kept| {
             let mut kept = kept.borrow_mut();
-            let sites: Vec<_> = kept.keys().filter(|(k, _)| *k == keeper).copied().collect();
+            let sites: Vec<_> = kept
+                .keys()
+                .filter(|(k, _)| keys.contains(k))
+                .copied()
+                .collect();
             sites
                 .into_iter()
                 .filter_map(|key| kept.remove(&key))
@@ -597,6 +618,58 @@ mod kept_callbacks {
         });
         drop(dropped);
     }
+}
+
+/// Allocate a unique opaque context token for a return-kept callback.
+pub fn callback_alloc_context() -> *mut core::ffi::c_void {
+    struct ContextToken(#[allow(dead_code)] u8);
+    struct TokenGuard(*mut ContextToken);
+    impl Drop for TokenGuard {
+        fn drop(&mut self) {
+            unsafe {
+                drop(Box::from_raw(self.0));
+            }
+        }
+    }
+    let ptr = Box::into_raw(Box::new(ContextToken(0)));
+    kept_callbacks::keep(ptr as usize, usize::MAX, Box::new(TokenGuard(ptr)));
+    ptr as *mut core::ffi::c_void
+}
+
+/// Bind a returned handle address to a pre-allocated callback context token so
+/// releasing the handle also frees the closures and table kept under the token.
+pub fn callback_bind_alias(keeper: *mut core::ffi::c_void, context_key: *mut core::ffi::c_void) {
+    kept_callbacks::bind_alias(keeper as usize, context_key as usize);
+}
+
+/// No-op table drop placeholder before a kept callback table is populated.
+///
+/// # Safety
+/// No-op for any pointer.
+pub unsafe fn callback_noop_drop(_: *mut core::ffi::c_void) {}
+
+/// Retain a heap-allocated callback table under `keeper` until `callback_release_kept`.
+pub fn callback_keep_table(
+    keeper: *mut core::ffi::c_void,
+    ptr: *mut core::ffi::c_void,
+    drop_fn: unsafe fn(*mut core::ffi::c_void),
+) {
+    if ptr.is_null() {
+        return;
+    }
+    struct TableGuard(*mut core::ffi::c_void, unsafe fn(*mut core::ffi::c_void));
+    impl Drop for TableGuard {
+        fn drop(&mut self) {
+            unsafe {
+                (self.1)(self.0);
+            }
+        }
+    }
+    kept_callbacks::keep(
+        keeper as usize,
+        usize::MAX - 1,
+        Box::new(TableGuard(ptr, drop_fn)),
+    );
 }
 
 /// Keep a closure for a provider that will invoke it after this call returns.

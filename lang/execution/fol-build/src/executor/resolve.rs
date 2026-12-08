@@ -58,12 +58,20 @@ impl BuildBodyExecutor {
             // Single-element double-quoted literals width-classify as
             // characters; in string positions they are one-char strings.
             AstNode::Literal(Literal::Character(c)) => Some(c.to_string()),
-            AstNode::Identifier { name, .. } => match self.scope.get(name.as_str()) {
+            AstNode::Identifier { name, .. } => match self.lookup_binding(name.as_str()) {
                 Some(ExecValue::Target(s)) => Some(s.clone()),
                 Some(ExecValue::Optimize(s)) => Some(s.clone()),
                 Some(ExecValue::Str(s)) => Some(s.clone()),
                 _ => None,
             },
+            AstNode::QualifiedIdentifier { path } => {
+                match self.lookup_qualified_binding(&path.segments) {
+                    Some(ExecValue::Target(s)) => Some(s.clone()),
+                    Some(ExecValue::Optimize(s)) => Some(s.clone()),
+                    Some(ExecValue::Str(s)) => Some(s.clone()),
+                    _ => None,
+                }
+            }
             _ => None,
         }
     }

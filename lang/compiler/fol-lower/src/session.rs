@@ -870,7 +870,18 @@ fn translate_checked_type(
         CheckedType::Optional { inner } => {
             let inner =
                 translate_checked_type(lowered_types, cache, package_identity, program, inner)?;
-            lowered_types.intern(LoweredType::Optional { inner })
+            let opt_id = lowered_types.intern(LoweredType::Optional { inner });
+            if lowered_types.moves_on_transfer(inner) {
+                lowered_types.intern(LoweredType::Borrowed {
+                    inner: opt_id,
+                    mutable: false,
+                });
+                lowered_types.intern(LoweredType::Borrowed {
+                    inner,
+                    mutable: false,
+                });
+            }
+            opt_id
         }
         CheckedType::Error { inner } => {
             let inner = inner
@@ -878,7 +889,20 @@ fn translate_checked_type(
                     translate_checked_type(lowered_types, cache, package_identity, program, inner)
                 })
                 .transpose()?;
-            lowered_types.intern(LoweredType::Error { inner })
+            let err_id = lowered_types.intern(LoweredType::Error { inner });
+            if inner.is_some_and(|inner_id| lowered_types.moves_on_transfer(inner_id)) {
+                lowered_types.intern(LoweredType::Borrowed {
+                    inner: err_id,
+                    mutable: false,
+                });
+                if let Some(inner_id) = inner {
+                    lowered_types.intern(LoweredType::Borrowed {
+                        inner: inner_id,
+                        mutable: false,
+                    });
+                }
+            }
+            err_id
         }
         CheckedType::Record { fields } => {
             let fields = fields

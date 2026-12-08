@@ -30,7 +30,10 @@ pub fn evaluate_build_source(
         .with_resolved_inputs(resolved_inputs)
         .with_install_prefix(request.inputs.install_prefix.clone())
         .execute(&body)?;
-    if first_output.operations.is_empty() {
+    if first_output.operations.is_empty()
+        && first_output.exported_c_imports.is_empty()
+        && first_output.dependency_exports.is_empty()
+    {
         return Ok(None);
     }
     let first_result = evaluate_build_plan(&BuildEvaluationRequest {
@@ -226,7 +229,10 @@ pub(super) fn build_evaluated_program(
         dependencies,
         dependency_exports: exec_output.dependency_exports.clone(),
         dependency_queries: exec_output.dependency_queries.clone(),
+        exported_c_imports: exec_output.exported_c_imports.clone(),
+        artifact_dependency_c_imports: exec_output.artifact_dependency_c_imports.clone(),
         step_bindings,
+        loaded_build_files: exec_output.loaded_build_files.clone(),
         result: result.clone(),
     })
 }

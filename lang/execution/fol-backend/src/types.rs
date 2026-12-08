@@ -626,6 +626,7 @@ fn aggregate_derives(
     let mut has_weak = false;
     let mut has_sender = false;
     let mut has_underivable_array = false;
+    let mut has_foreign_handle = false;
     // Derive blockers propagate transitively through named/pointer fields (a
     // Rust derive bound on the aggregate reaches every referenced type), so each
     // check crosses `Named` boundaries via the workspace declarations.
@@ -663,18 +664,29 @@ fn aggregate_derives(
         ) {
             has_sender = true;
         }
+        if type_transitively_contains(
+            workspace,
+            type_table,
+            type_id,
+            &|ty| matches!(ty, LoweredType::ForeignHandle { .. }),
+            &mut std::collections::BTreeSet::new(),
+        ) {
+            has_foreign_handle = true;
+        }
     }
     // A routine field is an `Rc<dyn Fn>` closure handle, which implements
     // neither `Debug` nor `PartialEq`; a `Weak<T>` field implements neither
-    // `PartialEq` nor `Eq`.
+    // `PartialEq` nor `Eq`; a `FolHandle` implements neither `Clone` nor `Ord`.
     let mut derives = vec![];
     if !has_routine {
         derives.push("Debug");
     }
-    if is_copy {
+    if is_copy && !has_foreign_handle {
         derives.push("Copy");
     }
-    derives.push("Clone");
+    if !has_foreign_handle {
+        derives.push("Clone");
+    }
     // Ordering rides along with equality: FOL's `ord` capability admits an
     // aggregate whose fields are orderable, and `.sort()` on a `vec[Record]`
     // typechecks on that basis, so the emitted type has to actually support the
@@ -687,10 +699,14 @@ fn aggregate_derives(
     // implement neither.
     if !has_weak && !has_routine && !has_sender {
         derives.push("PartialEq");
-        derives.push("PartialOrd");
+        if !has_foreign_handle {
+            derives.push("PartialOrd");
+        }
         if !has_float {
             derives.push("Eq");
-            derives.push("Ord");
+            if !has_foreign_handle {
+                derives.push("Ord");
+            }
         }
     }
     if include_default && !has_routine && !has_underivable_array {

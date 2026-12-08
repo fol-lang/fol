@@ -20,6 +20,8 @@ fn explicit_context(callbacks: &ForeignCallbacks) -> bool {
         && callbacks.written_arg.is_none()
         && !callbacks.callback_keeper_context
         && callbacks.callback_context_setter.is_none()
+        && !callbacks.callback_kept_by_return
+        && !callbacks.callback_table_kept
 }
 
 pub(crate) fn scalar_signature(table: &LoweredTypeTable, signature: &LoweredRoutineType) -> bool {

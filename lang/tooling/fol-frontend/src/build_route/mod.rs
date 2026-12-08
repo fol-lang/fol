@@ -322,7 +322,7 @@ fn plan_member_execution_from_build_source(
         &source,
     )
     .map_err(|error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()))?;
-    let Some(evaluated) = evaluated else {
+    let Some(mut evaluated) = evaluated else {
         return Err(FrontendError::new(
             FrontendErrorKind::InvalidInput,
             format!(
@@ -332,6 +332,12 @@ fn plan_member_execution_from_build_source(
         ));
     };
     validate_dependency_queries_for_member(workspace, config, member, &evaluated)?;
+    crate::compile::resolve_artifact_dependency_c_imports(
+        workspace,
+        config,
+        &member.member_root,
+        &mut evaluated,
+    )?;
 
     plan_member_execution_from_graph(member, &evaluated.result.graph, &evaluated.evaluated, true)
 }
@@ -402,6 +408,17 @@ fn validate_dependency_queries_for_member(
             }
             fol_package::BuildRuntimeDependencyQueryKind::GeneratedOutput => {
                 surface.find_generated_output(&query.query_name).is_some()
+            }
+            fol_package::BuildRuntimeDependencyQueryKind::CImport => {
+                crate::compile::evaluate_package_build(&dependency_root, _config)?.is_some_and(
+                    |dep_eval| {
+                        dep_eval
+                            .evaluated
+                            .exported_c_imports
+                            .iter()
+                            .any(|item| item.name == query.query_name)
+                    },
+                )
             }
         };
         if !exported {
@@ -479,6 +496,7 @@ fn dependency_query_kind_label(kind: fol_package::BuildRuntimeDependencyQueryKin
         fol_package::BuildRuntimeDependencyQueryKind::Dir => "dir",
         fol_package::BuildRuntimeDependencyQueryKind::Path => "path",
         fol_package::BuildRuntimeDependencyQueryKind::GeneratedOutput => "generated output",
+        fol_package::BuildRuntimeDependencyQueryKind::CImport => "c_import",
     }
 }
 

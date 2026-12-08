@@ -767,6 +767,11 @@ fn render_callback_table(
         };
         filled.push_str(&format!("            {name}: {value},\n"));
     }
+    let kept_table = routine
+        .callback
+        .as_ref()
+        .and_then(|use_| use_.kept_by.as_deref())
+        .is_some();
     let callbacks: Vec<&str> = table
         .fields
         .iter()
@@ -777,7 +782,11 @@ fn render_callback_table(
     for parameter in &routine.parameters {
         if callbacks.contains(&parameter.name.as_str()) {
             if !placed {
-                call_args.push("core::ptr::addr_of!(__fol_table) as _".to_string());
+                call_args.push(if kept_table {
+                    "__fol_table_ptr as _".to_string()
+                } else {
+                    "core::ptr::addr_of!(__fol_table) as _".to_string()
+                });
                 placed = true;
             }
             continue;
@@ -792,6 +801,30 @@ fn render_callback_table(
             rust_scalar(&interface.types, routine.result, symbol)?
         ),
     };
+    let return_cast = match interface.types.get(routine.result) {
+        Some(AbiType::OpaqueHandle { .. }) => " as *mut core::ffi::c_void",
+        _ => "",
+    };
+    if kept_table {
+        let sep = if params.is_empty() { "" } else { ", " };
+        return Ok(format!(
+            "    #[inline]\n    pub fn {name}({params}{sep}__fol_kept_table: &mut (*mut core::ffi::c_void, unsafe fn(*mut core::ffi::c_void))){return_type} {{\n        \
+             #[repr(C)]\n        struct __FolTable {{\n{declared}        }}\n        \
+             unsafe fn __fol_drop_table(ptr: *mut core::ffi::c_void) {{\n            \
+                 unsafe {{ drop(std::boxed::Box::from_raw(ptr as *mut __FolTable)); }}\n        }}\n        \
+             const _: () = assert!(core::mem::size_of::<__FolTable>() \
+             == core::mem::size_of::<{provider}>());\n        \
+             const _: () = assert!(core::mem::align_of::<__FolTable>() \
+             == core::mem::align_of::<{provider}>());\n{asserted}        \
+             let __fol_table_ptr = std::boxed::Box::into_raw(std::boxed::Box::new(__FolTable {{\n{filled}        }}));\n        \
+             *__fol_kept_table = (__fol_table_ptr as *mut core::ffi::c_void, __fol_drop_table);\n        \
+             // SAFETY: `{raw}` is the LINC-certified declaration of a symbol this\n        \
+             // provider defines. `__fol_table_ptr` is heap-pinned with matching layout\n        \
+             // and owned by the caller's keeper registry until release.\n        \
+             unsafe {{ {raw}({call_args}){return_cast} }}\n    }}\n",
+            name = rust_param_name(&routine.fol_name),
+        ));
+    }
     Ok(format!(
         "    #[inline]\n    pub fn {name}({params}){return_type} {{\n        \
          #[repr(C)]\n        struct __FolTable {{\n{declared}        }}\n        \

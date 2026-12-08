@@ -756,6 +756,26 @@ fn project_routine(
                 let domain = pass_null_handle_domain(parameter.ty(), shapes).expect("checked");
                 types.intern(AbiType::OpaqueHandle { name: domain })
             }
+            _ if annotation.pass_null.contains(&name) => {
+                match project_type(
+                    &symbol,
+                    parameter.ty(),
+                    types,
+                    shapes,
+                    annotation.pointers.get(&name).unwrap_or(&default_contract),
+                    false,
+                ) {
+                    Ok(id) => id,
+                    Err(_) => {
+                        let mutable = !matches!(
+                            resolve_alias(parameter.ty(), &shapes.aliases).kind(),
+                            RustTypeKind::Pointer(target) if target.qualifiers().is_const
+                        );
+                        let token = opaque_token(types, mutable);
+                        types.intern(token)
+                    }
+                }
+            }
             // A declared C string. Checked here rather than projected as an
             // ordinary pointer, because a pointer is what the projection would
             // produce and a pointer is what FOL cannot surface.
@@ -888,12 +908,16 @@ fn project_routine(
             Some(AbiType::Pointer { target, .. })
                 if matches!(types.get(*target), Some(AbiType::Record { .. }))
         );
-        if !is_record {
+        let is_handle = matches!(
+            types.get(parameter.type_id),
+            Some(AbiType::OpaqueHandle { .. })
+        );
+        if !is_record && !is_handle {
             return Err(ImportRejection::UnsupportedDeclaration {
                 symbol: symbol.clone(),
                 detail: format!(
-                    "'{released}' is named by 'releases_kept', but it is not a record this \
-                     routine is lent by address; a handle's kept callbacks go with its destroy"
+                    "'{released}' is named by 'releases_kept', but it is not a record or handle \
+                     parameter this routine receives"
                 ),
             });
         }
@@ -1142,8 +1166,14 @@ fn callback_position_for(
                 parameter: parameter_name.to_string(),
             });
         }
-        if named(keeper).is_none()
-            || (!annotation.handle_borrows.contains(keeper) && keeper_record.is_none())
+        let return_keeper = keeper == "return"
+            && annotation
+                .handle
+                .as_ref()
+                .is_some_and(|handle| handle.role == fol_abi::HandleRole::Produces);
+        if !return_keeper
+            && (named(keeper).is_none()
+                || (!annotation.handle_borrows.contains(keeper) && keeper_record.is_none()))
         {
             return Err(ImportRejection::KeptCallbackKeeperNotHandle {
                 symbol: symbol.to_string(),
@@ -2577,6 +2607,10 @@ fn collect_shapes<'a>(bundle: &'a GenerationBundle, overlay: &AnnotationOverlay)
     // `record` key where there is not, which is how a borrow-only domain says
     // which type it is.
     for domain in overlay.handles() {
+        if domain.void_handle {
+            shapes.void_handle_domains.push(domain.name.clone());
+            continue;
+        }
         if let Some(named) = domain.record.as_deref() {
             if named == "void" {
                 shapes.void_handle_domains.push(domain.name.clone());
@@ -3564,6 +3598,10 @@ fn augment_shapes_from_loaders(
         {
             continue;
         }
+        if domain.void_handle {
+            shapes.void_handle_domains.push(domain.name.clone());
+            continue;
+        }
         if let Some(named) = domain.record.as_deref() {
             if named == "void" {
                 shapes.void_handle_domains.push(domain.name.clone());
@@ -3796,6 +3834,28 @@ fn project_loader_routine(
                 let domain =
                     loader_pass_null_handle_domain(&parameter.ty, ctx, shapes).expect("checked");
                 types.intern(AbiType::OpaqueHandle { name: domain })
+            }
+            _ if annotation.pass_null.contains(&name) => {
+                match project_c_type(
+                    &symbol,
+                    &parameter.ty,
+                    target,
+                    ctx,
+                    types,
+                    shapes,
+                    contract,
+                    false,
+                ) {
+                    Ok(id) => id,
+                    Err(_) => {
+                        let mutable = !matches!(
+                            c_pointer_target(&parameter.ty, ctx),
+                            Some(target_ty) if c_type_is_const(target_ty, ctx)
+                        );
+                        let token = opaque_token(types, mutable);
+                        types.intern(token)
+                    }
+                }
             }
             _ if annotation.out_string
                 && matches!(

@@ -132,7 +132,10 @@ fn shared_graph_projection_helper_keeps_graph_steps_and_synthesizes_check() {
         dependencies: Vec::new(),
         dependency_exports: Vec::new(),
         dependency_queries: Vec::new(),
+        exported_c_imports: Vec::new(),
+        artifact_dependency_c_imports: Vec::new(),
         step_bindings: Vec::new(),
+        loaded_build_files: Vec::new(),
         result: fol_package::BuildEvaluationResult::new(
             fol_package::BuildEvaluationBoundary::GraphConstructionSubset,
             fol_package::canonical_graph_construction_capabilities(),
@@ -198,7 +201,10 @@ fn projected_step_plans_keep_step_descriptions() {
         dependencies: Vec::new(),
         dependency_exports: Vec::new(),
         dependency_queries: Vec::new(),
+        exported_c_imports: Vec::new(),
+        artifact_dependency_c_imports: Vec::new(),
         step_bindings: Vec::new(),
+        loaded_build_files: Vec::new(),
         result: fol_package::BuildEvaluationResult::new(
             fol_package::BuildEvaluationBoundary::GraphConstructionSubset,
             fol_package::canonical_graph_construction_capabilities(),

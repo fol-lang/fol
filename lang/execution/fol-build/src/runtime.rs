@@ -170,6 +170,7 @@ pub enum BuildRuntimeDependencyExportKind {
     Dir,
     Path,
     GeneratedOutput,
+    CImport,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -188,6 +189,21 @@ pub enum BuildRuntimeDependencyQueryKind {
     Dir,
     Path,
     GeneratedOutput,
+    CImport,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildRuntimeExportedCImport {
+    pub name: String,
+    pub declaration: crate::graph::BuildCImportDeclaration,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BuildRuntimeArtifactDependencyCImport {
+    pub artifact: String,
+    pub dependency_alias: String,
+    pub export_name: String,
+    pub alias_override: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

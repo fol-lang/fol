@@ -141,6 +141,8 @@ pub struct ForeignRoutineBinding {
     /// callback past the call, or `None` when the closure is lent only for
     /// the call's duration.
     pub callback_kept_by: Option<usize>,
+    pub callback_kept_by_return: bool,
+    pub callback_table_kept: bool,
     /// The FOL-visible argument position of the record whose kept callbacks
     /// this routine releases, when the overlay declared one.
     pub releases_kept: Option<usize>,

@@ -217,6 +217,7 @@ pub struct BuildCImportAttachment {
     /// The FOL namespace the synthesized foreign package is mounted under.
     pub alias: String,
     pub header: String,
+    pub extra_headers: Vec<String>,
     /// A package-relative path, or `$dep/<alias>/<name>` for a file a
     /// dependency exports; see `provider_dependency_file`.
     pub provider: String,
@@ -238,6 +239,8 @@ pub struct BuildCImportAttachment {
     pub library_paths: Vec<String>,
     /// Exact paths to libraries the provider itself needs.
     pub provider_dependencies: Vec<String>,
+    /// Owning dependency package root when imported via `use_c_import`.
+    pub source_package_root: Option<String>,
 }
 
 impl BuildCImportAttachment {
@@ -264,6 +267,7 @@ impl BuildCImportAttachment {
 pub struct BuildCImportDeclaration {
     pub alias: String,
     pub header: String,
+    pub extra_headers: Vec<String>,
     pub provider: String,
     pub provider_kind: Option<BuildCImportProviderKind>,
     pub overlay: Option<fol_abi::AnnotationOverlay>,
@@ -281,6 +285,8 @@ pub struct BuildCImportDeclaration {
     pub library_paths: Vec<String>,
     /// Exact paths to libraries the provider itself needs.
     pub provider_dependencies: Vec<String>,
+    /// Owning dependency package root when imported via `use_c_import`.
+    pub source_package_root: Option<String>,
 }
 
 impl BuildCImportDeclaration {
@@ -293,6 +299,7 @@ impl BuildCImportDeclaration {
             artifact_id,
             alias: self.alias,
             header: self.header,
+            extra_headers: self.extra_headers,
             provider: self.provider,
             provider_kind: self
                 .provider_kind
@@ -308,6 +315,7 @@ impl BuildCImportDeclaration {
             system_headers: self.system_headers,
             library_paths: self.library_paths,
             provider_dependencies: self.provider_dependencies,
+            source_package_root: self.source_package_root,
         }
     }
 }
@@ -1172,6 +1180,7 @@ mod tests {
                 artifact_id: app,
                 alias: "widget".to_string(),
                 header: "native/widget.h".to_string(),
+                extra_headers: Vec::new(),
                 provider: "native/widget.o".to_string(),
                 provider_kind: BuildCImportProviderKind::Object,
                 overlay: None,
@@ -1185,6 +1194,7 @@ mod tests {
                 library_paths: Vec::new(),
                 provider_dependencies: Vec::new(),
                 defines: Vec::new(),
+                source_package_root: None,
             }
         );
         assert_eq!(graph.c_imports(), std::slice::from_ref(&attachment));

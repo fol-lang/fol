@@ -208,9 +208,19 @@ impl ImportedRoutine {
     /// past the call, by index among all parameters.
     pub fn callback_keeper_index(&self) -> Option<usize> {
         let keeper = self.callback.as_ref()?.kept_by.as_ref()?;
+        if keeper == "return" {
+            return None;
+        }
         self.parameters
             .iter()
             .position(|parameter| &parameter.name == keeper)
+    }
+
+    pub fn callback_kept_by_return(&self) -> bool {
+        self.callback
+            .as_ref()
+            .and_then(|use_| use_.kept_by.as_deref())
+            == Some("return")
     }
 
     /// The parameters carrying the paired buffers' lengths, by index.

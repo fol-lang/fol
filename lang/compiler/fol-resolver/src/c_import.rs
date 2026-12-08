@@ -265,6 +265,13 @@ fn inject_one(program: &mut ResolvedProgram, interface: &ImportedInterface) {
                         .iter()
                         .position(|parameter| std::ptr::eq(*parameter, &routine.parameters[index]))
                 }),
+                callback_kept_by_return: routine.callback_kept_by_return(),
+                callback_table_kept: routine.callback_table.is_some()
+                    && routine
+                        .callback
+                        .as_ref()
+                        .and_then(|use_| use_.kept_by.as_deref())
+                        .is_some(),
                 releases_kept: routine.releases_kept.as_ref().and_then(|released| {
                     routine
                         .call_parameters()

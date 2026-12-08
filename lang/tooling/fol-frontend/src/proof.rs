@@ -124,7 +124,8 @@ fn outcomes(
 ) -> FrontendResult<Vec<(ProofInput, ProofOutcome)>> {
     let mut out = Vec::new();
     for member in &workspace.members {
-        let (fol_model, scopes) = crate::compile::member_check_scopes(&member.root, config)?;
+        let (fol_model, scopes) =
+            crate::compile::member_check_scopes(Some(workspace), &member.root, config)?;
         for scope in scopes {
             let (input, lowered) = crate::compile::front_end_member(
                 workspace,
@@ -212,7 +213,8 @@ fn show(
     query: &str,
 ) -> FrontendResult<FrontendCommandResult> {
     for member in &workspace.members {
-        let (fol_model, scopes) = crate::compile::member_check_scopes(&member.root, config)?;
+        let (fol_model, scopes) =
+            crate::compile::member_check_scopes(Some(workspace), &member.root, config)?;
         for scope in scopes {
             let (input, lowered) = crate::compile::front_end_member(
                 workspace,

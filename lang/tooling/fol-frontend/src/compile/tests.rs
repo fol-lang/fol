@@ -1208,3 +1208,128 @@ fn artifact_roots_cannot_escape_their_package() {
 
     fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn build_evaluation_cache_invalidates_when_build_subdir_module_changes() {
+    let root = fol_testkit::TempFixture::new("fol_frontend_build_subdir_cache");
+    let app = root.join("app");
+    fs::create_dir_all(app.join("build")).unwrap();
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::write(
+        app.join("build/libs.fol"),
+        concat!(
+            "pro[] attach(app: Artifact): non = {\n",
+            "    var graph = .build().graph();\n",
+            "    var lib = graph.add_system_lib({ name = \"alpha\" });\n",
+            "    app.link(lib);\n",
+            "    return;\n",
+            "};\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.join("build.fol"),
+        concat!(
+            "use libs: loc = { \"build/libs\" };\n",
+            "pro[] build(): non = {\n",
+            "    var build = .build();\n",
+            "    build.meta({ name = \"app\", version = \"0.1.0\" });\n",
+            "    var graph = build.graph();\n",
+            "    var app = graph.add_exe({ name = \"app\", root = \"src/main.fol\" });\n",
+            "    libs::attach(app);\n",
+            "    return;\n",
+            "};\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.join("src/main.fol"),
+        "fun[] main(): int = { return 0; };\n",
+    )
+    .unwrap();
+
+    let cfg = FrontendConfig::default();
+    let first = super::evaluate_package_build(&app, &cfg).unwrap().unwrap();
+    assert_eq!(first.result.graph.artifacts()[0].link_inputs.len(), 1);
+    assert!(matches!(
+        &first.result.graph.artifacts()[0].link_inputs[0].input,
+        fol_package::NativeLinkInput::LibraryName(name) if name == "alpha"
+    ));
+
+    fs::write(
+        app.join("build/libs.fol"),
+        concat!(
+            "pro[] attach(app: Artifact): non = {\n",
+            "    var graph = .build().graph();\n",
+            "    var lib = graph.add_system_lib({ name = \"beta_updated\" });\n",
+            "    app.link(lib);\n",
+            "    return;\n",
+            "};\n",
+        ),
+    )
+    .unwrap();
+
+    let second = super::evaluate_package_build(&app, &cfg).unwrap().unwrap();
+    assert_eq!(second.result.graph.artifacts()[0].link_inputs.len(), 1);
+    assert!(matches!(
+        &second.result.graph.artifacts()[0].link_inputs[0].input,
+        fol_package::NativeLinkInput::LibraryName(name) if name == "beta_updated"
+    ));
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn check_workspace_ignores_build_subdir_modules_as_user_sources() {
+    let root = fol_testkit::TempFixture::new("fol_frontend_build_subdir_ignore");
+    let app = root.join("app");
+    fs::create_dir_all(app.join("build")).unwrap();
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::write(
+        app.join("build/helpers.fol"),
+        concat!(
+            "pro[] attach(app: Artifact): non = {\n",
+            "    var graph = .build().graph();\n",
+            "    graph.install(app);\n",
+            "    return;\n",
+            "};\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.join("build.fol"),
+        concat!(
+            "use helpers: loc = { \"build/helpers\" };\n",
+            "pro[] build(): non = {\n",
+            "    var build = .build();\n",
+            "    build.meta({ name = \"app\", version = \"0.1.0\" });\n",
+            "    var graph = build.graph();\n",
+            "    var app = graph.add_exe({ name = \"app\", root = \"src/main.fol\", fol_model = \"memo\" });\n",
+            "    helpers::attach(app);\n",
+            "    return;\n",
+            "};\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.join("src/main.fol"),
+        "fun[] main(): int = { return 0; };\n",
+    )
+    .unwrap();
+
+    let workspace = FrontendWorkspace {
+        root: WorkspaceRoot::new(root.to_path_buf()),
+        members: vec![PackageRoot::new(app)],
+        std_root_override: None,
+        package_store_root_override: None,
+        build_root: root.join(".fol/build"),
+        cache_root: root.join(".fol/cache"),
+        git_cache_root: root.join(".fol/cache/git"),
+        install_prefix: root.join(".fol/install"),
+    };
+
+    check_workspace(&workspace)
+        .expect("build/ helper modules must not be compiled as ordinary user source files");
+
+    fs::remove_dir_all(root).ok();
+}

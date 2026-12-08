@@ -2259,6 +2259,8 @@ fn lower_foreign_call(
         callback_context_last: binding.callback_context_last,
         callback_keeper_record: binding.callback_keeper_record.clone(),
         callback_kept_by: binding.callback_kept_by,
+        callback_kept_by_return: binding.callback_kept_by_return,
+        callback_table_kept: binding.callback_table_kept,
         releases_kept: binding.releases_kept,
         written_arg: binding.written_arg,
         callback_keeper_context: binding.callback_keeper_context,

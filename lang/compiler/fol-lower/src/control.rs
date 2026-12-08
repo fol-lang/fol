@@ -246,6 +246,8 @@ pub struct ForeignCallbacks {
     /// past this call, or `None` when the closure is lent only for its
     /// duration. A kept closure is boxed into storage that handle owns.
     pub callback_kept_by: Option<usize>,
+    pub callback_kept_by_return: bool,
+    pub callback_table_kept: bool,
     /// The position in `args` of the record whose kept callbacks this call
     /// releases once it returns.
     pub releases_kept: Option<usize>,

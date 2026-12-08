@@ -2765,6 +2765,16 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(3),
         IntrinsicLoweringMode::RuntimeHook, "invoke ioctl on a file descriptor with an integer argument",
     ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(364), "fd_adopt", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "duplicate a raw OS file descriptor into the runtime fd table",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(365), "fd_raw", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "return the raw OS file descriptor behind a runtime fd handle",
+    ),
 ];
 
 pub fn is_browser_device(entry: &IntrinsicEntry) -> bool {
@@ -2839,7 +2849,7 @@ pub fn backend_role_for_intrinsic(id: IntrinsicId) -> Option<IntrinsicBackendRol
         // 235 = widen: it goes through the hook dispatch but emits an inline
         // cast, because its target width comes from the destination local and
         // no runtime function could know it.
-        8 | 11 | 23 | 24 | 30 | 36..=46 | 49..=54 | 57..=197 | 200..=243 | 261..=363 => {
+        8 | 11 | 23 | 24 | 30 | 36..=46 | 49..=54 | 57..=197 | 200..=243 | 261..=365 => {
             Some(IntrinsicBackendRole::RuntimeHook)
         }
         13 => Some(IntrinsicBackendRole::ControlEffect),

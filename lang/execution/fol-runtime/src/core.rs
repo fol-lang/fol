@@ -4,10 +4,11 @@
 //! host-compatible core binary may still be launched by the frontend.
 
 pub use crate::abi::{
-    callback_context_invalid, callback_invoked_out_of_scope, callback_keep_at, callback_kept_at,
-    callback_panicked, callback_release_kept, callback_text, callback_text_list, check_recoverable,
-    foreign_string_has_interior_nul, handle_produced_null, recoverable_succeeded,
-    require_buffer_length, FolHandle, FolRecover,
+    callback_alloc_context, callback_bind_alias, callback_context_invalid,
+    callback_invoked_out_of_scope, callback_keep_at, callback_keep_table, callback_kept_at,
+    callback_noop_drop, callback_panicked, callback_release_kept, callback_text,
+    callback_text_list, check_recoverable, foreign_string_has_interior_nul, handle_produced_null,
+    recoverable_succeeded, require_buffer_length, FolHandle, FolRecover,
 };
 pub use crate::aggregate::{
     render_echo, render_entry, render_entry_debug, render_record, render_record_debug,

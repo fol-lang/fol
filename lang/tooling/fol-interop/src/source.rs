@@ -98,7 +98,78 @@ pub(crate) fn scan_complete_header_with_loaders(
     if !header.starts_with(&root) && !system_roots.iter().any(|sys| header.starts_with(sys)) {
         return Err(InteropSourceError::HeaderOutsidePackage { root, header });
     }
+    let mut extra_headers = Vec::with_capacity(search.extra_headers.len());
+    for extra in &search.extra_headers {
+        let canonical = canonical_file(extra)?;
+        if !canonical.starts_with(&root)
+            && !system_roots.iter().any(|sys| canonical.starts_with(sys))
+        {
+            return Err(InteropSourceError::HeaderOutsidePackage {
+                root,
+                header: canonical,
+            });
+        }
+        extra_headers.push(canonical);
+    }
+    struct UmbrellaGuard(Option<PathBuf>);
+    impl Drop for UmbrellaGuard {
+        fn drop(&mut self) {
+            if let Some(dir) = self.0.take() {
+                let _ = std::fs::remove_dir_all(dir);
+            }
+        }
+    }
+    let mut _umbrella_guard = UmbrellaGuard(None);
+    let mut umbrella_root: Option<PathBuf> = None;
+    let entry_header = if extra_headers.is_empty() {
+        header
+    } else {
+        static UMBRELLA_COUNTER: std::sync::atomic::AtomicU64 =
+            std::sync::atomic::AtomicU64::new(0);
+        let seq = UMBRELLA_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("fol_umbrella_{pid}_{seq}"));
+        std::fs::create_dir_all(&dir).map_err(|source| InteropSourceError::Io {
+            operation: "create umbrella header directory",
+            path: dir.clone(),
+            source,
+        })?;
+        let canonical_dir = canonical_directory(&dir)?;
+        let umbrella_path = canonical_dir.join("umbrella.h");
+        let mut contents = String::new();
+        for path in std::iter::once(&header).chain(extra_headers.iter()) {
+            if let Ok(rel) = path.strip_prefix(&root) {
+                let rel_str = rel.to_string_lossy().replace('\\', "/");
+                contents.push_str(&format!("#include \"{rel_str}\"\n"));
+            } else if let Some(rel_str) = system_roots.iter().find_map(|sys| {
+                path.strip_prefix(sys)
+                    .ok()
+                    .map(|rel| rel.to_string_lossy().replace('\\', "/"))
+            }) {
+                contents.push_str(&format!("#include <{rel_str}>\n"));
+            } else {
+                return Err(InteropSourceError::HeaderOutsidePackage {
+                    root,
+                    header: path.clone(),
+                });
+            }
+        }
+        std::fs::write(&umbrella_path, contents).map_err(|source| InteropSourceError::Io {
+            operation: "write umbrella header",
+            path: umbrella_path.clone(),
+            source,
+        })?;
+        _umbrella_guard = UmbrellaGuard(Some(canonical_dir.clone()));
+        umbrella_root = Some(canonical_dir);
+        umbrella_path
+    };
     let mut rules = vec![PathMappingRule::try_new(&root, "package")?];
+    if let Some(ref dir) = umbrella_root {
+        let covered = dir.starts_with(&root) || system_roots.iter().any(|sys| dir.starts_with(sys));
+        if !covered {
+            rules.push(PathMappingRule::try_new(dir, "umbrella")?);
+        }
+    }
     for (index, directory) in system_roots.iter().enumerate() {
         // A root inside another -- a Debian gcc searches
         // `/usr/include/x86_64-linux-gnu` and `/usr/include` -- is already
@@ -145,8 +216,11 @@ pub(crate) fn scan_complete_header_with_loaders(
         }
     }
     let mapping = PathMapping::try_new(rules)?;
-    let mut config =
-        ScanConfig::new(target.clone(), mapping, PreprocessorMode::Builtin)?.entry_header(header);
+    let mut config = ScanConfig::new(target.clone(), mapping, PreprocessorMode::Builtin)?
+        .entry_header(entry_header);
+    if umbrella_root.is_some() {
+        config = config.include_dir(root.clone());
+    }
 
     // Include roots are canonicalized before they reach PARC, and a
     // package-relative one must stay inside the package. A `../..` root or a
@@ -559,6 +633,8 @@ pub struct HeaderSearch {
     pub defines: Vec<String>,
     /// An external sysroot, when the provider was built against one.
     pub sysroot: Option<String>,
+    /// Additional headers scanned alongside the primary header via an umbrella unit.
+    pub extra_headers: Vec<PathBuf>,
 }
 
 impl HeaderSearch {

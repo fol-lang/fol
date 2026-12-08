@@ -312,6 +312,7 @@ pub struct BuildArtifactHandle {
 pub struct BuildCImportRequest {
     pub alias: String,
     pub header: SourceFileHandle,
+    pub extra_headers: Vec<String>,
     pub provider: SourceFileHandle,
     pub provider_kind: crate::graph::BuildCImportProviderKind,
     pub overlay: Option<fol_abi::AnnotationOverlay>,

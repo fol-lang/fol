@@ -192,9 +192,14 @@ pub(crate) fn evaluate_package_build(
     // inputs, so an edit or a different configuration can never be served a
     // stale result.
     let cache_key = format!("{}\u{1}{:?}\u{1}{source}", build_path.display(), inputs);
-    if let Some(cached) =
-        BUILD_EVALUATION_CACHE.with(|cache| cache.borrow().get(&cache_key).cloned())
-    {
+    if let Some(cached) = BUILD_EVALUATION_CACHE.with(|cache| {
+        let borrow = cache.borrow();
+        let (snapshots, result) = borrow.get(&cache_key)?;
+        let fresh = snapshots.iter().all(|(path, expected)| {
+            fs::read_to_string(path).ok().as_deref() == Some(expected.as_str())
+        });
+        fresh.then(|| result.clone())
+    }) {
         return Ok(cached);
     }
 
@@ -209,17 +214,39 @@ pub(crate) fn evaluate_package_build(
     )
     .map_err(|error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()))?;
 
+    let snapshots: Vec<(String, String)> = evaluated
+        .as_ref()
+        .map(|eval| {
+            eval.evaluated
+                .loaded_build_files
+                .iter()
+                .filter_map(|path| {
+                    fs::read_to_string(path)
+                        .ok()
+                        .map(|body| (path.clone(), body))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+
     BUILD_EVALUATION_CACHE.with(|cache| {
-        cache.borrow_mut().insert(cache_key, evaluated.clone());
+        cache
+            .borrow_mut()
+            .insert(cache_key, (snapshots, evaluated.clone()));
     });
     Ok(evaluated)
 }
 
+type BuildEvaluationCacheEntry = (
+    Vec<(String, String)>,
+    Option<fol_build::EvaluatedBuildSource>,
+);
+
 thread_local! {
     /// Memo for [`evaluate_package_build`], keyed by build file, inputs, and
-    /// source text.
+    /// source text, with sub-file content snapshots for hierarchical `build/` modules.
     static BUILD_EVALUATION_CACHE: std::cell::RefCell<
-        std::collections::HashMap<String, Option<fol_build::EvaluatedBuildSource>>,
+        std::collections::HashMap<String, BuildEvaluationCacheEntry>,
     > = std::cell::RefCell::new(std::collections::HashMap::new());
 }
 
@@ -657,7 +684,7 @@ pub fn check_workspace_with_config(
     let mut proofs = crate::proof::ProofSummary::default();
     crate::progress::with_active_progress(progress.handle(), || -> FrontendResult<()> {
         for member in &workspace.members {
-            let (fol_model, scopes) = member_check_scopes(&member.root, config)?;
+            let (fol_model, scopes) = member_check_scopes(Some(workspace), &member.root, config)?;
             for source_scope in scopes {
                 let (_, summary) = compile_member_source_scope_with_proofs(
                     workspace,
@@ -704,6 +731,7 @@ pub fn check_workspace_with_config(
 /// The capability model and source scopes `check` compiles a member under:
 /// each declared artifact's scope, or the member root when it declares none.
 pub(crate) fn member_check_scopes(
+    workspace: Option<&FrontendWorkspace>,
     member_root: &Path,
     config: &FrontendConfig,
 ) -> FrontendResult<(fol_backend::BackendFolModel, Vec<MemberCheckScope>)> {
@@ -732,7 +760,10 @@ pub(crate) fn member_check_scopes(
             }],
         ));
     }
-    let evaluated = evaluate_package_build(member_root, config)?;
+    let mut evaluated = evaluate_package_build(member_root, config)?;
+    if let (Some(ws), Some(eval)) = (workspace, evaluated.as_mut()) {
+        resolve_artifact_dependency_c_imports(ws, config, member_root, eval)?;
+    }
     let evaluated_artifacts = evaluated
         .as_ref()
         .map(|source| source.evaluated.artifacts.as_slice())
@@ -2062,68 +2093,74 @@ fn check_c_import_providers(
                 continue;
             }
         }
+        let import_root = import
+            .source_package_root
+            .as_deref()
+            .map(Path::new)
+            .unwrap_or(selection.package_root.as_path());
         let mut entry = fol_interop::H7ResolvedCImport::default();
-        let (subject, path) =
-            if import.header_pkg_config().is_some() || import.provider_pkg_config().is_some() {
-                let inputs = crate::bind::resolve_attachment_inputs(
-                    Some(workspace),
-                    &selection.package_root,
-                    import,
-                    config,
-                )?;
-                if import.header_pkg_config().is_some() {
-                    entry.header = Some(inputs.header_path);
-                    entry.extra_system_include_roots = inputs.extra_system_include_roots;
-                    entry.extra_defines = inputs.extra_defines;
-                }
-                if import.provider_pkg_config().is_some() {
-                    entry.provider = Some(inputs.provider_path.clone());
-                }
-                let subject = format!(
-                    "provider '{}' of C import '{}'",
-                    inputs.provider_path.display(),
-                    import.alias
-                );
-                (subject, inputs.provider_path)
-            } else {
-                match import.provider_dependency_file() {
-                    Some((alias, export)) => {
-                        let (root, role_path) = resolve_dependency_file(
-                            workspace,
-                            config,
-                            &selection.package_root,
-                            alias,
-                            export,
-                        )?;
-                        match validate_role_path(
-                            alias,
-                            &root,
-                            &role_path,
-                            import.provider_kind.native_kind(),
-                        ) {
-                            Ok(path) => {
-                                entry.provider = Some(path.clone());
-                                let subject = format!(
+        let has_extra_headers = !import.extra_headers.is_empty();
+        let (subject, path) = if import.header_pkg_config().is_some()
+            || import.provider_pkg_config().is_some()
+            || has_extra_headers
+        {
+            let inputs = crate::bind::resolve_attachment_inputs(
+                Some(workspace),
+                import_root,
+                import,
+                config,
+            )?;
+            if import.header_pkg_config().is_some() {
+                entry.header = Some(inputs.header_path);
+            }
+            if has_extra_headers {
+                entry.extra_headers = inputs.extra_headers;
+            }
+            entry.extra_system_include_roots = inputs.extra_system_include_roots;
+            entry.extra_defines = inputs.extra_defines;
+            if import.provider_pkg_config().is_some() {
+                entry.provider = Some(inputs.provider_path.clone());
+            }
+            let subject = format!(
+                "provider '{}' of C import '{}'",
+                inputs.provider_path.display(),
+                import.alias
+            );
+            (subject, inputs.provider_path)
+        } else {
+            match import.provider_dependency_file() {
+                Some((alias, export)) => {
+                    let (root, role_path) =
+                        resolve_dependency_file(workspace, config, import_root, alias, export)?;
+                    match validate_role_path(
+                        alias,
+                        &root,
+                        &role_path,
+                        import.provider_kind.native_kind(),
+                    ) {
+                        Ok(path) => {
+                            entry.provider = Some(path.clone());
+                            let subject = format!(
                                 "provider '{role_path}' that '{alias}' exports for C import '{}'",
                                 import.alias
                             );
-                                (subject, path)
-                            }
-                            Err(error) => {
-                                errors.push(error);
-                                continue;
-                            }
+                            (subject, path)
+                        }
+                        Err(error) => {
+                            errors.push(error);
+                            continue;
                         }
                     }
-                    None => (
-                        format!(
-                            "provider '{}' of C import '{}'",
-                            import.provider, import.alias
-                        ),
-                        selection.package_root.join(&import.provider),
-                    ),
                 }
-            };
+                None => (
+                    format!(
+                        "provider '{}' of C import '{}'",
+                        import.provider, import.alias
+                    ),
+                    import_root.join(&import.provider),
+                ),
+            }
+        };
         errors.extend(check_native_file(
             &subject,
             &path,
@@ -2135,7 +2172,7 @@ fn check_c_import_providers(
                 "provider dependency '{dependency}' of C import '{}'",
                 import.alias
             );
-            let path = selection.package_root.join(dependency);
+            let path = import_root.join(dependency);
             errors.extend(check_native_file(
                 &subject,
                 &path,
@@ -2144,6 +2181,7 @@ fn check_c_import_providers(
             ));
         }
         if entry.header.is_some()
+            || !entry.extra_headers.is_empty()
             || entry.provider.is_some()
             || !entry.extra_system_include_roots.is_empty()
             || !entry.extra_defines.is_empty()
@@ -2279,6 +2317,15 @@ fn validate_build_dependency_queries(
             fol_package::BuildRuntimeDependencyQueryKind::GeneratedOutput => {
                 surface.find_generated_output(&query.query_name).is_some()
             }
+            fol_package::BuildRuntimeDependencyQueryKind::CImport => {
+                evaluate_package_build(&dependency_root, config)?.is_some_and(|dep_eval| {
+                    dep_eval
+                        .evaluated
+                        .exported_c_imports
+                        .iter()
+                        .any(|item| item.name == query.query_name)
+                })
+            }
         };
         if !exported {
             return Err(FrontendError::new(
@@ -2357,7 +2404,106 @@ fn dependency_query_kind_label(kind: fol_package::BuildRuntimeDependencyQueryKin
         fol_package::BuildRuntimeDependencyQueryKind::Dir => "dir",
         fol_package::BuildRuntimeDependencyQueryKind::Path => "path",
         fol_package::BuildRuntimeDependencyQueryKind::GeneratedOutput => "generated output",
+        fol_package::BuildRuntimeDependencyQueryKind::CImport => "c_import",
     }
+}
+
+pub(crate) fn resolve_artifact_dependency_c_imports(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    package_root: &Path,
+    evaluated: &mut fol_build::EvaluatedBuildSource,
+) -> FrontendResult<()> {
+    let pending = evaluated.evaluated.artifact_dependency_c_imports.clone();
+    if pending.is_empty() {
+        return Ok(());
+    }
+    let metadata = fol_package::parse_package_metadata_from_build(&package_root.join("build.fol"))
+        .map_err(FrontendError::from)?;
+    let package_store_root = crate::roots::store_read_root(config, workspace);
+    let std_root = crate::roots::std_root(config, workspace);
+
+    for req in pending {
+        let metadata_dependency = metadata
+            .dependencies
+            .iter()
+            .find(|dependency| dependency.alias == req.dependency_alias);
+        let evaluated_dependency = evaluated
+            .result
+            .dependency_requests
+            .iter()
+            .find(|dependency| dependency.alias == req.dependency_alias);
+        let dep_root = resolve_dependency_query_root(
+            package_root,
+            &package_store_root,
+            std_root.as_deref(),
+            metadata_dependency,
+            evaluated_dependency,
+        )?;
+        let dep_eval = evaluate_package_build(&dep_root, config)?.ok_or_else(|| {
+            FrontendError::new(
+                FrontendErrorKind::InvalidInput,
+                format!(
+                    "dependency '{}' at '{}' has no semantic build.fol exporting c_import '{}'",
+                    req.dependency_alias,
+                    dep_root.display(),
+                    req.export_name
+                ),
+            )
+        })?;
+        let exported = dep_eval
+            .evaluated
+            .exported_c_imports
+            .iter()
+            .find(|item| item.name == req.export_name)
+            .ok_or_else(|| {
+                FrontendError::new(
+                    FrontendErrorKind::InvalidInput,
+                    format!(
+                        "dependency '{}' does not export c_import '{}'",
+                        req.dependency_alias, req.export_name
+                    ),
+                )
+            })?;
+        let artifact_id = evaluated
+            .result
+            .graph
+            .artifacts()
+            .iter()
+            .find(|artifact| artifact.name == req.artifact)
+            .map(|artifact| artifact.id)
+            .ok_or_else(|| {
+                FrontendError::new(
+                    FrontendErrorKind::InvalidInput,
+                    format!(
+                        "unknown artifact '{}' in use_c_import for '{}.{}'",
+                        req.artifact, req.dependency_alias, req.export_name
+                    ),
+                )
+            })?;
+        let mut decl = exported.declaration.clone();
+        if let Some(alias_override) = req.alias_override {
+            decl.alias = alias_override;
+        }
+        let canonical_dep_root = dep_root.canonicalize().unwrap_or_else(|_| dep_root.clone());
+        decl.source_package_root = Some(canonical_dep_root.display().to_string());
+        let attachment = evaluated
+            .result
+            .graph
+            .add_c_import(artifact_id, decl)
+            .map_err(|error| {
+                FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
+            })?;
+        if let Some(runtime_artifact) = evaluated
+            .evaluated
+            .artifacts
+            .iter_mut()
+            .find(|artifact| artifact.name == req.artifact)
+        {
+            runtime_artifact.c_imports.push(attachment);
+        }
+    }
+    Ok(())
 }
 
 fn compile_member_workspace_targeted(
@@ -2466,9 +2612,10 @@ fn resolve_scoped_c_import_interfaces(
     let attachments = match artifact_c_imports {
         Some(scoped) => scoped,
         None => {
-            let Some(evaluated) = evaluate_package_build(package_root, config)? else {
+            let Some(mut evaluated) = evaluate_package_build(package_root, config)? else {
                 return Ok(Vec::new());
             };
+            resolve_artifact_dependency_c_imports(workspace, config, package_root, &mut evaluated)?;
             owned_attachments = evaluated.result.graph.c_imports().to_vec();
             owned_attachments.as_slice()
         }
