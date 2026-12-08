@@ -103,6 +103,45 @@ pub fn dependency_file_reference(path: &str) -> Option<(&str, &str)> {
     (identifier(alias) && identifier(name)).then_some((alias, name))
 }
 
+fn valid_pkg_config_name(value: &str) -> bool {
+    !value.is_empty()
+        && value != "."
+        && value != ".."
+        && !value.contains('/')
+        && !value.contains('\\')
+        && !value.chars().any(char::is_whitespace)
+}
+
+/// The pkg-config package name and relative header path of a
+/// `$pkg_config/<pkg>/header/<rel>` handle.
+pub fn pkg_config_header_reference(path: &str) -> Option<(&str, &str)> {
+    let rest = path.strip_prefix("$pkg_config/")?;
+    let (pkg, tail) = rest.split_once("/header/")?;
+    if !valid_pkg_config_name(pkg)
+        || tail.is_empty()
+        || tail.starts_with('/')
+        || tail.starts_with('\\')
+        || tail.split(['/', '\\']).any(|segment| segment == "..")
+    {
+        return None;
+    }
+    Some((pkg, tail))
+}
+
+/// The pkg-config package name and optional library name of a
+/// `$pkg_config/<pkg>/lib` or `$pkg_config/<pkg>/lib/<name>` handle.
+pub fn pkg_config_library_reference(path: &str) -> Option<(&str, Option<&str>)> {
+    let rest = path.strip_prefix("$pkg_config/")?;
+    if let Some(pkg) = rest.strip_suffix("/lib") {
+        return valid_pkg_config_name(pkg).then_some((pkg, None));
+    }
+    let (pkg, lib_name) = rest.split_once("/lib/")?;
+    if !valid_pkg_config_name(pkg) || !valid_pkg_config_name(lib_name) {
+        return None;
+    }
+    Some((pkg, Some(lib_name)))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BuildModuleKind {
     Source,
@@ -203,6 +242,14 @@ impl BuildCImportAttachment {
     /// package provides the provider.
     pub fn provider_dependency_file(&self) -> Option<(&str, &str)> {
         dependency_file_reference(&self.provider)
+    }
+
+    pub fn header_pkg_config(&self) -> Option<(&str, &str)> {
+        pkg_config_header_reference(&self.header)
+    }
+
+    pub fn provider_pkg_config(&self) -> Option<(&str, Option<&str>)> {
+        pkg_config_library_reference(&self.provider)
     }
 }
 

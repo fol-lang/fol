@@ -2,25 +2,19 @@ use crate::{
     compile::FrontendArtifactExecutionSelection, FrontendConfig, FrontendError, FrontendErrorKind,
     FrontendResult,
 };
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 pub(crate) struct PreparedH7Interop {
     pub backend_plan: fol_backend::BackendAuxiliaryRustPlan,
-    pub report: fol_interop::H7InteropReport,
+    pub reports: Vec<fol_interop::H7InteropReport>,
 }
 
-/// Convert one authoritative graph C-import into FOL's sole sibling pipeline
-/// and then into the backend's generic ordered auxiliary-Rust plan.
-///
-/// The graph identity, target, optimization, compiler, and temporary parent
-/// are checked before `interop-generated` creation or any external process.
-/// `dependency_provider` is the provider a dependency exports, already
-/// resolved and checked inside that dependency.
 pub(crate) fn prepare_h7_interop_for_selection(
     selection: &FrontendArtifactExecutionSelection,
     config: &FrontendConfig,
     output_root: &Path,
-    dependency_provider: Option<&Path>,
+    resolved_imports: &BTreeMap<String, fol_interop::H7ResolvedCImport>,
 ) -> FrontendResult<Option<PreparedH7Interop>> {
     let Some(binding) = selection.graph_binding.as_ref() else {
         if selection.c_imports.is_empty() {
@@ -38,14 +32,9 @@ pub(crate) fn prepare_h7_interop_for_selection(
     if graph_imports.is_empty() && selection.c_imports.is_empty() {
         return Ok(None);
     }
-    if graph_imports.len() != 1 || selection.c_imports.len() != 1 {
-        return Err(invalid_input(
-            "the certified H7 lane requires exactly one C import per artifact",
-        ));
-    }
     if graph_imports != selection.c_imports {
         return Err(invalid_input(
-            "selected C import does not match the authoritative build graph",
+            "selected C imports do not match the authoritative build graph",
         ));
     }
 
@@ -61,7 +50,10 @@ pub(crate) fn prepare_h7_interop_for_selection(
             fol_backend::BackendFolModel::Memo
         }
     };
-    if artifact.id != selection.c_imports[0].artifact_id
+    if selection
+        .c_imports
+        .iter()
+        .any(|import| import.artifact_id != artifact.id)
         || artifact.name != selection.label
         || artifact.target != selection.target
         || artifact.optimize != selection.optimize
@@ -92,6 +84,13 @@ pub(crate) fn prepare_h7_interop_for_selection(
     }
 
     let compiler = resolve_interop_compiler(selection.c_imports[0].compiler.as_deref(), config)?;
+    let mut per_alias_compilers: BTreeMap<String, PathBuf> = BTreeMap::new();
+    for import in &selection.c_imports {
+        if let Some(declared) = import.compiler.as_deref() {
+            let resolved = resolve_interop_compiler(Some(declared), config)?;
+            per_alias_compilers.insert(import.alias.clone(), resolved);
+        }
+    }
     let temporary_parent = resolve_interop_temporary_parent(&selection.package_root, config)?;
     if !normalized_absolute(&selection.package_root) || !normalized_absolute(output_root) {
         return Err(invalid_input(
@@ -109,6 +108,10 @@ pub(crate) fn prepare_h7_interop_for_selection(
     })?;
 
     let generated_output_root = output_root.join("interop-generated");
+    let compiler_refs: BTreeMap<String, &Path> = per_alias_compilers
+        .iter()
+        .map(|(alias, path)| (alias.clone(), path.as_path()))
+        .collect();
     let mut request = fol_interop::H7InteropRequest::new(
         &binding.graph,
         binding.artifact_id,
@@ -117,8 +120,11 @@ pub(crate) fn prepare_h7_interop_for_selection(
         &temporary_parent,
         &generated_output_root,
     );
-    if let Some(provider) = dependency_provider {
-        request = request.with_resolved_provider(provider);
+    if !resolved_imports.is_empty() {
+        request = request.with_resolved_imports(resolved_imports.clone());
+    }
+    if !compiler_refs.is_empty() {
+        request = request.with_compilers(compiler_refs);
     }
     let build = fol_interop::prepare_h7_interop(request).map_err(|error| {
         FrontendError::new(
@@ -128,21 +134,26 @@ pub(crate) fn prepare_h7_interop_for_selection(
     })?;
 
     let profile = selection.backend_build_profile();
-    let raw_crate = fol_backend::BackendAuxiliaryRustCrate::try_new(
-        build.raw_crate_name(),
-        build.raw_crate_root().join("src/lib.rs"),
-        Vec::new(),
-    )
-    .map_err(backend_plan_error)?;
+    let mut crates = Vec::with_capacity(build.raw_crates().len() + 1);
+    let mut raw_crate_names = Vec::with_capacity(build.raw_crates().len());
+    for raw in build.raw_crates() {
+        crates.push(
+            fol_backend::BackendAuxiliaryRustCrate::try_new(
+                raw.name(),
+                raw.root().join("src/lib.rs"),
+                Vec::new(),
+            )
+            .map_err(backend_plan_error)?,
+        );
+        raw_crate_names.push(raw.name().to_owned());
+    }
     let anchor_crate = fol_backend::BackendAuxiliaryRustCrate::try_new(
         build.anchor_crate_name(),
         build.anchor_crate_root().join("src/lib.rs"),
-        vec![build.raw_crate_name().to_owned()],
+        raw_crate_names,
     )
     .map_err(backend_plan_error)?;
-    // The H7 smoke's binary exists to call the anchor and print what it read,
-    // so it replaces `main`. A real import must not: the FOL program has its
-    // own `main`, and the adapters are simply a crate it calls into.
+    crates.push(anchor_crate);
     let entry_call = if build.is_anchor_smoke() {
         Some(
             fol_backend::BackendMainEntryCall::try_new_with_result_observation(
@@ -158,7 +169,7 @@ pub(crate) fn prepare_h7_interop_for_selection(
     let mut backend_plan = fol_backend::BackendAuxiliaryRustPlan::try_new(
         selection.target.clone(),
         profile,
-        vec![raw_crate, anchor_crate],
+        crates,
         entry_call,
         build.rustc_link_arguments().to_vec(),
     )
@@ -172,7 +183,7 @@ pub(crate) fn prepare_h7_interop_for_selection(
 
     Ok(Some(PreparedH7Interop {
         backend_plan,
-        report: build.report(),
+        reports: build.reports().to_vec(),
     }))
 }
 
@@ -346,10 +357,14 @@ mod tests {
             std::env::temp_dir().join(format!("fol-h7-target-reject-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&output);
 
-        let error =
-            prepare_h7_interop_for_selection(&selection, &FrontendConfig::default(), &output, None)
-                .err()
-                .expect("unsupported target must fail");
+        let error = prepare_h7_interop_for_selection(
+            &selection,
+            &FrontendConfig::default(),
+            &output,
+            &std::collections::BTreeMap::new(),
+        )
+        .err()
+        .expect("unsupported target must fail");
 
         assert!(error.message().contains("is not certified"));
         assert!(!output.exists());
@@ -399,7 +414,7 @@ mod tests {
                 &selection,
                 &FrontendConfig::default(),
                 &output,
-                None,
+                &std::collections::BTreeMap::new(),
             )
             .err()
             .expect("graph identity mismatch must fail");

@@ -1,0 +1,91 @@
+pro[] build(): non = {
+    var build = .build();
+    build.meta({
+        name = "kievit_nest_camera",
+        version = "0.1.0",
+        description = "Kievit nest detector pixel-to-ground subscriber using direct libzmq and libm pkg_config C imports",
+        license = "MIT",
+    });
+    build.add_dep({ alias = "std", source = "internal", target = "standard" });
+    var graph = build.graph();
+    var app = graph.add_exe({
+        name = "kievit_nest_camera",
+        root = "src/main.fol",
+        fol_model = "memo",
+    });
+    var m = graph.pkg_config("m");
+    app.add_c_import({
+        alias = "m",
+        header = m.header("math.h"),
+        provider = m.library(),
+        default_error = "infallible",
+        routines = {
+            hypot = {},
+        },
+    });
+    var zmq = graph.pkg_config("libzmq");
+    app.add_c_import({
+        alias = "zmq",
+        header = zmq.header("zmq.h"),
+        provider = zmq.library(),
+        default_error = "infallible",
+        handles = {
+            ZmqCtx = { destroy = "zmq_ctx_term" },
+            ZmqSocket = { destroy = "zmq_close" },
+        },
+        routines = {
+            zmq_ctx_new = { handle = "ZmqCtx", handle_role = "produces" },
+            zmq_ctx_term = { handle = "ZmqCtx", handle_role = "consumes" },
+            zmq_socket = {
+                handle = "ZmqSocket",
+                handle_role = "produces",
+                handle_borrows = { arg0 = "ZmqCtx" },
+            },
+            zmq_close = { handle = "ZmqSocket", handle_role = "consumes" },
+            zmq_bind = {
+                handle = "ZmqSocket",
+                handle_role = "borrows",
+                string = { "addr_" },
+            },
+            zmq_connect = {
+                handle = "ZmqSocket",
+                handle_role = "borrows",
+                string = { "addr_" },
+            },
+            zmq_setsockopt = {
+                handle = "ZmqSocket",
+                handle_role = "borrows",
+                buffer = "optval_",
+                buffer_length = "optvallen_",
+                reads = { "optval_" },
+            },
+            zmq_getsockopt = {
+                handle = "ZmqSocket",
+                handle_role = "borrows",
+                written_buffer = "optval_",
+                written_length = "optvallen_",
+                written_length_in = "capacity",
+                written_capacity = 4,
+            },
+            zmq_send = {
+                handle = "ZmqSocket",
+                handle_role = "borrows",
+                buffer = "buf_",
+                buffer_length = "len_",
+                reads = { "buf_" },
+            },
+            zmq_recv = {
+                handle = "ZmqSocket",
+                handle_role = "borrows",
+                buffer = "buf_",
+                buffer_length = "len_",
+                writes = { "buf_" },
+            },
+            zmq_errno = {},
+            zmq_strerror = { string_result = true },
+        },
+    });
+    graph.install(app);
+    graph.add_run(app);
+    return;
+};

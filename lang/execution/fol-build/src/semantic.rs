@@ -50,6 +50,7 @@ pub enum BuildSemanticTypeFamily {
     Graph,
     ArtifactHandle,
     SystemLibraryHandle,
+    PkgConfigHandle,
     ModuleHandle,
     StepHandle,
     RunHandle,
@@ -338,6 +339,9 @@ pub fn canonical_graph_method_signatures() -> Vec<BuildSemanticMethodSignature> 
         BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::Graph, "file_from_root")
             .with_param(BuildSemanticMethodParameter::scalar("subpath"))
             .returning(BuildSemanticTypeFamily::SourceFileHandle),
+        BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::Graph, "pkg_config")
+            .with_param(BuildSemanticMethodParameter::scalar("package"))
+            .returning(BuildSemanticTypeFamily::PkgConfigHandle),
         BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::Graph, "dir_from_root")
             .with_param(BuildSemanticMethodParameter::scalar("subpath"))
             .returning(BuildSemanticTypeFamily::SourceDirHandle),
@@ -486,6 +490,13 @@ pub fn canonical_handle_method_signatures() -> Vec<BuildSemanticMethodSignature>
             ))
             .returning(BuildSemanticTypeFamily::StepHandle)
             .chainable(),
+        // PkgConfig handle methods
+        BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::PkgConfigHandle, "header")
+            .with_param(BuildSemanticMethodParameter::scalar("subpath"))
+            .returning(BuildSemanticTypeFamily::SourceFileHandle),
+        BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::PkgConfigHandle, "library")
+            .with_param(BuildSemanticMethodParameter::scalar("name").optional())
+            .returning(BuildSemanticTypeFamily::SourceFileHandle),
     ]
 }
 

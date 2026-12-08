@@ -1,0 +1,792 @@
+//! `pkg-config` discovery and ELF `DT_NEEDED` topological dependency sorting.
+
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use fol_build::BuildCImportProviderKind;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedPkgConfig {
+    pub package: String,
+    pub include_dirs: Vec<PathBuf>,
+    pub defines: Vec<String>,
+    pub lib_dirs: Vec<PathBuf>,
+    pub libs: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PkgConfigError {
+    ToolMissing(String),
+    CommandFailed {
+        package: String,
+        detail: String,
+    },
+    HeaderNotFound {
+        package: String,
+        header: String,
+        searched: Vec<PathBuf>,
+    },
+    AmbiguousLibrary {
+        package: String,
+        candidates: Vec<String>,
+    },
+    NoLibraries {
+        package: String,
+    },
+    LibraryNotFound {
+        package: String,
+        library: String,
+        kind: BuildCImportProviderKind,
+        searched: Vec<PathBuf>,
+    },
+    LoaderFailed {
+        provider: PathBuf,
+        detail: String,
+    },
+    Io {
+        path: PathBuf,
+        detail: String,
+    },
+}
+
+impl std::fmt::Display for PkgConfigError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::ToolMissing(detail) => write!(f, "pkg-config tool unavailable: {detail}"),
+            Self::CommandFailed { package, detail } => {
+                write!(f, "pkg-config failed for '{package}': {detail}")
+            }
+            Self::HeaderNotFound {
+                package,
+                header,
+                searched,
+            } => write!(
+                f,
+                "pkg-config package '{package}' does not contain header '{header}' (searched {} include dir(s))",
+                searched.len()
+            ),
+            Self::AmbiguousLibrary {
+                package,
+                candidates,
+            } => write!(
+                f,
+                "pkg-config package '{package}' exposes multiple libraries ({}); select one with pkg.library(\"name\")",
+                candidates.join(", ")
+            ),
+            Self::NoLibraries { package } => {
+                write!(f, "pkg-config package '{package}' declares no libraries (-l)")
+            }
+            Self::LibraryNotFound {
+                package,
+                library,
+                kind,
+                searched,
+            } => write!(
+                f,
+                "pkg-config package '{package}' library '{library}' ({kind:?}) was not found (searched {} dir(s))",
+                searched.len()
+            ),
+            Self::LoaderFailed { provider, detail } => write!(
+                f,
+                "could not inspect shared library dependencies of '{}': {detail}",
+                provider.display()
+            ),
+            Self::Io { path, detail } => write!(f, "I/O error on '{}': {detail}", path.display()),
+        }
+    }
+}
+
+impl std::error::Error for PkgConfigError {}
+
+pub fn resolve_pkg_config(package: &str) -> Result<ResolvedPkgConfig, PkgConfigError> {
+    let tool = std::env::var_os("PKG_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("pkg-config"));
+    let output = Command::new(&tool)
+        .args(["--cflags", "--libs", package])
+        .output()
+        .map_err(|error| PkgConfigError::ToolMissing(error.to_string()))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        let detail = if stderr.is_empty() {
+            format!("exit status {}", output.status)
+        } else {
+            stderr
+        };
+        return Err(PkgConfigError::CommandFailed {
+            package: package.to_string(),
+            detail,
+        });
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    Ok(parse_pkg_config_flags(package, &stdout))
+}
+
+/// Resolves a pkg-config package, falling back to host compiler library lookup
+/// for standard toolchain libraries (e.g. `m`) that ship without a `.pc` file.
+pub fn resolve_pkg_config_for_compiler(
+    package: &str,
+    compiler: &Path,
+) -> Result<ResolvedPkgConfig, PkgConfigError> {
+    match resolve_pkg_config(package) {
+        Ok(resolved) => Ok(resolved),
+        Err(err) => {
+            let lib_name = package.strip_prefix("lib").unwrap_or(package);
+            let has_shared =
+                compiler_print_file_name(compiler, &format!("lib{lib_name}.so")).is_some();
+            let has_static = !has_shared
+                && compiler_print_file_name(compiler, &format!("lib{lib_name}.a")).is_some();
+            if has_shared || has_static {
+                Ok(ResolvedPkgConfig {
+                    package: package.to_string(),
+                    include_dirs: Vec::new(),
+                    defines: Vec::new(),
+                    lib_dirs: Vec::new(),
+                    libs: vec![lib_name.to_string()],
+                })
+            } else {
+                Err(err)
+            }
+        }
+    }
+}
+
+fn parse_pkg_config_flags(package: &str, flags: &str) -> ResolvedPkgConfig {
+    let words = split_shell_words(flags);
+    let mut include_dirs = Vec::new();
+    let mut defines = Vec::new();
+    let mut lib_dirs = Vec::new();
+    let mut libs = Vec::new();
+
+    let mut i = 0;
+    while i < words.len() {
+        let word = &words[i];
+        if word == "-I" || word == "-isystem" {
+            if let Some(next) = words.get(i + 1) {
+                push_unique_path(&mut include_dirs, PathBuf::from(next));
+                i += 2;
+                continue;
+            }
+        } else if let Some(rest) = word.strip_prefix("-I") {
+            if !rest.is_empty() {
+                push_unique_path(&mut include_dirs, PathBuf::from(rest));
+            }
+        } else if word == "-D" {
+            if let Some(next) = words.get(i + 1) {
+                push_unique_string(&mut defines, next.clone());
+                i += 2;
+                continue;
+            }
+        } else if let Some(rest) = word.strip_prefix("-D") {
+            if !rest.is_empty() {
+                push_unique_string(&mut defines, rest.to_string());
+            }
+        } else if word == "-L" {
+            if let Some(next) = words.get(i + 1) {
+                push_unique_path(&mut lib_dirs, PathBuf::from(next));
+                i += 2;
+                continue;
+            }
+        } else if let Some(rest) = word.strip_prefix("-L") {
+            if !rest.is_empty() {
+                push_unique_path(&mut lib_dirs, PathBuf::from(rest));
+            }
+        } else if word == "-l" {
+            if let Some(next) = words.get(i + 1) {
+                push_unique_string(&mut libs, next.clone());
+                i += 2;
+                continue;
+            }
+        } else if let Some(rest) = word.strip_prefix("-l") {
+            if !rest.is_empty() {
+                push_unique_string(&mut libs, rest.to_string());
+            }
+        }
+        i += 1;
+    }
+
+    ResolvedPkgConfig {
+        package: package.to_string(),
+        include_dirs,
+        defines,
+        lib_dirs,
+        libs,
+    }
+}
+
+impl ResolvedPkgConfig {
+    pub fn resolve_header(
+        &self,
+        rel: &str,
+        compiler: &Path,
+    ) -> Result<(PathBuf, Vec<String>), PkgConfigError> {
+        let mut search_dirs = self.include_dirs.clone();
+        if let Ok(mut host_search) = probe_host_includes(compiler) {
+            for dir in host_search.drain(..) {
+                push_unique_path(&mut search_dirs, dir);
+            }
+        }
+        for dir in &search_dirs {
+            let candidate = dir.join(rel);
+            if candidate.is_file() {
+                let canonical = candidate
+                    .canonicalize()
+                    .map_err(|error| PkgConfigError::Io {
+                        path: candidate,
+                        detail: error.to_string(),
+                    })?;
+                let mut roots: Vec<String> = self
+                    .include_dirs
+                    .iter()
+                    .filter_map(|d| d.canonicalize().ok())
+                    .map(|d| d.to_string_lossy().into_owned())
+                    .collect();
+                if let Ok(canon_dir) = dir.canonicalize() {
+                    let s = canon_dir.to_string_lossy().into_owned();
+                    if !roots.contains(&s) {
+                        roots.push(s);
+                    }
+                }
+                return Ok((canonical, roots));
+            }
+        }
+        Err(PkgConfigError::HeaderNotFound {
+            package: self.package.clone(),
+            header: rel.to_string(),
+            searched: search_dirs,
+        })
+    }
+
+    pub fn resolve_library(
+        &self,
+        explicit_name: Option<&str>,
+        kind: BuildCImportProviderKind,
+        compiler: &Path,
+    ) -> Result<PathBuf, PkgConfigError> {
+        let lib_name = match explicit_name {
+            Some(name) => name
+                .strip_prefix("-l")
+                .unwrap_or(name)
+                .strip_prefix("lib")
+                .unwrap_or(name)
+                .to_string(),
+            None => match self.libs.as_slice() {
+                [] => {
+                    return Err(PkgConfigError::NoLibraries {
+                        package: self.package.clone(),
+                    })
+                }
+                [single] => single.clone(),
+                many => {
+                    let stripped = self.package.strip_prefix("lib").unwrap_or(&self.package);
+                    if let Some(matched) = many
+                        .iter()
+                        .find(|lib| lib.as_str() == self.package || lib.as_str() == stripped)
+                    {
+                        matched.clone()
+                    } else {
+                        return Err(PkgConfigError::AmbiguousLibrary {
+                            package: self.package.clone(),
+                            candidates: many.to_vec(),
+                        });
+                    }
+                }
+            },
+        };
+
+        let ext = match kind {
+            BuildCImportProviderKind::Static => "a",
+            BuildCImportProviderKind::Shared => "so",
+            BuildCImportProviderKind::Object => "o",
+        };
+        let filename = format!("lib{lib_name}.{ext}");
+
+        for dir in &self.lib_dirs {
+            let candidate = dir.join(&filename);
+            if candidate.is_file() {
+                return finalize_library_path(&candidate, kind);
+            }
+        }
+
+        if let Some(found) = compiler_print_file_name(compiler, &filename) {
+            return finalize_library_path(&found, kind);
+        }
+
+        Err(PkgConfigError::LibraryNotFound {
+            package: self.package.clone(),
+            library: lib_name,
+            kind,
+            searched: self.lib_dirs.clone(),
+        })
+    }
+}
+
+fn finalize_library_path(
+    candidate: &Path,
+    kind: BuildCImportProviderKind,
+) -> Result<PathBuf, PkgConfigError> {
+    let canonical = candidate
+        .canonicalize()
+        .map_err(|error| PkgConfigError::Io {
+            path: candidate.to_path_buf(),
+            detail: error.to_string(),
+        })?;
+    if kind == BuildCImportProviderKind::Shared {
+        if let Some(target) = unwrap_linker_script(&canonical) {
+            return target.canonicalize().map_err(|error| PkgConfigError::Io {
+                path: target,
+                detail: error.to_string(),
+            });
+        }
+    }
+    Ok(canonical)
+}
+
+/// Extracts the primary shared object from a GNU ld text script (e.g. glibc `libm.so`).
+fn unwrap_linker_script(path: &Path) -> Option<PathBuf> {
+    let meta = std::fs::metadata(path).ok()?;
+    if meta.len() > 16 * 1024 {
+        return None;
+    }
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.starts_with(b"\x7fELF") {
+        return None;
+    }
+    let text = std::str::from_utf8(&bytes).ok()?;
+    if !text.contains("GROUP") && !text.contains("INPUT") {
+        return None;
+    }
+    let parent = path.parent();
+    for token in text.split(|c: char| c.is_whitespace() || matches!(c, '(' | ')' | ',' | ';')) {
+        if token.is_empty() || token == "GROUP" || token == "INPUT" || token == "AS_NEEDED" {
+            continue;
+        }
+        let candidate = if Path::new(token).is_absolute() {
+            PathBuf::from(token)
+        } else if let Some(dir) = parent {
+            dir.join(token)
+        } else {
+            continue;
+        };
+        if candidate.is_file() {
+            if let Ok(head) = std::fs::read(&candidate) {
+                if head.starts_with(b"\x7fELF") {
+                    return Some(candidate);
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Discover and topologically sort all transitive shared-library dependencies
+/// of `provider` so every dependency follows every parent that needs it.
+pub fn resolve_shared_dependencies(
+    provider: &Path,
+    compiler: &Path,
+) -> Result<Vec<PathBuf>, PkgConfigError> {
+    let provider_canon = provider
+        .canonicalize()
+        .map_err(|error| PkgConfigError::Io {
+            path: provider.to_path_buf(),
+            detail: error.to_string(),
+        })?;
+    let ldd_output = list_dynamic_dependencies(&provider_canon, compiler)?;
+
+    let mut soname_to_path: BTreeMap<String, PathBuf> = BTreeMap::new();
+    let mut ordered_paths: Vec<PathBuf> = Vec::new();
+    let mut seen_paths: BTreeSet<PathBuf> = BTreeSet::new();
+
+    for line in ldd_output.lines() {
+        let trimmed = line.trim();
+        let (soname, raw_path) = if let Some((left, right)) = trimmed.split_once("=>") {
+            let soname = left.trim();
+            let path_part = right.split_whitespace().next().unwrap_or("");
+            if !path_part.starts_with('/') {
+                continue;
+            }
+            (soname.to_string(), PathBuf::from(path_part))
+        } else if trimmed.starts_with('/') {
+            let path_part = trimmed.split_whitespace().next().unwrap_or("");
+            let path = PathBuf::from(path_part);
+            let soname = path
+                .file_name()
+                .map(|n| n.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            (soname, path)
+        } else {
+            continue;
+        };
+
+        if !raw_path.is_file() {
+            continue;
+        }
+        let canon = raw_path.canonicalize().unwrap_or(raw_path.clone());
+        if canon == provider_canon {
+            continue;
+        }
+        if !soname.is_empty() {
+            soname_to_path.insert(soname, canon.clone());
+        }
+        if let Some(base) = raw_path.file_name().and_then(|n| n.to_str()) {
+            soname_to_path.insert(base.to_string(), canon.clone());
+        }
+        if let Some(base) = canon.file_name().and_then(|n| n.to_str()) {
+            soname_to_path.insert(base.to_string(), canon.clone());
+        }
+        if seen_paths.insert(canon.clone()) {
+            ordered_paths.push(canon);
+        }
+    }
+
+    Ok(topo_sort_shared_libraries(&ordered_paths, &soname_to_path))
+}
+
+fn topo_sort_shared_libraries(
+    ordered_paths: &[PathBuf],
+    soname_to_path: &BTreeMap<String, PathBuf>,
+) -> Vec<PathBuf> {
+    let n = ordered_paths.len();
+    if n <= 1 {
+        return ordered_paths.to_vec();
+    }
+
+    let index_of: BTreeMap<&Path, usize> = ordered_paths
+        .iter()
+        .enumerate()
+        .map(|(i, p)| (p.as_path(), i))
+        .collect();
+    let mut adj: Vec<BTreeSet<usize>> = vec![BTreeSet::new(); n];
+    let mut in_degree: Vec<usize> = vec![0; n];
+
+    for (u, lib_path) in ordered_paths.iter().enumerate() {
+        let is_loader = lib_path
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|name| name.starts_with("ld-linux") || name.starts_with("ld-musl"));
+        if is_loader {
+            continue;
+        }
+        let needed = read_elf_dt_needed(lib_path).unwrap_or_default();
+        for soname in needed {
+            if let Some(dep_path) = soname_to_path.get(&soname) {
+                if let Some(&v) = index_of.get(dep_path.as_path()) {
+                    if v != u && adj[u].insert(v) {
+                        in_degree[v] += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    let mut queue: VecDeque<usize> = VecDeque::new();
+    for (i, &deg) in in_degree.iter().enumerate() {
+        if deg == 0 {
+            queue.push_back(i);
+        }
+    }
+
+    let mut result = Vec::with_capacity(n);
+    let mut emitted = vec![false; n];
+    while let Some(u) = queue.pop_front() {
+        if emitted[u] {
+            continue;
+        }
+        emitted[u] = true;
+        result.push(ordered_paths[u].clone());
+        for &v in &adj[u] {
+            in_degree[v] = in_degree[v].saturating_sub(1);
+            if in_degree[v] == 0 {
+                queue.push_back(v);
+            }
+        }
+    }
+    for (i, path) in ordered_paths.iter().enumerate() {
+        if !emitted[i] {
+            result.push(path.clone());
+        }
+    }
+    result
+}
+
+fn list_dynamic_dependencies(provider: &Path, compiler: &Path) -> Result<String, PkgConfigError> {
+    if let Some(loader) = discover_dynamic_linker(compiler) {
+        let output = Command::new(&loader)
+            .arg("--list")
+            .arg(provider)
+            .output()
+            .map_err(|error| PkgConfigError::LoaderFailed {
+                provider: provider.to_path_buf(),
+                detail: error.to_string(),
+            })?;
+        if output.status.success() {
+            return Ok(String::from_utf8_lossy(&output.stdout).into_owned());
+        }
+    }
+    let output = Command::new("ldd")
+        .arg(provider)
+        .output()
+        .map_err(|error| PkgConfigError::LoaderFailed {
+            provider: provider.to_path_buf(),
+            detail: error.to_string(),
+        })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        return Err(PkgConfigError::LoaderFailed {
+            provider: provider.to_path_buf(),
+            detail: if stderr.is_empty() {
+                format!("ldd exited with {}", output.status)
+            } else {
+                stderr
+            },
+        });
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn discover_dynamic_linker(compiler: &Path) -> Option<PathBuf> {
+    if let Some(nix_cc) = std::env::var_os("NIX_CC") {
+        let marker = PathBuf::from(nix_cc).join("nix-support/dynamic-linker");
+        if let Ok(text) = std::fs::read_to_string(&marker) {
+            let loader = PathBuf::from(text.trim());
+            if loader.is_file() {
+                return Some(loader);
+            }
+        }
+    }
+    if let Some(bin_dir) = compiler.parent() {
+        if let Some(prefix) = bin_dir.parent() {
+            let marker = prefix.join("nix-support/dynamic-linker");
+            if let Ok(text) = std::fs::read_to_string(&marker) {
+                let loader = PathBuf::from(text.trim());
+                if loader.is_file() {
+                    return Some(loader);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn compiler_print_file_name(compiler: &Path, filename: &str) -> Option<PathBuf> {
+    let output = Command::new(compiler)
+        .arg(format!("-print-file-name={filename}"))
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let trimmed = String::from_utf8_lossy(&output.stdout).trim().to_string();
+    let path = PathBuf::from(&trimmed);
+    path.is_file().then_some(path)
+}
+
+fn probe_host_includes(compiler: &Path) -> Result<Vec<PathBuf>, PkgConfigError> {
+    let mut search = crate::source::HeaderSearch::default();
+    search
+        .extend_from_compiler(compiler)
+        .map_err(|error| PkgConfigError::ToolMissing(error.to_string()))?;
+    Ok(search
+        .system_include_roots
+        .into_iter()
+        .map(PathBuf::from)
+        .collect())
+}
+
+/// Minimal ELF64 parser extracting `DT_NEEDED` soname strings from `PT_DYNAMIC`.
+fn read_elf_dt_needed(path: &Path) -> Option<Vec<String>> {
+    let bytes = std::fs::read(path).ok()?;
+    if bytes.len() < 64 || &bytes[0..4] != b"\x7fELF" {
+        return None;
+    }
+    let class = bytes[4];
+    let endian = bytes[5];
+    if class != 2 || endian != 1 {
+        return None;
+    }
+    let read_u16 = |off: usize| -> Option<u16> {
+        Some(u16::from_le_bytes(
+            bytes.get(off..off + 2)?.try_into().ok()?,
+        ))
+    };
+    let read_u32 = |off: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(
+            bytes.get(off..off + 4)?.try_into().ok()?,
+        ))
+    };
+    let read_u64 = |off: usize| -> Option<u64> {
+        Some(u64::from_le_bytes(
+            bytes.get(off..off + 8)?.try_into().ok()?,
+        ))
+    };
+
+    let e_phoff = read_u64(32)? as usize;
+    let e_phentsize = read_u16(54)? as usize;
+    let e_phnum = read_u16(56)? as usize;
+    if e_phentsize < 56 {
+        return None;
+    }
+
+    const PT_LOAD: u32 = 1;
+    const PT_DYNAMIC: u32 = 2;
+    const DT_NULL: u64 = 0;
+    const DT_NEEDED: u64 = 1;
+    const DT_STRTAB: u64 = 5;
+
+    let mut loads: Vec<(u64, u64, u64)> = Vec::new();
+    let mut dyn_segment: Option<(usize, usize)> = None;
+
+    for i in 0..e_phnum {
+        let base = e_phoff.checked_add(i.checked_mul(e_phentsize)?)?;
+        let p_type = read_u32(base)?;
+        let p_offset = read_u64(base + 8)?;
+        let p_vaddr = read_u64(base + 16)?;
+        let p_filesz = read_u64(base + 32)?;
+        if p_type == PT_LOAD {
+            loads.push((p_vaddr, p_offset, p_filesz));
+        } else if p_type == PT_DYNAMIC {
+            dyn_segment = Some((p_offset as usize, p_filesz as usize));
+        }
+    }
+
+    let (dyn_off, dyn_sz) = dyn_segment?;
+    let mut strtab_vaddr: Option<u64> = None;
+    let mut needed_offsets: Vec<u64> = Vec::new();
+
+    let mut pos = dyn_off;
+    let end = dyn_off.checked_add(dyn_sz)?;
+    while pos + 16 <= end {
+        let tag = read_u64(pos)?;
+        let val = read_u64(pos + 8)?;
+        if tag == DT_NULL {
+            break;
+        } else if tag == DT_STRTAB {
+            strtab_vaddr = Some(val);
+        } else if tag == DT_NEEDED {
+            needed_offsets.push(val);
+        }
+        pos += 16;
+    }
+
+    let strtab_vaddr = strtab_vaddr?;
+    let strtab_file_off = loads.iter().find_map(|&(vaddr, offset, filesz)| {
+        if strtab_vaddr >= vaddr && strtab_vaddr < vaddr.saturating_add(filesz) {
+            Some((offset + (strtab_vaddr - vaddr)) as usize)
+        } else {
+            None
+        }
+    })?;
+
+    let mut needed = Vec::with_capacity(needed_offsets.len());
+    for rel in needed_offsets {
+        let start = strtab_file_off.checked_add(rel as usize)?;
+        let tail = bytes.get(start..)?;
+        let nul = tail.iter().position(|&b| b == 0)?;
+        if let Ok(name) = std::str::from_utf8(&tail[..nul]) {
+            needed.push(name.to_string());
+        }
+    }
+    Some(needed)
+}
+
+fn split_shell_words(input: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut chars = input.chars().peekable();
+    let mut quote: Option<char> = None;
+
+    while let Some(ch) = chars.next() {
+        match quote {
+            Some(q) if ch == q => quote = None,
+            Some('\'') => current.push(ch),
+            Some('"') if ch == '\\' => {
+                if let Some(next) = chars.next() {
+                    current.push(next);
+                }
+            }
+            Some(_) => current.push(ch),
+            None => match ch {
+                '\'' | '"' => quote = Some(ch),
+                '\\' => {
+                    if let Some(next) = chars.next() {
+                        current.push(next);
+                    }
+                }
+                c if c.is_whitespace() => {
+                    if !current.is_empty() {
+                        words.push(std::mem::take(&mut current));
+                    }
+                }
+                _ => current.push(ch),
+            },
+        }
+    }
+    if !current.is_empty() {
+        words.push(current);
+    }
+    words
+}
+
+fn push_unique_path(list: &mut Vec<PathBuf>, value: PathBuf) {
+    if !list.contains(&value) {
+        list.push(value);
+    }
+}
+
+fn push_unique_string(list: &mut Vec<String>, value: String) {
+    if !list.contains(&value) {
+        list.push(value);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{parse_pkg_config_flags, split_shell_words, unwrap_linker_script};
+    use std::path::PathBuf;
+
+    #[test]
+    fn parses_cflags_and_libs_including_separated_and_quoted_flags() {
+        let parsed = parse_pkg_config_flags(
+            "libzmq",
+            "-I/nix/store/zmq/include -isystem \"/opt/my sdk/include\" -DZMQ_BUILD_DRAFT_API=1 -D FOO -L/nix/store/zmq/lib -lzmq -l sodium",
+        );
+        assert_eq!(
+            parsed.include_dirs,
+            vec![
+                PathBuf::from("/nix/store/zmq/include"),
+                PathBuf::from("/opt/my sdk/include"),
+            ]
+        );
+        assert_eq!(parsed.defines, vec!["ZMQ_BUILD_DRAFT_API=1", "FOO"]);
+        assert_eq!(parsed.lib_dirs, vec![PathBuf::from("/nix/store/zmq/lib")]);
+        assert_eq!(parsed.libs, vec!["zmq", "sodium"]);
+    }
+
+    #[test]
+    fn shell_word_splitter_handles_escapes_and_quotes() {
+        assert_eq!(
+            split_shell_words(r#"-I/a\ b 'single quoted' "double \"quoted\"""#),
+            vec!["-I/a b", "single quoted", "double \"quoted\""]
+        );
+    }
+
+    #[test]
+    fn unwraps_gnu_ld_linker_script_to_real_elf_shared_library() {
+        let dir = fol_testkit::TempFixture::new("fol_ld_script");
+        std::fs::create_dir_all(dir.path()).expect("temp dir");
+        let real_so = dir.path().join("libm.so.6");
+        std::fs::write(&real_so, b"\x7fELF\x02\x01\x01\x00").expect("write elf header");
+        let script = dir.path().join("libm.so");
+        std::fs::write(
+            &script,
+            format!(
+                "/* GNU ld script */\nOUTPUT_FORMAT(elf64-x86-64)\nGROUP ( {} AS_NEEDED ( /nonexistent/libmvec.so.1 ) )\n",
+                real_so.display()
+            ),
+        )
+        .expect("write linker script");
+
+        assert_eq!(unwrap_linker_script(&script), Some(real_so));
+    }
+}

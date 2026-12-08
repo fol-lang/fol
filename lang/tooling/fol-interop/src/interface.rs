@@ -129,7 +129,7 @@ pub fn project_imported_interface(
     }
     // Each domain's provider-side Rust type, so the adapter can re-export a
     // name every crate on the path can spell. See `HandlePointees`.
-    let pointees = shapes
+    let mut pointees: HandlePointees = shapes
         .handle_records
         .iter()
         .filter_map(|(declaration, domain)| {
@@ -137,6 +137,11 @@ pub fn project_imported_interface(
             Some((domain.clone(), record.rust_name().as_str().to_string()))
         })
         .collect();
+    for domain in &shapes.void_handle_domains {
+        pointees
+            .entry(domain.clone())
+            .or_insert_with(|| "core::ffi::c_void".to_string());
+    }
     let type_aliases = record_type_aliases(bundle, &shapes, &types);
     let constants = enum_constants(bundle, &mut types)?;
     Ok((
@@ -591,7 +596,12 @@ fn project_routine(
             // is comes from the header rather than the overlay: the pointee is
             // the same record that domain's own destroy takes.
             _ if annotation.handle_borrows.contains(&name) => {
-                let domain = borrowed_handle_domain(&symbol, &name, parameter.ty(), shapes)?;
+                let explicit = annotation
+                    .handle_borrow_domains
+                    .get(&name)
+                    .map(String::as_str);
+                let domain =
+                    borrowed_handle_domain(&symbol, &name, parameter.ty(), explicit, shapes)?;
                 types.intern(AbiType::OpaqueHandle { name: domain })
             }
             // The out-parameter keeps its pointer layer, because that is what
@@ -1175,10 +1185,15 @@ fn callback_position_for(
         // needs -- it already holds whatever it captured -- so it is hidden.
         record_keeper = keeper_record.is_some() && same_pointee;
         if user_data {
+            let explicit = annotation
+                .handle_borrow_domains
+                .get(keeper_name)
+                .map(String::as_str);
             let domain = borrowed_handle_domain(
                 symbol,
                 keeper_name,
                 function.parameters()[keeper].ty(),
+                explicit,
                 shapes,
             )?;
             context_setter = overlay
@@ -1523,6 +1538,10 @@ fn overlay_claims_parameter(annotation: &fol_abi::RoutineAnnotation, name: &str)
             .owned_buffer
             .as_ref()
             .is_some_and(|use_| use_.length == name || use_.capacity.as_deref() == Some(name))
+        || annotation
+            .written
+            .as_ref()
+            .is_some_and(|use_| use_.parameter == name || use_.length == name)
         || matches!(
             &annotation.error,
             fol_abi::ImportErrorConvention::Status { out_parameter, .. } if out_parameter == name
@@ -1706,28 +1725,40 @@ fn owned_buffer_result(
         }
     }
 
-    let RustTypeKind::Pointer(target) = function.return_type().kind() else {
+    let RustTypeKind::Pointer(target) =
+        resolve_alias(function.return_type(), &shapes.aliases).kind()
+    else {
         return Err(ImportRejection::BufferShapeMismatch {
             symbol: symbol.to_string(),
             parameter: "<result>".to_string(),
             expected: "a pointer",
         });
     };
-    let element = project_type(
-        symbol,
-        target,
-        types,
-        shapes,
-        &fol_abi::PointerContract::default(),
-        true,
-    )?;
-    if !matches!(types.get(element), Some(AbiType::Scalar(_))) {
-        return Err(ImportRejection::BufferShapeMismatch {
-            symbol: symbol.to_string(),
-            parameter: "<result>".to_string(),
-            expected: "a pointer to a sized scalar",
-        });
-    }
+    let element = if matches!(
+        resolve_alias(target, &shapes.aliases).kind(),
+        RustTypeKind::Void
+    ) {
+        types.intern(AbiType::Scalar(fol_abi::AbiScalar::Int(
+            fol_types::IntWidth::U8,
+        )))
+    } else {
+        let projected = project_type(
+            symbol,
+            target,
+            types,
+            shapes,
+            &fol_abi::PointerContract::default(),
+            true,
+        )?;
+        if !matches!(types.get(projected), Some(AbiType::Scalar(_))) {
+            return Err(ImportRejection::BufferShapeMismatch {
+                symbol: symbol.to_string(),
+                parameter: "<result>".to_string(),
+                expected: "a pointer to a sized scalar or void",
+            });
+        }
+        projected
+    };
 
     Ok(Some(OwnedBufferResult {
         type_id: types.intern(AbiType::Pointer {
@@ -2010,22 +2041,33 @@ fn written_positions(
     // writable pointer.
     let element =
         match resolve_alias(function.parameters()[parameter].ty(), &shapes.aliases).kind() {
-            RustTypeKind::Pointer(target) if !target.qualifiers().is_const => project_type(
-                symbol,
-                target,
-                types,
-                shapes,
-                &fol_abi::PointerContract::default(),
-                true,
-            )
-            .ok()
-            .filter(|id| matches!(types.get(*id), Some(AbiType::Scalar(_)))),
+            RustTypeKind::Pointer(target) if !target.qualifiers().is_const => {
+                if matches!(
+                    resolve_alias(target, &shapes.aliases).kind(),
+                    RustTypeKind::Void
+                ) {
+                    Some(types.intern(AbiType::Scalar(fol_abi::AbiScalar::Int(
+                        fol_types::IntWidth::U8,
+                    ))))
+                } else {
+                    project_type(
+                        symbol,
+                        target,
+                        types,
+                        shapes,
+                        &fol_abi::PointerContract::default(),
+                        true,
+                    )
+                    .ok()
+                    .filter(|id| matches!(types.get(*id), Some(AbiType::Scalar(_))))
+                }
+            }
             _ => None,
         }
         .ok_or_else(|| ImportRejection::BufferShapeMismatch {
             symbol: symbol.to_string(),
             parameter: written.parameter.clone(),
-            expected: "a writable pointer to a sized scalar",
+            expected: "a writable pointer to a sized scalar or void",
         })?;
     Ok(BufferPositions {
         parameter,
@@ -2108,6 +2150,7 @@ struct Shapes<'a> {
     /// inside a callback's signature, which is where `lua_CFunction` and
     /// `sqlite3_exec`'s row callback live.
     handle_records: std::collections::HashMap<parc::contract::DeclarationId, String>,
+    void_handle_domains: Vec<String>,
 }
 
 impl Shapes<'_> {
@@ -2160,15 +2203,28 @@ fn borrowed_handle_domain(
     symbol: &str,
     parameter: &str,
     ty: &RustType,
+    explicit_domain: Option<&str>,
     shapes: &Shapes<'_>,
 ) -> Result<String, ImportRejection> {
     if let RustTypeKind::Pointer(pointee) = resolve_alias(ty, &shapes.aliases).kind() {
-        if let RustTypeKind::Named { declaration, .. } =
-            resolve_alias(pointee, &shapes.aliases).kind()
-        {
-            if let Some(domain) = shapes.handle_records.get(declaration) {
-                return Ok(domain.clone());
+        match resolve_alias(pointee, &shapes.aliases).kind() {
+            RustTypeKind::Named { declaration, .. } => {
+                if let Some(domain) = shapes.handle_records.get(declaration) {
+                    if explicit_domain.is_none_or(|wanted| wanted == domain) {
+                        return Ok(domain.clone());
+                    }
+                }
             }
+            RustTypeKind::Void => {
+                if let Some(wanted) = explicit_domain {
+                    if shapes.void_handle_domains.iter().any(|d| d == wanted) {
+                        return Ok(wanted.to_string());
+                    }
+                } else if let [sole] = shapes.void_handle_domains.as_slice() {
+                    return Ok(sole.clone());
+                }
+            }
+            _ => {}
         }
     }
     Err(ImportRejection::UnknownHandleBorrow {
@@ -2182,10 +2238,16 @@ fn borrowed_handle_domain(
 /// slot that is not a handle is simply projected the ordinary way.
 fn pass_null_handle_domain(ty: &RustType, shapes: &Shapes<'_>) -> Option<String> {
     if let RustTypeKind::Pointer(pointee) = resolve_alias(ty, &shapes.aliases).kind() {
-        if let RustTypeKind::Named { declaration, .. } =
-            resolve_alias(pointee, &shapes.aliases).kind()
-        {
-            return shapes.handle_records.get(declaration).cloned();
+        match resolve_alias(pointee, &shapes.aliases).kind() {
+            RustTypeKind::Named { declaration, .. } => {
+                return shapes.handle_records.get(declaration).cloned();
+            }
+            RustTypeKind::Void => {
+                if let [sole] = shapes.void_handle_domains.as_slice() {
+                    return Some(sole.clone());
+                }
+            }
+            _ => {}
         }
     }
     None
@@ -2238,6 +2300,7 @@ fn collect_shapes<'a>(bundle: &'a GenerationBundle, overlay: &AnnotationOverlay)
         enums: std::collections::HashMap::new(),
         in_progress: std::cell::RefCell::new(Vec::new()),
         handle_records: std::collections::HashMap::new(),
+        void_handle_domains: Vec::new(),
     };
     for item in bundle.projection().items() {
         match item {
@@ -2266,7 +2329,9 @@ fn collect_shapes<'a>(bundle: &'a GenerationBundle, overlay: &AnnotationOverlay)
     // which type it is.
     for domain in overlay.handles() {
         if let Some(named) = domain.record.as_deref() {
-            if let Some(declaration) = shapes.record_named(named) {
+            if named == "void" {
+                shapes.void_handle_domains.push(domain.name.clone());
+            } else if let Some(declaration) = shapes.record_named(named) {
                 shapes
                     .handle_records
                     .insert(declaration, domain.name.clone());
@@ -2321,10 +2386,16 @@ fn collect_shapes<'a>(bundle: &'a GenerationBundle, overlay: &AnnotationOverlay)
         if let RustTypeKind::Pointer(inner) = pointee.kind() {
             pointee = resolve_alias(inner, &shapes.aliases);
         }
-        if let RustTypeKind::Named { declaration, .. } = pointee.kind() {
-            shapes
-                .handle_records
-                .insert(*declaration, domain.name.clone());
+        match pointee.kind() {
+            RustTypeKind::Named { declaration, .. } => {
+                shapes
+                    .handle_records
+                    .insert(*declaration, domain.name.clone());
+            }
+            RustTypeKind::Void => {
+                shapes.void_handle_domains.push(domain.name.clone());
+            }
+            _ => {}
         }
     }
     shapes

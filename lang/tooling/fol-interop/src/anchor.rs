@@ -4,6 +4,18 @@ pub(crate) const H7_RAW_CRATE_NAME: &str = "fol_h7_raw";
 pub(crate) const H7_ANCHOR_CRATE_NAME: &str = "fol_h7_anchor";
 pub(crate) const H7_ANCHOR_FUNCTION_NAME: &str = "fol_h7_read_provider";
 
+pub(crate) fn raw_crate_name_for_alias(alias: &str) -> String {
+    let mut name = String::from("fol_h7_raw_");
+    for ch in alias.chars() {
+        if ch.is_ascii_alphanumeric() || ch == '_' {
+            name.push(ch.to_ascii_lowercase());
+        } else {
+            name.push('_');
+        }
+    }
+    name
+}
+
 /// Narrow FOL-owned safe wrapper used by the mandatory H7 link/read smoke.
 ///
 /// It is intentionally not a general C-to-Rust emitter. The raw declaration

@@ -33,21 +33,15 @@ pub(crate) fn scan_complete_header(
 ) -> Result<CompleteSourcePackage, InteropSourceError> {
     let root = canonical_directory(package_root)?;
     let header = canonical_file(header)?;
-    if !header.starts_with(&root) {
-        return Err(InteropSourceError::HeaderOutsidePackage { root, header });
-    }
-    // One rule per root PARC may read from, or a file it opens has no logical
-    // identity and the scan fails with "outside every configured mapping
-    // root". The package always has one; a system include root needs its own,
-    // and did not have it -- so `--system-include-root` was a flag that could
-    // not do the one thing it exists for. `sqlite3.h` includes `<stdarg.h>`,
-    // which is how this surfaced.
-    let mut rules = vec![PathMappingRule::try_new(&root, "package")?];
     let system_roots = search
         .system_include_roots
         .iter()
         .map(|include| canonical_directory(Path::new(include)))
         .collect::<Result<Vec<_>, _>>()?;
+    if !header.starts_with(&root) && !system_roots.iter().any(|sys| header.starts_with(sys)) {
+        return Err(InteropSourceError::HeaderOutsidePackage { root, header });
+    }
+    let mut rules = vec![PathMappingRule::try_new(&root, "package")?];
     for (index, directory) in system_roots.iter().enumerate() {
         // A root inside another -- a Debian gcc searches
         // `/usr/include/x86_64-linux-gnu` and `/usr/include` -- is already

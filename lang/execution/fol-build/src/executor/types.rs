@@ -60,6 +60,9 @@ pub(super) enum ExecValue {
     SystemLibrary {
         request: crate::native::SystemLibraryRequest,
     },
+    PkgConfig {
+        package: String,
+    },
     DependencyModule {
         alias: String,
         query_name: String,

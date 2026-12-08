@@ -141,6 +141,18 @@ impl BuildBodyExecutor {
             }),
             Some(ExecValue::SourceFile {
                 path,
+                provenance: PathHandleProvenance::PkgConfigHeader,
+            }) if field_name == "header" => Ok(SourceFileHandle {
+                relative_path: path,
+            }),
+            Some(ExecValue::SourceFile {
+                path,
+                provenance: PathHandleProvenance::PkgConfigLibrary,
+            }) if field_name == "provider" => Ok(SourceFileHandle {
+                relative_path: path,
+            }),
+            Some(ExecValue::SourceFile {
+                path,
                 provenance: PathHandleProvenance::DependencyFile,
             }) if dependency_file => Ok(SourceFileHandle {
                 relative_path: path,
@@ -151,6 +163,20 @@ impl BuildBodyExecutor {
             }) => Err(self.invalid_config(
                 method,
                 format!("'{field_name}' must be {expected}, not a dependency-file handle"),
+            )),
+            Some(ExecValue::SourceFile {
+                provenance: PathHandleProvenance::PkgConfigHeader,
+                ..
+            }) => Err(self.invalid_config(
+                method,
+                format!("'{field_name}' must be {expected}, not a pkg-config header handle"),
+            )),
+            Some(ExecValue::SourceFile {
+                provenance: PathHandleProvenance::PkgConfigLibrary,
+                ..
+            }) => Err(self.invalid_config(
+                method,
+                format!("'{field_name}' must be {expected}, not a pkg-config library handle"),
             )),
             Some(ExecValue::SourceFile { .. }) => Err(self.invalid_config(
                 method,
@@ -177,6 +203,8 @@ impl BuildBodyExecutor {
                     PathHandleProvenance::DependencyFile => "dependency-file handle",
                     PathHandleProvenance::DependencyDir => "dependency-dir handle",
                     PathHandleProvenance::Source => "source-path handle",
+                    PathHandleProvenance::PkgConfigHeader => "pkg-config header handle",
+                    PathHandleProvenance::PkgConfigLibrary => "pkg-config library handle",
                 };
                 Err(self.invalid_config(
                     method,
@@ -463,13 +491,30 @@ impl BuildBodyExecutor {
                         }
                         "handle" => spec.handle = Some(expect_str()?),
                         "handle_role" => spec.handle_role = Some(expect_str()?),
-                        "handle_borrows" => {
-                            spec.handle_borrows.extend(self.resolve_string_list_node(
-                                method,
-                                &prop.value,
-                                key,
-                            )?);
-                        }
+                        "handle_borrows" => match &prop.value {
+                            AstNode::RecordInit { fields, .. } => {
+                                for pair in fields {
+                                    let domain = self.resolve_string(&pair.value).ok_or_else(|| {
+                                        self.invalid_config(
+                                            method,
+                                            format!(
+                                                "routine '{}' handle_borrows '{}' must map to a handle domain string",
+                                                entry.name, pair.name
+                                            ),
+                                        )
+                                    })?;
+                                    spec.handle_borrows.insert(pair.name.clone());
+                                    spec.handle_borrow_domains.insert(pair.name.clone(), domain);
+                                }
+                            }
+                            _ => {
+                                spec.handle_borrows.extend(self.resolve_string_list_node(
+                                    method,
+                                    &prop.value,
+                                    key,
+                                )?);
+                            }
+                        },
                         "callback" => {
                             spec.callback =
                                 Some(self.resolve_string_or_list_node(method, &prop.value, key)?);
@@ -1089,6 +1134,72 @@ impl BuildBodyExecutor {
                 Ok(Some(result))
             }
 
+            ExecValue::PkgConfig { package } if method == "header" => {
+                let rel = match args {
+                    [arg] => self.resolve_string(arg).ok_or_else(|| {
+                        self.invalid_config(
+                            "pkg_config.header",
+                            "requires one string header path argument",
+                        )
+                    })?,
+                    _ => {
+                        return Err(self.invalid_config(
+                            "pkg_config.header",
+                            "requires one string header path argument",
+                        ))
+                    }
+                };
+                if rel.trim().is_empty()
+                    || rel.starts_with('/')
+                    || rel.starts_with('\\')
+                    || rel.split(['/', '\\']).any(|segment| segment == "..")
+                {
+                    return Err(self.invalid_config(
+                        "pkg_config.header",
+                        format!("requires a relative header path, got '{rel}'"),
+                    ));
+                }
+                Ok(Some(ExecValue::SourceFile {
+                    path: format!("$pkg_config/{package}/header/{rel}"),
+                    provenance: PathHandleProvenance::PkgConfigHeader,
+                }))
+            }
+
+            ExecValue::PkgConfig { package } if method == "library" => {
+                let path = match args {
+                    [] => format!("$pkg_config/{package}/lib"),
+                    [arg] => {
+                        let name = self.resolve_string(arg).ok_or_else(|| {
+                            self.invalid_config(
+                                "pkg_config.library",
+                                "takes zero arguments or one string library name",
+                            )
+                        })?;
+                        if name.trim().is_empty()
+                            || name.contains('/')
+                            || name.contains('\\')
+                            || name.chars().any(char::is_whitespace)
+                        {
+                            return Err(self.invalid_config(
+                                "pkg_config.library",
+                                format!("requires a valid library name, got '{name}'"),
+                            ));
+                        }
+                        format!("$pkg_config/{package}/lib/{name}")
+                    }
+                    _ => {
+                        return Err(self.invalid_config(
+                            "pkg_config.library",
+                            "takes zero arguments or one string library name",
+                        ))
+                    }
+                };
+                Ok(Some(ExecValue::SourceFile {
+                    path,
+                    provenance: PathHandleProvenance::PkgConfigLibrary,
+                }))
+            }
+
             ExecValue::Step { name } | ExecValue::Run { name } | ExecValue::Install { name }
                 if method == "depend_on" =>
             {
@@ -1229,27 +1340,36 @@ impl BuildBodyExecutor {
                 let header = self.resolve_local_c_import_file(method, fields, "header")?;
                 let provider = self.resolve_c_import_provider_file(method, fields)?;
                 let overlay = self.resolve_c_import_overlay(method, fields)?;
-                let provider_kind_field = fields
-                    .iter()
-                    .find(|field| field.name == "provider_kind")
-                    .ok_or_else(|| {
-                        self.invalid_config(method, "missing required string field 'provider_kind'")
-                    })?;
-                let provider_kind =
-                    self.resolve_string(&provider_kind_field.value)
-                        .ok_or_else(|| {
-                            self.invalid_config(method, "'provider_kind' must be a string")
-                        })?;
-                let provider_kind = crate::graph::BuildCImportProviderKind::parse(&provider_kind)
-                    .ok_or_else(|| {
-                    self.invalid_config(
-                        method,
-                        format!(
-                            "'provider_kind' must be one of {}, got '{provider_kind}'",
-                            crate::graph::BuildCImportProviderKind::ACCEPTED.join(", ")
-                        ),
-                    )
-                })?;
+                let provider_kind = match fields.iter().find(|field| field.name == "provider_kind")
+                {
+                    Some(provider_kind_field) => {
+                        let raw =
+                            self.resolve_string(&provider_kind_field.value)
+                                .ok_or_else(|| {
+                                    self.invalid_config(method, "'provider_kind' must be a string")
+                                })?;
+                        crate::graph::BuildCImportProviderKind::parse(&raw).ok_or_else(|| {
+                            self.invalid_config(
+                                method,
+                                format!(
+                                    "'provider_kind' must be one of {}, got '{raw}'",
+                                    crate::graph::BuildCImportProviderKind::ACCEPTED.join(", ")
+                                ),
+                            )
+                        })?
+                    }
+                    None if crate::graph::pkg_config_library_reference(&provider.relative_path)
+                        .is_some() =>
+                    {
+                        crate::graph::BuildCImportProviderKind::Shared
+                    }
+                    None => {
+                        return Err(self.invalid_config(
+                            method,
+                            "missing required string field 'provider_kind'",
+                        ))
+                    }
+                };
                 let target = self.resolve_field_string(fields, "target");
                 if target.is_none() && fields.iter().any(|field| field.name == "target") {
                     return Err(self.invalid_config(
@@ -1269,8 +1389,19 @@ impl BuildBodyExecutor {
                 let provider_dependencies =
                     self.resolve_c_import_strings(method, fields, "provider_dependencies")?;
                 let defines = self.resolve_c_import_strings(method, fields, "defines")?;
-                let system_headers =
-                    self.resolve_optional_c_import_string(method, fields, "system_headers")?;
+                let system_headers = match self.resolve_optional_c_import_string(
+                    method,
+                    fields,
+                    "system_headers",
+                )? {
+                    Some(value) => Some(value),
+                    None if crate::graph::pkg_config_header_reference(&header.relative_path)
+                        .is_some() =>
+                    {
+                        Some("host".to_string())
+                    }
+                    None => None,
+                };
                 self.output.operations.push(BuildEvaluationOperation {
                     origin: None,
                     kind: BuildEvaluationOperationKind::ArtifactAddCImport {

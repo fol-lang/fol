@@ -358,6 +358,8 @@ impl BuildBodyExecutor {
                                 "dependency-generated-output handle"
                             }
                             PathHandleProvenance::DependencyPath => "dependency-path handle",
+                            PathHandleProvenance::PkgConfigHeader => "pkg-config header handle",
+                            PathHandleProvenance::PkgConfigLibrary => "pkg-config library handle",
                         };
                         return Err(BuildEvaluationError::new(
                             BuildEvaluationErrorKind::InvalidInput,
@@ -787,6 +789,34 @@ impl BuildBodyExecutor {
                     path: subpath,
                     provenance: PathHandleProvenance::Source,
                 }))
+            }
+
+            "pkg_config" => {
+                let package = match args {
+                    [arg] => self.resolve_string(arg).ok_or_else(|| {
+                        BuildEvaluationError::new(
+                            BuildEvaluationErrorKind::InvalidInput,
+                            "pkg_config requires one string package name argument".to_string(),
+                        )
+                    })?,
+                    _ => {
+                        return Err(BuildEvaluationError::new(
+                            BuildEvaluationErrorKind::InvalidInput,
+                            "pkg_config requires one string package name argument".to_string(),
+                        ))
+                    }
+                };
+                if package.trim().is_empty()
+                    || package.contains('/')
+                    || package.contains('\\')
+                    || package.chars().any(char::is_whitespace)
+                {
+                    return Err(BuildEvaluationError::new(
+                        BuildEvaluationErrorKind::InvalidInput,
+                        format!("pkg_config requires a valid package name, got '{package}'"),
+                    ));
+                }
+                Ok(Some(ExecValue::PkgConfig { package }))
             }
 
             "dir_from_root" => {

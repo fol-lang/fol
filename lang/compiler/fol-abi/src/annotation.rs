@@ -210,6 +210,7 @@ pub struct RoutineAnnotation {
     pub owned_buffer: Option<OwnedBufferUse>,
     pub pointers: BTreeMap<String, PointerContract>,
     pub handle_borrows: BTreeSet<String>,
+    pub handle_borrow_domains: BTreeMap<String, String>,
     pub pass_null: BTreeSet<String>,
     pub string_result: bool,
     pub releases_kept: Option<String>,
@@ -230,6 +231,7 @@ pub struct RoutineSpec {
     pub handle: Option<String>,
     pub handle_role: Option<String>,
     pub handle_borrows: BTreeSet<String>,
+    pub handle_borrow_domains: BTreeMap<String, String>,
     pub callback: Option<Vec<String>>,
     pub callback_context: Option<String>,
     pub callback_context_slot: Option<String>,
@@ -785,6 +787,14 @@ fn validate_cross_checks(
     buffers: &BTreeMap<String, BufferDomain>,
 ) -> Result<(), AnnotationError> {
     for routine in routines.values() {
+        for domain in routine.handle_borrow_domains.values() {
+            if !handles.contains_key(domain) {
+                return Err(AnnotationError::UndeclaredHandle {
+                    symbol: routine.symbol.clone(),
+                    domain: domain.clone(),
+                });
+            }
+        }
         let Some(use_) = &routine.handle else {
             continue;
         };
@@ -1274,6 +1284,11 @@ fn resolve_routine(
         });
     }
 
+    let mut handle_borrows = spec.handle_borrows;
+    for param in spec.handle_borrow_domains.keys() {
+        handle_borrows.insert(param.clone());
+    }
+
     Ok(RoutineAnnotation {
         symbol: symbol.to_string(),
         fol_name: spec.fol_name.unwrap_or_else(|| symbol.to_string()),
@@ -1285,7 +1300,8 @@ fn resolve_routine(
         strings: spec.strings,
         owned_buffer,
         pointers: spec.pointers,
-        handle_borrows: spec.handle_borrows,
+        handle_borrows,
+        handle_borrow_domains: spec.handle_borrow_domains,
         pass_null: spec.pass_null,
         string_result: spec.string_result,
         releases_kept: spec.releases_kept,
@@ -1465,10 +1481,22 @@ fn render_routine_annotation(routine: &RoutineAnnotation) -> String {
         .collect::<Vec<_>>()
         .join(",");
 
+    let handle_borrow_domains = if routine.handle_borrow_domains.is_empty() {
+        String::new()
+    } else {
+        let pairs = routine
+            .handle_borrow_domains
+            .iter()
+            .map(|(k, v)| format!("{}:{}", quoted(k), quoted(v)))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(",\"handle_borrow_domains\":{{{pairs}}}")
+    };
+
     format!(
         "{{\"buffers\":[{buffers}],\"callback\":{callback},\"callback_table\":{},\
          \"effects\":{{\"allocates\":{},\"hosted\":{}}},\"error\":{error},\"fol_name\":{},\
-         \"handle\":{handle},\"handle_borrows\":[{}],\"owned_buffer\":{owned_buffer},\
+         \"handle\":{handle},\"handle_borrows\":[{}]{handle_borrow_domains},\"owned_buffer\":{owned_buffer},\
          \"pass_null\":[{}],\"pointers\":[{pointers}],\"releases_kept\":{},\
          \"string_result\":{},\"strings\":[{}],\"symbol\":{},\"upcasts\":[{upcasts}],\
          \"written\":{written}}}",

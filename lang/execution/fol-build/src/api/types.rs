@@ -453,6 +453,8 @@ pub enum PathHandleProvenance {
     DependencyDir,
     DependencyGenerated,
     DependencyPath,
+    PkgConfigHeader,
+    PkgConfigLibrary,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

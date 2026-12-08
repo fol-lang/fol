@@ -738,17 +738,37 @@ fn each_provider_failure_says_which_one_it_is() {
         "a non-archive should say what was wrong with it:\n{output}"
     );
 
-    // A shared provider carries its own dependencies, which exact-path
-    // resolution cannot search for. The reported name is one of *those*, so
-    // without the note it reads as though the author's file were missing.
-    let shared = Command::new(&compiler)
-        .args(["-shared", "-fPIC", "-o"])
-        .arg(root.join("native/libdigest.so"))
-        .arg(root.join("native/digest.c"))
-        .status();
+    // A shared provider with an unresolvable DT_NEEDED names that missing
+    // dependency rather than claiming the provider file itself is missing.
+    let ghost_c = root.join("native/ghost_dep.c");
+    let ghost_so = root.join("native/libghost_dep.so");
+    std::fs::write(&ghost_c, "int ghost_marker(void) { return 1; }\n")
+        .expect("ghost C source writable");
+    let ghost_built = Command::new(&compiler)
+        .args(["-shared", "-fPIC", "-Wl,-soname,libghost_dep.so", "-o"])
+        .arg(&ghost_so)
+        .arg(&ghost_c)
+        .status()
+        .is_ok_and(|status| status.success());
+    let shared = if ghost_built {
+        let status = Command::new(&compiler)
+            .args(["-shared", "-fPIC", "-Wl,--no-as-needed", "-o"])
+            .arg(root.join("native/libdigest.so"))
+            .arg(root.join("native/digest.c"))
+            .arg(format!("-L{}", root.join("native").display()))
+            .arg("-lghost_dep")
+            .status();
+        let _ = std::fs::remove_file(&ghost_so);
+        status
+    } else {
+        Err(std::io::Error::other("ghost shared library skipped"))
+    };
     if shared.is_ok_and(|status| status.success()) {
         let (ok, output) = bind_with("native/libdigest.so", "shared");
-        assert!(!ok, "a shared provider cannot certify yet:\n{output}");
+        assert!(
+            !ok,
+            "a shared provider with a missing dependency should fail:\n{output}"
+        );
         assert!(
             output.contains("is a dependency of the provider you supplied"),
             "the real cause should be named, not just the missing name:\n{output}"
