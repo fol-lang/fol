@@ -436,6 +436,10 @@ pub(crate) fn package_directory_target(command: &cli::CodeCommand) -> Option<std
         CodeSubcommand::Build(command) => command.target.input.as_deref(),
         CodeSubcommand::Run(command) => command.target.input.as_deref(),
         CodeSubcommand::Check(command) => command.target.input.as_deref(),
+        CodeSubcommand::Emit(command) => match &command.command {
+            EmitSubcommand::Rust(emit) => emit.target.input.as_deref(),
+            EmitSubcommand::Lowered(emit) => emit.target.input.as_deref(),
+        },
         _ => None,
     }?;
     let path = std::path::PathBuf::from(input);

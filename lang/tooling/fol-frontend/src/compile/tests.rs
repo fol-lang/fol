@@ -790,6 +790,59 @@ fn emit_rust_materializes_generated_crates_for_workspace_members() {
 }
 
 #[test]
+fn emit_rust_follows_build_fol_artifact_roots_when_tests_exist() {
+    let root = fol_testkit::TempFixture::new("fol_frontend_emit_rust_build_fol");
+    let app = root.join("app");
+    fs::create_dir_all(app.join("src")).unwrap();
+    fs::create_dir_all(app.join("test")).unwrap();
+    fs::write(
+        app.join("build.fol"),
+        concat!(
+            "pro[] build(): non = {\n",
+            "    var build = .build();\n",
+            "    build.meta({ name = \"app\", version = \"0.1.0\" });\n",
+            "    var graph = build.graph();\n",
+            "    var exe = graph.add_exe({ name = \"app\", root = \"src/main.fol\", fol_model = \"memo\" });\n",
+            "    graph.install(exe);\n",
+            "    var tests = graph.add_test({ name = \"app-test\", root = \"test/main.fol\", fol_model = \"memo\" });\n",
+            "    return;\n",
+            "};\n",
+        ),
+    )
+    .unwrap();
+    fs::write(
+        app.join("src/main.fol"),
+        "fun[] main(): int = {\n    return 0;\n};\n",
+    )
+    .unwrap();
+    fs::write(
+        app.join("test/main.fol"),
+        "fun[] main(): int = {\n    return 1;\n};\n",
+    )
+    .unwrap();
+
+    let workspace = FrontendWorkspace {
+        root: WorkspaceRoot::new(root.to_path_buf()),
+        members: vec![PackageRoot::new(app)],
+        std_root_override: None,
+        package_store_root_override: None,
+        build_root: root.join(".fol/build"),
+        cache_root: root.join(".fol/cache"),
+        git_cache_root: root.join(".fol/cache/git"),
+        install_prefix: root.join(".fol/install"),
+    };
+
+    let result =
+        emit_rust(&workspace).expect("emit rust should isolate src/main.fol via build.fol");
+    assert_eq!(result.command, "emit rust");
+    assert_eq!(result.artifacts.len(), 2);
+    assert_eq!(result.artifacts[1].kind, FrontendArtifactKind::EmittedRust);
+    assert!(result.artifacts[1].path.as_ref().unwrap().is_dir());
+
+    fs::remove_dir_all(root).ok();
+}
+
+#[test]
 fn emit_lowered_materializes_rendered_workspace_snapshots() {
     let root = fol_testkit::TempFixture::new("fol_frontend_emit_lowered");
     let app = root.join("app");

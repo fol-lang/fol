@@ -156,6 +156,34 @@ fn load_member_build_mode(
     })
 }
 
+pub(crate) fn resolve_workspace_build_selections(
+    workspace: &FrontendWorkspace,
+    config: &crate::FrontendConfig,
+    profile: FrontendProfile,
+) -> FrontendResult<Vec<crate::compile::FrontendArtifactExecutionSelection>> {
+    let effective_config = execution_config_for_profile(config, profile);
+    let requested_step = config
+        .build_step_override
+        .as_deref()
+        .unwrap_or(FrontendBuildStep::Build.as_str());
+    let Ok(route) = plan_workspace_build_route(workspace, requested_step) else {
+        return Ok(Vec::new());
+    };
+    let member_plans = route
+        .members
+        .iter()
+        .map(|member| plan_member_execution(workspace, member, &effective_config))
+        .collect::<FrontendResult<Vec<_>>>()?;
+    if !member_plans
+        .iter()
+        .any(|plan| plan.steps.iter().any(|step| step.name == requested_step))
+    {
+        return Ok(Vec::new());
+    }
+    let resolved = resolve_requested_step_execution(requested_step, &member_plans)?;
+    Ok(resolved.selections)
+}
+
 pub fn execute_workspace_build_route(
     workspace: &FrontendWorkspace,
     config: &crate::FrontendConfig,
