@@ -256,39 +256,6 @@ pub(crate) fn scan_complete_header_with_loaders(
                     reasons: scan_reasons(report.package()),
                 });
             }
-            let reachable = report
-                .package()
-                .retain(&selection_of(&reachability_roots)?)
-                .map_err(|error| selection_problem(error.to_string()))?;
-            for declaration in reachable.declarations() {
-                match &declaration.kind {
-                    SourceDeclarationKind::Record(record) => {
-                        let is_handle = declaration
-                            .name
-                            .as_ref()
-                            .is_some_and(|name| opaque_handles.contains(&name.normalized));
-                        if record.completeness != RecordCompleteness::Complete
-                            || is_handle
-                            || !declaration.support.is_supported()
-                            || roots.contains(&declaration.id)
-                        {
-                            continue;
-                        }
-                        roots.push(declaration.id);
-                    }
-                    SourceDeclarationKind::Enum(_) => {
-                        if declaration.support.is_supported() && !roots.contains(&declaration.id) {
-                            roots.push(declaration.id);
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            // A record whose fields are read through a handle is asked for by
-            // name: it is reached only through a pointer, if at all -- a face's
-            // glyph slot hangs off the face -- so no routine's closure grants
-            // its definition. The name may be the tag or a typedef of it --
-            // `FT_Outline`, or a handle's own pointer typedef.
             let package = report.package();
             for name in readable_records {
                 let Some(record_id) = readable_record(package, name) else {
@@ -302,9 +269,57 @@ pub(crate) fn scan_complete_header_with_loaders(
                 };
                 if record.completeness == RecordCompleteness::Complete
                     && declaration.support.is_supported()
-                    && !roots.contains(&declaration.id)
                 {
-                    roots.push(declaration.id);
+                    if !roots.contains(&declaration.id) {
+                        roots.push(declaration.id);
+                    }
+                    if !reachability_roots.contains(&declaration.id) {
+                        reachability_roots.push(declaration.id);
+                    }
+                }
+            }
+            for _ in 0..2 {
+                let reachable = report
+                    .package()
+                    .retain(&selection_of(&reachability_roots)?)
+                    .map_err(|error| selection_problem(error.to_string()))?;
+                let mut added = false;
+                for declaration in reachable.declarations() {
+                    match &declaration.kind {
+                        SourceDeclarationKind::Record(record) => {
+                            let is_handle = declaration
+                                .name
+                                .as_ref()
+                                .is_some_and(|name| opaque_handles.contains(&name.normalized));
+                            if record.completeness != RecordCompleteness::Complete
+                                || is_handle
+                                || !declaration.support.is_supported()
+                                || roots.contains(&declaration.id)
+                            {
+                                continue;
+                            }
+                            roots.push(declaration.id);
+                            if !reachability_roots.contains(&declaration.id) {
+                                reachability_roots.push(declaration.id);
+                            }
+                            added = true;
+                        }
+                        SourceDeclarationKind::Enum(_) => {
+                            if declaration.support.is_supported()
+                                && !roots.contains(&declaration.id)
+                            {
+                                roots.push(declaration.id);
+                                if !reachability_roots.contains(&declaration.id) {
+                                    reachability_roots.push(declaration.id);
+                                }
+                                added = true;
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                if !added {
+                    break;
                 }
             }
             // Every typedef naming a selected record joins too, spelled by a

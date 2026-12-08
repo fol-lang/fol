@@ -626,7 +626,7 @@ const SHAPES: &[Shape] = &[
         header: "typedef int32_t (*F)(int32_t v, void *c); struct T { F f; }; \
                  int32_t probe(const struct T *t, void *c);",
         defs: "int32_t probe(const struct T *t, void *c){ return t->f(1, c); }" },
-    Shape { name: "handle_fields_without_a_record", verdict: Verdict::Refused("missing required key 'record'"),
+    Shape { name: "handle_fields_without_a_record", verdict: Verdict::Binds,
         overlay: "[handle.T]\ndestroy = \"probe_free\"\nfields = [\"v\"]\n\n\
                   [routine.probe_free]\nerror = \"infallible\"\nhandle = \"T\"\n\
                   handle_role = \"consumes\"\n\n\
@@ -1150,6 +1150,7 @@ const FAMILIES: &[(&str, &[&str])] = &[
             "handle_borrowed_second_domain",
             "handle_two_borrows",
             "handle_callback_returns_handle",
+            "handle_fields_without_a_record",
         ],
     ),
     (

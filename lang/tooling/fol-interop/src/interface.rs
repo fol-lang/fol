@@ -150,6 +150,26 @@ pub(crate) fn project_imported_interface_with_loaders(
                 Err(rejection) => rejections.push(rejection),
             }
         }
+        for field in &domain.string_fields {
+            match string_field_getter(domain, field, &routines, &mut types, &shapes, source) {
+                Ok(getter) => routines.push(getter),
+                Err(rejection) => rejections.push(rejection),
+            }
+        }
+        for field in &domain.byte_fields {
+            match byte_field_getter(domain, field, &routines, &mut types, &shapes, source) {
+                Ok(getter) => routines.push(getter),
+                Err(rejection) => rejections.push(rejection),
+            }
+        }
+        for field in &domain.array_fields {
+            match array_field_getter(
+                domain, field, &routines, &mut types, &shapes, overlay, source,
+            ) {
+                Ok(getter) => routines.push(getter),
+                Err(rejection) => rejections.push(rejection),
+            }
+        }
     }
     routines.sort_by(|left, right| left.symbol.cmp(&right.symbol));
     if !rejections.is_empty() {
@@ -376,6 +396,9 @@ fn field_getter(
         strings: std::collections::BTreeSet::new(),
         string_lists: Vec::new(),
         loader: None,
+        nullable_result: false,
+        borrowed_array_length: None,
+        out_string: false,
         handle_borrows,
         pass_null: std::collections::BTreeSet::new(),
         owned_buffer: None,
@@ -389,6 +412,7 @@ fn field_getter(
         field_read: Some(fol_abi::FieldRead {
             field: member.rust_name().as_str().to_string(),
             by_address,
+            kind: fol_abi::FieldReadKind::ScalarOrHandle,
         }),
         origin: origin_of(record.occurrences(), source),
     })
@@ -524,10 +548,12 @@ fn project_routine(
     // that frees it. Resolved before the ordinary projection because a bare
     // pointer result has no ownership and would be refused.
     let owned = owned_buffer_result(&symbol, function, annotation, overlay, types, shapes)?;
+    let borrowed_array = borrowed_array_result(&symbol, function, annotation, types, shapes)?;
 
     let result = match handle_positions.result {
         Some(domain) => types.intern(AbiType::OpaqueHandle { name: domain }),
         None if owned.is_some() => owned.as_ref().expect("checked").type_id,
+        None if borrowed_array.is_some() => borrowed_array.expect("checked"),
         // Declared text. Checked against the header rather than believed: the
         // overlay saying "string" about something that is not a pointer to
         // characters would have the adapter read a NUL terminator off an
@@ -733,6 +759,14 @@ fn project_routine(
             // A declared C string. Checked here rather than projected as an
             // ordinary pointer, because a pointer is what the projection would
             // produce and a pointer is what FOL cannot surface.
+            _ if annotation.out_string
+                && matches!(
+                    &annotation.error,
+                    fol_abi::ImportErrorConvention::Status { out_parameter, .. } if out_parameter == &name
+                ) =>
+            {
+                out_string_parameter(&symbol, &name, parameter.ty(), shapes, types)?
+            }
             _ if annotation.strings.contains(&name) => {
                 string_parameter(&symbol, &name, parameter.ty(), shapes, types)?
             }
@@ -744,6 +778,17 @@ fn project_routine(
                 shapes,
                 types,
             )?,
+            _ if annotation.slices.contains(&name) => raw_slice_parameter(
+                &symbol,
+                &name,
+                parameter.ty(),
+                annotation.pointers.get(&name).unwrap_or(&default_contract),
+                shapes,
+                types,
+            )?,
+            _ if annotation.offset_ptrs.contains(&name) => {
+                offset_pointer_parameter(&symbol, &name, parameter.ty(), shapes, types)?
+            }
             _ if string_lists.iter().any(|sl| sl.parameter == index) => {
                 string_lists
                     .iter()
@@ -825,6 +870,7 @@ fn project_routine(
 
     verify_status_mapping(annotation, &parameters, result, types)?;
     verify_effects(annotation, model)?;
+    verify_nullable_result(annotation, &parameters, result, types)?;
 
     // What a record keeps is released through a record: the named parameter
     // must be one this routine is lent, by address.
@@ -885,6 +931,9 @@ fn project_routine(
         strings: annotation.strings.clone(),
         string_lists: annotation.string_lists.clone(),
         loader: annotation.loader.clone(),
+        nullable_result: annotation.nullable_result,
+        borrowed_array_length: annotation.borrowed_array_length.clone(),
+        out_string: annotation.out_string,
         owned_buffer: annotation.owned_buffer.clone(),
         owned_destroy: annotation
             .owned_buffer
@@ -1579,6 +1628,9 @@ fn overlay_claims_parameter(annotation: &fol_abi::RoutineAnnotation, name: &str)
         || annotation.pass_null.contains(name)
         || annotation.strings.contains(name)
         || annotation.bytes.contains(name)
+        || annotation.slices.contains(name)
+        || annotation.offset_ptrs.contains(name)
+        || annotation.borrowed_array_length.as_deref() == Some(name)
         || annotation
             .string_lists
             .iter()
@@ -2078,11 +2130,14 @@ fn buffer_positions(
             &fol_abi::PointerContract::default(),
             true,
         )?;
-        if !matches!(types.get(projected), Some(AbiType::Scalar(_))) {
+        if !matches!(
+            types.get(projected),
+            Some(AbiType::Scalar(_) | AbiType::Record { .. })
+        ) {
             return Err(ImportRejection::BufferShapeMismatch {
                 symbol: symbol.to_string(),
                 parameter: use_.parameter.clone(),
-                expected: "a pointer to a sized scalar or void",
+                expected: "a pointer to a sized scalar, record, or void",
             });
         }
         projected
@@ -3209,6 +3264,9 @@ pub fn attach_dynamic_loader_routines(interface: &mut ImportedInterface) {
             strings: std::iter::once("path".to_string()).collect(),
             string_lists: Vec::new(),
             loader: None,
+            nullable_result: false,
+            borrowed_array_length: None,
+            out_string: false,
             handle_borrows: Default::default(),
             pass_null: Default::default(),
             owned_buffer: None,
@@ -3241,6 +3299,9 @@ pub fn attach_dynamic_loader_routines(interface: &mut ImportedInterface) {
             strings: Default::default(),
             string_lists: Vec::new(),
             loader: None,
+            nullable_result: false,
+            borrowed_array_length: None,
+            out_string: false,
             handle_borrows: Default::default(),
             pass_null: Default::default(),
             owned_buffer: None,
@@ -3273,6 +3334,9 @@ pub fn attach_dynamic_loader_routines(interface: &mut ImportedInterface) {
             strings: Default::default(),
             string_lists: Vec::new(),
             loader: None,
+            nullable_result: false,
+            borrowed_array_length: None,
+            out_string: false,
             handle_borrows: Default::default(),
             pass_null: Default::default(),
             owned_buffer: None,
@@ -3603,11 +3667,14 @@ fn project_loader_routine(
     let owned = loader_owned_buffer_result(
         &symbol, decl, annotation, overlay, target, ctx, types, shapes,
     )?;
+    let borrowed_array =
+        loader_borrowed_array_result(&symbol, decl, annotation, target, ctx, types, shapes)?;
 
     let result_is_function_pointer = c_is_function_pointer(&decl.return_type, ctx);
     let result = match handle_positions.result {
         Some(domain) => types.intern(AbiType::OpaqueHandle { name: domain }),
         None if owned.is_some() => owned.as_ref().expect("checked").type_id,
+        None if borrowed_array.is_some() => borrowed_array.expect("checked"),
         None if annotation.string_result => {
             loader_copied_string_result(&symbol, &decl.return_type, target, ctx, types, shapes)?
         }
@@ -3730,6 +3797,22 @@ fn project_loader_routine(
                     loader_pass_null_handle_domain(&parameter.ty, ctx, shapes).expect("checked");
                 types.intern(AbiType::OpaqueHandle { name: domain })
             }
+            _ if annotation.out_string
+                && matches!(
+                    &annotation.error,
+                    fol_abi::ImportErrorConvention::Status { out_parameter, .. } if out_parameter == &name
+                ) =>
+            {
+                loader_out_string_parameter(
+                    &symbol,
+                    &name,
+                    &parameter.ty,
+                    target,
+                    ctx,
+                    shapes,
+                    types,
+                )?
+            }
             _ if annotation.strings.contains(&name) => {
                 loader_string_parameter(&symbol, &name, &parameter.ty, target, ctx, shapes, types)?
             }
@@ -3743,6 +3826,19 @@ fn project_loader_routine(
                 shapes,
                 types,
             )?,
+            _ if annotation.slices.contains(&name) => loader_raw_slice_parameter(
+                &symbol,
+                &name,
+                &parameter.ty,
+                contract,
+                target,
+                ctx,
+                shapes,
+                types,
+            )?,
+            _ if annotation.offset_ptrs.contains(&name) => {
+                loader_offset_pointer_parameter(&symbol, &name, &parameter.ty, ctx, types)?
+            }
             _ if string_lists.iter().any(|sl| sl.parameter == index) => {
                 string_lists
                     .iter()
@@ -3771,6 +3867,7 @@ fn project_loader_routine(
 
     verify_status_mapping(annotation, &parameters, result, types)?;
     verify_effects(annotation, model)?;
+    verify_nullable_result(annotation, &parameters, result, types)?;
 
     Ok(ImportedRoutine {
         symbol,
@@ -3799,6 +3896,9 @@ fn project_loader_routine(
         strings: annotation.strings.clone(),
         string_lists: annotation.string_lists.clone(),
         loader: annotation.loader.clone(),
+        nullable_result: annotation.nullable_result,
+        borrowed_array_length: annotation.borrowed_array_length.clone(),
+        out_string: annotation.out_string,
         owned_buffer: annotation.owned_buffer.clone(),
         owned_destroy: annotation
             .owned_buffer
@@ -4243,11 +4343,14 @@ fn loader_buffer_positions(
             &fol_abi::PointerContract::default(),
             true,
         )?;
-        if !matches!(types.get(projected), Some(AbiType::Scalar(_))) {
+        if !matches!(
+            types.get(projected),
+            Some(AbiType::Scalar(_) | AbiType::Record { .. })
+        ) {
             return Err(ImportRejection::BufferShapeMismatch {
                 symbol: symbol.to_string(),
                 parameter: use_.parameter.clone(),
-                expected: "a pointer to a sized scalar or void",
+                expected: "a pointer to a sized scalar, record, or void",
             });
         }
         projected
@@ -4830,4 +4933,887 @@ fn render_parc_c_type(
         }
         _ => "core::ffi::c_void".to_string(),
     }
+}
+
+fn verify_nullable_result(
+    annotation: &fol_abi::RoutineAnnotation,
+    parameters: &[AbiParameter],
+    result: AbiTypeId,
+    types: &AbiTypeTable,
+) -> Result<(), ImportRejection> {
+    if !annotation.nullable_result {
+        return Ok(());
+    }
+    let success_type = match &annotation.error {
+        fol_abi::ImportErrorConvention::Infallible => types.get(result),
+        fol_abi::ImportErrorConvention::Status { out_parameter, .. } => parameters
+            .iter()
+            .find(|p| p.name == *out_parameter)
+            .and_then(|p| match types.get(p.type_id) {
+                Some(AbiType::Pointer { target, .. }) => types.get(*target),
+                _ => None,
+            }),
+    };
+    if !matches!(success_type, Some(AbiType::OpaqueHandle { .. })) {
+        return Err(ImportRejection::UnsupportedDeclaration {
+            symbol: annotation.symbol.clone(),
+            detail: "'nullable_result = true' requires a routine that produces an opaque handle"
+                .to_string(),
+        });
+    }
+    Ok(())
+}
+
+fn raw_slice_parameter(
+    symbol: &str,
+    name: &str,
+    ty: &RustType,
+    contract: &fol_abi::PointerContract,
+    shapes: &Shapes<'_>,
+    types: &mut AbiTypeTable,
+) -> Result<AbiTypeId, ImportRejection> {
+    let ty = resolve_alias(ty, &shapes.aliases);
+    let RustTypeKind::Pointer(target) = ty.kind() else {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: name.to_string(),
+            expected: "a pointer to a scalar or record",
+        });
+    };
+    let element = project_type(
+        symbol,
+        target,
+        types,
+        shapes,
+        &fol_abi::PointerContract::default(),
+        true,
+    )?;
+    if !matches!(
+        types.get(element),
+        Some(AbiType::Scalar(_) | AbiType::Record { .. })
+    ) {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: name.to_string(),
+            expected: "a pointer to a scalar or complete record",
+        });
+    }
+    let mutability = match contract.direction {
+        Some(AbiDirection::In) => AbiMutability::Const,
+        Some(AbiDirection::Out | AbiDirection::InOut) if !target.qualifiers().is_const => {
+            AbiMutability::Mutable
+        }
+        _ if target.qualifiers().is_const => AbiMutability::Const,
+        _ => AbiMutability::Mutable,
+    };
+    Ok(types.intern(AbiType::RawSlice {
+        element,
+        mutability,
+    }))
+}
+
+fn offset_pointer_parameter(
+    symbol: &str,
+    name: &str,
+    ty: &RustType,
+    shapes: &Shapes<'_>,
+    types: &mut AbiTypeTable,
+) -> Result<AbiTypeId, ImportRejection> {
+    let ty = resolve_alias(ty, &shapes.aliases);
+    let is_void_ptr = matches!(
+        ty.kind(),
+        RustTypeKind::Pointer(target)
+            if matches!(resolve_alias(target, &shapes.aliases).kind(), RustTypeKind::Void)
+    );
+    if !is_void_ptr {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: name.to_string(),
+            expected: "a `const void *` or `void *` offset pointer",
+        });
+    }
+    Ok(types.intern(AbiType::OffsetPointer))
+}
+
+fn out_string_parameter(
+    symbol: &str,
+    name: &str,
+    ty: &RustType,
+    shapes: &Shapes<'_>,
+    types: &mut AbiTypeTable,
+) -> Result<AbiTypeId, ImportRejection> {
+    let ty = resolve_alias(ty, &shapes.aliases);
+    let RustTypeKind::Pointer(inner) = ty.kind() else {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: name.to_string(),
+            expected: "a writable pointer to a C string pointer (`char **` or `unsigned char **`)",
+        });
+    };
+    if inner.qualifiers().is_const {
+        return Err(ImportRejection::UnwritableOutParameter {
+            symbol: symbol.to_string(),
+            parameter: name.to_string(),
+        });
+    }
+    let RustTypeKind::Pointer(ch) = resolve_alias(inner, &shapes.aliases).kind() else {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: name.to_string(),
+            expected: "a pointer to a C string pointer (`char **` or `unsigned char **`)",
+        });
+    };
+    let element = project_type(
+        symbol,
+        ch,
+        types,
+        shapes,
+        &fol_abi::PointerContract::default(),
+        true,
+    )?;
+    let byte_sized = matches!(
+        types.get(element),
+        Some(AbiType::Scalar(fol_abi::AbiScalar::Int(width))) if width.bits() == Some(8)
+    );
+    if !byte_sized {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: name.to_string(),
+            expected: "a pointer to a pointer to an 8-bit character",
+        });
+    }
+    let copied = types.intern(AbiType::CopiedString);
+    Ok(types.intern(AbiType::Pointer {
+        target: copied,
+        mutability: AbiMutability::Mutable,
+        nullability: AbiNullability::NonNull,
+        ownership: AbiOwnership::Borrowed,
+        escape: AbiEscape::CallScoped,
+        destructor: None,
+    }))
+}
+
+fn borrowed_array_result(
+    symbol: &str,
+    function: &RustFunction,
+    annotation: &fol_abi::RoutineAnnotation,
+    types: &mut AbiTypeTable,
+    shapes: &Shapes<'_>,
+) -> Result<Option<AbiTypeId>, ImportRejection> {
+    let Some(len_name) = annotation.borrowed_array_length.as_deref() else {
+        return Ok(None);
+    };
+    let Some(index) = function.parameters().iter().enumerate().position(|(i, p)| {
+        p.source_name()
+            .map(|n| n.original == len_name)
+            .unwrap_or_else(|| format!("arg{i}") == len_name)
+    }) else {
+        return Err(ImportRejection::UnknownBufferParameter {
+            symbol: symbol.to_string(),
+            parameter: len_name.to_string(),
+            role: "borrowed array length",
+        });
+    };
+    let RustTypeKind::Pointer(len_target) =
+        resolve_alias(function.parameters()[index].ty(), &shapes.aliases).kind()
+    else {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: len_name.to_string(),
+            expected: "a writable pointer to an integer",
+        });
+    };
+    if len_target.qualifiers().is_const {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: len_name.to_string(),
+            expected: "a writable pointer to an integer",
+        });
+    }
+    let len_ty = project_type(
+        symbol,
+        len_target,
+        types,
+        shapes,
+        &fol_abi::PointerContract::default(),
+        true,
+    )?;
+    if !matches!(
+        types.get(len_ty),
+        Some(AbiType::Scalar(fol_abi::AbiScalar::Int(_)))
+    ) {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: len_name.to_string(),
+            expected: "a writable pointer to an integer",
+        });
+    }
+    let RustTypeKind::Pointer(target) =
+        resolve_alias(function.return_type(), &shapes.aliases).kind()
+    else {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: "<result>".to_string(),
+            expected: "a pointer to a scalar or record",
+        });
+    };
+    let element = if matches!(
+        resolve_alias(target, &shapes.aliases).kind(),
+        RustTypeKind::Void
+    ) {
+        types.intern(AbiType::Scalar(fol_abi::AbiScalar::Int(
+            fol_types::IntWidth::U8,
+        )))
+    } else {
+        let projected = project_type(
+            symbol,
+            target,
+            types,
+            shapes,
+            &fol_abi::PointerContract::default(),
+            true,
+        )?;
+        if !matches!(
+            types.get(projected),
+            Some(AbiType::Scalar(_) | AbiType::Record { .. })
+        ) {
+            return Err(ImportRejection::BufferShapeMismatch {
+                symbol: symbol.to_string(),
+                parameter: "<result>".to_string(),
+                expected: "a pointer to a scalar, complete record, or void",
+            });
+        }
+        projected
+    };
+    Ok(Some(types.intern(AbiType::CopiedSlice { element })))
+}
+
+fn lookup_handle_field<'a>(
+    domain: &fol_abi::HandleDomain,
+    field: &str,
+    symbol: &str,
+    routines: &[ImportedRoutine],
+    shapes: &Shapes<'a>,
+) -> Result<(&'a gerc::RustRecord, &'a gerc::RustField), ImportRejection> {
+    let reject = |detail: String| ImportRejection::UnsupportedDeclaration {
+        symbol: symbol.to_string(),
+        detail,
+    };
+    if routines
+        .iter()
+        .any(|routine| routine.symbol == symbol || routine.fol_name == symbol)
+    {
+        return Err(reject(format!(
+            "the getter for '{}' field '{field}' is named like a routine the overlay already binds",
+            domain.name
+        )));
+    }
+    let record = shapes
+        .handle_records
+        .iter()
+        .find(|(_, name)| *name == &domain.name)
+        .and_then(|(declaration, _)| shapes.records.get(declaration))
+        .copied()
+        .ok_or_else(|| {
+            reject(format!(
+                "handle domain '{}' has no record to read '{field}' from",
+                domain.name
+            ))
+        })?;
+    if record.kind() != gerc::RustRecordKind::Struct {
+        return Err(reject(format!(
+            "'{}' is not a complete struct, so '{field}' cannot be read through a '{}' handle",
+            record.rust_name().as_str(),
+            domain.name
+        )));
+    }
+    let member = record
+        .fields()
+        .iter()
+        .find(|member| {
+            member
+                .source_name()
+                .is_some_and(|name| name.original == field)
+        })
+        .ok_or_else(|| {
+            reject(format!(
+                "'{}' has no field '{field}'",
+                record.rust_name().as_str()
+            ))
+        })?;
+    Ok((record, member))
+}
+
+fn string_field_getter(
+    domain: &fol_abi::HandleDomain,
+    field: &str,
+    routines: &[ImportedRoutine],
+    types: &mut AbiTypeTable,
+    shapes: &Shapes<'_>,
+    source: &CompleteSourcePackage,
+) -> Result<ImportedRoutine, ImportRejection> {
+    let symbol = format!("{}_{field}", domain.name);
+    let (record, member) = lookup_handle_field(domain, field, &symbol, routines, shapes)?;
+    let RustTypeKind::Pointer(target) = resolve_alias(member.ty(), &shapes.aliases).kind() else {
+        return Err(ImportRejection::UnsupportedDeclaration {
+            symbol,
+            detail: format!("string_field '{field}' is not a pointer to characters"),
+        });
+    };
+    let elem = project_type(
+        &symbol,
+        target,
+        types,
+        shapes,
+        &fol_abi::PointerContract::default(),
+        true,
+    )?;
+    let byte_sized = matches!(
+        types.get(elem),
+        Some(AbiType::Scalar(fol_abi::AbiScalar::Int(width))) if width.bits() == Some(8)
+    );
+    if !byte_sized {
+        return Err(ImportRejection::UnsupportedDeclaration {
+            symbol,
+            detail: format!("string_field '{field}' is not a pointer to an 8-bit character"),
+        });
+    }
+    let handle_type = types.intern(AbiType::OpaqueHandle {
+        name: domain.name.clone(),
+    });
+    let result = types.intern(AbiType::CopiedString);
+    Ok(ImportedRoutine {
+        symbol: symbol.clone(),
+        fol_name: symbol,
+        convention: AbiCallingConvention::C,
+        parameters: vec![AbiParameter {
+            name: "handle".to_string(),
+            type_id: handle_type,
+            direction: AbiDirection::In,
+        }],
+        result,
+        error: fol_abi::ImportErrorConvention::Infallible,
+        effects: fol_abi::ImportEffects {
+            allocates: true,
+            hosted: false,
+        },
+        handle: Some(fol_abi::HandleUse {
+            domain: domain.name.clone(),
+            role: fol_abi::HandleRole::Borrows,
+        }),
+        callback: None,
+        buffers: Vec::new(),
+        strings: Default::default(),
+        string_lists: Vec::new(),
+        loader: None,
+        nullable_result: false,
+        borrowed_array_length: None,
+        out_string: false,
+        handle_borrows: Default::default(),
+        pass_null: Default::default(),
+        owned_buffer: None,
+        owned_destroy: None,
+        context_setter_for: None,
+        result_is_function_pointer: false,
+        releases_kept: None,
+        written: None,
+        upcasts: Default::default(),
+        callback_table: None,
+        field_read: Some(fol_abi::FieldRead {
+            field: member.rust_name().as_str().to_string(),
+            by_address: false,
+            kind: fol_abi::FieldReadKind::CopiedString,
+        }),
+        origin: origin_of(record.occurrences(), source),
+    })
+}
+
+fn byte_field_getter(
+    domain: &fol_abi::HandleDomain,
+    field: &str,
+    routines: &[ImportedRoutine],
+    types: &mut AbiTypeTable,
+    shapes: &Shapes<'_>,
+    source: &CompleteSourcePackage,
+) -> Result<ImportedRoutine, ImportRejection> {
+    let symbol = format!("{}_{field}", domain.name);
+    let (record, member) = lookup_handle_field(domain, field, &symbol, routines, shapes)?;
+    let RustTypeKind::Pointer(target) = resolve_alias(member.ty(), &shapes.aliases).kind() else {
+        return Err(ImportRejection::UnsupportedDeclaration {
+            symbol,
+            detail: format!("byte_field '{field}' is not a pointer"),
+        });
+    };
+    let is_valid = if matches!(
+        resolve_alias(target, &shapes.aliases).kind(),
+        RustTypeKind::Void
+    ) {
+        true
+    } else {
+        let elem = project_type(
+            &symbol,
+            target,
+            types,
+            shapes,
+            &fol_abi::PointerContract::default(),
+            true,
+        )?;
+        matches!(
+            types.get(elem),
+            Some(AbiType::Scalar(fol_abi::AbiScalar::Int(width))) if width.bits() == Some(8)
+        )
+    };
+    if !is_valid {
+        return Err(ImportRejection::UnsupportedDeclaration {
+            symbol,
+            detail: format!("byte_field '{field}' is not a pointer to void or 8-bit bytes"),
+        });
+    }
+    let handle_type = types.intern(AbiType::OpaqueHandle {
+        name: domain.name.clone(),
+    });
+    let count_type = types.intern(AbiType::Scalar(fol_abi::AbiScalar::Int(
+        fol_types::IntWidth::I64,
+    )));
+    let u8_type = types.intern(AbiType::Scalar(fol_abi::AbiScalar::Int(
+        fol_types::IntWidth::U8,
+    )));
+    let result = types.intern(AbiType::CopiedSlice { element: u8_type });
+    Ok(ImportedRoutine {
+        symbol: symbol.clone(),
+        fol_name: symbol,
+        convention: AbiCallingConvention::C,
+        parameters: vec![
+            AbiParameter {
+                name: "handle".to_string(),
+                type_id: handle_type,
+                direction: AbiDirection::In,
+            },
+            AbiParameter {
+                name: "count".to_string(),
+                type_id: count_type,
+                direction: AbiDirection::In,
+            },
+        ],
+        result,
+        error: fol_abi::ImportErrorConvention::Infallible,
+        effects: fol_abi::ImportEffects {
+            allocates: true,
+            hosted: false,
+        },
+        handle: Some(fol_abi::HandleUse {
+            domain: domain.name.clone(),
+            role: fol_abi::HandleRole::Borrows,
+        }),
+        callback: None,
+        buffers: Vec::new(),
+        strings: Default::default(),
+        string_lists: Vec::new(),
+        loader: None,
+        nullable_result: false,
+        borrowed_array_length: None,
+        out_string: false,
+        handle_borrows: Default::default(),
+        pass_null: Default::default(),
+        owned_buffer: None,
+        owned_destroy: None,
+        context_setter_for: None,
+        result_is_function_pointer: false,
+        releases_kept: None,
+        written: None,
+        upcasts: Default::default(),
+        callback_table: None,
+        field_read: Some(fol_abi::FieldRead {
+            field: member.rust_name().as_str().to_string(),
+            by_address: false,
+            kind: fol_abi::FieldReadKind::ByteSlice,
+        }),
+        origin: origin_of(record.occurrences(), source),
+    })
+}
+
+fn array_field_getter(
+    domain: &fol_abi::HandleDomain,
+    field: &str,
+    routines: &[ImportedRoutine],
+    types: &mut AbiTypeTable,
+    shapes: &Shapes<'_>,
+    overlay: &AnnotationOverlay,
+    source: &CompleteSourcePackage,
+) -> Result<ImportedRoutine, ImportRejection> {
+    let symbol = format!("{}_{field}_at", domain.name);
+    let reject = |detail: String| ImportRejection::UnsupportedDeclaration {
+        symbol: symbol.clone(),
+        detail,
+    };
+    let (record, member) = lookup_handle_field(domain, field, &symbol, routines, shapes)?;
+    let RustTypeKind::Pointer(target) = resolve_alias(member.ty(), &shapes.aliases).kind() else {
+        return Err(reject(format!(
+            "array_field '{field}' is not a pointer to an array"
+        )));
+    };
+    let target_resolved = resolve_alias(target, &shapes.aliases);
+    let domain_of = |ty: &RustType| -> Option<&String> {
+        match resolve_alias(ty, &shapes.aliases).kind() {
+            RustTypeKind::Named { declaration, .. } => shapes.handle_records.get(declaration),
+            _ => None,
+        }
+    };
+    let handle_type = types.intern(AbiType::OpaqueHandle {
+        name: domain.name.clone(),
+    });
+    let index_type = types.intern(AbiType::Scalar(fol_abi::AbiScalar::Int(
+        fol_types::IntWidth::I64,
+    )));
+    let (result, handle, handle_borrows, by_address, double_indirection, nullable_result) =
+        if let RustTypeKind::Pointer(inner) = target_resolved.kind() {
+            let Some(reached) = domain_of(inner) else {
+                return Err(reject(format!(
+                    "array_field '{field}' is a pointer-to-pointer whose element is not a declared handle domain"
+                )));
+            };
+            if overlay.handle(reached).is_some_and(|h| h.destroy.is_some()) {
+                return Err(reject(format!(
+                    "array_field '{field}' yields '{reached}' handles, which must be borrow-only"
+                )));
+            }
+            (
+                types.intern(AbiType::OpaqueHandle {
+                    name: reached.clone(),
+                }),
+                fol_abi::HandleUse {
+                    domain: reached.clone(),
+                    role: fol_abi::HandleRole::Produces,
+                },
+                std::collections::BTreeSet::from(["handle".to_string()]),
+                false,
+                true,
+                true,
+            )
+        } else if let Some(reached) = domain_of(target_resolved) {
+            if overlay.handle(reached).is_some_and(|h| h.destroy.is_some()) {
+                return Err(reject(format!(
+                    "array_field '{field}' yields '{reached}' handles, which must be borrow-only"
+                )));
+            }
+            (
+                types.intern(AbiType::OpaqueHandle {
+                    name: reached.clone(),
+                }),
+                fol_abi::HandleUse {
+                    domain: reached.clone(),
+                    role: fol_abi::HandleRole::Produces,
+                },
+                std::collections::BTreeSet::from(["handle".to_string()]),
+                true,
+                false,
+                true,
+            )
+        } else {
+            let projected = project_type(
+                &symbol,
+                target,
+                types,
+                shapes,
+                &fol_abi::PointerContract::default(),
+                true,
+            )?;
+            if !matches!(
+                types.get(projected),
+                Some(AbiType::Scalar(_) | AbiType::Record { .. })
+            ) {
+                return Err(reject(format!(
+                    "array_field '{field}' element is not a scalar, complete record, or borrow-only handle"
+                )));
+            }
+            (
+                projected,
+                fol_abi::HandleUse {
+                    domain: domain.name.clone(),
+                    role: fol_abi::HandleRole::Borrows,
+                },
+                std::collections::BTreeSet::new(),
+                false,
+                false,
+                false,
+            )
+        };
+    Ok(ImportedRoutine {
+        symbol: symbol.clone(),
+        fol_name: symbol,
+        convention: AbiCallingConvention::C,
+        parameters: vec![
+            AbiParameter {
+                name: "handle".to_string(),
+                type_id: handle_type,
+                direction: AbiDirection::In,
+            },
+            AbiParameter {
+                name: "index".to_string(),
+                type_id: index_type,
+                direction: AbiDirection::In,
+            },
+        ],
+        result,
+        error: fol_abi::ImportErrorConvention::Infallible,
+        effects: fol_abi::ImportEffects::default(),
+        handle: Some(handle),
+        callback: None,
+        buffers: Vec::new(),
+        strings: Default::default(),
+        string_lists: Vec::new(),
+        loader: None,
+        nullable_result,
+        borrowed_array_length: None,
+        out_string: false,
+        handle_borrows,
+        pass_null: Default::default(),
+        owned_buffer: None,
+        owned_destroy: None,
+        context_setter_for: None,
+        result_is_function_pointer: false,
+        releases_kept: None,
+        written: None,
+        upcasts: Default::default(),
+        callback_table: None,
+        field_read: Some(fol_abi::FieldRead {
+            field: member.rust_name().as_str().to_string(),
+            by_address,
+            kind: fol_abi::FieldReadKind::ArrayElement { double_indirection },
+        }),
+        origin: origin_of(record.occurrences(), source),
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
+fn loader_raw_slice_parameter(
+    symbol: &str,
+    name: &str,
+    ty: &parc::contract::CType,
+    contract: &fol_abi::PointerContract,
+    target_spec: &parc::contract::TargetSpec,
+    ctx: &crate::source::LoaderTypeContext,
+    shapes: &Shapes<'_>,
+    types: &mut AbiTypeTable,
+) -> Result<AbiTypeId, ImportRejection> {
+    let Some(target) = c_pointer_target(ty, ctx) else {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: name.to_string(),
+            expected: "a pointer to a scalar or record",
+        });
+    };
+    let element = project_c_type(
+        symbol,
+        target,
+        target_spec,
+        ctx,
+        types,
+        shapes,
+        &fol_abi::PointerContract::default(),
+        true,
+    )?;
+    if !matches!(
+        types.get(element),
+        Some(AbiType::Scalar(_) | AbiType::Record { .. })
+    ) {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: name.to_string(),
+            expected: "a pointer to a scalar or complete record",
+        });
+    }
+    let is_const = c_type_is_const(target, ctx);
+    let mutability = match contract.direction {
+        Some(AbiDirection::In) => AbiMutability::Const,
+        Some(AbiDirection::Out | AbiDirection::InOut) if !is_const => AbiMutability::Mutable,
+        _ if is_const => AbiMutability::Const,
+        _ => AbiMutability::Mutable,
+    };
+    Ok(types.intern(AbiType::RawSlice {
+        element,
+        mutability,
+    }))
+}
+
+fn loader_offset_pointer_parameter(
+    symbol: &str,
+    name: &str,
+    ty: &parc::contract::CType,
+    ctx: &crate::source::LoaderTypeContext,
+    types: &mut AbiTypeTable,
+) -> Result<AbiTypeId, ImportRejection> {
+    let is_void_ptr = c_pointer_target(ty, ctx).is_some_and(|t| {
+        matches!(
+            resolve_c_alias(t, ctx).kind,
+            parc::contract::CTypeKind::Void
+        )
+    });
+    if !is_void_ptr {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: name.to_string(),
+            expected: "a `const void *` or `void *` offset pointer",
+        });
+    }
+    Ok(types.intern(AbiType::OffsetPointer))
+}
+
+fn loader_out_string_parameter(
+    symbol: &str,
+    name: &str,
+    ty: &parc::contract::CType,
+    target_spec: &parc::contract::TargetSpec,
+    ctx: &crate::source::LoaderTypeContext,
+    shapes: &Shapes<'_>,
+    types: &mut AbiTypeTable,
+) -> Result<AbiTypeId, ImportRejection> {
+    let Some(inner) = c_pointer_target(ty, ctx) else {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: name.to_string(),
+            expected: "a writable pointer to a C string pointer (`char **` or `unsigned char **`)",
+        });
+    };
+    if c_type_is_const(inner, ctx) {
+        return Err(ImportRejection::UnwritableOutParameter {
+            symbol: symbol.to_string(),
+            parameter: name.to_string(),
+        });
+    }
+    let Some(ch) = c_pointer_target(inner, ctx) else {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: name.to_string(),
+            expected: "a pointer to a C string pointer (`char **` or `unsigned char **`)",
+        });
+    };
+    let element = project_c_type(
+        symbol,
+        ch,
+        target_spec,
+        ctx,
+        types,
+        shapes,
+        &fol_abi::PointerContract::default(),
+        true,
+    )?;
+    let byte_sized = matches!(
+        types.get(element),
+        Some(AbiType::Scalar(fol_abi::AbiScalar::Int(width))) if width.bits() == Some(8)
+    );
+    if !byte_sized {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: name.to_string(),
+            expected: "a pointer to a pointer to an 8-bit character",
+        });
+    }
+    let copied = types.intern(AbiType::CopiedString);
+    Ok(types.intern(AbiType::Pointer {
+        target: copied,
+        mutability: AbiMutability::Mutable,
+        nullability: AbiNullability::NonNull,
+        ownership: AbiOwnership::Borrowed,
+        escape: AbiEscape::CallScoped,
+        destructor: None,
+    }))
+}
+
+fn loader_borrowed_array_result(
+    symbol: &str,
+    decl: &crate::source::LoaderFunctionDecl,
+    annotation: &fol_abi::RoutineAnnotation,
+    target_spec: &parc::contract::TargetSpec,
+    ctx: &crate::source::LoaderTypeContext,
+    types: &mut AbiTypeTable,
+    shapes: &Shapes<'_>,
+) -> Result<Option<AbiTypeId>, ImportRejection> {
+    let Some(len_name) = annotation.borrowed_array_length.as_deref() else {
+        return Ok(None);
+    };
+    let Some(index) = decl.parameters.iter().enumerate().position(|(i, p)| {
+        p.name
+            .as_deref()
+            .map(|n| n == len_name)
+            .unwrap_or_else(|| format!("arg{i}") == len_name)
+    }) else {
+        return Err(ImportRejection::UnknownBufferParameter {
+            symbol: symbol.to_string(),
+            parameter: len_name.to_string(),
+            role: "borrowed array length",
+        });
+    };
+    let Some(len_target) = c_pointer_target(&decl.parameters[index].ty, ctx) else {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: len_name.to_string(),
+            expected: "a writable pointer to an integer",
+        });
+    };
+    if c_type_is_const(len_target, ctx) {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: len_name.to_string(),
+            expected: "a writable pointer to an integer",
+        });
+    }
+    let len_ty = project_c_type(
+        symbol,
+        len_target,
+        target_spec,
+        ctx,
+        types,
+        shapes,
+        &fol_abi::PointerContract::default(),
+        true,
+    )?;
+    if !matches!(
+        types.get(len_ty),
+        Some(AbiType::Scalar(fol_abi::AbiScalar::Int(_)))
+    ) {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: len_name.to_string(),
+            expected: "a writable pointer to an integer",
+        });
+    }
+    let Some(target) = c_pointer_target(&decl.return_type, ctx) else {
+        return Err(ImportRejection::BufferShapeMismatch {
+            symbol: symbol.to_string(),
+            parameter: "<result>".to_string(),
+            expected: "a pointer to a scalar or record",
+        });
+    };
+    let element = if matches!(
+        resolve_c_alias(target, ctx).kind,
+        parc::contract::CTypeKind::Void
+    ) {
+        types.intern(AbiType::Scalar(fol_abi::AbiScalar::Int(
+            fol_types::IntWidth::U8,
+        )))
+    } else {
+        let projected = project_c_type(
+            symbol,
+            target,
+            target_spec,
+            ctx,
+            types,
+            shapes,
+            &fol_abi::PointerContract::default(),
+            true,
+        )?;
+        if !matches!(
+            types.get(projected),
+            Some(AbiType::Scalar(_) | AbiType::Record { .. })
+        ) {
+            return Err(ImportRejection::BufferShapeMismatch {
+                symbol: symbol.to_string(),
+                parameter: "<result>".to_string(),
+                expected: "a pointer to a scalar, complete record, or void",
+            });
+        }
+        projected
+    };
+    Ok(Some(types.intern(AbiType::CopiedSlice { element })))
 }

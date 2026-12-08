@@ -146,6 +146,17 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
         AbiType::RawBytes { mutability } => {
             fields.push(("mutability".to_string(), quoted(&format!("{mutability:?}"))));
         }
+        AbiType::RawSlice {
+            element,
+            mutability,
+        } => {
+            fields.push(("element".to_string(), element.0.to_string()));
+            fields.push(("mutability".to_string(), quoted(&format!("{mutability:?}"))));
+        }
+        AbiType::OffsetPointer => {}
+        AbiType::CopiedSlice { element } => {
+            fields.push(("element".to_string(), element.0.to_string()));
+        }
         // No fields of its own: the kind is the whole fact. A copied string
         // has no mutability, because FOL never holds the provider's address.
         AbiType::CopiedString | AbiType::CopiedStringList => {}
@@ -640,6 +651,17 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ManifestError> {
                 _ => crate::types::AbiMutability::Mutable,
             },
         },
+        "raw-slice" => AbiType::RawSlice {
+            element: read_type_index(entry.integer_field("element")?)?,
+            mutability: match entry.string_field("mutability")? {
+                "Const" => crate::types::AbiMutability::Const,
+                _ => crate::types::AbiMutability::Mutable,
+            },
+        },
+        "offset-pointer" => AbiType::OffsetPointer,
+        "copied-slice" => AbiType::CopiedSlice {
+            element: read_type_index(entry.integer_field("element")?)?,
+        },
         "copied-string" => AbiType::CopiedString,
         "copied-string-list" => AbiType::CopiedStringList,
         "array" => AbiType::Array {
@@ -979,6 +1001,14 @@ fn expand_type(id: AbiTypeId, table: &AbiTypeTable) -> String {
         AbiType::CString { mutability } => format!("cstring({mutability:?})"),
         AbiType::CStringList { counted } => format!("cstring_list({counted})"),
         AbiType::RawBytes { mutability } => format!("raw_bytes({mutability:?})"),
+        AbiType::RawSlice {
+            element,
+            mutability,
+        } => format!("raw_slice({},{mutability:?})", expand_type(*element, table)),
+        AbiType::OffsetPointer => "offset_ptr".to_string(),
+        AbiType::CopiedSlice { element } => {
+            format!("copied_slice({})", expand_type(*element, table))
+        }
         AbiType::CopiedString => "copied cstring".to_string(),
         AbiType::CopiedStringList => "copied cstring list".to_string(),
         AbiType::Array { element, len } => format!("{}[{len}]", expand_type(*element, table)),

@@ -228,26 +228,29 @@ fn routine_type_for(
 
     let (return_type, error_type) = match &routine.error {
         ImportErrorConvention::Infallible => {
-            let result = checked_type_for(
+            let mut result = checked_type_for(
                 typed,
                 alias,
                 types,
                 routine.result,
                 &format!("imported routine {:?}", routine.symbol),
             )?;
-            // A `void` C result is no FOL value at all, not a unit value.
-            // Everything else is: a producer returning a handle has to hand it
-            // back, or the resource would be created with nobody owing it.
+            if routine.nullable_result {
+                result = typed
+                    .type_table_mut()
+                    .intern(CheckedType::Optional { inner: result });
+            }
             let return_type =
                 (!matches!(types.get(routine.result), Some(AbiType::Void))).then_some(result);
             (return_type, None)
         }
         ImportErrorConvention::Status { .. } => {
-            // FOL spells a fallible routine `(...): T / E`, keeping the two
-            // types apart rather than wrapping one in the other. The success
-            // type is the out-parameter's pointee; the failure carries the
-            // provider's own status code, which is the only thing it reported.
-            let success = success_type_for(typed, alias, types, routine)?;
+            let mut success = success_type_for(typed, alias, types, routine)?;
+            if routine.nullable_result {
+                success = typed
+                    .type_table_mut()
+                    .intern(CheckedType::Optional { inner: success });
+            }
             let status = checked_type_for(
                 typed,
                 alias,
@@ -542,6 +545,36 @@ fn checked_type_for(
             .type_table_mut()
             .intern(CheckedType::Borrowed { inner, mutable }));
     }
+    if let AbiType::RawSlice {
+        element,
+        mutability,
+    } = abi_type
+    {
+        let (element, mutable) = (
+            *element,
+            matches!(mutability, fol_abi::AbiMutability::Mutable),
+        );
+        let element_type = checked_type_for(typed, alias, types, element, context)?;
+        let inner = typed
+            .type_table_mut()
+            .intern(CheckedType::Vector { element_type });
+        return Ok(typed
+            .type_table_mut()
+            .intern(CheckedType::Borrowed { inner, mutable }));
+    }
+    if let AbiType::OffsetPointer = abi_type {
+        return Ok(typed
+            .type_table_mut()
+            .intern(CheckedType::Builtin(BuiltinType::Int(
+                fol_types::IntWidth::DEFAULT,
+            ))));
+    }
+    if let AbiType::CopiedSlice { element } = abi_type {
+        let element_type = checked_type_for(typed, alias, types, *element, context)?;
+        return Ok(typed
+            .type_table_mut()
+            .intern(CheckedType::Vector { element_type }));
+    }
     // A pointer to a record is that record, crossing by address: FOL passes
     // its own value's address, the provider reads it at the offsets the layout
     // assertion pins, and nothing is copied. A `const` pointer is a shared
@@ -673,6 +706,9 @@ mod tests {
                     strings: Default::default(),
                     string_lists: Default::default(),
                     loader: None,
+                    nullable_result: false,
+                    borrowed_array_length: None,
+                    out_string: false,
                     handle_borrows: Default::default(),
                     pass_null: Default::default(),
                     owned_buffer: None,
@@ -720,6 +756,9 @@ mod tests {
                     strings: Default::default(),
                     string_lists: Default::default(),
                     loader: None,
+                    nullable_result: false,
+                    borrowed_array_length: None,
+                    out_string: false,
                     handle_borrows: Default::default(),
                     pass_null: Default::default(),
                     owned_buffer: None,

@@ -123,14 +123,14 @@ pub fn bind_c(request: BindCRequest<'_>) -> Result<ImportManifest, BindCError> {
         .collect();
     let opaque_handles: std::collections::BTreeSet<String> = overlay
         .handles()
-        .filter(|domain| domain.fields.is_empty())
+        .filter(|domain| !domain.has_any_fields())
         .map(|domain| domain.name.clone())
         .collect();
     // A domain whose fields FOL reads needs its record's layout, and so does a
     // derived record a routine accepts in its base's place.
     let readable_records: std::collections::BTreeSet<String> = overlay
         .handles()
-        .filter(|domain| !domain.fields.is_empty())
+        .filter(|domain| domain.has_any_fields())
         .filter_map(|domain| domain.record.clone())
         .chain(
             overlay

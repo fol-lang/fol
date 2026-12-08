@@ -547,7 +547,7 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
             .map(|overlay| {
                 overlay
                     .handles()
-                    .filter(|domain| domain.fields.is_empty())
+                    .filter(|domain| !domain.has_any_fields())
                     .map(|domain| domain.name.clone())
                     .collect()
             })
@@ -557,7 +557,7 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
             .map(|overlay| {
                 overlay
                     .handles()
-                    .filter(|domain| !domain.fields.is_empty())
+                    .filter(|domain| domain.has_any_fields())
                     .filter_map(|domain| domain.record.clone())
                     .chain(overlay.routines().flat_map(|routine| {
                         routine.upcasts.iter().map(|upcast| upcast.derived.clone())

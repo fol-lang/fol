@@ -266,6 +266,17 @@ fn c_type(types: &fol_abi::AbiTypeTable, id: fol_abi::AbiTypeId) -> String {
             fol_abi::AbiMutability::Const => "const void *".to_string(),
             fol_abi::AbiMutability::Mutable => "void *".to_string(),
         },
+        Some(fol_abi::AbiType::RawSlice {
+            element,
+            mutability,
+        }) => match mutability {
+            fol_abi::AbiMutability::Const => format!("const {} *", c_type(types, *element)),
+            fol_abi::AbiMutability::Mutable => format!("{} *", c_type(types, *element)),
+        },
+        Some(fol_abi::AbiType::OffsetPointer) => "const void *".to_string(),
+        Some(fol_abi::AbiType::CopiedSlice { element }) => {
+            format!("const {} *", c_type(types, *element))
+        }
         Some(fol_abi::AbiType::Array { element, len }) => {
             format!("{}[{len}]", c_type(types, *element))
         }

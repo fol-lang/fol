@@ -30,7 +30,7 @@ pub use compat::{
 };
 pub use import::{
     scalar_for_measured_float, scalar_for_measured_integer, verify_effects, verify_status_mapping,
-    CallbackTable, CallbackTableField, CapabilityModel, FieldRead, ImportRejection,
+    CallbackTable, CallbackTableField, CapabilityModel, FieldRead, FieldReadKind, ImportRejection,
     ImportedConstant, ImportedInterface, ImportedRoutine,
 };
 pub use import_manifest::{
