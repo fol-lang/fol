@@ -2193,7 +2193,15 @@ pub(crate) fn render_core_instruction_for_execution(
                     *mutable,
                     "borrow construction",
                 )?;
-                return Ok(format!("{result} = {place_ref};"));
+                let result_id = instruction.result.ok_or_else(|| {
+                    BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        "borrow construction missing result local",
+                    )
+                })?;
+                return Ok(render_result_assignment(
+                    type_table, routine, result_id, &result, &place_ref,
+                ));
             }
             let fields = path
                 .iter()
