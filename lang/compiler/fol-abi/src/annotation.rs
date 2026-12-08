@@ -77,6 +77,18 @@ pub struct HandleDomain {
     pub record: Option<String>,
     pub context_setter: Option<String>,
     pub fields: Vec<String>,
+    pub string_fields: Vec<String>,
+    pub byte_fields: Vec<String>,
+    pub array_fields: Vec<String>,
+}
+
+impl HandleDomain {
+    pub fn has_any_fields(&self) -> bool {
+        !self.fields.is_empty()
+            || !self.string_fields.is_empty()
+            || !self.byte_fields.is_empty()
+            || !self.array_fields.is_empty()
+    }
 }
 
 /// Builder input for one opaque handle domain.
@@ -86,6 +98,9 @@ pub struct HandleDomainSpec {
     pub record: Option<String>,
     pub context_setter: Option<String>,
     pub fields: Vec<String>,
+    pub string_fields: Vec<String>,
+    pub byte_fields: Vec<String>,
+    pub array_fields: Vec<String>,
 }
 
 /// Synchronous callback declaration for an imported routine.
@@ -213,14 +228,19 @@ pub struct RoutineAnnotation {
     pub callback: Option<CallbackUse>,
     pub buffers: Vec<BufferUse>,
     pub bytes: BTreeSet<String>,
+    pub slices: BTreeSet<String>,
+    pub offset_ptrs: BTreeSet<String>,
     pub strings: BTreeSet<String>,
     pub string_lists: Vec<StringListUse>,
     pub owned_buffer: Option<OwnedBufferUse>,
+    pub borrowed_array_length: Option<String>,
     pub pointers: BTreeMap<String, PointerContract>,
     pub handle_borrows: BTreeSet<String>,
     pub handle_borrow_domains: BTreeMap<String, String>,
     pub pass_null: BTreeSet<String>,
     pub string_result: bool,
+    pub out_string: bool,
+    pub nullable_result: bool,
     pub releases_kept: Option<String>,
     pub written: Option<WrittenBuffer>,
     pub upcasts: Vec<Upcast>,
@@ -236,6 +256,8 @@ pub struct RoutineSpec {
     pub status_ok: Option<Vec<i64>>,
     pub status_error: Option<Vec<i64>>,
     pub out: Option<String>,
+    pub out_string: bool,
+    pub nullable_result: bool,
     pub effects: Vec<String>,
     pub handle: Option<String>,
     pub handle_role: Option<String>,
@@ -254,11 +276,14 @@ pub struct RoutineSpec {
     pub buffer_domain: Option<String>,
     pub buffer_role: Option<String>,
     pub buffer_capacity: Option<String>,
+    pub borrowed_array_length: Option<String>,
     pub written_buffer: Option<String>,
     pub written_length: Option<String>,
     pub written_capacity: Option<i64>,
     pub written_length_in: Option<String>,
     pub bytes: BTreeSet<String>,
+    pub slices: BTreeSet<String>,
+    pub offset_ptrs: BTreeSet<String>,
     pub strings: BTreeSet<String>,
     pub string_list: Option<Vec<String>>,
     pub string_list_length: Option<Vec<String>>,
@@ -697,7 +722,13 @@ impl AnnotationOverlayBuilder {
                 });
             }
         }
-        for field in &spec.fields {
+        for field in spec
+            .fields
+            .iter()
+            .chain(&spec.string_fields)
+            .chain(&spec.byte_fields)
+            .chain(&spec.array_fields)
+        {
             if !is_c_identifier(field) {
                 return Err(AnnotationError::InvalidSymbol {
                     symbol: field.clone(),
@@ -762,7 +793,11 @@ impl AnnotationOverlayBuilder {
                     key: "destroy",
                 });
             }
-            if !spec.fields.is_empty() && spec.record.is_none() {
+            let has_any_fields = !spec.fields.is_empty()
+                || !spec.string_fields.is_empty()
+                || !spec.byte_fields.is_empty()
+                || !spec.array_fields.is_empty();
+            if has_any_fields && spec.record.is_none() && spec.destroy.is_none() {
                 return Err(AnnotationError::MissingKey {
                     symbol: name,
                     key: "record",
@@ -776,6 +811,9 @@ impl AnnotationOverlayBuilder {
                     record: spec.record,
                     context_setter: spec.context_setter,
                     fields: spec.fields,
+                    string_fields: spec.string_fields,
+                    byte_fields: spec.byte_fields,
+                    array_fields: spec.array_fields,
                 },
             );
         }
@@ -1356,6 +1394,18 @@ fn resolve_routine(
         handle_borrows.insert(param.clone());
     }
 
+    if spec.out_string && !matches!(error, ImportErrorConvention::Status { .. }) {
+        return Err(AnnotationError::UnusedKey {
+            symbol: symbol.to_string(),
+            key: "out_string".to_string(),
+        });
+    }
+    if spec.borrowed_array_length.is_some() && owned_buffer.is_some() {
+        return Err(AnnotationError::BufferIsBothOwnedAndBorrowed {
+            symbol: symbol.to_string(),
+        });
+    }
+
     Ok(RoutineAnnotation {
         symbol: symbol.to_string(),
         fol_name: spec.fol_name.unwrap_or_else(|| symbol.to_string()),
@@ -1365,14 +1415,19 @@ fn resolve_routine(
         callback,
         buffers,
         bytes: spec.bytes,
+        slices: spec.slices,
+        offset_ptrs: spec.offset_ptrs,
         strings: spec.strings,
         string_lists,
         owned_buffer,
+        borrowed_array_length: spec.borrowed_array_length,
         pointers: spec.pointers,
         handle_borrows,
         handle_borrow_domains: spec.handle_borrow_domains,
         pass_null: spec.pass_null,
         string_result: spec.string_result,
+        out_string: spec.out_string,
+        nullable_result: spec.nullable_result,
         releases_kept: spec.releases_kept,
         written,
         upcasts,
@@ -1412,8 +1467,23 @@ fn str_list<'a>(values: impl IntoIterator<Item = &'a String>) -> String {
 }
 
 fn render_handle_domain(domain: &HandleDomain) -> String {
+    let extra_array = if domain.array_fields.is_empty() {
+        String::new()
+    } else {
+        format!("\"array_fields\":[{}],", str_list(&domain.array_fields))
+    };
+    let extra_byte = if domain.byte_fields.is_empty() {
+        String::new()
+    } else {
+        format!("\"byte_fields\":[{}],", str_list(&domain.byte_fields))
+    };
+    let extra_string = if domain.string_fields.is_empty() {
+        String::new()
+    } else {
+        format!(",\"string_fields\":[{}]", str_list(&domain.string_fields))
+    };
     format!(
-        "{{\"context_setter\":{},\"destroy\":{},\"fields\":[{}],\"name\":{},\"record\":{}}}",
+        "{{{extra_array}{extra_byte}\"context_setter\":{},\"destroy\":{},\"fields\":[{}],\"name\":{},\"record\":{}{extra_string}}}",
         opt_str(&domain.context_setter),
         opt_str(&domain.destroy),
         str_list(&domain.fields),
@@ -1589,12 +1659,36 @@ fn render_routine_annotation(routine: &RoutineAnnotation) -> String {
         Some(loader) => format!(",\"loader\":{}", quoted(loader)),
         None => String::new(),
     };
+    let extra_borrowed_array = match &routine.borrowed_array_length {
+        Some(len) => format!(",\"borrowed_array_length\":{}", quoted(len)),
+        None => String::new(),
+    };
+    let extra_nullable = if routine.nullable_result {
+        ",\"nullable_result\":true"
+    } else {
+        ""
+    };
+    let extra_offset_ptrs = if routine.offset_ptrs.is_empty() {
+        String::new()
+    } else {
+        format!(",\"offset_ptrs\":[{}]", str_list(&routine.offset_ptrs))
+    };
+    let extra_out_string = if routine.out_string {
+        ",\"out_string\":true"
+    } else {
+        ""
+    };
+    let extra_slices = if routine.slices.is_empty() {
+        String::new()
+    } else {
+        format!(",\"slices\":[{}]", str_list(&routine.slices))
+    };
 
     format!(
-        "{{\"buffers\":[{buffers}]{extra_bytes},\"callback\":{callback},\"callback_table\":{},\
+        "{{\"buffers\":[{buffers}]{extra_borrowed_array}{extra_bytes},\"callback\":{callback},\"callback_table\":{},\
          \"effects\":{{\"allocates\":{},\"hosted\":{}}},\"error\":{error},\"fol_name\":{},\
-         \"handle\":{handle},\"handle_borrows\":[{}]{handle_borrow_domains}{extra_loader},\"owned_buffer\":{owned_buffer},\
-         \"pass_null\":[{}],\"pointers\":[{pointers}],\"releases_kept\":{},\
+         \"handle\":{handle},\"handle_borrows\":[{}]{handle_borrow_domains}{extra_loader}{extra_nullable}{extra_offset_ptrs}{extra_out_string},\"owned_buffer\":{owned_buffer},\
+         \"pass_null\":[{}],\"pointers\":[{pointers}],\"releases_kept\":{}{extra_slices},\
          \"string_result\":{},\"strings\":[{}]{extra_string_lists},\"symbol\":{},\"upcasts\":[{upcasts}],\
          \"written\":{written}}}",
         opt_str(&routine.callback_table),

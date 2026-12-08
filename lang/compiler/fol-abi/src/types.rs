@@ -163,6 +163,17 @@ pub enum AbiType {
     RawBytes {
         mutability: AbiMutability,
     },
+    /// An unpaired typed pointer slice (`const T *` / `T *`) with no length parameter.
+    RawSlice {
+        element: AbiTypeId,
+        mutability: AbiMutability,
+    },
+    /// A `const void *` parameter carrying an integer byte offset (e.g. OpenGL VBO offsets).
+    OffsetPointer,
+    /// A C array copied out into an owned FOL `vec[T]` at the adapter boundary.
+    CopiedSlice {
+        element: AbiTypeId,
+    },
     /// A NUL-terminated C string the adapter copies out of.
     ///
     /// The result position, where `CString` cannot stand: a returned
@@ -255,6 +266,9 @@ impl AbiType {
             Self::CString { .. } => "c-string",
             Self::CStringList { .. } => "c-string-list",
             Self::RawBytes { .. } => "raw-bytes",
+            Self::RawSlice { .. } => "raw-slice",
+            Self::OffsetPointer => "offset-pointer",
+            Self::CopiedSlice { .. } => "copied-slice",
             Self::CopiedString => "copied-string",
             Self::CopiedStringList => "copied-string-list",
             Self::Array { .. } => "array",

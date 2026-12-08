@@ -463,7 +463,7 @@ fn render_adapter(
              \x20       }}\n\
              \x20       // SAFETY: `{symbol}` is declared to return a NUL-terminated string, and\n\
              \x20       // the address is non-null, so the terminator bounds the read.\n\
-             \x20       let __fol_bytes = unsafe {{ core::ffi::CStr::from_ptr(__fol_text) }};\n\
+             \x20       let __fol_bytes = unsafe {{ core::ffi::CStr::from_ptr(__fol_text as *const core::ffi::c_char) }};\n\
              \x20       // Lossy, because C guarantees no encoding at all and one bad byte in a\n\
              \x20       // message is not a reason to end the process. Copied, because the\n\
              \x20       // address is the provider's and it may reuse it on its next call.\n\
@@ -483,6 +483,9 @@ fn render_adapter(
     }
     if let Some(table) = &routine.callback_table {
         return render_callback_table(interface, routine, table, raw_crate, &raw, &params);
+    }
+    if routine.borrowed_array_length.is_some() {
+        return render_borrowed_array(interface, routine, &raw, &params);
     }
 
     match &routine.error {
@@ -601,9 +604,13 @@ fn render_adapter(
                 out_target(&interface.types, routine, index),
                 Some(AbiType::Record { .. })
             );
+            let out_is_string = matches!(
+                out_target(&interface.types, routine, index),
+                Some(AbiType::CopiedString)
+            );
             let out_argument = if out_is_record {
                 "__fol_out"
-            } else if out_is_handle {
+            } else if out_is_handle || out_is_string {
                 "core::ptr::addr_of_mut!(__fol_out).cast()"
             } else {
                 "&mut __fol_out"
@@ -648,6 +655,33 @@ fn render_adapter(
                      pub fn {name}({params}{sep}__fol_out: *mut {out_type}) -> Result<(), {status_type}> {{\n{body}    }}\n",
                     name = rust_param_name(&routine.fol_name),
                     sep = if params.is_empty() { "" } else { ", " },
+                ));
+            }
+
+            if out_is_string {
+                let body = format!(
+                    "        let mut __fol_out: *mut core::ffi::c_void = core::ptr::null_mut();\n\
+                     \x20       // SAFETY: `{raw}` is the LINC-certified declaration of a symbol\n\
+                     \x20       // this provider defines; `__fol_out` receives a borrowed C string pointer.\n\
+                     \x20       let __fol_status = unsafe {{ {raw}({call_args}) }};\n\
+                     \x20       match __fol_status {{\n\
+                     \x20           {success_arms} => {{\n\
+                     \x20               if __fol_out.is_null() {{\n\
+                     \x20                   Ok(std::string::String::new())\n\
+                     \x20               }} else {{\n\
+                     \x20                   // SAFETY: provider wrote a NUL-terminated string pointer on success.\n\
+                     \x20                   Ok(unsafe {{ core::ffi::CStr::from_ptr(__fol_out.cast()).to_string_lossy().into_owned() }})\n\
+                     \x20               }}\n\
+                     \x20           }}\n\
+                     \x20           other => Err(other),\n\
+                     \x20       }}\n"
+                );
+                return Ok(format!(
+                    "{attributes}    #[inline]\n\
+                     \x20   pub fn {name}({params}) -> Result<std::string::String, {status_type}> {{\n\
+                     {body}\
+                     \x20   }}\n",
+                    name = rust_param_name(&routine.fol_name),
                 ));
             }
 
@@ -880,6 +914,73 @@ fn render_written_buffer(
 /// handle, with no provider call. A scalar is copied out; a pointer to another
 /// domain's record is handed back as that handle; an embedded one as its
 /// address.
+fn render_borrowed_array(
+    interface: &ImportedInterface,
+    routine: &ImportedRoutine,
+    raw: &str,
+    params: &str,
+) -> Result<String, AdapterError> {
+    let len_index =
+        routine
+            .borrowed_array_length_index()
+            .ok_or_else(|| AdapterError::UnsupportedType {
+                symbol: routine.symbol.clone(),
+                detail: "borrowed_array_length parameter was not resolved".to_string(),
+            })?;
+    let len_name = rust_param_name(&routine.parameters[len_index].name);
+    let len_type = out_pointee(&interface.types, routine, len_index)?;
+    let Some(AbiType::CopiedSlice { element }) = interface.types.get(routine.result) else {
+        return Err(AdapterError::UnsupportedType {
+            symbol: routine.symbol.clone(),
+            detail: "borrowed_array_length routine must return CopiedSlice".to_string(),
+        });
+    };
+    let mut call_args = Vec::new();
+    for (position, parameter) in routine.parameters.iter().enumerate() {
+        if position == len_index {
+            call_args.push(format!("&mut {len_name}"));
+        } else {
+            call_args.push(cast_argument(&interface.types, routine, parameter));
+        }
+    }
+    let call_args = call_args.join(", ");
+    let name = rust_param_name(&routine.fol_name);
+    if let Some(AbiType::Record { name: rec_name, .. }) = interface.types.get(*element) {
+        let out_type = fol_abi::record_layout_alias(rec_name);
+        let sep = if params.is_empty() { "" } else { ", " };
+        return Ok(format!(
+            "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
+             pub fn {name}({params}{sep}mut __fol_alloc: impl FnMut(usize) -> *mut {out_type}) {{\n        \
+             let mut {len_name}: {len_type} = 0;\n        \
+             // SAFETY: `{raw}` is a certified symbol; `&mut {len_name}` receives the element count.\n        \
+             let __fol_ptr = unsafe {{ {raw}({call_args}) }};\n        \
+             let __fol_count = {len_name} as usize;\n        \
+             if __fol_ptr.is_null() || __fol_count == 0 {{\n            \
+             return;\n        \
+             }}\n        \
+             let __fol_dst = __fol_alloc(__fol_count);\n        \
+             // SAFETY: `__fol_ptr` holds `__fol_count` records and `__fol_dst` is layout-identical caller storage.\n        \
+             unsafe {{ core::ptr::copy_nonoverlapping(__fol_ptr, __fol_dst, __fol_count); }}\n    \
+             }}\n"
+        ));
+    }
+    let elem_ty = rust_scalar(&interface.types, *element, &routine.symbol)?;
+    Ok(format!(
+        "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
+         pub fn {name}({params}) -> std::vec::Vec<{elem_ty}> {{\n        \
+         let mut {len_name}: {len_type} = 0;\n        \
+         // SAFETY: `{raw}` is a certified symbol; `&mut {len_name}` receives the element count.\n        \
+         let __fol_ptr = unsafe {{ {raw}({call_args}) }};\n        \
+         let __fol_count = {len_name} as usize;\n        \
+         if __fol_ptr.is_null() || __fol_count == 0 {{\n            \
+         return std::vec::Vec::new();\n        \
+         }}\n        \
+         // SAFETY: `__fol_ptr` is non-null and valid for `__fol_count` elements.\n        \
+         unsafe {{ core::slice::from_raw_parts(__fol_ptr as *const {elem_ty}, __fol_count).to_vec() }}\n    \
+         }}\n"
+    ))
+}
+
 fn render_field_read(
     interface: &ImportedInterface,
     routine: &ImportedRoutine,
@@ -891,37 +992,128 @@ fn render_field_read(
             detail: "a field getter without a handle".to_string(),
         });
     };
-    // The record read through is the parameter's domain, which is the routine's
-    // own domain only when the field is a scalar.
     let owner = match (role, interface.types.get(routine.parameters[0].type_id)) {
         (_, Some(AbiType::OpaqueHandle { name })) => name.clone(),
         _ => domain.clone(),
     };
     let record = handle_pointee_alias(&owner);
     let field = &read.field;
-    let (return_type, value) = match interface.types.get(routine.result) {
-        Some(AbiType::OpaqueHandle { .. }) if read.by_address => (
-            "*mut core::ffi::c_void".to_string(),
-            format!("core::ptr::addr_of_mut!((*handle.cast::<{record}>()).{field}).cast()"),
-        ),
-        Some(AbiType::OpaqueHandle { .. }) => (
-            "*mut core::ffi::c_void".to_string(),
-            format!("(*handle.cast::<{record}>()).{field}.cast()"),
-        ),
-        _ => {
-            let scalar = rust_scalar(&interface.types, routine.result, &routine.symbol)?;
-            let value = format!("(*handle.cast::<{record}>()).{field} as {scalar}");
-            (scalar, value)
+    let name = rust_param_name(&routine.fol_name);
+    match read.kind {
+        fol_abi::FieldReadKind::ScalarOrHandle => {
+            let (return_type, value) = match interface.types.get(routine.result) {
+                Some(AbiType::OpaqueHandle { .. }) if read.by_address => (
+                    "*mut core::ffi::c_void".to_string(),
+                    format!("core::ptr::addr_of_mut!((*handle.cast::<{record}>()).{field}).cast()"),
+                ),
+                Some(AbiType::OpaqueHandle { .. }) => (
+                    "*mut core::ffi::c_void".to_string(),
+                    format!("(*handle.cast::<{record}>()).{field}.cast()"),
+                ),
+                _ => {
+                    let scalar = rust_scalar(&interface.types, routine.result, &routine.symbol)?;
+                    let value = format!("(*handle.cast::<{record}>()).{field} as {scalar}");
+                    (scalar, value)
+                }
+            };
+            Ok(format!(
+                "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
+                 pub fn {name}(handle: *mut core::ffi::c_void) -> {return_type} {{\n        \
+                 // SAFETY: `handle` is a live `{owner}` handle whose pointee is `{record}`.\n        \
+                 unsafe {{ {value} }}\n    }}\n"
+            ))
         }
-    };
-    Ok(format!(
-        "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
-         pub fn {name}(handle: *mut core::ffi::c_void) -> {return_type} {{\n        \
-         // SAFETY: `handle` is a live `{owner}` handle FOL is lending for this call,\n        \
-         // whose pointee is the provider's `{record}`; the read is one field of it.\n        \
-         unsafe {{ {value} }}\n    }}\n",
-        name = rust_param_name(&routine.fol_name),
-    ))
+        fol_abi::FieldReadKind::CopiedString => Ok(format!(
+            "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
+             pub fn {name}(handle: *mut core::ffi::c_void) -> std::string::String {{\n        \
+             // SAFETY: `handle` is a live `{owner}` handle whose pointee is `{record}`.\n        \
+             let __p = unsafe {{ (*handle.cast::<{record}>()).{field} }};\n        \
+             if __p.is_null() {{\n            \
+             return std::string::String::new();\n        \
+             }}\n        \
+             // SAFETY: `{field}` is declared as a NUL-terminated C string pointer.\n        \
+             unsafe {{ core::ffi::CStr::from_ptr(__p as *const core::ffi::c_char).to_string_lossy().into_owned() }}\n    \
+             }}\n"
+        )),
+        fol_abi::FieldReadKind::ByteSlice => Ok(format!(
+            "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
+             pub fn {name}(handle: *mut core::ffi::c_void, count: i64) -> std::vec::Vec<u8> {{\n        \
+             if count <= 0 {{\n            \
+             return std::vec::Vec::new();\n        \
+             }}\n        \
+             // SAFETY: `handle` is a live `{owner}` handle whose pointee is `{record}`.\n        \
+             let __p = unsafe {{ (*handle.cast::<{record}>()).{field} }};\n        \
+             if __p.is_null() {{\n            \
+             return std::vec::Vec::new();\n        \
+             }}\n        \
+             // SAFETY: caller supplies the byte count for `{field}`.\n        \
+             unsafe {{ core::slice::from_raw_parts(__p as *const u8, count as usize).to_vec() }}\n    \
+             }}\n"
+        )),
+        fol_abi::FieldReadKind::ArrayElement { double_indirection } => {
+            if let Some(AbiType::Record { name: rec_name, .. }) =
+                interface.types.get(routine.result)
+            {
+                let out_type = fol_abi::record_layout_alias(rec_name);
+                return Ok(format!(
+                    "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
+                     pub fn {name}(handle: *mut core::ffi::c_void, index: i64, __fol_out: *mut {out_type}) {{\n        \
+                     if index < 0 {{\n            \
+                     panic!(\"fol interop fault: negative array index on '{name}'\");\n        \
+                     }}\n        \
+                     // SAFETY: `handle` is a live `{owner}` handle whose pointee is `{record}`.\n        \
+                     let __p = unsafe {{ (*handle.cast::<{record}>()).{field} }};\n        \
+                     if __p.is_null() {{\n            \
+                     panic!(\"fol interop fault: null array pointer on '{name}'\");\n        \
+                     }}\n        \
+                     // SAFETY: caller bounds `index` by the struct's count field and `__fol_out` matches layout.\n        \
+                     unsafe {{ core::ptr::write(__fol_out, core::ptr::read(__p.add(index as usize))); }}\n    \
+                     }}\n"
+                ));
+            }
+            if matches!(
+                interface.types.get(routine.result),
+                Some(AbiType::OpaqueHandle { .. })
+            ) {
+                let expr = if double_indirection {
+                    "(*__p.add(index as usize)).cast()"
+                } else {
+                    "__p.add(index as usize).cast()"
+                };
+                return Ok(format!(
+                    "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
+                     pub fn {name}(handle: *mut core::ffi::c_void, index: i64) -> *mut core::ffi::c_void {{\n        \
+                     if index < 0 {{\n            \
+                     return core::ptr::null_mut();\n        \
+                     }}\n        \
+                     // SAFETY: `handle` is a live `{owner}` handle whose pointee is `{record}`.\n        \
+                     let __p = unsafe {{ (*handle.cast::<{record}>()).{field} }};\n        \
+                     if __p.is_null() {{\n            \
+                     return core::ptr::null_mut();\n        \
+                     }}\n        \
+                     // SAFETY: caller bounds `index` by the struct's count field.\n        \
+                     unsafe {{ {expr} }}\n    \
+                     }}\n"
+                ));
+            }
+            let scalar = rust_scalar(&interface.types, routine.result, &routine.symbol)?;
+            Ok(format!(
+                "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n    #[inline]\n    \
+                 pub fn {name}(handle: *mut core::ffi::c_void, index: i64) -> {scalar} {{\n        \
+                 if index < 0 {{\n            \
+                 panic!(\"fol interop fault: negative array index on '{name}'\");\n        \
+                 }}\n        \
+                 // SAFETY: `handle` is a live `{owner}` handle whose pointee is `{record}`.\n        \
+                 let __p = unsafe {{ (*handle.cast::<{record}>()).{field} }};\n        \
+                 if __p.is_null() {{\n            \
+                 panic!(\"fol interop fault: null array pointer on '{name}'\");\n        \
+                 }}\n        \
+                 // SAFETY: caller bounds `index` by the struct's count field.\n        \
+                 unsafe {{ *__p.add(index as usize) as {scalar} }}\n    \
+                 }}\n"
+            ))
+        }
+    }
 }
 
 fn record_behind(
@@ -1198,10 +1390,13 @@ fn cast_argument(
             format!("{name} as _")
         }
         Some(AbiType::BorrowedSlice { mutability, .. })
-        | Some(AbiType::RawBytes { mutability }) => match mutability {
+        | Some(AbiType::RawBytes { mutability })
+        | Some(AbiType::RawSlice { mutability, .. })
+        | Some(AbiType::CString { mutability }) => match mutability {
             fol_abi::AbiMutability::Const => format!("{name} as *const _"),
             fol_abi::AbiMutability::Mutable => format!("{name} as *mut _"),
         },
+        Some(AbiType::OffsetPointer) => format!("{name} as usize as *const core::ffi::c_void"),
         Some(AbiType::CStringList { .. }) => format!("{name} as _"),
         // The address FOL handed over is an address of the provider's own
         // struct: FOL's twin is `repr(C)` and pinned to GERC's offsets field by
@@ -1347,6 +1542,21 @@ fn rust_scalar(
                 fol_abi::AbiMutability::Mutable => "mut",
             }
         ),
+        AbiType::RawSlice {
+            element,
+            mutability,
+        } => format!(
+            "*{} {}",
+            match mutability {
+                fol_abi::AbiMutability::Const => "const",
+                fol_abi::AbiMutability::Mutable => "mut",
+            },
+            rust_scalar(types, *element, symbol)?
+        ),
+        AbiType::OffsetPointer => "i64".to_string(),
+        AbiType::CopiedSlice { element } => {
+            format!("std::vec::Vec<{}>", rust_scalar(types, *element, symbol)?)
+        }
         // An address token: a record's private pointer or a function pointer
         // handed back. The adapter passes it through as the bare address it is.
         AbiType::Pointer {
@@ -1509,6 +1719,9 @@ mod tests {
                     strings: Default::default(),
                     string_lists: Default::default(),
                     loader: None,
+                    nullable_result: false,
+                    borrowed_array_length: None,
+                    out_string: false,
                     handle_borrows: Default::default(),
                     pass_null: Default::default(),
                     owned_buffer: None,
@@ -1551,6 +1764,9 @@ mod tests {
                     strings: Default::default(),
                     string_lists: Default::default(),
                     loader: None,
+                    nullable_result: false,
+                    borrowed_array_length: None,
+                    out_string: false,
                     handle_borrows: Default::default(),
                     pass_null: Default::default(),
                     owned_buffer: None,

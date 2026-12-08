@@ -284,7 +284,10 @@ fn inject_one(program: &mut ResolvedProgram, interface: &ImportedInterface) {
                     .filter(|(_, parameter)| {
                         matches!(
                             interface.types.get(parameter.type_id),
-                            Some(fol_abi::AbiType::RawBytes { .. })
+                            Some(
+                                fol_abi::AbiType::RawBytes { .. }
+                                    | fol_abi::AbiType::RawSlice { .. }
+                            )
                         )
                     })
                     .map(|(position, _)| position)
@@ -391,6 +394,9 @@ mod tests {
                     strings: Default::default(),
                     string_lists: Default::default(),
                     loader: None,
+                    nullable_result: false,
+                    borrowed_array_length: None,
+                    out_string: false,
                     handle_borrows: Default::default(),
                     pass_null: Default::default(),
                     owned_buffer: None,

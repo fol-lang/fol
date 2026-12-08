@@ -751,8 +751,21 @@ fn render_routine(routine: &ImportedRoutine) -> String {
         .field_read
         .as_ref()
         .map(|read| {
+            let kind = match read.kind {
+                crate::import::FieldReadKind::ScalarOrHandle => String::new(),
+                crate::import::FieldReadKind::CopiedString => {
+                    ",\"kind\":\"copied-string\"".to_string()
+                }
+                crate::import::FieldReadKind::ByteSlice => ",\"kind\":\"byte-slice\"".to_string(),
+                crate::import::FieldReadKind::ArrayElement {
+                    double_indirection: false,
+                } => ",\"kind\":\"array-element\"".to_string(),
+                crate::import::FieldReadKind::ArrayElement {
+                    double_indirection: true,
+                } => ",\"kind\":\"array-pointer-element\"".to_string(),
+            };
             format!(
-                "\"field_read\":{{\"by_address\":{},\"field\":{}}},",
+                "\"field_read\":{{\"by_address\":{},\"field\":{}{kind}}},",
                 read.by_address,
                 quoted(&read.field)
             )
@@ -780,11 +793,26 @@ fn render_routine(routine: &ImportedRoutine) -> String {
         .as_ref()
         .map(|name| format!(",\"loader\":{}", quoted(name)))
         .unwrap_or_default();
+    let borrowed_array_length = routine
+        .borrowed_array_length
+        .as_ref()
+        .map(|name| format!(",\"borrowed_array_length\":{}", quoted(name)))
+        .unwrap_or_default();
+    let nullable_result = if routine.nullable_result {
+        ",\"nullable_result\":true"
+    } else {
+        ""
+    };
+    let out_string = if routine.out_string {
+        ",\"out_string\":true"
+    } else {
+        ""
+    };
     format!(
-        "{{\"buffer\":{buffer},\"callback\":{callback},{table}\"context_setter_for\":{},\"convention\":{},\
+        "{{\"buffer\":{buffer}{borrowed_array_length},\"callback\":{callback},{table}\"context_setter_for\":{},\"convention\":{},\
          \"effects\":{{\"allocates\":{},\"hosted\":{}}},\
          \"error\":{},{field_read}\"fol_name\":{},\"function_pointer_result\":{},\"handle\":{handle},\
-         \"handle_borrows\":[{handle_borrows}]{loader},\"owned_buffer\":{owned},\
+         \"handle_borrows\":[{handle_borrows}]{loader}{nullable_result}{out_string},\"owned_buffer\":{owned},\
          \"origin\":{{\"column\":{},\"file\":{},\"line\":{}}},\
          \"parameters\":[{parameters}],\"pass_null\":[{pass_null}],{releases}\"result\":{},\"strings\":[{strings}]{string_lists},\"symbol\":{}{upcasts}{written}}}",
         match &routine.context_setter_for {
@@ -951,6 +979,21 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
                 AbiMutability::Mutable => "mutable",
             })
         ),
+        AbiType::RawSlice {
+            element,
+            mutability,
+        } => format!(
+            "\"element\":{},\"kind\":\"raw-slice\",\"mutability\":{}",
+            element.0,
+            quoted(match mutability {
+                AbiMutability::Const => "const",
+                AbiMutability::Mutable => "mutable",
+            })
+        ),
+        AbiType::OffsetPointer => "\"kind\":\"offset-pointer\"".to_string(),
+        AbiType::CopiedSlice { element } => {
+            format!("\"element\":{},\"kind\":\"copied-slice\"", element.0)
+        }
         AbiType::CopiedString => "\"kind\":\"copied-string\"".to_string(),
         AbiType::CopiedStringList => "\"kind\":\"copied-string-list\"".to_string(),
         AbiType::Array { element, len } => {
@@ -1205,6 +1248,31 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ImportManifestError> {
                 _ => AbiMutability::Const,
             },
         },
+        "raw-slice" => AbiType::RawSlice {
+            element: AbiTypeId(
+                usize::try_from(entry.integer_field("element")?).map_err(|_| {
+                    ImportManifestError::Json(JsonError::WrongType {
+                        field: "element".to_string(),
+                        expected: "a type index",
+                    })
+                })?,
+            ),
+            mutability: match entry.string_field("mutability")? {
+                "mutable" => AbiMutability::Mutable,
+                _ => AbiMutability::Const,
+            },
+        },
+        "offset-pointer" => AbiType::OffsetPointer,
+        "copied-slice" => AbiType::CopiedSlice {
+            element: AbiTypeId(
+                usize::try_from(entry.integer_field("element")?).map_err(|_| {
+                    ImportManifestError::Json(JsonError::WrongType {
+                        field: "element".to_string(),
+                        expected: "a type index",
+                    })
+                })?,
+            ),
+        },
         "copied-string" => AbiType::CopiedString,
         "copied-string-list" => AbiType::CopiedStringList,
         "array" => AbiType::Array {
@@ -1406,6 +1474,18 @@ fn read_routine(
                 }));
             }
         },
+        nullable_result: matches!(entry.field("nullable_result"), Ok(JsonValue::Bool(true))),
+        borrowed_array_length: match entry.field("borrowed_array_length") {
+            Ok(JsonValue::String(s)) => Some(s.clone()),
+            Ok(JsonValue::Null) | Err(_) => None,
+            Ok(_) => {
+                return Err(ImportManifestError::Json(JsonError::WrongType {
+                    field: "borrowed_array_length".to_string(),
+                    expected: "a string or null",
+                }));
+            }
+        },
+        out_string: matches!(entry.field("out_string"), Ok(JsonValue::Bool(true))),
         owned_buffer: owned.0,
         owned_destroy: owned.1,
         context_setter_for: match entry.field("context_setter_for")? {
@@ -1432,10 +1512,38 @@ fn read_routine(
             .as_object()
             .and_then(|object| object.get("field_read"))
         {
-            Some(read) => Some(crate::import::FieldRead {
-                field: read.string_field("field")?.to_string(),
-                by_address: read.bool_field("by_address")?,
-            }),
+            Some(read) => {
+                let kind = match read.as_object().and_then(|object| object.get("kind")) {
+                    None => crate::import::FieldReadKind::ScalarOrHandle,
+                    Some(v) if v.as_str() == Some("copied-string") => {
+                        crate::import::FieldReadKind::CopiedString
+                    }
+                    Some(v) if v.as_str() == Some("byte-slice") => {
+                        crate::import::FieldReadKind::ByteSlice
+                    }
+                    Some(v) if v.as_str() == Some("array-element") => {
+                        crate::import::FieldReadKind::ArrayElement {
+                            double_indirection: false,
+                        }
+                    }
+                    Some(v) if v.as_str() == Some("array-pointer-element") => {
+                        crate::import::FieldReadKind::ArrayElement {
+                            double_indirection: true,
+                        }
+                    }
+                    Some(_) => {
+                        return Err(ImportManifestError::Json(JsonError::WrongType {
+                            field: "kind".to_string(),
+                            expected: "a field read kind",
+                        }));
+                    }
+                };
+                Some(crate::import::FieldRead {
+                    field: read.string_field("field")?.to_string(),
+                    by_address: read.bool_field("by_address")?,
+                    kind,
+                })
+            }
             None => None,
         },
         callback_table: match entry
@@ -1952,6 +2060,9 @@ mod tests {
                         strings: Default::default(),
                         string_lists: Default::default(),
                         loader: None,
+                        nullable_result: false,
+                        borrowed_array_length: None,
+                        out_string: false,
                         handle_borrows: Default::default(),
                         pass_null: Default::default(),
                         owned_buffer: None,
@@ -2001,6 +2112,9 @@ mod tests {
                         strings: Default::default(),
                         string_lists: Default::default(),
                         loader: None,
+                        nullable_result: false,
+                        borrowed_array_length: None,
+                        out_string: false,
                         handle_borrows: Default::default(),
                         pass_null: Default::default(),
                         owned_buffer: None,
@@ -2555,5 +2669,83 @@ mod tests {
                 .map(|s| s.input),
             Some("target")
         );
+    }
+
+    #[test]
+    fn v4_zero_native_types_and_routine_fields_round_trip() {
+        let mut manifest = scalar_manifest();
+        let u32_ty = manifest
+            .interface
+            .types
+            .intern(AbiType::Scalar(AbiScalar::Int(fol_types::IntWidth::U32)));
+        let raw_slice = manifest.interface.types.intern(AbiType::RawSlice {
+            element: u32_ty,
+            mutability: crate::AbiMutability::Const,
+        });
+        let offset_ptr = manifest.interface.types.intern(AbiType::OffsetPointer);
+        let copied_slice = manifest
+            .interface
+            .types
+            .intern(AbiType::CopiedSlice { element: u32_ty });
+
+        let base = manifest.interface.routines[0].clone();
+        let mut r1 = base.clone();
+        r1.fol_name = "r_raw_and_offset".to_string();
+        r1.symbol = "r_raw_and_offset".to_string();
+        r1.parameters = vec![
+            crate::AbiParameter {
+                name: "data".to_string(),
+                type_id: raw_slice,
+                direction: crate::AbiDirection::In,
+            },
+            crate::AbiParameter {
+                name: "offset".to_string(),
+                type_id: offset_ptr,
+                direction: crate::AbiDirection::In,
+            },
+        ];
+        r1.result = copied_slice;
+        r1.nullable_result = true;
+        r1.borrowed_array_length = Some("len".to_string());
+        r1.out_string = true;
+        r1.field_read = Some(crate::import::FieldRead {
+            field: "items".to_string(),
+            by_address: false,
+            kind: crate::import::FieldReadKind::ArrayElement {
+                double_indirection: true,
+            },
+        });
+        manifest.interface.routines.push(r1);
+
+        for (idx, kind) in [
+            crate::import::FieldReadKind::CopiedString,
+            crate::import::FieldReadKind::ByteSlice,
+            crate::import::FieldReadKind::ArrayElement {
+                double_indirection: false,
+            },
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let mut rf = base.clone();
+            rf.fol_name = format!("field_read_{idx}");
+            rf.symbol = format!("field_read_{idx}");
+            rf.field_read = Some(crate::import::FieldRead {
+                field: format!("f{idx}"),
+                by_address: false,
+                kind,
+            });
+            manifest.interface.routines.push(rf);
+        }
+
+        manifest
+            .interface
+            .routines
+            .sort_by(|a, b| a.fol_name.cmp(&b.fol_name));
+
+        let json = manifest.canonical_json();
+        let parsed = ImportManifest::parse(&json).expect("round-trip parse");
+        assert_eq!(parsed, manifest);
+        assert_eq!(parsed.canonical_json(), json);
     }
 }

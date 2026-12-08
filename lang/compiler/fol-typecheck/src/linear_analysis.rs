@@ -27,7 +27,10 @@
 //! restrictive option on purpose, is `plan/FINISHED/V4_LINEAR_RESOURCES.md`.
 
 use crate::{CheckedType, TypecheckError, TypecheckErrorKind, TypedProgram};
-use fol_parser::ast::{AstNode, OwnershipOption, ParsedSourceUnitKind, SyntaxNodeId, SyntaxOrigin};
+use fol_parser::ast::{
+    AstNode, BinaryOperator, OwnershipOption, ParsedSourceUnitKind, SyntaxNodeId, SyntaxOrigin,
+    UnaryOperator,
+};
 use fol_resolver::{ReferenceKind, ResolvedProgram, ScopeId, SourceUnitId, SymbolId, SymbolKind};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -339,6 +342,18 @@ fn walk_statement(
             default,
         } => {
             walk_expr(resolved, context, expr, &mut state)?;
+            let has_on = cases
+                .iter()
+                .any(|case| matches!(case, fol_parser::ast::WhenCase::On { .. }));
+            if has_on {
+                if let Some(symbol) = identifier_symbol(resolved, expr) {
+                    if symbol_is_linear_optional(typed, symbol)
+                        && state.get(&symbol).is_some_and(|slot| slot.held)
+                    {
+                        consume(context, &mut state, symbol)?;
+                    }
+                }
+            }
             walk_when(typed, resolved, routine, context, cases, default, state)
         }
 
@@ -545,17 +560,88 @@ fn walk_when(
     default: &Option<Vec<AstNode>>,
     state: State,
 ) -> Result<Option<State>, TypecheckError> {
-    let mut arms: Vec<&[AstNode]> = Vec::new();
+    let mut survivors: Vec<State> = Vec::new();
     for case in cases {
-        arms.push(case_body(case));
+        let mut branch_state = state.clone();
+        let on_binding = match case {
+            fol_parser::ast::WhenCase::On { channel, .. } => {
+                on_binding_symbol(typed, resolved, channel)
+            }
+            _ => None,
+        };
+        if let Some((sym, name, origin)) = &on_binding {
+            branch_state.insert(
+                *sym,
+                Slot {
+                    name: name.clone(),
+                    acquired: origin.clone(),
+                    held: true,
+                },
+            );
+        }
+        if let Some(mut after) = walk_block(
+            typed,
+            resolved,
+            routine,
+            context,
+            case_body(case),
+            branch_state,
+        )? {
+            if let Some((sym, _, _)) = &on_binding {
+                if let Some(slot) = after.remove(sym) {
+                    if slot.held {
+                        return Err(error_at(
+                            format!(
+                                "the scope ends while still holding the linear resource '{}'; release it with a consuming call or discard the failure with '[fin]{}'",
+                                slot.name, slot.name
+                            ),
+                            slot.acquired,
+                        ));
+                    }
+                }
+            }
+            survivors.push(after);
+        }
     }
-    match default {
-        Some(body) => arms.push(body),
-        // With no `*` arm the statement can fall through untouched, which is
-        // itself a path and must agree with the others.
-        None => arms.push(&[]),
+    let default_body: &[AstNode] = default.as_deref().unwrap_or(&[]);
+    if let Some(after) = walk_block(typed, resolved, routine, context, default_body, state)? {
+        survivors.push(after);
     }
-    join_branches(typed, resolved, routine, context, arms, "when", state)
+    agree_on_release(survivors, "when")
+}
+
+fn symbol_is_linear_optional(typed: &TypedProgram, symbol: SymbolId) -> bool {
+    let Some(type_id) = typed.typed_symbol(symbol).and_then(|s| s.declared_type) else {
+        return false;
+    };
+    matches!(
+        typed.type_table().get(type_id),
+        Some(CheckedType::Optional { inner }) if typed.type_resolves_to_lin(*inner)
+    )
+}
+
+fn on_binding_symbol(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    channel: &AstNode,
+) -> Option<(SymbolId, String, Option<SyntaxOrigin>)> {
+    let AstNode::Identifier {
+        name,
+        syntax_id: Some(syntax_id),
+    } = strip_comments(channel)
+    else {
+        return None;
+    };
+    let scope = resolved.scope_for_syntax(*syntax_id)?;
+    let symbol = resolved
+        .symbols_in_scope(scope)
+        .into_iter()
+        .find(|s| s.kind == SymbolKind::ValueBinding && s.name == *name)?;
+    if !symbol_is_linear(typed, symbol.id) {
+        return None;
+    }
+    let origin = resolved.syntax_index().origin(*syntax_id).cloned();
+    Some((symbol.id, name.clone(), origin))
 }
 
 /// Walk each branch from the same entry state and require that the branches
@@ -705,6 +791,43 @@ fn walk_expr(
                     node_origin(resolved, node).or_else(|| slot.acquired.clone()),
                 )
             });
+        }
+        AstNode::BinaryOp {
+            op: BinaryOperator::PipeOr,
+            left,
+            right,
+        } => {
+            walk_expr(resolved, context, left, state)?;
+            if let Some(symbol) = identifier_symbol(resolved, left) {
+                if state.get(&symbol).is_some_and(|slot| slot.held) {
+                    consume(context, state, symbol)?;
+                }
+            }
+            return walk_expr(resolved, context, right, state);
+        }
+        AstNode::PatternAccess {
+            container,
+            patterns,
+        } if patterns.is_empty() => {
+            walk_expr(resolved, context, container, state)?;
+            if let Some(symbol) = identifier_symbol(resolved, container) {
+                if state.get(&symbol).is_some_and(|slot| slot.held) {
+                    consume(context, state, symbol)?;
+                }
+            }
+            return Ok(());
+        }
+        AstNode::UnaryOp {
+            op: UnaryOperator::Unwrap,
+            operand,
+        } => {
+            walk_expr(resolved, context, operand, state)?;
+            if let Some(symbol) = identifier_symbol(resolved, operand) {
+                if state.get(&symbol).is_some_and(|slot| slot.held) {
+                    consume(context, state, symbol)?;
+                }
+            }
+            return Ok(());
         }
         AstNode::When {
             expr,

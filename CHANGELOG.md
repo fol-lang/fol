@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.10] - 2026-12-08
+
+### <!-- 0 -->⛰️  Features
+
+- Add zero-native C binding shapes
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.3.10
+
 ## [0.3.9] - 2026-12-08
 
 ### <!-- 1 -->🐛 Bug Fixes

@@ -397,6 +397,21 @@ impl BuildBodyExecutor {
                             spec.fields =
                                 self.resolve_string_list_node(method, &prop.value, "fields")?;
                         }
+                        "string_fields" => {
+                            spec.string_fields = self.resolve_string_list_node(
+                                method,
+                                &prop.value,
+                                "string_fields",
+                            )?;
+                        }
+                        "byte_fields" => {
+                            spec.byte_fields =
+                                self.resolve_string_list_node(method, &prop.value, "byte_fields")?;
+                        }
+                        "array_fields" => {
+                            spec.array_fields =
+                                self.resolve_string_list_node(method, &prop.value, "array_fields")?;
+                        }
                         other => {
                             return Err(self.invalid_config(
                                 method,
@@ -566,6 +581,47 @@ impl BuildBodyExecutor {
                                 &prop.value,
                                 key,
                             )?);
+                        }
+                        "slice" => {
+                            spec.slices.extend(self.resolve_string_list_node(
+                                method,
+                                &prop.value,
+                                key,
+                            )?);
+                        }
+                        "offset_ptr" => {
+                            spec.offset_ptrs.extend(self.resolve_string_list_node(
+                                method,
+                                &prop.value,
+                                key,
+                            )?);
+                        }
+                        "borrowed_array_length" => {
+                            spec.borrowed_array_length = Some(expect_str()?);
+                        }
+                        "nullable_result" => {
+                            spec.nullable_result =
+                                self.resolve_bool_node(&prop.value).ok_or_else(|| {
+                                    self.invalid_config(
+                                        method,
+                                        format!(
+                                            "routine '{}' field 'nullable_result' must be a boolean",
+                                            entry.name
+                                        ),
+                                    )
+                                })?;
+                        }
+                        "out_string" => {
+                            spec.out_string =
+                                self.resolve_bool_node(&prop.value).ok_or_else(|| {
+                                    self.invalid_config(
+                                        method,
+                                        format!(
+                                            "routine '{}' field 'out_string' must be a boolean",
+                                            entry.name
+                                        ),
+                                    )
+                                })?;
                         }
                         "string" => {
                             spec.strings.extend(self.resolve_string_list_node(

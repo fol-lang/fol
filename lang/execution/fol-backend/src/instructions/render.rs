@@ -514,20 +514,23 @@ pub(crate) fn render_core_instruction_for_execution(
             if is_optional_borrow_slot(type_table, routine, *local) {
                 return Ok(format!("{name} = None;"));
             }
-            let kind = routine
+            let type_id = routine
                 .locals
                 .get(*local)
-                .and_then(|binding| binding.type_id)
-                .and_then(|type_id| type_table.get(type_id));
-            if matches!(
-                kind,
-                Some(
-                    fol_lower::LoweredType::Channel { .. }
-                        | fol_lower::LoweredType::ChannelSender { .. }
-                        | fol_lower::LoweredType::ChannelReceiver { .. }
+                .and_then(|binding| binding.type_id);
+            let kind = type_id.and_then(|type_id| type_table.get(type_id));
+            let moves = type_id.is_some_and(|type_id| type_table.moves_on_transfer(type_id));
+            if moves
+                || matches!(
+                    kind,
+                    Some(
+                        fol_lower::LoweredType::Channel { .. }
+                            | fol_lower::LoweredType::ChannelSender { .. }
+                            | fol_lower::LoweredType::ChannelReceiver { .. }
+                    )
                 )
-            ) {
-                Ok(format!("drop(core::mem::take(&mut {name}));"))
+            {
+                Ok(format!("drop({mem}::take(&mut {name}));"))
             } else {
                 Ok(format!("drop({name});"))
             }
@@ -715,13 +718,29 @@ pub(crate) fn render_core_instruction_for_execution(
                             .trim_start_matches("&mut *")
                             .trim_start_matches("&*")
                             .to_string();
-                        if buffer_is_mutable(type_table, routine, *arg) {
+                        let mutable = buffer_is_mutable(type_table, routine, *arg);
+                        let record_cast = buffer_record_element(type_table, routine, *arg).map(
+                            |(rec_alias, rec_name)| {
+                                let raw = format!(
+                                    "{}::{}::{}",
+                                    crate::mangle::FOREIGN_ADAPTER_CRATE,
+                                    crate::mangle::foreign_adapter_module_name(&rec_alias),
+                                    fol_abi::record_layout_alias(&rec_name),
+                                );
+                                if mutable {
+                                    format!(" as *mut {raw}")
+                                } else {
+                                    format!(" as *const {raw}")
+                                }
+                            },
+                        ).unwrap_or_default();
+                        if mutable {
                             return Ok(format!(
-                                "{{ let __s = {base}.as_mut_slice(); if __s.is_empty() {{ core::ptr::null_mut() }} else {{ __s.as_mut_ptr() }} }}"
+                                "{{ let __s = {base}.as_mut_slice(); if __s.is_empty() {{ core::ptr::null_mut() }} else {{ __s.as_mut_ptr(){record_cast} }} }}"
                             ));
                         }
                         return Ok(format!(
-                            "{{ let __s = {base}.as_slice(); if __s.is_empty() {{ core::ptr::null() }} else {{ __s.as_ptr() }} }}"
+                            "{{ let __s = {base}.as_slice(); if __s.is_empty() {{ core::ptr::null() }} else {{ __s.as_ptr(){record_cast} }} }}"
                         ));
                     }
                     // A paired buffer is one FOL value and two C arguments.
@@ -746,13 +765,29 @@ pub(crate) fn render_core_instruction_for_execution(
                             .trim_start_matches("&mut *")
                             .trim_start_matches("&*")
                             .to_string();
-                        let slice = match buffer_is_mutable(type_table, routine, *arg) {
+                        let mutable = buffer_is_mutable(type_table, routine, *arg);
+                        let slice = match mutable {
                             true => format!("{base}.as_mut_slice()"),
                             false => format!("{base}.as_slice()"),
                         };
-                        let address = match buffer_is_mutable(type_table, routine, *arg) {
-                            true => format!("{slice}.as_mut_ptr()"),
-                            false => format!("{slice}.as_ptr()"),
+                        let record_cast = buffer_record_element(type_table, routine, *arg)
+                            .map(|(rec_alias, rec_name)| {
+                                let raw = format!(
+                                    "{}::{}::{}",
+                                    crate::mangle::FOREIGN_ADAPTER_CRATE,
+                                    crate::mangle::foreign_adapter_module_name(&rec_alias),
+                                    fol_abi::record_layout_alias(&rec_name),
+                                );
+                                if mutable {
+                                    format!(" as *mut {raw}")
+                                } else {
+                                    format!(" as *const {raw}")
+                                }
+                            })
+                            .unwrap_or_default();
+                        let address = match mutable {
+                            true => format!("{slice}.as_mut_ptr(){record_cast}"),
+                            false => format!("{slice}.as_ptr(){record_cast}"),
                         };
                         // Checked, not cast. The provider's own width decides
                         // what fits, and `as _` on a length that does not
@@ -1146,12 +1181,82 @@ pub(crate) fn render_core_instruction_for_execution(
                     Some(HandlePassing::Owned)
                 )
             });
+            let adopts_optional_handle = instruction
+                .result
+                .and_then(|result_id| routine.locals.get(result_id))
+                .and_then(|local| local.type_id)
+                .and_then(|type_id| type_table.get(type_id))
+                .is_some_and(|ty| match ty {
+                    fol_lower::LoweredType::Optional { inner } => matches!(
+                        type_table.get(*inner),
+                        Some(fol_lower::LoweredType::ForeignHandle { .. })
+                    ),
+                    _ => false,
+                });
+            let result_is_str = instruction
+                .result
+                .and_then(|result_id| routine.locals.get(result_id))
+                .and_then(|local| local.type_id)
+                .and_then(|type_id| type_table.get(type_id))
+                .is_some_and(|ty| {
+                    matches!(
+                        ty,
+                        fol_lower::LoweredType::Builtin(fol_lower::LoweredBuiltinType::Str)
+                    )
+                });
             let adopt = |inner: &str| {
                 format!(
                     "{{ let __fol_handle = rt::FolHandle::from_raw({inner}); \
                      if __fol_handle.is_null() {{ rt::handle_produced_null(\"{symbol}\"); }} \
                      __fol_handle }}"
                 )
+            };
+            let adopt_optional = |inner: &str| {
+                format!(
+                    "{{ let __fol_ptr = {inner}; \
+                     if __fol_ptr.is_null() {{ rt::FolOption::nil() }} \
+                     else {{ rt::FolOption::some(rt::FolHandle::from_raw(__fol_ptr)) }} }}"
+                )
+            };
+            let record_vec_result = instruction
+                .result
+                .and_then(|result_id| routine.locals.get(result_id))
+                .and_then(|local| local.type_id)
+                .and_then(|type_id| match type_table.get(type_id) {
+                    Some(fol_lower::LoweredType::Vector { element_type }) => {
+                        match type_table.get(*element_type) {
+                            Some(fol_lower::LoweredType::ForeignRecord { alias, name, .. }) => {
+                                Some((*element_type, alias.clone(), name.clone()))
+                            }
+                            _ => None,
+                        }
+                    }
+                    _ => None,
+                });
+            let record_vec_slot = match &record_vec_result {
+                Some((elem_type_id, rec_alias, rec_name)) => {
+                    let fol_elem = crate::types::render_rust_type_in_workspace(
+                        workspace,
+                        type_table,
+                        *elem_type_id,
+                    )?;
+                    let raw = format!(
+                        "{}::{}::{}",
+                        crate::mangle::FOREIGN_ADAPTER_CRATE,
+                        crate::mangle::foreign_adapter_module_name(rec_alias),
+                        fol_abi::record_layout_alias(rec_name),
+                    );
+                    let sep = if rendered_args.is_empty() { "" } else { ", " };
+                    Some((
+                        format!(
+                            "let mut __fol_vec: std::vec::Vec<{fol_elem}> = std::vec::Vec::new();"
+                        ),
+                        format!(
+                            "{rendered_args}{sep}|__fol_n| {{ __fol_vec.resize_with(__fol_n, Default::default); __fol_vec.as_mut_ptr() as *mut {raw} }}"
+                        ),
+                    ))
+                }
+                None => None,
             };
             // A record result -- returned by value, or written through a
             // status out-parameter -- lands in storage this frame owns. The
@@ -1200,6 +1305,10 @@ pub(crate) fn render_core_instruction_for_execution(
                 } else {
                     let ok_value = if adopts_handle {
                         adopt("__fol_ok")
+                    } else if adopts_optional_handle {
+                        adopt_optional("__fol_ok")
+                    } else if result_is_str {
+                        "(__fol_ok).into()".to_string()
                     } else {
                         "__fol_ok".to_string()
                     };
@@ -1211,6 +1320,10 @@ pub(crate) fn render_core_instruction_for_execution(
                 }
             } else if let Some((declare, args)) = &record_slot {
                 format!("{{ {declare} {callee_name}({args}); __fol_rec }}")
+            } else if let Some((declare, args)) = &record_vec_slot {
+                format!(
+                    "{{ {declare} {callee_name}({args}); rt_model::FolVec::from_items(__fol_vec) }}"
+                )
             } else {
                 format!("{callee_name}({rendered_args})")
             };
@@ -1234,6 +1347,10 @@ pub(crate) fn render_core_instruction_for_execution(
                             // NULL later.
                             adopt(&expression)
                         }
+                        _ if adopts_optional_handle && error_type.is_none() => {
+                            adopt_optional(&expression)
+                        }
+                        _ if record_vec_slot.is_some() => expression,
                         // The adapter hands back a plain `Vec`, because it
                         // is linked without the runtime. A produced buffer is
                         // the only way a foreign call yields a FOL vector, so
@@ -1253,17 +1370,7 @@ pub(crate) fn render_core_instruction_for_execution(
                         // linked without the runtime, so it hands back a plain
                         // `String`. A returned C string is the only way a
                         // foreign call yields FOL text, so this is unambiguous.
-                        _ if matches!(
-                            routine
-                                .locals
-                                .get(result_id)
-                                .and_then(|local| local.type_id)
-                                .and_then(|type_id| type_table.get(type_id)),
-                            Some(fol_lower::LoweredType::Builtin(
-                                fol_lower::LoweredBuiltinType::Str
-                            ))
-                        ) =>
-                        {
+                        _ if result_is_str && error_type.is_none() => {
                             format!("({expression}).into()")
                         }
                         _ => expression,
@@ -2397,7 +2504,11 @@ pub(crate) fn render_core_instruction_for_execution(
                 ));
             };
             let operand = if type_table.moves_on_transfer(type_id) {
-                operand_name
+                if routine.blocks.len() > 1 {
+                    format!("{mem}::take(&mut {operand_name})")
+                } else {
+                    operand_name
+                }
             } else {
                 format!("{operand_name}.clone()")
             };
@@ -3091,6 +3202,27 @@ fn buffer_is_mutable(
 }
 
 /// Whether a buffer argument is a list of lent handles rather than scalars.
+fn buffer_record_element(
+    type_table: &fol_lower::LoweredTypeTable,
+    routine: &fol_lower::LoweredRoutine,
+    local_id: fol_lower::LoweredLocalId,
+) -> Option<(String, String)> {
+    let type_id = routine.locals.get(local_id)?.type_id?;
+    let vector = match type_table.get(type_id) {
+        Some(fol_lower::LoweredType::Borrowed { inner, .. }) => *inner,
+        _ => type_id,
+    };
+    let fol_lower::LoweredType::Vector { element_type } = type_table.get(vector)? else {
+        return None;
+    };
+    match type_table.get(*element_type) {
+        Some(fol_lower::LoweredType::ForeignRecord { alias, name, .. }) => {
+            Some((alias.clone(), name.clone()))
+        }
+        _ => None,
+    }
+}
+
 fn buffer_holds_handles(
     type_table: &fol_lower::LoweredTypeTable,
     routine: &fol_lower::LoweredRoutine,

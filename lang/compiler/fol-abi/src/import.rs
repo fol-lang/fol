@@ -46,6 +46,12 @@ pub struct ImportedRoutine {
     pub string_lists: Vec<crate::annotation::StringListUse>,
     /// Optional runtime proc-address loader symbol (e.g. `eglGetProcAddress`).
     pub loader: Option<String>,
+    /// Whether a handle producer returns `opt[Handle]` instead of aborting on NULL.
+    pub nullable_result: bool,
+    /// Out-parameter name reporting the element count of a borrowed C array return.
+    pub borrowed_array_length: Option<String>,
+    /// Whether a status-convention `out` parameter carries a borrowed C string (`char **`).
+    pub out_string: bool,
     /// Parameters carrying handles this routine is only handed.
     ///
     /// A routine consumes at most one handle -- the one its `handle` use names
@@ -121,6 +127,18 @@ pub struct CallbackTableField {
     pub type_id: AbiTypeId,
 }
 
+/// How a synthetic handle field getter reads its field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FieldReadKind {
+    #[default]
+    ScalarOrHandle,
+    CopiedString,
+    ByteSlice,
+    ArrayElement {
+        double_indirection: bool,
+    },
+}
+
 /// One field a getter reads through a borrowed handle (`face->num_glyphs`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FieldRead {
@@ -129,6 +147,8 @@ pub struct FieldRead {
     /// Whether FOL is handed the field's address -- an embedded record, read
     /// as a borrowed handle of its own domain -- rather than a copy of it.
     pub by_address: bool,
+    /// The field projection shape.
+    pub kind: FieldReadKind,
 }
 
 impl ImportedRoutine {
@@ -244,6 +264,14 @@ impl ImportedRoutine {
             .position(|parameter| &parameter.name == capacity)
     }
 
+    /// The out-parameter a borrowed C array return reports its length through.
+    pub fn borrowed_array_length_index(&self) -> Option<usize> {
+        let len = self.borrowed_array_length.as_deref()?;
+        self.parameters
+            .iter()
+            .position(|parameter| parameter.name == len)
+    }
+
     /// Whether FOL mounts this routine under a name a program can call.
     ///
     /// A buffer domain's release is not one. FOL never owns the provider's
@@ -285,6 +313,7 @@ impl ImportedRoutine {
         // the storage and reads them back.
         let reported = self.owned_length_index();
         let capacity = self.owned_capacity_index();
+        let borrowed_array_len = self.borrowed_array_length_index();
         self.parameters
             .iter()
             .enumerate()
@@ -295,6 +324,7 @@ impl ImportedRoutine {
                     && !sl_lengths.contains(index)
                     && Some(*index) != reported
                     && Some(*index) != capacity
+                    && Some(*index) != borrowed_array_len
                     && !self.pass_null.contains(&parameter.name)
                     && self
                         .written
@@ -1384,6 +1414,9 @@ mod tests {
             strings: Default::default(),
             string_lists: Default::default(),
             loader: None,
+            nullable_result: false,
+            borrowed_array_length: None,
+            out_string: false,
             handle_borrows: Default::default(),
             pass_null: Default::default(),
             owned_buffer: None,
@@ -1425,6 +1458,9 @@ mod tests {
             strings: Default::default(),
             string_lists: Default::default(),
             loader: None,
+            nullable_result: false,
+            borrowed_array_length: None,
+            out_string: false,
             handle_borrows: Default::default(),
             pass_null: Default::default(),
             owned_buffer: None,
@@ -1468,6 +1504,9 @@ mod tests {
                     strings: Default::default(),
                     string_lists: Default::default(),
                     loader: None,
+                    nullable_result: false,
+                    borrowed_array_length: None,
+                    out_string: false,
                     handle_borrows: Default::default(),
                     pass_null: Default::default(),
                     owned_buffer: None,
