@@ -523,6 +523,62 @@ pub fn render_local_list(
         .map(|items| items.join(", "))
 }
 
+pub(crate) fn is_optional_borrow_slot(
+    type_table: &LoweredTypeTable,
+    routine: &LoweredRoutine,
+    local_id: fol_lower::LoweredLocalId,
+) -> bool {
+    routine.blocks.len() > 1
+        && !routine.params.contains(&local_id)
+        && routine
+            .locals
+            .get(local_id)
+            .and_then(|local| local.type_id)
+            .and_then(|type_id| type_table.get(type_id))
+            .is_some_and(|ty| matches!(ty, LoweredType::Borrowed { .. }))
+}
+
+pub(crate) fn render_borrow_or_local_name(
+    type_table: &LoweredTypeTable,
+    package_identity: &PackageIdentity,
+    routine: &LoweredRoutine,
+    local_id: fol_lower::LoweredLocalId,
+) -> BackendResult<String> {
+    let name = render_local_name(package_identity, routine, local_id)?;
+    if !is_optional_borrow_slot(type_table, routine, local_id) {
+        return Ok(name);
+    }
+    let mutable = matches!(
+        routine
+            .locals
+            .get(local_id)
+            .and_then(|local| local.type_id)
+            .and_then(|type_id| type_table.get(type_id)),
+        Some(LoweredType::Borrowed { mutable: true, .. })
+    );
+    if mutable {
+        Ok(format!(
+            "(&mut **{name}.as_mut().expect(\"mutable borrowed slot initialized\"))"
+        ))
+    } else {
+        Ok(format!("({name}.expect(\"borrowed slot initialized\"))"))
+    }
+}
+
+pub(crate) fn render_result_assignment(
+    type_table: &LoweredTypeTable,
+    routine: &LoweredRoutine,
+    result_id: fol_lower::LoweredLocalId,
+    result_name: &str,
+    expr: &str,
+) -> String {
+    if is_optional_borrow_slot(type_table, routine, result_id) {
+        format!("{result_name} = Some({expr});")
+    } else {
+        format!("{result_name} = {expr};")
+    }
+}
+
 pub fn render_transfer_expr(
     type_table: &LoweredTypeTable,
     package_identity: &PackageIdentity,
@@ -536,6 +592,9 @@ pub fn render_transfer_expr(
         .and_then(|local| local.type_id)
         .and_then(|type_id| type_table.get(type_id));
     if let Some(LoweredType::Borrowed { mutable, .. }) = local_type {
+        if is_optional_borrow_slot(type_table, routine, local_id) {
+            return render_borrow_or_local_name(type_table, package_identity, routine, local_id);
+        }
         return Ok(if *mutable {
             format!("&mut *{name}")
         } else {

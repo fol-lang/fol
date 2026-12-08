@@ -6,7 +6,8 @@ mod render;
 mod tests;
 
 pub(crate) use helpers::{
-    render_global_init_expr, render_global_path, render_mutex_guard_name, render_routine_path,
+    is_optional_borrow_slot, render_borrow_or_local_name, render_global_init_expr,
+    render_global_path, render_mutex_guard_name, render_routine_path,
     render_type_default_expr_in_workspace, resolve_routine_decl, validate_global_storage_type,
 };
 pub(crate) use render::{
