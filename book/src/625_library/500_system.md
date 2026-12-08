@@ -36,6 +36,7 @@ Whole-file access:
 ```fol
 pro[exp] read_file(path: str): str
 pro[exp] write_file(path: str, contents: str): int
+pro[exp] create_new(path: str, contents: str): int
 pro[exp] dir_list(path: str): str
 ```
 
@@ -381,6 +382,8 @@ pro[exp] spawn_ex(program: str, args: vec[str], cwd: str, env: vec[str], stdio: 
 pro[exp] wait_info(handle: int, block: bol): vec[int]
 pro[exp] set_name(name: str): int
 pro[exp] set_pdeathsig(signum: int): int
+pro[exp] trap_signal(signum: int): int
+pro[exp] pending_signal(): int
 
 pro[exp] sock_set_opt(handle: int, opt: int, value: int): int
 pro[exp] sock_get_opt(handle: int, opt: int): int
@@ -483,6 +486,8 @@ pro[exp] write(handle: int, bytes: vec[u8]): int
 pro[exp] close(handle: int): int
 pro[exp] dup(handle: int): int
 pro[exp] dup2(from: int, to_fd: int): int
+pro[exp] ioctl(handle: int, req: int, arg[mut, bor]: vec[u8]): int
+pro[exp] ioctl_int(handle: int, req: int, value: int): int
 
 pro[exp] epoll_open(): int
 pro[exp] epoll_ctl(ep: int, op: int, fd: int, events: int): int
@@ -532,7 +537,11 @@ runtime bounds and write-protection checks without exposing raw pointers.
 <!-- fol: fragment -->
 ```fol
 pro[exp] now_ms(): int
+pro[exp] now_ns(): int
+pro[exp] mono_ns(): int
+pro[exp] monotonic_ns(): u64
 pro[exp] sleep_ms(ms: int): int
+pro[exp] sleep_ns(nanos: int): int
 pro[exp] local_offset(epoch_secs: int): int
 pro[exp] local_parts(epoch_secs: int): vec[int]
 ```
