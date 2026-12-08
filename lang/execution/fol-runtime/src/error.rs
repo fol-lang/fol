@@ -77,16 +77,21 @@ mod tests {
 /// the generated build directory. Only the message is shown: `Display` prefixes
 /// the `RuntimeErrorKind`, which is Rust vocabulary a FOL programmer meets
 /// nowhere else, and every other fault in the runtime is plain prose.
+#[cold]
+#[inline(never)]
+fn runtime_fault(error: RuntimeError) -> ! {
+    panic!("fol runtime fault: {}", error.message())
+}
+
+#[inline]
 pub fn require<T>(result: Result<T, RuntimeError>) -> T {
     match result {
         Ok(value) => value,
-        Err(error) => panic!("fol runtime fault: {}", error.message()),
+        Err(error) => runtime_fault(error),
     }
 }
 
-/// `assert(condition)`. Unlike `panic` this returns when the condition holds,
-/// so it is an ordinary effect rather than a terminator. The return value
-/// exists only to give the hook a shape; callers discard it.
+#[inline]
 pub fn assert_that(condition: crate::value::FolBool) -> crate::value::FolInt {
     if !condition {
         panic!("fol runtime fault: assertion failed");

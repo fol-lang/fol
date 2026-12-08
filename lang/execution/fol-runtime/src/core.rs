@@ -11,7 +11,7 @@ pub use crate::abi::{
 };
 pub use crate::aggregate::{
     render_echo, render_entry, render_entry_debug, render_record, render_record_debug,
-    FolEchoFormat, FolEntry, FolNamedValue, FolRecord,
+    FolEchoDisplay, FolEchoFormat, FolEntry, FolNamedValue, FolRecord,
 };
 pub use crate::builtins::{
     abs, acos, asin, atan, atan2, bit_and, bit_not, bit_or, bit_xor, checked_add, checked_div,
@@ -23,7 +23,8 @@ pub use crate::builtins::{
     wrapping_add, wrapping_mul, wrapping_sub, FolLength,
 };
 pub use crate::containers::{
-    index_array, index_array_mut, index_array_ref, render_array, store_array, FolArray,
+    arr_get_mut, arr_get_ref, arr_set, index_array, index_array_mut, index_array_ref, render_array,
+    store_array, FolArray,
 };
 pub use crate::error::{assert_that, require};
 pub use crate::shell::{

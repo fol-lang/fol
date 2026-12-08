@@ -1,3 +1,4 @@
+#[inline]
 pub fn div_int<T: FolDivide>(left: T, right: T) -> T {
     match left.checked_quotient(right) {
         Some(value) => value,
@@ -6,7 +7,7 @@ pub fn div_int<T: FolDivide>(left: T, right: T) -> T {
     }
 }
 
-/// Integer remainder; same fault presentation as [`div_int`].
+#[inline]
 pub fn mod_int<T: FolDivide>(left: T, right: T) -> T {
     match left.checked_remainder(right) {
         Some(value) => value,

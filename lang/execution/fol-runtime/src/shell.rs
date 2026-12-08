@@ -3,7 +3,7 @@
 use crate::error::{RuntimeError, RuntimeErrorKind};
 use std::fmt;
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FolOption<T> {
     Some(T),
     Nil,
@@ -19,22 +19,27 @@ impl<T> Default for FolOption<T> {
 }
 
 impl<T> FolOption<T> {
+    #[inline]
     pub fn some(value: T) -> Self {
         Self::Some(value)
     }
 
+    #[inline]
     pub fn nil() -> Self {
         Self::Nil
     }
 
+    #[inline]
     pub fn is_some(&self) -> bool {
         matches!(self, Self::Some(_))
     }
 
+    #[inline]
     pub fn is_nil(&self) -> bool {
         matches!(self, Self::Nil)
     }
 
+    #[inline]
     pub fn as_ref(&self) -> FolOption<&T> {
         match self {
             Self::Some(value) => FolOption::Some(value),
@@ -42,6 +47,7 @@ impl<T> FolOption<T> {
         }
     }
 
+    #[inline]
     pub fn into_option(self) -> Option<T> {
         match self {
             Self::Some(value) => Some(value),
@@ -79,7 +85,7 @@ impl<T: fmt::Display> fmt::Display for FolOption<T> {
 /// recoverable `T / E` ABI wraps its error channel in the `Err` variant and
 /// never constructs `Nil`, so evolving this from a newtype to a nil-able enum
 /// leaves that ABI untouched (see `abi::FolRecover`).
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+#[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum FolError<T> {
     Err(T),
     Nil,
@@ -228,7 +234,7 @@ mod tests {
 
         assert_eq!(unwrap_optional_shell(some), Ok(7));
         assert_eq!(unwrap_optional_shell_ref(&FolOption::some(9)), Ok(&9));
-        assert_eq!(unwrap_error_shell(error.clone()), "broken");
+        assert_eq!(unwrap_error_shell(error), "broken");
         assert_eq!(unwrap_error_shell_ref(&error), &"broken");
 
         let failure = unwrap_optional_shell(nil).expect_err("nil unwrap should fail");

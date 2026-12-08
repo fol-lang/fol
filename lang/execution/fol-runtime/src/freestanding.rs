@@ -11,7 +11,7 @@ pub mod value;
 pub mod core {
     pub use crate::abi::{check_recoverable, recoverable_succeeded, FolRecover};
     pub use crate::portable_bits::{
-        bit_and, bit_not, bit_or, bit_xor, clz, ctz, pop_count, rotl, rotr, shl, shr,
+        bit_and, bit_not, bit_or, bit_xor, clz, ctz, pop_count, rotl, rotr, shl, shr, ult, ushr,
     };
     pub use crate::portable_callback::{
         handle_produced_null, CallbackRegistry, FolHandle, InlineRoutine,
@@ -22,10 +22,12 @@ pub mod core {
 
     pub type FolArray<T, const N: usize> = [T; N];
 
+    #[inline]
     pub fn len<T, const N: usize>(_: &FolArray<T, N>) -> FolInt {
         N as FolInt
     }
 
+    #[inline]
     pub fn require<T, E: ::core::fmt::Display>(result: Result<T, E>) -> T {
         match result {
             Ok(value) => value,
@@ -33,9 +35,40 @@ pub mod core {
         }
     }
 
+    #[inline]
     pub fn assert_that(condition: FolBool) -> FolInt {
         assert!(condition, "fol runtime fault: assertion failed");
         0
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn array_out_of_bounds(index: FolInt, len: usize) -> ! {
+        panic!("index out of bounds: the len is {len} but the index is {index}")
+    }
+
+    #[inline(always)]
+    pub fn arr_get_ref<T, const N: usize>(values: &FolArray<T, N>, index: FolInt) -> &T {
+        match crate::portable_index::checked_index(index, N) {
+            Some(idx) => &values[idx],
+            None => array_out_of_bounds(index, N),
+        }
+    }
+
+    #[inline(always)]
+    pub fn arr_get_mut<T, const N: usize>(values: &mut FolArray<T, N>, index: FolInt) -> &mut T {
+        match crate::portable_index::checked_index(index, N) {
+            Some(idx) => &mut values[idx],
+            None => array_out_of_bounds(index, N),
+        }
+    }
+
+    #[inline(always)]
+    pub fn arr_set<T, const N: usize>(values: &mut FolArray<T, N>, index: FolInt, value: T) {
+        match crate::portable_index::checked_index(index, N) {
+            Some(idx) => values[idx] = value,
+            None => array_out_of_bounds(index, N),
+        }
     }
 
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]

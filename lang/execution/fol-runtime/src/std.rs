@@ -16,7 +16,7 @@ pub use crate::abi::{
 };
 pub use crate::aggregate::{
     render_echo, render_entry, render_entry_debug, render_record, render_record_debug,
-    FolEchoFormat, FolEntry, FolNamedValue, FolRecord,
+    FolEchoDisplay, FolEchoFormat, FolEntry, FolNamedValue, FolRecord,
 };
 pub use crate::builtins::{
     abs, acos, asin, atan, atan2, bit_and, bit_not, bit_or, bit_xor, checked_add, checked_div,
@@ -29,11 +29,12 @@ pub use crate::builtins::{
     FolLength,
 };
 pub use crate::containers::{
-    clear_map, clear_vec, contains_map, get_map, index_array, index_array_mut, index_array_ref,
-    index_seq, index_set, index_vec, index_vec_mut, index_vec_ref, insert_map, insert_vec,
-    keys_map, lookup_map, pop_vec, push_vec, remove_map, remove_vec, render_array, render_map,
-    render_seq, render_set, render_vec, reserve_vec, slice_seq, slice_vec, sort_vec, store_array,
-    store_vec, swap_vec, truncate_vec, values_map, FolArray,
+    arr_get_mut, arr_get_ref, arr_set, clear_map, clear_vec, contains_map, get_map, index_array,
+    index_array_mut, index_array_ref, index_seq, index_set, index_vec, index_vec_mut,
+    index_vec_ref, insert_map, insert_vec, keys_map, lookup_map, pop_vec, push_vec, remove_map,
+    remove_vec, render_array, render_map, render_seq, render_set, render_vec, reserve_vec,
+    seq_get_ref, slice_seq, slice_vec, sort_vec, store_array, store_vec, swap_vec, truncate_vec,
+    values_map, vec_get_mut, vec_get_ref, vec_set, FolArray,
 };
 pub use crate::error::{assert_message, assert_that, require};
 pub use crate::memo::{FolMap, FolSeq, FolSet, FolStr, FolVec};

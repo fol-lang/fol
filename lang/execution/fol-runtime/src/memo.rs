@@ -11,7 +11,7 @@ pub use crate::abi::{
 };
 pub use crate::aggregate::{
     render_echo, render_entry, render_entry_debug, render_record, render_record_debug,
-    FolEchoFormat, FolEntry, FolNamedValue, FolRecord,
+    FolEchoDisplay, FolEchoFormat, FolEntry, FolNamedValue, FolRecord,
 };
 pub use crate::builtins::{
     abs, acos, asin, atan, atan2, bit_and, bit_not, bit_or, bit_xor, checked_add, checked_div,
@@ -24,11 +24,12 @@ pub use crate::builtins::{
     FolLength,
 };
 pub use crate::containers::{
-    clear_map, clear_vec, contains_map, get_map, index_array, index_array_mut, index_array_ref,
-    index_seq, index_set, index_vec, index_vec_mut, index_vec_ref, insert_map, insert_vec,
-    keys_map, lookup_map, pop_vec, push_vec, remove_map, remove_vec, render_array, render_map,
-    render_seq, render_set, render_vec, reserve_vec, slice_seq, slice_vec, sort_vec, store_array,
-    store_vec, swap_vec, truncate_vec, values_map, FolArray,
+    arr_get_mut, arr_get_ref, arr_set, clear_map, clear_vec, contains_map, get_map, index_array,
+    index_array_mut, index_array_ref, index_seq, index_set, index_vec, index_vec_mut,
+    index_vec_ref, insert_map, insert_vec, keys_map, lookup_map, pop_vec, push_vec, remove_map,
+    remove_vec, render_array, render_map, render_seq, render_set, render_vec, reserve_vec,
+    seq_get_ref, slice_seq, slice_vec, sort_vec, store_array, store_vec, swap_vec, truncate_vec,
+    values_map, vec_get_mut, vec_get_ref, vec_set, FolArray,
 };
 pub use crate::error::{assert_message, assert_that, require};
 pub use crate::shell::{
@@ -40,7 +41,7 @@ pub use crate::{crate_name, CRATE_NAME};
 
 use crate::core::{self, RuntimeTier};
 use std::{
-    borrow::Borrow,
+    borrow::{Borrow, Cow},
     collections::{BTreeMap, BTreeSet},
     fmt,
     ops::{Add, Deref},
@@ -66,57 +67,78 @@ pub fn capabilities() -> RuntimeTier {
     TIER
 }
 
-#[derive(Clone, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
-#[repr(transparent)]
-pub struct FolStr(String);
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct FolStr(Cow<'static, str>);
+
+impl Default for FolStr {
+    #[inline]
+    fn default() -> Self {
+        Self::from_static("")
+    }
+}
 
 impl FolStr {
+    #[inline]
+    pub const fn from_static(value: &'static str) -> Self {
+        Self(Cow::Borrowed(value))
+    }
+
+    #[inline]
     pub fn new(value: impl Into<String>) -> Self {
-        Self(value.into())
+        Self(Cow::Owned(value.into()))
     }
 
+    #[inline]
     pub fn as_str(&self) -> &str {
-        self.0.as_str()
+        self.0.as_ref()
     }
 
+    #[inline]
     pub fn into_inner(self) -> String {
-        self.0
+        self.0.into_owned()
     }
 
+    #[inline]
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
 }
 
 impl From<&str> for FolStr {
+    #[inline]
     fn from(value: &str) -> Self {
-        Self(value.to_string())
+        Self(Cow::Owned(value.to_string()))
     }
 }
 
 impl From<String> for FolStr {
+    #[inline]
     fn from(value: String) -> Self {
-        Self(value)
+        Self(Cow::Owned(value))
     }
 }
 
 impl From<FolStr> for String {
+    #[inline]
     fn from(value: FolStr) -> Self {
-        value.0
+        value.0.into_owned()
     }
 }
 
 impl AsRef<str> for FolStr {
+    #[inline]
     fn as_ref(&self) -> &str {
         self.as_str()
     }
 }
 
 impl Borrow<str> for FolStr {
+    #[inline]
     fn borrow(&self) -> &str {
         self.as_str()
     }
@@ -125,6 +147,7 @@ impl Borrow<str> for FolStr {
 impl Deref for FolStr {
     type Target = str;
 
+    #[inline]
     fn deref(&self) -> &Self::Target {
         self.as_str()
     }
@@ -133,28 +156,49 @@ impl Deref for FolStr {
 impl Add for FolStr {
     type Output = FolStr;
 
+    #[inline]
     fn add(self, rhs: FolStr) -> FolStr {
-        FolStr(self.0 + &rhs.0)
+        if rhs.is_empty() {
+            return self;
+        }
+        if self.is_empty() {
+            return rhs;
+        }
+        match self.0 {
+            Cow::Owned(mut s) => {
+                s.push_str(rhs.as_str());
+                FolStr(Cow::Owned(s))
+            }
+            Cow::Borrowed(a) => {
+                let mut s = String::with_capacity(a.len() + rhs.len());
+                s.push_str(a);
+                s.push_str(rhs.as_str());
+                FolStr(Cow::Owned(s))
+            }
+        }
     }
 }
 
 impl Add<char> for FolStr {
     type Output = FolStr;
 
-    fn add(mut self, rhs: char) -> FolStr {
-        self.0.push(rhs);
-        self
+    #[inline]
+    fn add(self, rhs: char) -> FolStr {
+        let mut s = self.0.into_owned();
+        s.push(rhs);
+        FolStr(Cow::Owned(s))
     }
 }
 
 impl Add<FolStr> for char {
     type Output = FolStr;
 
+    #[inline]
     fn add(self, rhs: FolStr) -> FolStr {
-        let mut built = String::with_capacity(rhs.0.len() + self.len_utf8());
+        let mut built = String::with_capacity(rhs.len() + self.len_utf8());
         built.push(self);
-        built.push_str(&rhs.0);
-        FolStr(built)
+        built.push_str(rhs.as_str());
+        FolStr(Cow::Owned(built))
     }
 }
 
@@ -183,58 +227,72 @@ impl<T> Default for FolVec<T> {
 }
 
 impl<T> FolVec<T> {
+    #[inline]
     pub fn new(values: Vec<T>) -> Self {
         Self(values)
     }
 
+    #[inline]
     pub fn from_items(values: Vec<T>) -> Self {
         Self(values)
     }
 
+    #[inline]
     pub fn as_slice(&self) -> &[T] {
         self.0.as_slice()
     }
 
+    #[inline]
     pub fn as_mut_slice(&mut self) -> &mut [T] {
         self.0.as_mut_slice()
     }
 
+    #[inline]
     pub fn into_vec(self) -> Vec<T> {
         self.0
     }
 
+    #[inline]
     pub fn push(&mut self, value: T) {
         self.0.push(value);
     }
 
+    #[inline]
     pub fn pop(&mut self) -> Option<T> {
         self.0.pop()
     }
 
+    #[inline]
     pub fn insert_at(&mut self, index: usize, value: T) {
         self.0.insert(index, value);
     }
 
+    #[inline]
     pub fn remove_at(&mut self, index: usize) -> T {
         self.0.remove(index)
     }
 
+    #[inline]
     pub fn clear(&mut self) {
         self.0.clear();
     }
 
+    #[inline]
     pub fn truncate(&mut self, count: usize) {
         self.0.truncate(count);
     }
 
+    #[inline]
     pub fn reserve(&mut self, additional: usize) {
         self.0.reserve(additional);
     }
 
+    #[inline]
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -263,26 +321,32 @@ impl<T> Default for FolSeq<T> {
 }
 
 impl<T> FolSeq<T> {
+    #[inline]
     pub fn new(values: Vec<T>) -> Self {
         Self(values)
     }
 
+    #[inline]
     pub fn from_items(values: Vec<T>) -> Self {
         Self(values)
     }
 
+    #[inline]
     pub fn as_slice(&self) -> &[T] {
         self.0.as_slice()
     }
 
+    #[inline]
     pub fn into_vec(self) -> Vec<T> {
         self.0
     }
 
+    #[inline]
     pub fn len(&self) -> usize {
         self.0.len()
     }
 
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }

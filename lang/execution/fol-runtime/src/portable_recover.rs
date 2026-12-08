@@ -13,22 +13,27 @@ impl<T: Default, E> Default for FolRecover<T, E> {
 }
 
 impl<T, E> FolRecover<T, E> {
+    #[inline]
     pub fn ok(value: T) -> Self {
         Self::Ok(value)
     }
 
+    #[inline]
     pub fn err(error: E) -> Self {
         Self::Err(error)
     }
 
+    #[inline]
     pub fn is_ok(&self) -> bool {
         matches!(self, Self::Ok(_))
     }
 
+    #[inline]
     pub fn is_err(&self) -> bool {
         matches!(self, Self::Err(_))
     }
 
+    #[inline]
     pub fn value_ref(&self) -> Option<&T> {
         match self {
             Self::Ok(value) => Some(value),
@@ -36,6 +41,7 @@ impl<T, E> FolRecover<T, E> {
         }
     }
 
+    #[inline]
     pub fn error_ref(&self) -> Option<&E> {
         match self {
             Self::Ok(_) => None,
@@ -43,6 +49,7 @@ impl<T, E> FolRecover<T, E> {
         }
     }
 
+    #[inline]
     pub fn into_value(self) -> Option<T> {
         match self {
             Self::Ok(value) => Some(value),
@@ -50,6 +57,7 @@ impl<T, E> FolRecover<T, E> {
         }
     }
 
+    #[inline]
     pub fn into_error(self) -> Option<E> {
         match self {
             Self::Ok(_) => None,
@@ -57,6 +65,7 @@ impl<T, E> FolRecover<T, E> {
         }
     }
 
+    #[inline]
     pub fn as_ref(&self) -> FolRecover<&T, &E> {
         match self {
             Self::Ok(value) => FolRecover::Ok(value),
@@ -83,14 +92,12 @@ impl<T, E> From<FolRecover<T, E>> for Result<T, E> {
     }
 }
 
-/// Runtime helper for the `check(...)` intrinsic.
-///
-/// Returns `true` when the recoverable value represents a failure path.
+#[inline]
 pub fn check_recoverable<T, E>(value: &FolRecover<T, E>) -> FolBool {
     value.is_err()
 }
 
-/// Explicit success-side mirror of [`check_recoverable`].
+#[inline]
 pub fn recoverable_succeeded<T, E>(value: &FolRecover<T, E>) -> FolBool {
     value.is_ok()
 }

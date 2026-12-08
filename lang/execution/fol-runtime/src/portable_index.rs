@@ -1,7 +1,9 @@
+#[inline(always)]
 pub(crate) fn checked_index(index: i64, len: usize) -> Option<usize> {
     usize::try_from(index).ok().filter(|value| *value < len)
 }
 
+#[inline]
 pub fn slice_bound(bound: i64, len: usize) -> usize {
     if bound < 0 {
         len.saturating_sub(usize::try_from(bound.unsigned_abs()).unwrap_or(usize::MAX))
