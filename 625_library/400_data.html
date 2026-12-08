@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-67e244d7.js";
+            window.path_to_searchindex_js = "../searchindex-c21bdbcb.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-8a430c5b.js"></script>
@@ -307,9 +307,9 @@ producing a colliding input is trivial.</p>
 <h2 id="stdhash--digests"><a class="header" href="#stdhash--digests"><code>std::hash</code> — digests</a></h2>
 <!-- fol: fragment -->
 <pre><code class="language-fol">fun[exp] sha256_hex(text: str): str
-fun[exp] sha256_bytes_hex(bytes[bor]: vec[int]): str
+fun[exp] sha256_bytes_hex(bytes[bor]: vec[u8]): str
 fun[exp] sha256_start(): Sha256
-fun[exp] sha256_update(state[bor]: Sha256, chunk[bor]: vec[int]): Sha256
+fun[exp] sha256_update(state[bor]: Sha256, chunk[bor]: vec[u8]): Sha256
 fun[exp] sha256_digest(state[bor]: Sha256): str
 fun[exp] fnv1a(text: str): int
 fun[exp] round_constants(): vec[int]

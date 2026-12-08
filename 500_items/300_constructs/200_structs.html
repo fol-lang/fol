@@ -35,7 +35,7 @@
             const path_to_root = "../../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../../searchindex-67e244d7.js";
+            window.path_to_searchindex_js = "../../searchindex-c21bdbcb.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../../toc-8a430c5b.js"></script>
@@ -238,6 +238,24 @@ if( something == color.BLUE ) { doathing } else { donothing }
     var BLUE, RED, BLACK, WHITE: int[8] = {..3}
 }
 </code></pre>
+<h4 id="algebraic-payload-entries"><a class="header" href="#algebraic-payload-entries">Algebraic payload entries</a></h4>
+<p>Declaring variants with <code>con Name;</code> (unit) and <code>con Name: PayloadType;</code> (payload
+constructor, without a <code>= default</code> value) defines a tagged sum type constructed
+with <code>Type::Name</code> and <code>Type::Name(expr)</code>:</p>
+<pre><code class="language-fol">typ[exp] Value: ent = {
+    con Nil;
+    con Bool: bol;
+    con Int: int;
+    con Float: flt;
+    con Table: int;
+};
+
+var v: Value = Value::Int(42);
+var u: Value = Value::Nil;
+</code></pre>
+<p>Recursive entries guard recursive edges with <code>@T</code> and must include at least one
+unit or non-recursive base variant so values can be constructed and
+default-initialized safely.</p>
 <h4 id="abi-discriminants"><a class="header" href="#abi-discriminants">ABI discriminants</a></h4>
 <p>A variant is numbered by its declaration position, which is fine inside FOL and
 cannot be promised to anyone outside it: inserting a variant renumbers every

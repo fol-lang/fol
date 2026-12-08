@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-67e244d7.js";
+            window.path_to_searchindex_js = "../searchindex-c21bdbcb.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-8a430c5b.js"></script>
@@ -412,12 +412,20 @@ pro (Node[mut, bor])update(): non = { self.value = 9; return; };
 fun (Node)consume(): int = { return self.value; };
 </code></pre>
 <p>A <code>fun</code> may take a shared <code>[bor]</code> receiver or move its receiver by value; only a
-<code>pro</code> may take a mutable <code>[mut, bor]</code> receiver. At the call site the ownership
-operation binds the receiver directly, with no surrounding parentheses:</p>
+<code>pro</code> may take a mutable <code>[mut, bor]</code> receiver or mutable <code>[mut, bor]</code> parameters
+(<code>pro step(vm[mut, bor]: Vm, argc: int): int / LuaErr</code> and first-class routine
+values <code>{pro (vm[mut, bor]: Vm, argc: int): int / LuaErr}</code>). At the call site the
+ownership operation binds the receiver directly, with no surrounding parentheses:</p>
 <pre><code class="language-fol">[bor]node.inspect();
 [mut, bor]node.update();
 [mov]node.consume();
 </code></pre>
+<p>Place paths rooted in a mutable binding or <code>[mut, bor]</code> parameter — such as
+<code>vm.tables[id].metatable = mt</code>, <code>vm.tables[id].items[k] = val</code>,
+<code>vm.tables[id].items.push(v)</code>, <code>.len(vm.tables[id].items)</code>, and
+<code>[mut, bor]vm.tables[id].update()</code> — operate directly on the place in a single
+statement without cloning intermediate records or containers. Passing two
+<code>[mut, bor]</code> arguments rooted in the same binding is rejected for aliasing.</p>
 <p><code>[op]receiver.method()</code> groups as <code>([op]receiver).method()</code>: the operation
 describes how the receiver crosses the call boundary, not the call’s result, and
 a <code>[mut, bor]</code> receiver’s field updates persist to the original binding. The

@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-67e244d7.js";
+            window.path_to_searchindex_js = "../searchindex-c21bdbcb.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-8a430c5b.js"></script>
@@ -203,8 +203,9 @@ a <code>core</code> artifact has no heap and cannot use it.</p>
 <p>Reading a few signatures raises the same three questions every time. All three
 follow from language rules rather than from taste.</p>
 <h3 id="routines-are-pure-so-updates-return-a-new-value"><a class="header" href="#routines-are-pure-so-updates-return-a-new-value">Routines are pure, so updates return a new value</a></h3>
-<p>A free FOL routine cannot take a <code>[mut, bor]</code> parameter — only a receiver can.
-So a routine that “modifies” a container takes it and returns the new one:</p>
+<p>Pure <code>fun</code> routines cannot take a <code>[mut, bor]</code> parameter — only <code>pro</code> routines
+and <code>[mut, bor]</code> receivers can. Because the pure library helpers are <code>fun</code>, a
+routine that “modifies” a container takes it and returns the new one:</p>
 <pre><code class="language-fol">var members: vec[int] = std::sets::from_vec(std::vecs::range_int(0, 5));
 var larger: vec[int] = std::sets::insert(members, 9);
 </code></pre>

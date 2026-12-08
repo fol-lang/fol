@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-67e244d7.js";
+            window.path_to_searchindex_js = "../searchindex-c21bdbcb.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-8a430c5b.js"></script>
@@ -177,12 +177,27 @@
                         <h1 id="matching"><a class="header" href="#matching">Matching</a></h1>
 <p>Current boundary:</p>
 <ul>
-<li>only <code>is</code> arms (plus the <code>case</code> and <code>*</code> default forms) are the current
+<li><code>is(...)</code>, <code>case(...)</code>, <code>on(...)</code>, and <code>*</code> default arms are the current
 compiler surface</li>
+<li><code>when(v)</code> over an <code>ent</code> sum type supports payload destructuring with
+<code>is(Type::Variant(binding))</code>, wildcard <code>is(Type::Variant(_))</code>, and unit
+<code>is(Type::Unit)</code>. Covering every variant makes <code>*</code> optional; omitting a
+variant without <code>*</code> is a compile error listing the missing variants. Matching
+<code>[bor]v</code> or a <code>[bor]</code> parameter avoids cloning the scrutinee. Multi-arm <code>ent</code>
+and integer-constant <code>when</code> blocks compile to a single jump-table <code>match</code>.</li>
 <li><code>in</code> (range/set matching) and <code>has</code> (membership) arms are declared syntax
 whose semantics are later-milestone work; the compiler rejects them with
 explicit boundary diagnostics</li>
 </ul>
+<h2 id="entry-destructuring"><a class="header" href="#entry-destructuring">Entry destructuring</a></h2>
+<pre><code class="language-fol">when(v) {
+    is(Value::Nil) { return "nil"; }
+    is(Value::Bool(b)) { return std::fmt::bol_to_str(b); }
+    is(Value::Int(n)) { return std::fmt::int_to_str(n); }
+    is(Value::Float(f)) { return .flt_to_str_exact(f); }
+    is(Value::Table(id)) { return "table#" + std::fmt::int_to_str(id); }
+};
+</code></pre>
 <h2 id="variable"><a class="header" href="#variable">Variable</a></h2>
 <p>As variable assignment:</p>
 <pre><code>var checker: str = if(variable) { 

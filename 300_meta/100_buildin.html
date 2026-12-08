@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-67e244d7.js";
+            window.path_to_searchindex_js = "../searchindex-c21bdbcb.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-8a430c5b.js"></script>
@@ -423,8 +423,8 @@ scalar operations are available in <code>core</code>, <code>memo</code>, and hos
 adding a bundled <code>std</code> dependency:</p>
 <ul>
 <li><code>.bit_and(a, b)</code> / <code>.bit_or(a, b)</code> / <code>.bit_xor(a, b)</code> / <code>.bit_not(value)</code></li>
-<li><code>.shl(value, count)</code> / <code>.shr(value, count)</code> — <code>.shr(...)</code> is arithmetic, so a
-negative value shifts sign bits in</li>
+<li><code>.shl(value, count)</code> / <code>.shr(value, count)</code> / <code>.ushr(value, count)</code> — <code>.shr(...)</code> is arithmetic (sign-extending) and <code>.ushr(...)</code> is logical (zero-filling)</li>
+<li><code>.ult(a, b)</code> — unsigned 64-bit less-than comparison on two’s-complement bit patterns</li>
 <li><code>.rotl(value, count)</code> / <code>.rotr(value, count)</code></li>
 <li><code>.pop_count(value)</code> / <code>.clz(value)</code> / <code>.ctz(value)</code> — set bits, leading
 zeros, trailing zeros</li>
@@ -451,7 +451,8 @@ how you choose a different answer:</p>
 <code>.atan(value)</code>, <code>.atan2(y, x)</code>, <code>.hypot(x, y)</code></li>
 <li><code>.ln(value)</code>, <code>.log2(value)</code>, <code>.log10(value)</code>, <code>.exp(value)</code></li>
 <li><code>.is_nan(value)</code>, <code>.is_inf(value)</code>, <code>.flt_is_finite(value)</code></li>
-<li><code>.flt_floor(value)</code>, <code>.flt_ceil(value)</code>, <code>.flt_round(value)</code></li>
+<li><code>.flt_floor(value)</code>, <code>.flt_ceil(value)</code>, <code>.flt_round(value)</code> (returning <code>int</code>)</li>
+<li><code>.flt_floor_f(value)</code>, <code>.flt_ceil_f(value)</code>, <code>.flt_trunc_f(value)</code> (returning <code>flt</code>, preserving IEEE-754 signed zero, infinities, and NaN)</li>
 <li><code>.flt_copysign(magnitude, sign)</code>, <code>.flt_rem(a, b)</code>,
 <code>.flt_mul_add(a, b, c)</code>, <code>.flt_next_after(from, toward)</code></li>
 <li><code>.flt_bits(value)</code> / <code>.flt_from_bits(bits)</code> — the IEEE-754 bit pattern, which
@@ -884,7 +885,7 @@ with no reference threading. A missing handle is inert: a load reads <code>0</co
 store yields <code>-1</code>.</p>
 <h4 id="hashing-and-secrets"><a class="header" href="#hashing-and-secrets">Hashing and secrets</a></h4>
 <ul>
-<li><code>.hash_bytes(text)</code> — a stable 64-bit SipHash-2-4. The same input gives the
+<li><code>.hash_bytes(bytes)</code> — a stable 64-bit SipHash-2-4 over a <code>vec[u8]</code> byte buffer. The same input gives the
 same number in every run and every build, so it is safe to persist or shard
 on, unlike the randomly-keyed hash behind <code>map[K, V]</code>. That stability is also
 the limit: the key is fixed, so it does <strong>not</strong> resist an attacker who

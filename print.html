@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-67e244d7.js";
+            window.path_to_searchindex_js = "searchindex-c21bdbcb.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-8a430c5b.js"></script>
@@ -416,7 +416,7 @@ fol self which                      # print the folc the current directory resol
 itself. Take the <code>fol-v&lt;version&gt;-&lt;target&gt;</code> asset from a release, drop it on
 your <code>PATH</code>, and set your home:</p>
 <pre><code class="language-console">$ curl -fL -o ~/.local/bin/fol \
-    https://github.com/fol-lang/fol/releases/download/v0.3.2/fol-v0.3.2-x86_64-linux
+    https://github.com/fol-lang/fol/releases/download/v0.3.6/fol-v0.3.6-x86_64-linux
 $ chmod +x ~/.local/bin/fol
 $ export FOL_HOME="$HOME/.fol"        # add to your shell profile
 </code></pre>
@@ -5497,8 +5497,8 @@ scalar operations are available in <code>core</code>, <code>memo</code>, and hos
 adding a bundled <code>std</code> dependency:</p>
 <ul>
 <li><code>.bit_and(a, b)</code> / <code>.bit_or(a, b)</code> / <code>.bit_xor(a, b)</code> / <code>.bit_not(value)</code></li>
-<li><code>.shl(value, count)</code> / <code>.shr(value, count)</code> — <code>.shr(...)</code> is arithmetic, so a
-negative value shifts sign bits in</li>
+<li><code>.shl(value, count)</code> / <code>.shr(value, count)</code> / <code>.ushr(value, count)</code> — <code>.shr(...)</code> is arithmetic (sign-extending) and <code>.ushr(...)</code> is logical (zero-filling)</li>
+<li><code>.ult(a, b)</code> — unsigned 64-bit less-than comparison on two’s-complement bit patterns</li>
 <li><code>.rotl(value, count)</code> / <code>.rotr(value, count)</code></li>
 <li><code>.pop_count(value)</code> / <code>.clz(value)</code> / <code>.ctz(value)</code> — set bits, leading
 zeros, trailing zeros</li>
@@ -5525,7 +5525,8 @@ how you choose a different answer:</p>
 <code>.atan(value)</code>, <code>.atan2(y, x)</code>, <code>.hypot(x, y)</code></li>
 <li><code>.ln(value)</code>, <code>.log2(value)</code>, <code>.log10(value)</code>, <code>.exp(value)</code></li>
 <li><code>.is_nan(value)</code>, <code>.is_inf(value)</code>, <code>.flt_is_finite(value)</code></li>
-<li><code>.flt_floor(value)</code>, <code>.flt_ceil(value)</code>, <code>.flt_round(value)</code></li>
+<li><code>.flt_floor(value)</code>, <code>.flt_ceil(value)</code>, <code>.flt_round(value)</code> (returning <code>int</code>)</li>
+<li><code>.flt_floor_f(value)</code>, <code>.flt_ceil_f(value)</code>, <code>.flt_trunc_f(value)</code> (returning <code>flt</code>, preserving IEEE-754 signed zero, infinities, and NaN)</li>
 <li><code>.flt_copysign(magnitude, sign)</code>, <code>.flt_rem(a, b)</code>,
 <code>.flt_mul_add(a, b, c)</code>, <code>.flt_next_after(from, toward)</code></li>
 <li><code>.flt_bits(value)</code> / <code>.flt_from_bits(bits)</code> — the IEEE-754 bit pattern, which
@@ -5958,7 +5959,7 @@ with no reference threading. A missing handle is inert: a load reads <code>0</co
 store yields <code>-1</code>.</p>
 <h4 id="hashing-and-secrets"><a class="header" href="#hashing-and-secrets">Hashing and secrets</a></h4>
 <ul>
-<li><code>.hash_bytes(text)</code> — a stable 64-bit SipHash-2-4. The same input gives the
+<li><code>.hash_bytes(bytes)</code> — a stable 64-bit SipHash-2-4 over a <code>vec[u8]</code> byte buffer. The same input gives the
 same number in every run and every build, so it is safe to persist or shard
 on, unlike the randomly-keyed hash behind <code>map[K, V]</code>. That stability is also
 the limit: the key is fixed, so it does <strong>not</strong> resist an attacker who
@@ -7902,6 +7903,24 @@ if( something == color.BLUE ) { doathing } else { donothing }
     var BLUE, RED, BLACK, WHITE: int[8] = {..3}
 }
 </code></pre>
+<h4 id="algebraic-payload-entries"><a class="header" href="#algebraic-payload-entries">Algebraic payload entries</a></h4>
+<p>Declaring variants with <code>con Name;</code> (unit) and <code>con Name: PayloadType;</code> (payload
+constructor, without a <code>= default</code> value) defines a tagged sum type constructed
+with <code>Type::Name</code> and <code>Type::Name(expr)</code>:</p>
+<pre><code class="language-fol">typ[exp] Value: ent = {
+    con Nil;
+    con Bool: bol;
+    con Int: int;
+    con Float: flt;
+    con Table: int;
+};
+
+var v: Value = Value::Int(42);
+var u: Value = Value::Nil;
+</code></pre>
+<p>Recursive entries guard recursive edges with <code>@T</code> and must include at least one
+unit or non-recursive base variant so values can be constructed and
+default-initialized safely.</p>
 <h4 id="abi-discriminants"><a class="header" href="#abi-discriminants">ABI discriminants</a></h4>
 <p>A variant is numbered by its declaration position, which is fine inside FOL and
 cannot be promised to anyone outside it: inserting a variant renumbers every
@@ -8761,8 +8780,9 @@ a <code>core</code> artifact has no heap and cannot use it.</p>
 <p>Reading a few signatures raises the same three questions every time. All three
 follow from language rules rather than from taste.</p>
 <h3 id="routines-are-pure-so-updates-return-a-new-value"><a class="header" href="#routines-are-pure-so-updates-return-a-new-value">Routines are pure, so updates return a new value</a></h3>
-<p>A free FOL routine cannot take a <code>[mut, bor]</code> parameter — only a receiver can.
-So a routine that “modifies” a container takes it and returns the new one:</p>
+<p>Pure <code>fun</code> routines cannot take a <code>[mut, bor]</code> parameter — only <code>pro</code> routines
+and <code>[mut, bor]</code> receivers can. Because the pure library helpers are <code>fun</code>, a
+routine that “modifies” a container takes it and returns the new one:</p>
 <pre><code class="language-fol">var members: vec[int] = std::sets::from_vec(std::vecs::range_int(0, 5));
 var larger: vec[int] = std::sets::insert(members, 9);
 </code></pre>
@@ -9399,9 +9419,9 @@ producing a colliding input is trivial.</p>
 <h2 id="stdhash--digests"><a class="header" href="#stdhash--digests"><code>std::hash</code> — digests</a></h2>
 <!-- fol: fragment -->
 <pre><code class="language-fol">fun[exp] sha256_hex(text: str): str
-fun[exp] sha256_bytes_hex(bytes[bor]: vec[int]): str
+fun[exp] sha256_bytes_hex(bytes[bor]: vec[u8]): str
 fun[exp] sha256_start(): Sha256
-fun[exp] sha256_update(state[bor]: Sha256, chunk[bor]: vec[int]): Sha256
+fun[exp] sha256_update(state[bor]: Sha256, chunk[bor]: vec[u8]): Sha256
 fun[exp] sha256_digest(state[bor]: Sha256): str
 fun[exp] fnv1a(text: str): int
 fun[exp] round_constants(): vec[int]
@@ -9474,8 +9494,8 @@ pro[exp] pipe(): vec[int]
 pro[exp] open_write(path: str): int
 pro[exp] open_append(path: str): int
 pro[exp] open_update(path: str): int
-pro[exp] read_chunk(handle: int, count: int): vec[int]
-pro[exp] write_chunk(handle: int, bytes: vec[int]): int
+pro[exp] read_chunk(handle: int, count: int): vec[u8]
+pro[exp] write_chunk(handle: int, bytes: vec[u8]): int
 pro[exp] write_text(handle: int, text: str): int
 pro[exp] seek(handle: int, offset: int, whence: int): int
 pro[exp] rewind(handle: int): int
@@ -9507,10 +9527,10 @@ mid-character is not valid UTF-8 — so converting each chunk on its own <strong
 loses those characters</strong>. Reading <code>héllo</code> two bytes at a time yields <code>lo</code>.</p>
 <p><code>Decoder</code> holds the partial character until the rest of it arrives:</p>
 <!-- fol: fragment -->
-<pre><code class="language-fol">typ[exp] Decoder: rec = { carry: vec[int], text: str };
+<pre><code class="language-fol">typ[exp] Decoder: rec = { carry: vec[u8], text: str };
 
 fun[exp] decoder(): Decoder
-fun[exp] feed(state: Decoder, chunk: vec[int]): Decoder
+fun[exp] feed(state: Decoder, chunk: vec[u8]): Decoder
 pro[exp] read_streamed(path: str, chunk: int): str
 </code></pre>
 <p><code>feed</code> returns the new state, whose <code>text</code> is what became decodable from that
@@ -9587,8 +9607,8 @@ pro[exp] mkfifo(target: str, mode: int): int
 pro[exp] utimens(target: str, atime_ns: int, mtime_ns: int): int
 pro[exp] umask(mask: int): int
 pro[exp] statvfs(target: str): vec[int]
-pro[exp] pread(handle: int, offset: int, count: int): vec[int]
-pro[exp] pwrite(handle: int, offset: int, bytes: vec[int]): int
+pro[exp] pread(handle: int, offset: int, count: int): vec[u8]
+pro[exp] pwrite(handle: int, offset: int, bytes: vec[u8]): int
 
 pro[exp] inotify_open(): int
 pro[exp] inotify_watch(handle: int, target: str, mask: int): int
@@ -9641,12 +9661,12 @@ text — the message is the operating system’s wording, not a contract.</p>
 <h3 id="byte-sockets"><a class="header" href="#byte-sockets">Byte sockets</a></h3>
 <!-- fol: fragment -->
 <pre><code class="language-fol">pro[exp] tcp_connect_timeout(address: str, millis: int): int
-pro[exp] tcp_read_bytes(handle: int, count: int): vec[int]
-pro[exp] tcp_try_read_bytes(handle: int, count: int): vec[int]
-pro[exp] tcp_write_bytes(handle: int, bytes: vec[int]): int
-pro[exp] tcp_try_write_bytes(handle: int, bytes: vec[int], offset: int): int
-pro[exp] udp_recv_bytes(handle: int, limit: int): vec[int]
-pro[exp] udp_send_bytes(handle: int, address: str, bytes: vec[int]): int
+pro[exp] tcp_read_bytes(handle: int, count: int): vec[u8]
+pro[exp] tcp_try_read_bytes(handle: int, count: int): vec[u8]
+pro[exp] tcp_write_bytes(handle: int, bytes: vec[u8]): int
+pro[exp] tcp_try_write_bytes(handle: int, bytes: vec[u8], offset: int): int
+pro[exp] udp_recv_bytes(handle: int, limit: int): vec[u8]
+pro[exp] udp_send_bytes(handle: int, address: str, bytes: vec[u8]): int
 </code></pre>
 <p>These <code>std::os</code> functions work on the handles returned by the network
 intrinsics. TCP has byte offsets, not message boundaries. A write can be short;
@@ -9808,8 +9828,8 @@ eventfd, and inotify descriptors. Every handle opened by the runtime sets
 <!-- fol: fragment -->
 <pre><code class="language-fol">pro[exp] poll(handles: vec[int], events: vec[int], timeout_ms: int): vec[int]
 pro[exp] set_nonblock(handle: int, enable: bol): int
-pro[exp] read(handle: int, count: int): vec[int]
-pro[exp] write(handle: int, bytes: vec[int]): int
+pro[exp] read(handle: int, count: int): vec[u8]
+pro[exp] write(handle: int, bytes: vec[u8]): int
 pro[exp] close(handle: int): int
 pro[exp] dup(handle: int): int
 pro[exp] dup2(from: int, to_fd: int): int
@@ -9831,7 +9851,7 @@ pro[exp] connect(path: str, kind: int): int
 pro[exp] listen(path: str, kind: int, backlog: int): int
 pro[exp] accept(listener: int): int
 pro[exp] socketpair(kind: int): vec[int]
-pro[exp] send_fds(sock: int, bytes: vec[int], fds: vec[int]): int
+pro[exp] send_fds(sock: int, bytes: vec[u8], fds: vec[int]): int
 pro[exp] recv_fds(sock: int, max_bytes: int, max_fds: int): vec[int]
 pro[exp] peer_cred(sock: int): vec[int]
 
@@ -9842,13 +9862,13 @@ pro[exp] mmap_open(fd: int, offset: int, length: int, prot: int, shared: bol): i
 pro[exp] mmap_close(map: int): int
 pro[exp] mmap_len(map: int): int
 pro[exp] mmap_sync(map: int): int
-pro[exp] mmap_read_bytes(map: int, offset: int, count: int): vec[int]
-pro[exp] mmap_write_bytes(map: int, offset: int, bytes: vec[int]): int
+pro[exp] mmap_read_bytes(map: int, offset: int, count: int): vec[u8]
+pro[exp] mmap_write_bytes(map: int, offset: int, bytes: vec[u8]): int
 pro[exp] mmap_read_u32(map: int, byte_offset: int): int
 pro[exp] mmap_write_u32(map: int, byte_offset: int, value: int): int
 pro[exp] mmap_fill_u32(map: int, byte_offset: int, count: int, value: int): int
 pro[exp] mmap_fill_rect_u32(map: int, stride_px: int, x: int, y: int, w: int, h: int, color: int): int
-pro[exp] mmap_blit_alpha(map: int, stride_px: int, x: int, y: int, w: int, h: int, alpha: vec[int], fg_rgb: int, bg_rgb: int): int
+pro[exp] mmap_blit_alpha(map: int, stride_px: int, x: int, y: int, w: int, h: int, alpha: vec[u8], fg_rgb: int, bg_rgb: int): int
 </code></pre>
 <p><code>std::unix</code> exports <code>POLL_*</code>, <code>EPOLL_*</code>, <code>SOCK_*</code>, and <code>PROT_*</code> constants.
 AF_UNIX paths prefixed with <code>@</code> bind or connect in the Linux abstract socket
@@ -10079,7 +10099,8 @@ a direct recoverable routine call or a V3 awaited recoverable eventual.</p>
 <li><code>fallback</code> may:
 <ul>
 <li>provide a default value</li>
-<li><code>report</code></li>
+<li><code>report</code> (bare <code>|| report</code> forwards the failed expression’s error payload unchanged, or <code>|| report expr</code> reports a replacement error)</li>
+<li><code>on(err) { ... }</code> (binds the error payload as <code>err</code> to wrap/re-report or compute a recovery value)</li>
 <li><code>panic</code></li>
 </ul>
 </li>
@@ -10087,6 +10108,17 @@ a direct recoverable routine call or a V3 awaited recoverable eventual.</p>
 <p>Examples:</p>
 <pre><code class="language-fol">fun with_default(path: str): int = {
     return read_code(path) || 0
+};
+
+fun forward_err(path: str): int / str = {
+    var code: int = read_code(path) || report;
+    return code + 1;
+};
+
+fun wrap_err(path: str): int / str = {
+    return read_code(path) || on(err) {
+        report "failed: " + err;
+    };
 };
 
 fun with_context(path: str): int / str = {
@@ -10940,12 +10972,27 @@ later design work, not part of the current compiler surface</li>
 <h1 id="matching"><a class="header" href="#matching">Matching</a></h1>
 <p>Current boundary:</p>
 <ul>
-<li>only <code>is</code> arms (plus the <code>case</code> and <code>*</code> default forms) are the current
+<li><code>is(...)</code>, <code>case(...)</code>, <code>on(...)</code>, and <code>*</code> default arms are the current
 compiler surface</li>
+<li><code>when(v)</code> over an <code>ent</code> sum type supports payload destructuring with
+<code>is(Type::Variant(binding))</code>, wildcard <code>is(Type::Variant(_))</code>, and unit
+<code>is(Type::Unit)</code>. Covering every variant makes <code>*</code> optional; omitting a
+variant without <code>*</code> is a compile error listing the missing variants. Matching
+<code>[bor]v</code> or a <code>[bor]</code> parameter avoids cloning the scrutinee. Multi-arm <code>ent</code>
+and integer-constant <code>when</code> blocks compile to a single jump-table <code>match</code>.</li>
 <li><code>in</code> (range/set matching) and <code>has</code> (membership) arms are declared syntax
 whose semantics are later-milestone work; the compiler rejects them with
 explicit boundary diagnostics</li>
 </ul>
+<h2 id="entry-destructuring"><a class="header" href="#entry-destructuring">Entry destructuring</a></h2>
+<pre><code class="language-fol">when(v) {
+    is(Value::Nil) { return "nil"; }
+    is(Value::Bool(b)) { return std::fmt::bol_to_str(b); }
+    is(Value::Int(n)) { return std::fmt::int_to_str(n); }
+    is(Value::Float(f)) { return .flt_to_str_exact(f); }
+    is(Value::Table(id)) { return "table#" + std::fmt::int_to_str(id); }
+};
+</code></pre>
 <h2 id="variable"><a class="header" href="#variable">Variable</a></h2>
 <p>As variable assignment:</p>
 <pre><code>var checker: str = if(variable) { 
@@ -11603,12 +11650,20 @@ pro (Node[mut, bor])update(): non = { self.value = 9; return; };
 fun (Node)consume(): int = { return self.value; };
 </code></pre>
 <p>A <code>fun</code> may take a shared <code>[bor]</code> receiver or move its receiver by value; only a
-<code>pro</code> may take a mutable <code>[mut, bor]</code> receiver. At the call site the ownership
-operation binds the receiver directly, with no surrounding parentheses:</p>
+<code>pro</code> may take a mutable <code>[mut, bor]</code> receiver or mutable <code>[mut, bor]</code> parameters
+(<code>pro step(vm[mut, bor]: Vm, argc: int): int / LuaErr</code> and first-class routine
+values <code>{pro (vm[mut, bor]: Vm, argc: int): int / LuaErr}</code>). At the call site the
+ownership operation binds the receiver directly, with no surrounding parentheses:</p>
 <pre><code class="language-fol">[bor]node.inspect();
 [mut, bor]node.update();
 [mov]node.consume();
 </code></pre>
+<p>Place paths rooted in a mutable binding or <code>[mut, bor]</code> parameter — such as
+<code>vm.tables[id].metatable = mt</code>, <code>vm.tables[id].items[k] = val</code>,
+<code>vm.tables[id].items.push(v)</code>, <code>.len(vm.tables[id].items)</code>, and
+<code>[mut, bor]vm.tables[id].update()</code> — operate directly on the place in a single
+statement without cloning intermediate records or containers. Passing two
+<code>[mut, bor]</code> arguments rooted in the same binding is rejected for aliasing.</p>
 <p><code>[op]receiver.method()</code> groups as <code>([op]receiver).method()</code>: the operation
 describes how the receiver crosses the call boundary, not the call’s result, and
 a <code>[mut, bor]</code> receiver’s field updates persist to the original binding. The

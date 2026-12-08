@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-67e244d7.js";
+            window.path_to_searchindex_js = "../searchindex-c21bdbcb.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-8a430c5b.js"></script>
@@ -259,7 +259,8 @@ a direct recoverable routine call or a V3 awaited recoverable eventual.</p>
 <li><code>fallback</code> may:
 <ul>
 <li>provide a default value</li>
-<li><code>report</code></li>
+<li><code>report</code> (bare <code>|| report</code> forwards the failed expression’s error payload unchanged, or <code>|| report expr</code> reports a replacement error)</li>
+<li><code>on(err) { ... }</code> (binds the error payload as <code>err</code> to wrap/re-report or compute a recovery value)</li>
 <li><code>panic</code></li>
 </ul>
 </li>
@@ -267,6 +268,17 @@ a direct recoverable routine call or a V3 awaited recoverable eventual.</p>
 <p>Examples:</p>
 <pre><code class="language-fol">fun with_default(path: str): int = {
     return read_code(path) || 0
+};
+
+fun forward_err(path: str): int / str = {
+    var code: int = read_code(path) || report;
+    return code + 1;
+};
+
+fun wrap_err(path: str): int / str = {
+    return read_code(path) || on(err) {
+        report "failed: " + err;
+    };
 };
 
 fun with_context(path: str): int / str = {
