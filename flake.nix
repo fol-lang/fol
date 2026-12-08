@@ -109,6 +109,7 @@
           lua5_4
           jansson
           jansson.dev
+          zeromq
           gnumake
           pkg-config
           git
