@@ -1561,12 +1561,104 @@ pub fn emit_rust_with_config(
         Some(output_root.clone()),
     ));
 
+    let profile = config.profile_override.unwrap_or(FrontendProfile::Release);
+    let selections =
+        crate::build_route::resolve_workspace_build_selections(workspace, config, profile)?;
+
+    let total_items = if selections.is_empty() {
+        workspace.members.len()
+    } else {
+        selections.len()
+    };
     let progress = crate::progress::BuildProgress::start(
         config.output.mode,
-        workspace.members.len().saturating_mul(6),
+        total_items.saturating_mul(6),
         "rust",
     );
     crate::progress::with_active_progress(progress.handle(), || -> FrontendResult<()> {
+        if !selections.is_empty() {
+            for selection in &selections {
+                let lowered = compile_member_workspace_targeted(workspace, config, selection)?;
+                if lowered.entry_candidates().is_empty() && selection.requires_entry_point() {
+                    continue;
+                }
+                crate::progress::report_stage(
+                    crate::progress::StageKind::Emit,
+                    selection.label.as_str(),
+                    Some("rust".to_string()),
+                    true,
+                );
+                let mut selected_backend_config = backend_config(
+                    config,
+                    selection.fol_model,
+                    selection.target.clone(),
+                    selection.optimize,
+                );
+                selected_backend_config.mode = fol_backend::BackendMode::EmitSource;
+                selected_backend_config.keep_build_dir = true;
+                selected_backend_config.artifact_plan = selection.resolved_plan();
+                if let Some(binding) = &selection.graph_binding {
+                    if let Some(artifact) =
+                        binding.graph.artifacts().get(binding.artifact_id.index())
+                    {
+                        if !artifact.abi_exports.is_empty() {
+                            let (major, minor) = artifact.abi_version.unwrap_or((0, 0));
+                            selected_backend_config.abi_exports =
+                                Some(fol_backend::AbiExportRequestSet {
+                                    major,
+                                    minor,
+                                    exports: artifact
+                                        .abi_exports
+                                        .iter()
+                                        .map(|export| fol_lower::abi::AbiExportRequest {
+                                            routine: export.routine.clone(),
+                                            symbol: export.symbol.clone(),
+                                            handle: export.handle.as_ref().map(|domain| {
+                                                fol_lower::abi::AbiExportHandle {
+                                                    domain: domain.clone(),
+                                                    role: export
+                                                        .handle_role
+                                                        .as_deref()
+                                                        .and_then(
+                                                            fol_lower::abi::AbiExportHandleRole::from_keyword,
+                                                        )
+                                                        .unwrap_or(
+                                                            fol_lower::abi::AbiExportHandleRole::Produces,
+                                                        ),
+                                                    destroy: export.destroy.clone(),
+                                                }
+                                            }),
+                                        })
+                                        .collect(),
+                                });
+                        }
+                    }
+                }
+                let backend_session = fol_backend::BackendSession::new(lowered);
+                let artifact = fol_backend::emit_backend_artifact(
+                    &backend_session,
+                    &selected_backend_config,
+                    &output_root,
+                )
+                .map_err(|error| {
+                    FrontendError::new(FrontendErrorKind::CommandFailed, error.to_string())
+                })?;
+                let fol_backend::BackendArtifact::RustSourceCrate { root, .. } = artifact else {
+                    return Err(FrontendError::new(
+                        FrontendErrorKind::Internal,
+                        "emit rust expected a backend source artifact",
+                    ));
+                };
+                emitted += 1;
+                result.artifacts.push(FrontendArtifactSummary::new(
+                    FrontendArtifactKind::EmittedRust,
+                    selection.label.as_str(),
+                    Some(std::path::PathBuf::from(root)),
+                ));
+            }
+            return Ok(());
+        }
+
         for member in &workspace.members {
             let label = member
                 .root
@@ -1655,12 +1747,51 @@ pub fn emit_lowered_with_config(
         Some(output_root.clone()),
     ));
 
+    let profile = config.profile_override.unwrap_or(FrontendProfile::Debug);
+    let selections =
+        crate::build_route::resolve_workspace_build_selections(workspace, config, profile)?;
+
+    let total_items = if selections.is_empty() {
+        workspace.members.len()
+    } else {
+        selections.len()
+    };
     let progress = crate::progress::BuildProgress::start(
         config.output.mode,
-        workspace.members.len().saturating_mul(6),
+        total_items.saturating_mul(6),
         "lowered",
     );
     crate::progress::with_active_progress(progress.handle(), || -> FrontendResult<()> {
+        if !selections.is_empty() {
+            for selection in &selections {
+                let lowered = compile_member_workspace_targeted(workspace, config, selection)?;
+                crate::progress::report_stage(
+                    crate::progress::StageKind::Emit,
+                    selection.label.as_str(),
+                    Some("lowered".to_string()),
+                    true,
+                );
+                let rendered = fol_lower::render_lowered_workspace(&lowered);
+                let snapshot_path = output_root.join(format!("{}.lowered.txt", selection.label));
+                fs::write(&snapshot_path, rendered).map_err(|error| {
+                    FrontendError::new(
+                        FrontendErrorKind::CommandFailed,
+                        format!(
+                            "failed to write lowered snapshot '{}': {error}",
+                            snapshot_path.display()
+                        ),
+                    )
+                })?;
+                emitted += 1;
+                result.artifacts.push(FrontendArtifactSummary::new(
+                    FrontendArtifactKind::LoweredSnapshot,
+                    selection.label.as_str(),
+                    Some(snapshot_path),
+                ));
+            }
+            return Ok(());
+        }
+
         for member in &workspace.members {
             let label = member
                 .root

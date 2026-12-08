@@ -167,7 +167,12 @@ pub fn render_rust_type_in_workspace(
             let payload = match error_type {
                 Some(error_type) => format!(
                     "rt::FolRecover<{value_type}, {}>",
-                    render_rust_type_in_workspace(workspace, type_table, *error_type)?
+                    render_recover_error_type(
+                        workspace,
+                        type_table,
+                        *error_type,
+                        fol_types::TargetExecution::Hosted,
+                    )?
                 ),
                 None => value_type,
             };
@@ -220,7 +225,12 @@ pub fn render_rust_type_in_workspace(
                 (Some(ret), Some(err)) => format!(
                     " -> rt::FolRecover<{}, {}>",
                     render_rust_type_in_workspace(workspace, type_table, ret)?,
-                    render_rust_type_in_workspace(workspace, type_table, err)?
+                    render_recover_error_type(
+                        workspace,
+                        type_table,
+                        err,
+                        fol_types::TargetExecution::Hosted,
+                    )?
                 ),
                 (Some(ret), None) => format!(
                     " -> {}",
@@ -423,11 +433,193 @@ pub fn type_transitively_contains_underivable_array(
     )
 }
 
+pub fn should_box_recover_error(
+    workspace: Option<&LoweredWorkspace>,
+    type_table: &LoweredTypeTable,
+    error_type: LoweredTypeId,
+    execution: fol_types::TargetExecution,
+) -> bool {
+    if execution != fol_types::TargetExecution::Hosted {
+        return false;
+    }
+    let Some(ws) = workspace else {
+        return false;
+    };
+    let is_aggregate = resolve_is_record_or_entry(ws, type_table, error_type);
+    if !is_aggregate || type_is_copy(workspace, type_table, error_type) {
+        return false;
+    }
+    type_transitively_contains(
+        ws,
+        type_table,
+        error_type,
+        &|ty| {
+            matches!(
+                ty,
+                LoweredType::Builtin(LoweredBuiltinType::Str)
+                    | LoweredType::Vector { .. }
+                    | LoweredType::Sequence { .. }
+                    | LoweredType::Set { .. }
+                    | LoweredType::Map { .. }
+                    | LoweredType::Owned { .. }
+                    | LoweredType::Pointer { raw: false, .. }
+            )
+        },
+        &mut std::collections::BTreeSet::new(),
+    )
+}
+
+fn resolve_is_record_or_entry(
+    workspace: &LoweredWorkspace,
+    type_table: &LoweredTypeTable,
+    mut type_id: LoweredTypeId,
+) -> bool {
+    for _ in 0..8 {
+        match type_table.get(type_id) {
+            Some(LoweredType::Record { .. } | LoweredType::Entry { .. }) => return true,
+            Some(LoweredType::Named {
+                package, symbol, ..
+            }) => {
+                let Some(decl) = workspace
+                    .package(package)
+                    .and_then(|pkg| pkg.type_decls.get(symbol))
+                else {
+                    return false;
+                };
+                match &decl.kind {
+                    LoweredTypeDeclKind::Record { .. } | LoweredTypeDeclKind::Entry { .. } => {
+                        return true;
+                    }
+                    LoweredTypeDeclKind::Alias { target_type } => {
+                        type_id = *target_type;
+                    }
+                }
+            }
+            _ => return false,
+        }
+    }
+    false
+}
+
+pub fn render_recover_error_type(
+    workspace: Option<&LoweredWorkspace>,
+    type_table: &LoweredTypeTable,
+    error_type: LoweredTypeId,
+    execution: fol_types::TargetExecution,
+) -> BackendResult<String> {
+    let rendered = render_rust_type_in_workspace(workspace, type_table, error_type)?;
+    if should_box_recover_error(workspace, type_table, error_type, execution) {
+        Ok(format!("Box<{rendered}>"))
+    } else {
+        Ok(rendered)
+    }
+}
+
+pub fn type_is_copy(
+    workspace: Option<&LoweredWorkspace>,
+    type_table: &LoweredTypeTable,
+    type_id: LoweredTypeId,
+) -> bool {
+    type_is_copy_inner(
+        workspace,
+        type_table,
+        type_id,
+        &mut std::collections::BTreeSet::new(),
+    )
+}
+
+fn type_is_copy_inner(
+    workspace: Option<&LoweredWorkspace>,
+    type_table: &LoweredTypeTable,
+    type_id: LoweredTypeId,
+    visiting: &mut std::collections::BTreeSet<LoweredTypeId>,
+) -> bool {
+    if !visiting.insert(type_id) {
+        return false;
+    }
+    let result = match type_table.get(type_id) {
+        Some(LoweredType::Builtin(
+            LoweredBuiltinType::Int(_)
+            | LoweredBuiltinType::Float(_)
+            | LoweredBuiltinType::Bool
+            | LoweredBuiltinType::Char(_)
+            | LoweredBuiltinType::Never,
+        )) => true,
+        Some(LoweredType::Pointer { raw: true, .. }) => true,
+        Some(LoweredType::Borrowed { mutable: false, .. }) => true,
+        Some(LoweredType::Optional { inner }) => {
+            type_is_copy_inner(workspace, type_table, *inner, visiting)
+        }
+        Some(LoweredType::Error { inner }) => {
+            inner.is_none_or(|inner| type_is_copy_inner(workspace, type_table, inner, visiting))
+        }
+        Some(LoweredType::Array {
+            element_type,
+            size: Some(_),
+        }) => type_is_copy_inner(workspace, type_table, *element_type, visiting),
+        Some(LoweredType::Record {
+            fields, finalized, ..
+        }) => {
+            !*finalized
+                && fields
+                    .values()
+                    .all(|field| type_is_copy_inner(workspace, type_table, *field, visiting))
+        }
+        Some(LoweredType::Entry { variants }) => variants
+            .values()
+            .flatten()
+            .all(|payload| type_is_copy_inner(workspace, type_table, *payload, visiting)),
+        Some(LoweredType::ForeignRecord { .. }) => workspace.is_some_and(|ws| {
+            ws.packages().any(|pkg| {
+                pkg.type_decls.values().any(|decl| {
+                    if decl.runtime_type != type_id {
+                        return false;
+                    }
+                    match &decl.kind {
+                        LoweredTypeDeclKind::Record { fields } => fields.iter().all(|field| {
+                            type_is_copy_inner(workspace, type_table, field.type_id, visiting)
+                        }),
+                        _ => false,
+                    }
+                })
+            })
+        }),
+        Some(LoweredType::Named {
+            package, symbol, ..
+        }) => workspace
+            .and_then(|ws| ws.package(package))
+            .and_then(|pkg| pkg.type_decls.get(symbol))
+            .is_some_and(|decl| {
+                if type_table.moves_on_transfer(decl.runtime_type) {
+                    return false;
+                }
+                match &decl.kind {
+                    LoweredTypeDeclKind::Alias { target_type } => {
+                        type_is_copy_inner(workspace, type_table, *target_type, visiting)
+                    }
+                    LoweredTypeDeclKind::Record { fields } => fields.iter().all(|field| {
+                        type_is_copy_inner(workspace, type_table, field.type_id, visiting)
+                    }),
+                    LoweredTypeDeclKind::Entry { variants } => variants
+                        .iter()
+                        .filter_map(|variant| variant.payload_type)
+                        .all(|payload| {
+                            type_is_copy_inner(workspace, type_table, payload, visiting)
+                        }),
+                }
+            }),
+        _ => false,
+    };
+    visiting.remove(&type_id);
+    result
+}
+
 fn aggregate_derives(
     workspace: &LoweredWorkspace,
     type_table: &LoweredTypeTable,
     field_types: impl Iterator<Item = LoweredTypeId>,
     include_default: bool,
+    is_copy: bool,
 ) -> String {
     let mut has_float = false;
     let mut has_routine = false;
@@ -478,6 +670,9 @@ fn aggregate_derives(
     let mut derives = vec![];
     if !has_routine {
         derives.push("Debug");
+    }
+    if is_copy {
+        derives.push("Copy");
     }
     derives.push("Clone");
     // Ordering rides along with equality: FOL's `ord` capability admits an
@@ -531,11 +726,13 @@ pub fn render_record_definition(
         .collect::<BackendResult<Vec<_>>>()?
         .join("\n");
 
+    let is_copy = type_is_copy(Some(workspace), type_table, type_decl.runtime_type);
     let derives = aggregate_derives(
         workspace,
         type_table,
         fields.iter().map(|field| field.type_id),
         true,
+        is_copy,
     );
     let type_name = mangle_type_name(package_identity, type_decl.runtime_type, &type_decl.name);
     // A record holding a routine value cannot derive `Default` (an `Rc<dyn Fn>`
@@ -651,9 +848,6 @@ pub fn render_record_trait_impl(
     let rendered_fields = fields
         .iter()
         .map(|field| {
-            // Render through FolEchoFormat: containers (seq/vec/set/map) have
-            // no Display impl, but every runtime value type formats for echo.
-            // A routine value has no printable form, so it renders as a marker.
             if type_transitively_contains_routine(workspace, type_table, field.type_id) {
                 return format!(
                     "            rt::FolNamedValue::new(\"{}\", \"{ROUTINE_ECHO_PLACEHOLDER}\"),",
@@ -668,9 +862,27 @@ pub fn render_record_trait_impl(
         })
         .collect::<Vec<_>>()
         .join("\n");
+    let mut display_lines = vec![format!("        f.write_str(\"{} {{ \")?;", type_decl.name)];
+    for (index, field) in fields.iter().enumerate() {
+        let sep = if index > 0 { ", " } else { "" };
+        if type_transitively_contains_routine(workspace, type_table, field.type_id) {
+            display_lines.push(format!(
+                "        f.write_str(\"{sep}{}: {ROUTINE_ECHO_PLACEHOLDER}\")?;",
+                field.name
+            ));
+        } else {
+            display_lines.push(format!(
+                "        write!(f, \"{sep}{}: {{}}\", rt::FolEchoDisplay(&self.{}))?;",
+                field.name,
+                crate::escape_rust_field_ident(&field.name)
+            ));
+        }
+    }
+    display_lines.push("        f.write_str(\" }\")".to_string());
+    let display_body = display_lines.join("\n");
 
     Ok(format!(
-        "impl rt::FolRecord for {type_name} {{\n    fn fol_record_name(&self) -> &'static str {{\n        \"{}\"\n    }}\n\n    fn fol_record_fields(&self) -> Vec<rt::FolNamedValue> {{\n        vec![\n{}\n        ]\n    }}\n}}\n\nimpl rt::FolEchoFormat for {type_name} {{\n    fn fol_echo_format(&self) -> String {{\n        rt::render_record(self)\n    }}\n}}\n\nimpl std::fmt::Display for {type_name} {{\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        write!(f, \"{{}}\", rt::render_record(self))\n    }}\n}}\n",
+        "impl rt::FolRecord for {type_name} {{\n    fn fol_record_name(&self) -> &'static str {{\n        \"{}\"\n    }}\n\n    fn fol_record_fields(&self) -> Vec<rt::FolNamedValue> {{\n        vec![\n{}\n        ]\n    }}\n}}\n\nimpl rt::FolEchoFormat for {type_name} {{\n    fn fol_echo_format(&self) -> String {{\n        self.to_string()\n    }}\n\n    fn fol_echo_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        std::fmt::Display::fmt(self, f)\n    }}\n}}\n\nimpl std::fmt::Display for {type_name} {{\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n{display_body}\n    }}\n}}\n",
         type_decl.name,
         rendered_fields
     ))
@@ -697,12 +909,13 @@ pub fn render_entry_definition(
     let type_name = mangle_type_name(package_identity, type_decl.runtime_type, &type_decl.name);
     let default_variant =
         render_entry_default_variant(workspace, type_decl.runtime_type, variants, type_table)?;
-    // Entries hand-write their Default impl, so only Eq is conditional.
+    let is_copy = type_is_copy(Some(workspace), type_table, type_decl.runtime_type);
     let derives = aggregate_derives(
         workspace,
         type_table,
         variants.iter().filter_map(|variant| variant.payload_type),
         false,
+        is_copy,
     );
 
     Ok(format!(
@@ -729,9 +942,34 @@ pub fn render_entry_trait_impl(
         .map(render_entry_trait_match_arm)
         .collect::<Vec<_>>()
         .join("\n");
+    let display_arms = variants
+        .iter()
+        .map(|variant| {
+            let ident = crate::escape_rust_field_ident(&variant.name);
+            match variant.payload_type {
+                Some(payload_type)
+                    if type_transitively_contains_routine(workspace, type_table, payload_type) =>
+                {
+                    format!(
+                        "            Self::{ident}(..) => f.write_str(\"{}.{} {{ payload: {ROUTINE_ECHO_PLACEHOLDER} }}\"),",
+                        type_decl.name, variant.name
+                    )
+                }
+                Some(_) => format!(
+                    "            Self::{ident}(payload) => write!(f, \"{}.{} {{{{ payload: {{}} }}}}\", rt::FolEchoDisplay(payload)),",
+                    type_decl.name, variant.name
+                ),
+                None => format!(
+                    "            Self::{ident} => f.write_str(\"{}.{}\"),",
+                    type_decl.name, variant.name
+                ),
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n");
 
     Ok(format!(
-        "impl rt::FolEntry for {type_name} {{\n    fn fol_entry_name(&self) -> &'static str {{\n        \"{}\"\n    }}\n\n    fn fol_entry_variant_name(&self) -> &'static str {{\n        match self {{\n{}\n        }}\n    }}\n\n    fn fol_entry_fields(&self) -> Vec<rt::FolNamedValue> {{\n        match self {{\n{}\n        }}\n    }}\n}}\n\nimpl rt::FolEchoFormat for {type_name} {{\n    fn fol_echo_format(&self) -> String {{\n        rt::render_entry(self)\n    }}\n}}\n\nimpl std::fmt::Display for {type_name} {{\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        write!(f, \"{{}}\", rt::render_entry(self))\n    }}\n}}\n",
+        "impl rt::FolEntry for {type_name} {{\n    fn fol_entry_name(&self) -> &'static str {{\n        \"{}\"\n    }}\n\n    fn fol_entry_variant_name(&self) -> &'static str {{\n        match self {{\n{}\n        }}\n    }}\n\n    fn fol_entry_fields(&self) -> Vec<rt::FolNamedValue> {{\n        match self {{\n{}\n        }}\n    }}\n}}\n\nimpl rt::FolEchoFormat for {type_name} {{\n    fn fol_echo_format(&self) -> String {{\n        self.to_string()\n    }}\n\n    fn fol_echo_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        std::fmt::Display::fmt(self, f)\n    }}\n}}\n\nimpl std::fmt::Display for {type_name} {{\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {{\n        match self {{\n{display_arms}\n        }}\n    }}\n}}\n",
         type_decl.name,
         match_arms,
         variants
@@ -1250,7 +1488,8 @@ mod tests {
             "rt::FolNamedValue::new(\"name\", rt::FolEchoFormat::fol_echo_format(&self.name))"
         ));
         assert!(rendered.contains("impl rt::FolEchoFormat for ty__pkg__entry__app__t"));
-        assert!(rendered.contains("rt::render_record(self)"));
+        assert!(rendered.contains("rt::FolEchoDisplay(&self.name)"));
+        assert!(rendered.contains("impl std::fmt::Display for ty__pkg__entry__app__t"));
     }
 
     #[test]
@@ -1301,7 +1540,7 @@ mod tests {
         // them, and its `Default` is written out by hand instead.
         assert!(definition.contains("#[derive(Clone)]"));
         assert!(definition.contains("impl Default for ty__pkg__entry__app__t"));
-        assert!(definition.contains("tag: rt_model::FolStr::new(\"\"),"));
+        assert!(definition.contains("tag: rt_model::FolStr::from_static(\"\"),"));
         assert!(definition.contains("unreachable!(\"uninitialized routine value\")"));
         // A closure handle has no `FolEchoFormat`, so it prints as a marker.
         assert!(trait_impl.contains("rt::FolNamedValue::new(\"hook\", \"<routine>\")"));
@@ -1420,7 +1659,8 @@ mod tests {
         ));
         assert!(rendered.contains("Self::Empty => Vec::new()"));
         assert!(rendered.contains("impl rt::FolEchoFormat for ty__pkg__entry__app__t"));
-        assert!(rendered.contains("rt::render_entry(self)"));
+        assert!(rendered.contains("rt::FolEchoDisplay(payload)"));
+        assert!(rendered.contains("impl std::fmt::Display for ty__pkg__entry__app__t"));
     }
 
     #[test]
@@ -1511,8 +1751,8 @@ mod tests {
         assert!(snapshot.contains("Ok(rt::FolInt),"));
         assert!(snapshot.contains("impl rt::FolRecord"));
         assert!(snapshot.contains("impl rt::FolEntry"));
-        assert!(snapshot.contains("rt::render_record(self)"));
-        assert!(snapshot.contains("rt::render_entry(self)"));
+        assert!(snapshot.contains("rt::FolEchoDisplay(&self.name)"));
+        assert!(snapshot.contains("rt::FolEchoDisplay(payload)"));
     }
 
     #[test]

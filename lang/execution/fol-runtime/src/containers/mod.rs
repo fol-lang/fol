@@ -15,6 +15,74 @@ use std::fmt::Display;
 /// rely on stable fixed-size layout without an extra wrapper type.
 pub type FolArray<T, const N: usize> = [T; N];
 
+#[cold]
+#[inline(never)]
+fn index_out_of_bounds(index: FolInt, len: usize) -> ! {
+    panic!("fol runtime fault: index out of bounds: the len is {len} but the index is {index}")
+}
+
+#[inline(always)]
+pub fn arr_get_ref<T, const N: usize>(values: &FolArray<T, N>, index: FolInt) -> &T {
+    match checked_index(index, N) {
+        Some(i) => &values[i],
+        None => index_out_of_bounds(index, N),
+    }
+}
+
+#[inline(always)]
+pub fn arr_get_mut<T, const N: usize>(values: &mut FolArray<T, N>, index: FolInt) -> &mut T {
+    match checked_index(index, N) {
+        Some(i) => &mut values[i],
+        None => index_out_of_bounds(index, N),
+    }
+}
+
+#[inline(always)]
+pub fn arr_set<T, const N: usize>(values: &mut FolArray<T, N>, index: FolInt, value: T) {
+    match checked_index(index, N) {
+        Some(i) => values[i] = value,
+        None => index_out_of_bounds(index, N),
+    }
+}
+
+#[inline(always)]
+pub fn vec_get_ref<T>(values: &FolVec<T>, index: FolInt) -> &T {
+    let slice = values.as_slice();
+    match checked_index(index, slice.len()) {
+        Some(i) => &slice[i],
+        None => index_out_of_bounds(index, slice.len()),
+    }
+}
+
+#[inline(always)]
+pub fn vec_get_mut<T>(values: &mut FolVec<T>, index: FolInt) -> &mut T {
+    let slice = values.as_mut_slice();
+    let len = slice.len();
+    match checked_index(index, len) {
+        Some(i) => &mut slice[i],
+        None => index_out_of_bounds(index, len),
+    }
+}
+
+#[inline(always)]
+pub fn vec_set<T>(values: &mut FolVec<T>, index: FolInt, value: T) {
+    let slice = values.as_mut_slice();
+    let len = slice.len();
+    match checked_index(index, len) {
+        Some(i) => slice[i] = value,
+        None => index_out_of_bounds(index, len),
+    }
+}
+
+#[inline(always)]
+pub fn seq_get_ref<T>(values: &FolSeq<T>, index: FolInt) -> &T {
+    let slice = values.as_slice();
+    match checked_index(index, slice.len()) {
+        Some(i) => &slice[i],
+        None => index_out_of_bounds(index, slice.len()),
+    }
+}
+
 fn normalize_index(index: FolInt, len: usize) -> Result<usize, RuntimeError> {
     checked_index(index, len).ok_or_else(|| {
         RuntimeError::new(
@@ -84,12 +152,12 @@ pub fn store_vec<T>(values: &mut FolVec<T>, index: FolInt, value: T) -> Result<(
 /// Append one element to a vector. Growth is allocation, so these helpers are
 /// re-exported from `memo` upward and never from `core`, which keeps fixed
 /// arrays and no allocator.
+#[inline]
 pub fn push_vec<T>(values: &mut FolVec<T>, value: T) {
     values.push(value);
 }
 
-/// Remove and return the last element. Empty is `nil`, not a fault: emptiness is
-/// an ordinary state a caller tests for, unlike a bad index.
+#[inline]
 pub fn pop_vec<T>(values: &mut FolVec<T>) -> FolOption<T> {
     values.pop().map_or(FolOption::Nil, FolOption::Some)
 }
@@ -117,6 +185,7 @@ pub fn remove_vec<T>(values: &mut FolVec<T>, index: FolInt) -> Result<T, Runtime
 }
 
 /// Drop every element.
+#[inline]
 pub fn clear_vec<T>(values: &mut FolVec<T>) {
     values.clear();
 }
@@ -161,21 +230,21 @@ pub fn swap_vec<T>(
 /// Reserve capacity ahead of a known-size `push` loop. A hint only: a negative
 /// or excessive count is clamped rather than faulting, since reserving is never
 /// semantically required.
+#[inline]
 pub fn reserve_vec<T>(values: &mut FolVec<T>, additional: FolInt) {
     if additional > 0 {
         values.reserve(additional as usize);
     }
 }
 
-/// Insert or replace, handing back whatever the key displaced.
+#[inline]
 pub fn insert_map<K: Ord, V>(values: &mut FolMap<K, V>, key: K, value: V) -> FolOption<V> {
     values
         .insert(key, value)
         .map_or(FolOption::Nil, FolOption::Some)
 }
 
-/// Read by key. Absent is `nil`, not a fault -- unlike `lookup_map`, which backs
-/// the indexing surface and must fault to keep `m[k]` a value expression.
+#[inline]
 pub fn get_map<K: Ord, V: Clone>(values: &FolMap<K, V>, key: &K) -> FolOption<V> {
     values
         .get(key)
@@ -183,11 +252,12 @@ pub fn get_map<K: Ord, V: Clone>(values: &FolMap<K, V>, key: &K) -> FolOption<V>
         .map_or(FolOption::Nil, FolOption::Some)
 }
 
-/// Remove by key, handing back the removed value.
+#[inline]
 pub fn remove_map<K: Ord, V>(values: &mut FolMap<K, V>, key: &K) -> FolOption<V> {
     values.remove(key).map_or(FolOption::Nil, FolOption::Some)
 }
 
+#[inline]
 pub fn contains_map<K: Ord, V>(values: &FolMap<K, V>, key: &K) -> bool {
     values.contains_key(key)
 }

@@ -105,17 +105,80 @@ pub fn prepare_generated_build_dir(output_root: &Path) -> BackendResult<PathBuf>
     ))
 }
 
-fn apply_rustc_profile_args(command: &mut Command, profile: BackendBuildProfile) {
+fn apply_rustc_profile_args(
+    command: &mut Command,
+    profile: BackendBuildProfile,
+    panic_strategy: crate::config::BackendPanicStrategy,
+) {
     match profile {
         BackendBuildProfile::Debug => {}
         BackendBuildProfile::Release => {
             command.arg("-C").arg("opt-level=3");
-            // rustc ties overflow checks to `debug-assertions`, which is off
-            // above opt-level=0, so a release build wrapped silently where a
-            // debug build faulted. FOL arithmetic does not change meaning with
-            // the profile.
             command.arg("-C").arg("overflow-checks=yes");
+            command.arg("-C").arg("debuginfo=0");
         }
+    }
+    if panic_strategy == crate::config::BackendPanicStrategy::Abort {
+        command.arg("-C").arg("panic=abort");
+    }
+}
+
+fn apply_final_release_args(
+    command: &mut Command,
+    profile: BackendBuildProfile,
+    product_kind: crate::model::BackendProductKind,
+    strip_symbols: bool,
+) {
+    if profile != BackendBuildProfile::Release {
+        return;
+    }
+    if matches!(
+        product_kind,
+        crate::model::BackendProductKind::Executable
+            | crate::model::BackendProductKind::TestExecutable
+            | crate::model::BackendProductKind::SharedLibrary
+    ) {
+        command.arg("-C").arg("lto=thin");
+        if strip_symbols {
+            command.arg("-C").arg("strip=symbols");
+        }
+    }
+}
+
+fn select_panic_strategy(
+    session: &BackendSession,
+    config: &BackendConfig,
+) -> crate::config::BackendPanicStrategy {
+    if config.build_profile != BackendBuildProfile::Release
+        || config.product_kind() != crate::model::BackendProductKind::Executable
+        || config.abi_exports.is_some()
+        || !config.sanitizers.is_empty()
+    {
+        return crate::config::BackendPanicStrategy::Unwind;
+    }
+    let workspace = session.workspace();
+    let needs_unwind = workspace.packages().any(|pkg| {
+        pkg.routine_decls.values().any(|routine| {
+            routine.instructions.iter().any(|instr| {
+                matches!(
+                    instr.kind,
+                    fol_lower::LoweredInstrKind::SpawnCall { .. }
+                        | fol_lower::LoweredInstrKind::ConstructRelation { .. }
+                        | fol_lower::LoweredInstrKind::RelationOp { .. }
+                        | fol_lower::LoweredInstrKind::Query { .. }
+                )
+            })
+        })
+    }) || (0..workspace.type_table().len()).any(|idx| {
+        matches!(
+            workspace.type_table().get(fol_lower::LoweredTypeId(idx)),
+            Some(fol_lower::LoweredType::Relation { .. } | fol_lower::LoweredType::Eventual { .. })
+        )
+    });
+    if needs_unwind {
+        crate::config::BackendPanicStrategy::Unwind
+    } else {
+        crate::config::BackendPanicStrategy::Abort
     }
 }
 
@@ -133,11 +196,30 @@ pub(super) fn rustc_search_path_assignment(kind: &str, path: &Path) -> OsString 
     assignment
 }
 
+#[cfg(test)]
 pub(crate) fn configure_auxiliary_crate_rustc_command(
     auxiliary_crate: &BackendAuxiliaryRustCrate,
     auxiliary_build_dir: &Path,
     machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
+    dependency_rlibs: &BTreeMap<String, PathBuf>,
+) -> BackendResult<Command> {
+    configure_auxiliary_crate_rustc_command_with_panic(
+        auxiliary_crate,
+        auxiliary_build_dir,
+        machine_target,
+        profile,
+        crate::config::BackendPanicStrategy::Unwind,
+        dependency_rlibs,
+    )
+}
+
+pub(crate) fn configure_auxiliary_crate_rustc_command_with_panic(
+    auxiliary_crate: &BackendAuxiliaryRustCrate,
+    auxiliary_build_dir: &Path,
+    machine_target: &ResolvedTarget,
+    profile: BackendBuildProfile,
+    panic_strategy: crate::config::BackendPanicStrategy,
     dependency_rlibs: &BTreeMap<String, PathBuf>,
 ) -> BackendResult<Command> {
     let cortex_m = machine_target.supports_freestanding_c_archive();
@@ -194,16 +276,33 @@ pub(crate) fn configure_auxiliary_crate_rustc_command(
             },
         ]);
     } else {
-        apply_rustc_profile_args(&mut command, profile);
+        apply_rustc_profile_args(&mut command, profile, panic_strategy);
     }
     Ok(command)
 }
 
+#[cfg(test)]
 pub(crate) fn configure_runtime_rustc_command(
     runtime_source: &Path,
     runtime_build_dir: &Path,
     machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
+) -> BackendResult<Command> {
+    configure_runtime_rustc_command_with_panic(
+        runtime_source,
+        runtime_build_dir,
+        machine_target,
+        profile,
+        crate::config::BackendPanicStrategy::Unwind,
+    )
+}
+
+pub(crate) fn configure_runtime_rustc_command_with_panic(
+    runtime_source: &Path,
+    runtime_build_dir: &Path,
+    machine_target: &ResolvedTarget,
+    profile: BackendBuildProfile,
+    panic_strategy: crate::config::BackendPanicStrategy,
 ) -> BackendResult<Command> {
     // The runtime calls POSIX directly (`tzset`, `flock`, `kill`, Unix
     // symlinks and permissions), so on Windows it fails deep inside rustc or
@@ -231,7 +330,7 @@ pub(crate) fn configure_runtime_rustc_command(
         .arg(runtime_source)
         .arg("--out-dir")
         .arg(runtime_build_dir);
-    apply_rustc_profile_args(&mut command, profile);
+    apply_rustc_profile_args(&mut command, profile, panic_strategy);
     Ok(command)
 }
 
@@ -260,6 +359,7 @@ pub(crate) fn configure_generated_crate_rustc_command(
     )
 }
 
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn configure_generated_crate_rustc_command_with_args(
     crate_root: &Path,
@@ -279,6 +379,8 @@ pub(crate) fn configure_generated_crate_rustc_command_with_args(
         binary_path,
         machine_target,
         profile,
+        crate::config::BackendPanicStrategy::Unwind,
+        true,
         None,
         additional_rustc_args,
         product_kind,
@@ -286,8 +388,7 @@ pub(crate) fn configure_generated_crate_rustc_command_with_args(
     )
 }
 
-// Rustc command construction keeps each path/policy input explicit so callers
-// cannot accidentally conflate host, runtime, and auxiliary artifacts.
+#[cfg(test)]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn configure_generated_crate_rustc_command_with_auxiliary(
     crate_root: &Path,
@@ -310,6 +411,8 @@ pub(crate) fn configure_generated_crate_rustc_command_with_auxiliary(
         binary_path,
         machine_target,
         profile,
+        crate::config::BackendPanicStrategy::Unwind,
+        true,
         Some((entry_crate_name, entry_rlib, auxiliary_build_dir)),
         additional_rustc_args,
         product_kind,
@@ -325,6 +428,8 @@ fn configure_generated_crate_rustc_command_impl(
     binary_path: &Path,
     machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
+    panic_strategy: crate::config::BackendPanicStrategy,
+    strip_symbols: bool,
     auxiliary_entry: Option<(&str, &Path, &Path)>,
     additional_rustc_args: &[OsString],
     product_kind: crate::model::BackendProductKind,
@@ -387,7 +492,8 @@ fn configure_generated_crate_rustc_command_impl(
         ))
         .arg("-o")
         .arg(binary_path);
-    apply_rustc_profile_args(&mut command, profile);
+    apply_rustc_profile_args(&mut command, profile, panic_strategy);
+    apply_final_release_args(&mut command, profile, product_kind, strip_symbols);
     if let Some((entry_crate_name, entry_rlib, auxiliary_build_dir)) = auxiliary_entry {
         // Keep `--extern` and its assignment as two exact argv items. The
         // opaque caller argv remains an untouched suffix after backend-owned
@@ -477,6 +583,22 @@ pub(super) fn build_auxiliary_rust_plan(
     profile: BackendBuildProfile,
     plan: &BackendAuxiliaryRustPlan,
 ) -> BackendResult<BuiltAuxiliaryRustPlan> {
+    build_auxiliary_rust_plan_with_panic(
+        crate_root,
+        machine_target,
+        profile,
+        crate::config::BackendPanicStrategy::Unwind,
+        plan,
+    )
+}
+
+pub(super) fn build_auxiliary_rust_plan_with_panic(
+    crate_root: &Path,
+    machine_target: &ResolvedTarget,
+    profile: BackendBuildProfile,
+    panic_strategy: crate::config::BackendPanicStrategy,
+    plan: &BackendAuxiliaryRustPlan,
+) -> BackendResult<BuiltAuxiliaryRustPlan> {
     let build_dir = auxiliary_build_dir_for_generated_crate(crate_root, machine_target, profile);
     fs::create_dir_all(&build_dir).map_err(|error| {
         BackendError::new(
@@ -493,11 +615,12 @@ pub(super) fn build_auxiliary_rust_plan(
         crate::progress::notify(crate::BackendProgressEvent::AuxCrateCompiling {
             name: auxiliary_crate.crate_name().to_string(),
         });
-        let mut command = configure_auxiliary_crate_rustc_command(
+        let mut command = configure_auxiliary_crate_rustc_command_with_panic(
             auxiliary_crate,
             &build_dir,
             machine_target,
             profile,
+            panic_strategy,
             &compiled_rlibs,
         )?;
         let output = command.output().map_err(|error| {
@@ -830,6 +953,8 @@ pub fn build_generated_crate_with_rustc_args(
         paths,
         machine_target,
         profile,
+        crate::config::BackendPanicStrategy::Unwind,
+        true,
         None,
         additional_rustc_args,
         product_kind,
@@ -853,6 +978,8 @@ pub fn build_generated_crate_with_auxiliary_plan(
         paths,
         machine_target,
         profile,
+        crate::config::BackendPanicStrategy::Unwind,
+        true,
         Some(plan),
         plan.final_rustc_argv(),
         product_kind,
@@ -866,19 +993,32 @@ fn build_generated_crate_with_rustc_impl(
     paths: &BackendBuildPaths,
     machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
+    panic_strategy: crate::config::BackendPanicStrategy,
+    strip_symbols: bool,
     auxiliary_plan: Option<&BackendAuxiliaryRustPlan>,
     additional_rustc_args: &[OsString],
     product_kind: crate::model::BackendProductKind,
     native_link_args: &[OsString],
 ) -> BackendResult<PathBuf> {
-    // Complete all plan, source, dependency-order, target, and profile checks
-    // before creating outputs or launching the runtime rustc command.
     if let Some(plan) = auxiliary_plan {
         plan.validate_for_build(machine_target, profile)?;
     }
-    let runtime_rlib = super::runtime_cache::cached_runtime_rlib(paths, machine_target, profile)?;
+    let runtime_rlib = super::runtime_cache::cached_runtime_rlib_with_panic(
+        paths,
+        machine_target,
+        profile,
+        panic_strategy,
+    )?;
     let built_auxiliary = auxiliary_plan
-        .map(|plan| build_auxiliary_rust_plan(crate_root, machine_target, profile, plan))
+        .map(|plan| {
+            build_auxiliary_rust_plan_with_panic(
+                crate_root,
+                machine_target,
+                profile,
+                panic_strategy,
+                plan,
+            )
+        })
         .transpose()?;
     let main_rs = crate_root
         .join("src")
@@ -895,33 +1035,27 @@ fn build_generated_crate_with_rustc_impl(
             )
         })?;
     }
-    let mut command = match &built_auxiliary {
-        Some(auxiliary) => configure_generated_crate_rustc_command_with_auxiliary(
-            crate_root,
-            &main_rs,
-            &runtime_rlib,
-            &binary_path,
-            machine_target,
-            profile,
-            &auxiliary.entry_crate_name,
-            &auxiliary.entry_rlib,
-            &auxiliary.build_dir,
-            additional_rustc_args,
-            product_kind,
-            native_link_args,
-        )?,
-        None => configure_generated_crate_rustc_command_with_args(
-            crate_root,
-            &main_rs,
-            &runtime_rlib,
-            &binary_path,
-            machine_target,
-            profile,
-            additional_rustc_args,
-            product_kind,
-            native_link_args,
-        )?,
-    };
+    let auxiliary_entry = built_auxiliary.as_ref().map(|auxiliary| {
+        (
+            auxiliary.entry_crate_name.as_str(),
+            auxiliary.entry_rlib.as_path(),
+            auxiliary.build_dir.as_path(),
+        )
+    });
+    let mut command = configure_generated_crate_rustc_command_impl(
+        crate_root,
+        &main_rs,
+        &runtime_rlib,
+        &binary_path,
+        machine_target,
+        profile,
+        panic_strategy,
+        strip_symbols,
+        auxiliary_entry,
+        additional_rustc_args,
+        product_kind,
+        native_link_args,
+    )?;
     if auxiliary_plan.is_some_and(BackendAuxiliaryRustPlan::has_late_native_objects) {
         command.args(late_musl_libc_args(machine_target, product_kind)?);
     }
@@ -1051,23 +1185,32 @@ pub fn emit_backend_artifact(
         .map(|plan| plan.to_rustc_args())
         .unwrap_or_default();
     native_link_args.extend(sanitizer_link_args(config)?);
+    let panic_strategy = select_panic_strategy(session, config);
+    let strip_symbols = config.sanitizers.is_empty();
     let built_binary = match config.mode {
         BackendMode::EmitSource => unreachable!("emit source handled above"),
         BackendMode::BuildArtifact => match &config.auxiliary_rust_plan {
-            Some(plan) => build_generated_crate_with_auxiliary_plan(
+            Some(plan) => build_generated_crate_with_rustc_impl(
                 &crate_root,
                 &paths,
                 &config.machine_target,
                 config.build_profile,
-                plan,
+                panic_strategy,
+                strip_symbols,
+                Some(plan),
+                plan.final_rustc_argv(),
                 config.product_kind(),
                 &native_link_args,
             )?,
-            None => build_generated_crate_with_rustc(
+            None => build_generated_crate_with_rustc_impl(
                 &crate_root,
                 &paths,
                 &config.machine_target,
                 config.build_profile,
+                panic_strategy,
+                strip_symbols,
+                None,
+                &[],
                 config.product_kind(),
                 &native_link_args,
             )?,

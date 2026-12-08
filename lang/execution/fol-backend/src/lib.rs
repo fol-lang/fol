@@ -23,6 +23,7 @@ pub mod preflight;
 pub mod progress;
 mod session;
 mod signatures;
+mod structurer;
 mod trace;
 mod types;
 

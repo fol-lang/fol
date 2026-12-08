@@ -934,6 +934,25 @@ fn lower_expression_observed_inner(
             left,
             right,
         ),
+        AstNode::BinaryOp {
+            op: fol_parser::ast::BinaryOperator::Add,
+            left,
+            right,
+        } if is_string_literal_concat_tree(left) && is_string_literal_concat_tree(right) => {
+            let mut folded = String::new();
+            collect_string_literal_concat(left, &mut folded);
+            collect_string_literal_concat(right, &mut folded);
+            let str_type = checked_type_map
+                .get(&typed_package.program.builtin_types().str_)
+                .copied()
+                .ok_or_else(|| {
+                    LoweringError::with_kind(
+                        LoweringErrorKind::InvalidInput,
+                        "str builtin type does not retain a lowering-owned type",
+                    )
+                })?;
+            cursor.lower_literal(&Literal::String(folded), str_type)
+        }
         AstNode::BinaryOp { op, left, right } => {
             let lowered_op = match op {
                 fol_parser::ast::BinaryOperator::Add => LoweredBinaryOp::Add,
@@ -4106,4 +4125,43 @@ fn lower_qualified_entry_unit_or_default(
         Some(payload_type),
         default,
     )
+}
+
+fn is_string_literal_concat_tree(root: &AstNode) -> bool {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        match node {
+            AstNode::Commented { node, .. } => stack.push(node.as_ref()),
+            AstNode::Literal(Literal::String(_)) => {}
+            AstNode::BinaryOp {
+                op: fol_parser::ast::BinaryOperator::Add,
+                left,
+                right,
+            } => {
+                stack.push(right.as_ref());
+                stack.push(left.as_ref());
+            }
+            _ => return false,
+        }
+    }
+    true
+}
+
+fn collect_string_literal_concat(root: &AstNode, out: &mut String) {
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        match node {
+            AstNode::Commented { node, .. } => stack.push(node.as_ref()),
+            AstNode::Literal(Literal::String(value)) => out.push_str(value),
+            AstNode::BinaryOp {
+                op: fol_parser::ast::BinaryOperator::Add,
+                left,
+                right,
+            } => {
+                stack.push(right.as_ref());
+                stack.push(left.as_ref());
+            }
+            _ => unreachable!("verified string literal concat tree"),
+        }
+    }
 }

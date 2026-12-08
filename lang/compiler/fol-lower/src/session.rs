@@ -133,6 +133,7 @@ impl LoweringSession {
             &mut type_table,
             &mut next_routine_index,
         )?;
+        prune_unused_synthetic_type_decls(&mut packages, &type_table);
 
         let source_map = build_workspace_source_map(&self.typed, &packages);
 
@@ -165,6 +166,210 @@ impl LoweringSession {
         .with_pointer_width(self.typed.pointer_width());
         verify::verify_workspace(&workspace)?;
         Ok(workspace)
+    }
+}
+
+fn prune_unused_synthetic_type_decls(
+    packages: &mut BTreeMap<PackageIdentity, LoweredPackage>,
+    type_table: &LoweredTypeTable,
+) {
+    let mut reachable = std::collections::BTreeSet::new();
+    let mut worklist = Vec::new();
+    let mut enqueue = |type_id: LoweredTypeId| {
+        if reachable.insert(type_id) {
+            worklist.push(type_id);
+        }
+    };
+
+    for package in packages.values() {
+        for (symbol_id, decl) in &package.type_decls {
+            if *symbol_id == fol_resolver::SymbolId(usize::MAX - decl.runtime_type.0) {
+                continue;
+            }
+            enqueue(decl.runtime_type);
+            match &decl.kind {
+                crate::LoweredTypeDeclKind::Record { fields } => {
+                    for field in fields {
+                        enqueue(field.type_id);
+                    }
+                }
+                crate::LoweredTypeDeclKind::Entry { variants } => {
+                    for variant in variants {
+                        if let Some(payload) = variant.payload_type {
+                            enqueue(payload);
+                        }
+                    }
+                }
+                crate::LoweredTypeDeclKind::Alias { target_type } => enqueue(*target_type),
+            }
+        }
+        for generic in package.generic_types.values() {
+            enqueue(generic.decl.runtime_type);
+        }
+        for global in package.global_decls.values() {
+            enqueue(global.type_id);
+        }
+        for routine in package.routine_decls.values() {
+            if let Some(sig) = routine.signature {
+                enqueue(sig);
+            }
+            if let Some(recv) = routine.receiver_type {
+                enqueue(recv);
+            }
+            for local in routine.locals.iter() {
+                if let Some(type_id) = local.type_id {
+                    enqueue(type_id);
+                }
+            }
+            for instr in routine.instructions.iter() {
+                use crate::LoweredInstrKind as K;
+                match &instr.kind {
+                    K::Call { error_type, .. }
+                    | K::ForeignCall { error_type, .. }
+                    | K::AsyncCall { error_type, .. }
+                    | K::AwaitEventual { error_type, .. }
+                    | K::RuntimeHook { error_type, .. }
+                    | K::CallIndirect { error_type, .. }
+                    | K::ConstraintCall { error_type, .. } => {
+                        if let Some(error_type) = *error_type {
+                            enqueue(error_type);
+                        }
+                    }
+                    K::ConstructRecord { type_id, .. }
+                    | K::ConstructEntry { type_id, .. }
+                    | K::ConstructLinear { type_id, .. }
+                    | K::ConstructSet { type_id, .. }
+                    | K::ConstructMap { type_id, .. }
+                    | K::ConstructRelation { type_id, .. }
+                    | K::ConstructOptional { type_id, .. }
+                    | K::ConstructOwned { type_id, .. }
+                    | K::ConstructBorrow { type_id, .. }
+                    | K::ConstructPointer { type_id, .. }
+                    | K::WeakDowngrade { type_id, .. }
+                    | K::WeakUpgrade { type_id, .. }
+                    | K::ConstructError { type_id, .. } => enqueue(*type_id),
+                    K::Cast { target_type, .. } => enqueue(*target_type),
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    while let Some(type_id) = worklist.pop() {
+        let Some(ty) = type_table.get(type_id) else {
+            continue;
+        };
+        let mut push_child = |child: LoweredTypeId| {
+            if reachable.insert(child) {
+                worklist.push(child);
+            }
+        };
+        match ty {
+            LoweredType::Builtin(_)
+            | LoweredType::GenericParameter { .. }
+            | LoweredType::ForeignHandle { .. } => {}
+            LoweredType::Named {
+                package, symbol, ..
+            } => {
+                if let Some(decl) = packages
+                    .get(package)
+                    .and_then(|pkg| pkg.type_decls.get(symbol))
+                {
+                    push_child(decl.runtime_type);
+                    match &decl.kind {
+                        crate::LoweredTypeDeclKind::Record { fields } => {
+                            for field in fields {
+                                push_child(field.type_id);
+                            }
+                        }
+                        crate::LoweredTypeDeclKind::Entry { variants } => {
+                            for variant in variants {
+                                if let Some(payload) = variant.payload_type {
+                                    push_child(payload);
+                                }
+                            }
+                        }
+                        crate::LoweredTypeDeclKind::Alias { target_type } => {
+                            push_child(*target_type);
+                        }
+                    }
+                }
+            }
+            LoweredType::Owned { inner }
+            | LoweredType::Borrowed { inner, .. }
+            | LoweredType::Optional { inner } => push_child(*inner),
+            LoweredType::Pointer { target, .. } => push_child(*target),
+            LoweredType::ForeignRecord { fields, .. } => {
+                for (_, field_ty) in fields {
+                    push_child(*field_ty);
+                }
+            }
+            LoweredType::Array { element_type, .. }
+            | LoweredType::Vector { element_type }
+            | LoweredType::Sequence { element_type }
+            | LoweredType::Channel { element_type }
+            | LoweredType::ChannelSender { element_type }
+            | LoweredType::ChannelReceiver { element_type } => push_child(*element_type),
+            LoweredType::Eventual {
+                value_type,
+                error_type,
+            } => {
+                push_child(*value_type);
+                if let Some(error_type) = *error_type {
+                    push_child(error_type);
+                }
+            }
+            LoweredType::Set { member_types } => {
+                for member in member_types {
+                    push_child(*member);
+                }
+            }
+            LoweredType::Map {
+                key_type,
+                value_type,
+            } => {
+                push_child(*key_type);
+                push_child(*value_type);
+            }
+            LoweredType::Relation { columns } => {
+                for column in columns {
+                    push_child(*column);
+                }
+            }
+            LoweredType::Error { inner } => {
+                if let Some(inner) = *inner {
+                    push_child(inner);
+                }
+            }
+            LoweredType::Record { fields, .. } => {
+                for field_ty in fields.values() {
+                    push_child(*field_ty);
+                }
+            }
+            LoweredType::Entry { variants } => {
+                for payload in variants.values().flatten() {
+                    push_child(*payload);
+                }
+            }
+            LoweredType::Routine(sig) => {
+                for param in &sig.params {
+                    push_child(*param);
+                }
+                if let Some(ret) = sig.return_type {
+                    push_child(ret);
+                }
+                if let Some(err) = sig.error_type {
+                    push_child(err);
+                }
+            }
+        }
+    }
+
+    for package in packages.values_mut() {
+        package.type_decls.retain(|symbol_id, decl| {
+            *symbol_id != fol_resolver::SymbolId(usize::MAX - decl.runtime_type.0)
+                || reachable.contains(&decl.runtime_type)
+        });
     }
 }
 

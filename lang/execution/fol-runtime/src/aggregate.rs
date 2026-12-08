@@ -86,6 +86,18 @@ pub trait FolEntry {
 
 pub trait FolEchoFormat {
     fn fol_echo_format(&self) -> String;
+
+    fn fol_echo_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.fol_echo_format())
+    }
+}
+
+pub struct FolEchoDisplay<'a, T: FolEchoFormat + ?Sized>(pub &'a T);
+
+impl<T: FolEchoFormat + ?Sized> std::fmt::Display for FolEchoDisplay<'_, T> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fol_echo_fmt(f)
+    }
 }
 
 pub fn render_echo<T: FolEchoFormat + ?Sized>(value: &T) -> String {
@@ -156,6 +168,10 @@ macro_rules! echo_via_display {
                 fn fol_echo_format(&self) -> String {
                     self.to_string()
                 }
+
+                fn fol_echo_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                    std::fmt::Display::fmt(self, f)
+                }
             }
         )*
     };
@@ -167,11 +183,19 @@ impl FolEchoFormat for bool {
     fn fol_echo_format(&self) -> String {
         self.to_string()
     }
+
+    fn fol_echo_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
 }
 
 impl FolEchoFormat for char {
     fn fol_echo_format(&self) -> String {
         self.to_string()
+    }
+
+    fn fol_echo_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
     }
 }
 
@@ -179,11 +203,19 @@ impl FolEchoFormat for FolStr {
     fn fol_echo_format(&self) -> String {
         self.to_string()
     }
+
+    fn fol_echo_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
 }
 
 impl<T: FolEchoFormat + ?Sized> FolEchoFormat for Box<T> {
     fn fol_echo_format(&self) -> String {
         render_echo(self.as_ref())
+    }
+
+    fn fol_echo_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.as_ref().fol_echo_fmt(f)
     }
 }
 
@@ -191,14 +223,19 @@ impl<T: FolEchoFormat + ?Sized> FolEchoFormat for std::rc::Rc<T> {
     fn fol_echo_format(&self) -> String {
         render_echo(self.as_ref())
     }
+
+    fn fol_echo_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.as_ref().fol_echo_fmt(f)
+    }
 }
 
-// A weak handle is rendered as an opaque placeholder rather than upgraded and
-// formatted: weak edges exist precisely to break shared cycles, so following one
-// during echo formatting would recurse forever on those cycles.
 impl<T: ?Sized> FolEchoFormat for std::rc::Weak<T> {
     fn fol_echo_format(&self) -> String {
         "weak".to_string()
+    }
+
+    fn fol_echo_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("weak")
     }
 }
 
@@ -206,14 +243,19 @@ impl<T: ?Sized> FolEchoFormat for std::sync::Weak<T> {
     fn fol_echo_format(&self) -> String {
         "weak".to_string()
     }
+
+    fn fol_echo_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("weak")
+    }
 }
 
-/// A raw C address a record carries or a provider hands back. Never its
-/// value, for the same reason a handle is never its address: it varies
-/// between runs, so echoing one would make any test that touched it unstable.
 impl<T: ?Sized> FolEchoFormat for *mut T {
     fn fol_echo_format(&self) -> String {
         "<foreign pointer>".to_string()
+    }
+
+    fn fol_echo_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<foreign pointer>")
     }
 }
 
@@ -221,11 +263,34 @@ impl<T: ?Sized> FolEchoFormat for *const T {
     fn fol_echo_format(&self) -> String {
         "<foreign pointer>".to_string()
     }
+
+    fn fol_echo_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("<foreign pointer>")
+    }
+}
+
+fn fmt_echo_list<'a, T: FolEchoFormat + 'a>(
+    f: &mut std::fmt::Formatter<'_>,
+    items: impl IntoIterator<Item = &'a T>,
+) -> std::fmt::Result {
+    for (index, item) in items.into_iter().enumerate() {
+        if index > 0 {
+            f.write_str(", ")?;
+        }
+        item.fol_echo_fmt(f)?;
+    }
+    Ok(())
 }
 
 impl<T: FolEchoFormat, const N: usize> FolEchoFormat for FolArray<T, N> {
     fn fol_echo_format(&self) -> String {
         format!("arr[{}]", join_echo(self.iter().map(render_echo)))
+    }
+
+    fn fol_echo_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("arr[")?;
+        fmt_echo_list(f, self.iter())?;
+        f.write_str("]")
     }
 }
 
@@ -236,6 +301,12 @@ impl<T: FolEchoFormat> FolEchoFormat for FolVec<T> {
             join_echo(self.as_slice().iter().map(render_echo))
         )
     }
+
+    fn fol_echo_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("vec[")?;
+        fmt_echo_list(f, self.as_slice().iter())?;
+        f.write_str("]")
+    }
 }
 
 impl<T: FolEchoFormat> FolEchoFormat for FolSeq<T> {
@@ -245,6 +316,12 @@ impl<T: FolEchoFormat> FolEchoFormat for FolSeq<T> {
             join_echo(self.as_slice().iter().map(render_echo))
         )
     }
+
+    fn fol_echo_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("seq[")?;
+        fmt_echo_list(f, self.as_slice().iter())?;
+        f.write_str("]")
+    }
 }
 
 impl<T: FolEchoFormat + Ord> FolEchoFormat for FolSet<T> {
@@ -253,6 +330,12 @@ impl<T: FolEchoFormat + Ord> FolEchoFormat for FolSet<T> {
             "set{{{}}}",
             join_echo(self.as_set().iter().map(render_echo))
         )
+    }
+
+    fn fol_echo_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("set{")?;
+        fmt_echo_list(f, self.as_set().iter())?;
+        f.write_str("}")
     }
 }
 
@@ -267,6 +350,19 @@ impl<K: FolEchoFormat + Ord, V: FolEchoFormat> FolEchoFormat for FolMap<K, V> {
             )))
         )
     }
+
+    fn fol_echo_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("map{")?;
+        for (index, (key, value)) in self.as_map().iter().enumerate() {
+            if index > 0 {
+                f.write_str(", ")?;
+            }
+            key.fol_echo_fmt(f)?;
+            f.write_str(": ")?;
+            value.fol_echo_fmt(f)?;
+        }
+        f.write_str("}")
+    }
 }
 
 impl<T: FolEchoFormat> FolEchoFormat for FolOption<T> {
@@ -274,6 +370,17 @@ impl<T: FolEchoFormat> FolEchoFormat for FolOption<T> {
         match self {
             FolOption::Some(value) => format!("some({})", render_echo(value)),
             FolOption::Nil => "nil".to_string(),
+        }
+    }
+
+    fn fol_echo_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            FolOption::Some(value) => {
+                f.write_str("some(")?;
+                value.fol_echo_fmt(f)?;
+                f.write_str(")")
+            }
+            FolOption::Nil => f.write_str("nil"),
         }
     }
 }
@@ -284,6 +391,16 @@ impl<T: FolEchoFormat> FolEchoFormat for FolError<T> {
             "nil".to_string()
         } else {
             format!("err({})", render_echo(self.as_ref()))
+        }
+    }
+
+    fn fol_echo_fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        if self.is_nil() {
+            f.write_str("nil")
+        } else {
+            f.write_str("err(")?;
+            self.as_ref().fol_echo_fmt(f)?;
+            f.write_str(")")
         }
     }
 }

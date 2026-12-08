@@ -1,7 +1,7 @@
 use crate::{mangle_local_name, BackendError, BackendErrorKind, BackendResult};
 use fol_lower::{
-    LoweredBuiltinType, LoweredRoutine, LoweredSwitchCase, LoweredTerminator, LoweredType,
-    LoweredTypeDeclKind, LoweredTypeId, LoweredTypeTable, LoweredVariantLayout, LoweredWorkspace,
+    LoweredRoutine, LoweredSwitchCase, LoweredTerminator, LoweredType, LoweredTypeDeclKind,
+    LoweredTypeId, LoweredTypeTable, LoweredVariantLayout, LoweredWorkspace,
 };
 use fol_resolver::PackageIdentity;
 
@@ -20,6 +20,24 @@ pub fn render_terminator_in_workspace(
     type_table: &LoweredTypeTable,
     routine: &LoweredRoutine,
     terminator: &LoweredTerminator,
+) -> BackendResult<String> {
+    render_terminator_for_execution(
+        workspace,
+        package_identity,
+        type_table,
+        routine,
+        terminator,
+        fol_types::TargetExecution::Hosted,
+    )
+}
+
+pub(crate) fn render_terminator_for_execution(
+    workspace: Option<&LoweredWorkspace>,
+    package_identity: &PackageIdentity,
+    type_table: &LoweredTypeTable,
+    routine: &LoweredRoutine,
+    terminator: &LoweredTerminator,
+    execution: fol_types::TargetExecution,
 ) -> BackendResult<String> {
     match terminator {
         LoweredTerminator::Jump { target } => {
@@ -67,10 +85,17 @@ pub fn render_terminator_in_workspace(
             }
         },
         LoweredTerminator::Report { value } => match value {
-            Some(value) => Ok(format!(
-                "return rt::FolRecover::err({});",
-                render_local_name(package_identity, routine, *value)?
-            )),
+            Some(value) => {
+                let name = render_local_name(package_identity, routine, *value)?;
+                let boxed = routine_error_type(type_table, routine)?.is_some_and(|err_ty| {
+                    crate::types::should_box_recover_error(workspace, type_table, err_ty, execution)
+                });
+                if boxed {
+                    Ok(format!("return rt::FolRecover::err(Box::new({name}));"))
+                } else {
+                    Ok(format!("return rt::FolRecover::err({name});"))
+                }
+            }
             None => Ok("return rt::FolRecover::err(());".to_string()),
         },
         LoweredTerminator::Panic { value } => match value {
@@ -84,19 +109,15 @@ pub fn render_terminator_in_workspace(
     }
 }
 
-fn is_copy_payload_type(type_table: &LoweredTypeTable, type_id: LoweredTypeId) -> bool {
-    matches!(
-        type_table.get(type_id),
-        Some(LoweredType::Builtin(
-            LoweredBuiltinType::Int(_)
-                | LoweredBuiltinType::Float(_)
-                | LoweredBuiltinType::Bool
-                | LoweredBuiltinType::Char(_)
-        ))
-    )
+pub(crate) fn is_copy_payload_type(
+    workspace: Option<&LoweredWorkspace>,
+    type_table: &LoweredTypeTable,
+    type_id: LoweredTypeId,
+) -> bool {
+    crate::types::type_is_copy(workspace, type_table, type_id)
 }
 
-fn resolve_entry_switch_info<'a>(
+pub(crate) fn resolve_entry_switch_info<'a>(
     workspace: Option<&'a LoweredWorkspace>,
     type_table: &LoweredTypeTable,
     mut type_id: LoweredTypeId,
@@ -249,7 +270,7 @@ fn render_switch_terminator(
         let arm = match (variant_payload, payload_binding) {
             (Some(payload_ty), Some(binding_local)) => {
                 let binding_name = render_local_name(package_identity, routine, *binding_local)?;
-                let transfer = if is_copy_payload_type(type_table, payload_ty) {
+                let transfer = if is_copy_payload_type(workspace, type_table, payload_ty) {
                     "*__fol_payload"
                 } else {
                     "__fol_payload.clone()"
@@ -302,15 +323,15 @@ fn render_switch_terminator(
     ))
 }
 
-fn routine_returns_recoverable(
+fn routine_error_type(
     type_table: &LoweredTypeTable,
     routine: &LoweredRoutine,
-) -> BackendResult<bool> {
+) -> BackendResult<Option<LoweredTypeId>> {
     let Some(signature_id) = routine.signature else {
-        return Ok(false);
+        return Ok(None);
     };
     match type_table.get(signature_id) {
-        Some(LoweredType::Routine(signature)) => Ok(signature.error_type.is_some()),
+        Some(LoweredType::Routine(signature)) => Ok(signature.error_type),
         Some(other) => Err(BackendError::new(
             BackendErrorKind::InvalidInput,
             format!("routine signature id did not point to a routine type: {other:?}"),
@@ -320,6 +341,13 @@ fn routine_returns_recoverable(
             format!("routine signature type {:?} is missing", signature_id),
         )),
     }
+}
+
+fn routine_returns_recoverable(
+    type_table: &LoweredTypeTable,
+    routine: &LoweredRoutine,
+) -> BackendResult<bool> {
+    Ok(routine_error_type(type_table, routine)?.is_some())
 }
 
 fn render_local_name(

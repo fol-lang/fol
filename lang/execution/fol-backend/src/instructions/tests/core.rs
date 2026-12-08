@@ -60,12 +60,10 @@ fn core_instruction_rendering_covers_constants_and_local_global_storage_shapes()
     // The constant carries no suffix: its destination local is declared at
     // the operand.s own width, so rustc infers it (V4_SCALAR_WIDTHS).
     assert!(const_rendered.contains("l__pkg__entry__app__r0__l0__value = 7;"));
-    assert!(load_local_rendered.contains(
-        "l__pkg__entry__app__r0__l1__other = l__pkg__entry__app__r0__l0__value.clone();"
-    ));
-    assert!(store_local_rendered.contains(
-        "l__pkg__entry__app__r0__l0__value = l__pkg__entry__app__r0__l1__other.clone();"
-    ));
+    assert!(load_local_rendered
+        .contains("l__pkg__entry__app__r0__l1__other = l__pkg__entry__app__r0__l0__value;"));
+    assert!(store_local_rendered
+        .contains("l__pkg__entry__app__r0__l0__value = l__pkg__entry__app__r0__l1__other;"));
 
     let _ = SourceUnitId(0);
     let _ = SymbolId(0);
@@ -448,9 +446,7 @@ fn mutex_wrapping_preserves_move_only_argument_transfer() {
         "rt::FolMutex::from_value(std::mem::take(&mut l__pkg__entry__app__r30__l0__pointer))"
     ));
     assert!(!rendered.contains("l__pkg__entry__app__r30__l0__pointer.clone()"));
-    assert!(
-        rendered.contains("rt::FolMutex::from_value(l__pkg__entry__app__r30__l1__count.clone())")
-    );
+    assert!(rendered.contains("rt::FolMutex::from_value(l__pkg__entry__app__r30__l1__count)"));
 }
 
 #[test]
@@ -483,7 +479,7 @@ fn core_instruction_rendering_emits_record_field_accesses_as_native_member_reads
 
     assert_eq!(
         rendered,
-        "l__pkg__entry__app__r4__l1__age = l__pkg__entry__app__r4__l0__user.age.clone();"
+        "l__pkg__entry__app__r4__l1__age = l__pkg__entry__app__r4__l0__user.age;"
     );
 }
 
@@ -718,7 +714,7 @@ fn workspace_global_rendering_uses_fol_default_initializers_for_mutable_globals(
     assert!(load_rendered.contains("get_or_init(|| std::sync::Mutex::new(0_i64))"));
     assert!(load_rendered.contains(".lock().unwrap_or_else(|e| e.into_inner()).clone()"));
     assert!(store_rendered.contains(
-        "*crate::packages::pkg__entry__app::root::g__pkg__entry__app__g0__counter.get_or_init(|| std::sync::Mutex::new(0_i64)).lock().unwrap_or_else(|e| e.into_inner()) = l__pkg__entry__app__r15__l0__value.clone();"
+        "*crate::packages::pkg__entry__app::root::g__pkg__entry__app__g0__counter.get_or_init(|| std::sync::Mutex::new(0_i64)).lock().unwrap_or_else(|e| e.into_inner()) = l__pkg__entry__app__r15__l0__value;"
     ));
 }
 
@@ -962,12 +958,12 @@ fn combined_core_instruction_snapshot_stays_stable() {
         rendered,
         concat!(
             "l__pkg__entry__app__r6__l3__tmp = 7;\n",
-            "l__pkg__entry__app__r6__l0__lhs = l__pkg__entry__app__r6__l3__tmp.clone();\n",
-            "l__pkg__entry__app__r6__l1__rhs = l__pkg__entry__app__r6__l0__lhs.clone();\n",
-            "l__pkg__entry__app__r6__l3__tmp = crate::packages::pkg__entry__app::root::r__pkg__entry__app__r8__callee(l__pkg__entry__app__r6__l0__lhs.clone(), l__pkg__entry__app__r6__l1__rhs.clone());\n",
+            "l__pkg__entry__app__r6__l0__lhs = l__pkg__entry__app__r6__l3__tmp;\n",
+            "l__pkg__entry__app__r6__l1__rhs = l__pkg__entry__app__r6__l0__lhs;\n",
+            "l__pkg__entry__app__r6__l3__tmp = crate::packages::pkg__entry__app::root::r__pkg__entry__app__r8__callee(l__pkg__entry__app__r6__l0__lhs, l__pkg__entry__app__r6__l1__rhs);\n",
             "l__pkg__entry__app__r6__l4__same = l__pkg__entry__app__r6__l0__lhs == l__pkg__entry__app__r6__l1__rhs;\n",
             "l__pkg__entry__app__r6__l4__same = !l__pkg__entry__app__r6__l2__flag;\n",
-            "l__pkg__entry__app__r6__l3__tmp = l__pkg__entry__app__r6__l1__rhs.count.clone();"
+            "l__pkg__entry__app__r6__l3__tmp = l__pkg__entry__app__r6__l1__rhs.count;"
         )
     );
 }
@@ -1104,7 +1100,7 @@ fn core_instruction_rendering_emits_call_indirect_with_callee_local() {
 
     assert_eq!(
         rendered,
-        "l__pkg__entry__app__r12__l2__out = (l__pkg__entry__app__r12__l0__callback.as_ref())(l__pkg__entry__app__r12__l1__arg.clone());"
+        "l__pkg__entry__app__r12__l2__out = (l__pkg__entry__app__r12__l0__callback.as_ref())(l__pkg__entry__app__r12__l1__arg);"
     );
 
     let void_indirect = LoweredInstr {
@@ -1122,6 +1118,6 @@ fn core_instruction_rendering_emits_call_indirect_with_callee_local() {
 
     assert_eq!(
         void_rendered,
-        "(l__pkg__entry__app__r12__l0__callback.as_ref())(l__pkg__entry__app__r12__l1__arg.clone());"
+        "(l__pkg__entry__app__r12__l0__callback.as_ref())(l__pkg__entry__app__r12__l1__arg);"
     );
 }

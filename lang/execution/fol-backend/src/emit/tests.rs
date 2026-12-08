@@ -650,7 +650,9 @@ fn straight_line_routines_omit_the_dispatcher_but_branching_routines_keep_it() {
     assert!(code.contains("17"));
     assert!(code.contains("return "));
     assert!(!code.contains("__fol_next_block"));
-    assert!(render("branch").contains("__fol_next_block"));
+    let branch = render("branch");
+    assert!(branch.contains("if "));
+    assert!(!branch.contains("__fol_next_block"));
     let _ = fs::remove_dir_all(&root);
 }
 
@@ -2116,7 +2118,7 @@ fn bare_generic_forwarding_moves_unknowns_but_clones_copy_safe_callers() {
         .values()
         .find(|routine| routine.name == "main")
         .expect("main routine");
-    for (name, should_clone) in [("owned", false), ("pointer", false), ("scalar", true)] {
+    for (name, should_move) in [("owned", true), ("pointer", true), ("scalar", false)] {
         let source_local = main
             .locals
             .iter_with_ids()
@@ -2147,7 +2149,7 @@ fn bare_generic_forwarding_moves_unknowns_but_clones_copy_safe_callers() {
         assert!(
             rendered_loads
                 .iter()
-                .all(|rendered| rendered.contains(".clone()") == should_clone),
+                .all(|rendered| rendered.contains("std::mem::take") == should_move),
             "caller transfer policy for '{name}' was wrong: {rendered_loads:#?}"
         );
     }

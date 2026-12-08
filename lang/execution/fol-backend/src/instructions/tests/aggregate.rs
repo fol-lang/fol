@@ -51,7 +51,7 @@ fn aggregate_and_container_rendering_emits_native_array_literals() {
 
     assert_eq!(
         rendered,
-        "l__pkg__entry__app__r16__l2__arr = [l__pkg__entry__app__r16__l0__a.clone(), l__pkg__entry__app__r16__l1__b.clone()];"
+        "l__pkg__entry__app__r16__l2__arr = [l__pkg__entry__app__r16__l0__a, l__pkg__entry__app__r16__l1__b];"
     );
 }
 
@@ -113,11 +113,11 @@ fn aggregate_and_container_rendering_emits_vector_and_sequence_runtime_construct
 
     assert_eq!(
         vec_rendered,
-        "l__pkg__entry__app__r17__l2__vec = rt_model::FolVec::from_items(vec![l__pkg__entry__app__r17__l0__a.clone(), l__pkg__entry__app__r17__l1__b.clone()]);"
+        "l__pkg__entry__app__r17__l2__vec = rt_model::FolVec::from_items(vec![l__pkg__entry__app__r17__l0__a, l__pkg__entry__app__r17__l1__b]);"
     );
     assert_eq!(
         seq_rendered,
-        "l__pkg__entry__app__r17__l3__seq = rt_model::FolSeq::from_items(vec![l__pkg__entry__app__r17__l0__a.clone(), l__pkg__entry__app__r17__l1__b.clone()]);"
+        "l__pkg__entry__app__r17__l3__seq = rt_model::FolSeq::from_items(vec![l__pkg__entry__app__r17__l0__a, l__pkg__entry__app__r17__l1__b]);"
     );
 }
 
@@ -178,11 +178,11 @@ fn aggregate_and_container_rendering_emits_set_and_map_runtime_constructors() {
 
     assert_eq!(
         set_rendered,
-        "l__pkg__entry__app__r18__l2__set = rt_model::FolSet::from_items(vec![l__pkg__entry__app__r18__l0__a.clone(), l__pkg__entry__app__r18__l1__b.clone()]);"
+        "l__pkg__entry__app__r18__l2__set = rt_model::FolSet::from_items(vec![l__pkg__entry__app__r18__l0__a, l__pkg__entry__app__r18__l1__b]);"
     );
     assert_eq!(
         map_rendered,
-        "l__pkg__entry__app__r18__l3__map = rt_model::FolMap::from_pairs(vec![(l__pkg__entry__app__r18__l0__a.clone(), l__pkg__entry__app__r18__l1__b.clone()), (l__pkg__entry__app__r18__l1__b.clone(), l__pkg__entry__app__r18__l0__a.clone())]);"
+        "l__pkg__entry__app__r18__l3__map = rt_model::FolMap::from_pairs(vec![(l__pkg__entry__app__r18__l0__a, l__pkg__entry__app__r18__l1__b), (l__pkg__entry__app__r18__l1__b, l__pkg__entry__app__r18__l0__a)]);"
     );
 }
 
@@ -262,7 +262,7 @@ fn aggregate_constructors_move_unique_elements_and_values() {
     );
     assert_eq!(
         map_rendered,
-        "l__pkg__entry__app__r181__l4__map = rt_model::FolMap::from_pairs(vec![(l__pkg__entry__app__r181__l2__key.clone(), std::mem::take(&mut l__pkg__entry__app__r181__l0__first))]);"
+        "l__pkg__entry__app__r181__l4__map = rt_model::FolMap::from_pairs(vec![(l__pkg__entry__app__r181__l2__key, std::mem::take(&mut l__pkg__entry__app__r181__l0__first))]);"
     );
 }
 
@@ -400,15 +400,15 @@ fn aggregate_and_container_rendering_emits_runtime_index_helpers() {
 
     assert_eq!(
         rendered[0],
-        "l__pkg__entry__app__r19__l5__a = rt::require(rt::index_array(&l__pkg__entry__app__r19__l0__arr, l__pkg__entry__app__r19__l4__index.clone())).clone();"
+        "l__pkg__entry__app__r19__l5__a = *rt::arr_get_ref(&l__pkg__entry__app__r19__l0__arr, l__pkg__entry__app__r19__l4__index);"
     );
     assert_eq!(
         rendered[1],
-        "l__pkg__entry__app__r19__l6__b = rt::require(rt::index_vec(&l__pkg__entry__app__r19__l1__vec, l__pkg__entry__app__r19__l4__index.clone())).clone();"
+        "l__pkg__entry__app__r19__l6__b = *rt::vec_get_ref(&l__pkg__entry__app__r19__l1__vec, l__pkg__entry__app__r19__l4__index);"
     );
     assert_eq!(
         rendered[2],
-        "l__pkg__entry__app__r19__l7__c = rt::require(rt::index_seq(&l__pkg__entry__app__r19__l2__seq, l__pkg__entry__app__r19__l4__index.clone())).clone();"
+        "l__pkg__entry__app__r19__l7__c = *rt::seq_get_ref(&l__pkg__entry__app__r19__l2__seq, l__pkg__entry__app__r19__l4__index);"
     );
     assert_eq!(
         rendered[3],
@@ -640,11 +640,11 @@ fn aggregate_and_container_rendering_emits_record_and_entry_constructors() {
 
     assert_eq!(
         record_rendered,
-        "l__pkg__entry__app__r30__l1__record = crate::packages::pkg__entry__app::root::ty__pkg__entry__app__t2__counter { count: l__pkg__entry__app__r30__l0__value.clone() };"
+        "l__pkg__entry__app__r30__l1__record = crate::packages::pkg__entry__app::root::ty__pkg__entry__app__t2__counter { count: l__pkg__entry__app__r30__l0__value };"
     );
     assert_eq!(
         entry_rendered,
-        "l__pkg__entry__app__r30__l2__entry = crate::packages::pkg__entry__app::root::ty__pkg__entry__app__t3__status::Ok(l__pkg__entry__app__r30__l0__value.clone());"
+        "l__pkg__entry__app__r30__l2__entry = crate::packages::pkg__entry__app::root::ty__pkg__entry__app__t3__status::Ok(l__pkg__entry__app__r30__l0__value);"
     );
 }
 
@@ -787,12 +787,12 @@ fn aggregate_and_container_snapshot_stays_stable() {
     assert_eq!(
         rendered,
         concat!(
-            "l__pkg__entry__app__r20__l2__arr = [l__pkg__entry__app__r20__l0__a.clone(), l__pkg__entry__app__r20__l1__b.clone()];\n",
-            "l__pkg__entry__app__r20__l3__vec = rt_model::FolVec::from_items(vec![l__pkg__entry__app__r20__l0__a.clone(), l__pkg__entry__app__r20__l1__b.clone()]);\n",
-            "l__pkg__entry__app__r20__l4__seq = rt_model::FolSeq::from_items(vec![l__pkg__entry__app__r20__l0__a.clone(), l__pkg__entry__app__r20__l1__b.clone()]);\n",
-            "l__pkg__entry__app__r20__l5__set = rt_model::FolSet::from_items(vec![l__pkg__entry__app__r20__l0__a.clone(), l__pkg__entry__app__r20__l1__b.clone()]);\n",
-            "l__pkg__entry__app__r20__l6__map = rt_model::FolMap::from_pairs(vec![(l__pkg__entry__app__r20__l0__a.clone(), l__pkg__entry__app__r20__l1__b.clone())]);\n",
-            "l__pkg__entry__app__r20__l7__out = rt::require(rt::index_vec(&l__pkg__entry__app__r20__l3__vec, l__pkg__entry__app__r20__l0__a.clone())).clone();\n",
+            "l__pkg__entry__app__r20__l2__arr = [l__pkg__entry__app__r20__l0__a, l__pkg__entry__app__r20__l1__b];\n",
+            "l__pkg__entry__app__r20__l3__vec = rt_model::FolVec::from_items(vec![l__pkg__entry__app__r20__l0__a, l__pkg__entry__app__r20__l1__b]);\n",
+            "l__pkg__entry__app__r20__l4__seq = rt_model::FolSeq::from_items(vec![l__pkg__entry__app__r20__l0__a, l__pkg__entry__app__r20__l1__b]);\n",
+            "l__pkg__entry__app__r20__l5__set = rt_model::FolSet::from_items(vec![l__pkg__entry__app__r20__l0__a, l__pkg__entry__app__r20__l1__b]);\n",
+            "l__pkg__entry__app__r20__l6__map = rt_model::FolMap::from_pairs(vec![(l__pkg__entry__app__r20__l0__a, l__pkg__entry__app__r20__l1__b)]);\n",
+            "l__pkg__entry__app__r20__l7__out = *rt::vec_get_ref(&l__pkg__entry__app__r20__l3__vec, l__pkg__entry__app__r20__l0__a);\n",
             "l__pkg__entry__app__r20__l8__set_out = rt::require(rt::index_set(&l__pkg__entry__app__r20__l5__set, l__pkg__entry__app__r20__l0__a.clone())).clone();"
         )
     );

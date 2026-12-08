@@ -10,91 +10,104 @@ pub trait FolLength {
     fn fol_length(&self) -> FolInt;
 }
 
+#[inline]
 pub fn len<T: FolLength + ?Sized>(value: &T) -> FolInt {
     value.fol_length()
 }
 
 impl FolLength for FolStr {
+    #[inline]
     fn fol_length(&self) -> FolInt {
         self.len() as FolInt
     }
 }
 
 impl<T, const N: usize> FolLength for FolArray<T, N> {
+    #[inline]
     fn fol_length(&self) -> FolInt {
         self.len() as FolInt
     }
 }
 
 impl<T> FolLength for FolVec<T> {
+    #[inline]
     fn fol_length(&self) -> FolInt {
         self.len() as FolInt
     }
 }
 
 impl<T> FolLength for FolSeq<T> {
+    #[inline]
     fn fol_length(&self) -> FolInt {
         self.len() as FolInt
     }
 }
 
 impl<T: Ord> FolLength for FolSet<T> {
+    #[inline]
     fn fol_length(&self) -> FolInt {
         self.len() as FolInt
     }
 }
 
 impl<K: Ord, V> FolLength for FolMap<K, V> {
+    #[inline]
     fn fol_length(&self) -> FolInt {
         self.len() as FolInt
     }
 }
 
+#[inline]
 pub fn pow(base: FolInt, exponent: FolInt) -> FolInt {
     base.pow(exponent as u32)
 }
 
+#[inline]
 pub fn pow_float(base: f64, exponent: f64) -> f64 {
     base.powf(exponent)
 }
 
-/// Numeric and character conversions. FOL has no implicit coercion and no cast
-/// operator, so every crossing between `int`, `flt` and `chr` is one of these.
+#[inline]
 pub fn int_to_flt(value: FolInt) -> crate::value::FolFloat {
     value as crate::value::FolFloat
 }
 
-/// Truncates toward zero, matching what integer `/` already does, so the two
-/// roundings in the language agree.
+#[inline]
 pub fn flt_to_int(value: crate::value::FolFloat) -> FolInt {
     value.trunc() as FolInt
 }
 
+#[inline]
 pub fn flt_floor(value: crate::value::FolFloat) -> FolInt {
     value.floor() as FolInt
 }
 
+#[inline]
 pub fn flt_ceil(value: crate::value::FolFloat) -> FolInt {
     value.ceil() as FolInt
 }
 
+#[inline]
 pub fn flt_floor_f(value: crate::value::FolFloat) -> crate::value::FolFloat {
     value.floor()
 }
 
+#[inline]
 pub fn flt_ceil_f(value: crate::value::FolFloat) -> crate::value::FolFloat {
     value.ceil()
 }
 
+#[inline]
 pub fn flt_trunc_f(value: crate::value::FolFloat) -> crate::value::FolFloat {
     value.trunc()
 }
 
-/// Halves go away from zero, which is what `f64::round` does.
+#[inline]
 pub fn flt_round(value: crate::value::FolFloat) -> FolInt {
     value.round() as FolInt
 }
 
+#[inline]
 pub fn chr_to_int(value: crate::value::FolChar) -> FolInt {
     value as u32 as FolInt
 }
@@ -136,6 +149,7 @@ pub fn parse_flt_strict(text: FolStr) -> crate::value::FolFloat {
 /// which is the point: plain `+` traps in debug and wraps in release, so a
 /// program that must not wrap needs a spelling that behaves the same either way.
 /// `wrapping_*` and `saturating_*` are the two explicit alternatives.
+#[inline]
 pub fn min(left: FolInt, right: FolInt) -> FolInt {
     if left < right {
         left
@@ -144,6 +158,7 @@ pub fn min(left: FolInt, right: FolInt) -> FolInt {
     }
 }
 
+#[inline]
 pub fn max(left: FolInt, right: FolInt) -> FolInt {
     if left > right {
         left
@@ -152,6 +167,7 @@ pub fn max(left: FolInt, right: FolInt) -> FolInt {
     }
 }
 
+#[inline]
 pub fn abs(value: FolInt) -> FolInt {
     match value.checked_abs() {
         Some(value) => value,
@@ -159,6 +175,7 @@ pub fn abs(value: FolInt) -> FolInt {
     }
 }
 
+#[inline]
 pub fn checked_add(left: FolInt, right: FolInt) -> FolInt {
     match left.checked_add(right) {
         Some(value) => value,
@@ -166,6 +183,7 @@ pub fn checked_add(left: FolInt, right: FolInt) -> FolInt {
     }
 }
 
+#[inline]
 pub fn checked_sub(left: FolInt, right: FolInt) -> FolInt {
     match left.checked_sub(right) {
         Some(value) => value,
@@ -173,18 +191,22 @@ pub fn checked_sub(left: FolInt, right: FolInt) -> FolInt {
     }
 }
 
+#[inline]
 pub fn wrapping_add(left: FolInt, right: FolInt) -> FolInt {
     left.wrapping_add(right)
 }
 
+#[inline]
 pub fn wrapping_sub(left: FolInt, right: FolInt) -> FolInt {
     left.wrapping_sub(right)
 }
 
+#[inline]
 pub fn saturating_add(left: FolInt, right: FolInt) -> FolInt {
     left.saturating_add(right)
 }
 
+#[inline]
 pub fn saturating_sub(left: FolInt, right: FolInt) -> FolInt {
     left.saturating_sub(right)
 }
@@ -208,14 +230,17 @@ pub fn log2(value: crate::value::FolFloat) -> crate::value::FolFloat {
 /// The IEEE-754 bit pattern, and back. Nothing else in the language can observe
 /// a float's representation, which is what exact serialization, hashing and
 /// bit-level comparison all need.
+#[inline]
 pub fn flt_bits(value: crate::value::FolFloat) -> FolInt {
     value.to_bits() as FolInt
 }
 
+#[inline]
 pub fn flt_from_bits(bits: FolInt) -> crate::value::FolFloat {
     crate::value::FolFloat::from_bits(bits as u64)
 }
 
+#[inline]
 pub fn flt_is_finite(value: crate::value::FolFloat) -> crate::value::FolBool {
     value.is_finite()
 }
@@ -281,6 +306,7 @@ pub fn flt_next_after(
 /// saturating family. `checked_*` faults in EVERY build profile; plain `*`
 /// traps in debug and wraps in release, so a program that must not wrap needs a
 /// spelling that behaves the same either way.
+#[inline]
 pub fn checked_mul(left: FolInt, right: FolInt) -> FolInt {
     match left.checked_mul(right) {
         Some(value) => value,
@@ -288,10 +314,12 @@ pub fn checked_mul(left: FolInt, right: FolInt) -> FolInt {
     }
 }
 
+#[inline]
 pub fn wrapping_mul(left: FolInt, right: FolInt) -> FolInt {
     left.wrapping_mul(right)
 }
 
+#[inline]
 pub fn saturating_mul(left: FolInt, right: FolInt) -> FolInt {
     left.saturating_mul(right)
 }
