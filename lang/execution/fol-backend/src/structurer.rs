@@ -903,6 +903,17 @@ pub(crate) fn compute_block_local_inlines(
     let mut touched: BTreeMap<LoweredLocalId, BTreeSet<usize>> = BTreeMap::new();
     let mut first_def: BTreeMap<LoweredLocalId, Option<(usize, LoweredInstrId)>> = BTreeMap::new();
 
+    let mut locked_mutexes = BTreeSet::new();
+    for block in routine.blocks.iter() {
+        for &instr_id in &block.instructions {
+            if let Some(instr) = routine.instructions.get(instr_id) {
+                if let LoweredInstrKind::MutexLock { mutex } = instr.kind {
+                    locked_mutexes.insert(mutex);
+                }
+            }
+        }
+    }
+
     for (block_idx, block) in routine.blocks.iter().enumerate() {
         for &instr_id in &block.instructions {
             let Some(instr) = routine.instructions.get(instr_id) else {
@@ -944,7 +955,10 @@ pub(crate) fn compute_block_local_inlines(
 
     let mut result = BTreeMap::new();
     for (local_id, local) in routine.locals.iter_with_ids() {
-        if routine.params.contains(&local_id) || routine.mutex_params.contains(&local_id) {
+        if routine.params.contains(&local_id)
+            || routine.mutex_params.contains(&local_id)
+            || locked_mutexes.contains(&local_id)
+        {
             continue;
         }
         let Some(type_id) = local.type_id else {
@@ -1456,6 +1470,19 @@ pub(crate) fn try_render_structured_routine(
         }
     }
 
+    let mut locked_mutexes = BTreeSet::new();
+    for &b in &cfg.rpo {
+        if let Some(block) = routine.blocks.get(LoweredBlockId(b)) {
+            for &instr_id in &block.instructions {
+                if let Some(instr) = routine.instructions.get(instr_id) {
+                    if let LoweredInstrKind::MutexLock { mutex } = instr.kind {
+                        locked_mutexes.insert(mutex);
+                    }
+                }
+            }
+        }
+    }
+
     // Place every non-inline, non-parameter local at its lowest common lexical scope.
     let mut scope_decls: BTreeMap<usize, Vec<LoweredLocalId>> = BTreeMap::new();
     for (local_id, _) in routine.locals.iter_with_ids() {
@@ -1465,7 +1492,7 @@ pub(crate) fn try_render_structured_routine(
         {
             continue;
         }
-        if routine.mutex_params.contains(&local_id) {
+        if routine.mutex_params.contains(&local_id) || locked_mutexes.contains(&local_id) {
             scope_decls.entry(root_scope.id).or_default().push(local_id);
             continue;
         }
@@ -1490,12 +1517,6 @@ pub(crate) fn try_render_structured_routine(
     let last_use_moves = compute_last_use_moves(workspace, routine, type_table, &cfg, &inline_defs);
 
     let mut out = String::new();
-    for decl in extra_top_decls {
-        if !decl.is_empty() {
-            out.push_str(decl);
-            out.push('\n');
-        }
-    }
     let ctx = EmitCtx {
         workspace,
         package_identity,
@@ -1506,6 +1527,8 @@ pub(crate) fn try_render_structured_routine(
         arm_local_bindings: &arm_local_bindings,
         scope_decls: &scope_decls,
         last_use_moves: &last_use_moves,
+        extra_root_decls: extra_top_decls,
+        root_scope_id: root_scope.id,
     };
     ctx.emit_scope(&root_scope, 1, &mut out)?;
     Ok(Some(out))
@@ -1521,6 +1544,8 @@ struct EmitCtx<'a> {
     arm_local_bindings: &'a BTreeSet<LoweredLocalId>,
     scope_decls: &'a BTreeMap<usize, Vec<LoweredLocalId>>,
     last_use_moves: &'a BTreeMap<LoweredInstrId, BTreeMap<LoweredLocalId, LastUseMoveKind>>,
+    extra_root_decls: &'a [String],
+    root_scope_id: usize,
 }
 
 impl<'a> EmitCtx<'a> {
@@ -1546,6 +1571,14 @@ impl<'a> EmitCtx<'a> {
                 )?;
                 out.push_str(&decl);
                 out.push('\n');
+            }
+        }
+        if scope.id == self.root_scope_id {
+            for decl in self.extra_root_decls {
+                if !decl.is_empty() {
+                    out.push_str(decl);
+                    out.push('\n');
+                }
             }
         }
         for stmt in &scope.stmts {

@@ -418,7 +418,7 @@ fn run(binary: &Path, bin: Bin, shape: Shape, sel: i32, args: &[i128]) -> Result
     let stdout = String::from_utf8_lossy(&out.stdout).trim().to_string();
     let stderr = String::from_utf8_lossy(&out.stderr).to_string();
     match (out.status.code(), bin) {
-        (Some(101), _) if stderr.contains("panicked") || stderr.contains("fault") => {
+        (Some(101) | None, _) if stderr.contains("panicked") || stderr.contains("fault") => {
             Ok(Outcome::Brk)
         }
         (Some(1), Bin::Report) => stderr
