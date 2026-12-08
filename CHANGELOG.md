@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.3.11] - 2026-12-08
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Route emit rust through build.fol
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.3.11
+
+### <!-- 4 -->⚡ Performance
+
+- Structured CFG, Copy and thin LTO
+- Fold str concats and prune syn decls
+- Fast indexing, Cow FolStr and echo
+
 ## [0.3.10] - 2026-12-08
 
 ### <!-- 0 -->⛰️  Features
