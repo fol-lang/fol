@@ -155,15 +155,19 @@ pub fn bind_c(request: BindCRequest<'_>) -> Result<ImportManifest, BindCError> {
         });
     }
 
-    // The provider first, then everything it needs, each named exactly. The
-    // resolver satisfies a `DT_NEEDED` from the artifacts it was handed, so a
-    // dependency that is not here is a dependency it will refuse to guess at.
     let mut dependencies = Vec::with_capacity(request.provider_dependencies.len());
-    for path in request.provider_dependencies {
-        dependencies.push(
-            crate::source::named_file(&crate::source::resolve_against(&package_root, path))
-                .map_err(|error| BindCError::Source(error.to_string()))?,
-        );
+    if request.provider_dependencies.is_empty()
+        && request.provider_kind == fol_build::BuildCImportProviderKind::Shared
+    {
+        dependencies = crate::pkg_config::resolve_shared_dependencies(&provider, &compiler)
+            .map_err(|error| BindCError::Analysis(error.to_string()))?;
+    } else {
+        for path in request.provider_dependencies {
+            dependencies.push(
+                crate::source::named_file(&crate::source::resolve_against(&package_root, path))
+                    .map_err(|error| BindCError::Source(error.to_string()))?,
+            );
+        }
     }
     let mut native_inputs = vec![crate::pipeline::native_input_for(
         request.provider_kind,

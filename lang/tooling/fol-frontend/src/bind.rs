@@ -145,23 +145,41 @@ pub fn load_c_import_interfaces(
         let path = default_manifest_path(package_root, &attachment.alias);
         let contract_digest = attachment.overlay.as_ref().map(|overlay| overlay.digest());
         let effective_target = resolve_target_override(attachment.target.as_deref(), target)?;
-        let provider_path =
-            resolve_attachment_provider(workspace, package_root, attachment, config)?;
+        let resolved_inputs =
+            resolve_attachment_inputs(workspace, package_root, attachment, config)?;
 
         let cached = std::fs::read_to_string(&path).ok();
         if let Some(text) = cached {
             match fol_abi::ImportManifest::parse(&text) {
                 Ok(manifest) if manifest.interface.alias == attachment.alias => {
-                    let header_digest = recorded_input_digest(package_root, &attachment.header)?;
-                    let provider_digest = file_digest(&provider_path)?;
-                    let provider_deps = resolve_provider_dep_digests(
-                        package_root,
-                        &attachment.provider_dependencies,
-                    )?;
-                    let compiler_digest =
-                        resolve_interop_compiler(attachment.compiler.as_deref(), config)
-                            .ok()
-                            .and_then(|compiler| file_digest(&compiler).ok());
+                    let header_digest = file_digest(&resolved_inputs.header_path)?;
+                    let provider_digest = file_digest(&resolved_inputs.provider_path)?;
+                    let compiler_opt =
+                        resolve_interop_compiler(attachment.compiler.as_deref(), config).ok();
+                    let dep_paths: Vec<String> = if !attachment.provider_dependencies.is_empty() {
+                        attachment.provider_dependencies.clone()
+                    } else if attachment.provider_kind
+                        == fol_package::BuildCImportProviderKind::Shared
+                    {
+                        if let Some(ref compiler) = compiler_opt {
+                            fol_interop::resolve_shared_dependencies(
+                                &resolved_inputs.provider_path,
+                                compiler,
+                            )
+                            .map(|paths| {
+                                paths.into_iter().map(|p| p.display().to_string()).collect()
+                            })
+                            .unwrap_or_default()
+                        } else {
+                            Vec::new()
+                        }
+                    } else {
+                        Vec::new()
+                    };
+                    let provider_deps = resolve_provider_dep_digests(package_root, &dep_paths)?;
+                    let compiler_digest = compiler_opt
+                        .as_deref()
+                        .and_then(|compiler| file_digest(compiler).ok());
                     let mut includes = BTreeMap::new();
                     for include in &manifest.provenance.includes {
                         if let Ok(digest) = recorded_input_digest(package_root, &include.path) {
@@ -261,8 +279,8 @@ fn bind_one_attachment(
     }
     let compiler = resolve_interop_compiler(attachment.compiler.as_deref(), config)?;
     let temporary_parent = resolve_interop_temporary_parent(package_root, config)?;
-    let provider = resolve_attachment_provider(workspace, package_root, attachment, config)?;
-    check_provider_files(attachment, package_root, &provider, target)?;
+    let resolved = resolve_attachment_inputs(workspace, package_root, attachment, config)?;
+    check_provider_files(attachment, package_root, &resolved.provider_path, target)?;
 
     let mut search = fol_interop::HeaderSearch {
         include_roots: attachment.include_roots.clone(),
@@ -270,6 +288,16 @@ fn bind_one_attachment(
         defines: attachment.defines.clone(),
         sysroot: attachment.sysroot.clone(),
     };
+    for root_dir in &resolved.extra_system_include_roots {
+        if !search.system_include_roots.contains(root_dir) {
+            search.system_include_roots.push(root_dir.clone());
+        }
+    }
+    for def in &resolved.extra_defines {
+        if !search.defines.contains(def) {
+            search.defines.push(def.clone());
+        }
+    }
     match attachment.system_headers.as_deref() {
         None => {}
         Some("host") => {
@@ -289,8 +317,8 @@ fn bind_one_attachment(
         alias: &attachment.alias,
         target: target.clone(),
         package_root,
-        header: &package_root.join(&attachment.header),
-        provider: &provider,
+        header: &resolved.header_path,
+        provider: &resolved.provider_path,
         provider_kind: attachment.provider_kind,
         overlay: attachment.overlay.as_ref(),
         compiler: &compiler,
@@ -302,6 +330,96 @@ fn bind_one_attachment(
         search,
     })
     .map_err(|error| FrontendError::new(FrontendErrorKind::CommandFailed, format!("{error}")))
+}
+
+pub(crate) struct ResolvedAttachmentInputs {
+    pub header_path: PathBuf,
+    pub provider_path: PathBuf,
+    pub extra_system_include_roots: Vec<String>,
+    pub extra_defines: Vec<String>,
+}
+
+pub(crate) fn resolve_attachment_inputs(
+    workspace: Option<&FrontendWorkspace>,
+    package_root: &Path,
+    attachment: &fol_package::BuildCImportAttachment,
+    config: &FrontendConfig,
+) -> FrontendResult<ResolvedAttachmentInputs> {
+    let mut pkg_cache: BTreeMap<String, fol_interop::ResolvedPkgConfig> = BTreeMap::new();
+    let mut extra_system_include_roots = Vec::new();
+    let mut extra_defines = Vec::new();
+
+    let needs_compiler =
+        attachment.header_pkg_config().is_some() || attachment.provider_pkg_config().is_some();
+    let compiler = if needs_compiler {
+        Some(resolve_interop_compiler(
+            attachment.compiler.as_deref(),
+            config,
+        )?)
+    } else {
+        None
+    };
+
+    let header_path = if let Some((pkg, rel)) = attachment.header_pkg_config() {
+        let info = match pkg_cache.get(pkg) {
+            Some(cached) => cached.clone(),
+            None => {
+                let resolved = fol_interop::resolve_pkg_config_for_compiler(
+                    pkg,
+                    compiler.as_deref().expect("compiler resolved"),
+                )
+                .map_err(|error| invalid(error.to_string()))?;
+                pkg_cache.insert(pkg.to_string(), resolved.clone());
+                resolved
+            }
+        };
+        let (path, roots) = info
+            .resolve_header(rel, compiler.as_deref().expect("compiler resolved"))
+            .map_err(|error| invalid(error.to_string()))?;
+        for root_dir in roots {
+            if !extra_system_include_roots.contains(&root_dir) {
+                extra_system_include_roots.push(root_dir);
+            }
+        }
+        for def in &info.defines {
+            if !extra_defines.contains(def) {
+                extra_defines.push(def.clone());
+            }
+        }
+        path
+    } else {
+        package_root.join(&attachment.header)
+    };
+
+    let provider_path = if let Some((pkg, explicit_lib)) = attachment.provider_pkg_config() {
+        let info = match pkg_cache.get(pkg) {
+            Some(cached) => cached.clone(),
+            None => {
+                let resolved = fol_interop::resolve_pkg_config_for_compiler(
+                    pkg,
+                    compiler.as_deref().expect("compiler resolved"),
+                )
+                .map_err(|error| invalid(error.to_string()))?;
+                pkg_cache.insert(pkg.to_string(), resolved.clone());
+                resolved
+            }
+        };
+        info.resolve_library(
+            explicit_lib,
+            attachment.provider_kind,
+            compiler.as_deref().expect("compiler resolved"),
+        )
+        .map_err(|error| invalid(error.to_string()))?
+    } else {
+        resolve_attachment_provider(workspace, package_root, attachment, config)?
+    };
+
+    Ok(ResolvedAttachmentInputs {
+        header_path,
+        provider_path,
+        extra_system_include_roots,
+        extra_defines,
+    })
 }
 
 fn resolve_attachment_provider(

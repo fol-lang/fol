@@ -1,0 +1,126 @@
+typ[exp] Vec3: rec = {
+    x: flt,
+    y: flt,
+    z: flt,
+};
+
+typ[exp] Mat3: rec = {
+    m00: flt, m01: flt, m02: flt,
+    m10: flt, m11: flt, m12: flt,
+    m20: flt, m21: flt, m22: flt,
+};
+
+fun[exp] vec3(x: flt, y: flt, z: flt): Vec3 = {
+    return { x = x, y = y, z = z };
+};
+
+fun[exp] vec_finite(v: Vec3): bol = {
+    return .flt_is_finite(v.x) and .flt_is_finite(v.y) and .flt_is_finite(v.z);
+};
+
+fun[exp] vec_dot(a: Vec3, b: Vec3): flt = {
+    return a.x * b.x + a.y * b.y + a.z * b.z;
+};
+
+fun[exp] vec_norm(v: Vec3): flt = {
+    return .sqrt(vec_dot(v, v));
+};
+
+fun[exp] vec_scale(v: Vec3, s: flt): Vec3 = {
+    return { x = v.x * s, y = v.y * s, z = v.z * s };
+};
+
+fun[exp] vec_add(a: Vec3, b: Vec3): Vec3 = {
+    return { x = a.x + b.x, y = a.y + b.y, z = a.z + b.z };
+};
+
+fun[exp] vec_json(v: Vec3): str = {
+    return "[" + .flt_to_str_exact(v.x) + "," + .flt_to_str_exact(v.y) + "," + .flt_to_str_exact(v.z) + "]";
+};
+
+fun[exp] mat_eye(): Mat3 = {
+    return {
+        m00 = 1.0, m01 = 0.0, m02 = 0.0,
+        m10 = 0.0, m11 = 1.0, m12 = 0.0,
+        m20 = 0.0, m21 = 0.0, m22 = 1.0,
+    };
+};
+
+fun[exp] mat_rz(a: flt): Mat3 = {
+    var c: flt = .cos(a);
+    var s: flt = .sin(a);
+    return {
+        m00 = c,   m01 = 0.0 - s, m02 = 0.0,
+        m10 = s,   m11 = c,       m12 = 0.0,
+        m20 = 0.0, m21 = 0.0,     m22 = 1.0,
+    };
+};
+
+fun[exp] mat_ry(a: flt): Mat3 = {
+    var c: flt = .cos(a);
+    var s: flt = .sin(a);
+    return {
+        m00 = c,       m01 = 0.0, m02 = s,
+        m10 = 0.0,     m11 = 1.0, m12 = 0.0,
+        m20 = 0.0 - s, m21 = 0.0, m22 = c,
+    };
+};
+
+fun[exp] mat_horizontal(): Mat3 = {
+    return {
+        m00 = 0.0,       m01 = 0.0,       m02 = 1.0,
+        m10 = 0.0 - 1.0, m11 = 0.0,       m12 = 0.0,
+        m20 = 0.0,       m21 = 0.0 - 1.0, m22 = 0.0,
+    };
+};
+
+fun[exp] mat_mul(a: Mat3, b: Mat3): Mat3 = {
+    return {
+        m00 = a.m00 * b.m00 + a.m01 * b.m10 + a.m02 * b.m20,
+        m01 = a.m00 * b.m01 + a.m01 * b.m11 + a.m02 * b.m21,
+        m02 = a.m00 * b.m02 + a.m01 * b.m12 + a.m02 * b.m22,
+        m10 = a.m10 * b.m00 + a.m11 * b.m10 + a.m12 * b.m20,
+        m11 = a.m10 * b.m01 + a.m11 * b.m11 + a.m12 * b.m21,
+        m12 = a.m10 * b.m02 + a.m11 * b.m12 + a.m12 * b.m22,
+        m20 = a.m20 * b.m00 + a.m21 * b.m10 + a.m22 * b.m20,
+        m21 = a.m20 * b.m01 + a.m21 * b.m11 + a.m22 * b.m21,
+        m22 = a.m20 * b.m02 + a.m21 * b.m12 + a.m22 * b.m22,
+    };
+};
+
+fun[exp] mat_mul_vec(m: Mat3, v: Vec3): Vec3 = {
+    return {
+        x = m.m00 * v.x + m.m01 * v.y + m.m02 * v.z,
+        y = m.m10 * v.x + m.m11 * v.y + m.m12 * v.z,
+        z = m.m20 * v.x + m.m21 * v.y + m.m22 * v.z,
+    };
+};
+
+fun[exp] mat_transpose(m: Mat3): Mat3 = {
+    return {
+        m00 = m.m00, m01 = m.m10, m02 = m.m20,
+        m10 = m.m01, m11 = m.m11, m12 = m.m21,
+        m20 = m.m02, m21 = m.m12, m22 = m.m22,
+    };
+};
+
+fun[exp] mat_sub(a: Mat3, b: Mat3): Mat3 = {
+    return {
+        m00 = a.m00 - b.m00, m01 = a.m01 - b.m01, m02 = a.m02 - b.m02,
+        m10 = a.m10 - b.m10, m11 = a.m11 - b.m11, m12 = a.m12 - b.m12,
+        m20 = a.m20 - b.m20, m21 = a.m21 - b.m21, m22 = a.m22 - b.m22,
+    };
+};
+
+fun[exp] mat_frobenius_norm(m: Mat3): flt = {
+    var s: flt = m.m00 * m.m00 + m.m01 * m.m01 + m.m02 * m.m02
+        + m.m10 * m.m10 + m.m11 * m.m11 + m.m12 * m.m12
+        + m.m20 * m.m20 + m.m21 * m.m21 + m.m22 * m.m22;
+    return .sqrt(s);
+};
+
+fun[exp] mat_det(m: Mat3): flt = {
+    return m.m00 * (m.m11 * m.m22 - m.m12 * m.m21)
+        - m.m01 * (m.m10 * m.m22 - m.m12 * m.m20)
+        + m.m02 * (m.m10 * m.m21 - m.m11 * m.m20);
+};

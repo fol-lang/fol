@@ -2,8 +2,24 @@ pro[exp] sleep_ms(ms: int): int = {
     return .sleep_ms(ms);
 };
 
+pro[exp] sleep_ns(nanos: int): int = {
+    return .sleep_ns(nanos);
+};
+
 pro[exp] now_ms(): int = {
     return .now_ms();
+};
+
+pro[exp] now_ns(): int = {
+    return .now_ns();
+};
+
+pro[exp] mono_ns(): int = {
+    return .mono_ns();
+};
+
+pro[exp] monotonic_ns(): u64 = {
+    return .clock_monotonic_ns();
 };
 
 // Seconds to add to UTC for local time. `.time_parts` works in UTC, so without

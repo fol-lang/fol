@@ -47,10 +47,17 @@ pub fn render_adapter_module(
 
     // The shared spelling, one per domain, before anything refers to it.
     for (domain, provider) in pointees {
-        rendered.push_str(&format!(
-            "    pub use {raw_crate}::{provider} as {};\n",
-            handle_pointee_alias(domain)
-        ));
+        if provider == "core::ffi::c_void" {
+            rendered.push_str(&format!(
+                "    pub type {} = core::ffi::c_void;\n",
+                handle_pointee_alias(domain)
+            ));
+        } else {
+            rendered.push_str(&format!(
+                "    pub use {raw_crate}::{provider} as {};\n",
+                handle_pointee_alias(domain)
+            ));
+        }
     }
     if !pointees.is_empty() {
         rendered.push('\n');
@@ -209,7 +216,7 @@ fn render_adapter(
     // A produced buffer is its own shape: the provider's memory is validated,
     // copied out of, and released before the call returns, so nothing FOL
     // holds afterwards points into it.
-    if let Some(body) = owned_buffer_body(interface, routine, &raw)? {
+    if let Some(body) = owned_buffer_body(interface, routine, raw_crate, &raw)? {
         return Ok(format!(
             "    #[inline]\n    pub fn {}({params}) -> {} {{\n{body}    }}\n",
             rust_param_name(&routine.fol_name),
@@ -757,6 +764,7 @@ fn owned_buffer_return(
 fn owned_buffer_body(
     interface: &ImportedInterface,
     routine: &ImportedRoutine,
+    raw_crate: &str,
     raw: &str,
 ) -> Result<Option<String>, AdapterError> {
     let Some(use_) = &routine.owned_buffer else {
@@ -790,7 +798,7 @@ fn owned_buffer_body(
                 .to_string(),
             "            // released once, at the capacity it reported, and never read."
                 .to_string(),
-            format!("            unsafe {{ fol_h7_raw::{destroy}({refused_release}) }};"),
+            format!("            unsafe {{ {raw_crate}::{destroy}({refused_release}) }};"),
             format!(
                 "            panic!(\"fol interop fault: '{}' reported a longer buffer than \
                  the capacity it allocated\");",
@@ -841,13 +849,13 @@ fn owned_buffer_body(
             .to_string(),
         "        // made.".to_string(),
         "        let __fol_copy = unsafe {".to_string(),
-        format!("            core::slice::from_raw_parts(__fol_address, {length_name} as usize)"),
+        format!("            core::slice::from_raw_parts(__fol_address as *const _, {length_name} as usize)"),
         "        }".to_string(),
         "        .to_vec();".to_string(),
         "        // SAFETY: the address came from this domain's one producer and has not"
             .to_string(),
         "        // been released; the copy above no longer points into it.".to_string(),
-        format!("        unsafe {{ fol_h7_raw::{destroy}({release_args}) }};"),
+        format!("        unsafe {{ {raw_crate}::{destroy}({release_args}) }};"),
         "        __fol_copy".to_string(),
     ]);
     Ok(Some(format!("{}\n", lines.join("\n"))))

@@ -1,0 +1,70 @@
+con[exp] TIMEOUT_NS: u64 = 2000000000;
+
+typ[exp] ReceiverState: rec = {
+    healthy: bol,
+    last_valid_ns: u64,
+    rejected_messages: int,
+    has_latest: bol,
+    latest_payload: str,
+    latest_capture_ns: u64,
+};
+
+fun[exp] init_state(now: u64): ReceiverState = {
+    return {
+        healthy = false,
+        last_valid_ns = now,
+        rejected_messages = 0,
+        has_latest = false,
+        latest_payload = "",
+        latest_capture_ns = 0,
+    };
+};
+
+pro[exp] begin_drain(state[mut, bor]: ReceiverState): non = {
+    state.has_latest = false;
+    state.latest_payload = "";
+    return;
+};
+
+pro[exp] expire(state[mut, bor]: ReceiverState, now: u64): bol = {
+    if (now >= state.last_valid_ns and (now - state.last_valid_ns) >= TIMEOUT_NS) {
+        state.healthy = false;
+        state.has_latest = false;
+        state.latest_payload = "";
+        return true;
+    };
+    return false;
+};
+
+pro[exp] reject(state[mut, bor]: ReceiverState): non = {
+    state.healthy = false;
+    state.has_latest = false;
+    state.latest_payload = "";
+    state.rejected_messages = state.rejected_messages + 1;
+    return;
+};
+
+pro[exp] accept_status(state[mut, bor]: ReceiverState, code: u64, now: u64): non = {
+    state.last_valid_ns = now;
+    state.healthy = code == 100;
+    if (state.healthy == false) {
+        state.has_latest = false;
+        state.latest_payload = "";
+    };
+    return;
+};
+
+pro[exp] accept_detection(
+    state[mut, bor]: ReceiverState,
+    payload: str,
+    capture_ns: u64,
+    now: u64
+): non = {
+    state.last_valid_ns = now;
+    if (state.healthy and (state.has_latest == false or capture_ns >= state.latest_capture_ns)) {
+        state.has_latest = true;
+        state.latest_payload = payload;
+        state.latest_capture_ns = capture_ns;
+    };
+    return;
+};

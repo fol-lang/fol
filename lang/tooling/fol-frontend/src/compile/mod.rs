@@ -889,7 +889,7 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
                 FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
             })?;
             // Provider declarations and files are checked before the toolchain probe.
-            let dependency_provider = check_c_import_providers(workspace, config, selection)?;
+            let resolved_imports = check_c_import_providers(workspace, config, selection)?;
             fol_backend::preflight::ensure_target_toolchain_available(&selection.target).map_err(
                 |error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()),
             )?;
@@ -906,9 +906,12 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
                 selection,
                 config,
                 &output_root,
-                dependency_provider.as_deref(),
+                &resolved_imports,
             )?;
-            let interop_report = prepared_interop.as_ref().map(|prepared| prepared.report);
+            let interop_reports = prepared_interop
+                .as_ref()
+                .map(|prepared| prepared.reports.clone())
+                .unwrap_or_default();
             let mut selected_backend_config = backend_config(
                 config,
                 selection.fol_model,
@@ -1219,7 +1222,7 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
                     ));
                 }
             }
-            if let Some(report) = interop_report {
+            for report in interop_reports {
                 result.artifacts.push(FrontendArtifactSummary::new(
                     FrontendArtifactKind::InteropEvidence,
                     report.summary(),
@@ -1901,15 +1904,15 @@ fn check_c_import_providers(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
     selection: &FrontendArtifactExecutionSelection,
-) -> FrontendResult<Option<std::path::PathBuf>> {
+) -> FrontendResult<std::collections::BTreeMap<String, fol_interop::H7ResolvedCImport>> {
     use fol_package::build_link_plan::{check_native_file, validate_role_path};
     use fol_package::{LinkPlanError, LinkPlanErrorKind};
 
     let Some(binding) = &selection.graph_binding else {
-        return Ok(None);
+        return Ok(std::collections::BTreeMap::new());
     };
     let mut errors = Vec::new();
-    let mut resolved = None;
+    let mut resolved = std::collections::BTreeMap::new();
     for import in binding.graph.c_imports_for(binding.artifact_id) {
         if let Some(declared) = &import.target {
             let applies = fol_package::ResolvedTarget::resolve(declared)
@@ -1928,43 +1931,68 @@ fn check_c_import_providers(
                 continue;
             }
         }
-        let (subject, path) = match import.provider_dependency_file() {
-            Some((alias, export)) => {
-                let (root, role_path) = resolve_dependency_file(
-                    workspace,
-                    config,
+        let mut entry = fol_interop::H7ResolvedCImport::default();
+        let (subject, path) =
+            if import.header_pkg_config().is_some() || import.provider_pkg_config().is_some() {
+                let inputs = crate::bind::resolve_attachment_inputs(
+                    Some(workspace),
                     &selection.package_root,
-                    alias,
-                    export,
+                    import,
+                    config,
                 )?;
-                match validate_role_path(
-                    alias,
-                    &root,
-                    &role_path,
-                    import.provider_kind.native_kind(),
-                ) {
-                    Ok(path) => {
-                        resolved = Some(path.clone());
-                        let subject = format!(
-                            "provider '{role_path}' that '{alias}' exports for C import '{}'",
-                            import.alias
-                        );
-                        (subject, path)
-                    }
-                    Err(error) => {
-                        errors.push(error);
-                        continue;
-                    }
+                if import.header_pkg_config().is_some() {
+                    entry.header = Some(inputs.header_path);
+                    entry.extra_system_include_roots = inputs.extra_system_include_roots;
+                    entry.extra_defines = inputs.extra_defines;
                 }
-            }
-            None => (
-                format!(
+                if import.provider_pkg_config().is_some() {
+                    entry.provider = Some(inputs.provider_path.clone());
+                }
+                let subject = format!(
                     "provider '{}' of C import '{}'",
-                    import.provider, import.alias
-                ),
-                selection.package_root.join(&import.provider),
-            ),
-        };
+                    inputs.provider_path.display(),
+                    import.alias
+                );
+                (subject, inputs.provider_path)
+            } else {
+                match import.provider_dependency_file() {
+                    Some((alias, export)) => {
+                        let (root, role_path) = resolve_dependency_file(
+                            workspace,
+                            config,
+                            &selection.package_root,
+                            alias,
+                            export,
+                        )?;
+                        match validate_role_path(
+                            alias,
+                            &root,
+                            &role_path,
+                            import.provider_kind.native_kind(),
+                        ) {
+                            Ok(path) => {
+                                entry.provider = Some(path.clone());
+                                let subject = format!(
+                                "provider '{role_path}' that '{alias}' exports for C import '{}'",
+                                import.alias
+                            );
+                                (subject, path)
+                            }
+                            Err(error) => {
+                                errors.push(error);
+                                continue;
+                            }
+                        }
+                    }
+                    None => (
+                        format!(
+                            "provider '{}' of C import '{}'",
+                            import.provider, import.alias
+                        ),
+                        selection.package_root.join(&import.provider),
+                    ),
+                }
+            };
         errors.extend(check_native_file(
             &subject,
             &path,
@@ -1983,6 +2011,13 @@ fn check_c_import_providers(
                 &selection.label,
                 &selection.target,
             ));
+        }
+        if entry.header.is_some()
+            || entry.provider.is_some()
+            || !entry.extra_system_include_roots.is_empty()
+            || !entry.extra_defines.is_empty()
+        {
+            resolved.insert(import.alias.clone(), entry);
         }
     }
     if errors.is_empty() {

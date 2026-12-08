@@ -26,6 +26,41 @@ fun[exp] to_int(text: str, fallback: int): int = {
     return .parse_int(text, fallback);
 };
 
+fun[exp] to_flt(text: str, fallback: flt): flt = {
+    return .parse_flt(text, fallback);
+};
+
+fun[exp] parse_flt(text: str): flt / str = {
+    var value: flt = .parse_flt_strict(text);
+    if (.flt_is_finite(value) == false) {
+        report "invalid finite float";
+    };
+    return value;
+};
+
+fun[exp] parse_u64(text: str): u64 / str = {
+    var total: int = .len(text);
+    if (total == 0) {
+        report "empty unsigned integer";
+    };
+    var max_u64: u64 = 18446744073709551615;
+    var[mut] acc: u64 = 0;
+    var[mut] i: int = 0;
+    loop (i < total) {
+        var b: int = .str_byte(text, i);
+        if (b < 48 or b > 57) {
+            report "invalid unsigned integer";
+        };
+        var digit: u64 = .narrow(b - 48) || report "invalid digit";
+        if (acc > (max_u64 - digit) / 10) {
+            report "unsigned integer overflow";
+        };
+        acc = acc * 10 + digit;
+        i = i + 1;
+    };
+    return acc;
+};
+
 // Most of what follows is FOL over the primitives above. The exceptions are the
 // Unicode-aware ones — case mapping and trimming are TABLES, not arithmetic, so
 // they forward to intrinsics rather than walking bytes. An earlier byte-walking

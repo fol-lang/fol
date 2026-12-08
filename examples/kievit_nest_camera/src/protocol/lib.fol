@@ -1,0 +1,253 @@
+use std: pkg = {"std"};
+use math3d: loc = {"../math3d"};
+use projector: loc = {"../projector"};
+
+con U64_MAX: u64 = 18446744073709551615;
+
+typ[exp] ValidatedMsg: rec = {
+    topic: str,
+    status_code: u64,
+    status_message: str,
+    capture_monotonic: u64,
+};
+
+pro[exp] validate_message(
+    doc[bor]: std::jsondoc::Doc,
+    p[bor]: projector::Projector
+): ValidatedMsg / str = {
+    var root: int = doc.root;
+    if (root < 0 or std::jsondoc::kind_of(doc, root) != std::jsondoc::OBJ) {
+        report "Message must be an object";
+    };
+    var topic_idx: int = projector::require_field(doc, root, "topic") || report;
+    if (std::jsondoc::kind_of(doc, topic_idx) != std::jsondoc::STR) {
+        report "Unknown topic";
+    };
+    var topic: str = std::jsondoc::text_of(doc, topic_idx);
+    if (topic != "detection_data" and topic != "status_data") {
+        report "Unknown topic";
+    };
+
+    var h_idx: int = projector::require_field(doc, root, "header") || report;
+    if (std::jsondoc::kind_of(doc, h_idx) != std::jsondoc::OBJ) {
+        report "Missing or invalid header";
+    };
+    var _ts: u64 = projector::json_u64(doc, projector::require_field(doc, h_idx, "timestamp") || report, 0, U64_MAX) || report;
+    var _ct: u64 = projector::json_u64(doc, projector::require_field(doc, h_idx, "capture_time") || report, 0, U64_MAX) || report;
+    var capture_mono: u64 = projector::json_u64(doc, projector::require_field(doc, h_idx, "capture_monotonic") || report, 0, U64_MAX) || report;
+    var _fid: u64 = projector::json_u64(doc, projector::require_field(doc, h_idx, "frame_id") || report, 0, U64_MAX) || report;
+
+    var cam_u: u64 = projector::json_u64(doc, projector::require_field(doc, h_idx, "camera_id") || report, 0, 255) || report;
+    var expected_cam: u64 = .narrow(p.camera_id) || report "camera_id invalid";
+    if (cam_u != expected_cam) {
+        report "camera_id differs from calibration";
+    };
+
+    var width_u: u64 = projector::json_u64(doc, projector::require_field(doc, h_idx, "frame_width") || report, 1, 65535) || report;
+    var height_u: u64 = projector::json_u64(doc, projector::require_field(doc, h_idx, "frame_height") || report, 1, 65535) || report;
+
+    if (topic == "status_data") {
+        var code: u64 = projector::json_u64(doc, projector::require_field(doc, root, "code") || report, 0, 65535) || report;
+        var name_idx: int = projector::require_field(doc, root, "name") || report;
+        var msg_idx: int = projector::require_field(doc, root, "message") || report;
+        if (std::jsondoc::kind_of(doc, name_idx) != std::jsondoc::STR
+            or std::jsondoc::kind_of(doc, msg_idx) != std::jsondoc::STR) {
+            report "Invalid status name/message";
+        };
+        return {
+            topic = topic,
+            status_code = code,
+            status_message = std::jsondoc::text_of(doc, msg_idx),
+            capture_monotonic = capture_mono,
+        };
+    };
+
+    var expected_w: u64 = .narrow(p.width) || report "width invalid";
+    var expected_h: u64 = .narrow(p.height) || report "height invalid";
+    if (width_u != expected_w or height_u != expected_h) {
+        report "Frame size differs from calibration; adjust K for the actual ROI/resize";
+    };
+
+    var count_idx: int = projector::require_field(doc, root, "detection_count") || report;
+    var count_u: u64 = projector::json_u64(doc, count_idx, 0, 100) || report;
+    var count: int = .narrow(count_u) || report "detection_count invalid";
+    var dets_idx: int = projector::require_field(doc, root, "detections") || report;
+    if (std::jsondoc::kind_of(doc, dets_idx) != std::jsondoc::ARR
+        or std::jsondoc::length_of(doc, dets_idx) != count) {
+        report "detection_count mismatch";
+    };
+
+    var inf_idx: int = projector::require_field(doc, root, "inference_ms") || report;
+    var inf_ms: flt = projector::json_number(doc, inf_idx) || report;
+    if (inf_ms < 0.0) {
+        report "inference_ms must be nonnegative";
+    };
+
+    var max_w: flt = .int_to_flt(p.width);
+    var max_h: flt = .int_to_flt(p.height);
+    var[mut] i: int = 0;
+    while (i < count) {
+        var det: int = std::jsondoc::element(doc, dets_idx, i);
+        if (std::jsondoc::kind_of(doc, det) != std::jsondoc::OBJ) {
+            report "Each detection must be an object";
+        };
+        var cid_idx: int = projector::require_field(doc, det, "class_id") || report;
+        var _cid: u64 = projector::json_u64(doc, cid_idx, 0, 255) || report;
+        var score_idx: int = projector::require_field(doc, det, "confidence") || report;
+        var score: flt = projector::json_number(doc, score_idx) || report;
+        if (score < 0.0 or score > 1.0) {
+            report "Invalid confidence";
+        };
+        var bbox: int = projector::require_field(doc, det, "bbox") || report;
+        var _b4: int = projector::require_array_len(doc, bbox, 4) || report;
+        var x0: flt = projector::json_number(doc, std::jsondoc::element(doc, bbox, 0)) || report;
+        var y0: flt = projector::json_number(doc, std::jsondoc::element(doc, bbox, 1)) || report;
+        var x1: flt = projector::json_number(doc, std::jsondoc::element(doc, bbox, 2)) || report;
+        var y1: flt = projector::json_number(doc, std::jsondoc::element(doc, bbox, 3)) || report;
+        if (x0 < 0.0 or x0 > x1 or x1 > max_w or y0 < 0.0 or y0 > y1 or y1 > max_h) {
+            report "Invalid bbox bounds";
+        };
+        i = i + 1;
+    };
+
+    return {
+        topic = topic,
+        status_code = 0,
+        status_message = "",
+        capture_monotonic = capture_mono,
+    };
+};
+
+fun render_projection_fields(proj[bor]: projector::GroundProjection): str = {
+    when(proj) {
+        is(projector::GroundProjection::Valid(v)) {
+            return "\"pixel_uv\":[" + .flt_to_str_exact(v.u) + "," + .flt_to_str_exact(v.v) + "]"
+                + ",\"ray_camera_unit\":" + math3d::vec_json(v.ray_unit)
+                + ",\"point_camera_m\":" + math3d::vec_json(v.point_camera_m)
+                + ",\"point_machine_m\":" + math3d::vec_json(v.point_machine_m)
+                + ",\"range_m\":" + .flt_to_str_exact(v.range_m)
+                + ",\"valid\":true,\"reason\":null";
+        }
+        is(projector::GroundProjection::Invalid(inv)) {
+            return "\"pixel_uv\":[" + .flt_to_str_exact(inv.u) + "," + .flt_to_str_exact(inv.v) + "]"
+                + ",\"ray_camera_unit\":" + math3d::vec_json(inv.ray_unit)
+                + ",\"point_camera_m\":null,\"point_machine_m\":null,\"range_m\":null"
+                + ",\"valid\":false,\"reason\":" + std::json::encode_string(inv.reason);
+        }
+    };
+};
+
+fun render_det_with_projection(
+    doc[bor]: std::jsondoc::Doc,
+    det_idx: int,
+    proj[bor]: projector::GroundProjection
+): str = {
+    var members: vec[int] = std::jsondoc::child_indices(doc, det_idx);
+    var[mut] out: str = "{";
+    var[mut] i: int = 0;
+    while (i < .len(members)) {
+        var member: int = members[i];
+        var key: str = std::jsondoc::text_of(doc, member);
+        var val: int = std::jsondoc::member_value(doc, member);
+        if (i > 0) {
+            out = out + ",";
+        };
+        out = out + std::json::encode_string(key) + ":" + std::jsondoc::render(doc, val);
+        i = i + 1;
+    };
+    if (.len(members) > 0) {
+        out = out + ",";
+    };
+    return out + render_projection_fields(proj) + "}";
+};
+
+pro[exp] convert_message(
+    doc[bor]: std::jsondoc::Doc,
+    p[bor]: projector::Projector,
+    anchor: str,
+    age_s: flt
+): str / str = {
+    var meta: ValidatedMsg = validate_message(doc, p) || report;
+    if (meta.topic != "detection_data") {
+        report "Expected detection_data";
+    };
+    if (anchor != "center" and anchor != "bottom-center") {
+        report "Unknown anchor";
+    };
+    var root: int = doc.root;
+    var header_idx: int = projector::require_field(doc, root, "header") || report;
+    var dets_idx: int = projector::require_field(doc, root, "detections") || report;
+    var count: int = std::jsondoc::length_of(doc, dets_idx);
+
+    var[mut] det_json: str = "[";
+    var[mut] i: int = 0;
+    while (i < count) {
+        var det: int = std::jsondoc::element(doc, dets_idx, i);
+        var bbox: int = projector::require_field(doc, det, "bbox") || report;
+        var x0: flt = projector::json_number(doc, std::jsondoc::element(doc, bbox, 0)) || report;
+        var y0: flt = projector::json_number(doc, std::jsondoc::element(doc, bbox, 1)) || report;
+        var x1: flt = projector::json_number(doc, std::jsondoc::element(doc, bbox, 2)) || report;
+        var y1: flt = projector::json_number(doc, std::jsondoc::element(doc, bbox, 3)) || report;
+        var u: flt = (x0 + x1) / 2.0;
+        var[mut] v: flt = y1;
+        if (anchor == "center") {
+            v = (y0 + y1) / 2.0;
+        };
+        var proj: projector::GroundProjection = projector::pixel_to_ground(p, u, v) || report;
+        if (i > 0) {
+            det_json = det_json + ",";
+        };
+        det_json = det_json + render_det_with_projection(doc, det, [bor]proj);
+        i = i + 1;
+    };
+    det_json = det_json + "]";
+
+    return "{\"topic\":\"nest_coordinates\""
+        + ",\"header\":" + std::jsondoc::render(doc, header_idx)
+        + ",\"anchor\":" + std::json::encode_string(anchor)
+        + ",\"geometry\":\"flat_ground\",\"units\":\"m\""
+        + ",\"detection_count\":" + .int_to_str(count)
+        + ",\"detections\":" + det_json
+        + ",\"age_s_at_conversion\":" + .flt_to_str_exact(age_s)
+        + "}";
+};
+
+fun[exp] fault_json(reason: str, rejected_messages: int): str = {
+    return "{\"topic\":\"converter_fault\",\"reason\":"
+        + std::json::encode_string(reason)
+        + ",\"rejected_messages\":" + .int_to_str(rejected_messages) + "}";
+};
+
+fun[exp] calibration_template_json(): str = {
+    return "{\n"
+        + "  \"camera_id\": 0,\n"
+        + "  \"image_size\": [4096, 2160],\n"
+        + "  \"K\": [\n"
+        + "    [null, 0, null],\n"
+        + "    [0, null, null],\n"
+        + "    [0, 0, 1]\n"
+        + "  ],\n"
+        + "  \"distortion_model\": \"opencv_pinhole\",\n"
+        + "  \"distortion\": [null, null, null, null, null],\n"
+        + "  \"pose\": {\n"
+        + "    \"position_m\": [0, 0, null],\n"
+        + "    \"yaw_deg\": 0,\n"
+        + "    \"pitch_down_deg\": null,\n"
+        + "    \"roll_deg\": 0\n"
+        + "  },\n"
+        + "  \"ground_plane\": {\n"
+        + "    \"normal\": [0, 0, 1],\n"
+        + "    \"d_m\": 0\n"
+        + "  }\n"
+        + "}\n";
+};
+
+pro[exp] write_template(path: str): int / str = {
+    var contents: str = calibration_template_json();
+    var rc: int = std::fs::create_new(path, contents);
+    if (rc != 0) {
+        report "Cannot create template (already exists or path is unwritable): " + path;
+    };
+    std::io::write_err("Fill null values and verify image_size, pose and ground plane before running.\n");
+    return 0;
+};

@@ -683,16 +683,18 @@ fn render_local_declaration(
     }
     let initializer = match local.type_id.and_then(|id| type_table.get(id)) {
         Some(fol_lower::LoweredType::Borrowed { .. }) => {
-            return Ok(format!(
-                "    let mut {}: {};",
-                mangle_local_name(
-                    package_identity,
-                    routine.id,
-                    local_id,
-                    local.name.as_deref()
-                ),
-                rendered_type,
-            ));
+            let name = mangle_local_name(
+                package_identity,
+                routine.id,
+                local_id,
+                local.name.as_deref(),
+            );
+            if crate::instructions::is_optional_borrow_slot(type_table, routine, local_id) {
+                return Ok(format!(
+                    "    let mut {name}: Option<{rendered_type}> = None;"
+                ));
+            }
+            return Ok(format!("    let mut {name}: {rendered_type};"));
         }
         // A slot that reaches a routine value has no `Default` to fall back on
         // (`Rc<dyn Fn>` implements none), so it is built from its type's own

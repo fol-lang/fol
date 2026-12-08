@@ -219,6 +219,14 @@ pro[exp] kill_pid(pid: int, signum: int): int = {
     return .kill_pid(pid, signum);
 };
 
+pro[exp] trap_signal(signum: int): int = {
+    return .signal_trap(signum);
+};
+
+pro[exp] pending_signal(): int = {
+    return .signal_pending();
+};
+
 pro[exp] spawn_ex(
     program: str,
     args: vec[str],

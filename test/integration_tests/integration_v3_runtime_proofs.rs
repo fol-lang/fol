@@ -2031,3 +2031,112 @@ fn payload_ent_sum_types_exhaustive_when_and_switch_dispatch_compile_and_run() {
     assert_successful_stdout(&root, "205\n");
     std::fs::remove_dir_all(root).ok();
 }
+
+#[test]
+fn borrowed_arg_survives_nested_pipe_or_report_across_blocks() {
+    let root = write_hosted_app(
+        "v3_borrowed_nested_pipe_or",
+        "use std: pkg = {\"std\"};\n\
+         typ Boxed: rec = { items: vec[int] };\n\
+         fun require_index(b[bor]: Boxed, idx: int): int / str = {\n\
+             if (idx < 0 or idx >= .len(b.items)) {\n\
+                 report \"oob\";\n\
+             };\n\
+             return idx;\n\
+         };\n\
+         fun read_at(b[bor]: Boxed, idx: int): int / str = {\n\
+             if (idx < 0) {\n\
+                 report \"neg\";\n\
+             };\n\
+             return b.items[idx];\n\
+         };\n\
+         fun sum_nested(b[bor]: Boxed): int / str = {\n\
+             var a: int = read_at(b, require_index(b, 0) || report) || report;\n\
+             var c: int = read_at(b, require_index(b, 2) || report) || report;\n\
+             return a + c;\n\
+         };\n\
+         pro[] main(): int = {\n\
+             var b: Boxed = { items = { 10, 20, 32 } };\n\
+             var total: int = sum_nested([bor]b) || 0;\n\
+             std::io::echo_int(total);\n\
+             return 0;\n\
+         };\n",
+    );
+    assert_successful_stdout(&root, "42\n");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn mut_borrowed_parameter_can_be_reassigned_in_place() {
+    let root = write_hosted_app(
+        "v3_mut_bor_param_reassign",
+        "use std: pkg = {\"std\"};\n\
+         pro update_if_new(last[mut, bor]: str, next: str): bol = {\n\
+             if (next != last) {\n\
+                 last = next;\n\
+                 return true;\n\
+             };\n\
+             return false;\n\
+         };\n\
+         pro bump(n[mut, bor]: int, delta: int): non = {\n\
+             n = n + delta;\n\
+             return;\n\
+         };\n\
+         pro[] main(): int = {\n\
+             var[mut] state: str = \"init\";\n\
+             var c1: bol = update_if_new([mut, bor]state, \"fault_a\");\n\
+             var c2: bol = update_if_new([mut, bor]state, \"fault_a\");\n\
+             var c3: bol = update_if_new([mut, bor]state, \"fault_b\");\n\
+             var[mut] count: int = 10;\n\
+             bump([mut, bor]count, 32);\n\
+             std::io::echo_str(state);\n\
+             std::io::echo_bool(c1);\n\
+             std::io::echo_bool(c2);\n\
+             std::io::echo_bool(c3);\n\
+             std::io::echo_int(count);\n\
+             return 0;\n\
+         };\n",
+    );
+    assert_successful_stdout(&root, "fault_b\ntrue\nfalse\ntrue\n42\n");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn std_monotonic_signal_create_new_and_strict_number_parsers() {
+    let root = write_hosted_app(
+        "v3_std_host_and_parsers",
+        "use std: pkg = {\"std\"};\n\
+         pro[] main(): int = {\n\
+             var t0: u64 = std::time::monotonic_ns();\n\
+             std::time::sleep_ms(2);\n\
+             var t1: u64 = std::time::monotonic_ns();\n\
+             std::io::echo_bool(t0 > 0 and t1 >= t0);\n\
+             var trap_rc: int = std::os::trap_signal(std::os::SIGUSR1);\n\
+             var pid: int = .process_id();\n\
+             var _k: int = std::os::kill_pid(pid, std::os::SIGUSR1);\n\
+             var sig: int = std::os::pending_signal();\n\
+             var cleared: int = std::os::pending_signal();\n\
+             std::io::echo_bool(trap_rc == 0 and sig == std::os::SIGUSR1 and cleared == 0);\n\
+             var path: str = std::path::join(.temp_dir(), \"fol_create_new_test_\" + .int_to_str(pid) + \".tmp\");\n\
+             var _rm0: int = .remove_file(path);\n\
+             var c1: int = std::fs::create_new(path, \"hello\");\n\
+             var c2: int = std::fs::create_new(path, \"again\");\n\
+             var err_kind: int = std::os::error_kind();\n\
+             var _rm1: int = .remove_file(path);\n\
+             std::io::echo_bool(c1 == 0 and c2 == (0 - 1) and err_kind == std::os::ERR_EXISTS);\n\
+             var f_ok: flt = std::strn::parse_flt(\"3.25\") || 0.0;\n\
+             var f_ws: flt = std::strn::parse_flt(\" 3.25\") || (0.0 - 1.0);\n\
+             var f_nan: flt = std::strn::parse_flt(\"NaN\") || (0.0 - 2.0);\n\
+             var f_inf: flt = std::strn::parse_flt(\"inf\") || (0.0 - 3.0);\n\
+             std::io::echo_bool(f_ok == 3.25 and f_ws == (0.0 - 1.0) and f_nan == (0.0 - 2.0) and f_inf == (0.0 - 3.0));\n\
+             var u_max: u64 = std::strn::parse_u64(\"18446744073709551615\") || 0;\n\
+             var u_ovf: u64 = std::strn::parse_u64(\"18446744073709551616\") || 7;\n\
+             var u_neg: u64 = std::strn::parse_u64(\"-1\") || 8;\n\
+             var u_empty: u64 = std::strn::parse_u64(\"\") || 9;\n\
+             std::io::echo_bool(u_max == 18446744073709551615 and u_ovf == 7 and u_neg == 8 and u_empty == 9);\n\
+             return 0;\n\
+         };\n",
+    );
+    assert_successful_stdout(&root, "true\ntrue\ntrue\ntrue\ntrue\n");
+    std::fs::remove_dir_all(root).ok();
+}

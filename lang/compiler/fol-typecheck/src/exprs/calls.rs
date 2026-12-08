@@ -691,6 +691,11 @@ fn terminal_intrinsic_signature(
         "int_to_chr" => Some((vec![builtins.int], builtins.char_)),
         "chr_to_str" => Some((vec![builtins.char_], builtins.str_)),
         "parse_flt" => Some((vec![builtins.str_, builtins.float], builtins.float)),
+        "parse_flt_strict" => Some((vec![builtins.str_], builtins.float)),
+        "clock_monotonic_ns" => {
+            let ty = CheckedType::Builtin(crate::BuiltinType::Int(fol_types::IntWidth::U64));
+            typed.type_table().find(&ty).map(|id| (vec![], id))
+        }
         "sqrt" | "flt_abs" | "flt_floor_f" | "flt_ceil_f" | "flt_trunc_f" | "sin" | "cos"
         | "tan" | "ln" | "log10" | "exp" => Some((vec![builtins.float], builtins.float)),
         "atan2" | "hypot" => Some((vec![builtins.float, builtins.float], builtins.float)),
@@ -809,7 +814,9 @@ fn terminal_intrinsic_signature(
         "arg_count" => Some((Vec::new(), builtins.int)),
         "arg_at" => Some((vec![builtins.int], builtins.str_)),
         "write_err" => Some((vec![builtins.str_], builtins.str_)),
-        "write_file" => Some((vec![builtins.str_, builtins.str_], builtins.int)),
+        "write_file" | "create_file_new" => {
+            Some((vec![builtins.str_, builtins.str_], builtins.int))
+        }
         "str_find" => Some((vec![builtins.str_, builtins.str_], builtins.int)),
         "str_find_from" => Some((
             vec![builtins.str_, builtins.str_, builtins.int],

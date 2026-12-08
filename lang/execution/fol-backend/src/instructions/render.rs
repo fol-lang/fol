@@ -9,11 +9,11 @@ use fol_resolver::PackageIdentity;
 use fol_types::TargetExecution;
 
 use super::helpers::{
-    render_global_load, render_global_path, render_local_list, render_local_name,
-    render_mutex_guard_name, render_namespace_module_path, render_native_intrinsic_expression,
-    render_operand, render_routine_path, render_transfer_expr, render_type_path,
-    rendered_result_local, resolve_global_decl, resolve_routine_decl, resolve_type_decl,
-    validate_global_storage_type,
+    is_optional_borrow_slot, render_borrow_or_local_name, render_global_load, render_global_path,
+    render_local_list, render_local_name, render_mutex_guard_name, render_namespace_module_path,
+    render_native_intrinsic_expression, render_operand, render_result_assignment,
+    render_routine_path, render_transfer_expr, render_type_path, rendered_result_local,
+    resolve_global_decl, resolve_routine_decl, resolve_type_decl, validate_global_storage_type,
 };
 use super::portable_callback as portable;
 
@@ -80,7 +80,7 @@ fn observed_local(
     routine: &LoweredRoutine,
     id: LoweredLocalId,
 ) -> Result<String, BackendError> {
-    let local = render_local_name(identity, routine, id)?;
+    let local = render_borrow_or_local_name(type_table, identity, routine, id)?;
     let ty = routine
         .locals
         .get(id)
@@ -135,7 +135,7 @@ fn render_operator_operand(
     routine: &LoweredRoutine,
     local_id: fol_lower::LoweredLocalId,
 ) -> BackendResult<String> {
-    let name = render_local_name(package_identity, routine, local_id)?;
+    let name = render_borrow_or_local_name(type_table, package_identity, routine, local_id)?;
     let mut type_id = routine.locals.get(local_id).and_then(|local| local.type_id);
     let mut depth = 0usize;
     while let Some(LoweredType::Borrowed { inner, .. }) = type_id.and_then(|id| type_table.get(id))
@@ -277,7 +277,7 @@ fn render_place_reference(
             render_mutex_guard_name(base_id)
         )
     } else {
-        render_local_name(package_identity, routine, base_id)?
+        render_borrow_or_local_name(type_table, package_identity, routine, base_id)?
     };
     let base_type = routine
         .locals
@@ -461,13 +461,30 @@ pub(crate) fn render_core_instruction_for_execution(
                     render_transfer_expr(type_table, package_identity, routine, *local)?
                 }
             };
-            Ok(format!("{result} = {source};"))
+            let result_id = instruction.result.ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    "load instruction missing result local",
+                )
+            })?;
+            Ok(render_result_assignment(
+                type_table, routine, result_id, &result, &source,
+            ))
         }
         LoweredInstrKind::StoreLocal { local, value } => {
             let target = render_local_name(package_identity, routine, *local)?;
-            // Target-directed construction of a `mux[T]` local wraps the inner
-            // value in a fresh managed mutex (V3_MEM §8.3). Storing an existing
-            // mutex handle (already a `FolMutex`) is passed through unchanged.
+            let target_is_mut_borrow = routine
+                .locals
+                .get(*local)
+                .and_then(|binding| binding.type_id)
+                .and_then(|type_id| type_table.get(type_id))
+                .is_some_and(|ty| matches!(ty, LoweredType::Borrowed { mutable: true, .. }));
+            let value_is_borrow = routine
+                .locals
+                .get(*value)
+                .and_then(|binding| binding.type_id)
+                .and_then(|type_id| type_table.get(type_id))
+                .is_some_and(|ty| matches!(ty, LoweredType::Borrowed { .. }));
             let wrap_mutex =
                 routine.mutex_params.contains(local) && !routine.mutex_params.contains(value);
             let value = if execution == TargetExecution::Freestanding
@@ -480,14 +497,23 @@ pub(crate) fn render_core_instruction_for_execution(
             } else {
                 render_transfer_expr(type_table, package_identity, routine, *value)?
             };
-            if wrap_mutex {
+            if target_is_mut_borrow && !value_is_borrow {
+                let target_ref =
+                    render_borrow_or_local_name(type_table, package_identity, routine, *local)?;
+                Ok(format!("*{target_ref} = {value};"))
+            } else if wrap_mutex {
                 Ok(format!("{target}.replace_value({value});"))
             } else {
-                Ok(format!("{target} = {value};"))
+                Ok(render_result_assignment(
+                    type_table, routine, *local, &target, &value,
+                ))
             }
         }
         LoweredInstrKind::DropLocal { local } => {
             let name = render_local_name(package_identity, routine, *local)?;
+            if is_optional_borrow_slot(type_table, routine, *local) {
+                return Ok(format!("{name} = None;"));
+            }
             let kind = routine
                 .locals
                 .get(*local)
@@ -516,7 +542,8 @@ pub(crate) fn render_core_instruction_for_execution(
             let value = render_transfer_expr(type_table, package_identity, routine, *value)?;
             let field = crate::escape_rust_field_ident(field);
             if path.is_empty() {
-                let base = render_local_name(package_identity, routine, base_id)?;
+                let base =
+                    render_borrow_or_local_name(type_table, package_identity, routine, base_id)?;
                 if routine.mutex_params.contains(&base_id) {
                     let guard = render_mutex_guard_name(base_id);
                     Ok(format!(
@@ -590,9 +617,12 @@ pub(crate) fn render_core_instruction_for_execution(
                 render_call_arguments(type_table, package_identity, routine, callee_decl, args)?;
             let callee_name = render_routine_path(workspace, callee_identity, callee_decl)?;
             match instruction.result {
-                Some(_) => {
+                Some(result_id) => {
                     let result = rendered_result_local(package_identity, routine, instruction)?;
-                    Ok(format!("{result} = {callee_name}({rendered_args});"))
+                    let call = format!("{callee_name}({rendered_args})");
+                    Ok(render_result_assignment(
+                        type_table, routine, result_id, &result, &call,
+                    ))
                 }
                 None => Ok(format!("{callee_name}({rendered_args});")),
             }
@@ -607,9 +637,12 @@ pub(crate) fn render_core_instruction_for_execution(
                 render_call_arguments(type_table, package_identity, routine, callee_decl, args)?;
             let callee_name = render_routine_path(workspace, callee_identity, callee_decl)?;
             match instruction.result {
-                Some(_) => {
+                Some(result_id) => {
                     let result = rendered_result_local(package_identity, routine, instruction)?;
-                    Ok(format!("{result} = {callee_name}({rendered_args});"))
+                    let call = format!("{callee_name}({rendered_args})");
+                    Ok(render_result_assignment(
+                        type_table, routine, result_id, &result, &call,
+                    ))
                 }
                 None => Ok(format!("{callee_name}({rendered_args});")),
             }
@@ -730,7 +763,12 @@ pub(crate) fn render_core_instruction_for_execution(
                         _ => (None, false, false),
                     };
                     if let Some((alias, name)) = record {
-                        let local = render_local_name(package_identity, routine, *arg)?;
+                        let local = render_borrow_or_local_name(
+                            type_table,
+                            package_identity,
+                            routine,
+                            *arg,
+                        )?;
                         let raw = format!(
                             "{}::{}::{}",
                             crate::mangle::FOREIGN_ADAPTER_CRATE,
@@ -1570,7 +1608,7 @@ pub(crate) fn render_core_instruction_for_execution(
                     "move-only fields cannot be transferred out of a borrowed base",
                 ));
             }
-            let base = render_local_name(package_identity, routine, base_id)?;
+            let base = render_borrow_or_local_name(type_table, package_identity, routine, base_id)?;
             let field = crate::escape_rust_field_ident(field);
             if routine.mutex_params.contains(&base_id) {
                 if result_moves {
@@ -1584,16 +1622,18 @@ pub(crate) fn render_core_instruction_for_execution(
                     "{result} = {guard}.as_ref().expect(\"mutex field access requires .lock()\").{field}.clone();"
                 ))
             } else if result_moves {
-                // A move-only field transfer must leave the containing local
-                // structurally initialized. Lexical cleanup still drops that
-                // local after the FOL move, and a native Rust field move would
-                // make the later whole-value drop illegal. As with LoadLocal,
-                // replace the transferred field with its backend-only default
-                // sentinel; typecheck remains responsible for rejecting any
-                // semantic read of the moved field.
                 Ok(format!("{result} = std::mem::take(&mut {base}.{field});"))
             } else {
-                Ok(format!("{result} = {base}.{field}.clone();"))
+                let result_id = instruction.result.ok_or_else(|| {
+                    BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        "field load missing result local",
+                    )
+                })?;
+                let expr = format!("{base}.{field}.clone()");
+                Ok(render_result_assignment(
+                    type_table, routine, result_id, &result, &expr,
+                ))
             }
         }
         LoweredInstrKind::IntrinsicCall { intrinsic, args } => {
@@ -1622,7 +1662,8 @@ pub(crate) fn render_core_instruction_for_execution(
         LoweredInstrKind::TypeNameOf { operand } | LoweredInstrKind::SizeOfValue { operand } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let operand_id = *operand;
-            let operand_name = render_local_name(package_identity, routine, operand_id)?;
+            let operand_name =
+                render_borrow_or_local_name(type_table, package_identity, routine, operand_id)?;
             let operand_type = routine
                 .locals
                 .get(operand_id)
@@ -1648,7 +1689,8 @@ pub(crate) fn render_core_instruction_for_execution(
         LoweredInstrKind::LengthOf { operand } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let operand_id = *operand;
-            let operand = render_local_name(package_identity, routine, operand_id)?;
+            let operand =
+                render_borrow_or_local_name(type_table, package_identity, routine, operand_id)?;
             let operand_type = routine
                 .locals
                 .get(operand_id)
@@ -1855,6 +1897,7 @@ pub(crate) fn render_core_instruction_for_execution(
                 | ("file_close", [value])
                 | ("signal_trap", [value])
                 | ("flt_to_str_exact", [value])
+                | ("parse_flt_strict", [value])
                 | ("set_current_dir", [value])
                 | ("raw_mode", [value])
                 | ("sleep_ms", [value])
@@ -1877,6 +1920,7 @@ pub(crate) fn render_core_instruction_for_execution(
                 ("random_flt", []) => "rt::random_flt()".to_string(),
                 ("now_ns", []) => "rt::now_ns()".to_string(),
                 ("mono_ns", []) => "rt::mono_ns()".to_string(),
+                ("clock_monotonic_ns", []) => "rt::clock_monotonic_ns()".to_string(),
                 ("temp_dir", []) => "rt::temp_dir()".to_string(),
                 ("home_dir", []) => "rt::home_dir()".to_string(),
                 ("env_vars", []) => "rt::env_vars()".to_string(),
@@ -1906,6 +1950,7 @@ pub(crate) fn render_core_instruction_for_execution(
                 ("thread_id", []) => "rt::thread_id()".to_string(),
                 ("pipe_open", []) => "rt::pipe_open()".to_string(),
                 ("write_file", [path, contents])
+                | ("create_file_new", [path, contents])
                 | ("str_find", [path, contents])
                 | ("parse_int", [path, contents])
                 | ("parse_flt", [path, contents])
@@ -2122,12 +2167,19 @@ pub(crate) fn render_core_instruction_for_execution(
                 } else {
                     format!("(*{guard}.{accessor}){fields}")
                 };
-                return Ok(format!(
-                    "{result} = &{}{place};",
-                    if *mutable { "mut " } else { "" }
+                let result_id = instruction.result.ok_or_else(|| {
+                    BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        "borrow construction missing result local",
+                    )
+                })?;
+                let expr = format!("&{}{place}", if *mutable { "mut " } else { "" });
+                return Ok(render_result_assignment(
+                    type_table, routine, result_id, &result, &expr,
                 ));
             }
-            let owner = render_local_name(package_identity, routine, *owner_id)?;
+            let owner =
+                render_borrow_or_local_name(type_table, package_identity, routine, *owner_id)?;
             let owner_is_borrow = routine
                 .locals
                 .get(*owner_id)
@@ -2139,14 +2191,21 @@ pub(crate) fn render_core_instruction_for_execution(
                 (true, false) => format!("(*{owner}){fields}"),
                 (false, _) => format!("{owner}{fields}"),
             };
-            Ok(format!(
-                "{result} = &{}{place};",
-                if *mutable { "mut " } else { "" }
+            let result_id = instruction.result.ok_or_else(|| {
+                BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    "borrow construction missing result local",
+                )
+            })?;
+            let expr = format!("&{}{place}", if *mutable { "mut " } else { "" });
+            Ok(render_result_assignment(
+                type_table, routine, result_id, &result, &expr,
             ))
         }
         LoweredInstrKind::ReadBorrow { borrow } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
-            let borrow = render_local_name(package_identity, routine, *borrow)?;
+            let borrow =
+                render_borrow_or_local_name(type_table, package_identity, routine, *borrow)?;
             Ok(format!("{result} = (*{borrow}).clone();"))
         }
         LoweredInstrKind::ConstructPointer {
@@ -2195,7 +2254,8 @@ pub(crate) fn render_core_instruction_for_execution(
         LoweredInstrKind::DerefPointer { pointer, consuming } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let pointer_id = *pointer;
-            let pointer = render_local_name(package_identity, routine, pointer_id)?;
+            let pointer =
+                render_borrow_or_local_name(type_table, package_identity, routine, pointer_id)?;
             let mut pointer_type = routine
                 .locals
                 .get(pointer_id)
@@ -2241,8 +2301,12 @@ pub(crate) fn render_core_instruction_for_execution(
             Ok(format!("*{pointer} = {value};"))
         }
         LoweredInstrKind::GiveBackBorrow { borrow } => {
-            let borrow = render_local_name(package_identity, routine, *borrow)?;
-            Ok(format!("drop({borrow});"))
+            let name = render_local_name(package_identity, routine, *borrow)?;
+            if is_optional_borrow_slot(type_table, routine, *borrow) {
+                Ok(format!("{name} = None;"))
+            } else {
+                Ok(format!("drop({name});"))
+            }
         }
         LoweredInstrKind::ConstructError { value, .. } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;

@@ -4,18 +4,22 @@ use fol_build::{
 };
 use gerc::GenerationBundle;
 
-/// Graph-bound write plan for one deterministic GERC raw-binding crate.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct InteropGeneratedPlan {
     artifact: BuildArtifactId,
-    raw_crate_root: String,
+    raw_crate_roots: Vec<String>,
     anchor_crate_root: Option<String>,
     materialization: GeneratedFileMaterializationPlan,
 }
 
 impl InteropGeneratedPlan {
-    pub fn raw_crate_root(&self) -> &str {
-        &self.raw_crate_root
+    pub fn new(artifact: BuildArtifactId) -> Self {
+        Self {
+            artifact,
+            raw_crate_roots: Vec::new(),
+            anchor_crate_root: None,
+            materialization: GeneratedFileMaterializationPlan::new(),
+        }
     }
 
     pub fn anchor_crate_root(&self) -> Option<&str> {
@@ -27,22 +31,35 @@ impl InteropGeneratedPlan {
     }
 }
 
-/// Attach every GERC file to the authoritative FOL graph as an exact byte
-/// write. The graph is mutated only after all paths and collisions preflight.
-pub(crate) fn attach_generated_bindings(
+pub(crate) fn attach_generated_bindings_into(
     graph: &mut BuildGraph,
     artifact: BuildArtifactId,
+    plan: &mut InteropGeneratedPlan,
+    subdir: Option<&str>,
     bundle: &GenerationBundle,
-) -> Result<InteropGeneratedPlan, InteropMaterializationPlanError> {
+) -> Result<String, InteropMaterializationPlanError> {
+    if plan.artifact != artifact {
+        return Err(InteropMaterializationPlanError::ArtifactMismatch {
+            expected: plan.artifact,
+            actual: artifact,
+        });
+    }
     if graph.artifacts().get(artifact.index()).is_none() {
         return Err(InteropMaterializationPlanError::UnknownArtifact(artifact));
     }
 
-    let raw_crate_root = format!(
-        "interop/{}/{}",
-        artifact.index(),
-        bundle.manifest().generation_fingerprint()
-    );
+    let raw_crate_root = match subdir {
+        Some(dir) => format!(
+            "interop/{}/{dir}/{}",
+            artifact.index(),
+            bundle.manifest().generation_fingerprint()
+        ),
+        None => format!(
+            "interop/{}/{}",
+            artifact.index(),
+            bundle.manifest().generation_fingerprint()
+        ),
+    };
     let mut files = Vec::with_capacity(bundle.files().files().len());
     for file in bundle.files().files() {
         let generated_path = file.path().as_path().to_str().ok_or_else(|| {
@@ -53,6 +70,11 @@ pub(crate) fn attach_generated_bindings(
             .generated_files()
             .iter()
             .any(|existing| existing.name == relative_path)
+            || plan
+                .materialization
+                .entries()
+                .iter()
+                .any(|entry| entry.relative_path == relative_path)
             || files
                 .iter()
                 .any(|(existing, _): &(String, Vec<u8>)| existing == &relative_path)
@@ -64,32 +86,21 @@ pub(crate) fn attach_generated_bindings(
         files.push((relative_path, file.contents().to_vec()));
     }
 
-    let mut materialization = GeneratedFileMaterializationPlan::new();
     for (relative_path, contents) in files {
         let generated_file =
             graph.add_generated_file(BuildGeneratedFileKind::Write, relative_path.clone());
         graph.add_artifact_generated_file_input(artifact, generated_file);
-        materialization.add(GeneratedFileMaterialization {
+        plan.materialization.add(GeneratedFileMaterialization {
             generated_file,
             relative_path,
             action: GeneratedFileAction::Write { contents },
         });
     }
 
-    Ok(InteropGeneratedPlan {
-        artifact,
-        raw_crate_root,
-        anchor_crate_root: None,
-        materialization,
-    })
+    plan.raw_crate_roots.push(raw_crate_root.clone());
+    Ok(raw_crate_root)
 }
 
-/// Attach the FOL-owned Rust layer that sits above the raw GERC module.
-///
-/// Two things use it: the H7 smoke's fixed anchor, and the general adapter
-/// module an annotated import generates. They occupy the same slot because
-/// they play the same role -- the only crate allowed to contain an `unsafe`
-/// call to the provider.
 pub(crate) fn attach_safe_layer(
     graph: &mut BuildGraph,
     artifact: BuildArtifactId,
@@ -109,7 +120,11 @@ pub(crate) fn attach_safe_layer(
         return Err(InteropMaterializationPlanError::AnchorAlreadyAttached);
     }
 
-    let anchor_crate_root = format!("{}/anchor", plan.raw_crate_root);
+    let anchor_crate_root = if plan.raw_crate_roots.len() == 1 {
+        format!("{}/anchor", plan.raw_crate_roots[0])
+    } else {
+        format!("interop/{}/anchor", artifact.index())
+    };
     let relative_path = format!("{anchor_crate_root}/src/lib.rs");
     if graph
         .generated_files()

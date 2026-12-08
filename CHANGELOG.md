@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.7] - 2026-12-08
+
+### <!-- 0 -->⛰️  Features
+
+- Add pkg_config and multi C imports
+- Add monotonic_ns, signals, create_new
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Handle cross-block borrowed locals
+
 ## [0.3.6] - 2026-12-08
 
 ### <!-- 0 -->⛰️  Features

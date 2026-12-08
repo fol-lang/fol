@@ -1,0 +1,400 @@
+use std: pkg = {"std"};
+use m: pkg = {"m"};
+use math3d: loc = {"../math3d"};
+
+typ[exp] CameraModel: rec = {
+    fx: flt,
+    fy: flt,
+    cx: flt,
+    cy: flt,
+    k1: flt,
+    k2: flt,
+    p1: flt,
+    p2: flt,
+    k3: flt,
+    k4: flt,
+    k5: flt,
+    k6: flt,
+    s1: flt,
+    s2: flt,
+    s3: flt,
+    s4: flt,
+};
+
+typ Point2: rec = {
+    x: flt,
+    y: flt,
+};
+
+typ[exp] Projector: rec = {
+    camera_id: int,
+    width: int,
+    height: int,
+    cam: CameraModel,
+    r: math3d::Mat3,
+    t: math3d::Vec3,
+    n: math3d::Vec3,
+    d: flt,
+};
+
+typ[exp] ValidGround: rec = {
+    u: flt,
+    v: flt,
+    ray_unit: math3d::Vec3,
+    point_camera_m: math3d::Vec3,
+    point_machine_m: math3d::Vec3,
+    range_m: flt,
+};
+
+typ[exp] InvalidGround: rec = {
+    u: flt,
+    v: flt,
+    ray_unit: math3d::Vec3,
+    reason: str,
+};
+
+typ[exp] GroundProjection: ent = {
+    con Valid: ValidGround;
+    con Invalid: InvalidGround;
+};
+
+fun project_pinhole(cam[bor]: CameraModel, x: flt, y: flt, z: flt): Point2 / str = {
+    if (.flt_abs(z) <= 0.000000000001) {
+        report "Projection point lies on camera focal plane";
+    };
+    var xn: flt = x / z;
+    var yn: flt = y / z;
+    var r2: flt = xn * xn + yn * yn;
+    var r4: flt = r2 * r2;
+    var r6: flt = r4 * r2;
+    var num: flt = 1.0 + cam.k1 * r2 + cam.k2 * r4 + cam.k3 * r6;
+    var den: flt = 1.0 + cam.k4 * r2 + cam.k5 * r4 + cam.k6 * r6;
+    if (.flt_abs(den) <= 0.000000000001) {
+        report "Singular radial distortion denominator";
+    };
+    var kr: flt = num / den;
+    var xd: flt = xn * kr + 2.0 * cam.p1 * xn * yn + cam.p2 * (r2 + 2.0 * xn * xn) + cam.s1 * r2 + cam.s2 * r4;
+    var yd: flt = yn * kr + cam.p1 * (r2 + 2.0 * yn * yn) + 2.0 * cam.p2 * xn * yn + cam.s3 * r2 + cam.s4 * r4;
+    return {
+        x = cam.fx * xd + cam.cx,
+        y = cam.fy * yd + cam.cy,
+    };
+};
+
+pro undistort_pinhole(cam[bor]: CameraModel, u: flt, v: flt): Point2 / str = {
+    var x0: flt = (u - cam.cx) / cam.fx;
+    var y0: flt = (v - cam.cy) / cam.fy;
+    var[mut] x: flt = x0;
+    var[mut] y: flt = y0;
+    var[mut] iter: int = 0;
+    var[mut] done: bol = false;
+    while (iter < 50 and done == false) {
+        var r2: flt = x * x + y * y;
+        var r4: flt = r2 * r2;
+        var r6: flt = r4 * r2;
+        var num: flt = 1.0 + cam.k4 * r2 + cam.k5 * r4 + cam.k6 * r6;
+        var den: flt = 1.0 + cam.k1 * r2 + cam.k2 * r4 + cam.k3 * r6;
+        if (.flt_abs(den) <= 0.000000000001) {
+            report "Singular inverse radial distortion";
+        };
+        var icdist: flt = num / den;
+        var dx: flt = 2.0 * cam.p1 * x * y + cam.p2 * (r2 + 2.0 * x * x) + cam.s1 * r2 + cam.s2 * r4;
+        var dy: flt = cam.p1 * (r2 + 2.0 * y * y) + 2.0 * cam.p2 * x * y + cam.s3 * r2 + cam.s4 * r4;
+        var nx: flt = (x0 - dx) * icdist;
+        var ny: flt = (y0 - dy) * icdist;
+        var step: flt = m::hypot(nx - x, ny - y);
+        x = nx;
+        y = ny;
+        if (.flt_is_finite(step) == false) {
+            report "Nonfinite undistortion step";
+        };
+        if (step < 0.000000000001) {
+            done = true;
+        };
+        iter = iter + 1;
+    };
+    return { x = x, y = y };
+};
+
+fun[exp] json_number(doc[bor]: std::jsondoc::Doc, idx: int): flt / str = {
+    if (std::jsondoc::kind_of(doc, idx) != std::jsondoc::NUM) {
+        report "Expected a number (fill all null calibration values)";
+    };
+    var raw: str = std::jsondoc::text_of(doc, idx);
+    var value: flt = std::strn::parse_flt(raw) || report "Expected a finite number";
+    return value;
+};
+
+fun[exp] json_u64(doc[bor]: std::jsondoc::Doc, idx: int, low: u64, high: u64): u64 / str = {
+    if (std::jsondoc::kind_of(doc, idx) != std::jsondoc::NUM) {
+        report "Expected an integer";
+    };
+    var raw: str = std::jsondoc::text_of(doc, idx);
+    var value: u64 = std::strn::parse_u64(raw) || report "Expected a non-negative integer";
+    if (value < low or value > high) {
+        report "Integer out of range";
+    };
+    return value;
+};
+
+pro[exp] require_field(doc[bor]: std::jsondoc::Doc, obj: int, key: str): int / str = {
+    var idx: int = std::jsondoc::field(doc, obj, key);
+    if (idx < 0) {
+        report "Missing required field: " + key;
+    };
+    return idx;
+};
+
+pro[exp] require_array_len(doc[bor]: std::jsondoc::Doc, idx: int, expected: int): int / str = {
+    if (std::jsondoc::kind_of(doc, idx) != std::jsondoc::ARR) {
+        report "Incorrect array shape";
+    };
+    var n: int = std::jsondoc::length_of(doc, idx);
+    if (n != expected) {
+        report "Incorrect array shape";
+    };
+    return n;
+};
+
+pro[exp] json_vec3(doc[bor]: std::jsondoc::Doc, idx: int): math3d::Vec3 / str = {
+    var _: int = require_array_len(doc, idx, 3) || report;
+    var x: flt = json_number(doc, std::jsondoc::element(doc, idx, 0)) || report;
+    var y: flt = json_number(doc, std::jsondoc::element(doc, idx, 1)) || report;
+    var z: flt = json_number(doc, std::jsondoc::element(doc, idx, 2)) || report;
+    return math3d::vec3(x, y, z);
+};
+
+pro[exp] load_projector(doc[bor]: std::jsondoc::Doc): Projector / str = {
+    var root: int = doc.root;
+    if (root < 0 or std::jsondoc::kind_of(doc, root) != std::jsondoc::OBJ) {
+        report "Calibration JSON must be an object";
+    };
+
+    var cam_id_idx: int = require_field(doc, root, "camera_id") || report;
+    var cam_id_u: u64 = json_u64(doc, cam_id_idx, 0, 255) || report;
+    var camera_id: int = .narrow(cam_id_u) || report "camera_id overflow";
+
+    var size_idx: int = require_field(doc, root, "image_size") || report;
+    var _sz: int = require_array_len(doc, size_idx, 2) || report;
+    var w_u: u64 = json_u64(doc, std::jsondoc::element(doc, size_idx, 0), 1, 65535) || report;
+    var h_u: u64 = json_u64(doc, std::jsondoc::element(doc, size_idx, 1), 1, 65535) || report;
+    var width: int = .narrow(w_u) || report "width overflow";
+    var height: int = .narrow(h_u) || report "height overflow";
+
+    var k_idx: int = require_field(doc, root, "K") || report;
+    var _k3: int = require_array_len(doc, k_idx, 3) || report;
+    var r0: int = std::jsondoc::element(doc, k_idx, 0);
+    var r1: int = std::jsondoc::element(doc, k_idx, 1);
+    var r2: int = std::jsondoc::element(doc, k_idx, 2);
+    var _kr0: int = require_array_len(doc, r0, 3) || report;
+    var _kr1: int = require_array_len(doc, r1, 3) || report;
+    var _kr2: int = require_array_len(doc, r2, 3) || report;
+    var k00: flt = json_number(doc, std::jsondoc::element(doc, r0, 0)) || report;
+    var k01: flt = json_number(doc, std::jsondoc::element(doc, r0, 1)) || report;
+    var k02: flt = json_number(doc, std::jsondoc::element(doc, r0, 2)) || report;
+    var k10: flt = json_number(doc, std::jsondoc::element(doc, r1, 0)) || report;
+    var k11: flt = json_number(doc, std::jsondoc::element(doc, r1, 1)) || report;
+    var k12: flt = json_number(doc, std::jsondoc::element(doc, r1, 2)) || report;
+    var k20: flt = json_number(doc, std::jsondoc::element(doc, r2, 0)) || report;
+    var k21: flt = json_number(doc, std::jsondoc::element(doc, r2, 1)) || report;
+    var k22: flt = json_number(doc, std::jsondoc::element(doc, r2, 2)) || report;
+    if (k00 <= 0.0 or k11 <= 0.0
+        or .flt_abs(k01) >= 0.000000000001
+        or .flt_abs(k10) >= 0.000000000001
+        or .flt_abs(k20) >= 0.000000000001
+        or .flt_abs(k21) >= 0.000000000001
+        or .flt_abs(k22 - 1.0) >= 0.000000000001) {
+        report "K must be an OpenCV zero-skew intrinsic matrix with positive focal lengths";
+    };
+
+    var dm_idx: int = require_field(doc, root, "distortion_model") || report;
+    if (std::jsondoc::kind_of(doc, dm_idx) != std::jsondoc::STR
+        or std::jsondoc::text_of(doc, dm_idx) != "opencv_pinhole") {
+        report "Only opencv_pinhole distortion is supported";
+    };
+
+    var coeffs_idx: int = require_field(doc, root, "distortion") || report;
+    if (std::jsondoc::kind_of(doc, coeffs_idx) != std::jsondoc::ARR) {
+        report "distortion must be an array";
+    };
+    var count: int = std::jsondoc::length_of(doc, coeffs_idx);
+    if (count != 0 and count != 4 and count != 5 and count != 8 and count != 12 and count != 14) {
+        report "distortion must have 0,4,5,8,12,14 coefficients";
+    };
+    var[mut] dist: vec[flt] = {
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0,
+        0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    };
+    var[mut] di: int = 0;
+    while (di < count) {
+        dist[di] = json_number(doc, std::jsondoc::element(doc, coeffs_idx, di)) || report;
+        di = di + 1;
+    };
+
+    var cam: CameraModel = {
+        fx = k00, fy = k11, cx = k02, cy = k12,
+        k1 = dist[0], k2 = dist[1], p1 = dist[2], p2 = dist[3],
+        k3 = dist[4], k4 = dist[5], k5 = dist[6], k6 = dist[7],
+        s1 = dist[8], s2 = dist[9], s3 = dist[10], s4 = dist[11],
+    };
+
+    var pose_idx: int = std::jsondoc::field(doc, root, "pose");
+    var tmat_idx: int = std::jsondoc::field(doc, root, "T_machine_camera");
+    var has_pose: bol = pose_idx >= 0;
+    var has_tmat: bol = tmat_idx >= 0;
+    if (has_pose == has_tmat) {
+        report "Supply exactly one of pose or T_machine_camera";
+    };
+
+    var[mut] rot: math3d::Mat3 = math3d::mat_eye();
+    var[mut] trans: math3d::Vec3 = math3d::vec3(0.0, 0.0, 0.0);
+    if (has_pose) {
+        if (std::jsondoc::kind_of(doc, pose_idx) != std::jsondoc::OBJ) {
+            report "pose must be an object";
+        };
+        var pos_idx: int = require_field(doc, pose_idx, "position_m") || report;
+        trans = json_vec3(doc, pos_idx) || report;
+        var degrees: flt = .acos(0.0 - 1.0) / 180.0;
+        var yaw_idx: int = require_field(doc, pose_idx, "yaw_deg") || report;
+        var pitch_idx: int = require_field(doc, pose_idx, "pitch_down_deg") || report;
+        var roll_idx: int = require_field(doc, pose_idx, "roll_deg") || report;
+        var yaw: flt = (json_number(doc, yaw_idx) || report) * degrees;
+        var pitch: flt = (json_number(doc, pitch_idx) || report) * degrees;
+        var roll: flt = (json_number(doc, roll_idx) || report) * degrees;
+        rot = math3d::mat_mul(
+            math3d::mat_mul(math3d::mat_rz(yaw), math3d::mat_ry(pitch)),
+            math3d::mat_mul(math3d::mat_horizontal(), math3d::mat_rz(roll))
+        );
+    } else {
+        var _t4: int = require_array_len(doc, tmat_idx, 4) || report;
+        var tr0: int = std::jsondoc::element(doc, tmat_idx, 0);
+        var tr1: int = std::jsondoc::element(doc, tmat_idx, 1);
+        var tr2: int = std::jsondoc::element(doc, tmat_idx, 2);
+        var tr3: int = std::jsondoc::element(doc, tmat_idx, 3);
+        var _c0: int = require_array_len(doc, tr0, 4) || report;
+        var _c1: int = require_array_len(doc, tr1, 4) || report;
+        var _c2: int = require_array_len(doc, tr2, 4) || report;
+        var _c3: int = require_array_len(doc, tr3, 4) || report;
+        rot = {
+            m00 = json_number(doc, std::jsondoc::element(doc, tr0, 0)) || report,
+            m01 = json_number(doc, std::jsondoc::element(doc, tr0, 1)) || report,
+            m02 = json_number(doc, std::jsondoc::element(doc, tr0, 2)) || report,
+            m10 = json_number(doc, std::jsondoc::element(doc, tr1, 0)) || report,
+            m11 = json_number(doc, std::jsondoc::element(doc, tr1, 1)) || report,
+            m12 = json_number(doc, std::jsondoc::element(doc, tr1, 2)) || report,
+            m20 = json_number(doc, std::jsondoc::element(doc, tr2, 0)) || report,
+            m21 = json_number(doc, std::jsondoc::element(doc, tr2, 1)) || report,
+            m22 = json_number(doc, std::jsondoc::element(doc, tr2, 2)) || report,
+        };
+        trans = math3d::vec3(
+            json_number(doc, std::jsondoc::element(doc, tr0, 3)) || report,
+            json_number(doc, std::jsondoc::element(doc, tr1, 3)) || report,
+            json_number(doc, std::jsondoc::element(doc, tr2, 3)) || report
+        );
+        var b0: flt = json_number(doc, std::jsondoc::element(doc, tr3, 0)) || report;
+        var b1: flt = json_number(doc, std::jsondoc::element(doc, tr3, 1)) || report;
+        var b2: flt = json_number(doc, std::jsondoc::element(doc, tr3, 2)) || report;
+        var b3: flt = json_number(doc, std::jsondoc::element(doc, tr3, 3)) || report;
+        if (.flt_abs(b0) >= 0.000000001
+            or .flt_abs(b1) >= 0.000000001
+            or .flt_abs(b2) >= 0.000000001
+            or .flt_abs(b3 - 1.0) >= 0.000000001) {
+            report "Invalid transform bottom row";
+        };
+    };
+
+    var ortho: math3d::Mat3 = math3d::mat_sub(
+        math3d::mat_mul(math3d::mat_transpose(rot), rot),
+        math3d::mat_eye()
+    );
+    if (math3d::mat_frobenius_norm(ortho) >= 0.000001
+        or .flt_abs(math3d::mat_det(rot) - 1.0) >= 0.000001) {
+        report "Camera rotation must be a proper orthonormal rotation";
+    };
+
+    var plane_idx: int = require_field(doc, root, "ground_plane") || report;
+    if (std::jsondoc::kind_of(doc, plane_idx) != std::jsondoc::OBJ) {
+        report "ground_plane must be an object";
+    };
+    var normal_idx: int = require_field(doc, plane_idx, "normal") || report;
+    var dm_plane_idx: int = require_field(doc, plane_idx, "d_m") || report;
+    var raw_n: math3d::Vec3 = json_vec3(doc, normal_idx) || report;
+    var raw_d: flt = json_number(doc, dm_plane_idx) || report;
+    var n_norm: flt = math3d::vec_norm(raw_n);
+    if (.flt_is_finite(n_norm) == false or n_norm <= 0.000000000001) {
+        report "Ground normal must be nonzero";
+    };
+    var inv_n: flt = 1.0 / n_norm;
+    var n: math3d::Vec3 = math3d::vec_scale(raw_n, inv_n);
+    var d: flt = raw_d * inv_n;
+    var offset: flt = math3d::vec_dot(n, trans) + d;
+    if (.flt_is_finite(offset) == false or .flt_abs(offset) <= 0.000000001) {
+        report "Camera lies on the ground plane or pose is invalid";
+    };
+
+    return {
+        camera_id = camera_id,
+        width = width,
+        height = height,
+        cam = cam,
+        r = rot,
+        t = trans,
+        n = n,
+        d = d,
+    };
+};
+
+pro[exp] pixel_to_ground(p[bor]: Projector, u: flt, v: flt): GroundProjection / str = {
+    if (.flt_is_finite(u) == false or .flt_is_finite(v) == false) {
+        report "Pixel must be finite";
+    };
+    var und: Point2 = undistort_pinhole([bor]p.cam, u, v) || report;
+    var ray: math3d::Vec3 = math3d::vec3(und.x, und.y, 1.0);
+    if (math3d::vec_finite(ray) == false) {
+        report "Nonfinite undistorted ray";
+    };
+
+    var back: Point2 = project_pinhole([bor]p.cam, ray.x, ray.y, ray.z) || report;
+    var err: flt = m::hypot(back.x - u, back.y - v);
+    if (.flt_is_finite(err) == false or err > 0.01) {
+        report "Undistortion failed to converge within 0.01 pixel";
+    };
+
+    var r_norm: flt = math3d::vec_norm(ray);
+    if (.flt_is_finite(r_norm) == false or r_norm <= 0.0) {
+        report "Invalid ray norm";
+    };
+    var unit: math3d::Vec3 = math3d::vec_scale(ray, 1.0 / r_norm);
+    var direction: math3d::Vec3 = math3d::mat_mul_vec(p.r, unit);
+    var denominator: flt = math3d::vec_dot(p.n, direction);
+    if (.flt_abs(denominator) < 0.000000001) {
+        return GroundProjection::Invalid({
+            u = u,
+            v = v,
+            ray_unit = unit,
+            reason = "ray_parallel_to_ground",
+        });
+    };
+    var distance: flt = (0.0 - (math3d::vec_dot(p.n, p.t) + p.d)) / denominator;
+    if (distance <= 0.0) {
+        return GroundProjection::Invalid({
+            u = u,
+            v = v,
+            ray_unit = unit,
+            reason = "ground_intersection_behind_camera",
+        });
+    };
+    var pc: math3d::Vec3 = math3d::vec_scale(unit, distance);
+    var pm: math3d::Vec3 = math3d::vec_add(math3d::mat_mul_vec(p.r, pc), p.t);
+    if (.flt_is_finite(distance) == false or math3d::vec_finite(pc) == false or math3d::vec_finite(pm) == false) {
+        report "Nonfinite intersection";
+    };
+    return GroundProjection::Valid({
+        u = u,
+        v = v,
+        ray_unit = unit,
+        point_camera_m = pc,
+        point_machine_m = pm,
+        range_m = distance,
+    });
+};

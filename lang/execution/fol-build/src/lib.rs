@@ -67,7 +67,8 @@ pub use eval::{
     ForbiddenBuildTimeOperation, TargetSource,
 };
 pub use graph::{
-    BuildArtifact, BuildArtifactDependency, BuildArtifactId, BuildArtifactInput, BuildArtifactKind,
+    pkg_config_header_reference, pkg_config_library_reference, BuildArtifact,
+    BuildArtifactDependency, BuildArtifactId, BuildArtifactInput, BuildArtifactKind,
     BuildCImportAttachment, BuildCImportAttachmentError, BuildCImportDeclaration,
     BuildCImportProviderKind, BuildGeneratedFile, BuildGeneratedFileId, BuildGeneratedFileKind,
     BuildGraph, BuildGraphValidationError, BuildGraphValidationErrorKind, BuildInstall,

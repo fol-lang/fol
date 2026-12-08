@@ -1084,7 +1084,13 @@ fn lower_expression_observed_inner(
                         )
                     })
                 }
-                _ => binding_type,
+                _ => binding_type.map(|tid| match type_table.get(tid) {
+                    Some(LoweredType::Borrowed {
+                        mutable: true,
+                        inner,
+                    }) => *inner,
+                    _ => tid,
+                }),
             };
             let lowered_value = lower_expression_expected(
                 typed_package,

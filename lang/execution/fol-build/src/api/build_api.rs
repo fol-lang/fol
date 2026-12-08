@@ -268,8 +268,12 @@ impl<'a> BuildApi<'a> {
         request: BuildCImportRequest,
     ) -> Result<crate::graph::BuildCImportAttachment, BuildApiError> {
         self.reject_board_artifact_action(artifact_id, "attach a C import to")?;
-        validate_c_import_source_path("header", &request.header.relative_path)?;
-        if crate::graph::dependency_file_reference(&request.provider.relative_path).is_none() {
+        if crate::graph::pkg_config_header_reference(&request.header.relative_path).is_none() {
+            validate_c_import_source_path("header", &request.header.relative_path)?;
+        }
+        if crate::graph::dependency_file_reference(&request.provider.relative_path).is_none()
+            && crate::graph::pkg_config_library_reference(&request.provider.relative_path).is_none()
+        {
             validate_c_import_source_path("provider", &request.provider.relative_path)?;
         }
         for root in &request.include_roots {
@@ -819,6 +823,14 @@ fn validate_c_import_source_path(field: &str, path: &str) -> Result<(), BuildApi
                 format!("C import {field} must be a local source-file path, not a dependency path")
             },
         ));
+    }
+    if matches!(path, "$pkg_config" | "$pkg_config/")
+        || path.starts_with("$pkg_config/")
+        || path.starts_with("$pkg_config\\")
+    {
+        return Err(BuildApiError::InvalidArtifactConfig(format!(
+            "C import {field} '{path}' is not a valid pkg-config reference"
+        )));
     }
     Ok(())
 }

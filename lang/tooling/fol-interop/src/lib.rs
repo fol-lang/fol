@@ -16,6 +16,7 @@ mod interface;
 mod lock;
 mod materialization;
 mod pipeline;
+pub mod pkg_config;
 mod source;
 mod toolchain;
 
@@ -28,7 +29,11 @@ pub use lock::{LOCKED_GERC_REVISION, LOCKED_LINC_REVISION, LOCKED_PARC_REVISION}
 pub use materialization::InteropMaterializationPlanError;
 pub use pipeline::{
     is_cortex_m_static_import_artifact, prepare_h7_interop, H7InteropBuild, H7InteropError,
-    H7InteropReport, H7InteropRequest,
+    H7InteropReport, H7InteropRequest, H7RawCrate, H7ResolvedCImport,
+};
+pub use pkg_config::{
+    resolve_pkg_config, resolve_pkg_config_for_compiler, resolve_shared_dependencies,
+    PkgConfigError, ResolvedPkgConfig,
 };
 pub use source::{HeaderSearch, InteropSourceError};
 pub use toolchain::InteropToolchainError;

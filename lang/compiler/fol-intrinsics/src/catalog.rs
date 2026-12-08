@@ -2735,6 +2735,21 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
         IntrinsicLoweringMode::RuntimeHook, "unsigned less-than comparison on 64-bit integer bits",
     ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(358), "clock_monotonic_ns", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(0),
+        IntrinsicLoweringMode::RuntimeHook, "system monotonic clock reading in nanoseconds",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(359), "create_file_new", &[], IntrinsicCategory::Host,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "atomically create a new file and write text, failing if it exists",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(360), "parse_flt_strict", &[], IntrinsicCategory::Conversion,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "strictly parse a finite float string, returning NaN on failure",
+    ),
 ];
 
 pub fn is_browser_device(entry: &IntrinsicEntry) -> bool {
@@ -2809,7 +2824,7 @@ pub fn backend_role_for_intrinsic(id: IntrinsicId) -> Option<IntrinsicBackendRol
         // 235 = widen: it goes through the hook dispatch but emits an inline
         // cast, because its target width comes from the destination local and
         // no runtime function could know it.
-        8 | 11 | 23 | 24 | 30 | 36..=46 | 49..=54 | 57..=197 | 200..=243 | 261..=357 => {
+        8 | 11 | 23 | 24 | 30 | 36..=46 | 49..=54 | 57..=197 | 200..=243 | 261..=360 => {
             Some(IntrinsicBackendRole::RuntimeHook)
         }
         13 => Some(IntrinsicBackendRole::ControlEffect),

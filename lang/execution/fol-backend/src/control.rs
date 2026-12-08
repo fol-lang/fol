@@ -167,7 +167,12 @@ fn render_switch_terminator(
     cases: &[(LoweredSwitchCase, fol_lower::LoweredBlockId)],
     default: Option<fol_lower::LoweredBlockId>,
 ) -> BackendResult<String> {
-    let scrutinee_name = render_local_name(package_identity, routine, scrutinee)?;
+    let scrutinee_name = crate::instructions::render_borrow_or_local_name(
+        type_table,
+        package_identity,
+        routine,
+        scrutinee,
+    )?;
     let scrutinee_type = routine
         .locals
         .get(scrutinee)

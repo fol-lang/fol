@@ -2007,3 +2007,122 @@ fn build_source_evaluator_parses_inline_c_import_contracts_and_rejects_removed_a
     let err = evaluate_build_source(&conv_req, &conv_path, bad_conv).unwrap_err();
     assert!(err.message().contains("A1005"), "{}", err.message());
 }
+
+#[test]
+fn build_source_evaluator_handles_lazy_pkg_config_c_imports() {
+    let source = concat!(
+        "pro[] build(): non = {\n",
+        "    var graph = .build().graph();\n",
+        "    var app = graph.add_exe({ name = \"app\", root = \"src/main.fol\" });\n",
+        "    var zmq = graph.pkg_config(\"libzmq\");\n",
+        "    var ssl = graph.pkg_config(\"openssl\");\n",
+        "    app.add_c_import({\n",
+        "        alias = \"zmq\",\n",
+        "        header = zmq.header(\"zmq.h\"),\n",
+        "        provider = zmq.library(),\n",
+        "        default_error = \"infallible\",\n",
+        "        routines = { zmq_version = {} },\n",
+        "    });\n",
+        "    app.add_c_import({\n",
+        "        alias = \"crypto\",\n",
+        "        header = ssl.header(\"openssl/sha.h\"),\n",
+        "        provider = ssl.library(\"crypto\"),\n",
+        "        default_error = \"infallible\",\n",
+        "        routines = { SHA256 = {} },\n",
+        "    });\n",
+        "    return;\n",
+        "};\n",
+    );
+
+    let (package_root, build_path) = temp_build_package(source);
+    let request = BuildEvaluationRequest {
+        package_root: package_root.display().to_string(),
+        inputs: BuildEvaluationInputs {
+            working_directory: package_root.display().to_string(),
+            ..BuildEvaluationInputs::default()
+        },
+        operations: Vec::new(),
+    };
+    let evaluated = evaluate_build_source(&request, &build_path, source)
+        .expect("lazy pkg_config handles should evaluate")
+        .expect("build body should produce operations");
+    let imports = evaluated.result.graph.c_imports();
+    assert_eq!(imports.len(), 2);
+
+    assert_eq!(imports[0].alias, "zmq");
+    assert_eq!(imports[0].header, "$pkg_config/libzmq/header/zmq.h");
+    assert_eq!(imports[0].provider, "$pkg_config/libzmq/lib");
+    assert_eq!(
+        imports[0].provider_kind,
+        crate::BuildCImportProviderKind::Shared
+    );
+    assert_eq!(imports[0].system_headers.as_deref(), Some("host"));
+    assert_eq!(imports[0].header_pkg_config(), Some(("libzmq", "zmq.h")));
+    assert_eq!(imports[0].provider_pkg_config(), Some(("libzmq", None)));
+
+    assert_eq!(imports[1].alias, "crypto");
+    assert_eq!(
+        imports[1].header,
+        "$pkg_config/openssl/header/openssl/sha.h"
+    );
+    assert_eq!(imports[1].provider, "$pkg_config/openssl/lib/crypto");
+    assert_eq!(
+        imports[1].header_pkg_config(),
+        Some(("openssl", "openssl/sha.h"))
+    );
+    assert_eq!(
+        imports[1].provider_pkg_config(),
+        Some(("openssl", Some("crypto")))
+    );
+}
+
+#[test]
+fn build_source_evaluator_rejects_swapped_pkg_config_handle_provenance() {
+    let cases = [
+        concat!(
+            "pro[] build(): non = {\n",
+            "    var graph = .build().graph();\n",
+            "    var app = graph.add_exe({ name = \"app\", root = \"src/main.fol\" });\n",
+            "    var zmq = graph.pkg_config(\"libzmq\");\n",
+            "    app.add_c_import({\n",
+            "        alias = \"zmq\",\n",
+            "        header = zmq.library(),\n",
+            "        provider = zmq.library(),\n",
+            "    });\n",
+            "    return;\n",
+            "};\n",
+        ),
+        concat!(
+            "pro[] build(): non = {\n",
+            "    var graph = .build().graph();\n",
+            "    var app = graph.add_exe({ name = \"app\", root = \"src/main.fol\" });\n",
+            "    var zmq = graph.pkg_config(\"libzmq\");\n",
+            "    app.add_c_import({\n",
+            "        alias = \"zmq\",\n",
+            "        header = zmq.header(\"zmq.h\"),\n",
+            "        provider = zmq.header(\"zmq.h\"),\n",
+            "    });\n",
+            "    return;\n",
+            "};\n",
+        ),
+    ];
+
+    for source in cases {
+        let (package_root, build_path) = temp_build_package(source);
+        let request = BuildEvaluationRequest {
+            package_root: package_root.display().to_string(),
+            inputs: BuildEvaluationInputs {
+                working_directory: package_root.display().to_string(),
+                ..BuildEvaluationInputs::default()
+            },
+            operations: Vec::new(),
+        };
+        let err = evaluate_build_source(&request, &build_path, source)
+            .expect_err("swapped pkg_config handle provenance should fail");
+        assert!(
+            err.message().contains("pkg-config"),
+            "unexpected error: {}",
+            err.message()
+        );
+    }
+}

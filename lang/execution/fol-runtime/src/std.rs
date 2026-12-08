@@ -24,8 +24,9 @@ pub use crate::builtins::{
     flt_bits, flt_ceil, flt_ceil_f, flt_copysign, flt_floor, flt_floor_f, flt_from_bits,
     flt_is_finite, flt_mul_add, flt_next_after, flt_rem, flt_round, flt_to_int, flt_trunc_f, hypot,
     int_to_chr, int_to_flt, is_inf, is_nan, len, ln, log10, log2, max, min, mod_int, parse_flt,
-    pop_count, pow, pow_float, rotl, rotr, saturating_add, saturating_mul, saturating_sub, shl,
-    shr, sin, sqrt, tan, ult, ushr, wrapping_add, wrapping_mul, wrapping_sub, FolLength,
+    parse_flt_strict, pop_count, pow, pow_float, rotl, rotr, saturating_add, saturating_mul,
+    saturating_sub, shl, shr, sin, sqrt, tan, ult, ushr, wrapping_add, wrapping_mul, wrapping_sub,
+    FolLength,
 };
 pub use crate::containers::{
     clear_map, clear_vec, contains_map, get_map, index_array, index_array_mut, index_array_ref,
@@ -2355,6 +2356,37 @@ pub fn mono_ns() -> crate::value::FolInt {
     origin.elapsed().as_nanos() as crate::value::FolInt
 }
 
+pub fn clock_monotonic_ns() -> u64 {
+    #[cfg(unix)]
+    {
+        #[repr(C)]
+        struct Timespec {
+            tv_sec: i64,
+            tv_nsec: i64,
+        }
+        extern "C" {
+            fn clock_gettime(clk_id: i32, tp: *mut Timespec) -> i32;
+        }
+        #[cfg(target_os = "linux")]
+        const CLOCK_MONOTONIC: i32 = 1;
+        #[cfg(not(target_os = "linux"))]
+        const CLOCK_MONOTONIC: i32 = 6;
+        let mut ts = Timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
+        if unsafe { clock_gettime(CLOCK_MONOTONIC, &mut ts) } == 0
+            && ts.tv_sec >= 0
+            && ts.tv_nsec >= 0
+        {
+            return (ts.tv_sec as u64)
+                .saturating_mul(1_000_000_000)
+                .saturating_add(ts.tv_nsec as u64);
+        }
+    }
+    mono_ns().max(0) as u64
+}
+
 pub fn sleep_ns(nanos: crate::value::FolInt) -> crate::value::FolInt {
     if nanos > 0 {
         std::thread::sleep(std::time::Duration::from_nanos(nanos as u64));
@@ -2830,6 +2862,25 @@ pub fn read_file(path: FolStr) -> FolStr {
 pub fn write_file(path: FolStr, contents: FolStr) -> crate::value::FolInt {
     match std::fs::write(path.as_str(), contents.as_str()) {
         Ok(()) => 0,
+        Err(error) => {
+            note_os_error(&error);
+            -1
+        }
+    }
+}
+
+pub fn create_file_new(path: FolStr, contents: FolStr) -> crate::value::FolInt {
+    use std::io::Write;
+    let result = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(path.as_str())
+        .and_then(|mut file| file.write_all(contents.as_str().as_bytes()));
+    match result {
+        Ok(()) => {
+            clear_os_error();
+            0
+        }
         Err(error) => {
             note_os_error(&error);
             -1

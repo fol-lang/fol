@@ -1,0 +1,717 @@
+use std: pkg = {"std"};
+use zmq: pkg = {"zmq"};
+use math3d: loc = {"math3d"};
+use projector: loc = {"projector"};
+use protocol: loc = {"protocol"};
+use state: loc = {"state"};
+
+typ Options: rec = {
+    calibration: str,
+    endpoint: str,
+    anchor: str,
+    max_age_s: flt,
+    write_template: str,
+    self_test: bol,
+    show_help: bol,
+};
+
+typ RecvFrame: rec = {
+    status: int,
+    topic: str,
+    payload: str,
+    err_msg: str,
+};
+
+con CH_QUOTE: str = "\"";
+con CH_BSLASH: str = "\\";
+con CH_LBRACE: str = "{";
+con CH_RBRACE: str = "}";
+
+con ZMQ_PUB: int[32] = 1;
+con ZMQ_SUB: int[32] = 2;
+con ZMQ_SUBSCRIBE: int[32] = 6;
+con ZMQ_RCVMORE: int[32] = 13;
+con ZMQ_LINGER: int[32] = 17;
+con ZMQ_RCVHWM: int[32] = 24;
+con ZMQ_RCVTIMEO: int[32] = 27;
+con ZMQ_DONTWAIT: int[32] = 1;
+con ZMQ_SNDMORE: int[32] = 2;
+con ERR_EAGAIN: int[32] = 11;
+con ERR_EINTR: int[32] = 4;
+
+fun usage_text(): str = {
+    return "Usage:\n"
+        + "  kievit_nest_camera --write-template calibration.json\n"
+        + "  kievit_nest_camera --calibration calibration.json [--endpoint tcp://127.0.0.1:5555] [--anchor center|bottom-center] [--max-age-s 2.0]\n"
+        + "  kievit_nest_camera --self-test\n";
+};
+
+fun str_to_bytes(text: str): vec[u8] = {
+    var n: int = .len(text);
+    var[mut] out: vec[u8] = {};
+    var[mut] i: int = 0;
+    while (i < n) {
+        var b: u8 = .narrow(.str_byte(text, i)) || 0;
+        out.push(b);
+        i = i + 1;
+    };
+    return out;
+};
+
+fun bytes_to_str(buf[bor]: vec[u8], count: int): str = {
+    var[mut] out: str = "";
+    var[mut] i: int = 0;
+    while (i < count) {
+        out = out + .byte_to_str(.widen(buf[i]));
+        i = i + 1;
+    };
+    return out;
+};
+
+fun zero_buf(size: int): vec[u8] = {
+    var[mut] out: vec[u8] = {};
+    var[mut] i: int = 0;
+    while (i < size) {
+        out.push(0);
+        i = i + 1;
+    };
+    return out;
+};
+
+fun i32_to_le_bytes(v: int): vec[u8] = {
+    var b0: u8 = .narrow(v % 256) || 0;
+    var b1: u8 = .narrow((v / 256) % 256) || 0;
+    var b2: u8 = .narrow((v / 65536) % 256) || 0;
+    var b3: u8 = .narrow((v / 16777216) % 256) || 0;
+    return { b0, b1, b2, b3 };
+};
+
+fun le_bytes_to_i32(buf[bor]: vec[u8]): int = {
+    if (.len(buf) < 4) {
+        return 0;
+    };
+    var b0: int = .widen(buf[0]);
+    var b1: int = .widen(buf[1]);
+    var b2: int = .widen(buf[2]);
+    var b3: int = .widen(buf[3]);
+    return b0 + b1 * 256 + b2 * 65536 + b3 * 16777216;
+};
+
+pro zmq_set_i32_opt(sock[bor]: zmq::ZmqSocket, opt: int[32], value: int): int[32] = {
+    var bytes: vec[u8] = i32_to_le_bytes(value);
+    return zmq::zmq_setsockopt(sock, opt, [bor]bytes);
+};
+
+pro zmq_has_more(sock[bor]: zmq::ZmqSocket): bol = {
+    var[mut] opt_buf: vec[u8] = { 0, 0, 0, 0 };
+    var rc: int[32] = zmq::zmq_getsockopt(sock, ZMQ_RCVMORE, [mut, bor]opt_buf);
+    if (rc != 0) {
+        return false;
+    };
+    return le_bytes_to_i32([bor]opt_buf) != 0;
+};
+
+pro zmq_send_two_part(sock[bor]: zmq::ZmqSocket, topic: str, payload: str): bol = {
+    var tb: vec[u8] = str_to_bytes(topic);
+    var pb: vec[u8] = str_to_bytes(payload);
+    var r1: int[32] = zmq::zmq_send(sock, [bor]tb, ZMQ_SNDMORE);
+    if (r1 < 0) {
+        return false;
+    };
+    var r2: int[32] = zmq::zmq_send(sock, [bor]pb, 0);
+    return r2 >= 0;
+};
+
+pro zmq_recv_two_part(sock[bor]: zmq::ZmqSocket, flags: int[32]): RecvFrame = {
+    var[mut] topic_buf: vec[u8] = zero_buf(256);
+    var n1: int[32] = zmq::zmq_recv(sock, [mut, bor]topic_buf, flags);
+    if (n1 < 0) {
+        var code: int[32] = zmq::zmq_errno();
+        if (code == ERR_EAGAIN or code == ERR_EINTR) {
+            return { status = 0, topic = "", payload = "", err_msg = "" };
+        };
+        return { status = 0 - 1, topic = "", payload = "", err_msg = zmq::zmq_strerror(code) };
+    };
+    var n1_i: int = .widen(n1);
+    var topic_len: int = n1_i;
+    var topic_clamped: int = topic_len;
+    if (topic_clamped > 256) {
+        return { status = 1, topic = "", payload = "", err_msg = "" };
+    };
+    var topic: str = bytes_to_str([bor]topic_buf, topic_clamped);
+    if (zmq_has_more(sock) == false) {
+        return { status = 1, topic = "", payload = "", err_msg = "" };
+    };
+
+    var[mut] payload_buf: vec[u8] = zero_buf(65536);
+    var n2: int[32] = zmq::zmq_recv(sock, [mut, bor]payload_buf, ZMQ_DONTWAIT);
+    if (n2 < 0) {
+        var code2: int[32] = zmq::zmq_errno();
+        return { status = 0 - 1, topic = "", payload = "", err_msg = zmq::zmq_strerror(code2) };
+    };
+    var n2_i: int = .widen(n2);
+    var[mut] extra_parts: bol = false;
+    while (zmq_has_more(sock)) {
+        extra_parts = true;
+        var[mut] discard: vec[u8] = zero_buf(256);
+        var _d: int[32] = zmq::zmq_recv(sock, [mut, bor]discard, ZMQ_DONTWAIT);
+    };
+    if (extra_parts or n2_i > 65536) {
+        return { status = 1, topic = "", payload = "", err_msg = "" };
+    };
+    var payload: str = bytes_to_str([bor]payload_buf, n2_i);
+    return { status = 2, topic = topic, payload = payload, err_msg = "" };
+};
+
+fun parse_json_object_strict(text: str): std::jsondoc::Doc / str = {
+    var trimmed: str = std::strn::trim(text);
+    var n: int = .len(trimmed);
+    if (n < 2) {
+        report "Invalid JSON object";
+    };
+    if (std::strn::starts_with(trimmed, CH_LBRACE) == false or std::strn::ends_with(trimmed, CH_RBRACE) == false) {
+        report "Expected JSON object";
+    };
+    var[mut] depth: int = 0;
+    var[mut] in_str: bol = false;
+    var[mut] esc: bol = false;
+    var[mut] i: int = 0;
+    while (i < n) {
+        var ch: str = .str_sub(trimmed, i, 1);
+        if (in_str) {
+            if (esc) {
+                esc = false;
+            } else if (ch == CH_BSLASH) {
+                esc = true;
+            } else if (ch == CH_QUOTE) {
+                in_str = false;
+            };
+        } else {
+            if (ch == CH_QUOTE) {
+                in_str = true;
+            } else if (ch == CH_LBRACE) {
+                depth = depth + 1;
+            } else if (ch == CH_RBRACE) {
+                depth = depth - 1;
+                if (depth < 0) {
+                    report "Malformed JSON braces";
+                };
+                if (depth == 0 and i + 1 < n) {
+                    report "Trailing data after JSON object";
+                };
+            };
+        };
+        i = i + 1;
+    };
+    if (in_str or depth != 0) {
+        report "Unterminated JSON object";
+    };
+    var doc: std::jsondoc::Doc = std::jsondoc::parse(trimmed);
+    var root: int = doc.root;
+    if (root < 0 or std::jsondoc::kind_of([bor]doc, root) != std::jsondoc::OBJ) {
+        report "Failed to parse JSON object";
+    };
+    return doc;
+};
+
+pro read_json_file(path: str): std::jsondoc::Doc / str = {
+    var text: str = std::fs::read_file(path);
+    if (std::os::failed()) {
+        report "Cannot open " + path + ": " + std::os::error();
+    };
+    var doc: std::jsondoc::Doc = parse_json_object_strict(text) || report;
+    return doc;
+};
+
+pro parse_options(): Options / str = {
+    var[mut] calibration: str = "";
+    var[mut] endpoint: str = "tcp://127.0.0.1:5555";
+    var[mut] anchor: str = "center";
+    var[mut] max_age_s: flt = 2.0;
+    var[mut] write_template: str = "";
+    var[mut] self_test: bol = false;
+    var[mut] show_help: bol = false;
+
+    var argc: int = std::os::arg_count();
+    var[mut] i: int = 0;
+    while (i < argc) {
+        var arg: str = std::os::arg(i);
+        if (arg == "-h" or arg == "--help") {
+            show_help = true;
+            return {
+                calibration = calibration,
+                endpoint = endpoint,
+                anchor = anchor,
+                max_age_s = max_age_s,
+                write_template = write_template,
+                self_test = self_test,
+                show_help = show_help,
+            };
+        } else if (arg == "--self-test") {
+            self_test = true;
+            i = i + 1;
+        } else if (arg == "--calibration") {
+            if (i + 1 >= argc) {
+                report "Missing value for --calibration";
+            };
+            calibration = std::os::arg(i + 1);
+            i = i + 2;
+        } else if (arg == "--endpoint") {
+            if (i + 1 >= argc) {
+                report "Missing value for --endpoint";
+            };
+            endpoint = std::os::arg(i + 1);
+            i = i + 2;
+        } else if (arg == "--anchor") {
+            if (i + 1 >= argc) {
+                report "Missing value for --anchor";
+            };
+            anchor = std::os::arg(i + 1);
+            i = i + 2;
+        } else if (arg == "--max-age-s") {
+            if (i + 1 >= argc) {
+                report "Missing value for --max-age-s";
+            };
+            var raw: str = std::os::arg(i + 1);
+            var parsed: flt = std::strn::parse_flt(raw) || report "--max-age-s must be a positive finite number";
+            if (parsed <= 0.0) {
+                report "--max-age-s must be a positive finite number";
+            };
+            max_age_s = parsed;
+            i = i + 2;
+        } else if (arg == "--write-template") {
+            if (i + 1 >= argc) {
+                report "Missing value for --write-template";
+            };
+            write_template = std::os::arg(i + 1);
+            i = i + 2;
+        } else {
+            report "Unknown argument: " + arg;
+        };
+    };
+
+    if (anchor != "center" and anchor != "bottom-center") {
+        report "--anchor must be center or bottom-center";
+    };
+    if (write_template == "" and self_test == false and calibration == "") {
+        report "--calibration is required";
+    };
+
+    return {
+        calibration = calibration,
+        endpoint = endpoint,
+        anchor = anchor,
+        max_age_s = max_age_s,
+        write_template = write_template,
+        self_test = self_test,
+        show_help = show_help,
+    };
+};
+
+fun empty_doc(): std::jsondoc::Doc = {
+    var[mut] empty: vec[std::jsondoc::Node] = {};
+    return { nodes = [mov]empty, root = 0 - 1 };
+};
+
+fun empty_validated(): protocol::ValidatedMsg = {
+    return {
+        topic = "",
+        status_code = 0,
+        status_message = "",
+        capture_monotonic = 0,
+    };
+};
+
+pro emit_fault_if_new(last_fault[mut, bor]: str, reason: str, rejected: int): non = {
+    if (reason != last_fault) {
+        std::io::echo_str(protocol::fault_json(reason, rejected));
+        last_fault = reason;
+    };
+    return;
+};
+
+pro compute_age_s(now: u64, captured: u64, max_age_s: flt): flt / str = {
+    if (now < captured) {
+        report "stale_or_future_capture_time";
+    };
+    var delta_ns: u64 = now - captured;
+    var delta_i: int = .narrow(delta_ns) || report "stale_or_future_capture_time";
+    var age_s: flt = .int_to_flt(delta_i) / 1000000000.0;
+    if (age_s > max_age_s) {
+        report "stale_or_future_capture_time";
+    };
+    return age_s;
+};
+
+pro poll_stop_requested(running[mut, bor]: bol): bol = {
+    var sig: int = std::os::pending_signal();
+    if (sig == std::os::SIGINT or sig == std::os::SIGTERM) {
+        running = false;
+    };
+    return running;
+};
+
+pro subscribe(
+    p[bor]: projector::Projector,
+    endpoint: str,
+    anchor: str,
+    max_age_s: flt
+): int / str = {
+    var _t1: int = std::os::trap_signal(std::os::SIGINT);
+    var _t2: int = std::os::trap_signal(std::os::SIGTERM);
+    var ctx: zmq::ZmqCtx = zmq::zmq_ctx_new();
+    var sub: zmq::ZmqSocket = zmq::zmq_socket([bor]ctx, ZMQ_SUB);
+    var _l: int[32] = zmq_set_i32_opt([bor]sub, ZMQ_LINGER, 0);
+    var _h: int[32] = zmq_set_i32_opt([bor]sub, ZMQ_RCVHWM, 3);
+    var _to: int[32] = zmq_set_i32_opt([bor]sub, ZMQ_RCVTIMEO, 100);
+    var sub_det: vec[u8] = str_to_bytes("detection_data");
+    var sub_st: vec[u8] = str_to_bytes("status_data");
+    var _s1: int[32] = zmq::zmq_setsockopt([bor]sub, ZMQ_SUBSCRIBE, [bor]sub_det);
+    var _s2: int[32] = zmq::zmq_setsockopt([bor]sub, ZMQ_SUBSCRIBE, [bor]sub_st);
+    var crc: int[32] = zmq::zmq_connect([bor]sub, [bor]endpoint);
+    if (crc != 0) {
+        var open_err: str = zmq::zmq_strerror(zmq::zmq_errno());
+        var _c1: int[32] = zmq::zmq_close([mov]sub);
+        var _c2: int[32] = zmq::zmq_ctx_term([mov]ctx);
+        report "Cannot connect ZeroMQ subscriber: " + open_err;
+    };
+
+    std::io::write_err("Subscribed to " + endpoint + "\n");
+    var[mut] st: state::ReceiverState = state::init_state(std::time::monotonic_ns());
+    var[mut] last_fault: str = "";
+    emit_fault_if_new([mut, bor]last_fault, "waiting_for_status_100", st.rejected_messages);
+
+    var[mut] running: bol = true;
+    var[mut] fatal_err: str = "";
+    while (poll_stop_requested([mut, bor]running) and fatal_err == "") {
+        var first: RecvFrame = zmq_recv_two_part([bor]sub, 0);
+        if (first.status < 0) {
+            if (poll_stop_requested([mut, bor]running)) {
+                fatal_err = "ZeroMQ recv failed: " + first.err_msg;
+            };
+        } else if (first.status == 0) {
+            if (state::expire([mut, bor]st, std::time::monotonic_ns())) {
+                emit_fault_if_new([mut, bor]last_fault, "communication_timeout_2s", st.rejected_messages);
+            };
+        } else {
+            state::begin_drain([mut, bor]st);
+            var[mut] drained: int = 0;
+            var[mut] drain_done: bol = false;
+            var[mut] drain_limit_hit: bol = false;
+            var[mut] cur: RecvFrame = first;
+            while (drain_done == false and fatal_err == "") {
+                if (cur.status == 0) {
+                    drain_done = true;
+                } else if (cur.status < 0) {
+                    if (poll_stop_requested([mut, bor]running)) {
+                        fatal_err = "ZeroMQ recv failed: " + cur.err_msg;
+                    };
+                    drain_done = true;
+                } else {
+                    drained = drained + 1;
+                    var now: u64 = std::time::monotonic_ns();
+                    if (cur.status == 1) {
+                        state::reject([mut, bor]st);
+                        emit_fault_if_new(
+                            [mut, bor]last_fault,
+                            "malformed_message: Expected 2-part ZMQ message [topic, json]",
+                            st.rejected_messages
+                        );
+                    } else {
+                        var doc_ok: std::jsondoc::Doc = parse_json_object_strict(cur.payload) || on(err) {
+                            state::reject([mut, bor]st);
+                            emit_fault_if_new(
+                                [mut, bor]last_fault,
+                                "malformed_message: " + err,
+                                st.rejected_messages
+                            );
+                            empty_doc()
+                        };
+                        if (doc_ok.root >= 0) {
+                            var[mut] meta_valid: bol = true;
+                            var meta: protocol::ValidatedMsg = protocol::validate_message([bor]doc_ok, p) || on(err) {
+                                state::reject([mut, bor]st);
+                                emit_fault_if_new(
+                                    [mut, bor]last_fault,
+                                    "malformed_message: " + err,
+                                    st.rejected_messages
+                                );
+                                meta_valid = false;
+                                empty_validated()
+                            };
+                            if (meta_valid) {
+                                if (meta.topic != cur.topic) {
+                                    state::reject([mut, bor]st);
+                                    emit_fault_if_new(
+                                        [mut, bor]last_fault,
+                                        "malformed_message: ZMQ topic differs from JSON topic",
+                                        st.rejected_messages
+                                    );
+                                } else if (meta.topic == "status_data") {
+                                    state::accept_status([mut, bor]st, meta.status_code, now);
+                                    if (st.healthy == false) {
+                                        var code_i: int = .narrow(meta.status_code) || 0;
+                                        emit_fault_if_new(
+                                            [mut, bor]last_fault,
+                                            "status_" + .int_to_str(code_i) + ": " + meta.status_message,
+                                            st.rejected_messages
+                                        );
+                                    };
+                                } else {
+                                    state::accept_detection([mut, bor]st, cur.payload, meta.capture_monotonic, now);
+                                };
+                            };
+                        };
+                    };
+                    if (drained >= 10000) {
+                        state::reject([mut, bor]st);
+                        emit_fault_if_new([mut, bor]last_fault, "receive_drain_limit", st.rejected_messages);
+                        drain_limit_hit = true;
+                        drain_done = true;
+                    } else {
+                        cur = zmq_recv_two_part([bor]sub, ZMQ_DONTWAIT);
+                    };
+                };
+            };
+
+            if (fatal_err == "" and poll_stop_requested([mut, bor]running) and drain_limit_hit == false) {
+                var now2: u64 = std::time::monotonic_ns();
+                if (state::expire([mut, bor]st, now2)) {
+                    emit_fault_if_new([mut, bor]last_fault, "communication_timeout_2s", st.rejected_messages);
+                } else if (st.has_latest) {
+                    var[mut] age_ok: bol = true;
+                    var age_s: flt = compute_age_s(now2, st.latest_capture_ns, max_age_s) || on(err) {
+                        emit_fault_if_new([mut, bor]last_fault, err, st.rejected_messages);
+                        age_ok = false;
+                        0.0
+                    };
+                    if (age_ok) {
+                        var doc2: std::jsondoc::Doc = parse_json_object_strict(st.latest_payload) || on(err) {
+                            emit_fault_if_new(
+                                [mut, bor]last_fault,
+                                "conversion_error: " + err,
+                                st.rejected_messages
+                            );
+                            empty_doc()
+                        };
+                        if (doc2.root >= 0) {
+                            var[mut] conv_ok: bol = true;
+                            var converted: str = protocol::convert_message([bor]doc2, p, anchor, age_s) || on(err) {
+                                emit_fault_if_new(
+                                    [mut, bor]last_fault,
+                                    "conversion_error: " + err,
+                                    st.rejected_messages
+                                );
+                                conv_ok = false;
+                                ""
+                            };
+                            if (conv_ok) {
+                                std::io::echo_str(converted);
+                                last_fault = "";
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+
+    var _close: int[32] = zmq::zmq_close([mov]sub);
+    var _term: int[32] = zmq::zmq_ctx_term([mov]ctx);
+    if (fatal_err != "") {
+        report fatal_err;
+    };
+    return 0;
+};
+
+fun sample_calibration_json(): str = {
+    return "{"
+        + "\"camera_id\":0,"
+        + "\"image_size\":[1920,1080],"
+        + "\"K\":[[1200.0,0.0,960.0],[0.0,1200.0,540.0],[0.0,0.0,1.0]],"
+        + "\"distortion_model\":\"opencv_pinhole\","
+        + "\"distortion\":[-0.08,0.02,0.0005,-0.0004,0.0],"
+        + "\"pose\":{\"position_m\":[0.0,0.0,2.5],\"yaw_deg\":0.0,\"pitch_down_deg\":30.0,\"roll_deg\":0.0},"
+        + "\"ground_plane\":{\"normal\":[0.0,0.0,1.0],\"d_m\":0.0}"
+        + "}";
+};
+
+pro run_self_test(): int / str = {
+    var cal_doc: std::jsondoc::Doc = parse_json_object_strict(sample_calibration_json()) || report;
+    var proj: projector::Projector = projector::load_projector([bor]cal_doc) || report;
+
+    var center: projector::GroundProjection = projector::pixel_to_ground([bor]proj, 960.0, 540.0) || report;
+    when(center) {
+        is(projector::GroundProjection::Valid(v)) {
+            if (.flt_abs(v.point_machine_m.x - 4.330127) > 0.01
+                or .flt_abs(v.point_machine_m.y) > 0.01
+                or .flt_abs(v.point_machine_m.z) > 0.001
+                or .flt_abs(v.range_m - 5.0) > 0.01) {
+                report "Center ground projection mismatch: " + math3d::vec_json(v.point_machine_m);
+            };
+            std::io::write_err(
+                "[self-test] pinhole center projection ok: point_machine_m="
+                + math3d::vec_json(v.point_machine_m)
+                + " range_m=" + .flt_to_str_exact(v.range_m) + "\n"
+            );
+        }
+        is(projector::GroundProjection::Invalid(inv)) {
+            report "Expected valid center ground projection, got: " + inv.reason;
+        }
+    };
+
+    var off_center: projector::GroundProjection = projector::pixel_to_ground([bor]proj, 1400.0, 760.0) || report;
+    when(off_center) {
+        is(projector::GroundProjection::Valid(v)) {
+            if (.flt_abs(v.point_machine_m.x - 2.924930) > 0.001
+                or .flt_abs(v.point_machine_m.y + 1.406124) > 0.001
+                or .flt_abs(v.range_m - 4.096633) > 0.001) {
+                report "Off-center distorted projection mismatch: " + math3d::vec_json(v.point_machine_m);
+            };
+            std::io::write_err(
+                "[self-test] pinhole distorted off-center ok: point_machine_m="
+                + math3d::vec_json(v.point_machine_m)
+                + " range_m=" + .flt_to_str_exact(v.range_m) + "\n"
+            );
+        }
+        is(projector::GroundProjection::Invalid(inv)) {
+            report "Expected valid distorted projection, got: " + inv.reason;
+        }
+    };
+
+    var ctx: zmq::ZmqCtx = zmq::zmq_ctx_new();
+    var pub_sock: zmq::ZmqSocket = zmq::zmq_socket([bor]ctx, ZMQ_PUB);
+    var sub_sock: zmq::ZmqSocket = zmq::zmq_socket([bor]ctx, ZMQ_SUB);
+    var _lp: int[32] = zmq_set_i32_opt([bor]pub_sock, ZMQ_LINGER, 0);
+    var _ls: int[32] = zmq_set_i32_opt([bor]sub_sock, ZMQ_LINGER, 0);
+    var _to: int[32] = zmq_set_i32_opt([bor]sub_sock, ZMQ_RCVTIMEO, 200);
+    var endpoint: str = "inproc://kievit_nest_selftest";
+    var brc: int[32] = zmq::zmq_bind([bor]pub_sock, [bor]endpoint);
+    var crc: int[32] = zmq::zmq_connect([bor]sub_sock, [bor]endpoint);
+    var sub_det: vec[u8] = str_to_bytes("detection_data");
+    var sub_st: vec[u8] = str_to_bytes("status_data");
+    var _s1: int[32] = zmq::zmq_setsockopt([bor]sub_sock, ZMQ_SUBSCRIBE, [bor]sub_det);
+    var _s2: int[32] = zmq::zmq_setsockopt([bor]sub_sock, ZMQ_SUBSCRIBE, [bor]sub_st);
+    if (brc != 0 or crc != 0) {
+        var _c1: int[32] = zmq::zmq_close([mov]sub_sock);
+        var _c2: int[32] = zmq::zmq_close([mov]pub_sock);
+        var _c3: int[32] = zmq::zmq_ctx_term([mov]ctx);
+        report "Failed to wire inproc ZeroMQ PUB/SUB sockets";
+    };
+
+    var now_ns: u64 = std::time::monotonic_ns();
+    var now_i: int = .narrow(now_ns) || 0;
+    if (now_i <= 0) {
+        var _c1: int[32] = zmq::zmq_close([mov]sub_sock);
+        var _c2: int[32] = zmq::zmq_close([mov]pub_sock);
+        var _c3: int[32] = zmq::zmq_ctx_term([mov]ctx);
+        report "monotonic timestamp overflow";
+    };
+    var now_s: str = .int_to_str(now_i);
+
+    var status_json: str = "{"
+        + "\"topic\":\"status_data\","
+        + "\"header\":{\"timestamp\":" + now_s + ",\"capture_time\":" + now_s
+        + ",\"capture_monotonic\":" + now_s + ",\"frame_id\":1,\"camera_id\":0,"
+        + "\"frame_width\":1920,\"frame_height\":1080},"
+        + "\"code\":100,\"name\":\"OK\",\"message\":\"detector ready\""
+        + "}";
+    var det_json: str = "{"
+        + "\"topic\":\"detection_data\","
+        + "\"header\":{\"timestamp\":" + now_s + ",\"capture_time\":" + now_s
+        + ",\"capture_monotonic\":" + now_s + ",\"frame_id\":2,\"camera_id\":0,"
+        + "\"frame_width\":1920,\"frame_height\":1080},"
+        + "\"detection_count\":1,\"inference_ms\":11.4,"
+        + "\"detections\":[{\"class_id\":0,\"confidence\":0.94,\"bbox\":[900.0,490.0,1020.0,590.0]}]"
+        + "}";
+
+    var ok_send1: bol = zmq_send_two_part([bor]pub_sock, "status_data", status_json);
+    var ok_send2: bol = zmq_send_two_part([bor]pub_sock, "detection_data", det_json);
+    if (ok_send1 == false or ok_send2 == false) {
+        var _c1: int[32] = zmq::zmq_close([mov]sub_sock);
+        var _c2: int[32] = zmq::zmq_close([mov]pub_sock);
+        var _c3: int[32] = zmq::zmq_ctx_term([mov]ctx);
+        report "Failed to publish ZeroMQ self-test messages";
+    };
+
+    var[mut] st: state::ReceiverState = state::init_state(now_ns);
+    var[mut] received: int = 0;
+    var[mut] attempts: int = 0;
+    var[mut] loop_err: str = "";
+    while (received < 2 and attempts < 10 and loop_err == "") {
+        var frame: RecvFrame = zmq_recv_two_part([bor]sub_sock, 0);
+        if (frame.status == 2) {
+            var doc: std::jsondoc::Doc = parse_json_object_strict(frame.payload) || on(err) {
+                loop_err = "Self-test JSON parse failed: " + err;
+                empty_doc()
+            };
+            if (loop_err == "") {
+                var meta: protocol::ValidatedMsg = protocol::validate_message([bor]doc, [bor]proj) || on(err) {
+                    loop_err = "Self-test validation failed: " + err;
+                    empty_validated()
+                };
+                if (loop_err == "") {
+                    if (meta.topic != frame.topic) {
+                        loop_err = "Self-test topic mismatch";
+                    } else {
+                        var t_now: u64 = std::time::monotonic_ns();
+                        if (meta.topic == "status_data") {
+                            state::accept_status([mut, bor]st, meta.status_code, t_now);
+                        } else {
+                            state::accept_detection([mut, bor]st, frame.payload, meta.capture_monotonic, t_now);
+                        };
+                        received = received + 1;
+                    };
+                };
+            };
+        };
+        attempts = attempts + 1;
+    };
+
+    var _cl1: int[32] = zmq::zmq_close([mov]sub_sock);
+    var _cl2: int[32] = zmq::zmq_close([mov]pub_sock);
+    var _cl3: int[32] = zmq::zmq_ctx_term([mov]ctx);
+
+    if (loop_err != "") {
+        report loop_err;
+    };
+    if (received < 2 or st.healthy == false or st.has_latest == false) {
+        report "ZeroMQ self-test did not receive both status_data and detection_data";
+    };
+
+    var final_now: u64 = std::time::monotonic_ns();
+    var age_s: flt = compute_age_s(final_now, st.latest_capture_ns, 2.0) || report;
+    var final_doc: std::jsondoc::Doc = parse_json_object_strict(st.latest_payload) || report;
+    var out_json: str = protocol::convert_message([bor]final_doc, [bor]proj, "center", age_s) || report;
+    std::io::echo_str(out_json);
+    std::io::write_err("[self-test] Direct pkg_config libm + libzmq PUB->SUB (zero native/ code) PASSED\n");
+    return 0;
+};
+
+pro run(): int / str = {
+    var opts: Options = parse_options() || report;
+    if (opts.show_help) {
+        std::io::write(usage_text());
+        return 0;
+    };
+    if (opts.self_test) {
+        var st_rc: int = run_self_test() || report;
+        return st_rc;
+    };
+    if (opts.write_template != "") {
+        var wt_rc: int = protocol::write_template(opts.write_template) || report;
+        return wt_rc;
+    };
+    var cal_doc: std::jsondoc::Doc = read_json_file(opts.calibration) || report;
+    var proj: projector::Projector = projector::load_projector([bor]cal_doc) || report;
+    var sub_rc: int = subscribe([bor]proj, opts.endpoint, opts.anchor, opts.max_age_s) || report;
+    return sub_rc;
+};
+
+pro[] main(): int = {
+    var code: int = run() || on(err) {
+        std::io::write_err("Error: " + err + "\n");
+        1
+    };
+    return code;
+};
