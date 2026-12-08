@@ -1,5 +1,21 @@
 # Changelog
 
+## [0.3.13] - 2026-12-08
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Update c-shapes refusal and unix docs
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.3.13
+
+### <!-- 4 -->⚡ Performance
+
+- Const globals, structurer, hygiene
+- Inline hot helpers and bounds check
+- Fold qualified const int switches
+
 ## [0.3.12] - 2026-12-08
 
 ### <!-- 0 -->⛰️  Features
