@@ -86,6 +86,8 @@ pub(crate) struct WorkspaceDeclIndex<'a> {
     routine_param_defaults: BTreeMap<(PackageIdentity, LoweredRoutineId), RoutineDefaultLowering>,
     routine_has_receiver: BTreeMap<(PackageIdentity, LoweredRoutineId), bool>,
     entry_variants: BTreeMap<(PackageIdentity, SymbolId, String), EntryVariantLowering>,
+    entry_types: std::collections::BTreeSet<(PackageIdentity, SymbolId)>,
+    alias_targets: BTreeMap<(PackageIdentity, SymbolId), LoweredTypeId>,
     record_fields: BTreeMap<(PackageIdentity, SymbolId, String), LoweredTypeId>,
     record_runtime_types: BTreeMap<(PackageIdentity, SymbolId), LoweredTypeId>,
 }
@@ -212,16 +214,26 @@ impl<'a> WorkspaceDeclIndex<'a> {
         }
         self.extend_entry_variants(typed_package, package);
         for (symbol_id, type_decl) in &package.type_decls {
-            if let crate::LoweredTypeDeclKind::Record { fields } = &type_decl.kind {
-                self.record_runtime_types.insert(
-                    (package.identity.clone(), *symbol_id),
-                    type_decl.runtime_type,
-                );
-                for field in fields {
-                    self.record_fields.insert(
-                        (package.identity.clone(), *symbol_id, field.name.clone()),
-                        field.type_id,
+            match &type_decl.kind {
+                crate::LoweredTypeDeclKind::Record { fields } => {
+                    self.record_runtime_types.insert(
+                        (package.identity.clone(), *symbol_id),
+                        type_decl.runtime_type,
                     );
+                    for field in fields {
+                        self.record_fields.insert(
+                            (package.identity.clone(), *symbol_id, field.name.clone()),
+                            field.type_id,
+                        );
+                    }
+                }
+                crate::LoweredTypeDeclKind::Entry { .. } => {
+                    self.entry_types
+                        .insert((package.identity.clone(), *symbol_id));
+                }
+                crate::LoweredTypeDeclKind::Alias { target_type } => {
+                    self.alias_targets
+                        .insert((package.identity.clone(), *symbol_id), *target_type);
                 }
             }
         }
@@ -298,6 +310,20 @@ impl<'a> WorkspaceDeclIndex<'a> {
     ) -> Option<&EntryVariantLowering> {
         self.entry_variants
             .get(&(identity.clone(), symbol_id, variant.to_string()))
+    }
+
+    pub(crate) fn is_entry_type(&self, identity: &PackageIdentity, symbol_id: SymbolId) -> bool {
+        self.entry_types.contains(&(identity.clone(), symbol_id))
+    }
+
+    pub(crate) fn alias_target(
+        &self,
+        identity: &PackageIdentity,
+        symbol_id: SymbolId,
+    ) -> Option<LoweredTypeId> {
+        self.alias_targets
+            .get(&(identity.clone(), symbol_id))
+            .copied()
     }
 
     pub(crate) fn record_field(

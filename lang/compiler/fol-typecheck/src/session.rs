@@ -901,9 +901,23 @@ impl TypecheckSession {
                             .transpose()?,
                     );
                 }
-                target_program.type_table_mut().intern(CheckedType::Entry {
-                    variants: translated_variants,
-                })
+                let interned = target_program.type_table_mut().intern(CheckedType::Entry {
+                    variants: translated_variants.clone(),
+                });
+                if let Some(source_layout) = source_program.entry_layout(source_type_id) {
+                    let translated_layout = source_layout
+                        .iter()
+                        .map(|variant| crate::EntryVariantLayout {
+                            name: variant.name.clone(),
+                            payload: translated_variants.get(&variant.name).copied().flatten(),
+                            discriminant: variant.discriminant,
+                            explicit: variant.explicit,
+                            has_default: variant.has_default,
+                        })
+                        .collect();
+                    target_program.set_entry_layout(interned, translated_layout);
+                }
+                interned
             }
             CheckedType::Routine(signature) => {
                 let params = signature

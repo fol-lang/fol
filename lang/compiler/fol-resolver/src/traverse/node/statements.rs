@@ -83,6 +83,114 @@ pub fn traverse_when_node(
                     )?;
                 }
             }
+            WhenCase::Is {
+                value: AstNode::QualifiedFunctionCall { path, args },
+                body,
+            } => {
+                let reference_id =
+                    super::super::references::record_qualified_function_call_reference(
+                        program,
+                        source_unit_id,
+                        scope_id,
+                        path,
+                        session.ghost_depth == 0,
+                    );
+                let is_entry_pattern = match reference_id {
+                    Ok(reference_id) => program
+                        .reference(reference_id)
+                        .and_then(|reference| reference.resolved)
+                        .and_then(|symbol_id| program.symbol(symbol_id))
+                        .is_some_and(|symbol| {
+                            matches!(symbol.kind, SymbolKind::Type | SymbolKind::Alias)
+                        }),
+                    Err(_error) if session.ghost_depth > 0 => false,
+                    Err(error) => return Err(error),
+                };
+                if is_entry_pattern {
+                    let arm_scope = program.add_scope(ScopeKind::Block, scope_id, source_unit_id);
+                    program.record_scope_for_syntax(path.syntax_id(), arm_scope);
+                    if let [arg] = args.as_slice() {
+                        match arg {
+                            AstNode::Identifier {
+                                name,
+                                syntax_id: Some(binding_syntax_id),
+                            } if name != "_" => {
+                                program
+                                    .record_scope_for_syntax(Some(*binding_syntax_id), arm_scope);
+                                let origin =
+                                    program.syntax_index().origin(*binding_syntax_id).cloned();
+                                insert_local_symbol_with_origin(
+                                    program,
+                                    source_unit_id,
+                                    arm_scope,
+                                    name,
+                                    SymbolKind::ValueBinding,
+                                    format!("symbol#{}", fol_types::canonical_identifier_key(name)),
+                                    origin,
+                                )?;
+                            }
+                            AstNode::Wildcard { syntax_id } => {
+                                program.record_scope_for_syntax(*syntax_id, arm_scope);
+                            }
+                            _ => {
+                                super::traverse_node(
+                                    session,
+                                    program,
+                                    source_unit_id,
+                                    scope_id,
+                                    arg,
+                                    false,
+                                    routine_context,
+                                )?;
+                            }
+                        }
+                    } else {
+                        for arg in args {
+                            super::traverse_node(
+                                session,
+                                program,
+                                source_unit_id,
+                                scope_id,
+                                arg,
+                                false,
+                                routine_context,
+                            )?;
+                        }
+                    }
+                    for statement in body {
+                        super::traverse_node(
+                            session,
+                            program,
+                            source_unit_id,
+                            arm_scope,
+                            statement,
+                            false,
+                            routine_context,
+                        )?;
+                    }
+                } else {
+                    for arg in args {
+                        super::traverse_node(
+                            session,
+                            program,
+                            source_unit_id,
+                            scope_id,
+                            arg,
+                            false,
+                            routine_context,
+                        )?;
+                    }
+                    super::traverse_block_body(
+                        session,
+                        program,
+                        source_unit_id,
+                        scope_id,
+                        None,
+                        body,
+                        routine_context,
+                    )?;
+                }
+            }
             WhenCase::Is { value, body }
             | WhenCase::In { range: value, body }
             | WhenCase::Has {

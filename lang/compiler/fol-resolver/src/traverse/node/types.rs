@@ -115,6 +115,7 @@ pub fn resolve_type_reference(
         FolType::Function {
             params,
             return_type,
+            error_type,
             env_lifetime: _,
             procedure: _,
         } => {
@@ -122,6 +123,9 @@ pub fn resolve_type_reference(
                 resolve_type_reference(session, program, source_unit_id, scope_id, param)?;
             }
             resolve_type_reference(session, program, source_unit_id, scope_id, return_type)?;
+            if let Some(error_type) = error_type {
+                resolve_type_reference(session, program, source_unit_id, scope_id, error_type)?;
+            }
         }
         FolType::Generic { constraints, .. } => {
             for constraint in constraints {

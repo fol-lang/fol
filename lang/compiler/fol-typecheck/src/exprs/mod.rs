@@ -770,9 +770,13 @@ fn type_node_with_expectation_inner(
         AstNode::Identifier { name, syntax_id } => {
             references::type_identifier_reference(typed, resolved, context, name, *syntax_id)
         }
-        AstNode::QualifiedIdentifier { path } => {
-            references::type_qualified_identifier_reference(typed, resolved, context, path)
-        }
+        AstNode::QualifiedIdentifier { path } => references::type_qualified_identifier_reference(
+            typed,
+            resolved,
+            context,
+            path,
+            expected_type,
+        ),
         AstNode::AsyncStage => Err(TypecheckError::new(
             TypecheckErrorKind::Unsupported,
             if typed.capability_model().supports_processor() {
@@ -1367,9 +1371,32 @@ fn type_node_with_expectation_inner(
                 }
                 lowered_params.push(lowered_capture_type);
             }
+            let is_procedure = matches!(node, AstNode::AnonymousPro { .. });
             for param in params {
-                let param_type =
+                let mut param_type =
                     decls::lower_type(typed, resolved, routine_scope, &param.param_type)?;
+                if param.is_borrowable {
+                    param_type = typed.type_table_mut().intern(CheckedType::Borrowed {
+                        inner: param_type,
+                        mutable: param.is_mutable_borrow,
+                    });
+                }
+                if !is_procedure
+                    && matches!(
+                        typed.type_table().get(param_type),
+                        Some(CheckedType::Borrowed { mutable: true, .. })
+                    )
+                {
+                    return Err(with_node_origin(
+                        resolved,
+                        node,
+                        TypecheckErrorKind::Ownership,
+                        format!(
+                            "parameter '{}' declares a mutable borrow '[mut, bor]' on an anonymous 'fun'; use 'pro'",
+                            param.name
+                        ),
+                    ));
+                }
                 if matches!(
                     typed
                         .type_table()
@@ -1495,6 +1522,12 @@ fn type_node_with_expectation_inner(
             }
         }
         AstNode::Program { declarations } => type_body(typed, resolved, context, declarations),
+        AstNode::PipeOrHandler { .. } => Err(with_node_origin(
+            resolved,
+            node,
+            TypecheckErrorKind::InvalidInput,
+            "'on(err) { ... }' error handler is only valid on the right side of '||'",
+        )),
         AstNode::When {
             expr,
             cases,
@@ -2400,7 +2433,7 @@ pub(crate) fn type_body(
     context: TypeContext,
     nodes: &[AstNode],
 ) -> Result<TypedExpr, TypecheckError> {
-    type_body_inner(typed, resolved, context, nodes, false, true)
+    type_body_inner(typed, resolved, context, nodes, false, true, None)
 }
 
 pub(crate) fn type_body_transferring_value(
@@ -2409,7 +2442,7 @@ pub(crate) fn type_body_transferring_value(
     context: TypeContext,
     nodes: &[AstNode],
 ) -> Result<TypedExpr, TypecheckError> {
-    type_body_inner(typed, resolved, context, nodes, true, true)
+    type_body_inner(typed, resolved, context, nodes, true, true, None)
 }
 
 pub(crate) fn type_inline_body(
@@ -2433,6 +2466,27 @@ pub(crate) fn type_inline_body(
         nodes,
         transfer_final_value,
         scope.is_some(),
+        None,
+    )
+}
+
+pub(crate) fn type_body_with_expectation(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    nodes: &[AstNode],
+    transfer_final_value: bool,
+    owns_scope: bool,
+    expected_final_type: Option<CheckedTypeId>,
+) -> Result<TypedExpr, TypecheckError> {
+    type_body_inner(
+        typed,
+        resolved,
+        context,
+        nodes,
+        transfer_final_value,
+        owns_scope,
+        expected_final_type,
     )
 }
 
@@ -2443,6 +2497,7 @@ fn type_body_inner(
     nodes: &[AstNode],
     transfer_final_value: bool,
     owns_scope: bool,
+    expected_final_type: Option<CheckedTypeId>,
 ) -> Result<TypedExpr, TypecheckError> {
     // Non-lexical borrow lifetimes (Slice C): a borrow ends at its last use, not
     // at the end of its lexical scope. Precompute, per borrow-eligible binding,
@@ -2456,7 +2511,12 @@ fn type_body_inner(
         let mut final_expr = TypedExpr::none();
         let mut pending_value = None;
         for (stmt_index, node) in nodes.iter().enumerate() {
-            let node_result = type_node(typed, resolved, context, node);
+            let expected = if stmt_index + 1 == nodes.len() {
+                expected_final_type
+            } else {
+                None
+            };
+            let node_result = type_node_with_expectation(typed, resolved, context, node, expected);
             if let Some(error) = take_deferred_transfer_error(typed, resolved) {
                 return Err(error);
             }

@@ -33,14 +33,12 @@ fn successful_stream_write_and_close_clear_previous_errors() {
     let handle = file_open(FolStr::new("/dev/null"), 1);
     assert!(handle > 0);
     read_file(missing());
-    assert_eq!(file_write(handle, FolVec::from_items(vec![0, 255])), 2);
+    assert_eq!(file_write(handle, FolVec::from_items(vec![0u8, 255])), 2);
     assert_eq!(
         os_error_kind(),
         0,
         "successful write retained a stale error"
     );
-    assert_eq!(file_write(handle, FolVec::from_items(vec![256])), -1);
-    assert_ne!(os_error_kind(), 0);
     assert_eq!(file_close(handle), 0);
     assert_eq!(os_error_kind(), 0);
     assert_eq!(file_close(handle), -1);

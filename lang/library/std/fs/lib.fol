@@ -54,11 +54,11 @@ pro[exp] open_update(path: str): int = {
     return .file_open(path, MODE_UPDATE);
 };
 
-pro[exp] read_chunk(handle: int, count: int): vec[int] = {
+pro[exp] read_chunk(handle: int, count: int): vec[u8] = {
     return .file_read(handle, count);
 };
 
-pro[exp] write_chunk(handle: int, bytes: vec[int]): int = {
+pro[exp] write_chunk(handle: int, bytes: vec[u8]): int = {
     return .file_write(handle, bytes);
 };
 
@@ -94,7 +94,7 @@ pro[exp] close(handle: int): int = {
 // only the complete prefix and holding the remainder is what makes a chunked
 // read lossless.
 typ[exp] Decoder: rec = {
-    carry: vec[int],
+    carry: vec[u8],
     text: str,
 };
 
@@ -102,8 +102,8 @@ fun[exp] decoder(): Decoder = {
     return { carry = {}, text = "" };
 };
 
-fun[exp] feed(state: Decoder, chunk: vec[int]): Decoder = {
-    var pending: vec[int] = vecs::concat(state.carry, chunk);
+fun[exp] feed(state: Decoder, chunk: vec[u8]): Decoder = {
+    var pending: vec[u8] = vecs::concat(state.carry, chunk);
     var ready: int = .utf8_prefix_len(pending);
     var total: int = .len(pending);
     // A zero-length prefix on a non-empty buffer is either a genuinely
@@ -111,7 +111,7 @@ fun[exp] feed(state: Decoder, chunk: vec[int]): Decoder = {
     // the second and harmless for the first, which `.str_from_bytes` then
     // reports as empty at the end.
     var decoded: str = .str_from_bytes(vecs::slice(pending, 0, ready));
-    var rest: vec[int] = vecs::slice(pending, ready, total - ready);
+    var rest: vec[u8] = vecs::slice(pending, ready, total - ready);
     return { carry = rest, text = decoded };
 };
 
@@ -127,7 +127,7 @@ pro[exp] read_streamed(path: str, chunk: int): str = {
     var[mut] out: str = "";
     var[mut] going: bol = true;
     loop (going) {
-        var piece: vec[int] = .file_read(handle, chunk);
+        var piece: vec[u8] = .file_read(handle, chunk);
         if (.len(piece) == 0) {
             going = false;
         } else {
@@ -178,7 +178,7 @@ pro[exp] write_atomic(target: str, contents: str): int = {
         return 0 - 1;
     } else {
     };
-    var bytes: vec[int] = .str_bytes(contents);
+    var bytes: vec[u8] = .str_bytes(contents);
     var written: int = write_chunk(handle, bytes);
     if (written != .len(bytes)) {
         var ignored_close: int = close(handle);
@@ -392,11 +392,11 @@ pro[exp] statvfs(target: str): vec[int] = {
     return .fs_statvfs(target);
 };
 
-pro[exp] pread(handle: int, offset: int, count: int): vec[int] = {
+pro[exp] pread(handle: int, offset: int, count: int): vec[u8] = {
     return .file_pread(handle, offset, count);
 };
 
-pro[exp] pwrite(handle: int, offset: int, bytes: vec[int]): int = {
+pro[exp] pwrite(handle: int, offset: int, bytes: vec[u8]): int = {
     return .file_pwrite(handle, offset, bytes);
 };
 

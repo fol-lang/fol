@@ -7,7 +7,7 @@ use crate::std::{clear_os_error, note_os_error};
 use crate::unix::fd::{
     dup_cloexec, fd_table, FdResource, STDERR_HANDLE, STDIN_HANDLE, STDOUT_HANDLE,
 };
-use crate::unix::{any_signal_pending, byte_slice, eintr_retry, report_i64, SigSet};
+use crate::unix::{any_signal_pending, eintr_retry, report_i64, SigSet};
 use crate::value::{FolBool, FolInt};
 
 const F_GETFL: i32 = 3;
@@ -205,7 +205,7 @@ pub fn fd_set_nonblock(handle: FolInt, enable: FolBool) -> FolInt {
     })())
 }
 
-pub fn fd_read(handle: FolInt, count: FolInt) -> FolVec<FolInt> {
+pub fn fd_read(handle: FolInt, count: FolInt) -> FolVec<u8> {
     if count < 0 {
         note_os_error(&io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -229,7 +229,8 @@ pub fn fd_read(handle: FolInt, count: FolInt) -> FolVec<FolInt> {
     match eintr_retry(|| unsafe { raw_poll::read(raw, buf.as_mut_ptr(), buf.len()) }) {
         Ok(n) => {
             clear_os_error();
-            FolVec::from_items(buf[..n as usize].iter().map(|&b| b as FolInt).collect())
+            buf.truncate(n as usize);
+            FolVec::from_items(buf)
         }
         Err(error) => {
             note_os_error(&error);
@@ -238,9 +239,9 @@ pub fn fd_read(handle: FolInt, count: FolInt) -> FolVec<FolInt> {
     }
 }
 
-pub fn fd_write(handle: FolInt, bytes: FolVec<FolInt>) -> FolInt {
+pub fn fd_write(handle: FolInt, bytes: FolVec<u8>) -> FolInt {
     report_i64((|| {
-        let payload = byte_slice(&bytes)?;
+        let payload = bytes.as_slice();
         let entry = fd_table().resolve(handle)?;
         if payload.is_empty() {
             return Ok(0);

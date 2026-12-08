@@ -7,7 +7,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use crate::memo::{FolStr, FolVec};
 use crate::std::{clear_os_error, note_os_error};
 use crate::unix::fd::{fd_table, FdResource};
-use crate::unix::{byte_slice, cstring, report_i64};
+use crate::unix::{cstring, report_i64};
 use crate::value::{FolBool, FolInt};
 
 const MFD_CLOEXEC: u32 = 0x0001;
@@ -288,14 +288,14 @@ fn check_bounds(entry: &MmapEntry, offset: FolInt, len: usize, write: bool) -> i
     Ok(off)
 }
 
-pub fn mmap_read_bytes(map: FolInt, offset: FolInt, count: FolInt) -> FolVec<FolInt> {
-    let result = (|| -> io::Result<Vec<FolInt>> {
+pub fn mmap_read_bytes(map: FolInt, offset: FolInt, count: FolInt) -> FolVec<u8> {
+    let result = (|| -> io::Result<Vec<u8>> {
         let n = usize::try_from(count)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "negative count"))?;
         let entry = mmap_table().get(map)?;
         let off = check_bounds(&entry, offset, n, false)?;
         let slice = unsafe { std::slice::from_raw_parts(entry.ptr.add(off), n) };
-        Ok(slice.iter().map(|&b| b as FolInt).collect())
+        Ok(slice.to_vec())
     })();
     match result {
         Ok(out) => {
@@ -309,9 +309,9 @@ pub fn mmap_read_bytes(map: FolInt, offset: FolInt, count: FolInt) -> FolVec<Fol
     }
 }
 
-pub fn mmap_write_bytes(map: FolInt, offset: FolInt, bytes: FolVec<FolInt>) -> FolInt {
+pub fn mmap_write_bytes(map: FolInt, offset: FolInt, bytes: FolVec<u8>) -> FolInt {
     report_i64((|| {
-        let payload = byte_slice(&bytes)?;
+        let payload = bytes.as_slice();
         let entry = mmap_table().get(map)?;
         let off = check_bounds(&entry, offset, payload.len(), true)?;
         unsafe {
@@ -422,7 +422,7 @@ pub fn mmap_blit_alpha(
     y: FolInt,
     w: FolInt,
     h: FolInt,
-    alpha: FolVec<FolInt>,
+    alpha: FolVec<u8>,
     fg_rgb: FolInt,
     bg_rgb: FolInt,
 ) -> FolInt {
@@ -474,7 +474,7 @@ pub fn mmap_blit_alpha(
                 if dx < 0 || (dx as usize) >= stride {
                     continue;
                 }
-                let a = alphas[gy * gw + gx].clamp(0, 255) as u32;
+                let a = alphas[gy * gw + gx] as u32;
                 let inv = 255 - a;
                 let r = (fr * a + br * inv + 127) / 255;
                 let g = (fg * a + bg * inv + 127) / 255;

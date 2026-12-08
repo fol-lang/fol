@@ -32,9 +32,33 @@ pub fn index_array<T, const N: usize>(
     Ok(&values[index])
 }
 
+pub fn index_array_ref<T, const N: usize>(
+    values: &FolArray<T, N>,
+    index: FolInt,
+) -> Result<&T, RuntimeError> {
+    index_array(values, index)
+}
+
+pub fn index_array_mut<T, const N: usize>(
+    values: &mut FolArray<T, N>,
+    index: FolInt,
+) -> Result<&mut T, RuntimeError> {
+    let index = normalize_index(index, values.len())?;
+    Ok(&mut values[index])
+}
+
 pub fn index_vec<T>(values: &FolVec<T>, index: FolInt) -> Result<&T, RuntimeError> {
     let index = normalize_index(index, values.len())?;
     Ok(&values.as_slice()[index])
+}
+
+pub fn index_vec_ref<T>(values: &FolVec<T>, index: FolInt) -> Result<&T, RuntimeError> {
+    index_vec(values, index)
+}
+
+pub fn index_vec_mut<T>(values: &mut FolVec<T>, index: FolInt) -> Result<&mut T, RuntimeError> {
+    let index = normalize_index(index, values.len())?;
+    Ok(&mut values.as_mut_slice()[index])
 }
 
 /// Replace one element of a fixed array in place. Bounds behaviour is the

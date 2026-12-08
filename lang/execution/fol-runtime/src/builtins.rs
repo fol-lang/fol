@@ -78,6 +78,18 @@ pub fn flt_ceil(value: crate::value::FolFloat) -> FolInt {
     value.ceil() as FolInt
 }
 
+pub fn flt_floor_f(value: crate::value::FolFloat) -> crate::value::FolFloat {
+    value.floor()
+}
+
+pub fn flt_ceil_f(value: crate::value::FolFloat) -> crate::value::FolFloat {
+    value.ceil()
+}
+
+pub fn flt_trunc_f(value: crate::value::FolFloat) -> crate::value::FolFloat {
+    value.trunc()
+}
+
 /// Halves go away from zero, which is what `f64::round` does.
 pub fn flt_round(value: crate::value::FolFloat) -> FolInt {
     value.round() as FolInt
@@ -284,7 +296,7 @@ pub fn checked_div(left: FolInt, right: FolInt) -> FolInt {
 }
 
 pub use crate::portable_bits::{
-    bit_and, bit_not, bit_or, bit_xor, clz, ctz, pop_count, rotl, rotr, shl, shr,
+    bit_and, bit_not, bit_or, bit_xor, clz, ctz, pop_count, rotl, rotr, shl, shr, ult, ushr,
 };
 
 /// Float mathematics. A negative square root faults rather than producing NaN,
@@ -416,5 +428,25 @@ mod tests {
     #[should_panic(expected = "fol runtime fault: modulo by zero")]
     fn a_zero_modulus_faults_at_a_sized_width() {
         super::mod_int(5u8, 0);
+    }
+
+    #[test]
+    fn float_rounding_and_unsigned_bit_ops_preserve_ieee_and_lua_semantics() {
+        use super::{flt_bits, flt_ceil_f, flt_floor_f, flt_trunc_f, ult, ushr};
+        assert_eq!(flt_floor_f(1e30), 1e30);
+        assert_eq!(flt_floor_f(-0.5), -1.0);
+        assert_eq!(flt_bits(flt_ceil_f(-0.5)), flt_bits(-0.0));
+        assert_eq!(flt_trunc_f(-2.9), -2.0);
+        assert!(flt_floor_f(f64::NAN).is_nan());
+        assert_eq!(ushr(-1, 1), i64::MAX);
+        assert_eq!(ushr(-1, 63), 1);
+        assert!(ult(1, -1));
+        assert!(!ult(-1, 1));
+    }
+
+    #[test]
+    #[should_panic(expected = "fol runtime fault: shift out of range")]
+    fn ushr_faults_at_bit_width() {
+        super::ushr(1, 64);
     }
 }

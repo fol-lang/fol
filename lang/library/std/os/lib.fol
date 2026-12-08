@@ -129,27 +129,27 @@ pro[exp] tcp_connect_timeout(address: str, millis: int): int = {
     return .tcp_connect_timeout(address, millis);
 };
 
-pro[exp] tcp_read_bytes(handle: int, count: int): vec[int] = {
+pro[exp] tcp_read_bytes(handle: int, count: int): vec[u8] = {
     return .tcp_read_bytes(handle, count);
 };
 
-pro[exp] tcp_try_read_bytes(handle: int, count: int): vec[int] = {
+pro[exp] tcp_try_read_bytes(handle: int, count: int): vec[u8] = {
     return .tcp_try_read_bytes(handle, count);
 };
 
-pro[exp] tcp_write_bytes(handle: int, bytes: vec[int]): int = {
+pro[exp] tcp_write_bytes(handle: int, bytes: vec[u8]): int = {
     return .tcp_write_bytes(handle, bytes);
 };
 
-pro[exp] tcp_try_write_bytes(handle: int, bytes: vec[int], offset: int): int = {
+pro[exp] tcp_try_write_bytes(handle: int, bytes: vec[u8], offset: int): int = {
     return .tcp_try_write_bytes(handle, bytes, offset);
 };
 
-pro[exp] udp_recv_bytes(handle: int, limit: int): vec[int] = {
+pro[exp] udp_recv_bytes(handle: int, limit: int): vec[u8] = {
     return .udp_recv_bytes(handle, limit);
 };
 
-pro[exp] udp_send_bytes(handle: int, address: str, bytes: vec[int]): int = {
+pro[exp] udp_send_bytes(handle: int, address: str, bytes: vec[u8]): int = {
     return .udp_send_bytes(handle, address, bytes);
 };
 

@@ -67,14 +67,11 @@ pub(crate) fn when_always_terminates(
     cases: &[fol_parser::ast::WhenCase],
     default: Option<&[AstNode]>,
 ) -> bool {
-    let Some(default) = default else {
-        return false;
-    };
     !cases.is_empty()
         && cases
             .iter()
             .all(|case| body_always_terminates(when_case_body(case)))
-        && body_always_terminates(default)
+        && default.is_none_or(body_always_terminates)
 }
 
 /// Whether a bare `when` contains a continuing arm whose final node is a
@@ -226,8 +223,7 @@ pub(crate) fn lower_when_statement(
     cases: &[fol_parser::ast::WhenCase],
     default: Option<&[AstNode]>,
 ) -> Result<(), LoweringError> {
-    use super::expressions::lower_expression;
-    let subject = lower_expression(
+    let subject = lower_switch_scrutinee(
         typed_package,
         type_table,
         checked_type_map,
@@ -238,6 +234,24 @@ pub(crate) fn lower_when_statement(
         scope_id,
         expr,
     )?;
+
+    if !cases.is_empty()
+        && try_lower_when_statement_switch(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            &subject,
+            cases,
+            default,
+        )?
+    {
+        return Ok(());
+    }
 
     if cases.is_empty() {
         let body_block = cursor.create_block();
@@ -1243,15 +1257,7 @@ pub(crate) fn lower_when_expression(
     cases: &[fol_parser::ast::WhenCase],
     default: Option<&[AstNode]>,
 ) -> Result<LoweredValue, LoweringError> {
-    use super::expressions::lower_expression;
-    let Some(default) = default else {
-        return Err(LoweringError::with_kind(
-            LoweringErrorKind::Unsupported,
-            "when expressions require a default branch",
-        ));
-    };
-
-    let subject = lower_expression(
+    let subject = lower_switch_scrutinee(
         typed_package,
         type_table,
         checked_type_map,
@@ -1262,6 +1268,30 @@ pub(crate) fn lower_when_expression(
         scope_id,
         expr,
     )?;
+
+    if !cases.is_empty() {
+        if let Some(value) = try_lower_when_expression_switch(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            &subject,
+            cases,
+            default,
+        )? {
+            return Ok(value);
+        }
+    }
+    let Some(default) = default else {
+        return Err(LoweringError::with_kind(
+            LoweringErrorKind::Unsupported,
+            "when expressions require a default branch",
+        ));
+    };
 
     let join_block = cursor.create_block();
     let mut join_local = None;
@@ -1569,4 +1599,626 @@ pub(crate) fn when_case_condition_and_body(
             "type-matching when/of branches are not lowered in this slice yet",
         )),
     }
+}
+
+fn strip_comments_ast(mut node: &AstNode) -> &AstNode {
+    while let AstNode::Commented { node: inner, .. } = node {
+        node = inner;
+    }
+    node
+}
+
+fn strip_borrow_and_owned_type(
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    mut ty: LoweredTypeId,
+) -> LoweredTypeId {
+    for _ in 0..8 {
+        match type_table.get(ty) {
+            Some(
+                crate::LoweredType::Borrowed { inner, .. } | crate::LoweredType::Owned { inner },
+            ) => {
+                ty = *inner;
+            }
+            Some(crate::LoweredType::Named {
+                package, symbol, ..
+            }) => {
+                if let Some(target) = decl_index.alias_target(package, *symbol) {
+                    ty = target;
+                } else {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    ty
+}
+
+fn is_lowered_entry_type(
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    ty: LoweredTypeId,
+) -> bool {
+    let stripped = strip_borrow_and_owned_type(type_table, decl_index, ty);
+    match type_table.get(stripped) {
+        Some(crate::LoweredType::Entry { .. }) => true,
+        Some(crate::LoweredType::Named {
+            package, symbol, ..
+        }) => decl_index.is_entry_type(package, *symbol),
+        _ => false,
+    }
+}
+
+fn is_lowered_int_type(
+    type_table: &crate::LoweredTypeTable,
+    decl_index: &WorkspaceDeclIndex,
+    ty: LoweredTypeId,
+) -> bool {
+    let stripped = strip_borrow_and_owned_type(type_table, decl_index, ty);
+    matches!(
+        type_table.get(stripped),
+        Some(crate::LoweredType::Builtin(crate::LoweredBuiltinType::Int(
+            _
+        )))
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn lower_switch_scrutinee(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    expr: &AstNode,
+) -> Result<LoweredValue, LoweringError> {
+    if let AstNode::OwnershipOp {
+        options, operand, ..
+    } = strip_comments_ast(expr)
+    {
+        if options.contains(&fol_parser::ast::OwnershipOption::Borrow) {
+            if let Some((owner, path, target_ty)) = super::expressions::lower_local_place_path(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                operand,
+            )? {
+                if path.is_empty() {
+                    let owner_ty = cursor
+                        .routine
+                        .locals
+                        .get(owner)
+                        .and_then(|local| local.type_id)
+                        .unwrap_or(target_ty);
+                    return Ok(LoweredValue {
+                        local_id: owner,
+                        type_id: owner_ty,
+                        recoverable_error_type: None,
+                    });
+                }
+                if let Some(borrow_ty) = type_table.find(&crate::LoweredType::Borrowed {
+                    inner: target_ty,
+                    mutable: false,
+                }) {
+                    let borrow_local = cursor.allocate_local(borrow_ty, None);
+                    cursor.push_instr(
+                        Some(borrow_local),
+                        LoweredInstrKind::ConstructBorrow {
+                            type_id: borrow_ty,
+                            owner,
+                            path,
+                            mutable: false,
+                        },
+                    )?;
+                    return Ok(LoweredValue {
+                        local_id: borrow_local,
+                        type_id: borrow_ty,
+                        recoverable_error_type: None,
+                    });
+                }
+            }
+        }
+    }
+    lower_expression_observed(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        None,
+        expr,
+    )
+}
+
+enum PlannedSwitchArm<'a> {
+    Int {
+        value: i64,
+        body: &'a [AstNode],
+    },
+    Entry {
+        variant: String,
+        binding: Option<(fol_resolver::SymbolId, LoweredTypeId, ScopeId)>,
+        arm_scope: Option<ScopeId>,
+        body: &'a [AstNode],
+    },
+}
+
+fn extract_const_int(typed_package: &fol_typecheck::TypedPackage, node: &AstNode) -> Option<i64> {
+    match strip_comments_ast(node) {
+        AstNode::Literal(Literal::Integer(value)) => i64::try_from(*value).ok(),
+        AstNode::UnaryOp {
+            op: fol_parser::ast::UnaryOperator::Neg,
+            operand,
+        } => {
+            if let AstNode::Literal(Literal::Integer(value)) = strip_comments_ast(operand) {
+                if *value == (i64::MAX as u128) + 1 {
+                    return Some(i64::MIN);
+                }
+            }
+            extract_const_int(typed_package, operand).and_then(i64::checked_neg)
+        }
+        AstNode::Identifier {
+            name,
+            syntax_id: Some(syntax_id),
+        } => {
+            let resolved = typed_package.program.resolved();
+            let symbol_id = resolved
+                .reference_at(*syntax_id, fol_resolver::ReferenceKind::Identifier)?
+                .resolved?;
+            let symbol = resolved.symbol(symbol_id)?;
+            if !matches!(
+                symbol.kind,
+                SymbolKind::ValueBinding | SymbolKind::LabelBinding
+            ) {
+                return None;
+            }
+            let unit = resolved.syntax().source_units.get(symbol.source_unit.0)?;
+            for item in &unit.items {
+                match &item.node {
+                    AstNode::VarDecl {
+                        name: decl_name,
+                        value: Some(init),
+                        options,
+                        ..
+                    } if decl_name == name
+                        && options.contains(&fol_parser::ast::VarOption::Immutable) =>
+                    {
+                        return extract_const_int(typed_package, init);
+                    }
+                    AstNode::LabDecl {
+                        name: decl_name,
+                        value: Some(init),
+                        ..
+                    } if decl_name == name => {
+                        return extract_const_int(typed_package, init);
+                    }
+                    _ => {}
+                }
+            }
+            None
+        }
+        _ => None,
+    }
+}
+
+fn plan_entry_switch_arms<'a>(
+    typed_package: &fol_typecheck::TypedPackage,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    source_unit_id: SourceUnitId,
+    cases: &'a [fol_parser::ast::WhenCase],
+) -> Result<Option<Vec<PlannedSwitchArm<'a>>>, LoweringError> {
+    let resolved = typed_package.program.resolved();
+    let mut planned = Vec::with_capacity(cases.len());
+    let mut seen_variants = std::collections::BTreeSet::new();
+    for case in cases {
+        let (cond, body) = match case {
+            fol_parser::ast::WhenCase::Is { value, body } => (value, body.as_slice()),
+            fol_parser::ast::WhenCase::Case { condition, body } => (condition, body.as_slice()),
+            _ => return Ok(None),
+        };
+        match strip_comments_ast(cond) {
+            AstNode::QualifiedFunctionCall { path, args } => {
+                let Some(syntax_id) = path.syntax_id() else {
+                    return Ok(None);
+                };
+                let Some(symbol_id) = resolved
+                    .reference_at(
+                        syntax_id,
+                        fol_resolver::ReferenceKind::QualifiedFunctionCall,
+                    )
+                    .and_then(|r| r.resolved)
+                else {
+                    return Ok(None);
+                };
+                if !resolved
+                    .symbol(symbol_id)
+                    .is_some_and(|s| matches!(s.kind, SymbolKind::Type | SymbolKind::Alias))
+                {
+                    return Ok(None);
+                }
+                let Some(variant) = path.segments.last().cloned() else {
+                    return Ok(None);
+                };
+                if !seen_variants.insert(variant.clone()) {
+                    return Ok(None);
+                }
+                let arm_scope = resolved.scope_for_syntax(syntax_id);
+                let binding = match args.as_slice() {
+                    [AstNode::Identifier {
+                        name,
+                        syntax_id: Some(binding_syntax_id),
+                    }] if name != "_" => {
+                        let scope =
+                            resolved
+                                .scope_for_syntax(*binding_syntax_id)
+                                .ok_or_else(|| {
+                                    LoweringError::with_kind(
+                                LoweringErrorKind::InvalidInput,
+                                format!("entry pattern binding '{name}' lost its resolver scope"),
+                            )
+                                })?;
+                        let binding_symbol = crate::decls::find_symbol_in_scope_or_descendants(
+                            &typed_package.program,
+                            source_unit_id,
+                            scope,
+                            SymbolKind::ValueBinding,
+                            name,
+                        )
+                        .ok_or_else(|| {
+                            LoweringError::with_kind(
+                                LoweringErrorKind::InvalidInput,
+                                format!("entry pattern binding '{name}' lost its lowering symbol"),
+                            )
+                        })?;
+                        let payload_type = typed_package
+                            .program
+                            .typed_symbol(binding_symbol)
+                            .and_then(|s| s.declared_type)
+                            .and_then(|checked| checked_type_map.get(&checked).copied())
+                            .ok_or_else(|| {
+                                LoweringError::with_kind(
+                                    LoweringErrorKind::InvalidInput,
+                                    format!(
+                                        "entry pattern binding '{name}' lost its lowered payload type"
+                                    ),
+                                )
+                            })?;
+                        Some((binding_symbol, payload_type, scope))
+                    }
+                    _ => None,
+                };
+                planned.push(PlannedSwitchArm::Entry {
+                    variant,
+                    binding,
+                    arm_scope,
+                    body,
+                });
+            }
+            AstNode::QualifiedIdentifier { path } => {
+                let Some(syntax_id) = path.syntax_id() else {
+                    return Ok(None);
+                };
+                let Some(symbol_id) = resolved
+                    .reference_at(syntax_id, fol_resolver::ReferenceKind::QualifiedIdentifier)
+                    .and_then(|r| r.resolved)
+                else {
+                    return Ok(None);
+                };
+                if !resolved
+                    .symbol(symbol_id)
+                    .is_some_and(|s| matches!(s.kind, SymbolKind::Type | SymbolKind::Alias))
+                {
+                    return Ok(None);
+                }
+                let Some(variant) = path.segments.last().cloned() else {
+                    return Ok(None);
+                };
+                if !seen_variants.insert(variant.clone()) {
+                    return Ok(None);
+                }
+                planned.push(PlannedSwitchArm::Entry {
+                    variant,
+                    binding: None,
+                    arm_scope: None,
+                    body,
+                });
+            }
+            AstNode::FieldAccess { field, .. } => {
+                if !seen_variants.insert(field.clone()) {
+                    return Ok(None);
+                }
+                planned.push(PlannedSwitchArm::Entry {
+                    variant: field.clone(),
+                    binding: None,
+                    arm_scope: None,
+                    body,
+                });
+            }
+            _ => return Ok(None),
+        }
+    }
+    Ok(Some(planned))
+}
+
+fn plan_int_switch_arms<'a>(
+    typed_package: &fol_typecheck::TypedPackage,
+    cases: &'a [fol_parser::ast::WhenCase],
+) -> Option<Vec<PlannedSwitchArm<'a>>> {
+    if cases.len() < 2 {
+        return None;
+    }
+    let mut planned = Vec::with_capacity(cases.len());
+    let mut seen = std::collections::BTreeSet::new();
+    for case in cases {
+        let (cond, body) = match case {
+            fol_parser::ast::WhenCase::Case { condition, body } => (condition, body.as_slice()),
+            fol_parser::ast::WhenCase::Is { value, body } => (value, body.as_slice()),
+            _ => return None,
+        };
+        let value = extract_const_int(typed_package, cond)?;
+        if !seen.insert(value) {
+            return None;
+        }
+        planned.push(PlannedSwitchArm::Int { value, body });
+    }
+    Some(planned)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_lower_when_statement_switch(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    subject: &LoweredValue,
+    cases: &[fol_parser::ast::WhenCase],
+    default: Option<&[AstNode]>,
+) -> Result<bool, LoweringError> {
+    let planned = if is_lowered_entry_type(type_table, decl_index, subject.type_id) {
+        plan_entry_switch_arms(typed_package, checked_type_map, source_unit_id, cases)?
+    } else if is_lowered_int_type(type_table, decl_index, subject.type_id) && default.is_some() {
+        plan_int_switch_arms(typed_package, cases)
+    } else {
+        None
+    };
+    let Some(planned) = planned else {
+        return Ok(false);
+    };
+
+    let mut switch_cases = Vec::with_capacity(planned.len());
+    let mut arm_blocks = Vec::with_capacity(planned.len());
+    for arm in &planned {
+        let block = cursor.create_block();
+        let switch_case = match arm {
+            PlannedSwitchArm::Int { value, .. } => crate::LoweredSwitchCase::Int(*value),
+            PlannedSwitchArm::Entry {
+                variant, binding, ..
+            } => {
+                let payload_binding = binding.map(|(sym, payload_ty, _)| {
+                    let local = cursor.allocate_local(payload_ty, None);
+                    cursor.routine.local_symbols.insert(sym, local);
+                    local
+                });
+                crate::LoweredSwitchCase::EntryVariant {
+                    variant: variant.clone(),
+                    payload_binding,
+                }
+            }
+        };
+        switch_cases.push((switch_case, block));
+        arm_blocks.push(block);
+    }
+    let default_block = default.map(|_| cursor.create_block());
+    cursor.terminate_current_block(crate::LoweredTerminator::Switch {
+        scrutinee: subject.local_id,
+        cases: switch_cases,
+        default: default_block,
+    })?;
+
+    let mut after_block = None;
+    let mut has_fallthrough = false;
+    for (arm, block) in planned.iter().zip(arm_blocks.into_iter()) {
+        cursor.switch_block(block)?;
+        let (body, body_scope) = match arm {
+            PlannedSwitchArm::Int { body, .. } => (
+                *body,
+                inline_body_scope(typed_package, scope_id, body).unwrap_or(scope_id),
+            ),
+            PlannedSwitchArm::Entry {
+                binding,
+                arm_scope,
+                body,
+                ..
+            } => (
+                *body,
+                binding
+                    .map(|(_, _, scope)| scope)
+                    .or(*arm_scope)
+                    .or_else(|| inline_body_scope(typed_package, scope_id, body))
+                    .unwrap_or(scope_id),
+            ),
+        };
+        let __fin_before_branch = cursor.early_finalized.clone();
+        let _ = lower_body_sequence(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            body_scope,
+            body,
+            DeferScopeKind::Ordinary,
+        )?;
+        cursor.early_finalized = __fin_before_branch;
+        if !cursor.current_block_terminated()? {
+            let after = ensure_after_block(cursor, &mut after_block);
+            cursor.terminate_current_block(crate::LoweredTerminator::Jump { target: after })?;
+            has_fallthrough = true;
+        }
+    }
+
+    if let (Some(default_body), Some(default_block)) = (default, default_block) {
+        cursor.switch_block(default_block)?;
+        let __fin_before_branch = cursor.early_finalized.clone();
+        has_fallthrough |= lower_default_when_body(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            default_body,
+            &mut after_block,
+        )?;
+        cursor.early_finalized = __fin_before_branch;
+    }
+
+    if let Some(after) = after_block.filter(|_| has_fallthrough) {
+        cursor.switch_block(after)?;
+    }
+    Ok(true)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_lower_when_expression_switch(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    subject: &LoweredValue,
+    cases: &[fol_parser::ast::WhenCase],
+    default: Option<&[AstNode]>,
+) -> Result<Option<LoweredValue>, LoweringError> {
+    let planned = if is_lowered_entry_type(type_table, decl_index, subject.type_id) {
+        plan_entry_switch_arms(typed_package, checked_type_map, source_unit_id, cases)?
+    } else if is_lowered_int_type(type_table, decl_index, subject.type_id) && default.is_some() {
+        plan_int_switch_arms(typed_package, cases)
+    } else {
+        None
+    };
+    let Some(planned) = planned else {
+        return Ok(None);
+    };
+
+    let join_block = cursor.create_block();
+    let mut join_local = None;
+    let mut switch_cases = Vec::with_capacity(planned.len());
+    let mut arm_blocks = Vec::with_capacity(planned.len());
+    for arm in &planned {
+        let block = cursor.create_block();
+        let switch_case = match arm {
+            PlannedSwitchArm::Int { value, .. } => crate::LoweredSwitchCase::Int(*value),
+            PlannedSwitchArm::Entry {
+                variant, binding, ..
+            } => {
+                let payload_binding = binding.map(|(sym, payload_ty, _)| {
+                    let local = cursor.allocate_local(payload_ty, None);
+                    cursor.routine.local_symbols.insert(sym, local);
+                    local
+                });
+                crate::LoweredSwitchCase::EntryVariant {
+                    variant: variant.clone(),
+                    payload_binding,
+                }
+            }
+        };
+        switch_cases.push((switch_case, block));
+        arm_blocks.push(block);
+    }
+    let default_block = default.map(|_| cursor.create_block());
+    cursor.terminate_current_block(crate::LoweredTerminator::Switch {
+        scrutinee: subject.local_id,
+        cases: switch_cases,
+        default: default_block,
+    })?;
+
+    for (arm, block) in planned.iter().zip(arm_blocks.into_iter()) {
+        cursor.switch_block(block)?;
+        let (body, body_scope) = match arm {
+            PlannedSwitchArm::Int { body, .. } => (
+                *body,
+                inline_body_scope(typed_package, scope_id, body).unwrap_or(scope_id),
+            ),
+            PlannedSwitchArm::Entry {
+                binding,
+                arm_scope,
+                body,
+                ..
+            } => (
+                *body,
+                binding
+                    .map(|(_, _, scope)| scope)
+                    .or(*arm_scope)
+                    .or_else(|| inline_body_scope(typed_package, scope_id, body))
+                    .unwrap_or(scope_id),
+            ),
+        };
+        let __fin_before_branch = cursor.early_finalized.clone();
+        let branch_value = lower_body_sequence(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            body_scope,
+            body,
+            DeferScopeKind::Ordinary,
+        )?;
+        cursor.early_finalized = __fin_before_branch;
+        lower_when_branch_value(cursor, &mut join_local, branch_value, join_block)?;
+    }
+
+    if let (Some(default_body), Some(default_block)) = (default, default_block) {
+        cursor.switch_block(default_block)?;
+        let __fin_before_branch = cursor.early_finalized.clone();
+        let default_value = lower_body_sequence(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            default_body,
+            DeferScopeKind::Ordinary,
+        )?;
+        cursor.early_finalized = __fin_before_branch;
+        lower_when_branch_value(cursor, &mut join_local, default_value, join_block)?;
+    }
+
+    cursor.switch_block(join_block)?;
+    let value = join_local.ok_or_else(|| {
+        LoweringError::with_kind(
+            LoweringErrorKind::InvalidInput,
+            "value-producing when did not retain a lowered join value",
+        )
+    })?;
+    Ok(Some(value))
 }

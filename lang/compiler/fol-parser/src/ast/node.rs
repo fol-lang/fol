@@ -395,6 +395,14 @@ pub enum AstNode {
         syntax_id: Option<SyntaxNodeId>,
     },
 
+    /// Error-binding fallback handler on the right side of `||`: `on(err) { ... }`
+    PipeOrHandler {
+        syntax_id: Option<SyntaxNodeId>,
+        binding: String,
+        binding_syntax_id: Option<SyntaxNodeId>,
+        body: Vec<AstNode>,
+    },
+
     /// When statement (FOL's if/match): when(expr) { case(condition){} * {} }
     When {
         expr: Box<AstNode>,
@@ -672,26 +680,50 @@ impl AstNode {
             AstNode::AnonymousFun {
                 params,
                 return_type,
+                error_type,
                 ..
             } => Some(FolType::Function {
                 params: params
                     .iter()
-                    .map(|param| param.param_type.clone())
+                    .map(|param| {
+                        if param.is_borrowable {
+                            FolType::Borrowed {
+                                inner: Box::new(param.param_type.clone()),
+                                lifetime: None,
+                                mutable: param.is_mutable_borrow,
+                            }
+                        } else {
+                            param.param_type.clone()
+                        }
+                    })
                     .collect(),
                 return_type: Box::new(return_type.clone().unwrap_or(FolType::Any)),
+                error_type: error_type.clone().map(Box::new),
                 env_lifetime: None,
                 procedure: false,
             }),
             AstNode::AnonymousPro {
                 params,
                 return_type,
+                error_type,
                 ..
             } => Some(FolType::Function {
                 params: params
                     .iter()
-                    .map(|param| param.param_type.clone())
+                    .map(|param| {
+                        if param.is_borrowable {
+                            FolType::Borrowed {
+                                inner: Box::new(param.param_type.clone()),
+                                lifetime: None,
+                                mutable: param.is_mutable_borrow,
+                            }
+                        } else {
+                            param.param_type.clone()
+                        }
+                    })
                     .collect(),
                 return_type: Box::new(return_type.clone().unwrap_or(FolType::Any)),
+                error_type: error_type.clone().map(Box::new),
                 env_lifetime: None,
                 procedure: true,
             }),
@@ -783,6 +815,7 @@ impl AstNode {
             AstNode::Assignment { target, value } => {
                 vec![target.as_ref(), value.as_ref()]
             }
+            AstNode::PipeOrHandler { body, .. } => body.iter().collect(),
             AstNode::When {
                 expr,
                 cases,

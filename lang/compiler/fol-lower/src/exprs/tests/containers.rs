@@ -681,13 +681,13 @@ fn indexed_assignment_stores_into_the_bindings_own_local() {
         .instructions
         .iter()
         .filter_map(|instruction| match &instruction.kind {
-            LoweredInstrKind::StoreIndex { base, field, .. } => Some((*base, field.clone())),
+            LoweredInstrKind::StoreIndex { base, path, .. } => Some((*base, path.clone())),
             _ => None,
         })
         .collect::<Vec<_>>();
     assert_eq!(stores.len(), 1, "one element write means one StoreIndex");
-    let (base, field) = &stores[0];
-    assert!(field.is_none(), "a bare container is not reached by field");
+    let (base, path) = &stores[0];
+    assert!(path.is_empty(), "a bare container is not reached by field");
 
     let container_local = routine
         .locals

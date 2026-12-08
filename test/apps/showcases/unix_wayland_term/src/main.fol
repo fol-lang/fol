@@ -41,11 +41,11 @@ pro resolve_wayland_socket(): str = {
     return std::path::join(runtime_dir, display);
 };
 
-pro write_all(fd: int, data: vec[int]): int = {
+pro write_all(fd: int, data: vec[u8]): int = {
     var[mut] sent: int = 0;
     var total: int = .len(data);
     loop (sent < total) {
-        var slice: vec[int] = std::vecs::slice(data, sent, total - sent);
+        var slice: vec[u8] = std::vecs::slice(data, sent, total - sent);
         var n: int = std::unix::write(fd, slice);
         if (n <= 0) {
             return 0 - 1;
@@ -115,12 +115,12 @@ pro[] main(): int = {
     var e3: int = std::unix::epoll_ctl(ep, std::unix::EPOLL_ADD, timer, std::unix::EPOLL_IN);
     var e4: int = std::unix::epoll_ctl(ep, std::unix::EPOLL_ADD, sigfd, std::unix::EPOLL_IN);
 
-    var get_reg: vec[int] = wire::encode_message(
+    var get_reg: vec[u8] = wire::encode_message(
         OBJ_DISPLAY,
         1,
         wire::append_u32({}, OBJ_REGISTRY),
     );
-    var sync_init: vec[int] = wire::encode_message(
+    var sync_init: vec[u8] = wire::encode_message(
         OBJ_DISPLAY,
         0,
         wire::append_u32({}, OBJ_SYNC_INIT),
@@ -139,7 +139,7 @@ pro[] main(): int = {
     var[mut] proto_err: bol = false;
     var[mut] memfd: int = 0 - 1;
     var[mut] fb_map: int = 0 - 1;
-    var[mut] rx_buf: vec[int] = {};
+    var[mut] rx_buf: vec[u8] = {};
     var[mut] pty_text: str = "";
     var[mut] timed_out: bol = false;
 
@@ -157,7 +157,8 @@ pro[] main(): int = {
                     var byte_cnt: int = packet[0];
                     var[mut] bi: int = 0;
                     loop (bi < byte_cnt) {
-                        rx_buf.push(packet[1 + bi]);
+                        var octet: u8 = .narrow(packet[1 + bi]) || 0;
+                        rx_buf.push(octet);
                         bi = bi + 1;
                     };
                     var fd_cnt_idx: int = 1 + byte_cnt;
@@ -220,25 +221,25 @@ pro[] main(): int = {
                             var b2: int = write_all(wl_fd, wire::encode_bind(OBJ_REGISTRY, shm_name, "wl_shm", 1, OBJ_SHM));
                             var b3: int = write_all(wl_fd, wire::encode_bind(OBJ_REGISTRY, xdg_name, "xdg_wm_base", 1, OBJ_XDG_BASE));
 
-                            var mk_surf: vec[int] = wire::encode_message(
+                            var mk_surf: vec[u8] = wire::encode_message(
                                 OBJ_COMPOSITOR,
                                 0,
                                 wire::append_u32({}, OBJ_SURFACE),
                             );
-                            var[mut] xsurf_pl: vec[int] = wire::append_u32({}, OBJ_XDG_SURFACE);
+                            var[mut] xsurf_pl: vec[u8] = wire::append_u32({}, OBJ_XDG_SURFACE);
                             xsurf_pl = wire::append_u32(xsurf_pl, OBJ_SURFACE);
-                            var mk_xsurf: vec[int] = wire::encode_message(OBJ_XDG_BASE, 2, xsurf_pl);
-                            var mk_top: vec[int] = wire::encode_message(
+                            var mk_xsurf: vec[u8] = wire::encode_message(OBJ_XDG_BASE, 2, xsurf_pl);
+                            var mk_top: vec[u8] = wire::encode_message(
                                 OBJ_XDG_SURFACE,
                                 1,
                                 wire::append_u32({}, OBJ_XDG_TOPLEVEL),
                             );
-                            var set_title: vec[int] = wire::encode_message(
+                            var set_title: vec[u8] = wire::encode_message(
                                 OBJ_XDG_TOPLEVEL,
                                 2,
                                 wire::append_string({}, "fol-term"),
                             );
-                            var init_commit: vec[int] = wire::encode_message(OBJ_SURFACE, 6, {});
+                            var init_commit: vec[u8] = wire::encode_message(OBJ_SURFACE, 6, {});
                             var s1: int = write_all(wl_fd, mk_surf);
                             var s2: int = write_all(wl_fd, mk_xsurf);
                             var s3: int = write_all(wl_fd, mk_top);
@@ -252,7 +253,7 @@ pro[] main(): int = {
 
                     if ((obj == OBJ_XDG_BASE) and (mop == 0)) {
                         var ping_serial: int = wire::read_u32(rx_buf, pos + 8);
-                        var pong: vec[int] = wire::encode_message(
+                        var pong: vec[u8] = wire::encode_message(
                             OBJ_XDG_BASE,
                             3,
                             wire::append_u32({}, ping_serial),
@@ -263,7 +264,7 @@ pro[] main(): int = {
 
                     if ((obj == OBJ_XDG_SURFACE) and (mop == 0) and (not committed)) {
                         var cfg_serial: int = wire::read_u32(rx_buf, pos + 8);
-                        var ack: vec[int] = wire::encode_message(
+                        var ack: vec[u8] = wire::encode_message(
                             OBJ_XDG_SURFACE,
                             4,
                             wire::append_u32({}, cfg_serial),
@@ -282,36 +283,36 @@ pro[] main(): int = {
                         );
                         var f0: int = std::unix::mmap_fill_u32(fb_map, 0, FB_WIDTH * FB_HEIGHT, COLOR_BG);
                         var f1: int = std::unix::mmap_fill_rect_u32(fb_map, FB_WIDTH, 16, 16, 64, 32, COLOR_ACCENT);
-                        var glyph: vec[int] = { 255, 255, 255, 255 };
+                        var glyph: vec[u8] = { 255, 255, 255, 255 };
                         var f2: int = std::unix::mmap_blit_alpha(fb_map, FB_WIDTH, 4, 4, 2, 2, glyph, RGB_FG, RGB_BG);
 
-                        var[mut] pool_pl: vec[int] = wire::append_u32({}, OBJ_SHM_POOL);
+                        var[mut] pool_pl: vec[u8] = wire::append_u32({}, OBJ_SHM_POOL);
                         pool_pl = wire::append_u32(pool_pl, fb_bytes);
-                        var mk_pool: vec[int] = wire::encode_message(OBJ_SHM, 0, pool_pl);
+                        var mk_pool: vec[u8] = wire::encode_message(OBJ_SHM, 0, pool_pl);
                         var pass_fds: vec[int] = { memfd };
                         var sf: int = std::unix::send_fds(wl_fd, mk_pool, pass_fds);
 
-                        var[mut] buf_pl: vec[int] = wire::append_u32({}, OBJ_BUFFER);
+                        var[mut] buf_pl: vec[u8] = wire::append_u32({}, OBJ_BUFFER);
                         buf_pl = wire::append_u32(buf_pl, 0);
                         buf_pl = wire::append_u32(buf_pl, FB_WIDTH);
                         buf_pl = wire::append_u32(buf_pl, FB_HEIGHT);
                         buf_pl = wire::append_u32(buf_pl, stride);
                         buf_pl = wire::append_u32(buf_pl, 0);
-                        var mk_buf: vec[int] = wire::encode_message(OBJ_SHM_POOL, 0, buf_pl);
+                        var mk_buf: vec[u8] = wire::encode_message(OBJ_SHM_POOL, 0, buf_pl);
 
-                        var[mut] att_pl: vec[int] = wire::append_u32({}, OBJ_BUFFER);
+                        var[mut] att_pl: vec[u8] = wire::append_u32({}, OBJ_BUFFER);
                         att_pl = wire::append_u32(att_pl, 0);
                         att_pl = wire::append_u32(att_pl, 0);
-                        var attach: vec[int] = wire::encode_message(OBJ_SURFACE, 1, att_pl);
+                        var attach: vec[u8] = wire::encode_message(OBJ_SURFACE, 1, att_pl);
 
-                        var[mut] dmg_pl: vec[int] = wire::append_u32({}, 0);
+                        var[mut] dmg_pl: vec[u8] = wire::append_u32({}, 0);
                         dmg_pl = wire::append_u32(dmg_pl, 0);
                         dmg_pl = wire::append_u32(dmg_pl, FB_WIDTH);
                         dmg_pl = wire::append_u32(dmg_pl, FB_HEIGHT);
-                        var damage: vec[int] = wire::encode_message(OBJ_SURFACE, 2, dmg_pl);
+                        var damage: vec[u8] = wire::encode_message(OBJ_SURFACE, 2, dmg_pl);
 
-                        var commit: vec[int] = wire::encode_message(OBJ_SURFACE, 6, {});
-                        var sync_end: vec[int] = wire::encode_message(
+                        var commit: vec[u8] = wire::encode_message(OBJ_SURFACE, 6, {});
+                        var sync_end: vec[u8] = wire::encode_message(
                             OBJ_DISPLAY,
                             0,
                             wire::append_u32({}, OBJ_SYNC_COMMIT),
@@ -342,7 +343,7 @@ pro[] main(): int = {
             };
 
             if (handle == pty_master) {
-                var chunk: vec[int] = std::unix::read(pty_master, 256);
+                var chunk: vec[u8] = std::unix::read(pty_master, 256);
                 if (.len(chunk) > 0) {
                     pty_text = pty_text + .str_from_bytes(chunk);
                     if ((not pty_resized) and (.str_find(pty_text, "24 80") >= 0)) {

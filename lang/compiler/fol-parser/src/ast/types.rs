@@ -201,6 +201,7 @@ pub enum FolType {
     Function {
         params: Vec<FolType>,
         return_type: Box<FolType>,
+        error_type: Option<Box<FolType>>,
         env_lifetime: Option<String>,
         procedure: bool,
     },
@@ -296,6 +297,7 @@ pub struct Parameter {
     pub name: String,
     pub param_type: FolType,
     pub is_borrowable: bool,
+    pub is_mutable_borrow: bool,
     pub is_mutex: bool,
     /// Declared with the explicit `... T` variadic marker. The parameter's
     /// `param_type` is the collected `seq[T]`; a plain trailing `seq[T]`
@@ -335,6 +337,8 @@ pub struct EntryVariantMeta {
     /// Constructor fields written as `con cons(head: T, tail: lst[T])`, in
     /// declaration order. Empty for a plain or payload-typed variant.
     pub fields: Vec<Parameter>,
+    /// True when the variant was introduced with `con` rather than `var`/`lab`.
+    pub is_constructor: bool,
 }
 
 /// Binder keyword of a quantified proposition.

@@ -344,23 +344,55 @@ pub(crate) fn lower_dot_intrinsic_call(
                 format!("dot intrinsic '.{name}(...)' expected exactly 1 operand"),
             ));
         };
-        // Length is an observation. Reuse a direct local instead of routing it
-        // through LoadLocal, which is transfer-oriented for move-only values.
-        let operand = direct_local_identifier_value(typed_package, cursor, operand).map_or_else(
-            || {
-                lower_expression(
-                    typed_package,
-                    type_table,
-                    checked_type_map,
-                    current_identity,
-                    decl_index,
-                    cursor,
-                    source_unit_id,
-                    scope_id,
-                    operand,
-                )
-            },
-            Ok,
+        // Length is an observation. Reuse a direct local or non-cloning place path.
+        if let Some(direct) = direct_local_identifier_value(typed_package, cursor, operand) {
+            let result_local = cursor.allocate_local(result_type, None);
+            cursor.push_instr(
+                Some(result_local),
+                LoweredInstrKind::LengthOf {
+                    operand: direct.local_id,
+                },
+            )?;
+            return Ok(LoweredValue {
+                local_id: result_local,
+                type_id: result_type,
+                recoverable_error_type: None,
+            });
+        }
+        if let Some((base, path, _)) = super::expressions::lower_local_place_path(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            operand,
+        )? {
+            if !path.is_empty() {
+                let result_local = cursor.allocate_local(result_type, None);
+                cursor.push_instr(
+                    Some(result_local),
+                    LoweredInstrKind::LengthOfPlace { base, path },
+                )?;
+                return Ok(LoweredValue {
+                    local_id: result_local,
+                    type_id: result_type,
+                    recoverable_error_type: None,
+                });
+            }
+        }
+        let operand = lower_expression(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            operand,
         )?;
         let result_local = cursor.allocate_local(result_type, None);
         cursor.push_instr(
@@ -615,7 +647,7 @@ pub(crate) fn lower_pipe_or_expression(
         cursor,
         source_unit_id,
         scope_id,
-        observed_left.type_id,
+        &observed_left,
         right,
     )?;
 
@@ -695,9 +727,10 @@ fn lower_pipe_or_fallback(
     cursor: &mut RoutineCursor<'_>,
     source_unit_id: SourceUnitId,
     scope_id: ScopeId,
-    expected_type: LoweredTypeId,
+    observed_left: &LoweredValue,
     right: &AstNode,
 ) -> Result<Option<LoweredValue>, LoweringError> {
+    let expected_type = observed_left.type_id;
     match right {
         AstNode::FunctionCall { name, args, .. } if name == "report" => {
             let lowered = match args.as_slice() {
@@ -716,7 +749,22 @@ fn lower_pipe_or_fallback(
                     )?
                     .local_id,
                 ),
-                [] => None,
+                [] => {
+                    let error_type = observed_left.recoverable_error_type.ok_or_else(|| {
+                        LoweringError::with_kind(
+                            LoweringErrorKind::InvalidInput,
+                            "'|| report' requires a recoverable error type on the left",
+                        )
+                    })?;
+                    let extracted = cursor.allocate_local(error_type, None);
+                    cursor.push_instr(
+                        Some(extracted),
+                        LoweredInstrKind::ExtractRecoverableError {
+                            operand: observed_left.local_id,
+                        },
+                    )?;
+                    Some(extracted)
+                }
                 _ => {
                     return Err(LoweringError::with_kind(
                         LoweringErrorKind::InvalidInput,
@@ -734,6 +782,78 @@ fn lower_pipe_or_fallback(
                 lowered,
             )?;
             Ok(None)
+        }
+        AstNode::PipeOrHandler {
+            syntax_id,
+            binding,
+            body,
+            ..
+        } => {
+            let error_type = observed_left.recoverable_error_type.ok_or_else(|| {
+                LoweringError::with_kind(
+                    LoweringErrorKind::InvalidInput,
+                    "'|| on(...)' requires a recoverable error type on the left",
+                )
+            })?;
+            let resolved = typed_package.program.resolved();
+            let handler_scope = syntax_id
+                .and_then(|id| resolved.scope_for_syntax(id))
+                .ok_or_else(|| {
+                    LoweringError::with_kind(
+                        LoweringErrorKind::Internal,
+                        "'|| on(...)' handler lost its resolver scope",
+                    )
+                })?;
+            let binding_symbol = resolved
+                .symbols_in_scope(handler_scope)
+                .into_iter()
+                .find(|sym| {
+                    sym.source_unit == source_unit_id
+                        && sym.kind == fol_resolver::SymbolKind::ValueBinding
+                        && sym.name == *binding
+                })
+                .map(|sym| sym.id)
+                .ok_or_else(|| {
+                    LoweringError::with_kind(
+                        LoweringErrorKind::Internal,
+                        format!("'|| on({binding})' lost its error binding symbol"),
+                    )
+                })?;
+            let err_local = cursor.allocate_local(error_type, Some(binding.clone()));
+            cursor.push_instr(
+                Some(err_local),
+                LoweredInstrKind::ExtractRecoverableError {
+                    operand: observed_left.local_id,
+                },
+            )?;
+            cursor
+                .routine
+                .local_symbols
+                .insert(binding_symbol, err_local);
+            let value = super::body::lower_body_sequence(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                handler_scope,
+                body,
+                super::cursor::DeferScopeKind::Ordinary,
+            )?;
+            match value {
+                Some(val) => {
+                    let coerced = super::containers::apply_expected_shell_wrap(
+                        type_table,
+                        cursor,
+                        Some(expected_type),
+                        val,
+                    )?;
+                    Ok(Some(coerced))
+                }
+                None => Ok(None),
+            }
         }
         AstNode::FunctionCall { name, args, .. } if name == "panic" => {
             let entry = select_intrinsic(IntrinsicSurface::KeywordCall, "panic").map_err(|_| {

@@ -167,9 +167,9 @@ producing a colliding input is trivial.
 <!-- fol: fragment -->
 ```fol
 fun[exp] sha256_hex(text: str): str
-fun[exp] sha256_bytes_hex(bytes[bor]: vec[int]): str
+fun[exp] sha256_bytes_hex(bytes[bor]: vec[u8]): str
 fun[exp] sha256_start(): Sha256
-fun[exp] sha256_update(state[bor]: Sha256, chunk[bor]: vec[int]): Sha256
+fun[exp] sha256_update(state[bor]: Sha256, chunk[bor]: vec[u8]): Sha256
 fun[exp] sha256_digest(state[bor]: Sha256): str
 fun[exp] fnv1a(text: str): int
 fun[exp] round_constants(): vec[int]

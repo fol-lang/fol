@@ -758,6 +758,7 @@ fn field_stores_move_unique_values_and_global_storage_rejects_them() {
         result: None,
         kind: LoweredInstrKind::StoreField {
             base,
+            path: Vec::new(),
             field: "child".to_string(),
             value: owned,
         },
@@ -1103,7 +1104,7 @@ fn core_instruction_rendering_emits_call_indirect_with_callee_local() {
 
     assert_eq!(
         rendered,
-        "l__pkg__entry__app__r12__l2__out = (l__pkg__entry__app__r12__l0__callback.as_ref())(l__pkg__entry__app__r12__l1__arg);"
+        "l__pkg__entry__app__r12__l2__out = (l__pkg__entry__app__r12__l0__callback.as_ref())(l__pkg__entry__app__r12__l1__arg.clone());"
     );
 
     let void_indirect = LoweredInstr {
@@ -1121,6 +1122,6 @@ fn core_instruction_rendering_emits_call_indirect_with_callee_local() {
 
     assert_eq!(
         void_rendered,
-        "(l__pkg__entry__app__r12__l0__callback.as_ref())(l__pkg__entry__app__r12__l1__arg);"
+        "(l__pkg__entry__app__r12__l0__callback.as_ref())(l__pkg__entry__app__r12__l1__arg.clone());"
     );
 }

@@ -48,8 +48,21 @@ pub(super) fn verify_instruction(
             verify_local_reference(routine, instr.id.0, "store target", *local, errors);
             verify_local_reference(routine, instr.id.0, "store value", *value, errors);
         }
-        crate::LoweredInstrKind::StoreField { base, value, .. } => {
+        crate::LoweredInstrKind::StoreField {
+            base, path, value, ..
+        } => {
             verify_local_reference(routine, instr.id.0, "field store base", *base, errors);
+            for step in path {
+                if let crate::LoweredPlaceProj::Index(idx) = step {
+                    verify_local_reference(
+                        routine,
+                        instr.id.0,
+                        "field store path index",
+                        *idx,
+                        errors,
+                    );
+                }
+            }
             verify_local_reference(routine, instr.id.0, "field store value", *value, errors);
         }
         crate::LoweredInstrKind::StoreGlobal { global, value } => {
@@ -215,21 +228,43 @@ pub(super) fn verify_instruction(
         }
         crate::LoweredInstrKind::StoreIndex {
             base,
-            field: _,
+            path,
             index,
             value,
         } => {
             verify_local_reference(routine, instr.id.0, "index store base", *base, errors);
+            for step in path {
+                if let crate::LoweredPlaceProj::Index(idx) = step {
+                    verify_local_reference(
+                        routine,
+                        instr.id.0,
+                        "index store path index",
+                        *idx,
+                        errors,
+                    );
+                }
+            }
             verify_local_reference(routine, instr.id.0, "index store index", *index, errors);
             verify_local_reference(routine, instr.id.0, "index store value", *value, errors);
         }
         crate::LoweredInstrKind::ContainerMutate {
             base,
-            field: _,
+            path,
             op: _,
             args,
         } => {
             verify_local_reference(routine, instr.id.0, "container mutate base", *base, errors);
+            for step in path {
+                if let crate::LoweredPlaceProj::Index(idx) = step {
+                    verify_local_reference(
+                        routine,
+                        instr.id.0,
+                        "container mutate path index",
+                        *idx,
+                        errors,
+                    );
+                }
+            }
             for arg in args {
                 verify_local_reference(
                     routine,
@@ -238,6 +273,15 @@ pub(super) fn verify_instruction(
                     *arg,
                     errors,
                 );
+            }
+        }
+        crate::LoweredInstrKind::ReadPlace { base, path }
+        | crate::LoweredInstrKind::LengthOfPlace { base, path } => {
+            verify_local_reference(routine, instr.id.0, "place base", *base, errors);
+            for step in path {
+                if let crate::LoweredPlaceProj::Index(idx) = step {
+                    verify_local_reference(routine, instr.id.0, "place path index", *idx, errors);
+                }
             }
         }
         crate::LoweredInstrKind::StoreMutexValue { mutex, value } => {
@@ -498,7 +542,12 @@ pub(super) fn verify_instruction(
         crate::LoweredInstrKind::ConsumeOwned { value } => {
             verify_local_reference(routine, instr.id.0, "owned value", *value, errors);
         }
-        crate::LoweredInstrKind::ConstructBorrow { type_id, owner, .. } => {
+        crate::LoweredInstrKind::ConstructBorrow {
+            type_id,
+            owner,
+            path,
+            ..
+        } => {
             verify_type_reference(
                 workspace,
                 package,
@@ -509,6 +558,11 @@ pub(super) fn verify_instruction(
                 errors,
             );
             verify_local_reference(routine, instr.id.0, "borrow owner", *owner, errors);
+            for step in path {
+                if let crate::LoweredPlaceProj::Index(idx) = step {
+                    verify_local_reference(routine, instr.id.0, "borrow path index", *idx, errors);
+                }
+            }
         }
         crate::LoweredInstrKind::ReadBorrow { borrow } => {
             verify_local_reference(routine, instr.id.0, "borrow operand", *borrow, errors);

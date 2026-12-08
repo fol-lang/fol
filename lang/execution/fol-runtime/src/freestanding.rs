@@ -63,6 +63,22 @@ pub mod core {
         Ok(&values[idx])
     }
 
+    pub fn index_array_ref<T, const N: usize>(
+        values: &FolArray<T, N>,
+        index: FolInt,
+    ) -> Result<&T, ArrayBounds> {
+        index_array(values, index)
+    }
+
+    pub fn index_array_mut<T, const N: usize>(
+        values: &mut FolArray<T, N>,
+        index: FolInt,
+    ) -> Result<&mut T, ArrayBounds> {
+        let idx =
+            crate::portable_index::checked_index(index, N).ok_or(ArrayBounds { index, len: N })?;
+        Ok(&mut values[idx])
+    }
+
     pub fn store_array<T, const N: usize>(
         values: &mut FolArray<T, N>,
         index: FolInt,

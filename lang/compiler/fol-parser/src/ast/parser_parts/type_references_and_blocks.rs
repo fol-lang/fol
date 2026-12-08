@@ -72,6 +72,22 @@ impl AstParser {
         let return_type = self.parse_type_reference_tokens(tokens)?;
 
         self.skip_ignorable(tokens)?;
+        let error_type = if let Ok(next) = tokens.curr(false) {
+            if matches!(
+                next.key(),
+                KEYWORD::Symbol(SYMBOL::Root) | KEYWORD::Operator(OPERATOR::Divide)
+            ) {
+                let _ = tokens.bump();
+                self.skip_ignorable(tokens)?;
+                Some(Box::new(self.parse_type_reference_tokens(tokens)?))
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
+        self.skip_ignorable(tokens)?;
         let close = tokens.curr(false)?;
         if !matches!(close.key(), KEYWORD::Symbol(SYMBOL::CurlyC)) {
             return Err(ParseError::from_token(
@@ -84,8 +100,22 @@ impl AstParser {
         Ok((
             function_name,
             FolType::Function {
-                params: params.into_iter().map(|param| param.param_type).collect(),
+                params: params
+                    .into_iter()
+                    .map(|param| {
+                        if param.is_borrowable {
+                            FolType::Borrowed {
+                                inner: Box::new(param.param_type),
+                                lifetime: None,
+                                mutable: param.is_mutable_borrow,
+                            }
+                        } else {
+                            param.param_type
+                        }
+                    })
+                    .collect(),
                 return_type: Box::new(return_type),
+                error_type,
                 env_lifetime: None,
                 procedure,
             },

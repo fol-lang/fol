@@ -262,6 +262,7 @@ impl AstParser {
                     name,
                     param_type: binder_type.clone(),
                     is_borrowable: false,
+                    is_mutable_borrow: false,
                     is_mutex: false,
                     is_variadic: false,
                     default: None,

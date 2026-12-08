@@ -1,4 +1,4 @@
-use crate::value::FolInt;
+use crate::value::{FolBool, FolInt};
 
 /// Bitwise operations on `int`, which is a signed 64-bit value. FOL has no
 /// bitwise operators, so these are the whole surface; emulating them with `/`
@@ -35,6 +35,19 @@ pub fn shr(value: FolInt, shift: FolInt) -> FolInt {
         Some(shift) => value.wrapping_shr(shift),
         None => panic!("fol runtime fault: shift out of range: {shift}"),
     }
+}
+
+/// Logical (unsigned) right shift on 64-bit integer bits.
+pub fn ushr(value: FolInt, shift: FolInt) -> FolInt {
+    match u32::try_from(shift).ok().filter(|shift| *shift < 64) {
+        Some(shift) => ((value as u64).wrapping_shr(shift)) as FolInt,
+        None => panic!("fol runtime fault: shift out of range: {shift}"),
+    }
+}
+
+/// Unsigned less-than comparison on 64-bit integer bits.
+pub fn ult(left: FolInt, right: FolInt) -> FolBool {
+    (left as u64) < (right as u64)
 }
 
 pub fn rotl(value: FolInt, shift: FolInt) -> FolInt {

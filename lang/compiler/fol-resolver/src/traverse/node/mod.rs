@@ -887,6 +887,34 @@ fn traverse_node_inner(
                 routine_context,
             )?;
         }
+        AstNode::PipeOrHandler {
+            syntax_id,
+            binding,
+            body,
+            ..
+        } => {
+            let handler_scope = program.add_scope(ScopeKind::Block, scope_id, source_unit_id);
+            program.record_scope_for_syntax(*syntax_id, handler_scope);
+            insert_local_symbol(
+                program,
+                source_unit_id,
+                handler_scope,
+                binding,
+                SymbolKind::ValueBinding,
+                format!("symbol#{}", fol_types::canonical_identifier_key(binding)),
+            )?;
+            for statement in body {
+                traverse_node(
+                    session,
+                    program,
+                    source_unit_id,
+                    handler_scope,
+                    statement,
+                    false,
+                    routine_context,
+                )?;
+            }
+        }
         AstNode::When {
             expr,
             cases,

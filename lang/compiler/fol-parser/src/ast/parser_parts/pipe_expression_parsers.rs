@@ -284,7 +284,74 @@ impl AstParser {
                 ));
             }
 
-            let rhs = self.parse_pipe_stage_expression(tokens)?;
+            let rhs = if consume_count == 2
+                && matches!(next.key(), KEYWORD::Keyword(BUILDIN::On))
+                && matches!(
+                    self.next_significant_key_from_window(tokens),
+                    Some(KEYWORD::Symbol(SYMBOL::RoundO))
+                ) {
+                let on_syntax_id = self.record_syntax_origin(&next);
+                let _ = tokens.bump();
+                self.skip_ignorable(tokens)?;
+                let open = tokens.curr(false)?;
+                if !matches!(open.key(), KEYWORD::Symbol(SYMBOL::RoundO)) {
+                    return Err(ParseError::from_token(
+                        &open,
+                        "Expected '(' after 'on' in '||' handler".to_string(),
+                    ));
+                }
+                let _ = tokens.bump();
+                self.skip_ignorable(tokens)?;
+                let binder_token = tokens.curr(false)?;
+                let binding = Self::expect_named_label(
+                    &binder_token,
+                    "Expected error binding name inside 'on(...)'",
+                )?;
+                let binding_syntax_id = self.record_syntax_origin(&binder_token);
+                let _ = tokens.bump();
+                self.skip_ignorable(tokens)?;
+                let close = tokens.curr(false)?;
+                if !matches!(close.key(), KEYWORD::Symbol(SYMBOL::RoundC)) {
+                    return Err(ParseError::from_token(
+                        &close,
+                        "Expected ')' after error binding in 'on(...)'".to_string(),
+                    ));
+                }
+                let _ = tokens.bump();
+                self.skip_ignorable(tokens)?;
+                let body = self.parse_branch_body(tokens)?;
+                AstNode::PipeOrHandler {
+                    syntax_id: on_syntax_id,
+                    binding,
+                    binding_syntax_id,
+                    body,
+                }
+            } else if consume_count == 2
+                && matches!(next.key(), KEYWORD::Keyword(BUILDIN::Report))
+                && matches!(
+                    self.next_significant_key_from_window(tokens),
+                    None | Some(KEYWORD::Symbol(
+                        SYMBOL::Semi
+                            | SYMBOL::RoundC
+                            | SYMBOL::CurlyC
+                            | SYMBOL::SquarC
+                            | SYMBOL::Comma
+                            | SYMBOL::Pipe
+                    )) | Some(KEYWORD::Void(VOID::EndLine | VOID::EndFile))
+                )
+            {
+                let report_syntax_id = self.record_syntax_origin(&next);
+                let _ = tokens.bump();
+                AstNode::FunctionCall {
+                    syntax_id: report_syntax_id,
+                    surface: crate::ast::CallSurface::KeywordIntrinsic,
+                    name: "report".to_string(),
+                    type_args: Vec::new(),
+                    args: Vec::new(),
+                }
+            } else {
+                self.parse_pipe_stage_expression(tokens)?
+            };
             lhs = self.attach_leading_comments(
                 AstNode::BinaryOp {
                     op: if consume_count == 2 {

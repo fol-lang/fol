@@ -10,6 +10,7 @@
 (tactic_block) @local.scope
 (quantified_expr) @local.scope
 (select_arm) @local.scope
+(pipe_or_handler) @local.scope
 (block) @local.scope
 (for_stmt) @local.scope
 (each_stmt) @local.scope
@@ -28,6 +29,7 @@
 (con_decl (typed_binding name: (identifier) @local.definition))
 (lab_decl (typed_binding name: (identifier) @local.definition))
 (select_arm binding: (identifier) @local.definition)
+(pipe_or_handler binding: (identifier) @local.definition)
 (iteration_header binding: (identifier) @local.definition)
 (tactic_binding name: (identifier) @local.definition)
 (log_clause label: (identifier) @local.definition)

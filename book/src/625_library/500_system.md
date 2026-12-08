@@ -65,8 +65,8 @@ pro[exp] pipe(): vec[int]
 pro[exp] open_write(path: str): int
 pro[exp] open_append(path: str): int
 pro[exp] open_update(path: str): int
-pro[exp] read_chunk(handle: int, count: int): vec[int]
-pro[exp] write_chunk(handle: int, bytes: vec[int]): int
+pro[exp] read_chunk(handle: int, count: int): vec[u8]
+pro[exp] write_chunk(handle: int, bytes: vec[u8]): int
 pro[exp] write_text(handle: int, text: str): int
 pro[exp] seek(handle: int, offset: int, whence: int): int
 pro[exp] rewind(handle: int): int
@@ -108,10 +108,10 @@ loses those characters**. Reading `héllo` two bytes at a time yields `lo`.
 
 <!-- fol: fragment -->
 ```fol
-typ[exp] Decoder: rec = { carry: vec[int], text: str };
+typ[exp] Decoder: rec = { carry: vec[u8], text: str };
 
 fun[exp] decoder(): Decoder
-fun[exp] feed(state: Decoder, chunk: vec[int]): Decoder
+fun[exp] feed(state: Decoder, chunk: vec[u8]): Decoder
 pro[exp] read_streamed(path: str, chunk: int): str
 ```
 
@@ -203,8 +203,8 @@ pro[exp] mkfifo(target: str, mode: int): int
 pro[exp] utimens(target: str, atime_ns: int, mtime_ns: int): int
 pro[exp] umask(mask: int): int
 pro[exp] statvfs(target: str): vec[int]
-pro[exp] pread(handle: int, offset: int, count: int): vec[int]
-pro[exp] pwrite(handle: int, offset: int, bytes: vec[int]): int
+pro[exp] pread(handle: int, offset: int, count: int): vec[u8]
+pro[exp] pwrite(handle: int, offset: int, bytes: vec[u8]): int
 
 pro[exp] inotify_open(): int
 pro[exp] inotify_watch(handle: int, target: str, mask: int): int
@@ -274,12 +274,12 @@ text — the message is the operating system's wording, not a contract.
 <!-- fol: fragment -->
 ```fol
 pro[exp] tcp_connect_timeout(address: str, millis: int): int
-pro[exp] tcp_read_bytes(handle: int, count: int): vec[int]
-pro[exp] tcp_try_read_bytes(handle: int, count: int): vec[int]
-pro[exp] tcp_write_bytes(handle: int, bytes: vec[int]): int
-pro[exp] tcp_try_write_bytes(handle: int, bytes: vec[int], offset: int): int
-pro[exp] udp_recv_bytes(handle: int, limit: int): vec[int]
-pro[exp] udp_send_bytes(handle: int, address: str, bytes: vec[int]): int
+pro[exp] tcp_read_bytes(handle: int, count: int): vec[u8]
+pro[exp] tcp_try_read_bytes(handle: int, count: int): vec[u8]
+pro[exp] tcp_write_bytes(handle: int, bytes: vec[u8]): int
+pro[exp] tcp_try_write_bytes(handle: int, bytes: vec[u8], offset: int): int
+pro[exp] udp_recv_bytes(handle: int, limit: int): vec[u8]
+pro[exp] udp_send_bytes(handle: int, address: str, bytes: vec[u8]): int
 ```
 
 These `std::os` functions work on the handles returned by the network
@@ -478,8 +478,8 @@ eventfd, and inotify descriptors. Every handle opened by the runtime sets
 ```fol
 pro[exp] poll(handles: vec[int], events: vec[int], timeout_ms: int): vec[int]
 pro[exp] set_nonblock(handle: int, enable: bol): int
-pro[exp] read(handle: int, count: int): vec[int]
-pro[exp] write(handle: int, bytes: vec[int]): int
+pro[exp] read(handle: int, count: int): vec[u8]
+pro[exp] write(handle: int, bytes: vec[u8]): int
 pro[exp] close(handle: int): int
 pro[exp] dup(handle: int): int
 pro[exp] dup2(from: int, to_fd: int): int
@@ -501,7 +501,7 @@ pro[exp] connect(path: str, kind: int): int
 pro[exp] listen(path: str, kind: int, backlog: int): int
 pro[exp] accept(listener: int): int
 pro[exp] socketpair(kind: int): vec[int]
-pro[exp] send_fds(sock: int, bytes: vec[int], fds: vec[int]): int
+pro[exp] send_fds(sock: int, bytes: vec[u8], fds: vec[int]): int
 pro[exp] recv_fds(sock: int, max_bytes: int, max_fds: int): vec[int]
 pro[exp] peer_cred(sock: int): vec[int]
 
@@ -512,13 +512,13 @@ pro[exp] mmap_open(fd: int, offset: int, length: int, prot: int, shared: bol): i
 pro[exp] mmap_close(map: int): int
 pro[exp] mmap_len(map: int): int
 pro[exp] mmap_sync(map: int): int
-pro[exp] mmap_read_bytes(map: int, offset: int, count: int): vec[int]
-pro[exp] mmap_write_bytes(map: int, offset: int, bytes: vec[int]): int
+pro[exp] mmap_read_bytes(map: int, offset: int, count: int): vec[u8]
+pro[exp] mmap_write_bytes(map: int, offset: int, bytes: vec[u8]): int
 pro[exp] mmap_read_u32(map: int, byte_offset: int): int
 pro[exp] mmap_write_u32(map: int, byte_offset: int, value: int): int
 pro[exp] mmap_fill_u32(map: int, byte_offset: int, count: int, value: int): int
 pro[exp] mmap_fill_rect_u32(map: int, stride_px: int, x: int, y: int, w: int, h: int, color: int): int
-pro[exp] mmap_blit_alpha(map: int, stride_px: int, x: int, y: int, w: int, h: int, alpha: vec[int], fg_rgb: int, bg_rgb: int): int
+pro[exp] mmap_blit_alpha(map: int, stride_px: int, x: int, y: int, w: int, h: int, alpha: vec[u8], fg_rgb: int, bg_rgb: int): int
 ```
 
 `std::unix` exports `POLL_*`, `EPOLL_*`, `SOCK_*`, and `PROT_*` constants.

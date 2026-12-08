@@ -1130,13 +1130,13 @@ fn indexed_element_assignment_rejects_the_shapes_it_cannot_honour() {
              };\n",
         ),
         (
-            "more than one field hop",
-            "nested indexed assignment",
-            "typ Inner: rec = { ram: arr[int, 2] };\n\
-             typ Outer: rec = { inner: Inner };\n\
+            "map in a place path is not addressable",
+            "mutable place targets",
+            "typ Slot: rec = { val: int };\n\
+             typ Holder: rec = { slots: map[str, Slot] };\n\
              fun[] main(): int = {\n\
-                 var[mut] o: Outer = { inner = { ram = { 0, 0 } } };\n\
-                 o.inner.ram[0] = 1;\n\
+                 var[mut] h: Holder = { slots = {} };\n\
+                 h.slots[\"a\"].val = 1;\n\
                  return 0;\n\
              };\n",
         ),

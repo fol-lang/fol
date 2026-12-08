@@ -1,8 +1,21 @@
 use crate::{mangle_local_name, BackendError, BackendErrorKind, BackendResult};
-use fol_lower::{LoweredRoutine, LoweredTerminator, LoweredType, LoweredTypeTable};
+use fol_lower::{
+    LoweredBuiltinType, LoweredRoutine, LoweredSwitchCase, LoweredTerminator, LoweredType,
+    LoweredTypeDeclKind, LoweredTypeId, LoweredTypeTable, LoweredVariantLayout, LoweredWorkspace,
+};
 use fol_resolver::PackageIdentity;
 
 pub fn render_terminator(
+    package_identity: &PackageIdentity,
+    type_table: &LoweredTypeTable,
+    routine: &LoweredRoutine,
+    terminator: &LoweredTerminator,
+) -> BackendResult<String> {
+    render_terminator_in_workspace(None, package_identity, type_table, routine, terminator)
+}
+
+pub fn render_terminator_in_workspace(
+    workspace: Option<&LoweredWorkspace>,
     package_identity: &PackageIdentity,
     type_table: &LoweredTypeTable,
     routine: &LoweredRoutine,
@@ -23,6 +36,19 @@ pub fn render_terminator(
                 then_block.0, else_block.0
             ))
         }
+        LoweredTerminator::Switch {
+            scrutinee,
+            cases,
+            default,
+        } => render_switch_terminator(
+            workspace,
+            package_identity,
+            type_table,
+            routine,
+            *scrutinee,
+            cases,
+            *default,
+        ),
         LoweredTerminator::Return { value } => match value {
             Some(value) => {
                 let value = render_local_name(package_identity, routine, *value)?;
@@ -56,6 +82,219 @@ pub fn render_terminator(
         },
         LoweredTerminator::Unreachable => Ok("unreachable!();".to_string()),
     }
+}
+
+fn is_copy_payload_type(type_table: &LoweredTypeTable, type_id: LoweredTypeId) -> bool {
+    matches!(
+        type_table.get(type_id),
+        Some(LoweredType::Builtin(
+            LoweredBuiltinType::Int(_)
+                | LoweredBuiltinType::Float(_)
+                | LoweredBuiltinType::Bool
+                | LoweredBuiltinType::Char(_)
+        ))
+    )
+}
+
+fn resolve_entry_switch_info<'a>(
+    workspace: Option<&'a LoweredWorkspace>,
+    type_table: &LoweredTypeTable,
+    mut type_id: LoweredTypeId,
+) -> BackendResult<(String, Option<&'a [LoweredVariantLayout]>)> {
+    let mut deref_limit = 8;
+    while deref_limit > 0 {
+        deref_limit -= 1;
+        match type_table.get(type_id) {
+            Some(LoweredType::Borrowed { inner, .. } | LoweredType::Owned { inner }) => {
+                type_id = *inner;
+            }
+            Some(LoweredType::Named {
+                package, symbol, ..
+            }) => {
+                if let Some(decl) = workspace
+                    .and_then(|ws| ws.package(package))
+                    .and_then(|pkg| pkg.type_decls.get(symbol))
+                {
+                    if let LoweredTypeDeclKind::Alias { target_type } = &decl.kind {
+                        type_id = *target_type;
+                        continue;
+                    }
+                    if let LoweredTypeDeclKind::Entry { variants } = &decl.kind {
+                        let rendered = crate::types::render_rust_type_in_workspace(
+                            workspace, type_table, type_id,
+                        )?;
+                        return Ok((rendered, Some(variants.as_slice())));
+                    }
+                }
+                break;
+            }
+            Some(LoweredType::Entry { .. }) => {
+                let rendered =
+                    crate::types::render_rust_type_in_workspace(workspace, type_table, type_id)?;
+                let variants = workspace.and_then(|ws| {
+                    ws.packages().find_map(|pkg| {
+                        pkg.type_decls.values().find_map(|decl| {
+                            if decl.runtime_type == type_id {
+                                if let LoweredTypeDeclKind::Entry { variants } = &decl.kind {
+                                    return Some(variants.as_slice());
+                                }
+                            }
+                            None
+                        })
+                    })
+                });
+                return Ok((rendered, variants));
+            }
+            _ => break,
+        }
+    }
+    Err(BackendError::new(
+        BackendErrorKind::InvalidInput,
+        format!(
+            "entry switch scrutinee type {:?} did not resolve to an entry",
+            type_id
+        ),
+    ))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn render_switch_terminator(
+    workspace: Option<&LoweredWorkspace>,
+    package_identity: &PackageIdentity,
+    type_table: &LoweredTypeTable,
+    routine: &LoweredRoutine,
+    scrutinee: fol_lower::LoweredLocalId,
+    cases: &[(LoweredSwitchCase, fol_lower::LoweredBlockId)],
+    default: Option<fol_lower::LoweredBlockId>,
+) -> BackendResult<String> {
+    let scrutinee_name = render_local_name(package_identity, routine, scrutinee)?;
+    let scrutinee_type = routine
+        .locals
+        .get(scrutinee)
+        .and_then(|local| local.type_id)
+        .ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::InvalidInput,
+                format!("switch scrutinee {:?} has no lowered type", scrutinee),
+            )
+        })?;
+    let is_entry = cases
+        .first()
+        .is_some_and(|(case, _)| matches!(case, LoweredSwitchCase::EntryVariant { .. }));
+
+    if !is_entry {
+        let scrut_expr = match type_table.get(scrutinee_type) {
+            Some(LoweredType::Borrowed { .. } | LoweredType::Owned { .. }) => {
+                format!("(*{scrutinee_name})")
+            }
+            _ => scrutinee_name,
+        };
+        let mut arms = Vec::with_capacity(cases.len() + 1);
+        for (case, target) in cases {
+            let LoweredSwitchCase::Int(val) = case else {
+                return Err(BackendError::new(
+                    BackendErrorKind::InvalidInput,
+                    "mixed integer and entry cases in one switch terminator",
+                ));
+            };
+            arms.push(format!("{val} => {{ __fol_next_block = {}; }}", target.0));
+        }
+        match default {
+            Some(default_block) => {
+                arms.push(format!(
+                    "_ => {{ __fol_next_block = {}; }}",
+                    default_block.0
+                ));
+            }
+            None => arms.push("_ => { unreachable!(); }".to_string()),
+        }
+        return Ok(format!(
+            "match {scrut_expr} {{ {} }} continue;",
+            arms.join(" ")
+        ));
+    }
+
+    let (entry_type_path, variant_layouts) =
+        resolve_entry_switch_info(workspace, type_table, scrutinee_type)?;
+    let scrut_expr = match type_table.get(scrutinee_type) {
+        Some(LoweredType::Borrowed { .. } | LoweredType::Owned { .. }) => {
+            format!("&*{scrutinee_name}")
+        }
+        _ => format!("&{scrutinee_name}"),
+    };
+    let mut arms = Vec::with_capacity(cases.len() + 1);
+    for (case, target) in cases {
+        let LoweredSwitchCase::EntryVariant {
+            variant,
+            payload_binding,
+        } = case
+        else {
+            return Err(BackendError::new(
+                BackendErrorKind::InvalidInput,
+                "mixed entry and integer cases in one switch terminator",
+            ));
+        };
+        let rust_variant = crate::escape_rust_field_ident(variant);
+        let variant_payload = variant_layouts.and_then(|layouts| {
+            layouts
+                .iter()
+                .find(|layout| layout.name == *variant)
+                .and_then(|layout| layout.payload_type)
+        });
+        let arm = match (variant_payload, payload_binding) {
+            (Some(payload_ty), Some(binding_local)) => {
+                let binding_name = render_local_name(package_identity, routine, *binding_local)?;
+                let transfer = if is_copy_payload_type(type_table, payload_ty) {
+                    "*__fol_payload"
+                } else {
+                    "__fol_payload.clone()"
+                };
+                format!(
+                    "{entry_type_path}::{rust_variant}(__fol_payload) => {{ {binding_name} = {transfer}; __fol_next_block = {}; }}",
+                    target.0
+                )
+            }
+            (Some(_), None) => format!(
+                "{entry_type_path}::{rust_variant}(_) => {{ __fol_next_block = {}; }}",
+                target.0
+            ),
+            (None, Some(binding_local)) => {
+                let binding_name = render_local_name(package_identity, routine, *binding_local)?;
+                format!(
+                    "{entry_type_path}::{rust_variant}(__fol_payload) => {{ {binding_name} = __fol_payload.clone(); __fol_next_block = {}; }}",
+                    target.0
+                )
+            }
+            (None, None) => format!(
+                "{entry_type_path}::{rust_variant} => {{ __fol_next_block = {}; }}",
+                target.0
+            ),
+        };
+        arms.push(arm);
+    }
+    let covers_all = variant_layouts.is_some_and(|layouts| cases.len() >= layouts.len());
+    match default {
+        Some(default_block) if !covers_all => {
+            arms.push(format!(
+                "_ => {{ __fol_next_block = {}; }}",
+                default_block.0
+            ));
+        }
+        Some(default_block) => {
+            arms.push(format!(
+                "#[allow(unreachable_patterns)] _ => {{ __fol_next_block = {}; }}",
+                default_block.0
+            ));
+        }
+        None if !covers_all => {
+            arms.push("_ => { unreachable!(); }".to_string());
+        }
+        None => {}
+    }
+    Ok(format!(
+        "match {scrut_expr} {{ {} }} continue;",
+        arms.join(" ")
+    ))
 }
 
 fn routine_returns_recoverable(
@@ -340,5 +579,46 @@ mod tests {
             rendered,
             "return rt::FolRecover::ok(l__pkg__entry__app__r6__l0__value);"
         );
+    }
+
+    #[test]
+    fn switch_terminator_renders_single_rust_match_for_multi_arm_int_dispatch() {
+        let package_identity = package_identity("app", PackageSourceKind::Entry, "/workspace/app");
+        let mut table = LoweredTypeTable::new();
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
+        let mut routine = LoweredRoutine::new(LoweredRoutineId(7), "dispatch", LoweredBlockId(0));
+        let op = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(0),
+            type_id: Some(int_id),
+            name: Some("op".to_string()),
+        });
+        let cases: Vec<_> = (0..12)
+            .map(|i| {
+                (
+                    fol_lower::LoweredSwitchCase::Int(i),
+                    LoweredBlockId((i + 1) as usize),
+                )
+            })
+            .collect();
+        let rendered = render_terminator(
+            &package_identity,
+            &table,
+            &routine,
+            &LoweredTerminator::Switch {
+                scrutinee: op,
+                cases,
+                default: Some(LoweredBlockId(13)),
+            },
+        )
+        .expect("switch renders");
+
+        assert!(
+            rendered.starts_with("match l__pkg__entry__app__r7__l0__op {"),
+            "expected single Rust match, got: {rendered}"
+        );
+        assert!(rendered.contains("0 => { __fol_next_block = 1; }"));
+        assert!(rendered.contains("11 => { __fol_next_block = 12; }"));
+        assert!(rendered.contains("_ => { __fol_next_block = 13; }"));
+        assert!(rendered.ends_with("} continue;"));
     }
 }

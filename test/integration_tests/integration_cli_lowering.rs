@@ -284,7 +284,7 @@ fn test_cli_dump_lowered_combined_repro_stays_stable_and_inspectable() {
     assert!(stdout.contains("params [l0]"));
     assert!(stdout.contains("ConstructLinear { kind: Sequence"));
     assert!(stdout.contains("ConstructMap"));
-    assert!(stdout.contains("FieldAccess { base:"));
+    assert!(stdout.contains("FieldAccess { base:") || stdout.contains("ReadPlace { base:"));
     assert!(stdout.contains("IndexAccess { container:"));
     assert!(stdout.contains("entry-candidates"));
 

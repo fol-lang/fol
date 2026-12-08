@@ -158,8 +158,8 @@ fn built_binary_path(output: &std::process::Output) -> std::path::PathBuf {
             if let Some(tail) = plain.split("binary=").nth(1) {
                 return Some(tail.trim().to_string());
             }
-            if plain.contains("binary") {
-                return plain.split_whitespace().last().map(str::to_string);
+            if let Some(after) = plain.split("binary").nth(1) {
+                return after.split_whitespace().next().map(str::to_string);
             }
             None
         })
@@ -2858,8 +2858,8 @@ fn test_build_fixture_bundled_std_effective_tier_runs_echo_programs() {
         .lines()
         .find_map(|line| {
             let plain = strip_ansi(line);
-            if plain.contains("binary") {
-                plain.split_whitespace().last().map(str::to_string)
+            if let Some(after) = plain.split("binary").nth(1) {
+                after.split_whitespace().next().map(str::to_string)
             } else {
                 None
             }
@@ -2906,8 +2906,8 @@ fn test_build_fixture_bundled_std_effective_tier_supports_hosted_memo_surfaces()
         .lines()
         .find_map(|line| {
             let plain = strip_ansi(line);
-            if plain.contains("binary") {
-                plain.split_whitespace().last().map(str::to_string)
+            if let Some(after) = plain.split("binary").nth(1) {
+                after.split_whitespace().next().map(str::to_string)
             } else {
                 None
             }
@@ -3295,8 +3295,8 @@ fn test_memo_plus_bundled_std_artifact_accepts_core_and_memo_pkg_dependencies() 
         .lines()
         .find_map(|line| {
             let plain = strip_ansi(line);
-            if plain.contains("binary") {
-                plain.split_whitespace().last().map(str::to_string)
+            if let Some(after) = plain.split("binary").nth(1) {
+                after.split_whitespace().next().map(str::to_string)
             } else {
                 None
             }
@@ -5519,8 +5519,8 @@ fn test_std_logtiny_git_example_builds_against_local_git_remote() {
         .lines()
         .find_map(|line| {
             let plain = strip_ansi(line);
-            if plain.contains("binary") {
-                plain.split_whitespace().last().map(str::to_string)
+            if let Some(after) = plain.split("binary").nth(1) {
+                after.split_whitespace().next().map(str::to_string)
             } else {
                 None
             }

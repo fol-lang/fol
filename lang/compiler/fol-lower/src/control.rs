@@ -108,6 +108,12 @@ pub enum LoweredQueryRelation {
 /// How a container yields the `fin` values it owns.
 /// Growable-container operations reachable through method syntax. Growth is
 /// allocation, so every variant here lands in the `memo` runtime tier and above.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoweredPlaceProj {
+    Field(String),
+    Index(LoweredLocalId),
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ContainerMutateOp {
     VecPush,
@@ -292,42 +298,36 @@ pub enum LoweredInstrKind {
     DropLocal {
         local: LoweredLocalId,
     },
-    /// Assign into a field of a mutable record local, e.g. `counter.total = 5`.
-    /// `base` is the record binding's own local (not a cloned copy) so the
-    /// store is observed by later reads.
+    /// Assign into a field of a mutable place path.
     StoreField {
         base: LoweredLocalId,
+        path: Vec<LoweredPlaceProj>,
         field: String,
         value: LoweredLocalId,
     },
-    /// Replace one element of a positional container in place, e.g.
-    /// `cells[i] = 7` or `holder.cells[i] = 7`. `base` is the binding's own
-    /// local (not a cloned copy) so the store is observed by later reads, and
-    /// `field` names the container when it is held in a record field.
-    ///
-    /// Only `arr[T,N]` and `vec[T]` reach here; typecheck rejects the other
-    /// families. Containers are therefore no longer immutable once built, so a
-    /// later pass must not memoize or common-subexpression an `IndexAccess`
-    /// result across one of these.
+    /// Replace one element of a positional container reached via a place path.
     StoreIndex {
         base: LoweredLocalId,
-        field: Option<String>,
+        path: Vec<LoweredPlaceProj>,
         index: LoweredLocalId,
         value: LoweredLocalId,
     },
-    /// Mutate a growable container in place, e.g. `values.push(7)` or
-    /// `self.items.push(7)`. `base` is the binding's own local (not a cloned
-    /// copy) so the mutation is observed by later reads, and `field` names the
-    /// container when it is held in a record field.
-    ///
-    /// Carries no `LoweredTypeId` for the same reason `StoreIndex` does not:
-    /// the backend derives the container type from the base local plus the
-    /// field name, which keeps `mono.rs` out of this instruction entirely.
+    /// Mutate or query a growable container reached via a place path.
     ContainerMutate {
         base: LoweredLocalId,
-        field: Option<String>,
+        path: Vec<LoweredPlaceProj>,
         op: ContainerMutateOp,
         args: Vec<LoweredLocalId>,
+    },
+    /// Non-cloning path projection read: clones only the final leaf value.
+    ReadPlace {
+        base: LoweredLocalId,
+        path: Vec<LoweredPlaceProj>,
+    },
+    /// Non-cloning length observation along a place path.
+    LengthOfPlace {
+        base: LoweredLocalId,
+        path: Vec<LoweredPlaceProj>,
     },
     Call {
         callee: LoweredRoutineId,
@@ -509,7 +509,7 @@ pub enum LoweredInstrKind {
     ConstructBorrow {
         type_id: LoweredTypeId,
         owner: LoweredLocalId,
-        fields: Vec<String>,
+        path: Vec<LoweredPlaceProj>,
         mutable: bool,
     },
     ReadBorrow {
@@ -621,6 +621,15 @@ pub struct LoweredInstr {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LoweredSwitchCase {
+    Int(i64),
+    EntryVariant {
+        variant: String,
+        payload_binding: Option<LoweredLocalId>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LoweredTerminator {
     Jump {
         target: LoweredBlockId,
@@ -629,6 +638,11 @@ pub enum LoweredTerminator {
         condition: LoweredLocalId,
         then_block: LoweredBlockId,
         else_block: LoweredBlockId,
+    },
+    Switch {
+        scrutinee: LoweredLocalId,
+        cases: Vec<(LoweredSwitchCase, LoweredBlockId)>,
+        default: Option<LoweredBlockId>,
     },
     Return {
         value: Option<LoweredLocalId>,

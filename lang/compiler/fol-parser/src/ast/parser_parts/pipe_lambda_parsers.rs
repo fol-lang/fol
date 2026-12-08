@@ -92,6 +92,7 @@ impl AstParser {
             for (name, name_syntax_id) in names {
                 params.push(Parameter {
                     is_borrowable: false,
+                    is_mutable_borrow: false,
                     is_mutex: false,
                     is_variadic,
                     name,

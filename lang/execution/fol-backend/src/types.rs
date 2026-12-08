@@ -695,7 +695,8 @@ pub fn render_entry_definition(
         .collect::<BackendResult<Vec<_>>>()?
         .join("\n");
     let type_name = mangle_type_name(package_identity, type_decl.runtime_type, &type_decl.name);
-    let default_variant = render_entry_default_variant(workspace, variants, type_table)?;
+    let default_variant =
+        render_entry_default_variant(workspace, type_decl.runtime_type, variants, type_table)?;
     // Entries hand-write their Default impl, so only Eq is conditional.
     let derives = aggregate_derives(
         workspace,
@@ -756,17 +757,138 @@ fn render_entry_variant(
     })
 }
 
+fn type_default_recurses_to(
+    workspace: &LoweredWorkspace,
+    type_table: &LoweredTypeTable,
+    type_id: LoweredTypeId,
+    target_runtime_type: LoweredTypeId,
+    visited: &mut std::collections::BTreeSet<LoweredTypeId>,
+) -> bool {
+    if type_id == target_runtime_type {
+        return true;
+    }
+    if !visited.insert(type_id) {
+        return false;
+    }
+    let Some(ty) = type_table.get(type_id) else {
+        return false;
+    };
+    match ty {
+        LoweredType::Owned { inner } => {
+            type_default_recurses_to(workspace, type_table, *inner, target_runtime_type, visited)
+        }
+        LoweredType::Array {
+            element_type,
+            size: Some(size),
+        } if *size > 0 => type_default_recurses_to(
+            workspace,
+            type_table,
+            *element_type,
+            target_runtime_type,
+            visited,
+        ),
+        LoweredType::Record { fields, .. } => fields.values().any(|field| {
+            type_default_recurses_to(workspace, type_table, *field, target_runtime_type, visited)
+        }),
+        LoweredType::Entry { variants } => {
+            !variants.is_empty()
+                && variants.values().all(|payload| {
+                    payload.is_some_and(|payload| {
+                        type_default_recurses_to(
+                            workspace,
+                            type_table,
+                            payload,
+                            target_runtime_type,
+                            visited,
+                        )
+                    })
+                })
+        }
+        LoweredType::Named {
+            package, symbol, ..
+        } => {
+            let Some(type_decl) = workspace
+                .package(package)
+                .and_then(|pkg| pkg.type_decls.get(symbol))
+            else {
+                return false;
+            };
+            if type_decl.runtime_type == target_runtime_type {
+                return true;
+            }
+            match &type_decl.kind {
+                LoweredTypeDeclKind::Alias { target_type } => type_default_recurses_to(
+                    workspace,
+                    type_table,
+                    *target_type,
+                    target_runtime_type,
+                    visited,
+                ),
+                LoweredTypeDeclKind::Record { fields } => fields.iter().any(|field| {
+                    type_default_recurses_to(
+                        workspace,
+                        type_table,
+                        field.type_id,
+                        target_runtime_type,
+                        visited,
+                    )
+                }),
+                LoweredTypeDeclKind::Entry { variants } => {
+                    !variants.is_empty()
+                        && variants.iter().all(|variant| {
+                            variant.payload_type.is_some_and(|payload| {
+                                type_default_recurses_to(
+                                    workspace,
+                                    type_table,
+                                    payload,
+                                    target_runtime_type,
+                                    visited,
+                                )
+                            })
+                        })
+                }
+            }
+        }
+        _ => false,
+    }
+}
+
 fn render_entry_default_variant(
     workspace: &LoweredWorkspace,
+    entry_runtime_type: LoweredTypeId,
     variants: &[LoweredVariantLayout],
     type_table: &LoweredTypeTable,
 ) -> BackendResult<String> {
-    let default_variant = variants.first().ok_or_else(|| {
-        BackendError::new(
+    if variants.is_empty() {
+        return Err(BackendError::new(
             BackendErrorKind::InvalidInput,
             "entry definitions must retain at least one variant for Rust emission",
-        )
-    })?;
+        ));
+    }
+    let default_variant = variants
+        .iter()
+        .find(|variant| variant.payload_type.is_none())
+        .or_else(|| {
+            variants.iter().find(|variant| {
+                let Some(payload_type) = variant.payload_type else {
+                    return true;
+                };
+                let mut visited = std::collections::BTreeSet::new();
+                !type_default_recurses_to(
+                    workspace,
+                    type_table,
+                    payload_type,
+                    entry_runtime_type,
+                    &mut visited,
+                )
+            })
+        })
+        .ok_or_else(|| {
+            BackendError::new(
+                BackendErrorKind::InvalidInput,
+                "entry definition has no non-recursive base variant for Default emission",
+            )
+        })?;
     Ok(match default_variant.payload_type {
         // A routine payload has no `Default`, so the variant is built from the
         // payload type's own default expression instead.

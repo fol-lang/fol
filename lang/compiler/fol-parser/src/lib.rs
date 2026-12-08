@@ -148,11 +148,13 @@ fn strip_type_syntax_ids(typ: ast::FolType) -> ast::FolType {
         ast::FolType::Function {
             params,
             return_type,
+            error_type,
             env_lifetime,
             procedure,
         } => ast::FolType::Function {
             params: params.into_iter().map(strip_type_syntax_ids).collect(),
             return_type: Box::new(strip_type_syntax_ids(*return_type)),
+            error_type: error_type.map(|err| Box::new(strip_type_syntax_ids(*err))),
             env_lifetime,
             procedure,
         },

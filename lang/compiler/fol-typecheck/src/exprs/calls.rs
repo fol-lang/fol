@@ -649,6 +649,7 @@ const CONTAINER_TYPED_INTRINSICS: &[&str] = &[
     "sys_uname",
     "sys_getrlimit",
     "sys_getrusage",
+    "hash_bytes",
 ];
 
 /// Fixed (params, result) signature for a terminal/OS runtime hook, or None
@@ -690,14 +691,14 @@ fn terminal_intrinsic_signature(
         "int_to_chr" => Some((vec![builtins.int], builtins.char_)),
         "chr_to_str" => Some((vec![builtins.char_], builtins.str_)),
         "parse_flt" => Some((vec![builtins.str_, builtins.float], builtins.float)),
-        "sqrt" | "flt_abs" | "sin" | "cos" | "tan" | "ln" | "log10" | "exp" => {
-            Some((vec![builtins.float], builtins.float))
-        }
+        "sqrt" | "flt_abs" | "flt_floor_f" | "flt_ceil_f" | "flt_trunc_f" | "sin" | "cos"
+        | "tan" | "ln" | "log10" | "exp" => Some((vec![builtins.float], builtins.float)),
         "atan2" | "hypot" => Some((vec![builtins.float, builtins.float], builtins.float)),
         "is_nan" | "is_inf" => Some((vec![builtins.float], builtins.bool_)),
-        "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" | "rotl" | "rotr" => {
+        "bit_and" | "bit_or" | "bit_xor" | "shl" | "shr" | "ushr" | "rotl" | "rotr" => {
             Some((vec![builtins.int, builtins.int], builtins.int))
         }
+        "ult" => Some((vec![builtins.int, builtins.int], builtins.bool_)),
         "pop_count" | "clz" | "ctz" | "bit_not" => Some((vec![builtins.int], builtins.int)),
         "abs" => Some((vec![builtins.int], builtins.int)),
         "min" | "max" | "checked_add" | "checked_sub" | "wrapping_add" | "wrapping_sub"
@@ -790,7 +791,6 @@ fn terminal_intrinsic_signature(
         "signal_pending" => Some((Vec::new(), builtins.int)),
         "flt_to_str_exact" => Some((vec![builtins.float], builtins.str_)),
         "bytes_equal_ct" => Some((vec![builtins.str_, builtins.str_], builtins.bool_)),
-        "hash_bytes" => Some((vec![builtins.str_], builtins.int)),
         "backtrace" => Some((Vec::new(), builtins.str_)),
         "atomic_new" | "atomic_load" => Some((vec![builtins.int], builtins.int)),
         "atomic_store" | "atomic_add" => Some((vec![builtins.int, builtins.int], builtins.int)),
@@ -1033,11 +1033,17 @@ fn type_terminal_intrinsic(
     // not have. `CONTAINER_TYPED_INTRINSICS` keeps the dispatch guard in step.
     let (params, result) = if CONTAINER_TYPED_INTRINSICS.contains(&entry.name) {
         let int_ = typed.builtin_types().int;
+        let u8_ = typed
+            .type_table_mut()
+            .intern_builtin(crate::BuiltinType::Int(fol_types::IntWidth::U8));
         let str_ = typed.builtin_types().str_;
         let char_ = typed.builtin_types().char_;
         let ints = typed
             .type_table_mut()
             .intern(crate::CheckedType::Vector { element_type: int_ });
+        let bytes = typed
+            .type_table_mut()
+            .intern(crate::CheckedType::Vector { element_type: u8_ });
         let strs = typed
             .type_table_mut()
             .intern(crate::CheckedType::Vector { element_type: str_ });
@@ -1047,45 +1053,46 @@ fn type_terminal_intrinsic(
         match entry.name {
             "str_chars" => (vec![str_], chars),
             "str_from_chars" => (vec![chars], str_),
-            "random_bytes" => (vec![int_], ints),
+            "random_bytes" => (vec![int_], bytes),
             "time_parts" => (vec![int_], ints),
             "time_from_parts" => (vec![ints], int_),
-            "read_bytes" => (vec![str_], ints),
-            "write_bytes" => (vec![str_, ints], int_),
+            "read_bytes" => (vec![str_], bytes),
+            "write_bytes" => (vec![str_, bytes], int_),
             "dir_entries" => (vec![str_], strs),
             "env_vars" => (Vec::new(), strs),
             "run_capture" => (vec![str_, strs], strs),
             "run_status" => (vec![str_, strs], int_),
             "udp_recv_from" => (vec![int_], strs),
             "dns_resolve" => (vec![str_], strs),
-            "str_from_bytes" => (vec![ints], str_),
-            "str_bytes" => (vec![str_], ints),
-            "bytes_valid_utf8" => (vec![ints], typed.builtin_types().bool_),
-            "utf8_prefix_len" => (vec![ints], int_),
-            "file_read" => (vec![int_, int_], ints),
-            "file_write" => (vec![int_, ints], int_),
+            "str_from_bytes" => (vec![bytes], str_),
+            "str_bytes" => (vec![str_], bytes),
+            "bytes_valid_utf8" => (vec![bytes], typed.builtin_types().bool_),
+            "utf8_prefix_len" => (vec![bytes], int_),
+            "file_read" => (vec![int_, int_], bytes),
+            "file_write" => (vec![int_, bytes], int_),
             "run_input" => (vec![str_, strs, str_], strs),
             "child_spawn" => (vec![str_, strs], int_),
             "pipe_open" => (vec![], ints),
             "child_spawn_io" => (vec![str_, strs, ints], int_),
             "poll_read" | "file_poll_read" => (vec![ints, int_], ints),
-            "tcp_read_bytes" | "tcp_try_read_bytes" | "udp_recv_bytes" => (vec![int_, int_], ints),
-            "tcp_write_bytes" => (vec![int_, ints], int_),
-            "tcp_try_write_bytes" => (vec![int_, ints, int_], int_),
-            "udp_send_bytes" => (vec![int_, str_, ints], int_),
+            "tcp_read_bytes" | "tcp_try_read_bytes" | "udp_recv_bytes" => (vec![int_, int_], bytes),
+            "tcp_write_bytes" => (vec![int_, bytes], int_),
+            "tcp_try_write_bytes" => (vec![int_, bytes, int_], int_),
+            "udp_send_bytes" => (vec![int_, str_, bytes], int_),
             "fd_poll" => (vec![ints, ints, int_], ints),
-            "fd_read" => (vec![int_, int_], ints),
-            "fd_write" => (vec![int_, ints], int_),
+            "fd_read" => (vec![int_, int_], bytes),
+            "fd_write" => (vec![int_, bytes], int_),
             "epoll_wait" => (vec![int_, int_, int_], ints),
             "signalfd_open" => (vec![ints], int_),
             "signalfd_read" | "unix_socketpair" | "unix_peer_cred" | "tty_size" | "tty_getattr"
             | "fd_stat" | "sys_getrlimit" => (vec![int_], ints),
             "sys_getrusage" => (vec![typed.builtin_types().bool_], ints),
-            "unix_send_fds" => (vec![int_, ints, ints], int_),
-            "unix_recv_fds" | "mmap_read_bytes" | "file_pread" => (vec![int_, int_, int_], ints),
-            "mmap_write_bytes" | "file_pwrite" => (vec![int_, int_, ints], int_),
+            "unix_send_fds" => (vec![int_, bytes, ints], int_),
+            "unix_recv_fds" => (vec![int_, int_, int_], ints),
+            "mmap_read_bytes" | "file_pread" => (vec![int_, int_, int_], bytes),
+            "mmap_write_bytes" | "file_pwrite" => (vec![int_, int_, bytes], int_),
             "mmap_blit_alpha" => (
-                vec![int_, int_, int_, int_, int_, int_, ints, int_, int_],
+                vec![int_, int_, int_, int_, int_, int_, bytes, int_, int_],
                 int_,
             ),
             "pty_open" => (vec![int_, int_, int_, int_], ints),
@@ -1098,6 +1105,7 @@ fn type_terminal_intrinsic(
             "child_spawn_ex" => (vec![str_, strs, str_, strs, ints, int_], int_),
             "child_wait_info" => (vec![int_, typed.builtin_types().bool_], ints),
             "sys_uname" => (Vec::new(), strs),
+            "hash_bytes" => (vec![bytes], int_),
             other => unreachable!("container-typed intrinsic '{other}' has no signature"),
         }
     } else {
@@ -1439,6 +1447,129 @@ pub(crate) fn type_qualified_function_call(
         ReferenceKind::QualifiedFunctionCall,
         &path.joined(),
     )?;
+    if let Some(symbol_id) = resolved
+        .reference(reference_id)
+        .and_then(|reference| reference.resolved)
+    {
+        if resolved
+            .symbol(symbol_id)
+            .is_some_and(|symbol| matches!(symbol.kind, SymbolKind::Type | SymbolKind::Alias))
+        {
+            let origin = origin_for(resolved, syntax_id);
+            let entry_type = typed
+                .typed_symbol(symbol_id)
+                .and_then(|symbol| symbol.declared_type)
+                .ok_or_else(|| {
+                    TypecheckError::new(
+                        TypecheckErrorKind::Internal,
+                        format!(
+                            "entry constructor '{}' does not retain a checked type",
+                            path.joined()
+                        ),
+                    )
+                })?;
+            let apparent = apparent_type_id(typed, entry_type)?;
+            let variant_name = path.segments.last().map(String::as_str).unwrap_or("");
+            let Some(CheckedType::Entry { variants }) = typed.type_table().get(apparent).cloned()
+            else {
+                let message = format!(
+                    "'{}' does not refer to an entry type constructor",
+                    path.joined()
+                );
+                return Err(match origin {
+                    Some(origin) => TypecheckError::with_origin(
+                        TypecheckErrorKind::InvalidInput,
+                        message,
+                        origin,
+                    ),
+                    None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+                });
+            };
+            let Some(payload_opt) = variants.get(variant_name).copied() else {
+                let message = format!(
+                    "entry type '{}' does not expose a variant named '{variant_name}'",
+                    describe_type(typed, entry_type)
+                );
+                return Err(match origin {
+                    Some(origin) => TypecheckError::with_origin(
+                        TypecheckErrorKind::InvalidInput,
+                        message,
+                        origin,
+                    ),
+                    None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+                });
+            };
+            let Some(payload_type) = payload_opt else {
+                let message = format!(
+                    "unit entry variant '{variant_name}' of type '{}' does not accept a payload; write '{}'",
+                    describe_type(typed, entry_type),
+                    path.joined()
+                );
+                return Err(match origin {
+                    Some(origin) => TypecheckError::with_origin(
+                        TypecheckErrorKind::InvalidInput,
+                        message,
+                        origin,
+                    ),
+                    None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+                });
+            };
+            if args.len() != 1 {
+                let message = format!(
+                    "entry constructor '{}' expects 1 payload argument, got {}",
+                    path.joined(),
+                    args.len()
+                );
+                return Err(match origin {
+                    Some(origin) => TypecheckError::with_origin(
+                        TypecheckErrorKind::InvalidInput,
+                        message,
+                        origin,
+                    ),
+                    None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+                });
+            }
+            let arg_raw =
+                type_node_with_expectation(typed, resolved, context, &args[0], Some(payload_type))?;
+            let arg_expr = plain_value_expr(
+                typed,
+                context,
+                arg_raw,
+                node_origin(resolved, &args[0]),
+                format!("payload for entry constructor '{}'", path.joined()),
+            )?;
+            let arg_type = arg_expr.required_value(format!(
+                "payload for entry constructor '{}' does not have a type",
+                path.joined()
+            ))?;
+            ensure_assignable(
+                typed,
+                payload_type,
+                arg_type,
+                format!("entry constructor '{}'", path.joined()),
+                node_origin(resolved, &args[0]).or(origin.clone()),
+            )?;
+            super::bindings::track_value_transfer(
+                typed,
+                resolved,
+                context,
+                Some(&args[0]),
+                arg_type,
+            )?;
+            if let Some(typed_reference) = typed.typed_reference_mut(reference_id) {
+                typed_reference.resolved_type = Some(entry_type);
+                typed_reference.recoverable_effect = arg_expr.recoverable_effect;
+            }
+            typed.record_node_type(syntax_id, context.source_unit_id, entry_type)?;
+            if let Some(effect) = arg_expr.recoverable_effect {
+                typed.record_node_recoverable_effect(syntax_id, context.source_unit_id, effect)?;
+                typed.record_reference_recoverable_effect(reference_id, effect)?;
+            }
+            return Ok(
+                TypedExpr::value(entry_type).with_optional_effect(arg_expr.recoverable_effect)
+            );
+        }
+    }
     let signature = routine_signature_for_reference(
         typed,
         resolved,
@@ -2491,45 +2622,75 @@ fn validate_call_site_borrows(
             transient_sources[index] = Some((owner, borrow_origin, *mutable));
             continue;
         }
-        if argument_is_borrow_binding(typed, resolved, arg) {
+        if let Some((binding_symbol, binding_is_mut)) = borrow_binding_symbol(typed, resolved, arg)
+        {
+            if *mutable || binding_is_mut {
+                let borrow_origin = node_origin(resolved, arg)
+                    .or_else(|| call_origin.clone())
+                    .unwrap_or(SyntaxOrigin {
+                        file: None,
+                        line: 1,
+                        column: 1,
+                        length: 1,
+                    });
+                transient_sources[index] = Some((binding_symbol, borrow_origin, *mutable));
+            }
             continue;
         }
         // A borrow of a temporary is valid for the duration of this call.
         if is_borrow_of_temporary(arg) {
             continue;
         }
-        return Err(node_origin(resolved, arg).or(call_origin.clone()).map_or_else(
-            || {
-                TypecheckError::new(
-                    TypecheckErrorKind::BorrowConflict,
-                    format!(
-                        "call to '{callee}' must pass '[bor]owner' or an existing borrow binding to a [bor] parameter"
-                    ),
-                )
-            },
-            |origin| {
-                TypecheckError::with_origin(
-                    TypecheckErrorKind::BorrowConflict,
-                    format!(
-                        "call to '{callee}' must pass '[bor]owner' or an existing borrow binding to a [bor] parameter"
-                    ),
-                    origin,
-                )
-            },
-        ));
+        let expected_syntax = if *mutable {
+            "'[mut, bor]owner' or an existing mutable borrow binding to a [mut, bor] parameter"
+        } else {
+            "'[bor]owner' or an existing borrow binding to a [bor] parameter"
+        };
+        return Err(node_origin(resolved, arg)
+            .or(call_origin.clone())
+            .map_or_else(
+                || {
+                    TypecheckError::new(
+                        TypecheckErrorKind::BorrowConflict,
+                        format!("call to '{callee}' must pass {expected_syntax}"),
+                    )
+                },
+                |origin| {
+                    TypecheckError::with_origin(
+                        TypecheckErrorKind::BorrowConflict,
+                        format!("call to '{callee}' must pass {expected_syntax}"),
+                        origin,
+                    )
+                },
+            ));
     }
 
     for (borrow_index, source) in transient_sources.iter().enumerate() {
-        let Some((owner, borrow_origin, _mutable)) = source else {
+        let Some((owner, borrow_origin, mutable)) = source else {
             continue;
         };
         for (arg_index, bound) in args.iter().enumerate() {
-            if arg_index == borrow_index
-                || transient_sources[arg_index]
-                    .as_ref()
-                    .is_some_and(|(other_owner, _, _)| other_owner == owner)
-            {
+            if arg_index == borrow_index {
                 continue;
+            }
+            if let Some((other_owner, other_origin, other_mutable)) = &transient_sources[arg_index]
+            {
+                if other_owner == owner {
+                    if *mutable || *other_mutable {
+                        return Err(TypecheckError::with_origin(
+                            TypecheckErrorKind::BorrowConflict,
+                            format!(
+                                "call to '{callee}' aliases the same owner with a mutable borrow across arguments"
+                            ),
+                            other_origin.clone(),
+                        )
+                        .with_related_origin(
+                            borrow_origin.clone(),
+                            "conflicting call-site borrow created here",
+                        ));
+                    }
+                    continue;
+                }
             }
             if bound_arg_references_symbol(resolved, bound, *owner) {
                 return Err(TypecheckError::with_origin(
@@ -2675,25 +2836,29 @@ fn borrow_from_owner(resolved: &ResolvedProgram, arg: &AstNode) -> Option<Symbol
     is_borrow.then(|| super::bindings::borrow_source_symbol(resolved, stripped))?
 }
 
-fn argument_is_borrow_binding(
+fn borrow_binding_symbol(
     typed: &TypedProgram,
     resolved: &ResolvedProgram,
     arg: &AstNode,
-) -> bool {
+) -> Option<(SymbolId, bool)> {
     let AstNode::Identifier {
         syntax_id: Some(syntax_id),
         ..
     } = strip_comments(arg)
     else {
-        return false;
+        return None;
     };
-    resolved
+    let symbol_id = resolved
         .reference_at(*syntax_id, ReferenceKind::Identifier)
-        .and_then(|reference| reference.resolved)
-        .and_then(|symbol| typed.typed_symbol(symbol))
+        .and_then(|reference| reference.resolved)?;
+    match typed
+        .typed_symbol(symbol_id)
         .and_then(|symbol| symbol.declared_type)
         .and_then(|type_id| typed.type_table().get(type_id))
-        .is_some_and(|typ| matches!(typ, CheckedType::Borrowed { .. }))
+    {
+        Some(CheckedType::Borrowed { mutable, .. }) => Some((symbol_id, *mutable)),
+        _ => None,
+    }
 }
 
 fn argument_is_direct_mutex_handle(

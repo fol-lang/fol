@@ -429,14 +429,25 @@ pro[] file_surface(): int = {
     bad = bad + want("append kept the original", std::fs::read_file(path), "hello world");
 
     var r: int = std::fs::open_read(path);
-    var first: vec[int] = std::fs::read_chunk(r, 5);
+    var first: vec[u8] = std::fs::read_chunk(r, 5);
     bad = bad + want_int("chunk length", .len(first), 5);
     bad = bad + want("chunk decodes", .str_from_bytes(first), "hello");
     var rewound: int = std::fs::rewind(r);
     bad = bad + want("rewind returns to the start", .str_from_bytes(std::fs::read_chunk(r, 5)), "hello");
     var closed_r: int = std::fs::close(r);
 
+    var raw_bin: vec[u8] = { 0, 255, 128 };
+    bad = bad + want_int("write_bytes raw", .write_bytes(path, raw_bin), 0);
+    var read_back: vec[u8] = .read_bytes(path);
+    bad = bad + want_int("read_bytes raw len", .len(read_back), 3);
+    bad = bad + want_int("read_bytes raw[0]", .widen(read_back[0]), 0);
+    bad = bad + want_int("read_bytes raw[1]", .widen(read_back[1]), 255);
+    bad = bad + want_int("read_bytes raw[2]", .widen(read_back[2]), 128);
+    bad = bad + want("hash_bytes matches round-trip", std::fmt::bol_to_str(.hash_bytes(raw_bin) == .hash_bytes(read_back)), "true");
+    bad = bad + want_int("sha256_bytes_hex len", .len(std::hash::sha256_bytes_hex([bor]read_back)), 64);
+
     // Lossless at any chunk size, including one byte at a time.
+    var restore_w: int = .write_file(path, "hello world");
     bad = bad + want("read_streamed whole", std::fs::read_streamed(path, 3), "hello world");
     bad = bad + want("read_streamed one byte at a time", std::fs::read_streamed(path, 1), "hello world");
 
@@ -698,6 +709,14 @@ pro[] numeric_corners(): int = {
     bad = bad + want_int("sign of the smallest int", std::nums::sign_int(min), 0 - 1);
     bad = bad + want_int("the smallest int clamps into range",
         std::nums::clamp_int(min, 0 - 5, 5), 0 - 5);
+    bad = bad + want("flt_floor_f large", std::fmt::bol_to_str(.flt_floor_f(1000000000000000000000000000000.0) == 1000000000000000000000000000000.0), "true");
+    bad = bad + want("flt_floor_f neg", std::fmt::bol_to_str(.flt_floor_f(0.0 - 0.5) == 0.0 - 1.0), "true");
+    bad = bad + want("flt_ceil_f neg zero bits", std::fmt::bol_to_str(.flt_bits(.flt_ceil_f(0.0 - 0.5)) == .flt_bits(.flt_copysign(0.0, 0.0 - 1.0))), "true");
+    bad = bad + want("flt_floor_f nan", std::fmt::bol_to_str(.is_nan(.flt_floor_f(nan))), "true");
+    bad = bad + want_int("ushr -1 1", .ushr(0 - 1, 1), 9223372036854775807);
+    bad = bad + want_int("ushr -1 63", .ushr(0 - 1, 63), 1);
+    bad = bad + want("ult 1 -1", std::fmt::bol_to_str(.ult(1, 0 - 1)), "true");
+    bad = bad + want("ult -1 1", std::fmt::bol_to_str(.ult(0 - 1, 1)), "false");
     return bad;
 };
 

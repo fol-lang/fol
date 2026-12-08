@@ -1648,7 +1648,48 @@ impl Tx<'_> {
                     &mut |me, env, d| me.goto(else_block, env, d),
                 )
             }
+            LoweredTerminator::Switch {
+                scrutinee,
+                cases,
+                default,
+            } => self.translate_switch(scrutinee, &cases, default, env, depth),
         }
+    }
+
+    fn translate_switch(
+        &mut self,
+        scrutinee: LoweredLocalId,
+        cases: &[(fol_lower::LoweredSwitchCase, LoweredBlockId)],
+        default: Option<LoweredBlockId>,
+        env: &mut Env,
+        depth: usize,
+    ) -> R<ExprId> {
+        let Some((first, rest)) = cases.split_first() else {
+            return match default {
+                Some(target) => self.goto(target, env, depth),
+                None => Ok(self.brk()),
+            };
+        };
+        let (fol_lower::LoweredSwitchCase::Int(val), target) = first else {
+            return Err(self.err("switch", "entry switch reflection is not supported"));
+        };
+        let scrut_ty = self.local_type(scrutinee)?;
+        let width = self
+            .width_of(scrut_ty)
+            .ok_or_else(|| self.err("switch", "switch scrutinee has no integer width"))?;
+        let scrut_val = self.get(env, scrutinee)?;
+        let lit = self.width_lit(&width, *val < 0, val.unsigned_abs().into())?;
+        let cond = self
+            .int_cmp(&width, LoweredBinaryOp::Eq, scrut_val, lit)
+            .ok_or_else(|| self.err("switch", "could not compare switch scrutinee"))?;
+        let target = *target;
+        self.split(
+            cond,
+            env,
+            depth,
+            &mut |me, env, d| me.goto(target, env, d),
+            &mut |me, env, d| me.translate_switch(scrutinee, rest, default, env, d),
+        )
     }
 
     fn goto(&mut self, to: LoweredBlockId, env: &mut Env, depth: usize) -> R<ExprId> {

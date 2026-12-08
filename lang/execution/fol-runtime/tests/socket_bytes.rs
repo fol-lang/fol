@@ -4,7 +4,11 @@ use fol_runtime::std::{
     tcp_try_write_bytes, tcp_write_bytes, udp_bind, udp_recv_bytes, udp_send_bytes, FolStr, FolVec,
 };
 
-fn bytes(values: &[i64]) -> FolVec<i64> {
+fn handles(values: &[i64]) -> FolVec<i64> {
+    FolVec::from_items(values.to_vec())
+}
+
+fn bytes(values: &[u8]) -> FolVec<u8> {
     FolVec::from_items(values.to_vec())
 }
 
@@ -35,7 +39,7 @@ fn indefinite_poll_ignores_retired_fd_activity_and_wakes_when_empty() {
             let handle = tcp_accept(listener);
             assert!(handle > retired);
             let began = Instant::now();
-            assert!(poll_read(bytes(&[handle]), 80).as_slice().is_empty());
+            assert!(poll_read(handles(&[handle]), 80).as_slice().is_empty());
             assert!((Duration::from_millis(70)..Duration::from_secs(2)).contains(&began.elapsed()));
             Some((peer, handle))
         } else {
@@ -180,12 +184,13 @@ fn stream_octets_backpressure_half_close_and_retired_identity() {
     assert_eq!(os_error_kind(), 11);
     assert_eq!(tcp_read_bytes(accepted, -1).as_slice(), &[]);
     assert_eq!(os_error_kind(), 13);
-    assert_eq!(tcp_write_bytes(peer, bytes(&[256])), -1);
-    assert_eq!(os_error_kind(), 13);
     assert_eq!(tcp_write_bytes(peer, bytes(&[0, 0xe2, 0x98, 0x83, 255])), 5);
     assert_eq!(os_error_kind(), 0);
 
-    assert_eq!(poll_read(bytes(&[accepted]), 1000).as_slice(), &[accepted]);
+    assert_eq!(
+        poll_read(handles(&[accepted]), 1000).as_slice(),
+        &[accepted]
+    );
     let mut received = Vec::new();
     while received.len() < 5 {
         let chunk = tcp_read_bytes(accepted, 2);
@@ -195,7 +200,10 @@ fn stream_octets_backpressure_half_close_and_retired_identity() {
     }
     assert_eq!(received, [0, 0xe2, 0x98, 0x83, 255]);
     assert_eq!(tcp_shutdown(peer, 1), 0);
-    assert_eq!(poll_read(bytes(&[accepted]), 1000).as_slice(), &[accepted]);
+    assert_eq!(
+        poll_read(handles(&[accepted]), 1000).as_slice(),
+        &[accepted]
+    );
     assert!(tcp_try_read_bytes(accepted, 4).as_slice().is_empty());
     assert_eq!(os_error_kind(), 0);
     assert_eq!(tcp_write_bytes(accepted, bytes(&[129])), 1);
@@ -204,7 +212,7 @@ fn stream_octets_backpressure_half_close_and_retired_identity() {
     assert_eq!(tcp_close(accepted), 0);
     let further = udp_bind(FolStr::new("127.0.0.1:0"));
     assert!(further > accepted);
-    assert!(poll_read(bytes(&[accepted]), 0).as_slice().is_empty());
+    assert!(poll_read(handles(&[accepted]), 0).as_slice().is_empty());
     assert!(tcp_try_read_bytes(accepted, 4).as_slice().is_empty());
     assert_eq!(os_error_kind(), 13);
     assert_eq!(tcp_close(further), 0);
@@ -231,8 +239,6 @@ fn nonblocking_write_keeps_the_offset_and_does_not_stall_another_peer() {
     assert_eq!(tcp_try_write_bytes(sender, bytes(&[9]), -1), -1);
     assert_eq!(os_error_kind(), 13);
     assert_eq!(tcp_try_write_bytes(sender, bytes(&[9]), 2), -1);
-    assert_eq!(os_error_kind(), 13);
-    assert_eq!(tcp_try_write_bytes(sender, bytes(&[256]), 0), -1);
     assert_eq!(os_error_kind(), 13);
 
     let payload = bytes(&vec![42; 65_536]);
@@ -279,18 +285,18 @@ fn datagrams_keep_values_and_empty_packets() {
         udp_send_bytes(send, address.clone(), bytes(&[0, 128, 255])),
         3
     );
-    assert_eq!(poll_read(bytes(&[receive]), 1000).as_slice(), &[receive]);
+    assert_eq!(poll_read(handles(&[receive]), 1000).as_slice(), &[receive]);
     assert_eq!(udp_recv_bytes(receive, 16).as_slice(), &[0, 128, 255]);
     assert_eq!(os_error_kind(), 0);
     assert_eq!(
         udp_send_bytes(send, address.clone(), bytes(&[0, 128, 255])),
         3
     );
-    assert_eq!(poll_read(bytes(&[receive]), 1000).as_slice(), &[receive]);
+    assert_eq!(poll_read(handles(&[receive]), 1000).as_slice(), &[receive]);
     assert!(udp_recv_bytes(receive, 2).as_slice().is_empty());
     assert_eq!(os_error_kind(), 14);
     assert_eq!(udp_send_bytes(send, address, bytes(&[])), 0);
-    assert_eq!(poll_read(bytes(&[receive]), 1000).as_slice(), &[receive]);
+    assert_eq!(poll_read(handles(&[receive]), 1000).as_slice(), &[receive]);
     assert!(udp_recv_bytes(receive, 16).as_slice().is_empty());
     assert_eq!(os_error_kind(), 0);
     assert_eq!(tcp_close(receive), 0);
