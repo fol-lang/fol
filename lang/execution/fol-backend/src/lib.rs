@@ -52,7 +52,7 @@ pub use config::{
     AbiExportRequestSet, BackendBuildProfile, BackendConfig, BackendFolModel, BackendMode,
     BackendRuntimeTier, BackendSanitizer, BackendTarget, ResolvedTarget,
 };
-pub use control::render_terminator;
+pub use control::{render_terminator, render_terminator_in_workspace};
 pub use emit::{
     backend_build_paths, backend_runtime_build_dir, backend_runtime_manifest_path,
     backend_runtime_manifest_path_with_override, backend_runtime_source_entry,

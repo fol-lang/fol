@@ -89,13 +89,24 @@ impl AstParser {
     ) -> Result<Vec<AstNode>, ParseError> {
         self.skip_ignorable(tokens)?;
         let flow = tokens.curr(false)?;
+        if matches!(flow.key(), KEYWORD::Symbol(SYMBOL::CurlyO)) {
+            let body = self.parse_branch_body(tokens)?;
+            self.skip_ignorable(tokens)?;
+            if matches!(
+                tokens.curr(false).map(|token| token.key()),
+                Ok(KEYWORD::Symbol(SYMBOL::Semi))
+            ) {
+                let _ = tokens.bump();
+            }
+            return Ok(body);
+        }
         if !matches!(
             flow.key(),
             KEYWORD::Operator(OPERATOR::Flow2) | KEYWORD::Operator(OPERATOR::Flow)
         ) {
             return Err(ParseError::from_token(
                 &flow,
-                "Expected '->' or '=>' in matching expression".to_string(),
+                "Expected '->', '=>', or '{' in matching expression".to_string(),
             ));
         }
         let _ = tokens.bump();
@@ -231,6 +242,23 @@ impl AstParser {
                 self.skip_ignorable(tokens)?;
                 let value = if self.is_inside_ghost() {
                     AstNode::Pattern(self.parse_pattern(tokens)?)
+                } else if matches!(
+                    tokens.curr(false).map(|token| token.key()),
+                    Ok(KEYWORD::Symbol(SYMBOL::RoundO))
+                ) {
+                    let _ = tokens.bump();
+                    self.skip_ignorable(tokens)?;
+                    let inner = self.parse_logical_expression(tokens)?;
+                    self.skip_ignorable(tokens)?;
+                    let close = tokens.curr(false)?;
+                    if !matches!(close.key(), KEYWORD::Symbol(SYMBOL::RoundC)) {
+                        return Err(ParseError::from_token(
+                            &close,
+                            "Expected ')' after is value".to_string(),
+                        ));
+                    }
+                    let _ = tokens.bump();
+                    inner
                 } else {
                     self.parse_logical_expression(tokens)?
                 };

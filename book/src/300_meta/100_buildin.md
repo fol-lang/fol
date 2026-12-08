@@ -309,8 +309,8 @@ scalar operations are available in `core`, `memo`, and hosted artifacts without
 adding a bundled `std` dependency:
 
 - `.bit_and(a, b)` / `.bit_or(a, b)` / `.bit_xor(a, b)` / `.bit_not(value)`
-- `.shl(value, count)` / `.shr(value, count)` — `.shr(...)` is arithmetic, so a
-  negative value shifts sign bits in
+- `.shl(value, count)` / `.shr(value, count)` / `.ushr(value, count)` — `.shr(...)` is arithmetic (sign-extending) and `.ushr(...)` is logical (zero-filling)
+- `.ult(a, b)` — unsigned 64-bit less-than comparison on two's-complement bit patterns
 - `.rotl(value, count)` / `.rotr(value, count)`
 - `.pop_count(value)` / `.clz(value)` / `.ctz(value)` — set bits, leading
   zeros, trailing zeros
@@ -339,7 +339,8 @@ Floating point:
   `.atan(value)`, `.atan2(y, x)`, `.hypot(x, y)`
 - `.ln(value)`, `.log2(value)`, `.log10(value)`, `.exp(value)`
 - `.is_nan(value)`, `.is_inf(value)`, `.flt_is_finite(value)`
-- `.flt_floor(value)`, `.flt_ceil(value)`, `.flt_round(value)`
+- `.flt_floor(value)`, `.flt_ceil(value)`, `.flt_round(value)` (returning `int`)
+- `.flt_floor_f(value)`, `.flt_ceil_f(value)`, `.flt_trunc_f(value)` (returning `flt`, preserving IEEE-754 signed zero, infinities, and NaN)
 - `.flt_copysign(magnitude, sign)`, `.flt_rem(a, b)`,
   `.flt_mul_add(a, b, c)`, `.flt_next_after(from, toward)`
 - `.flt_bits(value)` / `.flt_from_bits(bits)` — the IEEE-754 bit pattern, which
@@ -756,7 +757,7 @@ store yields `-1`.
 
 #### Hashing and secrets
 
-- `.hash_bytes(text)` — a stable 64-bit SipHash-2-4. The same input gives the
+- `.hash_bytes(bytes)` — a stable 64-bit SipHash-2-4 over a `vec[u8]` byte buffer. The same input gives the
   same number in every run and every build, so it is safe to persist or shard
   on, unlike the randomly-keyed hash behind `map[K, V]`. That stability is also
   the limit: the key is fixed, so it does **not** resist an attacker who

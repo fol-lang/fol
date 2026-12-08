@@ -4,7 +4,7 @@ use crate::{
         render_mutex_guard_name, validate_global_storage_type,
     },
     mangle_global_name, mangle_local_name, mangle_routine_name, render_rust_type_in_workspace,
-    render_terminator, BackendError, BackendErrorKind, BackendResult,
+    render_terminator_in_workspace, BackendError, BackendErrorKind, BackendResult,
 };
 use fol_lower::{
     LoweredGlobal, LoweredRoutine, LoweredRoutineType, LoweredTerminator, LoweredType,
@@ -118,6 +118,67 @@ fn annotate_signature_lifetime(rendered: &str) -> String {
     rendered.replace('&', &format!("&{SIGNATURE_LIFETIME} "))
 }
 
+fn type_contains_direct_borrow(type_table: &LoweredTypeTable, id: LoweredTypeId) -> bool {
+    let Some(ty) = type_table.get(id) else {
+        return false;
+    };
+    match ty {
+        LoweredType::Borrowed { .. } => true,
+        LoweredType::Routine(_) => false,
+        LoweredType::Array { element_type, .. }
+        | LoweredType::Vector { element_type }
+        | LoweredType::Sequence { element_type }
+        | LoweredType::Channel { element_type }
+        | LoweredType::ChannelSender { element_type }
+        | LoweredType::ChannelReceiver { element_type }
+        | LoweredType::Optional {
+            inner: element_type,
+        }
+        | LoweredType::Owned {
+            inner: element_type,
+        }
+        | LoweredType::Pointer {
+            target: element_type,
+            ..
+        } => type_contains_direct_borrow(type_table, *element_type),
+        LoweredType::Map {
+            key_type,
+            value_type,
+        } => {
+            type_contains_direct_borrow(type_table, *key_type)
+                || type_contains_direct_borrow(type_table, *value_type)
+        }
+        LoweredType::Error { inner } => {
+            inner.is_some_and(|inner| type_contains_direct_borrow(type_table, inner))
+        }
+        LoweredType::Eventual {
+            value_type,
+            error_type,
+        } => {
+            type_contains_direct_borrow(type_table, *value_type)
+                || error_type.is_some_and(|err| type_contains_direct_borrow(type_table, err))
+        }
+        LoweredType::Set { member_types }
+        | LoweredType::Relation {
+            columns: member_types,
+        } => member_types
+            .iter()
+            .any(|m| type_contains_direct_borrow(type_table, *m)),
+        LoweredType::Record { fields, .. } => fields
+            .values()
+            .any(|f| type_contains_direct_borrow(type_table, *f)),
+        LoweredType::Entry { variants } => variants
+            .values()
+            .flatten()
+            .any(|v| type_contains_direct_borrow(type_table, *v)),
+        LoweredType::Builtin(_)
+        | LoweredType::Named { .. }
+        | LoweredType::GenericParameter { .. }
+        | LoweredType::ForeignRecord { .. }
+        | LoweredType::ForeignHandle { .. } => false,
+    }
+}
+
 fn signature_contains_borrow(
     routine: &LoweredRoutine,
     signature: &LoweredRoutineType,
@@ -125,17 +186,17 @@ fn signature_contains_borrow(
 ) -> bool {
     routine
         .receiver_type
-        .is_some_and(|id| type_table.contains_borrowed(id))
+        .is_some_and(|id| type_contains_direct_borrow(type_table, id))
         || signature
             .params
             .iter()
-            .any(|id| type_table.contains_borrowed(*id))
+            .any(|id| type_contains_direct_borrow(type_table, *id))
         || signature
             .return_type
-            .is_some_and(|id| type_table.contains_borrowed(id))
+            .is_some_and(|id| type_contains_direct_borrow(type_table, id))
         || signature
             .error_type
-            .is_some_and(|id| type_table.contains_borrowed(id))
+            .is_some_and(|id| type_contains_direct_borrow(type_table, id))
 }
 
 /// FOL capabilities restated as the Rust bound that means the same thing, so a
@@ -270,18 +331,33 @@ pub fn render_routine_signature(
         type_table,
     )?);
 
+    let mut param_types = Vec::new();
+    if let Some(receiver_type) = routine.receiver_type {
+        param_types.push(receiver_type);
+    }
+    param_types.extend(signature.params.iter().copied());
+
     let mut return_type = render_routine_return_type(workspace, signature, type_table)?;
-    // One region only where it matters: a borrow coming back, or a parameter
-    // whose own type holds a loan. Otherwise each loan keeps its own elided
-    // lifetime -- a routine taking two loans ties them to one region, and a
-    // closure made of it is then no `dyn Fn(&T, &T)` at all.
+    let return_has_direct_borrow = signature
+        .return_type
+        .is_some_and(|id| type_contains_direct_borrow(type_table, id))
+        || signature
+            .error_type
+            .is_some_and(|id| type_contains_direct_borrow(type_table, id));
+    let param_has_nested_borrow = params.iter().zip(param_types.iter()).any(|(param, ty)| {
+        type_contains_direct_borrow(type_table, *ty) && param.matches('&').count() > 1
+    });
     let has_borrow = signature_contains_borrow(routine, signature, type_table)
-        && (return_type.contains('&') || params.iter().any(|param| param.matches('&').count() > 1));
+        && (return_has_direct_borrow || param_has_nested_borrow);
     if has_borrow {
-        for param in &mut params {
-            *param = annotate_signature_lifetime(param);
+        for (param, ty) in params.iter_mut().zip(param_types.iter()) {
+            if type_contains_direct_borrow(type_table, *ty) {
+                *param = annotate_signature_lifetime(param);
+            }
         }
-        return_type = annotate_signature_lifetime(&return_type);
+        if return_has_direct_borrow {
+            return_type = annotate_signature_lifetime(&return_type);
+        }
     }
     let generic_clause = render_generic_clause(routine, signature, type_table, has_borrow);
 
@@ -731,7 +807,13 @@ fn render_block_body(
     })?;
     let rendered_terminator = format!(
         "{indentation}{}",
-        render_terminator(package_identity, type_table, routine, terminator)?
+        render_terminator_in_workspace(
+            Some(workspace),
+            package_identity,
+            type_table,
+            routine,
+            terminator,
+        )?
     );
     Ok(if instructions.is_empty() {
         rendered_terminator

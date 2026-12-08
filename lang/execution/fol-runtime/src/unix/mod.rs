@@ -53,16 +53,6 @@ pub(crate) fn report_i64(result: io::Result<FolInt>) -> FolInt {
     }
 }
 
-pub(crate) fn byte_slice(bytes: &crate::memo::FolVec<FolInt>) -> io::Result<Vec<u8>> {
-    let mut out = Vec::with_capacity(bytes.as_slice().len());
-    for &b in bytes.as_slice() {
-        let byte = u8::try_from(b)
-            .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid byte value"))?;
-        out.push(byte);
-    }
-    Ok(out)
-}
-
 // ------------------------------------------------------------------ signals
 
 const MAX_SIGNAL: usize = 64;

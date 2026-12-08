@@ -355,6 +355,54 @@ fn verify_routine_blocks(
                     *else_block,
                 );
             }
+            Some(LoweredTerminator::Switch {
+                scrutinee,
+                cases,
+                default,
+            }) => {
+                if routine.locals.get(*scrutinee).is_none() {
+                    errors.push(LoweringError::with_kind(
+                        LoweringErrorKind::InvalidInput,
+                        format!(
+                            "lowered routine '{}' switch uses missing local {}",
+                            routine.name, scrutinee.0
+                        ),
+                    ));
+                }
+                for (case, target) in cases {
+                    if let crate::LoweredSwitchCase::EntryVariant {
+                        payload_binding: Some(binding),
+                        ..
+                    } = case
+                    {
+                        if routine.locals.get(*binding).is_none() {
+                            errors.push(LoweringError::with_kind(
+                                LoweringErrorKind::InvalidInput,
+                                format!(
+                                    "lowered routine '{}' switch binds missing local {}",
+                                    routine.name, binding.0
+                                ),
+                            ));
+                        }
+                    }
+                    enqueue_target(
+                        routine.name.as_str(),
+                        &routine.blocks,
+                        errors,
+                        &mut queue,
+                        *target,
+                    );
+                }
+                if let Some(default_block) = default {
+                    enqueue_target(
+                        routine.name.as_str(),
+                        &routine.blocks,
+                        errors,
+                        &mut queue,
+                        *default_block,
+                    );
+                }
+            }
             Some(LoweredTerminator::Return { value: Some(local) }) => {
                 if routine.locals.get(*local).is_none() {
                     errors.push(LoweringError::with_kind(

@@ -339,8 +339,7 @@ fn m4_pty_spawn_resize_and_termios() {
         if !ready.as_slice().is_empty() {
             let chunk = fd_read(master, 256);
             if !chunk.as_slice().is_empty() {
-                let bytes: Vec<u8> = chunk.as_slice().iter().map(|&b| b as u8).collect();
-                collected.push_str(&String::from_utf8_lossy(&bytes));
+                collected.push_str(&String::from_utf8_lossy(chunk.as_slice()));
                 if !resized && collected.contains("24 80") {
                     assert_eq!(pty_resize(master, 120, 40, 0, 0), 0);
                     resized = true;
@@ -479,14 +478,7 @@ fn m6_m7_process_job_control_sockopt_and_sysinfo() {
     let info = child_wait_info(child, true);
     assert_eq!(info.as_slice(), &[1, 0]);
     let out_bytes = fd_read(pr, 4096);
-    let out = String::from_utf8_lossy(
-        &out_bytes
-            .as_slice()
-            .iter()
-            .map(|&b| b as u8)
-            .collect::<Vec<_>>(),
-    )
-    .into_owned();
+    let out = String::from_utf8_lossy(out_bytes.as_slice()).into_owned();
     assert!(out.contains("ok42"));
     assert_eq!(fd_close(pr), 0);
 

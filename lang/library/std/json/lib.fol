@@ -30,26 +30,27 @@ con COMMA: str = ",";
 con COLON: str = ":";
 
 fun[exp] escape(text: str): str = {
-    var[mut] out: vec[int] = {};
-    var source: vec[int] = .str_bytes(text);
-    var hex: vec[int] = .str_bytes("0123456789ABCDEF");
+    var[mut] out: vec[u8] = {};
+    var source: vec[u8] = .str_bytes(text);
+    var hex: vec[u8] = .str_bytes("0123456789ABCDEF");
     each (byte in source) {
-        if (byte == 34 or byte == 92) {
+        var b: int = .widen(byte);
+        if (b == 34 or b == 92) {
             out.push(92);
             out.push(byte);
         } else {
-            if (byte < 32) {
-                var[mut] code: int = 117;
-                if (byte == 10) { code = 110; };
-                if (byte == 13) { code = 114; };
-                if (byte == 9) { code = 116; };
+            if (b < 32) {
+                var[mut] code: u8 = 117;
+                if (b == 10) { code = 110; };
+                if (b == 13) { code = 114; };
+                if (b == 9) { code = 116; };
                 out.push(92);
                 out.push(code);
                 if (code == 117) {
                     out.push(48);
                     out.push(48);
-                    out.push(hex[byte / 16]);
-                    out.push(hex[byte % 16]);
+                    out.push(hex[b / 16]);
+                    out.push(hex[b % 16]);
                 };
             } else {
                 out.push(byte);

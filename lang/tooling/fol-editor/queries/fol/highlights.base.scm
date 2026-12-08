@@ -61,6 +61,8 @@
 (has_clause "has" @keyword.conditional)
 (of_clause "of" @keyword.conditional)
 (on_clause "on" @keyword.conditional)
+(pipe_or_handler "on" @keyword.conditional)
+(pipe_or_handler binding: (identifier) @variable)
 (default_clause "*" @keyword.conditional)
 (loop_expr "loop" @keyword.repeat)
 (while_stmt "while" @keyword.repeat)

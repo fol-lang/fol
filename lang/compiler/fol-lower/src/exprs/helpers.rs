@@ -292,7 +292,13 @@ pub(crate) fn lower_entry_variant_access(
     // expectation (or no expectation) leaves the value as the entry, matching
     // how argument-driven generic inference bound the parameter to the entry
     // type.
-    let construct_entry = match expected_type {
+    let unwrapped_expected = expected_type.map(|mut ty| {
+        while let Some(crate::LoweredType::Owned { inner }) = type_table.get(ty) {
+            ty = *inner;
+        }
+        ty
+    });
+    let construct_entry = match unwrapped_expected {
         Some(expected) if expected == entry_variant.type_id => true,
         None => true,
         Some(expected) => type_table.contains_generic_parameter(expected),
@@ -629,56 +635,61 @@ pub(crate) fn lower_container_method_call(
     if !is_container_method_name(method) {
         return Ok(ContainerCallOutcome::NotContainer);
     }
-    // The binding's OWN local, not a loaded copy -- mutating a copy would be
-    // observed by nobody. The indexed-store path takes the same shortcut.
-    let (base_node, field) = match object {
-        AstNode::FieldAccess { object, field } => (object.as_ref(), Some(field.clone())),
-        other => (other, None),
-    };
-    let Some(base) =
-        super::expressions::direct_local_identifier_value(typed_package, cursor, base_node)
-            .or_else(|| {
-                // `.has` and `.len` on a file-scope relation read a loaded copy.
-                let reads = matches!(
-                    relation_op(method),
-                    Some(crate::control::RelationOp::Has | crate::control::RelationOp::Len)
-                );
-                (reads && field.is_none() && names_relation_binding(typed_package, object))
-                    .then_some(())
-                    .and_then(|()| {
-                        lower_expression(
-                            typed_package,
-                            type_table,
-                            checked_type_map,
-                            current_identity,
-                            decl_index,
-                            cursor,
-                            source_unit_id,
-                            scope_id,
-                            object,
-                        )
-                        .ok()
-                    })
-            })
-    else {
-        return Ok(ContainerCallOutcome::NotContainer);
-    };
-    let container_type = match &field {
-        None => base.type_id,
-        Some(field) => {
-            match super::containers::field_access_type(type_table, decl_index, base.type_id, field)
-            {
-                Some(type_id) => type_id,
-                None => return Ok(ContainerCallOutcome::NotContainer),
-            }
+    let place = super::expressions::lower_local_place_path(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        object,
+    )?;
+    let (base_local, path, container_type) = if let Some(place) = place {
+        place
+    } else {
+        // `.has` and `.len` on a file-scope relation read a loaded copy.
+        let reads = matches!(
+            relation_op(method),
+            Some(crate::control::RelationOp::Has | crate::control::RelationOp::Len)
+        );
+        if reads && names_relation_binding(typed_package, object) {
+            let loaded = lower_expression(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                object,
+            )?;
+            (loaded.local_id, Vec::new(), loaded.type_id)
+        } else {
+            return Ok(ContainerCallOutcome::NotContainer);
         }
     };
-    let Some(container) = type_table.get(container_type) else {
+    let mut peeled_container_type = container_type;
+    while let Some(
+        crate::types::LoweredType::Owned { inner }
+        | crate::types::LoweredType::Borrowed { inner, .. },
+    ) = type_table.get(peeled_container_type)
+    {
+        peeled_container_type = *inner;
+    }
+    let Some(container) = type_table.get(peeled_container_type) else {
         return Ok(ContainerCallOutcome::NotContainer);
     };
     if let (crate::types::LoweredType::Relation { columns }, Some(op)) =
         (container, relation_op(method))
     {
+        let relation_field = match path.as_slice() {
+            [] => None,
+            [crate::LoweredPlaceProj::Field(field)] => Some(field.clone()),
+            _ => return Ok(ContainerCallOutcome::NotContainer),
+        };
         let columns = columns.clone();
         let mut values = Vec::with_capacity(args.len());
         for (arg, column) in args.iter().zip(columns) {
@@ -697,8 +708,8 @@ pub(crate) fn lower_container_method_call(
             values.push(lowered.local_id);
         }
         let kind = LoweredInstrKind::RelationOp {
-            base: base.local_id,
-            field,
+            base: base_local,
+            field: relation_field,
             op,
             values,
         };
@@ -788,8 +799,8 @@ pub(crate) fn lower_container_method_call(
         cursor.push_instr(
             None,
             LoweredInstrKind::ContainerMutate {
-                base: base.local_id,
-                field,
+                base: base_local,
+                path,
                 op,
                 args: lowered_args,
             },
@@ -811,8 +822,8 @@ pub(crate) fn lower_container_method_call(
     cursor.push_instr(
         Some(result_local),
         LoweredInstrKind::ContainerMutate {
-            base: base.local_id,
-            field,
+            base: base_local,
+            path,
             op,
             args: lowered_args,
         },
@@ -846,32 +857,22 @@ pub(crate) fn lower_index_assignment_target(
     index: &AstNode,
     value: &AstNode,
 ) -> Result<LoweredValue, LoweringError> {
-    // The binding's OWN local, not a loaded copy -- a store into a copy would
-    // be observed by nobody. The read path takes the same shortcut.
-    let (base_node, field) = match container {
-        AstNode::FieldAccess { object, field } => (object.as_ref(), Some(field.clone())),
-        other => (other, None),
-    };
-    let Some(base) =
-        super::expressions::direct_local_identifier_value(typed_package, cursor, base_node)
+    let Some((base_local, path, container_type)) = super::expressions::lower_local_place_path(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        container,
+    )?
     else {
         return Err(LoweringError::with_kind(
             LoweringErrorKind::Unsupported,
-            "indexed assignment requires a local container binding",
+            "indexed assignment requires a local container binding or place path",
         ));
-    };
-    // Through a field, the container is the field's type, not the record's.
-    let container_type = match &field {
-        None => base.type_id,
-        Some(field) => {
-            super::containers::field_access_type(type_table, decl_index, base.type_id, field)
-                .ok_or_else(|| {
-                    LoweringError::with_kind(
-                        LoweringErrorKind::InvalidInput,
-                        format!("indexed assignment names unknown field '{field}'"),
-                    )
-                })?
-        }
     };
     let element_type = super::containers::index_access_type(type_table, container_type, index)
         .ok_or_else(|| {
@@ -908,9 +909,68 @@ pub(crate) fn lower_index_assignment_target(
     cursor.push_instr(
         None,
         LoweredInstrKind::StoreIndex {
-            base: base.local_id,
-            field,
+            base: base_local,
+            path,
             index: index_value.local_id,
+            value: lowered_value.local_id,
+        },
+    )?;
+    Ok(lowered_value)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn lower_field_place_assignment(
+    typed_package: &fol_typecheck::TypedPackage,
+    type_table: &crate::LoweredTypeTable,
+    checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    current_identity: &PackageIdentity,
+    decl_index: &WorkspaceDeclIndex,
+    cursor: &mut RoutineCursor<'_>,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    object: &AstNode,
+    field: &str,
+    value: &AstNode,
+) -> Result<LoweredValue, LoweringError> {
+    let Some((base_local, path, record_type)) = super::expressions::lower_local_place_path(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        object,
+    )?
+    else {
+        return Err(LoweringError::with_kind(
+            LoweringErrorKind::Unsupported,
+            format!(
+                "field assignment into '.{field}' requires a local record binding or place path"
+            ),
+        ));
+    };
+    let field_type =
+        super::containers::field_access_type(type_table, decl_index, record_type, field);
+    let lowered_value = lower_expression_expected(
+        typed_package,
+        type_table,
+        checked_type_map,
+        current_identity,
+        decl_index,
+        cursor,
+        source_unit_id,
+        scope_id,
+        field_type,
+        value,
+    )?;
+    cursor.push_instr(
+        None,
+        LoweredInstrKind::StoreField {
+            base: base_local,
+            path,
+            field: field.to_string(),
             value: lowered_value.local_id,
         },
     )?;
@@ -950,8 +1010,6 @@ fn lower_field_assignment_target(
         .get(&resolved_symbol.id)
         .copied()
     else {
-        // Only local record bindings support field assignment for now; a global
-        // record field store would need a distinct lowered lvalue form.
         return Err(LoweringError::with_kind(
             LoweringErrorKind::Unsupported,
             format!(
@@ -965,6 +1023,7 @@ fn lower_field_assignment_target(
         None,
         LoweredInstrKind::StoreField {
             base: local_id,
+            path: Vec::new(),
             field: field.to_string(),
             value: lowered_value.local_id,
         },

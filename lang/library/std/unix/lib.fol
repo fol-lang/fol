@@ -36,11 +36,11 @@ pro[exp] set_nonblock(handle: int, enable: bol): int = {
     return .fd_set_nonblock(handle, enable);
 };
 
-pro[exp] read(handle: int, count: int): vec[int] = {
+pro[exp] read(handle: int, count: int): vec[u8] = {
     return .fd_read(handle, count);
 };
 
-pro[exp] write(handle: int, bytes: vec[int]): int = {
+pro[exp] write(handle: int, bytes: vec[u8]): int = {
     return .fd_write(handle, bytes);
 };
 
@@ -116,7 +116,7 @@ pro[exp] socketpair(kind: int): vec[int] = {
     return .unix_socketpair(kind);
 };
 
-pro[exp] send_fds(sock: int, bytes: vec[int], fds: vec[int]): int = {
+pro[exp] send_fds(sock: int, bytes: vec[u8], fds: vec[int]): int = {
     return .unix_send_fds(sock, bytes, fds);
 };
 
@@ -156,11 +156,11 @@ pro[exp] mmap_sync(map: int): int = {
     return .mmap_sync(map);
 };
 
-pro[exp] mmap_read_bytes(map: int, offset: int, count: int): vec[int] = {
+pro[exp] mmap_read_bytes(map: int, offset: int, count: int): vec[u8] = {
     return .mmap_read_bytes(map, offset, count);
 };
 
-pro[exp] mmap_write_bytes(map: int, offset: int, bytes: vec[int]): int = {
+pro[exp] mmap_write_bytes(map: int, offset: int, bytes: vec[u8]): int = {
     return .mmap_write_bytes(map, offset, bytes);
 };
 
@@ -195,7 +195,7 @@ pro[exp] mmap_blit_alpha(
     y: int,
     w: int,
     h: int,
-    alpha: vec[int],
+    alpha: vec[u8],
     fg_rgb: int,
     bg_rgb: int,
 ): int = {

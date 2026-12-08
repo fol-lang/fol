@@ -22,12 +22,15 @@ pub(crate) fn lower_record_initializer(
     expected_type: Option<LoweredTypeId>,
     fields: &[fol_parser::ast::RecordInitField],
 ) -> Result<LoweredValue, LoweringError> {
-    let Some(type_id) = expected_type else {
+    let Some(mut type_id) = expected_type else {
         return Err(LoweringError::with_kind(
             LoweringErrorKind::Unsupported,
             "record initializer lowering requires an expected record type",
         ));
     };
+    while let Some(crate::LoweredType::Owned { inner }) = type_table.get(type_id) {
+        type_id = *inner;
+    }
     let (construction_type, expected_fields) = match type_table.get(type_id) {
         Some(crate::LoweredType::Record { fields, .. }) => (type_id, fields.clone()),
         // An imported record is constructed the same way, by field name. The
@@ -344,7 +347,12 @@ pub(crate) fn apply_expected_shell_wrap(
         });
     }
     match type_table.get(expected_type) {
-        Some(crate::LoweredType::Owned { inner }) if *inner == value.type_id => {
+        Some(crate::LoweredType::Owned { .. })
+            if !matches!(
+                type_table.get(value.type_id),
+                Some(crate::LoweredType::Owned { .. })
+            ) =>
+        {
             let result_local = cursor.allocate_local(expected_type, None);
             cursor.push_instr(
                 Some(result_local),
@@ -359,14 +367,23 @@ pub(crate) fn apply_expected_shell_wrap(
                 recoverable_error_type: None,
             })
         }
-        Some(crate::LoweredType::Borrowed { inner, mutable }) if *inner == value.type_id => {
+        Some(crate::LoweredType::Borrowed { inner, mutable })
+            if *inner == value.type_id
+                || matches!(
+                    type_table.get(value.type_id),
+                    Some(crate::LoweredType::Borrowed {
+                        inner: actual_inner,
+                        mutable: true,
+                    }) if actual_inner == inner && !*mutable
+                ) =>
+        {
             let result_local = cursor.allocate_local(expected_type, None);
             cursor.push_instr(
                 Some(result_local),
                 LoweredInstrKind::ConstructBorrow {
                     type_id: expected_type,
                     owner: value.local_id,
-                    fields: Vec::new(),
+                    path: Vec::new(),
                     mutable: *mutable,
                 },
             )?;

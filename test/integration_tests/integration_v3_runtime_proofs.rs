@@ -23,13 +23,13 @@ pro[] main(): int = {
     var second: int = .child_spawn_io("cat", args, second_streams);
     assert first > 0 and second > 0 and first != second;
     .file_close(input[0]); .file_close(link[0]); .file_close(link[1]); .file_close(output[1]);
-    var bytes: vec[int] = { 0, 255, 206, 187, 10 };
+    var bytes: vec[u8] = { 0, 255, 206, 187, 10 };
     assert .file_write(input[1], bytes) == 5;
     assert .file_close(input[1]) == 0;
-    var[mut] result: vec[int] = {};
+    var[mut] result: vec[u8] = {};
     var[mut] reading: bol = true;
     loop (reading) {
-        var part: vec[int] = .file_read(output[0], 3);
+        var part: vec[u8] = .file_read(output[0], 3);
         assert .os_error_kind() == 0;
         if (.len(part) == 0) { reading = false; } else {
             each (value in part) { result.push(value); };
@@ -226,8 +226,8 @@ fn built_binary_path(output: &Output) -> std::path::PathBuf {
             if let Some(tail) = plain.split("binary=").nth(1) {
                 return Some(tail.trim().to_string());
             }
-            if plain.contains("binary") {
-                return plain.split_whitespace().last().map(str::to_string);
+            if let Some(after) = plain.split("binary").nth(1) {
+                return after.split_whitespace().next().map(str::to_string);
             }
             None
         })
@@ -1740,5 +1740,294 @@ fn a_declared_type_inside_a_closure_body_is_honoured() {
              };\n",
     );
     assert_successful_stdout(&root, "4\n");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn mutable_borrow_params_and_host_callbacks_compile_and_run() {
+    let root = write_hosted_app(
+        "v3_mut_borrow_params_and_callbacks",
+        "use std: pkg = {\"std\"};\n\
+         typ LuaErr: rec = { code: int, msg: str };\n\
+         typ Vm: rec = { acc: int, log: vec[int] };\n\
+         ali HostCallback: {pro (vm[mut, bor]: Vm, argc: int): int / LuaErr};\n\
+         pro push_both(a[mut, bor]: Vm, b: Vm[mut, bor], delta: int): non = {\n\
+             a.acc = a.acc + delta;\n\
+             b.acc = b.acc + delta * 2;\n\
+             return;\n\
+         };\n\
+         pro forward_mut(vm[mut, bor]: Vm, x: int): int / LuaErr = {\n\
+             if (x < 0) { report { code = 1, msg = \"neg\" }; };\n\
+             vm.acc = vm.acc + x;\n\
+             vm.log.push(x);\n\
+             return vm.acc;\n\
+         };\n\
+         pro host_cb(vm[mut, bor]: Vm, argc: int): int / LuaErr = {\n\
+             if (argc < 0) { report { code = 2, msg = \"bad\" }; };\n\
+             var got: int = forward_mut(vm, argc) || 0;\n\
+             return got;\n\
+         };\n\
+         fun peek_acc(vm[bor]: Vm): int = {\n\
+             return vm.acc;\n\
+         };\n\
+         pro[] main(): int = {\n\
+             var[mut] vm1: Vm = { acc = 10, log = {} };\n\
+             var[mut] vm2: Vm = { acc = 1, log = {} };\n\
+             push_both([mut, bor]vm1, [mut, bor]vm2, 5);\n\
+             var[mut] cbs: vec[HostCallback] = {};\n\
+             cbs.push(host_cb);\n\
+             var cb: HostCallback = cbs[0];\n\
+             var r1: int = cb([mut, bor]vm1, 3) || 0;\n\
+             var r2: int = cb([mut, bor]vm1, 4) || 0;\n\
+             var seen: int = peek_acc([bor]vm1);\n\
+             std::io::echo_int(r1 + r2 + seen + vm2.acc + .len(vm1.log));\n\
+             return 0;\n\
+         };\n",
+    );
+    // vm1: 10 -> 15 -> 18 (r1=18) -> 22 (r2=22, seen=22, log.len=2); vm2: 1 -> 11
+    // sum = 18 + 22 + 22 + 11 + 2 = 75
+    assert_successful_stdout(&root, "75\n");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn pipe_or_report_and_on_error_handler_compile_and_run() {
+    let root = write_hosted_app(
+        "v3_pipe_or_report_and_on_handler",
+        "use std: pkg = {\"std\"};\n\
+         typ InnerErr: rec = { code: int };\n\
+         typ OuterErr: rec = { code: int, tag: int };\n\
+         typ State: rec = { last_code: int };\n\
+         fun might_fail(x: int): int / InnerErr = {\n\
+             if (x < 0) { report { code = 0 - x }; };\n\
+             return x * 2;\n\
+         };\n\
+         fun forward_only(x: int): int / InnerErr = {\n\
+             var y: int = might_fail(x) || report;\n\
+             return y + 1;\n\
+         };\n\
+         fun wrap_err(x: int): int / OuterErr = {\n\
+             var y: int = forward_only(x) || on(err) {\n\
+                 report { code = err.code, tag = 99 };\n\
+             };\n\
+             return y;\n\
+         };\n\
+         pro recover_with_side_effect(s[mut, bor]: State, x: int): int = {\n\
+             var v: int = wrap_err(x) || on(e) {\n\
+                 s.last_code = e.code + e.tag;\n\
+                 7\n\
+             };\n\
+             return v;\n\
+         };\n\
+         pro[] main(): int = {\n\
+             var[mut] s: State = { last_code = 0 };\n\
+             var ok: int = recover_with_side_effect([mut, bor]s, 5);\n\
+             var fb: int = recover_with_side_effect([mut, bor]s, 0 - 3);\n\
+             std::io::echo_int(ok + fb + s.last_code);\n\
+             return 0;\n\
+         };\n",
+    );
+    // ok = 5*2 + 1 = 11; fb = 7, s.last_code = 3 + 99 = 102; total = 11 + 7 + 102 = 120
+    assert_successful_stdout(&root, "120\n");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn single_statement_place_paths_and_non_cloning_reads_compile_and_run() {
+    let root = write_hosted_app(
+        "v3_place_paths_and_non_cloning",
+        "use std: pkg = {\"std\"};\n\
+         typ Inner: rec = { value: int };\n\
+         typ Mid: rec = { inner: Inner };\n\
+         typ Outer: rec = { mid: Mid };\n\
+         typ Table: rec = { metatable: int, items: vec[int], kv: map[str, int] };\n\
+         typ Vm: rec = { tables: vec[Table] };\n\
+         fun (Table[bor])meta(): int = {\n\
+             return self.metatable;\n\
+         };\n\
+         pro (Table[mut, bor])bump_meta(delta: int): non = {\n\
+             self.metatable = self.metatable + delta;\n\
+             return;\n\
+         };\n\
+         pro set_first(t[mut, bor]: Table, v: int): non = {\n\
+             t.items[0] = v;\n\
+             return;\n\
+         };\n\
+         pro[] main(): int = {\n\
+             var[mut] o: Outer = { mid = { inner = { value = 1 } } };\n\
+             o.mid.inner.value = 10;\n\
+             var[mut] big_items: vec[int] = {};\n\
+             var[mut] k: int = 0;\n\
+             while (k < 4000) {\n\
+                 big_items.push(k);\n\
+                 k = k + 1;\n\
+             };\n\
+             var[mut] vm: Vm = { tables = { { metatable = 3, items = [mov]big_items, kv = {} } } };\n\
+             vm.tables[0].metatable = 7;\n\
+             vm.tables[0].items[0] = 20;\n\
+             vm.tables[0].items.push(30);\n\
+             vm.tables[0].kv.insert(\"x\", 5);\n\
+             [mut, bor]vm.tables[0].bump_meta(4);\n\
+             var m: int = [bor]vm.tables[0].meta();\n\
+             set_first([mut, bor]vm.tables[0], 25);\n\
+             var n: int = .len(vm.tables[0].items);\n\
+             var[mut] acc: int = 0;\n\
+             var[mut] i: int = 0;\n\
+             while (i < 20000) {\n\
+                 acc = acc + vm.tables[0].metatable;\n\
+                 i = i + 1;\n\
+             };\n\
+             var kv_val: int = vm.tables[0].kv.get(\"x\")[];\n\
+             var tail_val: int = vm.tables[0].items[4000];\n\
+             std::io::echo_int(o.mid.inner.value + m + vm.tables[0].items[0] + tail_val + n + kv_val + (acc / 20000));\n\
+             return 0;\n\
+         };\n",
+    );
+    // o.mid.inner.value = 10
+    // m = 7 + 4 = 11
+    // vm.tables[0].items[0] = 25
+    // tail_val = 30
+    // n = 4001
+    // kv_val = 5
+    // acc / 20000 = 11
+    // sum = 10 + 11 + 25 + 30 + 4001 + 5 + 11 = 4093
+    assert_successful_stdout(&root, "4093\n");
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn place_path_out_of_bounds_traps_at_runtime() {
+    let root = write_hosted_app(
+        "v3_place_path_oob",
+        "typ Table: rec = { metatable: int };\n\
+         typ Vm: rec = { tables: vec[Table] };\n\
+         pro[] main(): int = {\n\
+             var[mut] vm: Vm = { tables = { { metatable = 1 } } };\n\
+             vm.tables[99].metatable = 2;\n\
+             return 0;\n\
+         };\n",
+    );
+    let build = assert_build_succeeds(&root);
+    let run = run_with_timeout(&built_binary_path(&build), Duration::from_secs(5));
+    assert!(!run.timed_out, "OOB place mutation should trap immediately");
+    assert!(
+        !run.output.status.success(),
+        "expected out-of-bounds place mutation to trap, got status {:?}, stdout: {}, stderr: {}",
+        run.output.status,
+        String::from_utf8_lossy(&run.output.stdout),
+        String::from_utf8_lossy(&run.output.stderr),
+    );
+    std::fs::remove_dir_all(root).ok();
+}
+
+#[test]
+fn payload_ent_sum_types_exhaustive_when_and_switch_dispatch_compile_and_run() {
+    let root = write_hosted_app(
+        "v3_payload_ent_and_switch",
+        "use std: pkg = {\"std\"};\n\
+         typ Value: ent = {\n\
+             con Nil;\n\
+             con Bool: bol;\n\
+             con Int: int;\n\
+             con Float: flt;\n\
+             con Str: str;\n\
+             con Table: int;\n\
+             con List: vec[int];\n\
+         };\n\
+         typ Pair: rec = { left: Expr, right: Expr };\n\
+         typ Expr: ent = {\n\
+             con Add: @Pair;\n\
+             con Lit: int;\n\
+         };\n\
+         typ Chain: ent = {\n\
+             con Link: @Chain;\n\
+             con End;\n\
+         };\n\
+         typ Vm: rec = { stack: vec[Value], acc: int };\n\
+         con OP_ADD: int = 0;\n\
+         con OP_SUB: int = 1;\n\
+         con OP_MUL: int = 2;\n\
+         fun eval_expr(e[bor]: Expr): int = {\n\
+             when(e) {\n\
+                 is(Expr::Lit(n)) { return n; }\n\
+                 is(Expr::Add(p)) { return eval_expr([bor]p.left) + eval_expr([bor]p.right); }\n\
+             };\n\
+         };\n\
+         fun chain_depth(c[bor]: Chain): int = {\n\
+             when(c) {\n\
+                 is(Chain::End) { return 0; }\n\
+                 is(Chain::Link(next)) { return 1 + chain_depth([bor]next); }\n\
+             };\n\
+         };\n\
+         fun describe_score(v[bor]: Value): int = {\n\
+             return when(v) {\n\
+                 is(Value::Nil) { 1 }\n\
+                 is(Value::Bool(b)) { if (b) { 2 } else { 0 } }\n\
+                 is(Value::Int(n)) { n }\n\
+                 is(Value::Float(f)) { .flt_to_int(f) }\n\
+                 is(Value::Str(s)) { .len(s) }\n\
+                 is(Value::Table(id)) { id * 10 }\n\
+                 is(Value::List(xs)) { .len(xs) }\n\
+             };\n\
+         };\n\
+         pro run_ops(vm[mut, bor]: Vm, ops: vec[int]): non = {\n\
+             var[mut] ip: int = 0;\n\
+             while (ip < .len(ops)) {\n\
+                 var op: int = ops[ip];\n\
+                 when(op) {\n\
+                     case(OP_ADD) { vm.acc = vm.acc + 10; }\n\
+                     case(OP_SUB) { vm.acc = vm.acc - 3; }\n\
+                     case(OP_MUL) { vm.acc = vm.acc * 2; }\n\
+                     case(3) { vm.acc = vm.acc + 1; }\n\
+                     case(4) { vm.acc = vm.acc + 2; }\n\
+                     case(5) { vm.acc = vm.acc + 3; }\n\
+                     case(6) { vm.acc = vm.acc + 4; }\n\
+                     case(7) { vm.acc = vm.acc + 5; }\n\
+                     case(8) { vm.acc = vm.acc + 6; }\n\
+                     case(9) { vm.acc = vm.acc + 7; }\n\
+                     case(10) { vm.acc = vm.acc + 8; }\n\
+                     * { vm.acc = vm.acc + 100; }\n\
+                 };\n\
+                 ip = ip + 1;\n\
+             };\n\
+             return;\n\
+         };\n\
+         pro[] main(): int = {\n\
+             var[mut] vm: Vm = {\n\
+                 stack = {\n\
+                     Value::Nil,\n\
+                     Value::Bool(true),\n\
+                     Value::Int(7),\n\
+                     Value::Float(4.9),\n\
+                     Value::Str(\"hello\"),\n\
+                     Value::Table(3),\n\
+                     Value::List({ 1, 2, 3, 4 })\n\
+                 },\n\
+                 acc = 0\n\
+             };\n\
+             var[mut] sum: int = 0;\n\
+             var[mut] i: int = 0;\n\
+             while (i < .len(vm.stack)) {\n\
+                 sum = sum + describe_score([bor]vm.stack[i]);\n\
+                 when([bor]vm.stack[i]) {\n\
+                     is(Value::Str(_)) { vm.acc = vm.acc + 1; }\n\
+                     * {}\n\
+                 };\n\
+                 i = i + 1;\n\
+             };\n\
+             var tree: Expr = Expr::Add({ left = Expr::Lit(12), right = Expr::Add({ left = Expr::Lit(8), right = Expr::Lit(5) }) });\n\
+             var chain: Chain = Chain::Link(Chain::Link(Chain::End));\n\
+             var ops: vec[int] = { 0, 1, 2, 3, 10, 99 };\n\
+             run_ops([mut, bor]vm, [mov]ops);\n\
+             std::io::echo_int(sum + eval_expr([bor]tree) + chain_depth([bor]chain) + vm.acc);\n\
+             return 0;\n\
+         };\n",
+    );
+    // sum = 1 (Nil) + 2 (Bool true) + 7 (Int 7) + 4 (Float 4.9) + 5 (Str "hello") + 30 (Table 3) + 4 (List len 4) = 53
+    // eval_expr(tree) = 12 + 8 + 5 = 25
+    // chain_depth(chain) = 2
+    // vm.acc: starts 0 -> +1 (Str wildcard) = 1 -> OP_ADD (+10)=11 -> OP_SUB (-3)=8 -> OP_MUL (*2)=16 -> case 3 (+1)=17 -> case 10 (+8)=25 -> * (+100)=125
+    // total = 53 + 25 + 2 + 125 = 205
+    assert_successful_stdout(&root, "205\n");
     std::fs::remove_dir_all(root).ok();
 }

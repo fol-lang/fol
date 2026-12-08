@@ -234,6 +234,7 @@ pub(crate) fn type_qualified_identifier_reference(
     resolved: &ResolvedProgram,
     context: TypeContext,
     path: &QualifiedPath,
+    expected_type: Option<crate::CheckedTypeId>,
 ) -> Result<TypedExpr, TypecheckError> {
     let syntax_id = path.syntax_id().ok_or_else(|| {
         TypecheckError::new(
@@ -250,6 +251,102 @@ pub(crate) fn type_qualified_identifier_reference(
         ReferenceKind::QualifiedIdentifier,
         &path.joined(),
     )?;
+    if let Some(symbol_id) = resolved
+        .reference(reference_id)
+        .and_then(|reference| reference.resolved)
+    {
+        let variant_name = path.segments.last().map(String::as_str).unwrap_or("");
+        if resolved.symbol(symbol_id).is_some_and(|symbol| {
+            matches!(
+                symbol.kind,
+                fol_resolver::SymbolKind::Type | fol_resolver::SymbolKind::Alias
+            ) && fol_types::canonical_identifier_key(&symbol.name)
+                != fol_types::canonical_identifier_key(variant_name)
+        }) {
+            let entry_type = typed
+                .typed_symbol(symbol_id)
+                .and_then(|symbol| symbol.declared_type)
+                .ok_or_else(|| {
+                    TypecheckError::new(
+                        TypecheckErrorKind::Internal,
+                        format!(
+                            "entry type in '{}' does not retain a checked type",
+                            path.joined()
+                        ),
+                    )
+                })?;
+            let apparent = super::helpers::apparent_type_id(typed, entry_type)?;
+            let origin = origin_for(resolved, syntax_id);
+            let Some(crate::CheckedType::Entry { variants }) =
+                typed.type_table().get(apparent).cloned()
+            else {
+                let message = format!(
+                    "'{}' does not refer to an entry type variant",
+                    path.joined()
+                );
+                return Err(match origin {
+                    Some(origin) => TypecheckError::with_origin(
+                        TypecheckErrorKind::InvalidInput,
+                        message,
+                        origin,
+                    ),
+                    None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+                });
+            };
+            let Some(payload) = variants.get(variant_name).copied() else {
+                let message = format!(
+                    "entry type '{}' does not expose a variant named '{variant_name}'",
+                    super::helpers::describe_type(typed, entry_type)
+                );
+                return Err(match origin {
+                    Some(origin) => TypecheckError::with_origin(
+                        TypecheckErrorKind::InvalidInput,
+                        message,
+                        origin,
+                    ),
+                    None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+                });
+            };
+            let has_default = typed.entry_layout(apparent).is_none_or(|layout| {
+                layout
+                    .iter()
+                    .find(|v| v.name == variant_name)
+                    .is_none_or(|v| v.has_default)
+            });
+            if payload.is_some() && !has_default {
+                let message = format!(
+                    "entry variant '{variant_name}' of type '{}' requires a payload; construct it as '{}(...)'",
+                    super::helpers::describe_type(typed, entry_type),
+                    path.joined()
+                );
+                return Err(match origin {
+                    Some(origin) => TypecheckError::with_origin(
+                        TypecheckErrorKind::InvalidInput,
+                        message,
+                        origin,
+                    ),
+                    None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+                });
+            }
+            let result_type = if let Some(expected_type) = expected_type {
+                let expected_apparent = super::helpers::apparent_type_id(typed, expected_type)?;
+                if expected_apparent == apparent {
+                    expected_type
+                } else if let Some(payload_type) = payload {
+                    payload_type
+                } else {
+                    entry_type
+                }
+            } else {
+                entry_type
+            };
+            if let Some(typed_reference) = typed.typed_reference_mut(reference_id) {
+                typed_reference.resolved_type = Some(result_type);
+            }
+            typed.record_node_type(syntax_id, context.source_unit_id, result_type)?;
+            return Ok(TypedExpr::value(result_type));
+        }
+    }
     let typed_expr = type_for_reference(
         typed,
         resolved,

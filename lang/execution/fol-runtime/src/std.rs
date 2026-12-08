@@ -21,17 +21,18 @@ pub use crate::aggregate::{
 pub use crate::builtins::{
     abs, acos, asin, atan, atan2, bit_and, bit_not, bit_or, bit_xor, checked_add, checked_div,
     checked_mul, checked_sub, chr_to_int, chr_to_str, clz, cos, ctz, div_int, exp, flt_abs,
-    flt_bits, flt_ceil, flt_copysign, flt_floor, flt_from_bits, flt_is_finite, flt_mul_add,
-    flt_next_after, flt_rem, flt_round, flt_to_int, hypot, int_to_chr, int_to_flt, is_inf, is_nan,
-    len, ln, log10, log2, max, min, mod_int, parse_flt, pop_count, pow, pow_float, rotl, rotr,
-    saturating_add, saturating_mul, saturating_sub, shl, shr, sin, sqrt, tan, wrapping_add,
-    wrapping_mul, wrapping_sub, FolLength,
+    flt_bits, flt_ceil, flt_ceil_f, flt_copysign, flt_floor, flt_floor_f, flt_from_bits,
+    flt_is_finite, flt_mul_add, flt_next_after, flt_rem, flt_round, flt_to_int, flt_trunc_f, hypot,
+    int_to_chr, int_to_flt, is_inf, is_nan, len, ln, log10, log2, max, min, mod_int, parse_flt,
+    pop_count, pow, pow_float, rotl, rotr, saturating_add, saturating_mul, saturating_sub, shl,
+    shr, sin, sqrt, tan, ult, ushr, wrapping_add, wrapping_mul, wrapping_sub, FolLength,
 };
 pub use crate::containers::{
-    clear_map, clear_vec, contains_map, get_map, index_array, index_seq, index_set, index_vec,
-    insert_map, insert_vec, keys_map, lookup_map, pop_vec, push_vec, remove_map, remove_vec,
-    render_array, render_map, render_seq, render_set, render_vec, reserve_vec, slice_seq,
-    slice_vec, sort_vec, store_array, store_vec, swap_vec, truncate_vec, values_map, FolArray,
+    clear_map, clear_vec, contains_map, get_map, index_array, index_array_mut, index_array_ref,
+    index_seq, index_set, index_vec, index_vec_mut, index_vec_ref, insert_map, insert_vec,
+    keys_map, lookup_map, pop_vec, push_vec, remove_map, remove_vec, render_array, render_map,
+    render_seq, render_set, render_vec, reserve_vec, slice_seq, slice_vec, sort_vec, store_array,
+    store_vec, swap_vec, truncate_vec, values_map, FolArray,
 };
 pub use crate::error::{assert_message, assert_that, require};
 pub use crate::memo::{FolMap, FolSeq, FolSet, FolStr, FolVec};
@@ -879,18 +880,9 @@ fn siphash24(key_low: u64, key_high: u64, data: &[u8]) -> u64 {
     v[0] ^ v[1] ^ v[2] ^ v[3]
 }
 
-/// A stable 64-bit hash of a string's bytes. The same input gives the same
-/// number in every run and every build, so it is safe to persist or to shard
-/// on — unlike the hash behind `map[K,V]`, which is randomly keyed per process.
-///
-/// That stability is also the limitation: the key is fixed, so this is NOT
-/// resistant to an attacker who chooses inputs to collide, and it is not a
-/// cryptographic digest. Use `std::hash` for SHA-256 when the hash must resist
-/// an adversary.
-///
-/// The result covers the full 64-bit range and is therefore often negative.
-pub fn hash_bytes(text: FolStr) -> crate::value::FolInt {
-    siphash24(SIPHASH_KEY_LOW, SIPHASH_KEY_HIGH, text.as_str().as_bytes()) as crate::value::FolInt
+/// Stable 64-bit SipHash-2-4 over raw bytes.
+pub fn hash_bytes(bytes: FolVec<u8>) -> crate::value::FolInt {
+    siphash24(SIPHASH_KEY_LOW, SIPHASH_KEY_HIGH, bytes.as_slice()) as crate::value::FolInt
 }
 
 /// The call stack at this point, captured regardless of `RUST_BACKTRACE`.
@@ -1619,19 +1611,6 @@ pub fn arg_program() -> FolStr {
     )
 }
 
-/// Binary file access. `read_file`/`write_file` assume UTF-8, which silently
-/// mangles anything that is not text; these carry bytes verbatim.
-/// Byte values, clamped into `0..=255`. A FOL `vec[int]` can hold anything, so
-/// the out-of-range case has to be decided rather than assumed; it is what
-/// makes a byte vector invalid rather than silently truncated.
-fn byte_payload(bytes: &FolVec<crate::value::FolInt>) -> Option<Vec<u8>> {
-    bytes
-        .as_slice()
-        .iter()
-        .map(|value| u8::try_from(*value).ok())
-        .collect()
-}
-
 fn clone_open_file(handle: crate::value::FolInt) -> std::io::Result<std::fs::File> {
     let entry = crate::unix::fd::fd_table()
         .get(handle)
@@ -1724,10 +1703,7 @@ pub fn file_open(path: FolStr, mode: crate::value::FolInt) -> crate::value::FolI
 
 /// Reads up to count bytes. A short read is not EOF; a positive-sized empty
 /// read is EOF only when os_error_kind is zero. Negative counts/unknown handles fail.
-pub fn file_read(
-    handle: crate::value::FolInt,
-    count: crate::value::FolInt,
-) -> FolVec<crate::value::FolInt> {
+pub fn file_read(handle: crate::value::FolInt, count: crate::value::FolInt) -> FolVec<u8> {
     use std::io::Read;
     if count < 0 {
         note_os_error(&std::io::Error::new(
@@ -1741,12 +1717,10 @@ pub fn file_read(
     };
     let mut buffer = vec![0u8; count as usize];
     match file.read(&mut buffer) {
-        Ok(read) => FolVec::from_items(
-            buffer[..read]
-                .iter()
-                .map(|byte| *byte as crate::value::FolInt)
-                .collect(),
-        ),
+        Ok(read) => {
+            buffer.truncate(read);
+            FolVec::from_items(buffer)
+        }
         Err(error) => {
             note_os_error(&error);
             FolVec::from_items(Vec::new())
@@ -1865,22 +1839,12 @@ pub fn file_poll_read(handles: FolVec<FolInt>, timeout_ms: FolInt) -> FolVec<Fol
 }
 
 /// The bytes written, or -1.
-pub fn file_write(
-    handle: crate::value::FolInt,
-    bytes: FolVec<crate::value::FolInt>,
-) -> crate::value::FolInt {
+pub fn file_write(handle: crate::value::FolInt, bytes: FolVec<u8>) -> crate::value::FolInt {
     use std::io::Write;
-    let Some(payload) = byte_payload(&bytes) else {
-        note_os_error(&std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "invalid byte value",
-        ));
-        return -1;
-    };
     let Some(mut file) = open_file_slot(handle) else {
         return -1;
     };
-    match file.write(&payload) {
+    match file.write(bytes.as_slice()) {
         Ok(written) => written as crate::value::FolInt,
         Err(error) => {
             note_os_error(&error);
@@ -2125,8 +2089,8 @@ pub fn str_width(text: FolStr) -> crate::value::FolInt {
 /// Whether a byte vector decodes as UTF-8. Worth asking before
 /// `str_from_bytes`, which cannot distinguish "invalid" from "empty" in its
 /// return value alone.
-pub fn bytes_valid_utf8(bytes: FolVec<crate::value::FolInt>) -> crate::value::FolBool {
-    byte_payload(&bytes).is_some_and(|payload| std::str::from_utf8(&payload).is_ok())
+pub fn bytes_valid_utf8(bytes: FolVec<u8>) -> crate::value::FolBool {
+    std::str::from_utf8(bytes.as_slice()).is_ok()
 }
 
 /// Unicode normalization forms, for `str_normalize`.
@@ -2178,14 +2142,9 @@ pub fn str_is_normalized(text: FolStr, form: crate::value::FolInt) -> crate::val
 ///
 /// Returns 0 when the vector starts with a byte that can never begin a valid
 /// sequence, which is genuinely invalid rather than merely incomplete.
-pub fn utf8_prefix_len(bytes: FolVec<crate::value::FolInt>) -> crate::value::FolInt {
-    let Some(payload) = byte_payload(&bytes) else {
-        return 0;
-    };
-    match std::str::from_utf8(&payload) {
-        Ok(_) => payload.len() as crate::value::FolInt,
-        // `valid_up_to` is the whole point: it separates "this chunk ends
-        // mid-character" from "these bytes are malformed".
+pub fn utf8_prefix_len(bytes: FolVec<u8>) -> crate::value::FolInt {
+    match std::str::from_utf8(bytes.as_slice()) {
+        Ok(_) => bytes.as_slice().len() as crate::value::FolInt,
         Err(error) => error.valid_up_to() as crate::value::FolInt,
     }
 }
@@ -2202,49 +2161,24 @@ pub fn utf8_prefix_len(bytes: FolVec<crate::value::FolInt>) -> crate::value::Fol
 /// than substituting replacement characters, so a caller never acts on
 /// half-decoded text by accident. Pair it with `bytes_valid_utf8` when empty
 /// input and invalid input have to be told apart.
-pub fn str_from_bytes(bytes: FolVec<crate::value::FolInt>) -> FolStr {
-    let Some(payload) = byte_payload(&bytes) else {
-        return FolStr::new("");
-    };
-    match std::str::from_utf8(&payload) {
+pub fn str_from_bytes(bytes: FolVec<u8>) -> FolStr {
+    match std::str::from_utf8(bytes.as_slice()) {
         Ok(text) => FolStr::new(text),
-        // Not an OS failure, so it does not touch the last-OS-error slot;
-        // `bytes_valid_utf8` is the companion that distinguishes empty from
-        // invalid here.
         Err(_) => FolStr::new(""),
     }
 }
 
-/// Text as its UTF-8 bytes. The inverse of `str_from_bytes`, and what feeds
-/// `write_bytes` or a hash without going through `str_byte` one index at a
-/// time.
-pub fn str_bytes(text: FolStr) -> FolVec<crate::value::FolInt> {
-    FolVec::from_items(
-        text.as_str()
-            .as_bytes()
-            .iter()
-            .map(|byte| *byte as crate::value::FolInt)
-            .collect(),
-    )
+/// Text as its UTF-8 bytes.
+pub fn str_bytes(text: FolStr) -> FolVec<u8> {
+    FolVec::from_items(text.as_str().as_bytes().to_vec())
 }
 
-pub fn read_bytes(path: FolStr) -> FolVec<crate::value::FolInt> {
-    FolVec::from_items(
-        std::fs::read(path.as_str())
-            .unwrap_or_default()
-            .into_iter()
-            .map(|byte| byte as crate::value::FolInt)
-            .collect(),
-    )
+pub fn read_bytes(path: FolStr) -> FolVec<u8> {
+    FolVec::from_items(std::fs::read(path.as_str()).unwrap_or_default())
 }
 
-pub fn write_bytes(path: FolStr, bytes: FolVec<crate::value::FolInt>) -> crate::value::FolInt {
-    let payload: Vec<u8> = bytes
-        .as_slice()
-        .iter()
-        .map(|value| (*value).clamp(0, 255) as u8)
-        .collect();
-    report_unit(std::fs::write(path.as_str(), payload))
+pub fn write_bytes(path: FolStr, bytes: FolVec<u8>) -> crate::value::FolInt {
+    report_unit(std::fs::write(path.as_str(), bytes.as_slice()))
 }
 
 /// One entry name per element. This replaces `dir_list`, which packs everything
@@ -2518,10 +2452,8 @@ fn fill_entropy(buffer: &mut [u8]) -> bool {
     file.read_exact(buffer).is_ok()
 }
 
-/// Random bytes as `vec[int]`, NOT `str`: a `str` is UTF-8 by construction and
-/// random bytes are not valid UTF-8. Faults when entropy is unavailable, because
-/// silently returning zeros would look like working randomness.
-pub fn random_bytes(count: crate::value::FolInt) -> FolVec<crate::value::FolInt> {
+/// Random bytes from OS entropy as `vec[u8]`.
+pub fn random_bytes(count: crate::value::FolInt) -> FolVec<u8> {
     if count <= 0 {
         return FolVec::from_items(Vec::new());
     }
@@ -2529,12 +2461,7 @@ pub fn random_bytes(count: crate::value::FolInt) -> FolVec<crate::value::FolInt>
     if !fill_entropy(&mut buffer) {
         panic!("fol runtime fault: no entropy source available");
     }
-    FolVec::from_items(
-        buffer
-            .into_iter()
-            .map(|byte| byte as crate::value::FolInt)
-            .collect(),
-    )
+    FolVec::from_items(buffer)
 }
 
 /// Uniform in `[low, high)`. Rejection sampling, not modulo: `x % range` is
@@ -3167,12 +3094,7 @@ pub fn tcp_set_nodelay(
 /// poll loop should pair this with a liveness check of its own.
 pub fn tcp_try_read(handle: crate::value::FolInt) -> FolStr {
     let bytes = tcp_try_read_bytes(handle, MAX_SOCKET_CHUNK);
-    let buffer = bytes
-        .as_slice()
-        .iter()
-        .map(|byte| *byte as u8)
-        .collect::<Vec<_>>();
-    FolStr::new(String::from_utf8_lossy(&buffer).into_owned())
+    FolStr::new(String::from_utf8_lossy(bytes.as_slice()).into_owned())
 }
 
 const MAX_SOCKET_CHUNK: FolInt = 65536;
@@ -3184,11 +3106,12 @@ fn bad_socket_transfer() -> std::io::Error {
     )
 }
 
-fn socket_receive_result(buffer: Vec<u8>, result: std::io::Result<usize>) -> FolVec<FolInt> {
+fn socket_receive_result(mut buffer: Vec<u8>, result: std::io::Result<usize>) -> FolVec<u8> {
     match result {
         Ok(count) => {
             clear_os_error();
-            FolVec::from_items(buffer.into_iter().take(count).map(FolInt::from).collect())
+            buffer.truncate(count);
+            FolVec::from_items(buffer)
         }
         Err(error) => {
             note_os_error(&error);
@@ -3210,7 +3133,7 @@ fn socket_send_result(result: std::io::Result<usize>) -> FolInt {
     }
 }
 
-fn read_socket_stream(handle: FolInt, count: FolInt, nonblocking: bool) -> FolVec<FolInt> {
+fn read_socket_stream(handle: FolInt, count: FolInt, nonblocking: bool) -> FolVec<u8> {
     use std::io::Read;
     let owner = crate::unix::fd::fd_table().get(handle);
     let Some(crate::unix::fd::FdResource::TcpStream(stream)) = owner.as_ref().map(|e| &e.resource)
@@ -3258,15 +3181,15 @@ fn try_socket_read(_: &std::net::TcpStream, _: &mut [u8]) -> std::io::Result<usi
     Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
 }
 
-pub fn tcp_read_bytes(handle: FolInt, count: FolInt) -> FolVec<FolInt> {
+pub fn tcp_read_bytes(handle: FolInt, count: FolInt) -> FolVec<u8> {
     read_socket_stream(handle, count, false)
 }
 
-pub fn tcp_try_read_bytes(handle: FolInt, count: FolInt) -> FolVec<FolInt> {
+pub fn tcp_try_read_bytes(handle: FolInt, count: FolInt) -> FolVec<u8> {
     read_socket_stream(handle, count, true)
 }
 
-pub fn tcp_write_bytes(handle: FolInt, bytes: FolVec<FolInt>) -> FolInt {
+pub fn tcp_write_bytes(handle: FolInt, bytes: FolVec<u8>) -> FolInt {
     use std::io::Write;
     let owner = crate::unix::fd::fd_table().get(handle);
     let Some(crate::unix::fd::FdResource::TcpStream(stream)) = owner.as_ref().map(|e| &e.resource)
@@ -3277,10 +3200,7 @@ pub fn tcp_write_bytes(handle: FolInt, bytes: FolVec<FolInt>) -> FolInt {
     if bytes.as_slice().len() > MAX_SOCKET_CHUNK as usize {
         return socket_send_result(Err(bad_socket_transfer()));
     }
-    match byte_payload(&bytes) {
-        Some(payload) => socket_send_result(stream.write(&payload)),
-        None => socket_send_result(Err(bad_socket_transfer())),
-    }
+    socket_send_result(stream.write(bytes.as_slice()))
 }
 
 #[cfg(target_os = "linux")]
@@ -3312,7 +3232,7 @@ fn try_socket_write(_: &std::net::TcpStream, _: &[u8]) -> std::io::Result<usize>
     Err(std::io::Error::from(std::io::ErrorKind::Unsupported))
 }
 
-pub fn tcp_try_write_bytes(handle: FolInt, bytes: FolVec<FolInt>, offset: FolInt) -> FolInt {
+pub fn tcp_try_write_bytes(handle: FolInt, bytes: FolVec<u8>, offset: FolInt) -> FolInt {
     let owner = crate::unix::fd::fd_table().get(handle);
     let Some(crate::unix::fd::FdResource::TcpStream(stream)) = owner.as_ref().map(|e| &e.resource)
     else {
@@ -3321,17 +3241,14 @@ pub fn tcp_try_write_bytes(handle: FolInt, bytes: FolVec<FolInt>, offset: FolInt
     let Ok(offset) = usize::try_from(offset) else {
         return socket_send_result(Err(bad_socket_transfer()));
     };
-    let len = bytes.as_slice().len();
-    if len > MAX_SOCKET_CHUNK as usize || offset > len {
+    let slice = bytes.as_slice();
+    if slice.len() > MAX_SOCKET_CHUNK as usize || offset > slice.len() {
         return socket_send_result(Err(bad_socket_transfer()));
     }
-    let Some(payload) = byte_payload(&bytes) else {
-        return socket_send_result(Err(bad_socket_transfer()));
-    };
-    socket_send_result(try_socket_write(stream, &payload[offset..]))
+    socket_send_result(try_socket_write(stream, &slice[offset..]))
 }
 
-pub fn udp_recv_bytes(handle: FolInt, limit: FolInt) -> FolVec<FolInt> {
+pub fn udp_recv_bytes(handle: FolInt, limit: FolInt) -> FolVec<u8> {
     let owner = crate::unix::fd::fd_table().get(handle);
     let Some(crate::unix::fd::FdResource::UdpSocket(socket)) = owner.as_ref().map(|e| &e.resource)
     else {
@@ -3354,7 +3271,7 @@ pub fn udp_recv_bytes(handle: FolInt, limit: FolInt) -> FolVec<FolInt> {
     socket_receive_result(buffer, result)
 }
 
-pub fn udp_send_bytes(handle: FolInt, address: FolStr, bytes: FolVec<FolInt>) -> FolInt {
+pub fn udp_send_bytes(handle: FolInt, address: FolStr, bytes: FolVec<u8>) -> FolInt {
     let owner = crate::unix::fd::fd_table().get(handle);
     let Some(crate::unix::fd::FdResource::UdpSocket(socket)) = owner.as_ref().map(|e| &e.resource)
     else {
@@ -3363,10 +3280,7 @@ pub fn udp_send_bytes(handle: FolInt, address: FolStr, bytes: FolVec<FolInt>) ->
     if bytes.as_slice().len() > MAX_SOCKET_CHUNK as usize {
         return socket_send_result(Err(bad_socket_transfer()));
     }
-    match byte_payload(&bytes) {
-        Some(payload) => socket_send_result(socket.send_to(&payload, address.as_str())),
-        None => socket_send_result(Err(bad_socket_transfer())),
-    }
+    socket_send_result(socket.send_to(bytes.as_slice(), address.as_str()))
 }
 
 pub fn tcp_peer_addr(handle: crate::value::FolInt) -> FolStr {
@@ -3995,22 +3909,27 @@ mod phase_i_tests {
     #[test]
     fn hash_bytes_is_stable_and_length_sensitive() {
         assert_eq!(
-            hash_bytes(FolStr::new("fol")),
-            hash_bytes(FolStr::new("fol"))
+            hash_bytes(FolVec::from_items(b"fol".to_vec())),
+            hash_bytes(FolVec::from_items(b"fol".to_vec()))
         );
         assert_ne!(
-            hash_bytes(FolStr::new("ab")),
-            hash_bytes(FolStr::new("ab\0"))
+            hash_bytes(FolVec::from_items(b"ab".to_vec())),
+            hash_bytes(FolVec::from_items(b"ab\0".to_vec()))
         );
-        assert_ne!(hash_bytes(FolStr::new("")), hash_bytes(FolStr::new("\0")));
+        assert_ne!(
+            hash_bytes(FolVec::from_items(Vec::new())),
+            hash_bytes(FolVec::from_items(vec![0u8]))
+        );
+        assert_ne!(
+            hash_bytes(FolVec::from_items(vec![0u8, 255, 128])),
+            hash_bytes(FolVec::from_items(vec![0u8, 255, 129]))
+        );
     }
 
-    // One flipped bit should move roughly half the output bits; a hash that
-    // fails this would still be "deterministic" but would cluster badly.
     #[test]
     fn hash_bytes_avalanches_on_a_single_bit_flip() {
-        let base = hash_bytes(FolStr::new("avalanche")) as u64;
-        let flipped = hash_bytes(FolStr::new("avalanchd")) as u64;
+        let base = hash_bytes(FolVec::from_items(b"avalanche".to_vec())) as u64;
+        let flipped = hash_bytes(FolVec::from_items(b"avalanchd".to_vec())) as u64;
         let moved = (base ^ flipped).count_ones();
         assert!(
             (16..=48).contains(&moved),
@@ -4049,7 +3968,7 @@ mod phase_i_tests {
 mod stream_and_text_tests {
     use super::*;
 
-    fn bytes(values: &[i64]) -> FolVec<crate::value::FolInt> {
+    fn bytes(values: &[u8]) -> FolVec<u8> {
         FolVec::from_items(values.to_vec())
     }
 
@@ -4087,23 +4006,18 @@ mod stream_and_text_tests {
 
     #[test]
     fn str_from_bytes_refuses_invalid_rather_than_substituting() {
-        // A lone continuation byte, and a value that is not a byte at all.
         assert_eq!(str_from_bytes(bytes(&[104, 233, 108])).as_str(), "");
-        assert_eq!(str_from_bytes(bytes(&[104, 300])).as_str(), "");
         assert!(!bytes_valid_utf8(bytes(&[104, 233, 108])));
-        assert!(!bytes_valid_utf8(bytes(&[104, 300])));
         assert!(bytes_valid_utf8(bytes(&[104, 105])));
     }
 
-    // The property a chunked reader depends on: splitting anywhere and
-    // decoding the complete prefix each time must reassemble the original.
     #[test]
     fn utf8_prefix_len_makes_every_split_point_lossless() {
         let text = "héllo wörld ünïcode";
         let all = str_bytes(FolStr::new(text));
-        let raw: Vec<i64> = all.as_slice().to_vec();
+        let raw: Vec<u8> = all.as_slice().to_vec();
         for chunk in 1..=raw.len() {
-            let mut carry: Vec<i64> = Vec::new();
+            let mut carry: Vec<u8> = Vec::new();
             let mut rebuilt = String::new();
             for window in raw.chunks(chunk) {
                 carry.extend_from_slice(window);

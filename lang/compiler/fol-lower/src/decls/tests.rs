@@ -776,6 +776,7 @@ fn declaration_lowering_reports_missing_parameter_symbol_matches_explicitly() {
                 signed: true,
             },
             is_borrowable: false,
+            is_mutable_borrow: false,
             is_mutex: false,
             is_variadic: false,
             default: None,

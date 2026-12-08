@@ -110,7 +110,8 @@ Rules:
 - if `expr` fails, evaluate `fallback`
 - `fallback` may:
   - provide a default value
-  - `report`
+  - `report` (bare `|| report` forwards the failed expression's error payload unchanged, or `|| report expr` reports a replacement error)
+  - `on(err) { ... }` (binds the error payload as `err` to wrap/re-report or compute a recovery value)
   - `panic`
 
 Examples:
@@ -118,6 +119,17 @@ Examples:
 ```fol
 fun with_default(path: str): int = {
     return read_code(path) || 0
+};
+
+fun forward_err(path: str): int / str = {
+    var code: int = read_code(path) || report;
+    return code + 1;
+};
+
+fun wrap_err(path: str): int / str = {
+    return read_code(path) || on(err) {
+        report "failed: " + err;
+    };
 };
 
 fun with_context(path: str): int / str = {

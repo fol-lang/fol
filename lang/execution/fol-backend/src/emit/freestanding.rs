@@ -297,6 +297,8 @@ fn portable_operation(kind: &LoweredInstrKind, environment: PortableEnvironment)
         | StoreLocal { .. }
         | StoreField { .. }
         | StoreIndex { .. }
+        | ReadPlace { .. }
+        | LengthOfPlace { .. }
         | Call { .. }
         | LengthOf { .. }
         | SizeOfValue { .. }
@@ -345,6 +347,8 @@ fn portable_operation(kind: &LoweredInstrKind, environment: PortableEnvironment)
                     "bit_not",
                     "shl",
                     "shr",
+                    "ushr",
+                    "ult",
                     "rotl",
                     "rotr",
                     "pop_count",

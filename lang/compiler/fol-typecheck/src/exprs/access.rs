@@ -273,6 +273,24 @@ pub(crate) fn type_field_access(
                     format!("entry receiver does not expose a variant named '{field}'"),
                 ));
             }
+            let payload = variants.get(field).copied().flatten();
+            let has_default = typed.entry_layout(resolved_type).is_none_or(|layout| {
+                layout
+                    .iter()
+                    .find(|v| v.name == field)
+                    .is_none_or(|v| v.has_default)
+            });
+            if payload.is_some() && !has_default {
+                return Err(with_node_origin(
+                    resolved,
+                    object,
+                    TypecheckErrorKind::InvalidInput,
+                    format!(
+                        "entry variant '{field}' requires a payload; construct it as '{}::{field}(...)'",
+                        describe_type(typed, object_type)
+                    ),
+                ));
+            }
             // A bare entry-variant access denotes a value of the entry type
             // itself. It may additionally coerce to its stored payload type
             // when an explicit non-entry expectation asks for it (e.g.

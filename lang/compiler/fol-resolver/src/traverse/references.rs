@@ -90,6 +90,39 @@ pub fn record_function_call_reference(
     Ok(reference_id)
 }
 
+fn resolve_entry_type_prefix(
+    program: &ResolvedProgram,
+    scope_id: ScopeId,
+    path: &QualifiedPath,
+) -> Option<SymbolId> {
+    if path.segments.len() < 2 {
+        return None;
+    }
+    let prefix = &path.segments[..path.segments.len() - 1];
+    if prefix.len() == 1 {
+        resolve_visible_or_imported_symbol_of_kinds(
+            program,
+            scope_id,
+            &prefix[0],
+            &[SymbolKind::Type, SymbolKind::Alias],
+            Some("entry type"),
+            None,
+        )
+        .ok()
+    } else {
+        let prefix_path = QualifiedPath::with_syntax_id(prefix.to_vec(), None);
+        resolve_qualified_symbol(
+            program,
+            scope_id,
+            &prefix_path,
+            &[SymbolKind::Type, SymbolKind::Alias],
+            "entry type",
+            None,
+        )
+        .ok()
+    }
+}
+
 pub fn record_qualified_identifier_reference(
     program: &mut ResolvedProgram,
     source_unit_id: SourceUnitId,
@@ -97,7 +130,7 @@ pub fn record_qualified_identifier_reference(
     path: &QualifiedPath,
     diagnose_unresolved: bool,
 ) -> Result<ReferenceId, ResolverError> {
-    let symbol_id = resolve_qualified_symbol(
+    let symbol_id = match resolve_qualified_symbol(
         program,
         scope_id,
         path,
@@ -108,7 +141,16 @@ pub fn record_qualified_identifier_reference(
         } else {
             None
         },
-    )?;
+    ) {
+        Ok(symbol_id) => symbol_id,
+        Err(error) if error.kind() == crate::ResolverErrorKind::UnresolvedName => {
+            match resolve_entry_type_prefix(program, scope_id, path) {
+                Some(type_symbol) => type_symbol,
+                None => return Err(error),
+            }
+        }
+        Err(error) => return Err(error),
+    };
     let reference_id = program.push_reference(ResolvedReference {
         id: ReferenceId(0),
         kind: ReferenceKind::QualifiedIdentifier,
@@ -129,7 +171,7 @@ pub fn record_qualified_function_call_reference(
     path: &QualifiedPath,
     diagnose_unresolved: bool,
 ) -> Result<ReferenceId, ResolverError> {
-    let symbol_id = resolve_qualified_symbol(
+    let symbol_id = match resolve_qualified_symbol(
         program,
         scope_id,
         path,
@@ -140,7 +182,16 @@ pub fn record_qualified_function_call_reference(
         } else {
             None
         },
-    )?;
+    ) {
+        Ok(symbol_id) => symbol_id,
+        Err(error) if error.kind() == crate::ResolverErrorKind::UnresolvedName => {
+            match resolve_entry_type_prefix(program, scope_id, path) {
+                Some(type_symbol) => type_symbol,
+                None => return Err(error),
+            }
+        }
+        Err(error) => return Err(error),
+    };
     let reference_id = program.push_reference(ResolvedReference {
         id: ReferenceId(0),
         kind: ReferenceKind::QualifiedFunctionCall,

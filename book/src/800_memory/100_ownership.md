@@ -312,14 +312,23 @@ fun (Node)consume(): int = { return self.value; };
 ```
 
 A `fun` may take a shared `[bor]` receiver or move its receiver by value; only a
-`pro` may take a mutable `[mut, bor]` receiver. At the call site the ownership
-operation binds the receiver directly, with no surrounding parentheses:
+`pro` may take a mutable `[mut, bor]` receiver or mutable `[mut, bor]` parameters
+(`pro step(vm[mut, bor]: Vm, argc: int): int / LuaErr` and first-class routine
+values `{pro (vm[mut, bor]: Vm, argc: int): int / LuaErr}`). At the call site the
+ownership operation binds the receiver directly, with no surrounding parentheses:
 
 ```fol
 [bor]node.inspect();
 [mut, bor]node.update();
 [mov]node.consume();
 ```
+
+Place paths rooted in a mutable binding or `[mut, bor]` parameter — such as
+`vm.tables[id].metatable = mt`, `vm.tables[id].items[k] = val`,
+`vm.tables[id].items.push(v)`, `.len(vm.tables[id].items)`, and
+`[mut, bor]vm.tables[id].update()` — operate directly on the place in a single
+statement without cloning intermediate records or containers. Passing two
+`[mut, bor]` arguments rooted in the same binding is rejected for aliasing.
 
 `[op]receiver.method()` groups as `([op]receiver).method()`: the operation
 describes how the receiver crosses the call boundary, not the call's result, and

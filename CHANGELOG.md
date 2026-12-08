@@ -1,5 +1,11 @@
 # Changelog
 
+## [0.3.6] - 2026-12-08
+
+### <!-- 0 -->⛰️  Features
+
+- Add luna runtime and ent sum types
+
 ## [0.3.5] - 2026-12-07
 
 ### <!-- 0 -->⛰️  Features

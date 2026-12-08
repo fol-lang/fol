@@ -60,6 +60,13 @@ pub fn successors(t: &LoweredTerminator) -> Vec<LoweredBlockId> {
             else_block,
             ..
         } => vec![*then_block, *else_block],
+        LoweredTerminator::Switch { cases, default, .. } => {
+            let mut out: Vec<_> = cases.iter().map(|(_, target)| *target).collect();
+            if let Some(default) = default {
+                out.push(*default);
+            }
+            out
+        }
         _ => Vec::new(),
     }
 }
@@ -93,6 +100,15 @@ pub fn uses_defs(
         }
         K::FieldAccess { base, .. } => vec![*base],
         K::IndexAccess { container, index } => vec![*container, *index],
+        K::ReadPlace { base, path } | K::LengthOfPlace { base, path } => {
+            let mut locals = vec![*base];
+            for step in path {
+                if let fol_lower::LoweredPlaceProj::Index(idx) = step {
+                    locals.push(*idx);
+                }
+            }
+            locals
+        }
         K::DropLocal { local } => vec![*local],
         _ => Vec::new(),
     };
@@ -102,6 +118,7 @@ pub fn uses_defs(
 fn terminator_uses(t: &LoweredTerminator) -> Vec<LoweredLocalId> {
     match t {
         LoweredTerminator::Branch { condition, .. } => vec![*condition],
+        LoweredTerminator::Switch { scrutinee, .. } => vec![*scrutinee],
         LoweredTerminator::Return { value }
         | LoweredTerminator::Report { value }
         | LoweredTerminator::Panic { value } => value.iter().copied().collect(),
@@ -231,7 +248,7 @@ fn joins(f: &Facts<'_>) -> Vec<Join> {
         let branches = after.iter().any(|b| {
             matches!(
                 f.r.blocks.get(*b).and_then(|x| x.terminator.as_ref()),
-                Some(LoweredTerminator::Branch { .. })
+                Some(LoweredTerminator::Branch { .. } | LoweredTerminator::Switch { .. })
             )
         });
         if !branches || region.iter().any(|b| f.in_loops.contains(b)) {

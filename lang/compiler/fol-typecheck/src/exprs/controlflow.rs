@@ -69,6 +69,11 @@ pub(crate) fn type_when(
     let mut case_types = Vec::new();
     let entry_flow = typed.ownership_flow_state();
     let mut branch_flows = Vec::new();
+    let mut covered_entry_variants = std::collections::BTreeSet::new();
+    let selector_entry_variants = match typed.type_table().get(selector_apparent) {
+        Some(crate::CheckedType::Entry { variants }) => Some(variants.clone()),
+        _ => None,
+    };
 
     for case in cases {
         match case {
@@ -157,20 +162,85 @@ pub(crate) fn type_when(
                 typed.restore_ownership_flow(&body_entry_flow);
                 case_types.push(body_type);
             }
-            WhenCase::Case { condition, body }
-            | WhenCase::Is {
-                value: condition,
-                body,
-            } => {
+            WhenCase::Is { value, body } => {
+                if let Some((variant_name, body_type)) = try_type_entry_is_case(
+                    typed,
+                    resolved,
+                    context,
+                    selector_type,
+                    selector_apparent,
+                    selector_entry_variants.as_ref(),
+                    value,
+                    body,
+                    &mut branch_flows,
+                )? {
+                    covered_entry_variants.insert(variant_name);
+                    case_types.push(body_type);
+                    continue;
+                }
+                let selector_value_type =
+                    super::bindings::owned_or_borrowed_inner(typed, selector_type);
+                let condition_raw = type_node_with_expectation(
+                    typed,
+                    resolved,
+                    context,
+                    value,
+                    Some(selector_value_type),
+                )?;
+                let condition_expr = plain_value_expr(
+                    typed,
+                    context,
+                    condition_raw,
+                    node_origin(resolved, value),
+                    "when condition",
+                )?;
+                let condition_type =
+                    condition_expr.required_value("when condition does not have a type")?;
+                ensure_assignable(
+                    typed,
+                    selector_value_type,
+                    condition_type,
+                    "when condition".to_string(),
+                    node_origin(resolved, value),
+                )?;
+                let condition_apparent = apparent_type_id(typed, condition_type)?;
+                if selector_apparent != condition_apparent
+                    || !is_equality_type(typed, selector_apparent)
+                {
+                    let error = invalid_binary_operator_error(
+                        typed,
+                        &BinaryOperator::Eq,
+                        selector_value_type,
+                        condition_type,
+                    );
+                    return Err(node_origin(resolved, value)
+                        .map_or(error.clone(), |origin| error.with_fallback_origin(origin)));
+                }
+                if selector_entry_variants.is_some() {
+                    if let Some(variant) = entry_variant_name_from_expr(value) {
+                        covered_entry_variants.insert(variant);
+                    }
+                }
+                let body_entry_flow = typed.ownership_flow_state();
+                let body_type = type_inline_body(typed, resolved, context, body, true)?;
+                if !body_type.is_never(typed) {
+                    branch_flows.push(typed.ownership_flow_state());
+                }
+                typed.restore_ownership_flow(&body_entry_flow);
+                case_types.push(body_type);
+            }
+            WhenCase::Case { condition, body } => {
                 // The scrutinee is what the arm is compared against, so it is
                 // also what the arm expects. An entry variant read needs that
                 // expectation to narrow to the value it stands for.
+                let selector_value_type =
+                    super::bindings::owned_or_borrowed_inner(typed, selector_type);
                 let condition_raw = type_node_with_expectation(
                     typed,
                     resolved,
                     context,
                     condition,
-                    Some(selector_type),
+                    Some(selector_value_type),
                 )?;
                 let condition_expr = plain_value_expr(
                     typed,
@@ -183,7 +253,7 @@ pub(crate) fn type_when(
                     condition_expr.required_value("when condition does not have a type")?;
                 ensure_assignable(
                     typed,
-                    selector_type,
+                    selector_value_type,
                     condition_type,
                     "when condition".to_string(),
                     node_origin(resolved, condition),
@@ -195,11 +265,16 @@ pub(crate) fn type_when(
                     let error = invalid_binary_operator_error(
                         typed,
                         &BinaryOperator::Eq,
-                        selector_type,
+                        selector_value_type,
                         condition_type,
                     );
                     return Err(node_origin(resolved, condition)
                         .map_or(error.clone(), |origin| error.with_fallback_origin(origin)));
+                }
+                if selector_entry_variants.is_some() {
+                    if let Some(variant) = entry_variant_name_from_expr(condition) {
+                        covered_entry_variants.insert(variant);
+                    }
                 }
                 let body_entry_flow = typed.ownership_flow_state();
                 let body_type = type_inline_body(typed, resolved, context, body, true)?;
@@ -219,32 +294,63 @@ pub(crate) fn type_when(
         }
     }
 
-    let Some(default) = default else {
+    let default_expr = if let Some(default) = default {
+        let default_expr = type_inline_body(typed, resolved, context, default, true)?;
+        if !default_expr.is_never(typed) {
+            branch_flows.push(typed.ownership_flow_state());
+        }
+        Some(default_expr)
+    } else if let Some(variants) = &selector_entry_variants {
+        let ordered_names: Vec<String> = if let Some(layout) = typed.entry_layout(selector_apparent)
+        {
+            layout.iter().map(|variant| variant.name.clone()).collect()
+        } else {
+            variants.keys().cloned().collect()
+        };
+        let missing: Vec<&str> = ordered_names
+            .iter()
+            .filter(|name| !covered_entry_variants.contains(*name))
+            .map(String::as_str)
+            .collect();
+        if !missing.is_empty() {
+            let message = format!(
+                "non-exhaustive when over entry '{}': missing {} (add arms or a '*' default branch)",
+                super::helpers::describe_type(typed, selector_type),
+                missing.join(", ")
+            );
+            return Err(with_node_origin(
+                resolved,
+                expr,
+                TypecheckErrorKind::InvalidInput,
+                message,
+            ));
+        }
+        None
+    } else {
         return Err(unsupported_node_surface(
             resolved,
             expr,
             "when expressions require a default branch",
         ));
     };
-    let default_expr = type_inline_body(typed, resolved, context, default, true)?;
-    if !default_expr.is_never(typed) {
-        branch_flows.push(typed.ownership_flow_state());
-    }
+
     typed.merge_ownership_flows(&entry_flow, &branch_flows);
-    let Some(expected) = default_expr.value_type else {
-        return Ok(TypedExpr::none());
+    let mut all_branches: Vec<&TypedExpr> = case_types.iter().collect();
+    if let Some(default_expr) = default_expr.as_ref() {
+        all_branches.push(default_expr);
+    }
+    let expected = if let Some(default_expr) = default_expr.as_ref() {
+        default_expr.value_type
+    } else {
+        all_branches
+            .iter()
+            .find_map(|branch| branch.value_type.filter(|_| !branch.is_never(typed)))
+            .or_else(|| all_branches.iter().find_map(|branch| branch.value_type))
     };
 
-    for case_type in &case_types {
-        let Some(actual) = case_type.value_type else {
-            return Ok(TypedExpr::none());
-        };
-        ensure_assignable(typed, expected, actual, "when branch".to_string(), None)?;
-    }
-    let branch_effects = case_types
+    let branch_effects = all_branches
         .iter()
-        .map(|case| case.recoverable_effect)
-        .chain(std::iter::once(default_expr.recoverable_effect))
+        .map(|branch| branch.recoverable_effect)
         .chain(std::iter::once(selector_expr.recoverable_effect))
         .collect::<Vec<_>>();
     let merged = merge_recoverable_effects(
@@ -253,7 +359,317 @@ pub(crate) fn type_when(
         "when expression",
         branch_effects,
     )?;
+
+    let Some(expected) = expected else {
+        return Ok(TypedExpr::none().with_optional_effect(merged));
+    };
+
+    for branch in &all_branches {
+        let Some(actual) = branch.value_type else {
+            return Ok(TypedExpr::none().with_optional_effect(merged));
+        };
+        ensure_assignable(typed, expected, actual, "when branch".to_string(), None)?;
+    }
     Ok(TypedExpr::value(expected).with_optional_effect(merged))
+}
+
+fn entry_variant_name_from_expr(node: &AstNode) -> Option<String> {
+    match super::helpers::strip_comments(node) {
+        AstNode::FieldAccess { field, .. } => Some(field.clone()),
+        AstNode::QualifiedIdentifier { path } => path.segments.last().cloned(),
+        _ => None,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_type_entry_is_case(
+    typed: &mut TypedProgram,
+    resolved: &ResolvedProgram,
+    context: TypeContext,
+    selector_type: crate::CheckedTypeId,
+    selector_apparent: crate::CheckedTypeId,
+    selector_entry_variants: Option<
+        &std::collections::BTreeMap<String, Option<crate::CheckedTypeId>>,
+    >,
+    value: &AstNode,
+    body: &[AstNode],
+    branch_flows: &mut Vec<crate::model::OwnershipFlowState>,
+) -> Result<Option<(String, TypedExpr)>, TypecheckError> {
+    match super::helpers::strip_comments(value) {
+        AstNode::QualifiedFunctionCall { path, args } => {
+            let Some(syntax_id) = path.syntax_id() else {
+                return Ok(None);
+            };
+            let Some(reference_id) = resolved
+                .reference_at(
+                    syntax_id,
+                    fol_resolver::ReferenceKind::QualifiedFunctionCall,
+                )
+                .map(|r| r.id)
+            else {
+                return Ok(None);
+            };
+            let Some(symbol_id) = resolved
+                .reference(reference_id)
+                .and_then(|reference| reference.resolved)
+            else {
+                return Ok(None);
+            };
+            if !resolved
+                .symbol(symbol_id)
+                .is_some_and(|symbol| matches!(symbol.kind, SymbolKind::Type | SymbolKind::Alias))
+            {
+                return Ok(None);
+            }
+            let origin = super::helpers::origin_for(resolved, syntax_id);
+            let Some(variants) = selector_entry_variants else {
+                let message = format!(
+                    "entry pattern '{}' requires an entry scrutinee, got '{}'",
+                    path.joined(),
+                    super::helpers::describe_type(typed, selector_type)
+                );
+                return Err(match origin {
+                    Some(origin) => TypecheckError::with_origin(
+                        TypecheckErrorKind::InvalidInput,
+                        message,
+                        origin,
+                    ),
+                    None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+                });
+            };
+            let entry_type = typed
+                .typed_symbol(symbol_id)
+                .and_then(|symbol| symbol.declared_type)
+                .ok_or_else(|| {
+                    TypecheckError::new(
+                        TypecheckErrorKind::Internal,
+                        format!("entry pattern '{}' lost its checked type", path.joined()),
+                    )
+                })?;
+            let entry_apparent = apparent_type_id(typed, entry_type)?;
+            if entry_apparent != selector_apparent {
+                let message = format!(
+                    "entry pattern '{}' matches '{}', not scrutinee type '{}'",
+                    path.joined(),
+                    super::helpers::describe_type(typed, entry_type),
+                    super::helpers::describe_type(typed, selector_type)
+                );
+                return Err(match origin {
+                    Some(origin) => TypecheckError::with_origin(
+                        TypecheckErrorKind::IncompatibleType,
+                        message,
+                        origin,
+                    ),
+                    None => TypecheckError::new(TypecheckErrorKind::IncompatibleType, message),
+                });
+            }
+            let variant_name = path.segments.last().map(String::as_str).unwrap_or("");
+            let Some(payload_opt) = variants.get(variant_name).copied() else {
+                let message = format!(
+                    "entry type '{}' does not expose a variant named '{variant_name}'",
+                    super::helpers::describe_type(typed, entry_type)
+                );
+                return Err(match origin {
+                    Some(origin) => TypecheckError::with_origin(
+                        TypecheckErrorKind::InvalidInput,
+                        message,
+                        origin,
+                    ),
+                    None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+                });
+            };
+            let Some(payload_type) = payload_opt else {
+                let message = format!(
+                    "unit entry variant '{variant_name}' of type '{}' has no payload to bind; write 'is({})'",
+                    super::helpers::describe_type(typed, entry_type),
+                    path.joined()
+                );
+                return Err(match origin {
+                    Some(origin) => TypecheckError::with_origin(
+                        TypecheckErrorKind::InvalidInput,
+                        message,
+                        origin,
+                    ),
+                    None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+                });
+            };
+            if args.len() != 1 {
+                let message = format!(
+                    "entry variant pattern '{}(...)' expects 1 binding or '_', got {}",
+                    path.joined(),
+                    args.len()
+                );
+                return Err(match origin {
+                    Some(origin) => TypecheckError::with_origin(
+                        TypecheckErrorKind::InvalidInput,
+                        message,
+                        origin,
+                    ),
+                    None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+                });
+            }
+            let arm_scope = match &args[0] {
+                AstNode::Identifier {
+                    name,
+                    syntax_id: Some(binding_syntax_id),
+                } if name != "_" => {
+                    let scope = resolved
+                        .scope_for_syntax(*binding_syntax_id)
+                        .ok_or_else(|| {
+                            TypecheckError::new(
+                                TypecheckErrorKind::Internal,
+                                "entry pattern arm lost its resolver scope",
+                            )
+                        })?;
+                    let symbol = decls::find_symbol_id_in_scope(
+                        resolved,
+                        context.source_unit_id,
+                        scope,
+                        &[SymbolKind::ValueBinding],
+                        name,
+                    )?;
+                    decls::record_symbol_type(typed, symbol, payload_type)?;
+                    scope
+                }
+                AstNode::Wildcard { .. } => resolved
+                    .scope_for_syntax(syntax_id)
+                    .unwrap_or(context.scope_id),
+                AstNode::Identifier { name, .. } if name == "_" => resolved
+                    .scope_for_syntax(syntax_id)
+                    .unwrap_or(context.scope_id),
+                _ => {
+                    let message = format!(
+                        "entry variant pattern '{}(...)' expects a binding name or '_'",
+                        path.joined()
+                    );
+                    return Err(match node_origin(resolved, &args[0]).or(origin) {
+                        Some(origin) => TypecheckError::with_origin(
+                            TypecheckErrorKind::InvalidInput,
+                            message,
+                            origin,
+                        ),
+                        None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+                    });
+                }
+            };
+            if let Some(typed_reference) = typed.typed_reference_mut(reference_id) {
+                typed_reference.resolved_type = Some(entry_type);
+            }
+            typed.record_node_type(syntax_id, context.source_unit_id, entry_type)?;
+            let body_context = TypeContext {
+                scope_id: arm_scope,
+                ..context
+            };
+            let body_entry_flow = typed.ownership_flow_state();
+            let body_type = type_body_transferring_value(typed, resolved, body_context, body)?;
+            if !body_type.is_never(typed) {
+                branch_flows.push(typed.ownership_flow_state());
+            }
+            typed.restore_ownership_flow(&body_entry_flow);
+            Ok(Some((variant_name.to_string(), body_type)))
+        }
+        AstNode::QualifiedIdentifier { path } => {
+            let Some(syntax_id) = path.syntax_id() else {
+                return Ok(None);
+            };
+            let Some(reference_id) = resolved
+                .reference_at(syntax_id, fol_resolver::ReferenceKind::QualifiedIdentifier)
+                .map(|r| r.id)
+            else {
+                return Ok(None);
+            };
+            let Some(symbol_id) = resolved
+                .reference(reference_id)
+                .and_then(|reference| reference.resolved)
+            else {
+                return Ok(None);
+            };
+            if !resolved
+                .symbol(symbol_id)
+                .is_some_and(|symbol| matches!(symbol.kind, SymbolKind::Type | SymbolKind::Alias))
+            {
+                return Ok(None);
+            }
+            let origin = super::helpers::origin_for(resolved, syntax_id);
+            let Some(variants) = selector_entry_variants else {
+                return Ok(None);
+            };
+            let entry_type = typed
+                .typed_symbol(symbol_id)
+                .and_then(|symbol| symbol.declared_type)
+                .ok_or_else(|| {
+                    TypecheckError::new(
+                        TypecheckErrorKind::Internal,
+                        format!("entry pattern '{}' lost its checked type", path.joined()),
+                    )
+                })?;
+            let entry_apparent = apparent_type_id(typed, entry_type)?;
+            if entry_apparent != selector_apparent {
+                let message = format!(
+                    "entry pattern '{}' matches '{}', not scrutinee type '{}'",
+                    path.joined(),
+                    super::helpers::describe_type(typed, entry_type),
+                    super::helpers::describe_type(typed, selector_type)
+                );
+                return Err(match origin {
+                    Some(origin) => TypecheckError::with_origin(
+                        TypecheckErrorKind::IncompatibleType,
+                        message,
+                        origin,
+                    ),
+                    None => TypecheckError::new(TypecheckErrorKind::IncompatibleType, message),
+                });
+            }
+            let variant_name = path.segments.last().map(String::as_str).unwrap_or("");
+            let Some(payload_opt) = variants.get(variant_name).copied() else {
+                let message = format!(
+                    "entry type '{}' does not expose a variant named '{variant_name}'",
+                    super::helpers::describe_type(typed, entry_type)
+                );
+                return Err(match origin {
+                    Some(origin) => TypecheckError::with_origin(
+                        TypecheckErrorKind::InvalidInput,
+                        message,
+                        origin,
+                    ),
+                    None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+                });
+            };
+            let has_default = typed.entry_layout(entry_apparent).is_none_or(|layout| {
+                layout
+                    .iter()
+                    .find(|v| v.name == variant_name)
+                    .is_none_or(|v| v.has_default)
+            });
+            if payload_opt.is_some() && !has_default {
+                let message = format!(
+                    "entry variant '{variant_name}' carries a payload; match it as 'is({}(x))' or 'is({}(_))'",
+                    path.joined(),
+                    path.joined()
+                );
+                return Err(match origin {
+                    Some(origin) => TypecheckError::with_origin(
+                        TypecheckErrorKind::InvalidInput,
+                        message,
+                        origin,
+                    ),
+                    None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+                });
+            }
+            if let Some(typed_reference) = typed.typed_reference_mut(reference_id) {
+                typed_reference.resolved_type = Some(entry_type);
+            }
+            typed.record_node_type(syntax_id, context.source_unit_id, entry_type)?;
+            let body_entry_flow = typed.ownership_flow_state();
+            let body_type = type_inline_body(typed, resolved, context, body, true)?;
+            if !body_type.is_never(typed) {
+                branch_flows.push(typed.ownership_flow_state());
+            }
+            typed.restore_ownership_flow(&body_entry_flow);
+            Ok(Some((variant_name.to_string(), body_type)))
+        }
+        _ => Ok(None),
+    }
 }
 
 pub(crate) fn type_loop(

@@ -57,8 +57,8 @@ fn emitted_rust_sources(root: &Path) -> BTreeMap<String, Vec<u8>> {
     let crate_root = stdout
         .lines()
         .find_map(|line| {
-            line.trim()
-                .strip_prefix("emitted-rust")
+            line.split("emitted-rust")
+                .nth(1)
                 .map(|rest| PathBuf::from(rest.trim()))
         })
         .expect("a kept build should report its emitted crate");

@@ -173,6 +173,8 @@ pub struct EntryVariantLayout {
     /// The C boundary needs the difference: a positional tag is fine inside
     /// FOL and cannot be promised to anyone holding a stored value.
     pub explicit: bool,
+    /// Whether the variant declaration provided a constant `= value` default.
+    pub has_default: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

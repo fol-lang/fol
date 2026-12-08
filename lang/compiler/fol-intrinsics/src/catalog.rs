@@ -2710,6 +2710,31 @@ const INTRINSICS: &[IntrinsicEntry] = &[
         IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
         IntrinsicLoweringMode::RuntimeHook, "configure the parent-death signal for this process",
     ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(353), "flt_floor_f", &[], IntrinsicCategory::Arithmetic,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "floor a float to a float preserving -0.0, inf, and NaN",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(354), "flt_ceil_f", &[], IntrinsicCategory::Arithmetic,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "ceil a float to a float preserving -0.0, inf, and NaN",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(355), "flt_trunc_f", &[], IntrinsicCategory::Arithmetic,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(1),
+        IntrinsicLoweringMode::RuntimeHook, "truncate a float toward zero as a float",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(356), "ushr", &[], IntrinsicCategory::Bitwise,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "logical (unsigned) right shift on 64-bit integer bits",
+    ),
+    IntrinsicEntry::new(
+        IntrinsicId::new(357), "ult", &[], IntrinsicCategory::Comparison,
+        IntrinsicSurface::DotRootCall, IntrinsicArity::Exactly(2),
+        IntrinsicLoweringMode::RuntimeHook, "unsigned less-than comparison on 64-bit integer bits",
+    ),
 ];
 
 pub fn is_browser_device(entry: &IntrinsicEntry) -> bool {
@@ -2784,7 +2809,7 @@ pub fn backend_role_for_intrinsic(id: IntrinsicId) -> Option<IntrinsicBackendRol
         // 235 = widen: it goes through the hook dispatch but emits an inline
         // cast, because its target width comes from the destination local and
         // no runtime function could know it.
-        8 | 11 | 23 | 24 | 30 | 36..=46 | 49..=54 | 57..=197 | 200..=243 | 261..=352 => {
+        8 | 11 | 23 | 24 | 30 | 36..=46 | 49..=54 | 57..=197 | 200..=243 | 261..=357 => {
             Some(IntrinsicBackendRole::RuntimeHook)
         }
         13 => Some(IntrinsicBackendRole::ControlEffect),

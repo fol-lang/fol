@@ -199,7 +199,7 @@ impl AstParser {
                 ));
             }
 
-            let (default_options, variant_tag) = if let Some((keyword, options)) =
+            let (default_options, variant_tag, is_constructor) = if let Some((keyword, options)) =
                 self.lookahead_binding_alternative(tokens)
             {
                 match keyword {
@@ -208,7 +208,7 @@ impl AstParser {
                         self.skip_ignorable(tokens)?;
                         let _ = tokens.bump();
                         self.skip_ignorable(tokens)?;
-                        (options, None)
+                        (options, None, keyword == "con")
                     }
                     _ => {
                         return Err(ParseError::from_token(
@@ -221,24 +221,27 @@ impl AstParser {
                 match token.key() {
                     KEYWORD::Keyword(BUILDIN::Var) => {
                         let _ = tokens.bump();
-                        self.parse_entry_variant_options(
+                        let (options, tag) = self.parse_entry_variant_options(
                             tokens,
                             vec![VarOption::Mutable, VarOption::Normal],
-                        )?
+                        )?;
+                        (options, tag, false)
                     }
                     KEYWORD::Keyword(BUILDIN::Lab) => {
                         let _ = tokens.bump();
-                        self.parse_entry_variant_options(
+                        let (options, tag) = self.parse_entry_variant_options(
                             tokens,
                             vec![VarOption::Immutable, VarOption::Normal],
-                        )?
+                        )?;
+                        (options, tag, false)
                     }
                     KEYWORD::Keyword(BUILDIN::Con) => {
                         let _ = tokens.bump();
-                        self.parse_entry_variant_options(
+                        let (options, tag) = self.parse_entry_variant_options(
                             tokens,
                             vec![VarOption::Immutable, VarOption::Normal],
-                        )?
+                        )?;
+                        (options, tag, true)
                     }
                     _ => {
                         return Err(ParseError::from_token(
@@ -352,6 +355,7 @@ impl AstParser {
                         options: default_options.clone(),
                         tag: variant_tag,
                         fields: fields.clone(),
+                        is_constructor,
                     },
                 );
             }

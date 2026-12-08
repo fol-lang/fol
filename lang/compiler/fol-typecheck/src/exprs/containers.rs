@@ -10,7 +10,7 @@ use fol_resolver::ResolvedProgram;
 
 use super::helpers::{
     apparent_type_id, find_symbol_in_scope_chain, node_origin, resolve_container_method_receiver,
-    strip_comments, ContainerFamily,
+    ContainerFamily,
 };
 use super::{plain_value_expr, type_node_with_expectation, TypeContext, TypedExpr};
 use crate::errors::{TypecheckError, TypecheckErrorKind};
@@ -147,40 +147,26 @@ fn receiver_container_type(
     context: TypeContext,
     receiver: &AstNode,
 ) -> Option<crate::CheckedTypeId> {
-    let (binding_name, field) = match strip_comments(receiver) {
-        AstNode::Identifier { name, .. } => (name.clone(), None),
-        AstNode::QualifiedIdentifier { path } => (path.joined(), None),
-        AstNode::FieldAccess { object, field } => match strip_comments(object) {
-            AstNode::Identifier { name, .. } => (name.clone(), Some(field.clone())),
-            AstNode::QualifiedIdentifier { path } => (path.joined(), Some(field.clone())),
-            _ => return None,
-        },
-        _ => return None,
-    };
-    let declared = [SymbolKind::ValueBinding, SymbolKind::Parameter]
-        .into_iter()
-        .find_map(|kind| {
-            find_symbol_in_scope_chain(
-                resolved,
-                context.source_unit_id,
-                context.scope_id,
-                &binding_name,
-                kind,
-            )
-        })
-        .and_then(|symbol| typed.typed_symbol(symbol))
-        .and_then(|symbol| symbol.declared_type);
-    let binding_type = declared.and_then(|type_id| apparent_type_id(typed, type_id).ok())?;
-    match field {
-        None => Some(binding_type),
-        Some(field) => {
-            let Some(CheckedType::Record { fields }) = typed.type_table().get(binding_type) else {
-                return None;
-            };
-            let field_type = fields.get(&field).copied()?;
-            apparent_type_id(typed, field_type).ok()
-        }
-    }
+    let (binding_name, steps) = super::helpers::unwind_place_path(receiver)?;
+    let declared = [
+        SymbolKind::Capture,
+        SymbolKind::ValueBinding,
+        SymbolKind::Parameter,
+    ]
+    .into_iter()
+    .find_map(|kind| {
+        find_symbol_in_scope_chain(
+            resolved,
+            context.source_unit_id,
+            context.scope_id,
+            &binding_name,
+            kind,
+        )
+    })
+    .and_then(|symbol| typed.typed_symbol(symbol))
+    .and_then(|symbol| symbol.declared_type)?;
+    super::helpers::walk_place_path_type(typed, &binding_name, declared, &steps, "container method")
+        .ok()
 }
 
 /// Whether a method receiver names a binding declared at file scope.
@@ -189,19 +175,14 @@ fn receiver_is_file_scope(
     context: TypeContext,
     receiver: &AstNode,
 ) -> bool {
-    let name = match strip_comments(receiver) {
-        AstNode::Identifier { name, .. } => name,
-        AstNode::FieldAccess { object, .. } => match strip_comments(object) {
-            AstNode::Identifier { name, .. } => name,
-            _ => return false,
-        },
-        _ => return false,
+    let Some((name, _)) = super::helpers::unwind_place_path(receiver) else {
+        return false;
     };
     find_symbol_in_scope_chain(
         resolved,
         context.source_unit_id,
         context.scope_id,
-        name,
+        &name,
         SymbolKind::ValueBinding,
     )
     .and_then(|symbol| resolved.symbol(symbol))
@@ -237,6 +218,36 @@ fn type_relation_method_call(
         method,
         reads_only(method),
     )?;
+    if let Some((_, steps)) = super::helpers::unwind_place_path(object) {
+        let int_type = typed.builtin_types().int;
+        for step in steps {
+            if let super::helpers::PlaceStep::Index(index_node) = step {
+                let idx_raw = type_node_with_expectation(
+                    typed,
+                    resolved,
+                    context,
+                    index_node,
+                    Some(int_type),
+                )?;
+                let idx_expr = plain_value_expr(
+                    typed,
+                    context,
+                    idx_raw,
+                    node_origin(resolved, index_node),
+                    format!("'.{method}' receiver index"),
+                )?;
+                let idx_actual =
+                    idx_expr.required_value("container path index does not have a type")?;
+                super::helpers::ensure_assignable(
+                    typed,
+                    int_type,
+                    apparent_type_id(typed, idx_actual)?,
+                    format!("'.{method}' receiver index"),
+                    node_origin(resolved, index_node),
+                )?;
+            }
+        }
+    }
     let ContainerFamily::Relation { columns } = receiver.family else {
         return Err(TypecheckError::new(
             TypecheckErrorKind::Internal,
@@ -344,6 +355,36 @@ pub(crate) fn type_container_method_call(
         method,
         reads_only(method),
     )?;
+    if let Some((_, steps)) = super::helpers::unwind_place_path(object) {
+        let int_type = typed.builtin_types().int;
+        for step in steps {
+            if let super::helpers::PlaceStep::Index(index_node) = step {
+                let idx_raw = type_node_with_expectation(
+                    typed,
+                    resolved,
+                    context,
+                    index_node,
+                    Some(int_type),
+                )?;
+                let idx_expr = plain_value_expr(
+                    typed,
+                    context,
+                    idx_raw,
+                    node_origin(resolved, index_node),
+                    format!("'.{method}' receiver index"),
+                )?;
+                let idx_actual =
+                    idx_expr.required_value("container path index does not have a type")?;
+                super::helpers::ensure_assignable(
+                    typed,
+                    int_type,
+                    apparent_type_id(typed, idx_actual)?,
+                    format!("'.{method}' receiver index"),
+                    node_origin(resolved, index_node),
+                )?;
+            }
+        }
+    }
     // The receiver's family decides which method table applies, so `.push` on a
     // map and `.insert` on a vector are both named as wrong-family mistakes
     // rather than unknown methods.

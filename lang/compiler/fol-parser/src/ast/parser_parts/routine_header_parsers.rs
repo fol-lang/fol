@@ -1,6 +1,6 @@
 use super::*;
 
-type ParameterNameGroupEntry = (String, Option<SyntaxNodeId>, bool, bool);
+type ParameterNameGroupEntry = (String, Option<SyntaxNodeId>, bool, bool, bool);
 
 impl AstParser {
     fn parse_parameter_name_group(
@@ -17,8 +17,14 @@ impl AstParser {
         let first_syntax_id = self.record_syntax_origin(&token);
 
         let _ = tokens.bump();
-        let (is_borrowable, is_mutex) = self.parse_parameter_options(tokens)?;
-        let mut names = vec![(first_name, first_syntax_id, is_borrowable, is_mutex)];
+        let (is_borrowable, is_mutable_borrow, is_mutex) = self.parse_parameter_options(tokens)?;
+        let mut names = vec![(
+            first_name,
+            first_syntax_id,
+            is_borrowable,
+            is_mutable_borrow,
+            is_mutex,
+        )];
 
         self.skip_ignorable(tokens)?;
         loop {
@@ -33,8 +39,15 @@ impl AstParser {
                 let grouped_name = Self::expect_named_label(&name_token, missing_group_name_error)?;
                 let grouped_syntax_id = self.record_syntax_origin(&name_token);
                 let _ = tokens.bump();
-                let (is_borrowable, is_mutex) = self.parse_parameter_options(tokens)?;
-                names.push((grouped_name, grouped_syntax_id, is_borrowable, is_mutex));
+                let (is_borrowable, is_mutable_borrow, is_mutex) =
+                    self.parse_parameter_options(tokens)?;
+                names.push((
+                    grouped_name,
+                    grouped_syntax_id,
+                    is_borrowable,
+                    is_mutable_borrow,
+                    is_mutex,
+                ));
                 self.skip_ignorable(tokens)?;
                 continue;
             }
@@ -47,15 +60,16 @@ impl AstParser {
     fn parse_parameter_options(
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,
-    ) -> Result<(bool, bool), ParseError> {
+    ) -> Result<(bool, bool, bool), ParseError> {
         self.skip_ignorable(tokens)?;
         let open = tokens.curr(false)?;
         if !matches!(open.key(), KEYWORD::Symbol(SYMBOL::SquarO)) {
-            return Ok((false, false));
+            return Ok((false, false, false));
         }
         let _ = tokens.bump();
 
         let mut is_borrowable = false;
+        let mut is_mutable_borrow = false;
         let is_mutex = false;
         for _ in 0..8 {
             self.skip_ignorable(tokens)?;
@@ -63,7 +77,7 @@ impl AstParser {
             if matches!(option.key(), KEYWORD::Symbol(SYMBOL::SquarC)) {
                 return Err(ParseError::from_token(
                     &option,
-                    "Expected 'bor' in parameter options".to_string(),
+                    "Expected 'bor' or 'mut' in parameter options".to_string(),
                 ));
             }
             match option.con().trim() {
@@ -74,11 +88,18 @@ impl AstParser {
                         "Duplicate 'bor' parameter option".to_string(),
                     ));
                 }
+                "mut" if !is_mutable_borrow => is_mutable_borrow = true,
+                "mut" => {
+                    return Err(ParseError::from_token(
+                        &option,
+                        "Duplicate 'mut' parameter option".to_string(),
+                    ));
+                }
                 _ => {
                     return Err(ParseError::from_token(
                         &option,
                         format!(
-                            "Unknown parameter option '{}'; expected 'bor'",
+                            "Unknown parameter option '{}'; expected 'bor' or 'mut'",
                             option.con().trim()
                         ),
                     ));
@@ -89,7 +110,13 @@ impl AstParser {
             let separator = tokens.curr(false)?;
             if matches!(separator.key(), KEYWORD::Symbol(SYMBOL::SquarC)) {
                 let _ = tokens.bump();
-                return Ok((is_borrowable, is_mutex));
+                if is_mutable_borrow && !is_borrowable {
+                    return Err(ParseError::from_token(
+                        &open,
+                        "Parameter option 'mut' requires 'bor' (write '[mut, bor]')".to_string(),
+                    ));
+                }
+                return Ok((is_borrowable, is_mutable_borrow, is_mutex));
             }
             if matches!(
                 separator.key(),
@@ -194,6 +221,7 @@ impl AstParser {
                     param_type: function_type,
                     is_variadic: false,
                     is_borrowable: false,
+                    is_mutable_borrow: false,
                     is_mutex: false,
                     default: None,
                     syntax_id: None,
@@ -306,12 +334,13 @@ impl AstParser {
                 FolType::Mutex { inner } => ((**inner).clone(), true),
                 other => (other.clone(), false),
             };
-            for (name, name_syntax_id, is_borrowable, is_mutex) in names {
+            for (name, name_syntax_id, is_borrowable, is_mutable_borrow, is_mutex) in names {
                 params.push(Parameter {
                     name: name.clone(),
                     param_type: effective_type.clone(),
                     is_variadic,
                     is_borrowable,
+                    is_mutable_borrow,
                     is_mutex: is_mutex || type_is_mutex,
                     default: default.clone(),
                     syntax_id: name_syntax_id,
@@ -728,6 +757,7 @@ impl AstParser {
                     param_type: function_type,
                     is_variadic: false,
                     is_borrowable: false,
+                    is_mutable_borrow: false,
                     is_mutex: false,
                     default: None,
                     syntax_id: None,
@@ -764,7 +794,7 @@ impl AstParser {
                     format!("Duplicate parameter name '{}'", first_name),
                 ));
             }
-            for (grouped_name, _, _, _) in names.iter().skip(1) {
+            for (grouped_name, _, _, _, _) in names.iter().skip(1) {
                 if !seen_names.insert(canonical_identifier_key(grouped_name)) {
                     let name_token = tokens.curr(false)?;
                     return Err(ParseError::from_token(
@@ -832,12 +862,13 @@ impl AstParser {
                 ));
             }
 
-            for (param_name, name_syntax_id, is_borrowable, is_mutex) in names {
+            for (param_name, name_syntax_id, is_borrowable, is_mutable_borrow, is_mutex) in names {
                 params.push(Parameter {
                     name: param_name.clone(),
                     param_type: param_type.clone(),
                     is_variadic,
                     is_borrowable,
+                    is_mutable_borrow,
                     is_mutex,
                     default: default.clone(),
                     syntax_id: name_syntax_id,

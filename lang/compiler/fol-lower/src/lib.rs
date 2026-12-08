@@ -19,7 +19,8 @@ pub use boundaries::{v1_lowering_boundaries, UnsupportedLoweringSurface};
 pub use control::{
     ContainerMutateOp, FinalizeEachForm, ForeignCallbacks, LoweredBinaryOp, LoweredBlock,
     LoweredInstr, LoweredInstrKind, LoweredLinearKind, LoweredLocal, LoweredOperand,
-    LoweredQueryRelation, LoweredRoutine, LoweredTerminator, LoweredUnaryOp, RelationOp,
+    LoweredPlaceProj, LoweredQueryRelation, LoweredRoutine, LoweredSwitchCase, LoweredTerminator,
+    LoweredUnaryOp, RelationOp,
 };
 pub use errors::{LoweringError, LoweringErrorKind};
 pub use ids::{

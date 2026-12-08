@@ -2,7 +2,7 @@ con MASK32: int = 4294967295;
 con HEX: str = "0123456789abcdef";
 con BYTE_LIMIT: int = 1152921504606846975;
 
-typ[exp] Sha256: rec = { words: arr[int, 8], tail: vec[int], count: int, valid: bol };
+typ[exp] Sha256: rec = { words: arr[int, 8], tail: vec[u8], count: int, valid: bol };
 
 fun add32(left: int, right: int): int = {
     return .bit_and(left + right, MASK32);
@@ -35,12 +35,16 @@ fun[exp] sha256_start(): Sha256 = {
         2600822924, 528734635, 1541459225}, tail = {}, count = 0, valid = true};
 };
 
-fun compress(words: arr[int, 8], k[bor]: vec[int], data[bor]: vec[int], base: int): arr[int, 8] = {
+fun compress(words: arr[int, 8], k[bor]: vec[int], data[bor]: vec[u8], base: int): arr[int, 8] = {
     var[mut] w: arr[int, 64];
     var[mut] t: int = 0;
     loop (t < 16) {
         var pos: int = base + t * 4;
-        w[t] = .shl(data[pos], 24) + .shl(data[pos + 1], 16) + .shl(data[pos + 2], 8) + data[pos + 3];
+        var b0: int = .widen(data[pos]);
+        var b1: int = .widen(data[pos + 1]);
+        var b2: int = .widen(data[pos + 2]);
+        var b3: int = .widen(data[pos + 3]);
+        w[t] = .shl(b0, 24) + .shl(b1, 16) + .shl(b2, 8) + b3;
         t = t + 1;
     };
     loop (t < 64) {
@@ -89,22 +93,18 @@ fun state_ok(state[bor]: Sha256): bol = {
         return false;
     };
     each (word in state.words) { if (word < 0 or word > MASK32) { return false; }; };
-    each (byte in state.tail) { if (byte < 0 or byte > 255) { return false; }; };
     return true;
 };
 
-fun[exp] sha256_update(state[bor]: Sha256, chunk[bor]: vec[int]): Sha256 = {
+fun[exp] sha256_update(state[bor]: Sha256, chunk[bor]: vec[u8]): Sha256 = {
     var size: int = .len(chunk);
     var[mut] next: Sha256 = state;
     if (not state_ok([bor]state) or size > BYTE_LIMIT - state.count) {
         next.valid = false;
         return next;
     };
-    each (byte in chunk) {
-        if (byte < 0 or byte > 255) { next.valid = false; return next; };
-    };
     var k: vec[int] = round_constants();
-    var[mut] tail: vec[int] = state.tail;
+    var[mut] tail: vec[u8] = state.tail;
     var[mut] words: arr[int, 8] = state.words;
     var[mut] at_byte: int = 0;
     if (.len(tail) > 0) {
@@ -130,13 +130,14 @@ fun[exp] sha256_update(state[bor]: Sha256, chunk[bor]: vec[int]): Sha256 = {
 
 fun[exp] sha256_digest(state[bor]: Sha256): str = {
     if (not state_ok([bor]state)) { return ""; };
-    var[mut] final_blocks: vec[int] = state.tail;
+    var[mut] final_blocks: vec[u8] = state.tail;
     final_blocks.push(128);
     loop (.len(final_blocks) % 64 != 56) { final_blocks.push(0); };
     var bits: int = state.count * 8;
     var[mut] shift: int = 56;
     loop (shift >= 0) {
-        final_blocks.push(.bit_and(.shr(bits, shift), 255));
+        var octet: u8 = .narrow(.bit_and(.shr(bits, shift), 255)) || 0;
+        final_blocks.push(octet);
         shift = shift - 8;
     };
     var k: vec[int] = round_constants();
@@ -153,14 +154,14 @@ fun[exp] sha256_digest(state[bor]: Sha256): str = {
     return out;
 };
 
-fun[exp] sha256_bytes_hex(bytes[bor]: vec[int]): str = {
+fun[exp] sha256_bytes_hex(bytes[bor]: vec[u8]): str = {
     var empty: Sha256 = sha256_start();
     var state: Sha256 = sha256_update([bor]empty, [bor]bytes);
     return sha256_digest([bor]state);
 };
 
 fun[exp] sha256_hex(text: str): str = {
-    var bytes: vec[int] = .str_bytes(text);
+    var bytes: vec[u8] = .str_bytes(text);
     return sha256_bytes_hex([bor]bytes);
 };
 

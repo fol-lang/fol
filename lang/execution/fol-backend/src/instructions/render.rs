@@ -178,76 +178,102 @@ fn render_call_arguments(
         .map(|args| args.join(", "))
 }
 
-/// Resolve the mutable place a container mutation writes through: the binding's
-/// own local, or one field hop into a record it holds. Shared by `StoreIndex`
-/// and `ContainerMutate`, which differ only in the runtime call they then emit.
-fn mutable_container_place(
+fn resolve_place_field_type(
+    workspace: Option<&LoweredWorkspace>,
     type_table: &LoweredTypeTable,
-    package_identity: &PackageIdentity,
-    routine: &LoweredRoutine,
-    base_id: fol_lower::LoweredLocalId,
-    field: &Option<String>,
+    type_id: LoweredTypeId,
+    field: &str,
     what: &str,
-) -> BackendResult<(LoweredTypeId, String)> {
-    // A guard binding aliases its mutex local, so the container lives behind the
-    // held guard rather than on the handle -- addressing the handle directly
-    // emits a field access on `FolMutex` (E0609).
-    let base_name = if routine.mutex_params.contains(&base_id) {
-        format!(
-            "{}.as_mut().expect(\"mutex {what} requires .lock()\")",
-            render_mutex_guard_name(base_id)
-        )
-    } else {
-        render_local_name(package_identity, routine, base_id)?
-    };
-    let base_type = routine
-        .locals
-        .get(base_id)
-        .and_then(|local| local.type_id)
-        .ok_or_else(|| {
-            BackendError::new(
-                BackendErrorKind::InvalidInput,
-                format!("{what} base does not retain a lowered type"),
-            )
-        })?;
-    // A container held in a record field is reached through the field; the base
-    // itself is the record.
-    match field {
-        Some(field) => {
-            let (record_type, _) = observed_storage_reference(type_table, base_type, &base_name);
-            let Some(LoweredType::Record { fields, .. }) = type_table.get(record_type) else {
+) -> BackendResult<LoweredTypeId> {
+    let mut cur = type_id;
+    loop {
+        match type_table.get(cur) {
+            Some(LoweredType::Owned { inner } | LoweredType::Borrowed { inner, .. }) => {
+                cur = *inner;
+            }
+            Some(LoweredType::Record { fields, .. }) => {
+                return fields.get(field).copied().ok_or_else(|| {
+                    BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        format!("{what} names unknown field '{field}'"),
+                    )
+                });
+            }
+            Some(LoweredType::ForeignRecord { fields, .. }) => {
+                return fields
+                    .iter()
+                    .find(|(name, _)| name == field)
+                    .map(|(_, ty)| *ty)
+                    .ok_or_else(|| {
+                        BackendError::new(
+                            BackendErrorKind::InvalidInput,
+                            format!("{what} names unknown foreign field '{field}'"),
+                        )
+                    });
+            }
+            Some(LoweredType::Named {
+                package, symbol, ..
+            }) => {
+                let decl = workspace
+                    .and_then(|ws| ws.package(package))
+                    .and_then(|pkg| pkg.type_decls.get(symbol))
+                    .ok_or_else(|| {
+                        BackendError::new(
+                            BackendErrorKind::InvalidInput,
+                            format!("{what} lost named declaration for field '{field}'"),
+                        )
+                    })?;
+                match &decl.kind {
+                    fol_lower::LoweredTypeDeclKind::Record { fields } => {
+                        return fields
+                            .iter()
+                            .find(|entry| entry.name == field)
+                            .map(|entry| entry.type_id)
+                            .ok_or_else(|| {
+                                BackendError::new(
+                                    BackendErrorKind::InvalidInput,
+                                    format!("{what} names unknown field '{field}'"),
+                                )
+                            });
+                    }
+                    fol_lower::LoweredTypeDeclKind::Alias { target_type } => {
+                        cur = *target_type;
+                    }
+                    _ => {
+                        return Err(BackendError::new(
+                            BackendErrorKind::InvalidInput,
+                            format!("{what} through '.{field}' requires a record"),
+                        ))
+                    }
+                }
+            }
+            _ => {
                 return Err(BackendError::new(
                     BackendErrorKind::InvalidInput,
-                    format!("{what} through a field requires a record base"),
-                ));
-            };
-            let field_type = fields.get(field).copied().ok_or_else(|| {
-                BackendError::new(
-                    BackendErrorKind::InvalidInput,
-                    format!("{what} names unknown field '{field}'"),
-                )
-            })?;
-            let place = format!("{base_name}.{}", crate::escape_rust_field_ident(field));
-            mutable_storage_reference(type_table, field_type, &place)
+                    format!("{what} through '.{field}' requires a record"),
+                ))
+            }
         }
-        None => mutable_storage_reference(type_table, base_type, &base_name),
     }
 }
 
-/// The shared reference a read-only container operation goes through. Same
-/// base/field walk as `mutable_container_place`, but yields `&` so a `[bor]`
-/// receiver stays legal.
-fn shared_container_place(
+/// Resolve an arbitrary field/index projection chain into a single Rust `&` or
+/// `&mut` expression so all place operations stay single-statement.
+#[allow(clippy::too_many_arguments)]
+fn render_place_reference(
+    workspace: Option<&LoweredWorkspace>,
     type_table: &LoweredTypeTable,
     package_identity: &PackageIdentity,
     routine: &LoweredRoutine,
     base_id: fol_lower::LoweredLocalId,
-    field: &Option<String>,
+    path: &[fol_lower::LoweredPlaceProj],
+    mutable: bool,
     what: &str,
 ) -> BackendResult<(LoweredTypeId, String)> {
     let base_name = if routine.mutex_params.contains(&base_id) {
+        let accessor = if mutable { "as_mut" } else { "as_ref" };
         format!(
-            "{}.as_ref().expect(\"mutex {what} requires .lock()\")",
+            "(*{}.{accessor}().expect(\"mutex {what} requires .lock()\"))",
             render_mutex_guard_name(base_id)
         )
     } else {
@@ -263,28 +289,93 @@ fn shared_container_place(
                 format!("{what} base does not retain a lowered type"),
             )
         })?;
-    match field {
-        Some(field) => {
-            let (record_type, _) = observed_storage_reference(type_table, base_type, &base_name);
-            let Some(LoweredType::Record { fields, .. }) = type_table.get(record_type) else {
-                return Err(BackendError::new(
-                    BackendErrorKind::InvalidInput,
-                    format!("{what} through a field requires a record base"),
-                ));
-            };
-            let field_type = fields.get(field).copied().ok_or_else(|| {
-                BackendError::new(
-                    BackendErrorKind::InvalidInput,
-                    format!("{what} names unknown field '{field}'"),
-                )
-            })?;
-            let place = format!("{base_name}.{}", crate::escape_rust_field_ident(field));
-            Ok(observed_storage_reference(type_table, field_type, &place))
+    let (mut cur_type, mut cur_ref) = if mutable {
+        mutable_storage_reference(type_table, base_type, &base_name)?
+    } else {
+        observed_storage_reference(type_table, base_type, &base_name)
+    };
+    for step in path {
+        match step {
+            fol_lower::LoweredPlaceProj::Field(field) => {
+                let field_type =
+                    resolve_place_field_type(workspace, type_table, cur_type, field, what)?;
+                let place = format!("({cur_ref}).{}", crate::escape_rust_field_ident(field));
+                let (next_type, next_ref) = if mutable {
+                    mutable_storage_reference(type_table, field_type, &place)?
+                } else {
+                    observed_storage_reference(type_table, field_type, &place)
+                };
+                cur_type = next_type;
+                cur_ref = next_ref;
+            }
+            fol_lower::LoweredPlaceProj::Index(index_local) => {
+                let index_name = render_local_name(package_identity, routine, *index_local)?;
+                let mut container_ty = cur_type;
+                while let Some(LoweredType::Named {
+                    package, symbol, ..
+                }) = type_table.get(container_ty)
+                {
+                    if let Some(fol_lower::LoweredTypeDeclKind::Alias { target_type }) = workspace
+                        .and_then(|ws| ws.package(package))
+                        .and_then(|pkg| pkg.type_decls.get(symbol))
+                        .map(|d| &d.kind)
+                    {
+                        container_ty = *target_type;
+                    } else {
+                        break;
+                    }
+                }
+                let (elem_type, indexed_ref) = match type_table.get(container_ty) {
+                    Some(LoweredType::Vector { element_type }) => {
+                        let helper = if mutable {
+                            "rt::index_vec_mut"
+                        } else {
+                            "rt::index_vec_ref"
+                        };
+                        (
+                            *element_type,
+                            format!("rt::require({helper}({cur_ref}, {index_name}.clone()))"),
+                        )
+                    }
+                    Some(LoweredType::Array { element_type, .. }) => {
+                        let helper = if mutable {
+                            "rt::index_array_mut"
+                        } else {
+                            "rt::index_array_ref"
+                        };
+                        (
+                            *element_type,
+                            format!("rt::require({helper}({cur_ref}, {index_name}.clone()))"),
+                        )
+                    }
+                    other => {
+                        return Err(BackendError::new(
+                            BackendErrorKind::InvalidInput,
+                            format!(
+                                "{what} index projection expected vector or array, found {other:?}"
+                            ),
+                        ))
+                    }
+                };
+                let (next_type, next_ref) = if matches!(
+                    type_table.get(elem_type),
+                    Some(LoweredType::Owned { .. } | LoweredType::Borrowed { .. })
+                ) {
+                    let place = format!("(*({indexed_ref}))");
+                    if mutable {
+                        mutable_storage_reference(type_table, elem_type, &place)?
+                    } else {
+                        observed_storage_reference(type_table, elem_type, &place)
+                    }
+                } else {
+                    (elem_type, indexed_ref)
+                };
+                cur_type = next_type;
+                cur_ref = next_ref;
+            }
         }
-        None => Ok(observed_storage_reference(
-            type_table, base_type, &base_name,
-        )),
     }
+    Ok((cur_type, cur_ref))
 }
 
 pub fn render_core_instruction_in_workspace(
@@ -415,18 +506,37 @@ pub(crate) fn render_core_instruction_for_execution(
                 Ok(format!("drop({name});"))
             }
         }
-        LoweredInstrKind::StoreField { base, field, value } => {
+        LoweredInstrKind::StoreField {
+            base,
+            path,
+            field,
+            value,
+        } => {
             let base_id = *base;
-            let base = render_local_name(package_identity, routine, base_id)?;
             let value = render_transfer_expr(type_table, package_identity, routine, *value)?;
             let field = crate::escape_rust_field_ident(field);
-            if routine.mutex_params.contains(&base_id) {
-                let guard = render_mutex_guard_name(base_id);
-                Ok(format!(
-                    "{guard}.as_mut().expect(\"mutex field assignment requires .lock()\").{field} = {value};"
-                ))
+            if path.is_empty() {
+                let base = render_local_name(package_identity, routine, base_id)?;
+                if routine.mutex_params.contains(&base_id) {
+                    let guard = render_mutex_guard_name(base_id);
+                    Ok(format!(
+                        "{guard}.as_mut().expect(\"mutex field assignment requires .lock()\").{field} = {value};"
+                    ))
+                } else {
+                    Ok(format!("{base}.{field} = {value};"))
+                }
             } else {
-                Ok(format!("{base}.{field} = {value};"))
+                let (_, parent_ref) = render_place_reference(
+                    workspace,
+                    type_table,
+                    package_identity,
+                    routine,
+                    base_id,
+                    path,
+                    true,
+                    "field assignment",
+                )?;
+                Ok(format!("({parent_ref}).{field} = {value};"))
             }
         }
         LoweredInstrKind::LoadGlobal { global } => {
@@ -1206,16 +1316,18 @@ pub(crate) fn render_core_instruction_for_execution(
         }
         LoweredInstrKind::StoreIndex {
             base,
-            field,
+            path,
             index,
             value,
         } => {
-            let (container_type, container_ref) = mutable_container_place(
+            let (container_type, container_ref) = render_place_reference(
+                workspace,
                 type_table,
                 package_identity,
                 routine,
                 *base,
-                field,
+                path,
+                true,
                 "indexed assignment",
             )?;
             let index_name = render_local_name(package_identity, routine, *index)?;
@@ -1238,35 +1350,55 @@ pub(crate) fn render_core_instruction_for_execution(
             };
             Ok(format!("rt::require({call});"))
         }
+        LoweredInstrKind::ReadPlace { base, path } => {
+            let result = rendered_result_local(package_identity, routine, instruction)?;
+            let (_, leaf_ref) = render_place_reference(
+                workspace,
+                type_table,
+                package_identity,
+                routine,
+                *base,
+                path,
+                false,
+                "place read",
+            )?;
+            Ok(format!("{result} = (*({leaf_ref})).clone();"))
+        }
+        LoweredInstrKind::LengthOfPlace { base, path } => {
+            let result = rendered_result_local(package_identity, routine, instruction)?;
+            let (_, target_ref) = render_place_reference(
+                workspace,
+                type_table,
+                package_identity,
+                routine,
+                *base,
+                path,
+                false,
+                "place length",
+            )?;
+            Ok(format!("{result} = rt::len({target_ref});"))
+        }
         LoweredInstrKind::ContainerMutate {
             base,
-            field,
+            path,
             op,
             args,
         } => {
             use fol_lower::ContainerMutateOp;
-            // A read-only operation still addresses the binding's own local, but
-            // takes a shared reference: `&mut` on a `[bor]` receiver would fail
-            // in rustc rather than in FOL.
-            let (_container_type, container_ref) = if op.is_read_only() {
-                shared_container_place(
-                    type_table,
-                    package_identity,
-                    routine,
-                    *base,
-                    field,
-                    "container read",
-                )?
-            } else {
-                mutable_container_place(
-                    type_table,
-                    package_identity,
-                    routine,
-                    *base,
-                    field,
-                    "container mutation",
-                )?
-            };
+            let (_container_type, container_ref) = render_place_reference(
+                workspace,
+                type_table,
+                package_identity,
+                routine,
+                *base,
+                path,
+                !op.is_read_only(),
+                if op.is_read_only() {
+                    "container read"
+                } else {
+                    "container mutation"
+                },
+            )?;
             if args.len() != op.arity() {
                 return Err(BackendError::new(
                     BackendErrorKind::InvalidInput,
@@ -1630,6 +1762,9 @@ pub(crate) fn render_core_instruction_for_execution(
                 | ("flt_floor", [value])
                 | ("flt_ceil", [value])
                 | ("flt_round", [value])
+                | ("flt_floor_f", [value])
+                | ("flt_ceil_f", [value])
+                | ("flt_trunc_f", [value])
                 | ("chr_to_int", [value])
                 | ("int_to_chr", [value])
                 | ("chr_to_str", [value])
@@ -1781,6 +1916,8 @@ pub(crate) fn render_core_instruction_for_execution(
                 | ("bit_xor", [path, contents])
                 | ("shl", [path, contents])
                 | ("shr", [path, contents])
+                | ("ushr", [path, contents])
+                | ("ult", [path, contents])
                 | ("rotl", [path, contents])
                 | ("rotr", [path, contents])
                 | ("min", [path, contents])
@@ -1943,19 +2080,36 @@ pub(crate) fn render_core_instruction_for_execution(
         }
         LoweredInstrKind::ConstructBorrow {
             owner: owner_id,
-            fields,
+            path,
             mutable,
             ..
         } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
-            let fields = fields
+            if path
                 .iter()
-                .map(|field| format!(".{}", crate::escape_rust_field_ident(field)))
+                .any(|step| matches!(step, fol_lower::LoweredPlaceProj::Index(_)))
+            {
+                let (_, place_ref) = render_place_reference(
+                    workspace,
+                    type_table,
+                    package_identity,
+                    routine,
+                    *owner_id,
+                    path,
+                    *mutable,
+                    "borrow construction",
+                )?;
+                return Ok(format!("{result} = {place_ref};"));
+            }
+            let fields = path
+                .iter()
+                .map(|step| match step {
+                    fol_lower::LoweredPlaceProj::Field(field) => {
+                        format!(".{}", crate::escape_rust_field_ident(field))
+                    }
+                    fol_lower::LoweredPlaceProj::Index(_) => unreachable!(),
+                })
                 .collect::<String>();
-            // A guard binding aliases its mutex local, so borrowing the owner
-            // directly hands out `&mut FolMutex<T>` where `&mut T` is wanted.
-            // The guarded value is reached through the held guard, exactly as
-            // field and element stores already do.
             if routine.mutex_params.contains(owner_id) {
                 let guard = render_mutex_guard_name(*owner_id);
                 let accessor = if *mutable {
@@ -1974,9 +2128,6 @@ pub(crate) fn render_core_instruction_for_execution(
                 ));
             }
             let owner = render_local_name(package_identity, routine, *owner_id)?;
-            // A reborrow (owner is itself a borrow / Rust reference) must
-            // reborrow through it (`&*owner`), not take a reference to the
-            // reference (`&owner`).
             let owner_is_borrow = routine
                 .locals
                 .get(*owner_id)
@@ -2215,25 +2366,24 @@ pub(crate) fn render_core_instruction_for_execution(
         } => {
             use fol_lower::RelationOp;
             let read_only = matches!(op, RelationOp::Has | RelationOp::Len);
-            let (_, place) = if read_only {
-                shared_container_place(
-                    type_table,
-                    package_identity,
-                    routine,
-                    *base,
-                    field,
-                    "relation read",
-                )?
-            } else {
-                mutable_container_place(
-                    type_table,
-                    package_identity,
-                    routine,
-                    *base,
-                    field,
-                    "relation mutation",
-                )?
-            };
+            let path: Vec<fol_lower::LoweredPlaceProj> = field
+                .iter()
+                .map(|name| fol_lower::LoweredPlaceProj::Field(name.clone()))
+                .collect();
+            let (_, place) = render_place_reference(
+                workspace,
+                type_table,
+                package_identity,
+                routine,
+                *base,
+                &path,
+                !read_only,
+                if read_only {
+                    "relation read"
+                } else {
+                    "relation mutation"
+                },
+            )?;
             let values = values
                 .iter()
                 .map(|value| render_transfer_expr(type_table, package_identity, routine, *value))
@@ -2597,8 +2747,28 @@ pub(crate) fn render_core_instruction_for_execution(
                 )?;
                 return Ok(format!("{result} = {value};"));
             }
-            // The result local is declared with the routine's `Rc<dyn Fn>`
-            // type, so wrapping the fn item unsize-coerces on assignment.
+            let callee_has_borrow = callee_decl
+                .signature
+                .and_then(|sig| type_table.get(sig))
+                .and_then(|ty| match ty {
+                    fol_lower::LoweredType::Routine(sig) => Some(sig),
+                    _ => None,
+                })
+                .is_some_and(|sig| {
+                    sig.params
+                        .iter()
+                        .any(|param| type_table.contains_borrowed(*param))
+                });
+            if callee_has_borrow {
+                let arity = callee_decl.params.len();
+                let args = (0..arity)
+                    .map(|index| format!("__p{index}"))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                return Ok(format!(
+                    "{result} = std::rc::Rc::new(move |{args}| {callee_name}({args}));"
+                ));
+            }
             Ok(format!("{result} = std::rc::Rc::new({callee_name});"))
         }
         LoweredInstrKind::ClosureRef {
@@ -2683,7 +2853,9 @@ pub(crate) fn render_core_instruction_for_execution(
             let callee_name = render_local_name(package_identity, routine, *callee)?;
             let args = args
                 .iter()
-                .map(|local_id| render_local_name(package_identity, routine, *local_id))
+                .map(|local_id| {
+                    render_transfer_expr(type_table, package_identity, routine, *local_id)
+                })
                 .collect::<BackendResult<Vec<_>>>()?;
             let call = if execution == TargetExecution::Freestanding {
                 format!("{callee_name}.call({})", portable::tuple(&args))

@@ -462,13 +462,154 @@ mod tests {
 
     #[test]
     fn nonblocking_tcp_write_requires_an_effectful_routine() {
-        let allowed = "pro[] send(fd: int, bytes: vec[int]): int = {\n\
+        let allowed = "pro[] send(fd: int, bytes: vec[u8]): int = {\n\
             return .tcp_try_write_bytes(fd, bytes, 0);\n\
         };";
         typecheck_fixture_ok(allowed);
         let errors = effect_errors(&allowed.replace("pro[]", "fun[]"));
         assert_eq!(errors.len(), 1, "{errors:#?}");
         assert!(errors[0].contains("calls '.tcp_try_write_bytes', which uses the network"));
+    }
+
+    #[test]
+    fn mutable_borrow_params_reject_pure_fun_immutable_owners_and_aliasing() {
+        let check_err = |source: &str| -> Vec<TypecheckError> {
+            let fixture = fol_testkit::TempFixture::new("m3_mut_bor_neg");
+            std::fs::create_dir_all(&fixture).unwrap();
+            let path = fixture.join("main.fol");
+            std::fs::write(&path, source).unwrap();
+            let mut stream = fol_stream::FileStream::from_file(path.to_str().unwrap()).unwrap();
+            let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+            let parsed = fol_parser::ast::AstParser::new()
+                .parse_package(&mut lexer)
+                .unwrap();
+            let resolved = fol_resolver::resolve_package(parsed).unwrap();
+            Typechecker::new()
+                .check_resolved_program(resolved)
+                .expect_err("expected typecheck error")
+        };
+
+        let fun_errs = check_err(
+            "typ Boxed: rec = { v: int };\n\
+             fun bad(x[mut, bor]: Boxed): int = { return x.v; };",
+        );
+        assert!(
+            fun_errs.iter().any(|e| e.message().contains("[mut, bor]")),
+            "{fun_errs:?}"
+        );
+
+        let imm_errs = check_err(
+            "typ Boxed: rec = { v: int };\n\
+             pro bump(x[mut, bor]: Boxed): non = { x.v = x.v + 1; return; };\n\
+             pro[] main(): int = { lab b: Boxed = { v = 1 }; bump([mut, bor]b); return 0; };",
+        );
+        assert!(
+            imm_errs
+                .iter()
+                .any(|e| e.kind() == TypecheckErrorKind::BorrowMutability),
+            "{imm_errs:?}"
+        );
+
+        let shared_param_errs = check_err(
+            "typ Boxed: rec = { v: int };\n\
+             pro bump(x[mut, bor]: Boxed): non = { x.v = x.v + 1; return; };\n\
+             pro bad(b[bor]: Boxed): non = { bump([mut, bor]b); return; };",
+        );
+        assert!(
+            shared_param_errs
+                .iter()
+                .any(|e| e.kind() == TypecheckErrorKind::BorrowMutability),
+            "{shared_param_errs:?}"
+        );
+
+        let dup_mut_errs = check_err(
+            "typ Boxed: rec = { v: int };\n\
+             pro two(a[mut, bor]: Boxed, b[mut, bor]: Boxed): non = { a.v = 1; b.v = 2; return; };\n\
+             pro[] main(): int = { var[mut] b: Boxed = { v = 0 }; two([mut, bor]b, [mut, bor]b); return 0; };",
+        );
+        assert!(
+            dup_mut_errs
+                .iter()
+                .any(|e| e.kind() == TypecheckErrorKind::BorrowConflict),
+            "{dup_mut_errs:?}"
+        );
+
+        let mix_errs = check_err(
+            "typ Boxed: rec = { v: int };\n\
+             pro mix(a[mut, bor]: Boxed, b[bor]: Boxed): int = { a.v = b.v; return a.v; };\n\
+             pro[] main(): int = { var[mut] b: Boxed = { v = 1 }; return mix([mut, bor]b, [bor]b); };",
+        );
+        assert!(
+            mix_errs
+                .iter()
+                .any(|e| e.kind() == TypecheckErrorKind::BorrowConflict),
+            "{mix_errs:?}"
+        );
+    }
+
+    #[test]
+    fn pipe_or_report_and_on_handler_reject_invalid_error_contracts() {
+        let check_err = |source: &str| -> Vec<TypecheckError> {
+            let fixture = fol_testkit::TempFixture::new("m4_pipe_or_neg");
+            std::fs::create_dir_all(&fixture).unwrap();
+            let path = fixture.join("main.fol");
+            std::fs::write(&path, source).unwrap();
+            let mut stream = fol_stream::FileStream::from_file(path.to_str().unwrap()).unwrap();
+            let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+            let parsed = fol_parser::ast::AstParser::new()
+                .parse_package(&mut lexer)
+                .unwrap();
+            let resolved = fol_resolver::resolve_package(parsed).unwrap();
+            Typechecker::new()
+                .check_resolved_program(resolved)
+                .expect_err("expected typecheck error")
+        };
+
+        // `|| report` in a routine with no `/ ErrorType`
+        let no_err = check_err(
+            "fun f(): int / str = { if (true) { report \"e\"; }; return 1; };\n\
+             fun g(): int = { var x: int = f() || report; return x; };",
+        );
+        assert!(
+            no_err.iter().any(|e| e.message().contains("|| report")),
+            "{no_err:?}"
+        );
+
+        // `|| report` with mismatched error type
+        let mismatch = check_err(
+            "fun f(): int / str = { if (true) { report \"e\"; }; return 1; };\n\
+             fun g(): int / int = { var x: int = f() || report; return x; };",
+        );
+        assert!(
+            mismatch
+                .iter()
+                .any(|e| e.kind() == TypecheckErrorKind::IncompatibleType),
+            "{mismatch:?}"
+        );
+
+        // `|| on(err)` with wrong fallback tail type
+        let bad_tail = check_err(
+            "fun f(): int / str = { if (true) { report \"e\"; }; return 1; };\n\
+             fun g(): int = { var x: int = f() || on(e) { e }; return x; };",
+        );
+        assert!(
+            bad_tail
+                .iter()
+                .any(|e| e.kind() == TypecheckErrorKind::IncompatibleType),
+            "{bad_tail:?}"
+        );
+
+        // `|| on(err)` with non-diverging empty body
+        let empty_handler = check_err(
+            "fun f(): int / str = { if (true) { report \"e\"; }; return 1; };\n\
+             fun g(): int = { var x: int = f() || on(e) { var y: str = e; }; return x; };",
+        );
+        assert!(
+            empty_handler
+                .iter()
+                .any(|e| e.message().contains("|| on(...)")),
+            "{empty_handler:?}"
+        );
     }
 
     #[test]
@@ -825,5 +966,189 @@ mod tests {
         let uarch_to_int = "fun[] f(x: uarch): int = { return .widen(x); };";
         assert!(check_at(32, uarch_to_int).is_ok());
         assert!(check_at(64, uarch_to_int).is_err());
+    }
+
+    #[test]
+    fn single_statement_place_paths_enforce_mutability_and_aliasing() {
+        let base_types =
+            "typ Table: rec = { metatable: int, items: vec[int], by_key: map[str, int] };\n\
+                          typ Vm: rec = { tables: vec[Table] };\n";
+
+        // Immutable root rejects nested field, element, and container-method mutations.
+        for bad_stmt in [
+            "vm.tables[0].metatable = 5;",
+            "vm.tables[0].items[0] = 5;",
+            "vm.tables[0].items.push(5);",
+            "vm.tables[0].by_key.insert(\"a\", 1);",
+        ] {
+            let src = format!(
+                "{base_types}\
+                 pro[] main(): int = {{\n\
+                     lab vm: Vm = {{ tables = {{ {{ metatable = 0, items = {{ 1 }}, by_key = {{}} }} }} }};\n\
+                     {bad_stmt}\n\
+                     return 0;\n\
+                 }};\n"
+            );
+            let errs = typecheck_fixture_errors(&src);
+            assert!(
+                !errs.is_empty(),
+                "expected immutable root rejection for `{bad_stmt}`"
+            );
+        }
+
+        // Shared `[bor]` root rejects nested field, element, and container-method mutations.
+        for bad_stmt in [
+            "vm.tables[0].metatable = 5;",
+            "vm.tables[0].items[0] = 5;",
+            "vm.tables[0].items.push(5);",
+        ] {
+            let src = format!(
+                "{base_types}\
+                 pro bad(vm[bor]: Vm): non = {{\n\
+                     {bad_stmt}\n\
+                     return;\n\
+                 }};\n"
+            );
+            let errs = typecheck_fixture_errors(&src);
+            assert!(
+                !errs.is_empty(),
+                "expected shared [bor] root rejection for `{bad_stmt}`"
+            );
+        }
+
+        // Coarse-root aliasing rejects passing two `[mut, bor]` paths rooted in the same `vm`.
+        let alias_src = format!(
+            "{base_types}\
+             pro swap_meta(a[mut, bor]: Table, b[mut, bor]: Table): non = {{\n\
+                 var tmp: int = a.metatable;\n\
+                 a.metatable = b.metatable;\n\
+                 b.metatable = tmp;\n\
+                 return;\n\
+             }};\n\
+             pro[] main(): int = {{\n\
+                 var[mut] vm: Vm = {{ tables = {{ {{ metatable = 1, items = {{}}, by_key = {{}} }}, {{ metatable = 2, items = {{}}, by_key = {{}} }} }} }};\n\
+                 swap_meta([mut, bor]vm.tables[0], [mut, bor]vm.tables[1]);\n\
+                 return 0;\n\
+             }};\n"
+        );
+        let alias_errs = typecheck_fixture_errors(&alias_src);
+        assert!(
+            alias_errs
+                .iter()
+                .any(|e| e.kind() == TypecheckErrorKind::BorrowConflict),
+            "expected coarse-root BorrowConflict, got: {alias_errs:#?}"
+        );
+
+        // Map indexing is not an addressable place target for direct field/element mutation.
+        let map_place_src = "typ Slot: rec = { v: int };\n\
+                             typ Holder: rec = { m: map[str, Slot] };\n\
+                             pro[] main(): int = {\n\
+                                 var[mut] h: Holder = { m = {} };\n\
+                                 h.m[\"k\"].v = 1;\n\
+                                 return 0;\n\
+                             };\n";
+        let map_errs = typecheck_fixture_errors(map_place_src);
+        assert!(!map_errs.is_empty(), "expected map place target rejection");
+    }
+
+    #[test]
+    fn payload_ent_sum_types_enforce_exhaustiveness_payloads_and_recursion_base() {
+        let value_decl = "typ Value: ent = {\n\
+                              con Nil;\n\
+                              con Bool: bol;\n\
+                              con Int: int;\n\
+                              con Float: flt;\n\
+                              con Table: int;\n\
+                          };\n";
+
+        // Positive: exhaustive `when` without `*`, partial with `*`, wildcard, and `[bor]` matching.
+        let ok_src = format!(
+            "{value_decl}\
+             fun tag_of(v[bor]: Value): int = {{\n\
+                 when(v) {{\n\
+                     is(Value::Nil) {{ return 0; }}\n\
+                     is(Value::Bool(_)) {{ return 1; }}\n\
+                     is(Value::Int(n)) {{ return n; }}\n\
+                     is(Value::Float(_)) {{ return 3; }}\n\
+                     is(Value::Table(id)) {{ return id; }}\n\
+                 }};\n\
+             }};\n\
+             fun[] main(): int = {{\n\
+                 var v: Value = Value::Int(42);\n\
+                 var u: Value = Value::Nil;\n\
+                 var a: int = tag_of([bor]v);\n\
+                 var b: int = when([bor]u) {{\n\
+                     is(Value::Nil) {{ 1 }}\n\
+                     * {{ 0 }}\n\
+                 }};\n\
+                 return a + b;\n\
+             }};\n"
+        );
+        typecheck_fixture_ok(&ok_src);
+
+        // Negative 1: missing variants without `*` lists the missing variant names.
+        let missing_src = format!(
+            "{value_decl}\
+             fun bad(v: Value): int = {{\n\
+                 when(v) {{\n\
+                     is(Value::Nil) {{ return 0; }}\n\
+                     is(Value::Bool(_)) {{ return 1; }}\n\
+                     is(Value::Int(n)) {{ return n; }}\n\
+                 }};\n\
+             }};\n"
+        );
+        let missing_errs = typecheck_fixture_errors(&missing_src);
+        assert!(
+            missing_errs.iter().any(|e| {
+                e.message().contains("non-exhaustive")
+                    && e.message().contains("Float")
+                    && e.message().contains("Table")
+            }),
+            "expected missing variants Float, Table in error, got: {missing_errs:#?}"
+        );
+
+        // Negative 2: wrong payload type in `Value::Int("hi")`.
+        let wrong_payload = format!(
+            "{value_decl}\
+             fun[] main(): int = {{\n\
+                 var v: Value = Value::Int(\"hi\");\n\
+                 return 0;\n\
+             }};\n"
+        );
+        assert!(
+            !typecheck_fixture_errors(&wrong_payload).is_empty(),
+            "expected wrong payload type rejection"
+        );
+
+        // Negative 3: binding on unit variant `is(Value::Nil(x))`.
+        let unit_bind = format!(
+            "{value_decl}\
+             fun bad(v: Value): int = {{\n\
+                 when(v) {{\n\
+                     is(Value::Nil(x)) {{ return 0; }}\n\
+                     * {{ return 1; }}\n\
+                 }};\n\
+             }};\n"
+        );
+        let unit_errs = typecheck_fixture_errors(&unit_bind);
+        assert!(
+            unit_errs
+                .iter()
+                .any(|e| e.message().contains("has no payload to bind")),
+            "expected unit variant binding rejection, got: {unit_errs:#?}"
+        );
+
+        // Negative 4: unconstructible all-recursive `ent`.
+        let all_rec = "typ Bad: ent = {\n\
+                           con Wrap: @Bad;\n\
+                       };\n\
+                       fun[] main(): int = { return 0; };\n";
+        let rec_errs = typecheck_fixture_errors(all_rec);
+        assert!(
+            rec_errs
+                .iter()
+                .any(|e| e.message().contains("no non-recursive base variant")),
+            "expected unconstructible recursive entry rejection, got: {rec_errs:#?}"
+        );
     }
 }

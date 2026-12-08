@@ -1224,6 +1224,16 @@ pub(crate) fn is_v1_assignable(
             }) if actual_element == expected_element
         ),
         Some(CheckedType::Owned { inner }) if *inner == actual_apparent => true,
+        Some(CheckedType::Borrowed {
+            inner: expected_inner,
+            mutable: false,
+        }) => matches!(
+            typed.type_table().get(actual_apparent),
+            Some(CheckedType::Borrowed {
+                inner: actual_inner,
+                mutable: true,
+            }) if actual_inner == expected_inner
+        ),
         Some(CheckedType::Optional { inner }) => same_assignment_type(typed, *inner, actual)?,
         Some(CheckedType::Error { inner: Some(inner) }) => {
             same_assignment_type(typed, *inner, actual)?
@@ -1397,6 +1407,102 @@ pub(crate) fn internal_error(
     }
 }
 
+pub(crate) enum PlaceStep<'a> {
+    Field(&'a str),
+    Index(&'a AstNode),
+}
+
+pub(crate) fn unwind_place_path<'a>(node: &'a AstNode) -> Option<(String, Vec<PlaceStep<'a>>)> {
+    let mut steps = Vec::new();
+    let mut cur = strip_comments(node);
+    loop {
+        match cur {
+            AstNode::Identifier { name, .. } => {
+                steps.reverse();
+                return Some((name.clone(), steps));
+            }
+            AstNode::QualifiedIdentifier { path } => {
+                steps.reverse();
+                return Some((path.joined(), steps));
+            }
+            AstNode::FieldAccess { object, field } => {
+                steps.push(PlaceStep::Field(field.as_str()));
+                cur = strip_comments(object);
+            }
+            AstNode::IndexAccess { container, index } => {
+                steps.push(PlaceStep::Index(index.as_ref()));
+                cur = strip_comments(container);
+            }
+            _ => return None,
+        }
+    }
+}
+
+pub(crate) fn walk_place_path_type(
+    typed: &TypedProgram,
+    root_name: &str,
+    mut current: CheckedTypeId,
+    steps: &[PlaceStep<'_>],
+    context_label: &str,
+) -> Result<CheckedTypeId, TypecheckError> {
+    for step in steps {
+        current = apparent_type_id(typed, current)?;
+        match step {
+            PlaceStep::Field(field) => {
+                let Some(CheckedType::Record { fields }) = typed.type_table().get(current) else {
+                    return Err(TypecheckError::new(
+                        TypecheckErrorKind::InvalidInput,
+                        format!("{context_label} through '.{field}' requires a record"),
+                    ));
+                };
+                let Some(field_type) = fields.get(*field).copied() else {
+                    return Err(TypecheckError::new(
+                        TypecheckErrorKind::InvalidInput,
+                        format!("'{root_name}' does not expose a field named '{field}'"),
+                    ));
+                };
+                current = field_type;
+            }
+            PlaceStep::Index(_) => match typed.type_table().get(current) {
+                Some(CheckedType::Array { element_type, .. })
+                | Some(CheckedType::Vector { element_type }) => {
+                    current = *element_type;
+                }
+                Some(CheckedType::Sequence { .. }) => {
+                    return Err(TypecheckError::new(
+                        TypecheckErrorKind::Unsupported,
+                        "'seq[T]' is the persistent linked-list family; positional in-place \
+                         writes are not part of its contract — use 'vec[T]'",
+                    ))
+                }
+                Some(CheckedType::Map { .. }) => {
+                    return Err(TypecheckError::new(
+                        TypecheckErrorKind::Unsupported,
+                        "map elements cannot be projected as mutable place targets",
+                    ))
+                }
+                Some(CheckedType::Set { .. }) => {
+                    return Err(TypecheckError::new(
+                        TypecheckErrorKind::Unsupported,
+                        "'set[...]' is the tuple-member form, where each position has its own \
+                         type; positional assignment into a set is not defined",
+                    ))
+                }
+                _ => {
+                    return Err(TypecheckError::new(
+                        TypecheckErrorKind::InvalidInput,
+                        format!(
+                            "{context_label} requires an array or vector, got '{}'",
+                            describe_type(typed, current)
+                        ),
+                    ))
+                }
+            },
+        }
+    }
+    apparent_type_id(typed, current)
+}
+
 pub(crate) fn ensure_assignable_target(
     typed: &TypedProgram,
     resolved: &ResolvedProgram,
@@ -1411,30 +1517,49 @@ pub(crate) fn ensure_assignable_target(
         AstNode::QualifiedIdentifier { path } => {
             ensure_binding_reassignable(typed, resolved, source_unit_id, scope_id, &path.joined())
         }
-        // Field assignment into a mutable record instance, e.g. `counter.total = 5`.
-        // The whole instance must be mutable; the book does not allow assigning
-        // into only some fields (structs chapter, "Accessing").
-        AstNode::FieldAccess { object, field } => {
-            let binding_name = match strip_comments(object) {
-                AstNode::Identifier { name, .. } => name.clone(),
-                AstNode::QualifiedIdentifier { path } => path.joined(),
-                // Nested field/index targets (`a.b.c = x`) are not documented as
-                // assignment targets in the current book contract.
-                _ => {
-                    return Err(TypecheckError::new(
-                        TypecheckErrorKind::Unsupported,
-                        format!(
-                            "nested field assignment targets like '.{field}' are not supported; \
-                             assign into a field of a mutable binding directly"
-                        ),
-                    ))
-                }
+        AstNode::FieldAccess { field, .. } => {
+            let Some((binding_name, steps)) = unwind_place_path(target) else {
+                return Err(TypecheckError::new(
+                    TypecheckErrorKind::Unsupported,
+                    format!(
+                        "nested field assignment targets like '.{field}' require a binding-rooted place path"
+                    ),
+                ));
             };
+            let symbol = find_symbol_in_scope_chain(
+                resolved,
+                source_unit_id,
+                scope_id,
+                &binding_name,
+                SymbolKind::ValueBinding,
+            )
+            .or_else(|| {
+                find_symbol_in_scope_chain(
+                    resolved,
+                    source_unit_id,
+                    scope_id,
+                    &binding_name,
+                    SymbolKind::Parameter,
+                )
+            });
+            let declared = symbol
+                .and_then(|symbol| typed.typed_symbol(symbol))
+                .and_then(|symbol| symbol.declared_type);
+            if let Some(CheckedType::Borrowed { mutable: false, .. }) =
+                declared.and_then(|type_id| typed.type_table().get(type_id))
+            {
+                return Err(with_node_origin(
+                    resolved,
+                    target,
+                    TypecheckErrorKind::BorrowMutability,
+                    format!(
+                        "cannot assign into field '{field}' through the shared loan '{binding_name}'; \
+                         a '[bor]' view is read-only"
+                    ),
+                ));
+            }
             if !binding_is_mutable_by_name(typed, resolved, source_unit_id, scope_id, &binding_name)
             {
-                // Receivers are immutable views; mutating through
-                // `self` is later ownership work, so point at the boundary
-                // instead of suggesting an impossible declaration change.
                 if binding_name == "self" {
                     return Err(TypecheckError::new(
                         TypecheckErrorKind::Unsupported,
@@ -1452,53 +1577,27 @@ pub(crate) fn ensure_assignable_target(
                     ),
                 ));
             }
+            if let Some(root_type) = declared {
+                let _ = walk_place_path_type(
+                    typed,
+                    &binding_name,
+                    root_type,
+                    &steps[..steps.len().saturating_sub(1)],
+                    "field assignment",
+                )?;
+            }
             Ok(())
         }
-        // Element assignment into a positional container, e.g. `cells[i] = 7`.
-        // Only `arr[T,N]` and `vec[T]` are positional stores: `map` needs a key
-        // to appear, which is growth; `set[...]` is the tuple-member form, where
-        // each position has its own type; and `seq[T]` is a persistent linked
-        // list whose contract is tail sharing, not in-place mutation.
         AstNode::IndexAccess {
             container,
             index: _,
         } => {
-            // Either the binding IS the container (`cells[i]`) or it holds it in
-            // one field (`self.ram[i]`). One hop only: a free routine cannot take
-            // a `[mut, bor]` parameter, so real state lives in a record reached
-            // through its receiver, and that is the case worth supporting.
-            let (binding_name, through_field) = match strip_comments(container) {
-                AstNode::Identifier { name, .. } => (name.clone(), None),
-                AstNode::QualifiedIdentifier { path } => (path.joined(), None),
-                AstNode::FieldAccess { object, field } => match strip_comments(object) {
-                    AstNode::Identifier { name, .. } => (name.clone(), Some(field.clone())),
-                    AstNode::QualifiedIdentifier { path } => (path.joined(), Some(field.clone())),
-                    _ => {
-                        return Err(TypecheckError::new(
-                            TypecheckErrorKind::Unsupported,
-                            "nested indexed assignment targets are not supported; \
-                             index a mutable container binding, or one of its fields, directly",
-                        ))
-                    }
-                },
-                _ => {
-                    return Err(TypecheckError::new(
-                        TypecheckErrorKind::Unsupported,
-                        "nested indexed assignment targets are not supported; \
-                         index a mutable container binding directly",
-                    ))
-                }
-            };
-            if !binding_is_mutable_by_name(typed, resolved, source_unit_id, scope_id, &binding_name)
-            {
+            let Some((binding_name, prefix_steps)) = unwind_place_path(container) else {
                 return Err(TypecheckError::new(
-                    TypecheckErrorKind::InvalidInput,
-                    format!(
-                        "cannot assign into an element of immutable binding '{binding_name}'; \
-                         declare it with 'var[mut]' to allow element assignment"
-                    ),
+                    TypecheckErrorKind::Unsupported,
+                    "indexed assignment targets require a binding-rooted place path",
                 ));
-            }
+            };
             let symbol = find_symbol_in_scope_chain(
                 resolved,
                 source_unit_id,
@@ -1515,8 +1614,6 @@ pub(crate) fn ensure_assignable_target(
                     SymbolKind::Parameter,
                 )
             });
-            // A `mux[T]` binding is a managed mutex, not the container itself;
-            // its elements are reached through a guard, not through the handle.
             if symbol
                 .and_then(|symbol| typed.typed_symbol(symbol))
                 .is_some_and(|symbol| symbol.is_mutex)
@@ -1532,8 +1629,6 @@ pub(crate) fn ensure_assignable_target(
             let declared = symbol
                 .and_then(|symbol| typed.typed_symbol(symbol))
                 .and_then(|symbol| symbol.declared_type);
-            // A `var[mut]` binding of a shared loan is a mutable NAME for an
-            // immutable view; the loan is what decides.
             if let Some(CheckedType::Borrowed { mutable: false, .. }) =
                 declared.and_then(|type_id| typed.type_table().get(type_id))
             {
@@ -1547,35 +1642,29 @@ pub(crate) fn ensure_assignable_target(
                     ),
                 ));
             }
-            let Some(binding_type) = declared.map(|type_id| apparent_type_id(typed, type_id))
-            else {
+            if !binding_is_mutable_by_name(typed, resolved, source_unit_id, scope_id, &binding_name)
+            {
+                return Err(TypecheckError::new(
+                    TypecheckErrorKind::InvalidInput,
+                    format!(
+                        "cannot assign into an element of immutable binding '{binding_name}'; \
+                         declare it with 'var[mut]' to allow element assignment"
+                    ),
+                ));
+            }
+            let Some(root_type) = declared else {
                 return Err(TypecheckError::new(
                     TypecheckErrorKind::InvalidInput,
                     format!("indexed assignment target '{binding_name}' does not retain a type"),
                 ));
             };
-            let container_type = match &through_field {
-                None => binding_type?,
-                Some(field) => {
-                    let Some(CheckedType::Record { fields }) =
-                        typed.type_table().get(binding_type?)
-                    else {
-                        return Err(TypecheckError::new(
-                            TypecheckErrorKind::InvalidInput,
-                            format!(
-                                "indexed assignment through '.{field}' requires a record binding"
-                            ),
-                        ));
-                    };
-                    let Some(field_type) = fields.get(field).copied() else {
-                        return Err(TypecheckError::new(
-                            TypecheckErrorKind::InvalidInput,
-                            format!("'{binding_name}' does not expose a field named '{field}'"),
-                        ));
-                    };
-                    apparent_type_id(typed, field_type)?
-                }
-            };
+            let container_type = walk_place_path_type(
+                typed,
+                &binding_name,
+                root_type,
+                &prefix_steps,
+                "indexed assignment",
+            )?;
             let element_type =
                 match typed.type_table().get(container_type) {
                     Some(CheckedType::Array { element_type, .. })
@@ -1758,27 +1847,15 @@ pub(crate) fn resolve_container_method_receiver(
     method: &str,
     reads_only: bool,
 ) -> Result<ContainerMethodReceiver, TypecheckError> {
-    let (binding_name, through_field) = match strip_comments(receiver) {
-        AstNode::Identifier { name, .. } => (name.clone(), None),
-        AstNode::QualifiedIdentifier { path } => (path.joined(), None),
-        AstNode::FieldAccess { object, field } => match strip_comments(object) {
-            AstNode::Identifier { name, .. } => (name.clone(), Some(field.clone())),
-            AstNode::QualifiedIdentifier { path } => (path.joined(), Some(field.clone())),
-            _ => {
-                return Err(TypecheckError::new(
-                    TypecheckErrorKind::Unsupported,
-                    format!(
-                        "'.{method}' requires a container binding, or one of its fields, directly"
-                    ),
-                ))
-            }
-        },
-        _ => {
-            return Err(TypecheckError::new(
-                TypecheckErrorKind::Unsupported,
-                format!("'.{method}' requires a container binding directly"),
-            ))
-        }
+    let Some((binding_name, steps)) = unwind_place_path(receiver) else {
+        return Err(TypecheckError::new(
+            TypecheckErrorKind::Unsupported,
+            format!("'.{method}' requires a container binding or place path"),
+        ));
+    };
+    let through_field = match steps.first() {
+        Some(PlaceStep::Field(field)) => Some((*field).to_string()),
+        _ => None,
     };
     // A capture is looked for first: inside a routine value the body's `c` names
     // the capture, not the outer binding it was taken from, and only the capture
@@ -1893,30 +1970,19 @@ pub(crate) fn resolve_container_method_receiver(
     let declared = symbol
         .and_then(|symbol| typed.typed_symbol(symbol))
         .and_then(|symbol| symbol.declared_type);
-    let Some(binding_type) = declared.map(|type_id| apparent_type_id(typed, type_id)) else {
+    let Some(root_type) = declared else {
         return Err(TypecheckError::new(
             TypecheckErrorKind::InvalidInput,
             format!("'.{method}' receiver '{binding_name}' does not retain a type"),
         ));
     };
-    let container_type = match &through_field {
-        None => binding_type?,
-        Some(field) => {
-            let Some(CheckedType::Record { fields }) = typed.type_table().get(binding_type?) else {
-                return Err(TypecheckError::new(
-                    TypecheckErrorKind::InvalidInput,
-                    format!("'.{method}' through '.{field}' requires a record binding"),
-                ));
-            };
-            let Some(field_type) = fields.get(field).copied() else {
-                return Err(TypecheckError::new(
-                    TypecheckErrorKind::InvalidInput,
-                    format!("'{binding_name}' does not expose a field named '{field}'"),
-                ));
-            };
-            apparent_type_id(typed, field_type)?
-        }
-    };
+    let container_type = walk_place_path_type(
+        typed,
+        &binding_name,
+        root_type,
+        &steps,
+        &format!("'.{method}'"),
+    )?;
     let family = match typed.type_table().get(container_type) {
         Some(CheckedType::Vector { element_type }) => ContainerFamily::Vector {
             element: *element_type,

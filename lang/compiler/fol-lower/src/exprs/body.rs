@@ -1009,9 +1009,9 @@ pub(crate) fn lower_body_node(
             surface: fol_parser::ast::CallSurface::DotIntrinsic,
             ..
         } => {
-            // Statement-position dot intrinsics (`.echo(x);`) lower through
-            // the expression path — they never carry resolver references.
-            let _ = lower_expression(
+            // Dot intrinsics (`.echo(x);` in statement position or `.len(s)` as
+            // a tail value in a `when` arm) lower through the expression path.
+            let lowered = lower_expression(
                 typed_package,
                 type_table,
                 checked_type_map,
@@ -1022,7 +1022,7 @@ pub(crate) fn lower_body_node(
                 scope_id,
                 node,
             )?;
-            Ok(None)
+            Ok(Some(lowered))
         }
         AstNode::Spawn { task, detached } => {
             lower_spawn_call(
@@ -1125,20 +1125,37 @@ pub(crate) fn lower_body_node(
                 )
             }
         }
-        AstNode::QualifiedFunctionCall { path, args } => lower_statement_free_call(
-            typed_package,
-            type_table,
-            checked_type_map,
-            current_identity,
-            decl_index,
-            cursor,
-            source_unit_id,
-            scope_id,
-            path.syntax_id(),
-            ReferenceKind::QualifiedFunctionCall,
-            &path.joined(),
-            args,
-        ),
+        AstNode::QualifiedFunctionCall { path, args } => {
+            if let Some(constructed) = super::expressions::try_lower_qualified_entry_constructor(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                path,
+                args,
+            )? {
+                Ok(Some(constructed))
+            } else {
+                lower_statement_free_call(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    source_unit_id,
+                    scope_id,
+                    path.syntax_id(),
+                    ReferenceKind::QualifiedFunctionCall,
+                    &path.joined(),
+                    args,
+                )
+            }
+        }
         AstNode::When {
             expr,
             cases,
@@ -1395,8 +1412,12 @@ pub(crate) fn lower_body_node(
             let (receiver_arg, deferred_receiver_borrow) = lower_method_receiver(
                 typed_package,
                 type_table,
+                checked_type_map,
+                current_identity,
                 decl_index,
                 cursor,
+                source_unit_id,
+                scope_id,
                 receiver_mark,
                 object,
                 receiver.local_id,

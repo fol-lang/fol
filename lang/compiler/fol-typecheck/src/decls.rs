@@ -212,7 +212,7 @@ fn reject_payload_variant_without_value(
                 Some(payload_type)
                     if variant_meta
                         .get(variant_name)
-                        .is_none_or(|meta| meta.default.is_none()) =>
+                        .is_none_or(|meta| meta.default.is_none() && !meta.is_constructor) =>
                 {
                     Some((variant_name, *payload_type))
                 }
@@ -609,11 +609,15 @@ fn lower_top_level_declaration(
                         // shows why reading it as one cannot work: both
                         // variants would land on 1.
                         let declared = variant_meta.get(variant_name).and_then(|meta| meta.tag);
+                        let has_default = variant_meta
+                            .get(variant_name)
+                            .is_some_and(|meta| meta.default.is_some());
                         layout.push(crate::model::EntryVariantLayout {
                             name: variant_name.clone(),
                             payload,
                             discriminant: declared.unwrap_or(index as i64),
                             explicit: declared.is_some(),
+                            has_default,
                         });
                     }
                     let entry_type_id = typed
@@ -652,9 +656,18 @@ fn lower_top_level_declaration(
                 typed,
                 symbol_id,
                 type_id,
-                recursion_origin,
+                recursion_origin.clone(),
                 resolved,
             )?;
+            if matches!(type_def, TypeDefinition::Entry { .. }) {
+                reject_unconstructible_recursive_entry(
+                    typed,
+                    symbol_id,
+                    type_id,
+                    name,
+                    recursion_origin,
+                )?;
+            }
             if !explicit_contracts.is_empty() {
                 let mut standard_symbol_ids = Vec::new();
                 let mut claims = Vec::new();
@@ -1238,6 +1251,19 @@ fn lower_nested_declarations_in_node(
                 body,
             )?;
         }
+        AstNode::PipeOrHandler {
+            syntax_id, body, ..
+        } => {
+            let handler_scope =
+                nested_scope_for_syntax(resolved, current_scope, *syntax_id, "on handler")?;
+            lower_nested_declarations_in_nodes(
+                typed,
+                resolved,
+                source_unit_id,
+                handler_scope,
+                body,
+            )?;
+        }
         AstNode::Block {
             syntax_id,
             statements,
@@ -1265,28 +1291,49 @@ fn lower_nested_declarations_in_node(
         AstNode::When { cases, default, .. } => {
             // Case and default bodies live in their own resolver Block
             // scopes; nested bindings must be lowered against those scopes.
-            let mut bodies: Vec<&[fol_parser::ast::AstNode]> = Vec::new();
+            let mut bodies: Vec<(Option<ScopeId>, &[fol_parser::ast::AstNode])> = Vec::new();
             for case in cases {
                 match case {
+                    fol_parser::ast::WhenCase::Is {
+                        value: AstNode::QualifiedFunctionCall { path, .. },
+                        body,
+                    } => {
+                        let arm_scope = path
+                            .syntax_id()
+                            .and_then(|id| resolved.scope_for_syntax(id));
+                        bodies.push((arm_scope, body));
+                    }
+                    fol_parser::ast::WhenCase::On { channel, body } => {
+                        let arm_scope = match channel {
+                            AstNode::Identifier {
+                                syntax_id: Some(id),
+                                ..
+                            } => resolved.scope_for_syntax(*id),
+                            _ => None,
+                        };
+                        bodies.push((arm_scope, body));
+                    }
                     fol_parser::ast::WhenCase::Case { body, .. }
                     | fol_parser::ast::WhenCase::Is { body, .. }
                     | fol_parser::ast::WhenCase::In { body, .. }
                     | fol_parser::ast::WhenCase::Has { body, .. }
-                    | fol_parser::ast::WhenCase::On { body, .. }
-                    | fol_parser::ast::WhenCase::Of { body, .. } => bodies.push(body),
+                    | fol_parser::ast::WhenCase::Of { body, .. } => bodies.push((None, body)),
                 }
             }
             if let Some(default) = default {
-                bodies.push(default);
+                bodies.push((None, default));
             }
-            for body in bodies {
-                let body_scope = crate::exprs::inline_body_block_scope(
-                    resolved,
-                    source_unit_id,
-                    current_scope,
-                    body,
-                )
-                .unwrap_or(current_scope);
+            for (explicit_scope, body) in bodies {
+                let body_scope = explicit_scope
+                    .or_else(|| {
+                        crate::exprs::inline_body_block_scope(
+                            resolved,
+                            source_unit_id,
+                            current_scope,
+                            body,
+                        )
+                    })
+                    .unwrap_or(current_scope);
                 lower_nested_declarations_in_nodes(
                     typed,
                     resolved,
@@ -1625,7 +1672,28 @@ fn lower_named_routine_signature(
         if param.is_borrowable {
             param_type = typed.type_table_mut().intern(CheckedType::Borrowed {
                 inner: param_type,
-                mutable: false,
+                mutable: param.is_mutable_borrow,
+            });
+        }
+        if !procedure
+            && matches!(
+                typed.type_table().get(param_type),
+                Some(CheckedType::Borrowed { mutable: true, .. })
+            )
+        {
+            let origin = param
+                .syntax_id
+                .and_then(|id| resolved.syntax_index().origin(id).cloned())
+                .or_else(|| syntax_id.and_then(|id| resolved.syntax_index().origin(id).cloned()));
+            let message = format!(
+                "parameter '{}' declares a mutable borrow '[mut, bor]' on a 'fun' routine; only 'pro' routines may take '[mut, bor]' parameters",
+                param.name
+            );
+            return Err(match origin {
+                Some(origin) => {
+                    TypecheckError::with_origin(TypecheckErrorKind::Ownership, message, origin)
+                }
+                None => TypecheckError::new(TypecheckErrorKind::Ownership, message),
             });
         }
         let param_symbol_id = find_symbol_id_in_scope(
@@ -3714,6 +3782,7 @@ fn lower_type_inner(
         FolType::Function {
             params,
             return_type,
+            error_type,
             env_lifetime,
             procedure,
         } => {
@@ -3745,10 +3814,28 @@ fn lower_type_inner(
                 .iter()
                 .map(|p| lower_type(typed, resolved, scope_id, p))
                 .collect::<Result<Vec<_>, _>>()?;
+            if !*procedure
+                && lowered_params.iter().any(|p| {
+                    matches!(
+                        typed.type_table().get(*p),
+                        Some(CheckedType::Borrowed { mutable: true, .. })
+                    )
+                })
+            {
+                return Err(TypecheckError::new(
+                    TypecheckErrorKind::Ownership,
+                    "a 'fun' routine type cannot take '[mut, bor]' parameters; declare it as 'pro'"
+                        .to_string(),
+                ));
+            }
             let lowered_return = match return_type.as_ref() {
                 FolType::None => None,
                 return_type => Some(lower_type(typed, resolved, scope_id, return_type)?),
             };
+            let lowered_error = error_type
+                .as_ref()
+                .map(|err| lower_type(typed, resolved, scope_id, err))
+                .transpose()?;
             Ok(typed
                 .type_table_mut()
                 .intern(CheckedType::Routine(crate::types::RoutineType {
@@ -3760,7 +3847,7 @@ fn lower_type_inner(
                     mutex_params: Default::default(),
                     params: lowered_params,
                     return_type: lowered_return,
-                    error_type: None,
+                    error_type: lowered_error,
                     env_lifetime: env_lifetime.is_some(),
                     procedure: *procedure,
                 })))
@@ -4165,6 +4252,87 @@ fn reject_recursive_type_definition(
         }
         None => TypecheckError::new(TypecheckErrorKind::Unsupported, message),
     })
+}
+
+fn reject_unconstructible_recursive_entry(
+    typed: &TypedProgram,
+    symbol_id: SymbolId,
+    entry_type: CheckedTypeId,
+    type_name: &str,
+    origin: Option<SyntaxOrigin>,
+) -> Result<(), TypecheckError> {
+    let Some(CheckedType::Entry { variants }) = typed.type_table().get(entry_type) else {
+        return Ok(());
+    };
+    if variants.is_empty() {
+        return Ok(());
+    }
+    let has_base_variant = variants.values().any(|payload| {
+        let Some(payload_type) = payload else {
+            return true;
+        };
+        let mut visited = std::collections::BTreeSet::new();
+        !checked_type_default_recurses_to(typed, *payload_type, symbol_id, &mut visited)
+    });
+    if has_base_variant {
+        return Ok(());
+    }
+    let message = format!(
+        "entry type '{type_name}' has no non-recursive base variant and cannot be constructed or default-initialized"
+    );
+    Err(match origin {
+        Some(origin) => {
+            TypecheckError::with_origin(TypecheckErrorKind::InvalidInput, message, origin)
+        }
+        None => TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
+    })
+}
+
+fn checked_type_default_recurses_to(
+    typed: &TypedProgram,
+    type_id: CheckedTypeId,
+    target: SymbolId,
+    visited: &mut std::collections::BTreeSet<CheckedTypeId>,
+) -> bool {
+    if !visited.insert(type_id) {
+        return false;
+    }
+    let Some(checked) = typed.type_table().get(type_id).cloned() else {
+        return false;
+    };
+    match checked {
+        CheckedType::Declared { symbol, kind, .. } => {
+            if matches!(kind, DeclaredTypeKind::Type | DeclaredTypeKind::Alias) && symbol == target
+            {
+                return true;
+            }
+            let inner = typed
+                .apparent_type_override(type_id)
+                .or_else(|| typed.typed_symbol(symbol).and_then(|s| s.declared_type));
+            inner.is_some_and(|inner| {
+                checked_type_default_recurses_to(typed, inner, target, visited)
+            })
+        }
+        CheckedType::Owned { inner } => {
+            checked_type_default_recurses_to(typed, inner, target, visited)
+        }
+        CheckedType::Record { fields } => fields
+            .values()
+            .any(|field| checked_type_default_recurses_to(typed, *field, target, visited)),
+        CheckedType::Entry { variants } => {
+            !variants.is_empty()
+                && variants.values().all(|payload| {
+                    payload.is_some_and(|payload| {
+                        checked_type_default_recurses_to(typed, payload, target, visited)
+                    })
+                })
+        }
+        CheckedType::Array {
+            element_type,
+            size: Some(size),
+        } if size > 0 => checked_type_default_recurses_to(typed, element_type, target, visited),
+        _ => false,
+    }
 }
 
 /// Walk a checked type's structure looking for a reference back to `target`.

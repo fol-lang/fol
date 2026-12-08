@@ -52,9 +52,9 @@ pro[] main(): int = {
 
     var fh: int = std::fs::open_update(std::path::join(root, "pos.bin"));
     fails = fails + check_ok("open_update", fh >= 100);
-    var payload: vec[int] = { 11, 22, 33, 44 };
+    var payload: vec[u8] = { 11, 22, 33, 44 };
     fails = fails + check_ok("pwrite", std::fs::pwrite(fh, 4, payload) == 4);
-    var got_bytes: vec[int] = std::fs::pread(fh, 4, 4);
+    var got_bytes: vec[u8] = std::fs::pread(fh, 4, 4);
     fails = fails + check_ok("pread len", .len(got_bytes) == 4);
     fails = fails + check_ok("pread val", got_bytes[0] == 11 and got_bytes[3] == 44);
     fails = fails + check_ok("ftruncate", std::fs::ftruncate(fh, 6) == 0);
@@ -98,7 +98,7 @@ pro[] main(): int = {
     fails = fails + check_ok("mmap_write_u32", std::unix::mmap_write_u32(mp, 0, 305419896) == 0);
     fails = fails + check_ok("mmap_read_u32", std::unix::mmap_read_u32(mp, 0) == 305419896);
     fails = fails + check_ok("mmap_write_bytes", std::unix::mmap_write_bytes(mp, 16, { 9, 8, 7 }) == 3);
-    var mb: vec[int] = std::unix::mmap_read_bytes(mp, 16, 3);
+    var mb: vec[u8] = std::unix::mmap_read_bytes(mp, 16, 3);
     fails = fails + check_ok("mmap_read_bytes", .len(mb) == 3 and mb[0] == 9 and mb[2] == 7);
     fails = fails + check_ok("mmap_sync", std::unix::mmap_sync(mp) == 0);
     fails = fails + check_ok("mmap_close", std::unix::mmap_close(mp) == 0);

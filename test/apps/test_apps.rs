@@ -1923,17 +1923,13 @@ fn unix_wayland_term_showcase_runs_end_to_end_against_mock_compositor() {
     );
     assert!(listener >= 100, "mock wayland listener should bind");
 
-    fn push_u32(out: &mut Vec<i64>, v: u32) {
-        for b in v.to_le_bytes() {
-            out.push(b as i64);
-        }
+    fn push_u32(out: &mut Vec<u8>, v: u32) {
+        out.extend_from_slice(&v.to_le_bytes());
     }
-    fn push_str(out: &mut Vec<i64>, s: &str) {
+    fn push_str(out: &mut Vec<u8>, s: &str) {
         let len = (s.len() + 1) as u32;
         push_u32(out, len);
-        for b in s.as_bytes() {
-            out.push(*b as i64);
-        }
+        out.extend_from_slice(s.as_bytes());
         out.push(0);
         let rem = (len as usize) % 4;
         if rem != 0 {
@@ -1942,7 +1938,7 @@ fn unix_wayland_term_showcase_runs_end_to_end_against_mock_compositor() {
             }
         }
     }
-    fn wl_msg(obj: u32, op: u16, payload: &[i64]) -> Vec<i64> {
+    fn wl_msg(obj: u32, op: u16, payload: &[u8]) -> Vec<u8> {
         let size = (8 + payload.len()) as u32;
         let mut out = Vec::with_capacity(8 + payload.len());
         push_u32(&mut out, obj);

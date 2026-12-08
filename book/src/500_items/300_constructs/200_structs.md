@@ -81,6 +81,29 @@ typ aUnion: ent = {
 }
 ```
 
+#### Algebraic payload entries
+
+Declaring variants with `con Name;` (unit) and `con Name: PayloadType;` (payload
+constructor, without a `= default` value) defines a tagged sum type constructed
+with `Type::Name` and `Type::Name(expr)`:
+
+```fol
+typ[exp] Value: ent = {
+    con Nil;
+    con Bool: bol;
+    con Int: int;
+    con Float: flt;
+    con Table: int;
+};
+
+var v: Value = Value::Int(42);
+var u: Value = Value::Nil;
+```
+
+Recursive entries guard recursive edges with `@T` and must include at least one
+unit or non-recursive base variant so values can be constructed and
+default-initialized safely.
+
 #### ABI discriminants
 
 A variant is numbered by its declaration position, which is fine inside FOL and

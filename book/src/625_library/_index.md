@@ -44,8 +44,9 @@ follow from language rules rather than from taste.
 
 ### Routines are pure, so updates return a new value
 
-A free FOL routine cannot take a `[mut, bor]` parameter — only a receiver can.
-So a routine that "modifies" a container takes it and returns the new one:
+Pure `fun` routines cannot take a `[mut, bor]` parameter — only `pro` routines
+and `[mut, bor]` receivers can. Because the pure library helpers are `fun`, a
+routine that "modifies" a container takes it and returns the new one:
 
 ```fol
 var members: vec[int] = std::sets::from_vec(std::vecs::range_int(0, 5));

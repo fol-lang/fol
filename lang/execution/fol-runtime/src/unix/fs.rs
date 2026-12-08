@@ -8,7 +8,7 @@ use std::path::Path;
 use crate::memo::{FolStr, FolVec};
 use crate::std::{clear_os_error, mono_ns, note_os_error};
 use crate::unix::fd::{fd_table, FdResource, ResolvedFd};
-use crate::unix::{byte_slice, cstring, eintr_retry, report_i64};
+use crate::unix::{cstring, eintr_retry, report_i64};
 use crate::value::{FolBool, FolInt};
 
 const AT_FDCWD: i32 = -100;
@@ -352,7 +352,7 @@ pub fn fs_statvfs(path: FolStr) -> FolVec<FolInt> {
     }
 }
 
-pub fn file_pread(handle: FolInt, offset: FolInt, count: FolInt) -> FolVec<FolInt> {
+pub fn file_pread(handle: FolInt, offset: FolInt, count: FolInt) -> FolVec<u8> {
     if offset < 0 || count < 0 {
         note_os_error(&io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -376,7 +376,8 @@ pub fn file_pread(handle: FolInt, offset: FolInt, count: FolInt) -> FolVec<FolIn
     match eintr_retry(|| unsafe { pread(raw, buf.as_mut_ptr(), buf.len(), offset) }) {
         Ok(n) => {
             clear_os_error();
-            FolVec::from_items(buf[..n as usize].iter().map(|&b| b as FolInt).collect())
+            buf.truncate(n as usize);
+            FolVec::from_items(buf)
         }
         Err(error) => {
             note_os_error(&error);
@@ -385,7 +386,7 @@ pub fn file_pread(handle: FolInt, offset: FolInt, count: FolInt) -> FolVec<FolIn
     }
 }
 
-pub fn file_pwrite(handle: FolInt, offset: FolInt, bytes: FolVec<FolInt>) -> FolInt {
+pub fn file_pwrite(handle: FolInt, offset: FolInt, bytes: FolVec<u8>) -> FolInt {
     report_i64((|| {
         if offset < 0 {
             return Err(io::Error::new(
@@ -393,7 +394,7 @@ pub fn file_pwrite(handle: FolInt, offset: FolInt, bytes: FolVec<FolInt>) -> Fol
                 "negative pwrite offset",
             ));
         }
-        let payload = byte_slice(&bytes)?;
+        let payload = bytes.as_slice();
         let entry = fd_table().resolve(handle)?;
         if payload.is_empty() {
             return Ok(0);

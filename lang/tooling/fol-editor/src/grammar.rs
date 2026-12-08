@@ -1813,12 +1813,23 @@ fn add_expression_rules(g: &mut GrammarSpec) {
         ]),
     );
     g.rule(
+        "pipe_or_handler",
+        seq([
+            s("on"),
+            s("("),
+            field("binding", sym("identifier")),
+            s(")"),
+            field("body", sym("block")),
+        ]),
+    );
+    g.rule(
         "_pipe_or_rhs",
         choice([
             sym("expr"),
             sym("report_stmt"),
             sym("return_stmt"),
             sym("panic_stmt"),
+            sym("pipe_or_handler"),
         ]),
     );
     g.rule(

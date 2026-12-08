@@ -19,7 +19,7 @@ fn test_quoted_type_references_parse_inside_function_types() {
                     AstNode::TypeDecl {
                         name,
                         type_def: TypeDefinition::Alias {
-                            target: FolType::Function { params, return_type, env_lifetime: _, procedure: false,
+                            target: FolType::Function { params, return_type, error_type: _, env_lifetime: _, procedure: false,
 }
                         },
                         ..
@@ -53,7 +53,7 @@ fn test_single_quoted_type_references_parse_inside_function_types() {
                     AstNode::TypeDecl {
                         name,
                         type_def: TypeDefinition::Alias {
-                            target: FolType::Function { params, return_type, env_lifetime: _, procedure: false,
+                            target: FolType::Function { params, return_type, error_type: _, env_lifetime: _, procedure: false,
 }
                         },
                         ..

@@ -74,10 +74,7 @@ fn write_all(handle: i64, bytes: &[u8]) -> Result<(), i64> {
     let mut position = 0;
     while position < bytes.len() {
         let end = (position + 32768).min(bytes.len());
-        let count = file_write(
-            handle,
-            FolVec::from_items(bytes[position..end].iter().map(|b| *b as i64).collect()),
-        );
+        let count = file_write(handle, FolVec::from_items(bytes[position..end].to_vec()));
         if count < 0 {
             return Err(os_error_kind());
         }
@@ -96,7 +93,7 @@ fn read_all(handle: i64) -> Vec<u8> {
         if part.as_slice().is_empty() {
             break;
         }
-        result.extend(part.as_slice().iter().map(|b| u8::try_from(*b).unwrap()));
+        result.extend_from_slice(part.as_slice());
     }
     assert_eq!(file_close(handle), 0);
     result

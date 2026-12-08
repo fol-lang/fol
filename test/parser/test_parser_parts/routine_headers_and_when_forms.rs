@@ -245,7 +245,7 @@ fn test_routine_parameters_support_grouped_names_and_semicolon_separators() {
                                     [
                                         Parameter {
                                             name: op_name,
-                                            param_type: FolType::Function { params: fn_params, return_type, env_lifetime: _, procedure: false,
+                                            param_type: FolType::Function { params: fn_params, return_type, error_type: _, env_lifetime: _, procedure: false,
 },
                                             ..
                                         },

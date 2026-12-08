@@ -565,7 +565,7 @@ pub(crate) fn type_pipe_or(
             },
         ));
     };
-    if observed_left.recoverable_effect.is_none() {
+    let Some(left_effect) = observed_left.recoverable_effect else {
         let message = if observed_left
             .value_type
             .map(|type_id| is_error_shell_type(typed, type_id))
@@ -580,13 +580,141 @@ pub(crate) fn type_pipe_or(
             || TypecheckError::new(TypecheckErrorKind::InvalidInput, message),
             |origin| TypecheckError::with_origin(TypecheckErrorKind::InvalidInput, message, origin),
         ));
-    }
+    };
 
     // The fallback executes only when the observed call reports an error.
     // Preserve the post-call success flow as its own continuation so a
     // fallback-only reinitialization cannot erase a move that remains visible
     // when the call succeeds.
     let success_flow = typed.ownership_flow_state();
+    let stripped_right = super::helpers::strip_comments(right);
+    if let AstNode::FunctionCall {
+        name,
+        args,
+        syntax_id,
+        ..
+    } = stripped_right
+    {
+        if name == "report" && args.is_empty() {
+            let origin = syntax_id
+                .and_then(|id| super::helpers::origin_for(resolved, id))
+                .or_else(|| node_origin(resolved, right));
+            let Some(expected_error) = context.routine_error_type else {
+                return Err(origin.map_or_else(
+                    || {
+                        TypecheckError::new(
+                            TypecheckErrorKind::InvalidInput,
+                            "'|| report' requires the enclosing routine to declare '/ ErrorType'",
+                        )
+                    },
+                    |origin| {
+                        TypecheckError::with_origin(
+                            TypecheckErrorKind::InvalidInput,
+                            "'|| report' requires the enclosing routine to declare '/ ErrorType'",
+                            origin,
+                        )
+                    },
+                ));
+            };
+            super::helpers::ensure_assignable(
+                typed,
+                expected_error,
+                left_effect.error_type,
+                "'|| report'".to_string(),
+                origin.clone(),
+            )?;
+            super::helpers::reject_all_recoverable_eventuals(
+                typed,
+                resolved,
+                context.scope_id,
+                origin,
+                "reporting from the routine",
+            )?;
+            typed.restore_ownership_flow(&success_flow);
+            return Ok(TypedExpr::value(success_type));
+        }
+    }
+
+    if let AstNode::PipeOrHandler {
+        syntax_id,
+        binding,
+        body,
+        ..
+    } = stripped_right
+    {
+        let origin = syntax_id
+            .and_then(|id| super::helpers::origin_for(resolved, id))
+            .or_else(|| node_origin(resolved, right));
+        let handler_scope = syntax_id
+            .and_then(|id| resolved.scope_for_syntax(id))
+            .ok_or_else(|| {
+                TypecheckError::new(
+                    TypecheckErrorKind::Internal,
+                    "'|| on(...)' handler lost its resolver scope",
+                )
+            })?;
+        let binding_symbol = crate::decls::find_symbol_id_in_scope(
+            resolved,
+            context.source_unit_id,
+            handler_scope,
+            &[fol_resolver::SymbolKind::ValueBinding],
+            binding,
+        )?;
+        crate::decls::record_symbol_type(typed, binding_symbol, left_effect.error_type)?;
+        let handler_context = TypeContext {
+            scope_id: handler_scope,
+            ..context
+        };
+        let fallback = super::type_body_with_expectation(
+            typed,
+            resolved,
+            handler_context,
+            body,
+            true,
+            true,
+            Some(success_type),
+        )?;
+        let fallback = plain_value_expr(
+            typed,
+            handler_context,
+            fallback,
+            origin.clone(),
+            "'|| on(...)' handler",
+        )?;
+        let result = match fallback.value_type {
+            Some(actual) if actual == typed.builtin_types().never => {
+                Ok(TypedExpr::value(success_type).with_optional_effect(fallback.recoverable_effect))
+            }
+            Some(actual) => {
+                super::helpers::ensure_assignable(
+                    typed,
+                    success_type,
+                    actual,
+                    "'|| on(...)' handler".to_string(),
+                    origin,
+                )?;
+                Ok(TypedExpr::value(success_type).with_optional_effect(fallback.recoverable_effect))
+            }
+            None => Err(origin.map_or_else(
+                || {
+                    TypecheckError::new(
+                        TypecheckErrorKind::InvalidInput,
+                        "'|| on(...)' handler must produce a fallback value or early-exit via 'report', 'return', or 'panic'",
+                    )
+                },
+                |origin| {
+                    TypecheckError::with_origin(
+                        TypecheckErrorKind::InvalidInput,
+                        "'|| on(...)' handler must produce a fallback value or early-exit via 'report', 'return', or 'panic'",
+                        origin,
+                    )
+                },
+            )),
+        };
+        typed.restore_ownership_flow(&success_flow);
+        return result;
+    }
+
     let fallback = type_node_with_expectation(typed, resolved, context, right, Some(success_type))?;
     let fallback = plain_value_expr(
         typed,

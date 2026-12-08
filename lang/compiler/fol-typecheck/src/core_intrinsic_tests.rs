@@ -27,7 +27,7 @@ fn core_bitwise_family_typechecks_in_every_capability_tier() {
         .iter()
         .filter(|e| e.category == IntrinsicCategory::Bitwise)
         .collect();
-    assert_eq!(entries.len(), 11);
+    assert_eq!(entries.len(), 12);
     for model in [
         TypecheckCapabilityModel::Core,
         TypecheckCapabilityModel::Memo,
@@ -139,11 +139,11 @@ fn unix_systems_intrinsics_enforce_std_tier_types_and_purity() {
         ("timerfd_open", "int", "return .timerfd_open(true);"),
         ("eventfd_open", "int", "return .eventfd_open(0);"),
         ("unix_connect", "int", "return .unix_connect(\"/tmp/s\", 1);"),
-        ("unix_send_fds", "int", "var b: vec[int] = { 1 }; var f: vec[int] = { 0 }; return .unix_send_fds(100, b, f);"),
+        ("unix_send_fds", "int", "var b: vec[u8] = { 1 }; var f: vec[int] = { 0 }; return .unix_send_fds(100, b, f);"),
         ("unix_recv_fds", "vec[int]", "return .unix_recv_fds(100, 64, 4);"),
         ("memfd_create", "int", "return .memfd_create(\"fb\", 4096);"),
         ("mmap_open", "int", "return .mmap_open(100, 0, 4096, 3, true);"),
-        ("mmap_blit_alpha", "int", "var a: vec[int] = { 255 }; return .mmap_blit_alpha(1, 10, 0, 0, 1, 1, a, 0, 0);"),
+        ("mmap_blit_alpha", "int", "var a: vec[u8] = { 255 }; return .mmap_blit_alpha(1, 10, 0, 0, 1, 1, a, 0, 0);"),
         ("pty_open", "vec[int]", "return .pty_open(80, 24, 0, 0);"),
         ("pty_spawn", "int", "var a: vec[str] = {}; var e: vec[str] = {}; return .pty_spawn(100, \"/bin/sh\", a, \"\", e);"),
         ("pty_resize", "int", "return .pty_resize(100, 80, 24, 0, 0);"),

@@ -5,7 +5,7 @@ use std::os::fd::{FromRawFd, OwnedFd, RawFd};
 use crate::memo::{FolStr, FolVec};
 use crate::std::{clear_os_error, note_os_error};
 use crate::unix::fd::{fd_table, FdResource};
-use crate::unix::{byte_slice, eintr_retry, report_i64};
+use crate::unix::{eintr_retry, report_i64};
 use crate::value::FolInt;
 
 const AF_UNIX: i32 = 1;
@@ -309,10 +309,10 @@ fn make_cmsghdr(len: usize, level: i32, ty: i32) -> Cmsghdr {
     }
 }
 
-pub fn unix_send_fds(handle: FolInt, bytes: FolVec<FolInt>, fds: FolVec<FolInt>) -> FolInt {
+pub fn unix_send_fds(handle: FolInt, bytes: FolVec<u8>, fds: FolVec<FolInt>) -> FolInt {
     report_i64((|| {
         let sock = fd_table().resolve(handle)?;
-        let mut payload = byte_slice(&bytes)?;
+        let payload = bytes.as_slice();
         let fd_handles = fds.as_slice();
         if payload.is_empty() && fd_handles.is_empty() {
             return Ok(0);
@@ -325,7 +325,7 @@ pub fn unix_send_fds(handle: FolInt, bytes: FolVec<FolInt>, fds: FolVec<FolInt>)
             resolved_fds.push(entry);
         }
         let mut iov = IoVec {
-            iov_base: payload.as_mut_ptr(),
+            iov_base: payload.as_ptr() as *mut u8,
             iov_len: payload.len(),
         };
         let mut ctrl_buf: Vec<u64>;

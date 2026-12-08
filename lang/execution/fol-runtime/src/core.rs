@@ -16,12 +16,15 @@ pub use crate::aggregate::{
 pub use crate::builtins::{
     abs, acos, asin, atan, atan2, bit_and, bit_not, bit_or, bit_xor, checked_add, checked_div,
     checked_mul, checked_sub, chr_to_int, clz, cos, ctz, div_int, exp, flt_abs, flt_bits, flt_ceil,
-    flt_copysign, flt_floor, flt_from_bits, flt_is_finite, flt_mul_add, flt_next_after, flt_rem,
-    flt_round, flt_to_int, hypot, int_to_chr, int_to_flt, is_inf, is_nan, len, ln, log10, log2,
-    max, min, mod_int, pop_count, pow, pow_float, rotl, rotr, saturating_add, saturating_mul,
-    saturating_sub, shl, shr, sin, sqrt, tan, wrapping_add, wrapping_mul, wrapping_sub, FolLength,
+    flt_ceil_f, flt_copysign, flt_floor, flt_floor_f, flt_from_bits, flt_is_finite, flt_mul_add,
+    flt_next_after, flt_rem, flt_round, flt_to_int, flt_trunc_f, hypot, int_to_chr, int_to_flt,
+    is_inf, is_nan, len, ln, log10, log2, max, min, mod_int, pop_count, pow, pow_float, rotl, rotr,
+    saturating_add, saturating_mul, saturating_sub, shl, shr, sin, sqrt, tan, ult, ushr,
+    wrapping_add, wrapping_mul, wrapping_sub, FolLength,
 };
-pub use crate::containers::{index_array, render_array, store_array, FolArray};
+pub use crate::containers::{
+    index_array, index_array_mut, index_array_ref, render_array, store_array, FolArray,
+};
 pub use crate::error::{assert_that, require};
 pub use crate::shell::{
     unwrap_error_shell, unwrap_error_shell_ref, unwrap_optional_shell, unwrap_optional_shell_ref,
