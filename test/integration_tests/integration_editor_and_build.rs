@@ -1190,7 +1190,10 @@ fn test_v3_memory_m1_examples_build_run_and_emit_unique_ownership() {
             assert!(emitted.contains("std::mem::take(&mut"));
             assert!(emitted.contains(".next);"));
             assert!(!emitted.contains(".next.clone()"));
-            assert!(emitted.contains("unwrap_optional_shell"));
+            assert!(
+                emitted.contains("if let rt::FolOption::Some(")
+                    || emitted.contains("rt::unwrap_option(")
+            );
             assert!(!emitted.contains("std::mem::forget"));
         } else if example.contains("tree") {
             assert!(emitted.contains("Box<"));
@@ -1202,7 +1205,10 @@ fn test_v3_memory_m1_examples_build_run_and_emit_unique_ownership() {
             assert!(emitted.contains(".left);"));
             assert!(!emitted.contains(".left.clone()"));
             assert!(!emitted.contains(".right.clone()"));
-            assert!(emitted.contains("unwrap_optional_shell"));
+            assert!(
+                emitted.contains("if let rt::FolOption::Some(")
+                    || emitted.contains("rt::unwrap_option(")
+            );
             assert!(!emitted.contains("std::mem::forget"));
         } else if example.contains("move_stack_vs_heap") {
             assert!(emitted.contains("Box<"));

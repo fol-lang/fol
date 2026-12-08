@@ -2682,7 +2682,7 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                     render_borrow_or_local_name(type_table, package_identity, routine, *operand)?;
                 let expression = match type_table.get(*inner) {
                     Some(LoweredType::Optional { .. }) => {
-                        format!("rt::require(rt::unwrap_optional_shell({operand_expr}.as_ref()))")
+                        format!("rt::unwrap_option({operand_expr}.as_ref())")
                     }
                     Some(LoweredType::Error { .. }) => format!(
                         "match {operand_expr} {{ rt::FolError::Err(ref __fol_err) => __fol_err, rt::FolError::Nil => rt::panic(\"unwrap on nil error shell\") }}"
@@ -2718,7 +2718,7 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
             };
             let expression = match type_table.get(type_id) {
                 Some(LoweredType::Optional { .. }) => {
-                    format!("rt::require(rt::unwrap_optional_shell({operand}))")
+                    format!("rt::unwrap_option({operand})")
                 }
                 Some(LoweredType::Error { .. }) => {
                     format!("rt::unwrap_error_shell({operand})")

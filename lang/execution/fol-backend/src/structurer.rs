@@ -1,8 +1,12 @@
 use crate::{
-    control::{is_copy_payload_type, render_terminator_for_execution, resolve_entry_switch_info},
+    control::{
+        is_copy_payload_type, render_terminator_for_execution, resolve_entry_switch_info,
+        routine_error_type,
+    },
     instructions::{
         is_optional_borrow_slot, render_borrow_or_local_name,
-        render_core_instruction_for_execution_with_moves, render_local_name, LastUseMoveKind,
+        render_core_instruction_for_execution_with_moves, render_local_name,
+        render_result_assignment, with_direct_borrows, LastUseMoveKind,
     },
     mangle_local_name, BackendError, BackendErrorKind, BackendResult,
 };
@@ -262,19 +266,9 @@ fn analyze_cfg(routine: &LoweredRoutine) -> Option<CfgInfo> {
     let mut reducible_loops = BTreeSet::new();
     let mut loop_exits: BTreeMap<usize, Option<usize>> = BTreeMap::new();
     for h in headers_outer_first {
-        // Pull loop-dominated terminating blocks (early returns/reports) into the loop body.
         let Some(body) = loop_bodies.get_mut(&h) else {
             continue;
         };
-        let mut ext_work: VecDeque<usize> = body.iter().copied().collect();
-        while let Some(curr) = ext_work.pop_front() {
-            for &s in &succs[curr] {
-                if !body.contains(&s) && always_terminates[s] && dominates(h, s) {
-                    body.insert(s);
-                    ext_work.push_back(s);
-                }
-            }
-        }
 
         let mut is_reducible = true;
         let mut exits = BTreeSet::new();
@@ -295,19 +289,127 @@ fn analyze_cfg(routine: &LoweredRoutine) -> Option<CfgInfo> {
         if !is_reducible {
             continue;
         }
-        let normal_exits: Vec<usize> = exits
-            .into_iter()
-            .filter(|&e| {
-                !reducible_loops.iter().any(|&outer| {
-                    outer != h
-                        && dominates(outer, h)
-                        && (outer == e || loop_exits.get(&outer).copied().flatten() == Some(e))
-                })
+        let outer_targets: BTreeSet<usize> = reducible_loops
+            .iter()
+            .filter(|&&outer| outer != h && dominates(outer, h))
+            .flat_map(|&outer| {
+                std::iter::once(outer).chain(loop_exits.get(&outer).copied().flatten())
             })
+            .collect();
+        let normal_exits: Vec<usize> = exits
+            .iter()
+            .copied()
+            .filter(|e| !outer_targets.contains(e))
             .collect();
         if normal_exits.len() <= 1 {
             reducible_loops.insert(h);
             loop_exits.insert(h, normal_exits.into_iter().next());
+        } else {
+            // Collect blocks reachable from loop exits without re-entering the body or outer targets.
+            let mut reachable = BTreeSet::new();
+            let mut rwork: VecDeque<usize> = normal_exits.iter().copied().collect();
+            while let Some(u) = rwork.pop_front() {
+                if !reachable.insert(u) {
+                    continue;
+                }
+                for &s in &succs[u] {
+                    if !body.contains(&s) && !outer_targets.contains(&s) && !reachable.contains(&s)
+                    {
+                        rwork.push_back(s);
+                    }
+                }
+            }
+            let try_absorb = |candidate_exit: Option<usize>| -> Option<BTreeSet<usize>> {
+                let mut absorbed = BTreeSet::new();
+                let mut work: VecDeque<usize> = normal_exits
+                    .iter()
+                    .copied()
+                    .filter(|&e| Some(e) != candidate_exit)
+                    .collect();
+                while let Some(u) = work.pop_front() {
+                    if Some(u) == candidate_exit || body.contains(&u) || outer_targets.contains(&u)
+                    {
+                        continue;
+                    }
+                    if !dominates(h, u) {
+                        return None;
+                    }
+                    if !absorbed.insert(u) {
+                        continue;
+                    }
+                    for &s in &succs[u] {
+                        if Some(s) != candidate_exit
+                            && !body.contains(&s)
+                            && !outer_targets.contains(&s)
+                            && !absorbed.contains(&s)
+                        {
+                            work.push_back(s);
+                        }
+                    }
+                }
+                for &u in &absorbed {
+                    for &p in &preds[u] {
+                        if !body.contains(&p) && !absorbed.contains(&p) {
+                            return None;
+                        }
+                    }
+                }
+                Some(absorbed)
+            };
+            // Rank candidates: avoid absorbing shared terminating blocks, keep multi-pred exits outside,
+            // prefer non-terminating exits, then smallest absorbed region.
+            let rank = |cand: Option<usize>, absorbed: &BTreeSet<usize>| {
+                let shared_term_in_abs = absorbed
+                    .iter()
+                    .filter(|&&u| {
+                        always_terminates[u]
+                            && preds[u]
+                                .iter()
+                                .filter(|p| body.contains(p) || absorbed.contains(p))
+                                .count()
+                                >= 2
+                    })
+                    .count();
+                let (cand_non_term, cand_preds, cand_rpo) = match cand {
+                    Some(c) => {
+                        let cpreds = preds[c]
+                            .iter()
+                            .filter(|p| body.contains(p) || absorbed.contains(p))
+                            .count();
+                        (always_terminates[c], usize::MAX - cpreds, rpo_idx[c])
+                    }
+                    None => (true, usize::MAX, usize::MAX),
+                };
+                (
+                    shared_term_in_abs,
+                    cand_preds,
+                    cand_non_term,
+                    absorbed.len(),
+                    cand_rpo,
+                )
+            };
+            let mut best: Option<(Option<usize>, BTreeSet<usize>)> = None;
+            if let Some(absorbed) = try_absorb(None) {
+                best = Some((None, absorbed));
+            }
+            for &cand in &reachable {
+                if let Some(absorbed) = try_absorb(Some(cand)) {
+                    let is_better = match &best {
+                        None => true,
+                        Some((best_exit, best_abs)) => {
+                            rank(Some(cand), &absorbed) < rank(*best_exit, best_abs)
+                        }
+                    };
+                    if is_better {
+                        best = Some((Some(cand), absorbed));
+                    }
+                }
+            }
+            if let Some((exit, absorbed)) = best {
+                body.extend(absorbed);
+                reducible_loops.insert(h);
+                loop_exits.insert(h, exit);
+            }
         }
     }
 
@@ -890,18 +992,20 @@ fn collect_terminator_locals(
 fn instr_supports_inline_let(instr: &LoweredInstr) -> bool {
     !matches!(
         instr.kind,
-        LoweredInstrKind::ForeignCall { .. }
-            | LoweredInstrKind::Query { .. }
-            | LoweredInstrKind::ConstructBorrow { .. }
+        LoweredInstrKind::ForeignCall { .. } | LoweredInstrKind::Query { .. }
     )
 }
 
 pub(crate) fn compute_block_local_inlines(
     routine: &LoweredRoutine,
     type_table: &LoweredTypeTable,
-) -> BTreeMap<LoweredLocalId, LoweredInstrId> {
+) -> (
+    BTreeMap<LoweredLocalId, LoweredInstrId>,
+    BTreeSet<LoweredLocalId>,
+) {
     let mut touched: BTreeMap<LoweredLocalId, BTreeSet<usize>> = BTreeMap::new();
     let mut first_def: BTreeMap<LoweredLocalId, Option<(usize, LoweredInstrId)>> = BTreeMap::new();
+    let mut write_counts: BTreeMap<LoweredLocalId, usize> = BTreeMap::new();
 
     let mut locked_mutexes = BTreeSet::new();
     for block in routine.blocks.iter() {
@@ -928,6 +1032,7 @@ pub(crate) fn compute_block_local_inlines(
             }
             for &local in &writes {
                 touched.entry(local).or_default().insert(block_idx);
+                *write_counts.entry(local).or_default() += 1;
                 let is_pure_result = instr.result == Some(local)
                     && !reads.contains(&local)
                     && instr_supports_inline_let(instr);
@@ -948,12 +1053,14 @@ pub(crate) fn compute_block_local_inlines(
             }
             for (_, binding) in bindings {
                 touched.entry(binding).or_default().insert(block_idx);
+                *write_counts.entry(binding).or_default() += 1;
                 first_def.entry(binding).or_insert(None);
             }
         }
     }
 
     let mut result = BTreeMap::new();
+    let mut direct_borrows = BTreeSet::new();
     for (local_id, local) in routine.locals.iter_with_ids() {
         if routine.params.contains(&local_id)
             || routine.mutex_params.contains(&local_id)
@@ -964,20 +1071,24 @@ pub(crate) fn compute_block_local_inlines(
         let Some(type_id) = local.type_id else {
             continue;
         };
-        if matches!(type_table.get(type_id), Some(LoweredType::Borrowed { .. })) {
-            continue;
-        }
+        let is_borrowed = matches!(type_table.get(type_id), Some(LoweredType::Borrowed { .. }));
         let Some(blocks) = touched.get(&local_id) else {
             continue;
         };
         if blocks.len() != 1 {
             continue;
         }
+        if is_borrowed && write_counts.get(&local_id).copied().unwrap_or(0) != 1 {
+            continue;
+        }
         if let Some(Some((_, instr_id))) = first_def.get(&local_id) {
             result.insert(local_id, *instr_id);
+            if is_borrowed {
+                direct_borrows.insert(local_id);
+            }
         }
     }
-    result
+    (result, direct_borrows)
 }
 
 fn index_scopes(
@@ -1355,6 +1466,480 @@ fn compute_last_use_moves(
     hints
 }
 
+#[derive(Debug, Clone, Copy)]
+enum OptionIfLetMode {
+    Borrowed,
+    MoveOwned,
+    CopyOwned,
+    CloneOwned,
+}
+
+#[derive(Debug, Clone)]
+struct OptionIfLet {
+    opt_local: LoweredLocalId,
+    unwrap_instr_id: LoweredInstrId,
+    mode: OptionIfLetMode,
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_option_if_lets(
+    workspace: &LoweredWorkspace,
+    routine: &LoweredRoutine,
+    type_table: &LoweredTypeTable,
+    scope: &Scope,
+    touched: &BTreeMap<LoweredLocalId, BTreeSet<usize>>,
+    skip_instrs: &mut BTreeSet<LoweredInstrId>,
+    omitted_locals: &mut BTreeSet<LoweredLocalId>,
+    option_if_lets: &mut BTreeMap<(usize, usize), OptionIfLet>,
+    unwrap_overrides: &mut BTreeMap<LoweredInstrId, (String, bool)>,
+) {
+    for (idx, stmt) in scope.stmts.iter().enumerate() {
+        match stmt {
+            Stmt::If {
+                condition,
+                then_branch,
+                else_branch,
+            } => {
+                if idx > 0 {
+                    if let Stmt::BlockInstrs { block: pred_blk } = scope.stmts[idx - 1] {
+                        try_match_option_if_let(
+                            workspace,
+                            routine,
+                            type_table,
+                            scope.id,
+                            idx,
+                            pred_blk,
+                            *condition,
+                            then_branch,
+                            touched,
+                            skip_instrs,
+                            omitted_locals,
+                            option_if_lets,
+                            unwrap_overrides,
+                        );
+                    }
+                }
+                collect_option_if_lets(
+                    workspace,
+                    routine,
+                    type_table,
+                    then_branch,
+                    touched,
+                    skip_instrs,
+                    omitted_locals,
+                    option_if_lets,
+                    unwrap_overrides,
+                );
+                collect_option_if_lets(
+                    workspace,
+                    routine,
+                    type_table,
+                    else_branch,
+                    touched,
+                    skip_instrs,
+                    omitted_locals,
+                    option_if_lets,
+                    unwrap_overrides,
+                );
+            }
+            Stmt::Switch { cases, default, .. } => {
+                for (_, _, arm) in cases {
+                    collect_option_if_lets(
+                        workspace,
+                        routine,
+                        type_table,
+                        arm,
+                        touched,
+                        skip_instrs,
+                        omitted_locals,
+                        option_if_lets,
+                        unwrap_overrides,
+                    );
+                }
+                if let Some(def) = default {
+                    collect_option_if_lets(
+                        workspace,
+                        routine,
+                        type_table,
+                        def,
+                        touched,
+                        skip_instrs,
+                        omitted_locals,
+                        option_if_lets,
+                        unwrap_overrides,
+                    );
+                }
+            }
+            Stmt::Loop { body, .. } => {
+                collect_option_if_lets(
+                    workspace,
+                    routine,
+                    type_table,
+                    body,
+                    touched,
+                    skip_instrs,
+                    omitted_locals,
+                    option_if_lets,
+                    unwrap_overrides,
+                );
+            }
+            Stmt::BlockInstrs { .. }
+            | Stmt::Terminator { .. }
+            | Stmt::Break(_)
+            | Stmt::Continue(_) => {}
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_match_option_if_let(
+    workspace: &LoweredWorkspace,
+    routine: &LoweredRoutine,
+    type_table: &LoweredTypeTable,
+    scope_id: usize,
+    if_stmt_idx: usize,
+    pred_blk: LoweredBlockId,
+    condition: LoweredLocalId,
+    then_branch: &Scope,
+    touched: &BTreeMap<LoweredLocalId, BTreeSet<usize>>,
+    skip_instrs: &mut BTreeSet<LoweredInstrId>,
+    omitted_locals: &mut BTreeSet<LoweredLocalId>,
+    option_if_lets: &mut BTreeMap<(usize, usize), OptionIfLet>,
+    unwrap_overrides: &mut BTreeMap<LoweredInstrId, (String, bool)>,
+) {
+    if routine.params.contains(&condition) {
+        return;
+    }
+    let Some(cond_blocks) = touched.get(&condition) else {
+        return;
+    };
+    if cond_blocks.len() != 1 || !cond_blocks.contains(&pred_blk.0) {
+        return;
+    }
+    let Some(pred) = routine.blocks.get(pred_blk) else {
+        return;
+    };
+    let Some(&has_instr_id) = pred.instructions.last() else {
+        return;
+    };
+    let Some(has_instr) = routine.instructions.get(has_instr_id) else {
+        return;
+    };
+    let LoweredInstrKind::OptionalHasValue { operand: opt_local } = has_instr.kind else {
+        return;
+    };
+    if has_instr.result != Some(condition) {
+        return;
+    }
+    for &other_id in &pred.instructions[..pred.instructions.len() - 1] {
+        let Some(other) = routine.instructions.get(other_id) else {
+            return;
+        };
+        let mut reads = Vec::new();
+        let mut writes = Vec::new();
+        collect_instr_operands(other, &mut reads, &mut writes);
+        if reads.contains(&condition) || writes.contains(&condition) {
+            return;
+        }
+    }
+    let Some(opt_ty_id) = routine.locals.get(opt_local).and_then(|l| l.type_id) else {
+        return;
+    };
+    let mode = match type_table.get(opt_ty_id) {
+        Some(LoweredType::Borrowed { inner, .. })
+            if matches!(type_table.get(*inner), Some(LoweredType::Optional { .. })) =>
+        {
+            OptionIfLetMode::Borrowed
+        }
+        Some(LoweredType::Optional { .. }) => {
+            if type_table.moves_on_transfer(opt_ty_id) {
+                OptionIfLetMode::MoveOwned
+            } else if crate::types::type_is_copy(Some(workspace), type_table, opt_ty_id) {
+                OptionIfLetMode::CopyOwned
+            } else {
+                OptionIfLetMode::CloneOwned
+            }
+        }
+        _ => return,
+    };
+    let Some(Stmt::BlockInstrs { block: then_blk }) = then_branch.stmts.first() else {
+        return;
+    };
+    let Some(then_block) = routine.blocks.get(*then_blk) else {
+        return;
+    };
+    let Some(&unwrap_instr_id) = then_block.instructions.first() else {
+        return;
+    };
+    let Some(unwrap_instr) = routine.instructions.get(unwrap_instr_id) else {
+        return;
+    };
+    let LoweredInstrKind::UnwrapShell { operand } = unwrap_instr.kind else {
+        return;
+    };
+    if operand != opt_local || unwrap_instr.result.is_none() {
+        return;
+    }
+    skip_instrs.insert(has_instr_id);
+    omitted_locals.insert(condition);
+    option_if_lets.insert(
+        (scope_id, if_stmt_idx),
+        OptionIfLet {
+            opt_local,
+            unwrap_instr_id,
+            mode,
+        },
+    );
+    unwrap_overrides.insert(
+        unwrap_instr_id,
+        (
+            format!("__fol_opt_val_{}", unwrap_instr_id.0),
+            matches!(mode, OptionIfLetMode::CloneOwned),
+        ),
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_direct_report_forwards(
+    workspace: &LoweredWorkspace,
+    routine: &LoweredRoutine,
+    type_table: &LoweredTypeTable,
+    execution: TargetExecution,
+    cfg: &CfgInfo,
+    touched: &BTreeMap<LoweredLocalId, BTreeSet<usize>>,
+    skip_instrs: &mut BTreeSet<LoweredInstrId>,
+    omitted_locals: &mut BTreeSet<LoweredLocalId>,
+    direct_report_forwards: &mut BTreeMap<LoweredBlockId, LoweredLocalId>,
+) {
+    let Ok(Some(routine_err_ty)) = routine_error_type(type_table, routine) else {
+        return;
+    };
+    if !crate::types::should_box_recover_error(
+        Some(workspace),
+        type_table,
+        routine_err_ty,
+        execution,
+    ) {
+        return;
+    }
+    for &b in &cfg.rpo {
+        let block_id = LoweredBlockId(b);
+        let Some(block) = routine.blocks.get(block_id) else {
+            continue;
+        };
+        let Some(LoweredTerminator::Report {
+            value: Some(err_local),
+        }) = block.terminator
+        else {
+            continue;
+        };
+        if routine.params.contains(&err_local) {
+            continue;
+        }
+        if touched
+            .get(&err_local)
+            .is_none_or(|blocks| blocks.len() != 1 || !blocks.contains(&b))
+        {
+            continue;
+        }
+        let n = block.instructions.len();
+        if n == 0 {
+            continue;
+        }
+        let last_id = block.instructions[n - 1];
+        if skip_instrs.contains(&last_id) {
+            continue;
+        }
+        let Some(last_instr) = routine.instructions.get(last_id) else {
+            continue;
+        };
+        if last_instr.result != Some(err_local) {
+            continue;
+        }
+        let matched = match last_instr.kind {
+            LoweredInstrKind::ExtractRecoverableError { operand }
+                if routine.recoverable_error_type(operand) == Some(routine_err_ty) =>
+            {
+                let mut used_earlier = false;
+                for &other_id in &block.instructions[..n - 1] {
+                    if let Some(other) = routine.instructions.get(other_id) {
+                        let mut r = Vec::new();
+                        let mut w = Vec::new();
+                        collect_instr_operands(other, &mut r, &mut w);
+                        if r.contains(&err_local) || w.contains(&err_local) {
+                            used_earlier = true;
+                            break;
+                        }
+                    }
+                }
+                if !used_earlier {
+                    Some((operand, vec![last_id], vec![err_local]))
+                } else {
+                    None
+                }
+            }
+            LoweredInstrKind::LoadLocal { local: mid } if n >= 2 => {
+                let prev_id = block.instructions[n - 2];
+                if skip_instrs.contains(&prev_id) || routine.params.contains(&mid) {
+                    None
+                } else if touched
+                    .get(&mid)
+                    .is_some_and(|blocks| blocks.len() == 1 && blocks.contains(&b))
+                {
+                    match routine.instructions.get(prev_id) {
+                        Some(prev_instr)
+                            if prev_instr.result == Some(mid)
+                                && matches!(
+                                    prev_instr.kind,
+                                    LoweredInstrKind::ExtractRecoverableError { operand }
+                                    if routine.recoverable_error_type(operand) == Some(routine_err_ty)
+                                ) =>
+                        {
+                            let LoweredInstrKind::ExtractRecoverableError { operand } =
+                                prev_instr.kind
+                            else {
+                                unreachable!()
+                            };
+                            let mut used_earlier = false;
+                            for &other_id in &block.instructions[..n - 2] {
+                                if let Some(other) = routine.instructions.get(other_id) {
+                                    let mut r = Vec::new();
+                                    let mut w = Vec::new();
+                                    collect_instr_operands(other, &mut r, &mut w);
+                                    if r.contains(&mid)
+                                        || w.contains(&mid)
+                                        || r.contains(&err_local)
+                                        || w.contains(&err_local)
+                                    {
+                                        used_earlier = true;
+                                        break;
+                                    }
+                                }
+                            }
+                            if !used_earlier {
+                                Some((operand, vec![prev_id, last_id], vec![mid, err_local]))
+                            } else {
+                                None
+                            }
+                        }
+                        _ => None,
+                    }
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some((rec_local, skipped, omitted)) = matched {
+            skip_instrs.extend(skipped);
+            omitted_locals.extend(omitted);
+            direct_report_forwards.insert(block_id, rec_local);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_store_collapses(
+    routine: &LoweredRoutine,
+    type_table: &LoweredTypeTable,
+    cfg: &CfgInfo,
+    inline_defs: &BTreeMap<LoweredLocalId, LoweredInstrId>,
+    direct_borrows: &BTreeSet<LoweredLocalId>,
+    locked_mutexes: &BTreeSet<LoweredLocalId>,
+    unwrap_overrides: &BTreeMap<LoweredInstrId, (String, bool)>,
+    skip_instrs: &mut BTreeSet<LoweredInstrId>,
+    store_collapses: &mut BTreeMap<LoweredInstrId, LoweredLocalId>,
+) {
+    for &b in &cfg.rpo {
+        let Some(block) = routine.blocks.get(LoweredBlockId(b)) else {
+            continue;
+        };
+        let len = block.instructions.len();
+        if len < 2 {
+            continue;
+        }
+        let mut k = 0;
+        while k + 1 < len {
+            let prod_id = block.instructions[k];
+            let store_id = block.instructions[k + 1];
+            k += 1;
+            if skip_instrs.contains(&prod_id)
+                || skip_instrs.contains(&store_id)
+                || unwrap_overrides.contains_key(&prod_id)
+            {
+                continue;
+            }
+            let (Some(prod), Some(store)) = (
+                routine.instructions.get(prod_id),
+                routine.instructions.get(store_id),
+            ) else {
+                continue;
+            };
+            let Some(tmp) = prod.result else {
+                continue;
+            };
+            if inline_defs.get(&tmp) != Some(&prod_id) || direct_borrows.contains(&tmp) {
+                continue;
+            }
+            let LoweredInstrKind::StoreLocal { local: dest, value } = store.kind else {
+                continue;
+            };
+            if store.result.is_some() || value != tmp || dest == tmp {
+                continue;
+            }
+            if routine.mutex_params.contains(&dest)
+                || locked_mutexes.contains(&dest)
+                || inline_defs.contains_key(&dest)
+            {
+                continue;
+            }
+            let tmp_ty = routine.locals.get(tmp).and_then(|l| l.type_id);
+            let dest_ty = routine.locals.get(dest).and_then(|l| l.type_id);
+            if tmp_ty.is_none()
+                || tmp_ty != dest_ty
+                || routine.recoverable_error_type(tmp) != routine.recoverable_error_type(dest)
+            {
+                continue;
+            }
+            if dest_ty
+                .and_then(|ty| type_table.get(ty))
+                .is_some_and(|ty| matches!(ty, LoweredType::Borrowed { .. }))
+            {
+                continue;
+            }
+            // Confirm `tmp` is never referenced again after `store_id` in this block.
+            let mut used_later = false;
+            for &after_id in &block.instructions[k + 1..] {
+                if let Some(after_instr) = routine.instructions.get(after_id) {
+                    let mut r = Vec::new();
+                    let mut w = Vec::new();
+                    collect_instr_operands(after_instr, &mut r, &mut w);
+                    if r.contains(&tmp) || w.contains(&tmp) {
+                        used_later = true;
+                        break;
+                    }
+                }
+            }
+            if !used_later {
+                if let Some(term) = &block.terminator {
+                    let mut r = Vec::new();
+                    let mut b = Vec::new();
+                    collect_terminator_locals(term, &mut r, &mut b);
+                    if r.contains(&tmp) || b.iter().any(|(_, l)| *l == tmp) {
+                        used_later = true;
+                    }
+                }
+            }
+            if used_later {
+                continue;
+            }
+            store_collapses.insert(prod_id, dest);
+            skip_instrs.insert(store_id);
+            k += 1;
+        }
+    }
+}
+
 pub(crate) fn try_render_structured_routine(
     workspace: &LoweredWorkspace,
     package_identity: &PackageIdentity,
@@ -1398,7 +1983,7 @@ pub(crate) fn try_render_structured_routine(
     let mut switch_arm_scopes = BTreeMap::new();
     index_switch_arm_scopes(&root_scope, &mut switch_arm_scopes);
 
-    let inline_defs = compute_block_local_inlines(routine, type_table);
+    let (inline_defs, direct_borrows) = compute_block_local_inlines(routine, type_table);
     let mut touched: BTreeMap<LoweredLocalId, BTreeSet<usize>> = BTreeMap::new();
     let mut non_binding_touched: BTreeMap<LoweredLocalId, BTreeSet<usize>> = BTreeMap::new();
     let mut switch_binding_sites: BTreeMap<LoweredLocalId, Vec<(usize, usize)>> = BTreeMap::new();
@@ -1483,12 +2068,53 @@ pub(crate) fn try_render_structured_routine(
         }
     }
 
+    let mut skip_instrs: BTreeSet<LoweredInstrId> = BTreeSet::new();
+    let mut omitted_locals: BTreeSet<LoweredLocalId> = BTreeSet::new();
+    let mut option_if_lets: BTreeMap<(usize, usize), OptionIfLet> = BTreeMap::new();
+    let mut unwrap_overrides: BTreeMap<LoweredInstrId, (String, bool)> = BTreeMap::new();
+    collect_option_if_lets(
+        workspace,
+        routine,
+        type_table,
+        &root_scope,
+        &touched,
+        &mut skip_instrs,
+        &mut omitted_locals,
+        &mut option_if_lets,
+        &mut unwrap_overrides,
+    );
+    let mut direct_report_forwards: BTreeMap<LoweredBlockId, LoweredLocalId> = BTreeMap::new();
+    collect_direct_report_forwards(
+        workspace,
+        routine,
+        type_table,
+        execution,
+        &cfg,
+        &touched,
+        &mut skip_instrs,
+        &mut omitted_locals,
+        &mut direct_report_forwards,
+    );
+    let mut store_collapses: BTreeMap<LoweredInstrId, LoweredLocalId> = BTreeMap::new();
+    collect_store_collapses(
+        routine,
+        type_table,
+        &cfg,
+        &inline_defs,
+        &direct_borrows,
+        &locked_mutexes,
+        &unwrap_overrides,
+        &mut skip_instrs,
+        &mut store_collapses,
+    );
+
     // Place every non-inline, non-parameter local at its lowest common lexical scope.
     let mut scope_decls: BTreeMap<usize, Vec<LoweredLocalId>> = BTreeMap::new();
     for (local_id, _) in routine.locals.iter_with_ids() {
         if routine.params.contains(&local_id)
             || inline_defs.contains_key(&local_id)
             || arm_local_bindings.contains(&local_id)
+            || omitted_locals.contains(&local_id)
         {
             continue;
         }
@@ -1527,9 +2153,15 @@ pub(crate) fn try_render_structured_routine(
         arm_local_bindings: &arm_local_bindings,
         scope_decls: &scope_decls,
         last_use_moves: &last_use_moves,
+        skip_instrs: &skip_instrs,
+        option_if_lets: &option_if_lets,
+        unwrap_overrides: &unwrap_overrides,
+        direct_report_forwards: &direct_report_forwards,
+        store_collapses: &store_collapses,
         extra_root_decls: extra_top_decls,
         root_scope_id: root_scope.id,
     };
+    let _direct_borrows_guard = with_direct_borrows(&direct_borrows);
     ctx.emit_scope(&root_scope, 1, &mut out)?;
     Ok(Some(out))
 }
@@ -1544,6 +2176,11 @@ struct EmitCtx<'a> {
     arm_local_bindings: &'a BTreeSet<LoweredLocalId>,
     scope_decls: &'a BTreeMap<usize, Vec<LoweredLocalId>>,
     last_use_moves: &'a BTreeMap<LoweredInstrId, BTreeMap<LoweredLocalId, LastUseMoveKind>>,
+    skip_instrs: &'a BTreeSet<LoweredInstrId>,
+    option_if_lets: &'a BTreeMap<(usize, usize), OptionIfLet>,
+    unwrap_overrides: &'a BTreeMap<LoweredInstrId, (String, bool)>,
+    direct_report_forwards: &'a BTreeMap<LoweredBlockId, LoweredLocalId>,
+    store_collapses: &'a BTreeMap<LoweredInstrId, LoweredLocalId>,
     extra_root_decls: &'a [String],
     root_scope_id: usize,
 }
@@ -1581,7 +2218,7 @@ impl<'a> EmitCtx<'a> {
                 }
             }
         }
-        for stmt in &scope.stmts {
+        for (stmt_idx, stmt) in scope.stmts.iter().enumerate() {
             match stmt {
                 Stmt::BlockInstrs { block } => {
                     let blk = self.routine.blocks.get(*block).ok_or_else(|| {
@@ -1591,12 +2228,50 @@ impl<'a> EmitCtx<'a> {
                         )
                     })?;
                     for &instr_id in &blk.instructions {
+                        if self.skip_instrs.contains(&instr_id) {
+                            continue;
+                        }
                         let instr = self.routine.instructions.get(instr_id).ok_or_else(|| {
                             BackendError::new(
                                 BackendErrorKind::InvalidInput,
                                 format!("lowered instruction {:?} is missing", instr_id),
                             )
                         })?;
+                        if let Some((bind_name, needs_clone)) = self.unwrap_overrides.get(&instr_id)
+                        {
+                            let Some(res_id) = instr.result else {
+                                continue;
+                            };
+                            let res_name =
+                                render_local_name(self.package_identity, self.routine, res_id)?;
+                            let rhs = if *needs_clone {
+                                format!("{bind_name}.clone()")
+                            } else {
+                                bind_name.clone()
+                            };
+                            if self.inline_defs.get(&res_id) == Some(&instr_id)
+                                && !is_optional_borrow_slot(self.type_table, self.routine, res_id)
+                            {
+                                let ty = render_local_type_for_inline(
+                                    self.workspace,
+                                    self.routine,
+                                    res_id,
+                                    self.type_table,
+                                    self.execution,
+                                )?;
+                                out.push_str(&format!("{pad}let mut {res_name}: {ty} = {rhs};\n"));
+                            } else {
+                                let assign = render_result_assignment(
+                                    self.type_table,
+                                    self.routine,
+                                    res_id,
+                                    &res_name,
+                                    &rhs,
+                                );
+                                out.push_str(&format!("{pad}{assign}\n"));
+                            }
+                            continue;
+                        }
                         let rendered = render_core_instruction_for_execution_with_moves(
                             Some(self.workspace),
                             self.package_identity,
@@ -1607,6 +2282,20 @@ impl<'a> EmitCtx<'a> {
                             self.last_use_moves.get(&instr_id),
                         )?;
                         if let Some(res_id) = instr.result {
+                            if let Some(&dest_id) = self.store_collapses.get(&instr_id) {
+                                let res_name =
+                                    render_local_name(self.package_identity, self.routine, res_id)?;
+                                let prefix = format!("{res_name} = ");
+                                if let Some(rhs) = rendered.strip_prefix(&prefix) {
+                                    let dest_name = render_local_name(
+                                        self.package_identity,
+                                        self.routine,
+                                        dest_id,
+                                    )?;
+                                    out.push_str(&format!("{pad}{dest_name} = {rhs}\n"));
+                                    continue;
+                                }
+                            }
                             if self.inline_defs.get(&res_id) == Some(&instr_id)
                                 && !is_optional_borrow_slot(self.type_table, self.routine, res_id)
                             {
@@ -1632,6 +2321,20 @@ impl<'a> EmitCtx<'a> {
                     }
                 }
                 Stmt::Terminator { block } => {
+                    if let Some(&rec_local) = self.direct_report_forwards.get(block) {
+                        let rec_name =
+                            render_local_name(self.package_identity, self.routine, rec_local)?;
+                        let mem = match self.execution {
+                            TargetExecution::Hosted => "std::mem",
+                            TargetExecution::Freestanding | TargetExecution::BrowserWasm => {
+                                "core::mem"
+                            }
+                        };
+                        out.push_str(&format!(
+                            "{pad}return rt::FolRecover::err({mem}::take(&mut {rec_name}).into_error().expect(\"extract of recoverable error failed: result contains a value\"));\n"
+                        ));
+                        continue;
+                    }
                     let term = self
                         .routine
                         .blocks
@@ -1666,11 +2369,65 @@ impl<'a> EmitCtx<'a> {
                     then_branch,
                     else_branch,
                 } => {
-                    let cond = render_local_name(self.package_identity, self.routine, *condition)?;
                     let then_empty = then_branch.stmts.is_empty()
                         && self.scope_decls.get(&then_branch.id).is_none();
                     let else_empty = else_branch.stmts.is_empty()
                         && self.scope_decls.get(&else_branch.id).is_none();
+                    if let Some(opt_if) = self.option_if_lets.get(&(scope.id, stmt_idx)) {
+                        let bind = format!("__fol_opt_val_{}", opt_if.unwrap_instr_id.0);
+                        let mem = match self.execution {
+                            TargetExecution::Hosted => "std::mem",
+                            TargetExecution::Freestanding | TargetExecution::BrowserWasm => {
+                                "core::mem"
+                            }
+                        };
+                        let header = match opt_if.mode {
+                            OptionIfLetMode::Borrowed => {
+                                let op = render_borrow_or_local_name(
+                                    self.type_table,
+                                    self.package_identity,
+                                    self.routine,
+                                    opt_if.opt_local,
+                                )?;
+                                format!("if let rt::FolOption::Some({bind}) = ({op}).as_ref()")
+                            }
+                            OptionIfLetMode::MoveOwned => {
+                                let op = render_local_name(
+                                    self.package_identity,
+                                    self.routine,
+                                    opt_if.opt_local,
+                                )?;
+                                format!(
+                                    "if let rt::FolOption::Some({bind}) = {mem}::take(&mut {op})"
+                                )
+                            }
+                            OptionIfLetMode::CopyOwned => {
+                                let op = render_local_name(
+                                    self.package_identity,
+                                    self.routine,
+                                    opt_if.opt_local,
+                                )?;
+                                format!("if let rt::FolOption::Some({bind}) = {op}")
+                            }
+                            OptionIfLetMode::CloneOwned => {
+                                let op = render_local_name(
+                                    self.package_identity,
+                                    self.routine,
+                                    opt_if.opt_local,
+                                )?;
+                                format!("if let rt::FolOption::Some(ref {bind}) = {op}")
+                            }
+                        };
+                        out.push_str(&format!("{pad}{header} {{\n"));
+                        self.emit_scope(then_branch, indent + 1, out)?;
+                        if !else_empty {
+                            out.push_str(&format!("{pad}}} else {{\n"));
+                            self.emit_scope(else_branch, indent + 1, out)?;
+                        }
+                        out.push_str(&format!("{pad}}}\n"));
+                        continue;
+                    }
+                    let cond = render_local_name(self.package_identity, self.routine, *condition)?;
                     if then_empty && else_empty {
                         continue;
                     }
@@ -1905,5 +2662,116 @@ impl<'a> EmitCtx<'a> {
         }
         out.push_str(&format!("{pad}}}\n"));
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::analyze_cfg;
+    use fol_lower::{
+        LoweredBlock, LoweredBlockId, LoweredLocal, LoweredLocalId, LoweredRoutine,
+        LoweredRoutineId, LoweredTerminator,
+    };
+
+    fn make_routine(terminators: Vec<LoweredTerminator>) -> LoweredRoutine {
+        let mut routine = LoweredRoutine::new(LoweredRoutineId(0), "test_fn", LoweredBlockId(0));
+        let cond = routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(0),
+            type_id: None,
+            name: Some("c".to_string()),
+        });
+        assert_eq!(cond, LoweredLocalId(0));
+        for (idx, term) in terminators.into_iter().enumerate() {
+            let id = LoweredBlockId(idx);
+            let block = LoweredBlock {
+                id,
+                instructions: Vec::new(),
+                terminator: Some(term),
+            };
+            routine.blocks.push(block);
+        }
+        routine
+    }
+
+    #[test]
+    fn loop_with_break_prep_and_terminating_exit_structures_without_fallback() {
+        let c = LoweredLocalId(0);
+        // b0: header -> b1 (body) / b3 (exit: return)
+        // b1: if c -> b2 (break prep -> b3) / b0 (continue)
+        // b2: jump b3
+        // b3: return
+        let routine = make_routine(vec![
+            LoweredTerminator::Branch {
+                condition: c,
+                then_block: LoweredBlockId(1),
+                else_block: LoweredBlockId(3),
+            },
+            LoweredTerminator::Branch {
+                condition: c,
+                then_block: LoweredBlockId(2),
+                else_block: LoweredBlockId(0),
+            },
+            LoweredTerminator::Jump {
+                target: LoweredBlockId(3),
+            },
+            LoweredTerminator::Return { value: None },
+        ]);
+        let cfg = analyze_cfg(&routine).expect("cfg");
+        assert!(cfg.reducible_loops.contains(&0));
+        assert_eq!(cfg.loop_exits.get(&0).copied().flatten(), Some(3));
+        assert!(cfg.loop_bodies[&0].contains(&2));
+        assert!(!cfg.loop_bodies[&0].contains(&3));
+        let mut builder = super::Builder {
+            routine: &routine,
+            cfg: &cfg,
+            next_scope_id: 0,
+            emitted: vec![false; cfg.block_count],
+        };
+        let mut stack = Vec::new();
+        assert!(builder.build_region(0, None, &mut stack).is_some());
+    }
+
+    #[test]
+    fn loop_with_early_return_and_side_effect_break_structures_without_fallback() {
+        let c = LoweredLocalId(0);
+        // b0: header -> b1 / b5 (exit: return)
+        // b1: if c -> b2 (early return) / b3
+        // b2: return
+        // b3: if c -> b4 (break prep -> b5) / b0
+        // b4: jump b5
+        // b5: return
+        let routine = make_routine(vec![
+            LoweredTerminator::Branch {
+                condition: c,
+                then_block: LoweredBlockId(1),
+                else_block: LoweredBlockId(5),
+            },
+            LoweredTerminator::Branch {
+                condition: c,
+                then_block: LoweredBlockId(2),
+                else_block: LoweredBlockId(3),
+            },
+            LoweredTerminator::Return { value: None },
+            LoweredTerminator::Branch {
+                condition: c,
+                then_block: LoweredBlockId(4),
+                else_block: LoweredBlockId(0),
+            },
+            LoweredTerminator::Jump {
+                target: LoweredBlockId(5),
+            },
+            LoweredTerminator::Return { value: None },
+        ]);
+        let cfg = analyze_cfg(&routine).expect("cfg");
+        assert!(cfg.reducible_loops.contains(&0));
+        assert_eq!(cfg.loop_exits.get(&0).copied().flatten(), Some(5));
+        let mut builder = super::Builder {
+            routine: &routine,
+            cfg: &cfg,
+            next_scope_id: 0,
+            emitted: vec![false; cfg.block_count],
+        };
+        let mut stack = Vec::new();
+        assert!(builder.build_region(0, None, &mut stack).is_some());
     }
 }
