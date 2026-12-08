@@ -4,22 +4,22 @@ use crate::value::{FolBool, FolInt};
 /// bitwise operators, so these are the whole surface; emulating them with `/`
 /// and `%` is what the mimicry round was forced into, and it breaks on
 /// negatives.
-#[inline]
+#[inline(always)]
 pub fn bit_and(left: FolInt, right: FolInt) -> FolInt {
     left & right
 }
 
-#[inline]
+#[inline(always)]
 pub fn bit_or(left: FolInt, right: FolInt) -> FolInt {
     left | right
 }
 
-#[inline]
+#[inline(always)]
 pub fn bit_xor(left: FolInt, right: FolInt) -> FolInt {
     left ^ right
 }
 
-#[inline]
+#[inline(always)]
 pub fn bit_not(value: FolInt) -> FolInt {
     !value
 }
@@ -54,7 +54,7 @@ pub fn ushr(value: FolInt, shift: FolInt) -> FolInt {
     }
 }
 
-#[inline]
+#[inline(always)]
 pub fn ult(left: FolInt, right: FolInt) -> FolBool {
     (left as u64) < (right as u64)
 }

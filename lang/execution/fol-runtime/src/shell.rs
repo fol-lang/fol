@@ -154,6 +154,20 @@ impl<T: fmt::Display> fmt::Display for FolError<T> {
     }
 }
 
+#[cold]
+#[inline(never)]
+fn panic_nil_optional() -> ! {
+    panic!("attempted to unwrap nil optional shell");
+}
+
+#[inline(always)]
+pub fn unwrap_option<T>(value: FolOption<T>) -> T {
+    match value {
+        FolOption::Some(inner) => inner,
+        FolOption::Nil => panic_nil_optional(),
+    }
+}
+
 pub fn unwrap_optional_shell<T>(value: FolOption<T>) -> Result<T, RuntimeError> {
     match value {
         FolOption::Some(inner) => Ok(inner),

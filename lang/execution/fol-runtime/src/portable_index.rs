@@ -1,6 +1,18 @@
 #[inline(always)]
 pub(crate) fn checked_index(index: i64, len: usize) -> Option<usize> {
-    usize::try_from(index).ok().filter(|value| *value < len)
+    #[cfg(target_pointer_width = "64")]
+    {
+        let idx = index as usize;
+        if idx < len {
+            Some(idx)
+        } else {
+            None
+        }
+    }
+    #[cfg(not(target_pointer_width = "64"))]
+    {
+        usize::try_from(index).ok().filter(|value| *value < len)
+    }
 }
 
 #[inline]
