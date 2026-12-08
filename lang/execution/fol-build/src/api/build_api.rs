@@ -271,6 +271,11 @@ impl<'a> BuildApi<'a> {
         if crate::graph::pkg_config_header_reference(&request.header.relative_path).is_none() {
             validate_c_import_source_path("header", &request.header.relative_path)?;
         }
+        for extra in &request.extra_headers {
+            if crate::graph::pkg_config_header_reference(extra).is_none() {
+                validate_c_import_source_path("extra_headers", extra)?;
+            }
+        }
         if crate::graph::dependency_file_reference(&request.provider.relative_path).is_none()
             && crate::graph::pkg_config_library_reference(&request.provider.relative_path).is_none()
         {
@@ -285,6 +290,7 @@ impl<'a> BuildApi<'a> {
                 crate::graph::BuildCImportDeclaration {
                     alias: request.alias,
                     header: request.header.relative_path,
+                    extra_headers: request.extra_headers,
                     provider: request.provider.relative_path,
                     provider_kind: Some(request.provider_kind),
                     overlay: request.overlay,
@@ -298,6 +304,7 @@ impl<'a> BuildApi<'a> {
                     library_paths: request.library_paths,
                     provider_dependencies: request.provider_dependencies,
                     defines: request.defines,
+                    source_package_root: None,
                 },
             )
             .map_err(|error| BuildApiError::InvalidArtifactConfig(error.to_string()))

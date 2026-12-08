@@ -900,3 +900,474 @@ fn m5_offset_ptr_passes_integer_byte_offsets() {
         "expected 'm5:132:248:54':\n{output}"
     );
 }
+
+#[test]
+fn term2_m0_m3_borrow_observing_when_and_void_handle_domains() {
+    let Some((cc, temp)) = require_toolchain() else {
+        fol_testkit::skip("no C compiler available");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_term2_m0_m3");
+    let root = fixture.path().join("app");
+    let native = root.join("native");
+    std::fs::create_dir_all(&native).expect("native dir");
+    std::fs::create_dir_all(root.join("src")).expect("src dir");
+
+    std::fs::write(
+        native.join("egl_mock.h"),
+        "#include <stdint.h>\n\
+         typedef void *MockDisplay;\n\
+         typedef void *MockContext;\n\
+         typedef void *MockImage;\n\
+         typedef struct mock_rec mock_rec;\n\
+         MockDisplay mock_open_dpy(int32_t seed);\n\
+         MockContext mock_create_ctx(MockDisplay dpy, int32_t tag);\n\
+         MockImage mock_create_img(MockDisplay dpy, MockContext ctx);\n\
+         int32_t mock_img_val(MockImage img);\n\
+         void mock_destroy_img(MockDisplay dpy, MockImage img);\n\
+         void mock_destroy_ctx(MockDisplay dpy, MockContext ctx);\n\
+         void mock_close_dpy(MockDisplay dpy);\n\
+         mock_rec *mock_rec_new(int32_t v);\n\
+         int32_t mock_rec_get(mock_rec *r);\n\
+         void mock_rec_free(mock_rec *r);\n",
+    )
+    .expect("egl_mock.h");
+
+    build_shared_lib(
+        &cc,
+        &native,
+        "egl_mock",
+        "libegl_mock.so.1",
+        "#include <stdint.h>\n\
+         #include <stdlib.h>\n\
+         struct mock_rec { int32_t v; };\n\
+         typedef struct { int32_t v; } Obj;\n\
+         void *mock_open_dpy(int32_t seed) {\n\
+             if (seed <= 0) return NULL;\n\
+             Obj *o = (Obj *)malloc(sizeof(Obj)); o->v = seed; return o;\n\
+         }\n\
+         void *mock_create_ctx(void *dpy, int32_t tag) {\n\
+             Obj *o = (Obj *)malloc(sizeof(Obj)); o->v = ((Obj *)dpy)->v + tag; return o;\n\
+         }\n\
+         void *mock_create_img(void *dpy, void *ctx) {\n\
+             Obj *o = (Obj *)malloc(sizeof(Obj)); o->v = ((Obj *)dpy)->v + ((Obj *)ctx)->v; return o;\n\
+         }\n\
+         int32_t mock_img_val(void *img) { return ((Obj *)img)->v; }\n\
+         void mock_destroy_img(void *dpy, void *img) { (void)dpy; free(img); }\n\
+         void mock_destroy_ctx(void *dpy, void *ctx) { (void)dpy; free(ctx); }\n\
+         void mock_close_dpy(void *dpy) { free(dpy); }\n\
+         struct mock_rec *mock_rec_new(int32_t v) {\n\
+             struct mock_rec *r = (struct mock_rec *)malloc(sizeof(*r)); r->v = v; return r;\n\
+         }\n\
+         int32_t mock_rec_get(struct mock_rec *r) { return r->v; }\n\
+         void mock_rec_free(struct mock_rec *r) { free(r); }\n",
+    );
+
+    std::fs::write(
+        root.join("build.fol"),
+        "pro[] build(): non = {\n\
+             var build = .build();\n\
+             build.meta({ name = \"m0m3_app\", version = \"0.1.0\", description = \"m0m3\", license = \"MIT\" });\n\
+             build.add_dep({ alias = \"std\", source = \"internal\", target = \"standard\" });\n\
+             var graph = build.graph();\n\
+             var app = graph.add_exe({ name = \"m0m3_app\", root = \"src/main.fol\", fol_model = \"memo\" });\n\
+             app.add_c_import({\n\
+                 alias = \"api\",\n\
+                 header = graph.file_from_root(\"native/egl_mock.h\"),\n\
+                 provider = graph.file_from_root(\"native/libegl_mock.so.1\"),\n\
+                 provider_kind = \"dynamic\",\n\
+                 system_headers = \"host\",\n\
+                 default_error = \"infallible\",\n\
+                 handles = {\n\
+                     Obj = {\n\
+                         void_handle = true,\n\
+                         produces_nullable = { \"mock_open_dpy\", \"mock_create_ctx\", \"mock_create_img\" },\n\
+                         borrows = { \"mock_img_val\", \"mock_close_dpy\" },\n\
+                     },\n\
+                     Rec = {\n\
+                         record = \"mock_rec\",\n\
+                         produces_nullable = { \"mock_rec_new\" },\n\
+                         borrows = { \"mock_rec_get\", \"mock_rec_free\" },\n\
+                     },\n\
+                 },\n\
+                 routines = {\n\
+                     mock_create_ctx = { handle_borrows = { \"dpy\" } },\n\
+                     mock_create_img = { handle_borrows = { \"dpy\", \"ctx\" } },\n\
+                     mock_destroy_img = { handle_borrows = { \"dpy\", \"img\" } },\n\
+                     mock_destroy_ctx = { handle_borrows = { \"dpy\", \"ctx\" } },\n\
+                 },\n\
+             });\n\
+             graph.install(app);\n\
+             graph.add_run(app);\n\
+             return;\n\
+         };\n",
+    )
+    .expect("build.fol");
+
+    std::fs::write(
+        root.join("src/main.fol"),
+        "use std: pkg = {\"std\"};\n\
+         use api: pkg = {\"api\"};\n\n\
+         typ Gpu: rec = {\n\
+             dpy: opt[api::Obj],\n\
+             ctx: opt[api::Obj],\n\
+             img: opt[api::Obj],\n\
+             rec_h: opt[api::Rec],\n\
+             reads: int,\n\
+         };\n\n\
+         pro read_const(g[bor]: Gpu): int = {\n\
+             var[mut] out: int = 0;\n\
+             when (g.img) {\n\
+                 on (im) { var iv: int = .widen(api::mock_img_val([bor]im)); out = out + iv; }\n\
+                 * {}\n\
+             };\n\
+             when (g.rec_h) {\n\
+                 on (r) { var rv: int = .widen(api::mock_rec_get([bor]r)); out = out + rv; }\n\
+                 * {}\n\
+             };\n\
+             return out;\n\
+         };\n\n\
+         pro read_and_bump(g[mut, bor]: Gpu): int = {\n\
+             var[mut] v: int = 0;\n\
+             when (g.img) {\n\
+                 on (im) { v = .widen(api::mock_img_val([bor]im)); }\n\
+                 * {}\n\
+             };\n\
+             g.reads = g.reads + 1;\n\
+             return v;\n\
+         };\n\n\
+         pro cleanup(g[mut, bor]: Gpu): non = {\n\
+             when (g.dpy) {\n\
+                 on (d) {\n\
+                     when (g.img) {\n\
+                         on (im) { api::mock_destroy_img([bor]d, [bor]im); }\n\
+                         * {}\n\
+                     };\n\
+                     when (g.ctx) {\n\
+                         on (c) { api::mock_destroy_ctx([bor]d, [bor]c); }\n\
+                         * {}\n\
+                     };\n\
+                     api::mock_close_dpy([bor]d);\n\
+                 }\n\
+                 * {}\n\
+             };\n\
+             when (g.rec_h) {\n\
+                 on (r) { api::mock_rec_free([bor]r); }\n\
+                 * {}\n\
+             };\n\
+             return;\n\
+         };\n\n\
+         pro[] main(): int = {\n\
+             var[mut] g: Gpu = {\n\
+                 dpy = api::mock_open_dpy(10),\n\
+                 ctx = nil,\n\
+                 img = nil,\n\
+                 rec_h = api::mock_rec_new(7),\n\
+                 reads = 0,\n\
+             };\n\
+             when (g.dpy) {\n\
+                 on (d) {\n\
+                     var c: opt[api::Obj] = api::mock_create_ctx([bor]d, 5);\n\
+                     g.ctx = c;\n\
+                 }\n\
+                 * {}\n\
+             };\n\
+             when (g.dpy) {\n\
+                 on (d) {\n\
+                     when (g.ctx) {\n\
+                         on (c) {\n\
+                             var im: opt[api::Obj] = api::mock_create_img([bor]d, [bor]c);\n\
+                             g.img = im;\n\
+                         }\n\
+                         * {}\n\
+                     };\n\
+                 }\n\
+                 * {}\n\
+             };\n\
+             var a: int = read_const([bor]g);\n\
+             var b: int = read_and_bump([mut, bor]g);\n\
+             cleanup([mut, bor]g);\n\
+             std::io::echo_str(\n\
+                 \"m0m3:\" + .int_to_str(a) + \":\" + .int_to_str(b) + \":\" + .int_to_str(g.reads)\n\
+             );\n\
+             return 0;\n\
+         };\n",
+    )
+    .expect("src/main.fol");
+
+    let (ok, output) = run_folc(&root, &cc, &temp, Some(&native), &["code", "run"]);
+    assert!(ok, "term2 m0/m3 test should succeed:\n{output}");
+    assert!(
+        output.lines().any(|l| l.trim() == "m0m3:32:25:1"),
+        "expected 'm0m3:32:25:1':\n{output}"
+    );
+}
+
+#[test]
+fn term2_m1_m2_m4_extra_headers_pass_null_pp_and_fd_bridge() {
+    let Some((cc, temp)) = require_toolchain() else {
+        fol_testkit::skip("no C compiler available");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_term2_m1_m2_m4");
+    let root = fixture.path().join("app");
+    let native = root.join("native");
+    std::fs::create_dir_all(&native).expect("native dir");
+    std::fs::create_dir_all(root.join("src")).expect("src dir");
+
+    std::fs::write(
+        native.join("base.h"),
+        "#include <stdint.h>\n\
+         typedef void (*mock_proc_fn)(void);\n\
+         typedef void *MockImg;\n\
+         typedef struct OpaqueCharset OpaqueCharset;\n\
+         MockImg base_make_img(int32_t v);\n\
+         void base_free_img(MockImg img);\n\
+         mock_proc_fn base_get_proc(const char *name);\n\
+         int32_t base_probe_pp(OpaqueCharset **out_opt, int32_t tag);\n",
+    )
+    .expect("base.h");
+
+    std::fs::write(
+        native.join("ext.h"),
+        "#include <stdint.h>\n\
+         typedef int32_t (*PFNEXTUSEIMGPROC)(void *img, int32_t add);\n",
+    )
+    .expect("ext.h");
+
+    build_shared_lib(
+        &cc,
+        &native,
+        "combo",
+        "libcombo_mock.so.1",
+        "#include <stdint.h>\n\
+         #include <stdlib.h>\n\
+         #include <string.h>\n\
+         #include \"base.h\"\n\
+         void *base_make_img(int32_t v) {\n\
+             int32_t *p = (int32_t *)malloc(sizeof(int32_t)); *p = v; return p;\n\
+         }\n\
+         void base_free_img(void *img) { free(img); }\n\
+         int32_t base_probe_pp(OpaqueCharset **out_opt, int32_t tag) {\n\
+             return out_opt == NULL ? tag + 100 : -1;\n\
+         }\n\
+         static int32_t ext_use_img_impl(void *img, int32_t add) {\n\
+             return (*(int32_t *)img) + add;\n\
+         }\n\
+         mock_proc_fn base_get_proc(const char *name) {\n\
+             if (strcmp(name, \"extUseImg\") == 0) return (mock_proc_fn)ext_use_img_impl;\n\
+             return NULL;\n\
+         }\n",
+    );
+
+    std::fs::write(
+        root.join("build.fol"),
+        "pro[] build(): non = {\n\
+             var build = .build();\n\
+             build.meta({ name = \"m2m4_app\", version = \"0.1.0\", description = \"m2m4\", license = \"MIT\" });\n\
+             build.add_dep({ alias = \"std\", source = \"internal\", target = \"standard\" });\n\
+             var graph = build.graph();\n\
+             var app = graph.add_exe({ name = \"m2m4_app\", root = \"src/main.fol\", fol_model = \"memo\" });\n\
+             app.add_c_import({\n\
+                 alias = \"combo\",\n\
+                 header = graph.file_from_root(\"native/base.h\"),\n\
+                 extra_headers = { graph.file_from_root(\"native/ext.h\") },\n\
+                 provider = graph.file_from_root(\"native/libcombo_mock.so.1\"),\n\
+                 provider_kind = \"dynamic\",\n\
+                 system_headers = \"host\",\n\
+                 default_error = \"infallible\",\n\
+                 handles = {\n\
+                     Img = {\n\
+                         void_handle = true,\n\
+                         produces_nullable = { \"base_make_img\" },\n\
+                         borrows = { \"base_free_img\", \"extUseImg\" },\n\
+                     },\n\
+                 },\n\
+                 routines = {\n\
+                     base_get_proc = { string = { \"name\" } },\n\
+                     base_probe_pp = { pass_null = { \"out_opt\" } },\n\
+                     extUseImg = { loader = \"base_get_proc\" },\n\
+                 },\n\
+             });\n\
+             graph.install(app);\n\
+             graph.add_run(app);\n\
+             return;\n\
+         };\n",
+    )
+    .expect("build.fol");
+
+    std::fs::write(
+        root.join("src/main.fol"),
+        "use std: pkg = {\"std\"};\n\
+         use combo: pkg = {\"combo\"};\n\n\
+         pro[] main(): int = {\n\
+             var pp: int = .widen(combo::base_probe_pp(7));\n\
+             var[mut] ext_v: int = 0;\n\
+             var im: opt[combo::Img] = combo::base_make_img(30);\n\
+             when (im) {\n\
+                 on (h) {\n\
+                     ext_v = .widen(combo::extUseImg([bor]h, 12));\n\
+                     combo::base_free_img([bor]h);\n\
+                 }\n\
+                 * {}\n\
+             };\n\
+             var p: vec[int] = .pipe_open();\n\
+             var raw_w: int = std::unix::raw_fd(p[1]);\n\
+             var adopted: int = std::unix::adopt_fd(raw_w);\n\
+             var[mut] fd_ok: int = 0;\n\
+             if (raw_w >= 3 and adopted >= 100 and adopted != p[1]) {\n\
+                 fd_ok = 1;\n\
+             };\n\
+             std::unix::close(adopted);\n\
+             std::unix::close(p[0]);\n\
+             std::unix::close(p[1]);\n\
+             std::io::echo_str(\n\
+                 \"m1m2m4:\" + .int_to_str(pp) + \":\" + .int_to_str(ext_v) + \":\" + .int_to_str(fd_ok)\n\
+             );\n\
+             return 0;\n\
+         };\n",
+    )
+    .expect("src/main.fol");
+
+    let (ok, output) = run_folc(&root, &cc, &temp, Some(&native), &["code", "run"]);
+    assert!(ok, "term2 m1/m2/m4 test should succeed:\n{output}");
+    assert!(
+        output.lines().any(|l| l.trim() == "m1m2m4:107:42:1"),
+        "expected 'm1m2m4:107:42:1':\n{output}"
+    );
+}
+
+#[test]
+fn term2_m5_kept_callback_table_with_return_keeper() {
+    let Some((cc, temp)) = require_toolchain() else {
+        fol_testkit::skip("no C compiler available");
+        return;
+    };
+    let fixture = fol_testkit::TempFixture::new("fol_v4_term2_m5");
+    let root = fixture.path().join("app");
+    let native = root.join("native");
+    std::fs::create_dir_all(&native).expect("native dir");
+    std::fs::create_dir_all(root.join("src")).expect("src dir");
+
+    std::fs::write(
+        native.join("seat_mock.h"),
+        "#include <stdint.h>\n\
+         struct mock_seat;\n\
+         struct mock_seat_listener {\n\
+             void (*enable_seat)(struct mock_seat *seat, void *userdata);\n\
+             void (*disable_seat)(struct mock_seat *seat, void *userdata);\n\
+         };\n\
+         struct mock_seat *mock_open_seat(const struct mock_seat_listener *listener, void *userdata);\n\
+         int32_t mock_dispatch_seat(struct mock_seat *seat);\n\
+         void mock_close_seat(struct mock_seat *seat);\n",
+    )
+    .expect("seat_mock.h");
+
+    build_shared_lib(
+        &cc,
+        &native,
+        "seat_mock",
+        "libseat_mock.so.1",
+        "#include <stdint.h>\n\
+         #include <stdlib.h>\n\
+         #include \"seat_mock.h\"\n\
+         struct mock_seat {\n\
+             const struct mock_seat_listener *listener;\n\
+             void *userdata;\n\
+         };\n\
+         struct mock_seat *mock_open_seat(const struct mock_seat_listener *listener, void *userdata) {\n\
+             struct mock_seat *s = (struct mock_seat *)malloc(sizeof(*s));\n\
+             s->listener = listener;\n\
+             s->userdata = userdata;\n\
+             return s;\n\
+         }\n\
+         int32_t mock_dispatch_seat(struct mock_seat *seat) {\n\
+             seat->listener->enable_seat(seat, seat->userdata);\n\
+             seat->listener->disable_seat(seat, seat->userdata);\n\
+             return 2;\n\
+         }\n\
+         void mock_close_seat(struct mock_seat *seat) { free(seat); }\n",
+    );
+
+    std::fs::write(
+        root.join("build.fol"),
+        "pro[] build(): non = {\n\
+             var build = .build();\n\
+             build.meta({ name = \"m5_seat_app\", version = \"0.1.0\", description = \"m5\", license = \"MIT\" });\n\
+             build.add_dep({ alias = \"std\", source = \"internal\", target = \"standard\" });\n\
+             var graph = build.graph();\n\
+             var app = graph.add_exe({ name = \"m5_seat_app\", root = \"src/main.fol\", fol_model = \"memo\" });\n\
+             app.add_c_import({\n\
+                 alias = \"seat\",\n\
+                 header = graph.file_from_root(\"native/seat_mock.h\"),\n\
+                 provider = graph.file_from_root(\"native/libseat_mock.so.1\"),\n\
+                 provider_kind = \"dynamic\",\n\
+                 system_headers = \"host\",\n\
+                 default_error = \"infallible\",\n\
+                 handles = {\n\
+                     Seat = {\n\
+                         record = \"mock_seat\",\n\
+                         produces_nullable = { \"mock_open_seat\" },\n\
+                         borrows = { \"mock_dispatch_seat\", \"mock_close_seat\" },\n\
+                     },\n\
+                 },\n\
+                 routines = {\n\
+                     mock_open_seat = {\n\
+                         callback_table = \"listener\",\n\
+                         callback = { \"enable_seat\", \"disable_seat\" },\n\
+                         callback_context = \"userdata\",\n\
+                         callback_kept_by = \"return\",\n\
+                     },\n\
+                     mock_close_seat = {\n\
+                         releases_kept = \"seat\",\n\
+                     },\n\
+                 },\n\
+             });\n\
+             graph.install(app);\n\
+             graph.add_run(app);\n\
+             return;\n\
+         };\n",
+    )
+    .expect("build.fol");
+
+    std::fs::write(
+        root.join("src/main.fol"),
+        "use std: pkg = {\"std\"};\n\
+         use seat: pkg = {\"seat\"};\n\n\
+         pro[] main(): int = {\n\
+             var counter: int = .atomic_new(0);\n\
+             var[mut] rc: int = 0;\n\
+             var opened: opt[seat::Seat] = seat::mock_open_seat(\n\
+                 pro(s: seat::Seat[bor])[counter[cpy]] = {\n\
+                     .atomic_add(counter, 10);\n\
+                     return;\n\
+                 },\n\
+                 pro(s: seat::Seat[bor])[counter[cpy]] = {\n\
+                     .atomic_add(counter, 3);\n\
+                     return;\n\
+                 }\n\
+             );\n\
+             when (opened) {\n\
+                 on (s) {\n\
+                     rc = .widen(seat::mock_dispatch_seat([bor]s));\n\
+                     seat::mock_close_seat([bor]s);\n\
+                 }\n\
+                 * {}\n\
+             };\n\
+             var total: int = .atomic_load(counter);\n\
+             std::io::echo_str(\"m5seat:\" + .int_to_str(rc) + \":\" + .int_to_str(total));\n\
+             return 0;\n\
+         };\n",
+    )
+    .expect("src/main.fol");
+
+    let (ok, output) = run_folc(&root, &cc, &temp, Some(&native), &["code", "run"]);
+    assert!(
+        ok,
+        "term2 m5 kept callback_table test should succeed:\n{output}"
+    );
+    assert!(
+        output.lines().any(|l| l.trim() == "m5seat:2:13"),
+        "expected 'm5seat:2:13':\n{output}"
+    );
+}

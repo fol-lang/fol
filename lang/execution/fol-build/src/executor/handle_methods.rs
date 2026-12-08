@@ -104,6 +104,45 @@ impl BuildBodyExecutor {
         self.resolve_c_import_file(method, fields, "provider", true)
     }
 
+    fn resolve_c_import_extra_headers(
+        &mut self,
+        method: &str,
+        fields: &[fol_parser::ast::RecordInitField],
+    ) -> Result<Vec<String>, BuildEvaluationError> {
+        let Some(field) = fields.iter().find(|field| field.name == "extra_headers") else {
+            return Ok(Vec::new());
+        };
+        let AstNode::ContainerLiteral { elements, .. } = &field.value else {
+            return Err(self.invalid_config(
+                method,
+                "'extra_headers' must be a container literal of header file handles",
+            ));
+        };
+        let mut out = Vec::with_capacity(elements.len());
+        for element in elements {
+            let evaluated = match element {
+                AstNode::Identifier { name, .. } => self.scope.get(name.as_str()).cloned(),
+                AstNode::MethodCall { .. } | AstNode::FunctionCall { .. } => {
+                    self.eval_expr(element)?
+                }
+                _ => None,
+            };
+            match evaluated {
+                Some(ExecValue::SourceFile {
+                    path,
+                    provenance: PathHandleProvenance::Source | PathHandleProvenance::PkgConfigHeader,
+                }) => out.push(path),
+                _ => {
+                    return Err(self.invalid_config(
+                        method,
+                        "every 'extra_headers' entry must be a local source-file or pkg-config header handle",
+                    ));
+                }
+            }
+        }
+        Ok(out)
+    }
+
     fn resolve_c_import_file(
         &mut self,
         method: &str,
@@ -350,6 +389,11 @@ impl BuildBodyExecutor {
             builder.set_default_error(convention).map_err(map_ann_err)?;
         }
 
+        let mut shorthand_routines: std::collections::BTreeMap<
+            String,
+            (String, &'static str, bool),
+        > = std::collections::BTreeMap::new();
+
         if let Some(field) = handles_field {
             for entry in self.resolve_record_entries(method, &field.value, "handles")? {
                 let mut spec = fol_abi::HandleDomainSpec::default();
@@ -411,6 +455,47 @@ impl BuildBodyExecutor {
                         "array_fields" => {
                             spec.array_fields =
                                 self.resolve_string_list_node(method, &prop.value, "array_fields")?;
+                        }
+                        "void_handle" => {
+                            spec.void_handle =
+                                self.resolve_bool_node(&prop.value).ok_or_else(|| {
+                                    self.invalid_config(
+                                        method,
+                                        format!(
+                                            "handle '{}' field 'void_handle' must be a bol",
+                                            entry.name
+                                        ),
+                                    )
+                                })?;
+                        }
+                        "borrows" | "produces" | "produces_nullable" | "consumes" => {
+                            let (role, nullable) = match prop.name.as_str() {
+                                "borrows" => ("borrows", false),
+                                "produces" => ("produces", false),
+                                "produces_nullable" => ("produces", true),
+                                _ => ("consumes", false),
+                            };
+                            let names = self.resolve_string_list_node(
+                                method,
+                                &prop.value,
+                                prop.name.as_str(),
+                            )?;
+                            for routine_name in names {
+                                if let Some((prev_domain, prev_role, _)) = shorthand_routines
+                                    .insert(
+                                        routine_name.clone(),
+                                        (entry.name.clone(), role, nullable),
+                                    )
+                                {
+                                    return Err(self.invalid_config(
+                                        method,
+                                        format!(
+                                            "routine '{routine_name}' is declared multiple times in handle shorthands ('{prev_domain}.{prev_role}' and '{}.{role}')",
+                                            entry.name
+                                        ),
+                                    ));
+                                }
+                            }
                         }
                         other => {
                             return Err(self.invalid_config(
@@ -698,10 +783,53 @@ impl BuildBodyExecutor {
                         }
                     }
                 }
+                if let Some((domain, role, nullable)) = shorthand_routines.remove(&entry.name) {
+                    if let Some(explicit_handle) = &spec.handle {
+                        if explicit_handle != &domain {
+                            return Err(self.invalid_config(
+                                method,
+                                format!(
+                                    "routine '{}' specifies handle '{explicit_handle}' which conflicts with handle shorthand '{domain}'",
+                                    entry.name
+                                ),
+                            ));
+                        }
+                    } else {
+                        spec.handle = Some(domain);
+                    }
+                    if let Some(explicit_role) = &spec.handle_role {
+                        if explicit_role != role {
+                            return Err(self.invalid_config(
+                                method,
+                                format!(
+                                    "routine '{}' specifies handle_role '{explicit_role}' which conflicts with handle shorthand '{role}'",
+                                    entry.name
+                                ),
+                            ));
+                        }
+                    } else {
+                        spec.handle_role = Some(role.to_string());
+                    }
+                    if nullable {
+                        spec.nullable_result = true;
+                    }
+                }
                 builder
                     .add_routine(entry.name.clone(), spec)
                     .map_err(map_ann_err)?;
             }
+        }
+
+        for (routine_name, (domain, role, nullable)) in shorthand_routines {
+            let spec = fol_abi::RoutineSpec {
+                handle: Some(domain),
+                handle_role: Some(role.to_string()),
+                nullable_result: nullable,
+                ..fol_abi::RoutineSpec::default()
+            };
+            builder
+                .add_routine(routine_name, spec)
+                .map_err(map_ann_err)?;
         }
 
         let overlay = builder.build().map_err(map_ann_err)?;
@@ -727,6 +855,7 @@ impl BuildBodyExecutor {
                 BuildRuntimeDependencyExportKind::Dir => "dir",
                 BuildRuntimeDependencyExportKind::Path => "path",
                 BuildRuntimeDependencyExportKind::GeneratedOutput => "output",
+                BuildRuntimeDependencyExportKind::CImport => "c_import",
             };
             return Err(self.invalid_config(
                 method,
@@ -735,6 +864,105 @@ impl BuildBodyExecutor {
         }
         self.output.dependency_exports.push(export);
         Ok(())
+    }
+
+    fn parse_c_import_request(
+        &mut self,
+        method: &str,
+        fields: &[fol_parser::ast::RecordInitField],
+        allow_name_field: bool,
+    ) -> Result<BuildCImportRequest, BuildEvaluationError> {
+        if allow_name_field {
+            let filtered: Vec<fol_parser::ast::RecordInitField> = fields
+                .iter()
+                .filter(|field| field.name != "name")
+                .cloned()
+                .collect();
+            self.reject_unknown_config_fields("add_c_import", &filtered)?;
+        } else {
+            self.reject_unknown_config_fields(method, fields)?;
+        }
+        let alias = self.resolve_c_import_alias(method, fields)?;
+        let header = self.resolve_local_c_import_file(method, fields, "header")?;
+        let extra_headers = self.resolve_c_import_extra_headers(method, fields)?;
+        let provider = self.resolve_c_import_provider_file(method, fields)?;
+        let overlay = self.resolve_c_import_overlay(method, fields)?;
+        let provider_kind = match fields.iter().find(|field| field.name == "provider_kind") {
+            Some(provider_kind_field) => {
+                let raw = self
+                    .resolve_string(&provider_kind_field.value)
+                    .ok_or_else(|| {
+                        self.invalid_config(method, "'provider_kind' must be a string")
+                    })?;
+                crate::graph::BuildCImportProviderKind::parse(&raw).ok_or_else(|| {
+                    self.invalid_config(
+                        method,
+                        format!(
+                            "'provider_kind' must be one of {}, got '{raw}'",
+                            crate::graph::BuildCImportProviderKind::ACCEPTED.join(", ")
+                        ),
+                    )
+                })?
+            }
+            None if crate::graph::pkg_config_library_reference(&provider.relative_path)
+                .is_some() =>
+            {
+                crate::graph::BuildCImportProviderKind::Shared
+            }
+            None => {
+                return Err(
+                    self.invalid_config(method, "missing required string field 'provider_kind'")
+                )
+            }
+        };
+        let target = self.resolve_field_string(fields, "target");
+        if target.is_none() && fields.iter().any(|field| field.name == "target") {
+            return Err(self.invalid_config(
+                method,
+                "'target' must be a string or a target option handle",
+            ));
+        }
+        let dialect = self.resolve_optional_c_import_string(method, fields, "dialect")?;
+        let compiler = self.resolve_optional_c_import_string(method, fields, "compiler")?;
+        let sysroot = self.resolve_optional_c_import_string(method, fields, "sysroot")?;
+        let include_roots = self.resolve_c_import_strings(method, fields, "include_roots")?;
+        let system_include_roots =
+            self.resolve_c_import_strings(method, fields, "system_include_roots")?;
+        let library_paths = self.resolve_c_import_strings(method, fields, "library_paths")?;
+        let provider_dependencies =
+            self.resolve_c_import_strings(method, fields, "provider_dependencies")?;
+        let defines = self.resolve_c_import_strings(method, fields, "defines")?;
+        let system_headers =
+            match self.resolve_optional_c_import_string(method, fields, "system_headers")? {
+                Some(value) => Some(value),
+                None if crate::graph::pkg_config_header_reference(&header.relative_path)
+                    .is_some()
+                    || extra_headers.iter().any(|extra| {
+                        crate::graph::pkg_config_header_reference(extra).is_some()
+                    }) =>
+                {
+                    Some("host".to_string())
+                }
+                None => None,
+            };
+        Ok(BuildCImportRequest {
+            alias,
+            header,
+            extra_headers,
+            provider,
+            provider_kind,
+            overlay,
+            target,
+            dialect,
+            compiler,
+            sysroot,
+            include_roots,
+            system_include_roots,
+            defines,
+            system_headers,
+            library_paths,
+            provider_dependencies,
+        })
     }
 
     pub(super) fn eval_handle_method(
@@ -1140,6 +1368,50 @@ impl BuildBodyExecutor {
                 self.record_dependency_export(method, export)?;
                 Ok(Some(receiver))
             }
+            ExecValue::Build if method == "export_c_import" => {
+                let [AstNode::RecordInit { fields, .. }] = args else {
+                    return Err(self.invalid_config(method, "expected one config record"));
+                };
+                let request = self.parse_c_import_request(method, fields, true)?;
+                let export_name = self
+                    .resolve_field_string(fields, "name")
+                    .unwrap_or_else(|| request.alias.clone());
+                self.validate_export_name(method, &export_name)?;
+                self.record_dependency_export(
+                    method,
+                    BuildRuntimeDependencyExport {
+                        name: export_name.clone(),
+                        target_name: request.alias.clone(),
+                        kind: BuildRuntimeDependencyExportKind::CImport,
+                    },
+                )?;
+                let declaration = crate::graph::BuildCImportDeclaration {
+                    alias: request.alias,
+                    header: request.header.relative_path,
+                    extra_headers: request.extra_headers,
+                    provider: request.provider.relative_path,
+                    provider_kind: Some(request.provider_kind),
+                    overlay: request.overlay,
+                    target: request.target,
+                    dialect: request.dialect,
+                    compiler: request.compiler,
+                    sysroot: request.sysroot,
+                    include_roots: request.include_roots,
+                    system_include_roots: request.system_include_roots,
+                    system_headers: request.system_headers,
+                    library_paths: request.library_paths,
+                    provider_dependencies: request.provider_dependencies,
+                    defines: request.defines,
+                    source_package_root: None,
+                };
+                self.output
+                    .exported_c_imports
+                    .push(crate::runtime::BuildRuntimeExportedCImport {
+                        name: export_name,
+                        declaration,
+                    });
+                Ok(Some(receiver))
+            }
             ExecValue::Build if method == "graph" => {
                 let [] = args else {
                     return Err(self.unsupported(method));
@@ -1150,7 +1422,14 @@ impl BuildBodyExecutor {
             ExecValue::Dependency { alias }
                 if matches!(
                     method,
-                    "module" | "artifact" | "step" | "file" | "dir" | "path" | "generated"
+                    "module"
+                        | "artifact"
+                        | "step"
+                        | "file"
+                        | "dir"
+                        | "path"
+                        | "generated"
+                        | "c_import"
                 ) =>
             {
                 let alias = alias.clone();
@@ -1168,6 +1447,7 @@ impl BuildBodyExecutor {
                     "dir" => BuildRuntimeDependencyQueryKind::Dir,
                     "path" => BuildRuntimeDependencyQueryKind::Path,
                     "generated" => BuildRuntimeDependencyQueryKind::GeneratedOutput,
+                    "c_import" => BuildRuntimeDependencyQueryKind::CImport,
                     _ => return Err(self.unsupported(method)),
                 };
                 self.output
@@ -1181,6 +1461,7 @@ impl BuildBodyExecutor {
                     "module" => ExecValue::DependencyModule { alias, query_name },
                     "artifact" => ExecValue::DependencyArtifact { alias, query_name },
                     "step" => ExecValue::DependencyStep { alias, query_name },
+                    "c_import" => ExecValue::DependencyCImport { alias, query_name },
                     "file" => ExecValue::SourceFile {
                         path: format!("$dep/{alias}/{query_name}"),
                         provenance: PathHandleProvenance::DependencyFile,
@@ -1404,99 +1685,126 @@ impl BuildBodyExecutor {
             }
 
             ExecValue::Artifact(artifact) if method == "add_c_import" => {
+                if let [single] = args {
+                    if !matches!(single, AstNode::RecordInit { .. }) {
+                        if let Some(ExecValue::DependencyCImport { alias, query_name }) =
+                            self.eval_expr(single)?
+                        {
+                            self.output.artifact_dependency_c_imports.push(
+                                crate::runtime::BuildRuntimeArtifactDependencyCImport {
+                                    artifact: artifact.name.clone(),
+                                    dependency_alias: alias,
+                                    export_name: query_name,
+                                    alias_override: None,
+                                },
+                            );
+                            return Ok(Some(receiver));
+                        }
+                    }
+                }
                 let [AstNode::RecordInit { fields, .. }] = args else {
                     return Err(self.invalid_config(method, "expected one config record"));
                 };
-                self.reject_unknown_config_fields(method, fields)?;
-                let alias = self.resolve_c_import_alias(method, fields)?;
-                let header = self.resolve_local_c_import_file(method, fields, "header")?;
-                let provider = self.resolve_c_import_provider_file(method, fields)?;
-                let overlay = self.resolve_c_import_overlay(method, fields)?;
-                let provider_kind = match fields.iter().find(|field| field.name == "provider_kind")
-                {
-                    Some(provider_kind_field) => {
-                        let raw =
-                            self.resolve_string(&provider_kind_field.value)
-                                .ok_or_else(|| {
-                                    self.invalid_config(method, "'provider_kind' must be a string")
-                                })?;
-                        crate::graph::BuildCImportProviderKind::parse(&raw).ok_or_else(|| {
-                            self.invalid_config(
-                                method,
-                                format!(
-                                    "'provider_kind' must be one of {}, got '{raw}'",
-                                    crate::graph::BuildCImportProviderKind::ACCEPTED.join(", ")
-                                ),
-                            )
-                        })?
-                    }
-                    None if crate::graph::pkg_config_library_reference(&provider.relative_path)
-                        .is_some() =>
-                    {
-                        crate::graph::BuildCImportProviderKind::Shared
-                    }
-                    None => {
-                        return Err(self.invalid_config(
-                            method,
-                            "missing required string field 'provider_kind'",
-                        ))
-                    }
-                };
-                let target = self.resolve_field_string(fields, "target");
-                if target.is_none() && fields.iter().any(|field| field.name == "target") {
-                    return Err(self.invalid_config(
-                        method,
-                        "'target' must be a string or a target option handle",
-                    ));
-                }
-                let dialect = self.resolve_optional_c_import_string(method, fields, "dialect")?;
-                let compiler = self.resolve_optional_c_import_string(method, fields, "compiler")?;
-                let sysroot = self.resolve_optional_c_import_string(method, fields, "sysroot")?;
-                let include_roots =
-                    self.resolve_c_import_strings(method, fields, "include_roots")?;
-                let system_include_roots =
-                    self.resolve_c_import_strings(method, fields, "system_include_roots")?;
-                let library_paths =
-                    self.resolve_c_import_strings(method, fields, "library_paths")?;
-                let provider_dependencies =
-                    self.resolve_c_import_strings(method, fields, "provider_dependencies")?;
-                let defines = self.resolve_c_import_strings(method, fields, "defines")?;
-                let system_headers = match self.resolve_optional_c_import_string(
-                    method,
-                    fields,
-                    "system_headers",
-                )? {
-                    Some(value) => Some(value),
-                    None if crate::graph::pkg_config_header_reference(&header.relative_path)
-                        .is_some() =>
-                    {
-                        Some("host".to_string())
-                    }
-                    None => None,
-                };
+                let request = self.parse_c_import_request(method, fields, false)?;
                 self.output.operations.push(BuildEvaluationOperation {
                     origin: None,
                     kind: BuildEvaluationOperationKind::ArtifactAddCImport {
                         artifact: artifact.name.clone(),
-                        request: BuildCImportRequest {
-                            alias,
-                            header,
-                            provider,
-                            provider_kind,
-                            overlay,
-                            target,
-                            dialect,
-                            compiler,
-                            sysroot,
-                            include_roots,
-                            system_include_roots,
-                            defines,
-                            system_headers,
-                            library_paths,
-                            provider_dependencies,
-                        },
+                        request,
                     },
                 });
+                Ok(Some(receiver))
+            }
+
+            ExecValue::Artifact(artifact) if method == "use_c_import" => {
+                let (dependency_alias, export_name, alias_override) = match args {
+                    [dep_arg, name_arg] => {
+                        let Some(ExecValue::Dependency { alias }) = self.eval_expr(dep_arg)? else {
+                            return Err(self.invalid_config(
+                                method,
+                                "first argument must be a dependency handle from graph.dependency(...)",
+                            ));
+                        };
+                        let name = self.resolve_string(name_arg).ok_or_else(|| {
+                            self.invalid_config(
+                                method,
+                                "second argument must be an exported C-import name string",
+                            )
+                        })?;
+                        self.output
+                            .dependency_queries
+                            .push(BuildRuntimeDependencyQuery {
+                                dependency_alias: alias.clone(),
+                                query_name: name.clone(),
+                                kind: BuildRuntimeDependencyQueryKind::CImport,
+                            });
+                        (alias, name, None)
+                    }
+                    [AstNode::RecordInit { fields, .. }] => {
+                        let dep_field = fields
+                            .iter()
+                            .find(|field| field.name == "dep")
+                            .ok_or_else(|| {
+                                self.invalid_config(
+                                    method,
+                                    "missing required dependency handle field 'dep'",
+                                )
+                            })?;
+                        let Some(ExecValue::Dependency { alias }) =
+                            self.eval_expr(&dep_field.value)?
+                        else {
+                            return Err(self.invalid_config(
+                                method,
+                                "field 'dep' must be a dependency handle from graph.dependency(...)",
+                            ));
+                        };
+                        let name = self.resolve_field_string(fields, "name").ok_or_else(|| {
+                            self.invalid_config(method, "missing required string field 'name'")
+                        })?;
+                        let alias_override = self.resolve_field_string(fields, "alias");
+                        for field in fields {
+                            if !matches!(field.name.as_str(), "dep" | "name" | "alias") {
+                                return Err(self.invalid_config(
+                                    method,
+                                    format!("unknown field '{}' in use_c_import", field.name),
+                                ));
+                            }
+                        }
+                        self.output
+                            .dependency_queries
+                            .push(BuildRuntimeDependencyQuery {
+                                dependency_alias: alias.clone(),
+                                query_name: name.clone(),
+                                kind: BuildRuntimeDependencyQueryKind::CImport,
+                            });
+                        (alias, name, alias_override)
+                    }
+                    [single] => {
+                        let Some(ExecValue::DependencyCImport { alias, query_name }) =
+                            self.eval_expr(single)?
+                        else {
+                            return Err(self.invalid_config(
+                                method,
+                                "expected (dep, name), dep.c_import(name), or { dep = ..., name = ... }",
+                            ));
+                        };
+                        (alias, query_name, None)
+                    }
+                    _ => {
+                        return Err(self.invalid_config(
+                            method,
+                            "expected (dep, name), dep.c_import(name), or { dep = ..., name = ... }",
+                        ));
+                    }
+                };
+                self.output.artifact_dependency_c_imports.push(
+                    crate::runtime::BuildRuntimeArtifactDependencyCImport {
+                        artifact: artifact.name.clone(),
+                        dependency_alias,
+                        export_name,
+                        alias_override,
+                    },
+                );
                 Ok(Some(receiver))
             }
 

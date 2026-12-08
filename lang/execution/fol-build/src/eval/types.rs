@@ -320,6 +320,9 @@ pub struct EvaluatedBuildProgram {
     pub dependencies: Vec<BuildRuntimeDependency>,
     pub dependency_exports: Vec<BuildRuntimeDependencyExport>,
     pub dependency_queries: Vec<BuildRuntimeDependencyQuery>,
+    pub exported_c_imports: Vec<crate::runtime::BuildRuntimeExportedCImport>,
+    pub artifact_dependency_c_imports: Vec<crate::runtime::BuildRuntimeArtifactDependencyCImport>,
     pub step_bindings: Vec<BuildRuntimeStepBinding>,
+    pub loaded_build_files: Vec<String>,
     pub result: BuildEvaluationResult,
 }

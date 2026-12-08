@@ -1817,11 +1817,14 @@ fn evaluated_build_program_surface_keeps_runtime_metadata_and_graph_result() {
         }],
         dependency_exports: Vec::new(),
         dependency_queries: Vec::new(),
+        exported_c_imports: Vec::new(),
+        artifact_dependency_c_imports: Vec::new(),
         step_bindings: vec![crate::runtime::BuildRuntimeStepBinding::new(
             "run",
             crate::runtime::BuildRuntimeStepBindingKind::DefaultRun,
             Some("app"),
         )],
+        loaded_build_files: Vec::new(),
         result,
     };
 
@@ -2125,4 +2128,252 @@ fn build_source_evaluator_rejects_swapped_pkg_config_handle_provenance() {
             err.message()
         );
     }
+}
+
+#[test]
+fn build_source_evaluator_desugars_handle_grouped_c_import_shorthand_identically() {
+    let expanded = concat!(
+        "pro[] build(): non = {\n",
+        "    var graph = .build().graph();\n",
+        "    var app = graph.add_exe({ name = \"app\", root = \"src/main.fol\" });\n",
+        "    var gbm = graph.pkg_config(\"gbm\");\n",
+        "    app.add_c_import({\n",
+        "        alias = \"gbm\",\n",
+        "        header = gbm.header(\"gbm.h\"),\n",
+        "        provider = gbm.library(),\n",
+        "        default_error = \"infallible\",\n",
+        "        handles = {\n",
+        "            GbmDev = { record = \"gbm_device\", destroy = \"gbm_device_destroy\" },\n",
+        "            GbmBo = { record = \"gbm_bo\", destroy = \"gbm_bo_destroy\" },\n",
+        "        },\n",
+        "        routines = {\n",
+        "            gbm_create_device = { handle = \"GbmDev\", handle_role = \"produces\", nullable_result = true },\n",
+        "            gbm_device_destroy = { handle = \"GbmDev\", handle_role = \"consumes\" },\n",
+        "            gbm_bo_create = { handle = \"GbmBo\", handle_role = \"produces\", nullable_result = true, handle_borrows = { \"gbm\" } },\n",
+        "            gbm_bo_destroy = { handle = \"GbmBo\", handle_role = \"consumes\" },\n",
+        "            gbm_bo_get_fd = { handle = \"GbmBo\", handle_role = \"borrows\" },\n",
+        "            gbm_bo_get_stride = { handle = \"GbmBo\", handle_role = \"borrows\" },\n",
+        "        },\n",
+        "    });\n",
+        "    return;\n",
+        "};\n",
+    );
+    let shorthand = concat!(
+        "pro[] build(): non = {\n",
+        "    var graph = .build().graph();\n",
+        "    var app = graph.add_exe({ name = \"app\", root = \"src/main.fol\" });\n",
+        "    var gbm = graph.pkg_config(\"gbm\");\n",
+        "    app.add_c_import({\n",
+        "        alias = \"gbm\",\n",
+        "        header = gbm.header(\"gbm.h\"),\n",
+        "        provider = gbm.library(),\n",
+        "        default_error = \"infallible\",\n",
+        "        handles = {\n",
+        "            GbmDev = {\n",
+        "                record = \"gbm_device\",\n",
+        "                destroy = \"gbm_device_destroy\",\n",
+        "                produces_nullable = { \"gbm_create_device\" },\n",
+        "                consumes = { \"gbm_device_destroy\" },\n",
+        "            },\n",
+        "            GbmBo = {\n",
+        "                record = \"gbm_bo\",\n",
+        "                destroy = \"gbm_bo_destroy\",\n",
+        "                produces_nullable = { \"gbm_bo_create\" },\n",
+        "                consumes = { \"gbm_bo_destroy\" },\n",
+        "                borrows = { \"gbm_bo_get_fd\", \"gbm_bo_get_stride\" },\n",
+        "            },\n",
+        "        },\n",
+        "        routines = {\n",
+        "            gbm_bo_create = { handle_borrows = { \"gbm\" } },\n",
+        "        },\n",
+        "    });\n",
+        "    return;\n",
+        "};\n",
+    );
+
+    let eval_overlay = |src: &str| {
+        let (root, build_path) = temp_build_package(src);
+        let req = BuildEvaluationRequest {
+            package_root: root.display().to_string(),
+            inputs: BuildEvaluationInputs {
+                working_directory: root.display().to_string(),
+                ..BuildEvaluationInputs::default()
+            },
+            operations: Vec::new(),
+        };
+        let evaluated = evaluate_build_source(&req, &build_path, src)
+            .expect("c_import should evaluate")
+            .expect("operations");
+        evaluated.result.graph.c_imports()[0].overlay.clone()
+    };
+
+    let expanded_overlay = eval_overlay(expanded);
+    let shorthand_overlay = eval_overlay(shorthand);
+    assert_eq!(shorthand_overlay, expanded_overlay);
+}
+
+#[test]
+fn build_source_evaluator_rejects_conflicting_handle_shorthand_specs() {
+    let dup_case = concat!(
+        "pro[] build(): non = {\n",
+        "    var graph = .build().graph();\n",
+        "    var app = graph.add_exe({ name = \"app\", root = \"src/main.fol\" });\n",
+        "    var gbm = graph.pkg_config(\"gbm\");\n",
+        "    app.add_c_import({\n",
+        "        alias = \"gbm\",\n",
+        "        header = gbm.header(\"gbm.h\"),\n",
+        "        provider = gbm.library(),\n",
+        "        default_error = \"infallible\",\n",
+        "        handles = {\n",
+        "            GbmDev = {\n",
+        "                record = \"gbm_device\",\n",
+        "                borrows = { \"gbm_device_destroy\" },\n",
+        "                consumes = { \"gbm_device_destroy\" },\n",
+        "            },\n",
+        "        },\n",
+        "    });\n",
+        "    return;\n",
+        "};\n",
+    );
+    let conflict_case = concat!(
+        "pro[] build(): non = {\n",
+        "    var graph = .build().graph();\n",
+        "    var app = graph.add_exe({ name = \"app\", root = \"src/main.fol\" });\n",
+        "    var gbm = graph.pkg_config(\"gbm\");\n",
+        "    app.add_c_import({\n",
+        "        alias = \"gbm\",\n",
+        "        header = gbm.header(\"gbm.h\"),\n",
+        "        provider = gbm.library(),\n",
+        "        default_error = \"infallible\",\n",
+        "        handles = {\n",
+        "            GbmDev = {\n",
+        "                record = \"gbm_device\",\n",
+        "                borrows = { \"gbm_device_destroy\" },\n",
+        "            },\n",
+        "        },\n",
+        "        routines = {\n",
+        "            gbm_device_destroy = { handle_role = \"consumes\" },\n",
+        "        },\n",
+        "    });\n",
+        "    return;\n",
+        "};\n",
+    );
+
+    for (src, expected) in [
+        (dup_case, "declared multiple times in handle shorthands"),
+        (conflict_case, "conflicts with"),
+    ] {
+        let (root, build_path) = temp_build_package(src);
+        let req = BuildEvaluationRequest {
+            package_root: root.display().to_string(),
+            inputs: BuildEvaluationInputs {
+                working_directory: root.display().to_string(),
+                ..BuildEvaluationInputs::default()
+            },
+            operations: Vec::new(),
+        };
+        let err = evaluate_build_source(&req, &build_path, src)
+            .expect_err("conflicting handle shorthand must fail");
+        assert!(
+            err.message().contains(expected),
+            "expected '{expected}', got: {}",
+            err.message()
+        );
+    }
+}
+
+#[test]
+fn build_source_evaluator_supports_export_c_import_and_use_c_import_forms() {
+    let provider_src = concat!(
+        "pro[] build(): non = {\n",
+        "    var build = .build();\n",
+        "    build.meta({ name = \"gl-sys\", version = \"0.1.0\" });\n",
+        "    var graph = build.graph();\n",
+        "    var gl = graph.pkg_config(\"glesv2\");\n",
+        "    build.export_c_import({\n",
+        "        alias = \"gl\",\n",
+        "        header = gl.header(\"GLES2/gl2.h\"),\n",
+        "        provider = gl.library(),\n",
+        "    });\n",
+        "    build.export_c_import({\n",
+        "        name = \"gl_custom\",\n",
+        "        alias = \"gl\",\n",
+        "        header = gl.header(\"GLES2/gl2.h\"),\n",
+        "        provider = gl.library(),\n",
+        "    });\n",
+        "    return;\n",
+        "};\n",
+    );
+    let (prov_root, prov_build) = temp_build_package(provider_src);
+    let prov_req = BuildEvaluationRequest {
+        package_root: prov_root.display().to_string(),
+        inputs: BuildEvaluationInputs {
+            working_directory: prov_root.display().to_string(),
+            ..BuildEvaluationInputs::default()
+        },
+        operations: Vec::new(),
+    };
+    let prov_eval = evaluate_build_source(&prov_req, &prov_build, provider_src)
+        .expect("export_c_import should evaluate")
+        .expect("operations");
+    assert_eq!(prov_eval.evaluated.exported_c_imports.len(), 2);
+    assert_eq!(prov_eval.evaluated.exported_c_imports[0].name, "gl");
+    assert_eq!(prov_eval.evaluated.exported_c_imports[1].name, "gl_custom");
+    assert!(prov_eval
+        .evaluated
+        .dependency_exports
+        .iter()
+        .any(|exp| exp.name == "gl"
+            && exp.kind == crate::runtime::BuildRuntimeDependencyExportKind::CImport));
+
+    let consumer_src = concat!(
+        "pro[] build(): non = {\n",
+        "    var build = .build();\n",
+        "    build.meta({ name = \"app\", version = \"0.1.0\" });\n",
+        "    var gl_sys = build.add_dep({ alias = \"gl-sys\", source = \"loc\", target = \"../gl-sys\" });\n",
+        "    var graph = build.graph();\n",
+        "    var app = graph.add_exe({ name = \"app\", root = \"src/main.fol\" });\n",
+        "    app.use_c_import(gl_sys, \"gl\");\n",
+        "    var custom = gl_sys.c_import(\"gl_custom\");\n",
+        "    app.use_c_import(custom);\n",
+        "    app.use_c_import({ dep = gl_sys, name = \"gl\", alias = \"gles\" });\n",
+        "    return;\n",
+        "};\n",
+    );
+    let (cons_root, cons_build) = temp_build_package(consumer_src);
+    let cons_req = BuildEvaluationRequest {
+        package_root: cons_root.display().to_string(),
+        inputs: BuildEvaluationInputs {
+            working_directory: cons_root.display().to_string(),
+            ..BuildEvaluationInputs::default()
+        },
+        operations: Vec::new(),
+    };
+    let cons_eval = evaluate_build_source(&cons_req, &cons_build, consumer_src)
+        .expect("use_c_import forms should evaluate")
+        .expect("operations");
+    assert_eq!(cons_eval.evaluated.artifact_dependency_c_imports.len(), 3);
+    assert_eq!(
+        cons_eval.evaluated.artifact_dependency_c_imports[0].export_name,
+        "gl"
+    );
+    assert_eq!(
+        cons_eval.evaluated.artifact_dependency_c_imports[1].export_name,
+        "gl_custom"
+    );
+    assert_eq!(
+        cons_eval.evaluated.artifact_dependency_c_imports[2]
+            .alias_override
+            .as_deref(),
+        Some("gles")
+    );
+    assert_eq!(
+        cons_eval
+            .evaluated
+            .dependency_queries
+            .iter()
+            .filter(|q| q.kind == crate::runtime::BuildRuntimeDependencyQueryKind::CImport)
+            .count(),
+        3
+    );
 }

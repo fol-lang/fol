@@ -75,6 +75,10 @@ pub(super) enum ExecValue {
         alias: String,
         query_name: String,
     },
+    DependencyCImport {
+        alias: String,
+        query_name: String,
+    },
     List(Vec<ExecValue>),
 }
 
@@ -125,7 +129,16 @@ impl ResolvedPathHandle {
 
 // ---- Helper routine representation ---
 
+#[derive(Debug, Clone)]
+pub(super) struct HelperParam {
+    pub(super) name: String,
+    pub(super) expected_type: Option<String>,
+}
+
+#[derive(Debug, Clone)]
 pub(super) struct HelperRoutine {
-    pub(super) params: Vec<String>,
+    pub(super) params: Vec<HelperParam>,
     pub(super) body: Vec<fol_parser::ast::AstNode>,
+    pub(super) module_prefix: String,
+    pub(super) module_aliases: std::collections::BTreeMap<String, String>,
 }

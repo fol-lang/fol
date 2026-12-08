@@ -840,6 +840,8 @@ fn terminal_intrinsic_signature(
         "fd_set_nonblock" => Some((vec![builtins.int, builtins.bool_], builtins.int)),
         "fd_close"
         | "fd_dup"
+        | "fd_adopt"
+        | "fd_raw"
         | "timerfd_read"
         | "eventfd_open"
         | "eventfd_read"

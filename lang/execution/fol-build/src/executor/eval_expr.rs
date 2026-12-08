@@ -2,7 +2,9 @@ use crate::eval::{BuildEvaluationError, BuildEvaluationErrorKind};
 use fol_parser::ast::{AstNode, BinaryOperator, CallSurface, Literal};
 use std::collections::BTreeMap;
 
-use super::core::{BuildBodyExecutor, MAX_EVAL_DEPTH};
+use super::core::{
+    qualify_build_symbol, validate_helper_arg_type, BuildBodyExecutor, MAX_EVAL_DEPTH,
+};
 use super::types::ExecValue;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -269,12 +271,50 @@ impl BuildBodyExecutor {
         result
     }
 
+    pub(super) fn lookup_binding(&self, name: &str) -> Option<&ExecValue> {
+        if let Some(value) = self.scope.get(name) {
+            return Some(value);
+        }
+        let scoped = qualify_build_symbol(&self.current_module_prefix, name);
+        if let Some(value) = self.module_consts.get(&scoped) {
+            return Some(value);
+        }
+        self.module_consts.get(name)
+    }
+
+    pub(super) fn resolve_qualified_symbol_key(&self, segments: &[String]) -> Option<String> {
+        if segments.len() < 2 {
+            return None;
+        }
+        let mut current_aliases = &self.current_module_aliases;
+        let mut module_id = String::new();
+        for segment in &segments[..segments.len() - 1] {
+            let next = current_aliases.get(segment)?;
+            module_id = next.clone();
+            current_aliases = self
+                .module_aliases_by_prefix
+                .get(&module_id)
+                .unwrap_or(&self.current_module_aliases);
+        }
+        let leaf = segments.last()?;
+        Some(qualify_build_symbol(&module_id, leaf))
+    }
+
+    pub(super) fn lookup_qualified_binding(&self, segments: &[String]) -> Option<&ExecValue> {
+        let key = self.resolve_qualified_symbol_key(segments)?;
+        self.module_consts.get(&key)
+    }
+
     fn eval_expr_inner(
         &mut self,
         expr: &AstNode,
     ) -> Result<Option<ExecValue>, BuildEvaluationError> {
         match expr {
-            AstNode::Identifier { name, .. } => Ok(self.scope.get(name.as_str()).cloned()),
+            AstNode::Identifier { name, .. } => Ok(self.lookup_binding(name.as_str()).cloned()),
+
+            AstNode::QualifiedIdentifier { path } => {
+                Ok(self.lookup_qualified_binding(&path.segments).cloned())
+            }
 
             AstNode::FunctionCall {
                 surface: CallSurface::DotIntrinsic,
@@ -333,13 +373,32 @@ impl BuildBodyExecutor {
                 args,
                 ..
             } => {
-                // Could be a helper routine call
-                if self.helpers.contains_key(name.as_str()) {
+                let scoped = qualify_build_symbol(&self.current_module_prefix, name);
+                if self.helpers.contains_key(&scoped) {
+                    self.eval_helper_call(&scoped, args)
+                } else if self.helpers.contains_key(name.as_str()) {
                     self.eval_helper_call(name, args)
                 } else {
                     Err(BuildEvaluationError::new(
                         BuildEvaluationErrorKind::InvalidInput,
                         format!("unknown build helper routine '{name}'"),
+                    ))
+                }
+            }
+
+            AstNode::QualifiedFunctionCall { path, args } => {
+                let Some(key) = self.resolve_qualified_symbol_key(&path.segments) else {
+                    return Err(BuildEvaluationError::new(
+                        BuildEvaluationErrorKind::InvalidInput,
+                        format!("unknown build helper routine '{}'", path.joined()),
+                    ));
+                };
+                if self.helpers.contains_key(&key) {
+                    self.eval_helper_call(&key, args)
+                } else {
+                    Err(BuildEvaluationError::new(
+                        BuildEvaluationErrorKind::InvalidInput,
+                        format!("unknown build helper routine '{}'", path.joined()),
                     ))
                 }
             }
@@ -371,33 +430,46 @@ impl BuildBodyExecutor {
         name: &str,
         args: &[AstNode],
     ) -> Result<Option<ExecValue>, BuildEvaluationError> {
-        // Evaluate args in current scope
         let evaluated_args: Vec<Option<ExecValue>> = args
             .iter()
             .map(|arg| self.eval_expr(arg))
             .collect::<Result<Vec<_>, _>>()?;
 
-        let Some(helper) = self.helpers.get(name) else {
+        let Some(helper) = self.helpers.get(name).cloned() else {
             return Ok(None);
         };
 
-        // Build a child scope with parameter bindings
-        let mut child_scope: BTreeMap<String, ExecValue> = BTreeMap::new();
+        if evaluated_args.len() != helper.params.len() {
+            return Err(BuildEvaluationError::new(
+                BuildEvaluationErrorKind::InvalidInput,
+                format!(
+                    "build helper '{name}' expected {} argument(s), got {}",
+                    helper.params.len(),
+                    evaluated_args.len()
+                ),
+            ));
+        }
 
-        for (param_name, value) in helper.params.iter().zip(evaluated_args.iter()) {
+        let mut child_scope: BTreeMap<String, ExecValue> = BTreeMap::new();
+        for (param, value) in helper.params.iter().zip(evaluated_args.iter()) {
             if let Some(v) = value {
-                child_scope.insert(param_name.clone(), v.clone());
+                if let Some(expected) = param.expected_type.as_deref() {
+                    validate_helper_arg_type(&param.name, expected, v)?;
+                }
+                child_scope.insert(param.name.clone(), v.clone());
             }
         }
 
-        let helper_body = helper.body.clone();
-
-        // Save current scope and last_value, install helper scope
         let saved_scope = std::mem::replace(&mut self.scope, child_scope);
         let saved_last = self.last_value.take();
-        let result = self.exec_body_with_return(&helper_body);
+        let saved_prefix = std::mem::replace(&mut self.current_module_prefix, helper.module_prefix);
+        let saved_aliases =
+            std::mem::replace(&mut self.current_module_aliases, helper.module_aliases);
+        let result = self.exec_body_with_return(&helper.body);
         self.scope = saved_scope;
         self.last_value = saved_last;
+        self.current_module_prefix = saved_prefix;
+        self.current_module_aliases = saved_aliases;
         result
     }
 }

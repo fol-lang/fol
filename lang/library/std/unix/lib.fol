@@ -56,6 +56,14 @@ pro[exp] dup2(from: int, to_fd: int): int = {
     return .fd_dup2(from, to_fd);
 };
 
+pro[exp] adopt_fd(raw_fd: int): int = {
+    return .fd_adopt(raw_fd);
+};
+
+pro[exp] raw_fd(handle: int): int = {
+    return .fd_raw(handle);
+};
+
 pro[exp] ioctl(handle: int, req: int, arg[mut, bor]: vec[u8]): int = {
     var out: vec[u8] = .fd_ioctl(handle, req, [cln]arg);
     var rc: int = .fd_ioctl_rc();

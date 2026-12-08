@@ -1022,3 +1022,216 @@ fn build_source_evaluator_rejects_unknown_condition_nodes_in_when_clauses() {
         .message()
         .contains("build evaluation does not support condition node 'literal'"));
 }
+
+#[test]
+fn build_source_evaluator_loads_local_build_modules_and_nested_helpers() {
+    let root = fol_testkit::TempFixture::new("build_modules_nested");
+    std::fs::create_dir_all(root.join("build/sub")).expect("build/sub dir");
+    std::fs::create_dir_all(root.join("build/nested")).expect("build/nested dir");
+    std::fs::write(
+        root.join("build/sub/leaf.fol"),
+        concat!(
+            "con LEAF_LIB: str = \"z\";\n",
+            "pro[] attach_leaf(app: Artifact): non = {\n",
+            "    var graph = .build().graph();\n",
+            "    var lib = graph.add_system_lib({ name = LEAF_LIB });\n",
+            "    app.link(lib);\n",
+            "    return;\n",
+            "};\n",
+        ),
+    )
+    .expect("leaf.fol");
+    std::fs::write(
+        root.join("build/codecs.fol"),
+        concat!(
+            "use leaf: loc = { \"sub/leaf\" };\n",
+            "con CODEC_LIB: str = \"turbojpeg\";\n",
+            "pro[] attach(app: Artifact): non = {\n",
+            "    leaf::attach_leaf(app);\n",
+            "    var graph = .build().graph();\n",
+            "    var lib = graph.add_system_lib({ name = CODEC_LIB });\n",
+            "    app.link(lib);\n",
+            "    return;\n",
+            "};\n",
+        ),
+    )
+    .expect("codecs.fol");
+    std::fs::write(
+        root.join("build/nested/extra.fol"),
+        concat!(
+            "pro[] attach_extra(app: Artifact): non = {\n",
+            "    var graph = .build().graph();\n",
+            "    var lib = graph.add_system_lib({ name = \"drm\" });\n",
+            "    app.link(lib);\n",
+            "    return;\n",
+            "};\n",
+        ),
+    )
+    .expect("extra.fol");
+    let source = concat!(
+        "use codecs: loc = { \"build/codecs\" };\n",
+        "use extra: loc = { \"build/nested\" };\n",
+        "pro[] build(): non = {\n",
+        "    var build = .build();\n",
+        "    build.meta({ name = \"demo\", version = \"0.1.0\" });\n",
+        "    var graph = build.graph();\n",
+        "    var app = graph.add_exe({ name = \"demo\", root = \"src/main.fol\" });\n",
+        "    codecs::attach(app);\n",
+        "    extra::attach_extra(app);\n",
+        "    graph.install(app);\n",
+        "    return;\n",
+        "};\n",
+    );
+    let build_path = root.join("build.fol");
+    std::fs::write(&build_path, source).expect("build.fol");
+    let request = BuildEvaluationRequest {
+        package_root: root.display().to_string(),
+        inputs: BuildEvaluationInputs {
+            working_directory: root.display().to_string(),
+            ..BuildEvaluationInputs::default()
+        },
+        operations: Vec::new(),
+    };
+
+    let evaluated = evaluate_build_source(&request, &build_path, source)
+        .expect("hierarchical build modules should evaluate")
+        .expect("build body should produce operations");
+
+    let linked_libs = evaluated.result.graph.artifacts()[0]
+        .link_inputs
+        .iter()
+        .map(|directive| match &directive.input {
+            crate::NativeLinkInput::LibraryName(name) => name.as_str(),
+            _ => "",
+        })
+        .collect::<Vec<_>>();
+    assert_eq!(linked_libs, vec!["z", "turbojpeg", "drm"]);
+    assert_eq!(evaluated.evaluated.loaded_build_files.len(), 4);
+    assert!(evaluated
+        .evaluated
+        .loaded_build_files
+        .iter()
+        .any(|path| path.ends_with("build/codecs.fol")));
+    assert!(evaluated
+        .evaluated
+        .loaded_build_files
+        .iter()
+        .any(|path| path.ends_with("build/sub/leaf.fol")));
+    assert!(evaluated
+        .evaluated
+        .loaded_build_files
+        .iter()
+        .any(|path| path.ends_with("build/nested/extra.fol")));
+}
+
+#[test]
+fn build_source_evaluator_rejects_build_module_cycles_and_escapes_and_bad_kinds() {
+    let cycle_root = fol_testkit::TempFixture::new("build_modules_cycle");
+    std::fs::create_dir_all(cycle_root.join("build")).expect("build dir");
+    std::fs::write(
+        cycle_root.join("build/a.fol"),
+        "use b: loc = { \"b\" };\npro[] f(): non = { return; };\n",
+    )
+    .expect("a.fol");
+    std::fs::write(
+        cycle_root.join("build/b.fol"),
+        "use a: loc = { \"a\" };\npro[] g(): non = { return; };\n",
+    )
+    .expect("b.fol");
+    let cycle_src = "use a: loc = { \"build/a\" };\npro[] build(): non = { a::f(); return; };\n";
+    let cycle_build = cycle_root.join("build.fol");
+    std::fs::write(&cycle_build, cycle_src).expect("build.fol");
+    let cycle_req = BuildEvaluationRequest {
+        package_root: cycle_root.display().to_string(),
+        inputs: BuildEvaluationInputs {
+            working_directory: cycle_root.display().to_string(),
+            ..BuildEvaluationInputs::default()
+        },
+        operations: Vec::new(),
+    };
+    let cycle_err = evaluate_build_source(&cycle_req, &cycle_build, cycle_src)
+        .expect_err("cyclic build modules must fail");
+    assert!(
+        cycle_err.message().contains("cyclic build module import"),
+        "unexpected error: {}",
+        cycle_err.message()
+    );
+
+    let escape_root = fol_testkit::TempFixture::new("build_modules_escape");
+    std::fs::create_dir_all(&escape_root).expect("escape root");
+    let parent_file = escape_root.parent().unwrap().join("outside_build_mod.fol");
+    std::fs::write(&parent_file, "pro[] f(): non = { return; };\n").expect("outside file");
+    let escape_src = concat!(
+        "use bad: loc = { \"../outside_build_mod\" };\n",
+        "pro[] build(): non = { bad::f(); return; };\n",
+    );
+    let escape_build = escape_root.join("build.fol");
+    std::fs::write(&escape_build, escape_src).expect("build.fol");
+    let escape_req = BuildEvaluationRequest {
+        package_root: escape_root.display().to_string(),
+        inputs: BuildEvaluationInputs {
+            working_directory: escape_root.display().to_string(),
+            ..BuildEvaluationInputs::default()
+        },
+        operations: Vec::new(),
+    };
+    let escape_err = evaluate_build_source(&escape_req, &escape_build, escape_src)
+        .expect_err("escaping build modules must fail");
+    assert!(
+        escape_err.message().contains("escapes package root"),
+        "unexpected error: {}",
+        escape_err.message()
+    );
+    let _ = std::fs::remove_file(&parent_file);
+
+    let pkg_src = "use bad: pkg = { \"external\" };\npro[] build(): non = { return; };\n";
+    let (pkg_root, pkg_build) = temp_build_package(pkg_src);
+    let pkg_req = BuildEvaluationRequest {
+        package_root: pkg_root.display().to_string(),
+        inputs: BuildEvaluationInputs {
+            working_directory: pkg_root.display().to_string(),
+            ..BuildEvaluationInputs::default()
+        },
+        operations: Vec::new(),
+    };
+    let pkg_err = evaluate_build_source(&pkg_req, &pkg_build, pkg_src)
+        .expect_err("non-loc use in build.fol must fail");
+    assert!(
+        pkg_err.message().contains("only supports local"),
+        "unexpected error: {}",
+        pkg_err.message()
+    );
+}
+
+#[test]
+fn build_source_evaluator_validates_build_handle_helper_param_types() {
+    let source = concat!(
+        "pro[] attach(app: Artifact): non = {\n",
+        "    return;\n",
+        "};\n",
+        "pro[] build(): non = {\n",
+        "    var graph = .build().graph();\n",
+        "    var step = graph.step(\"check\");\n",
+        "    attach(step);\n",
+        "    return;\n",
+        "};\n",
+    );
+    let (package_root, build_path) = temp_build_package(source);
+    let request = BuildEvaluationRequest {
+        package_root: package_root.display().to_string(),
+        inputs: BuildEvaluationInputs {
+            working_directory: package_root.display().to_string(),
+            ..BuildEvaluationInputs::default()
+        },
+        operations: Vec::new(),
+    };
+
+    let err = evaluate_build_source(&request, &build_path, source)
+        .expect_err("mismatched handle type passed to helper should fail");
+    assert!(
+        err.message()
+            .contains("build helper parameter 'app' expected type 'Artifact'"),
+        "unexpected error: {}",
+        err.message()
+    );
+}

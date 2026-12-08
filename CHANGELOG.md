@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.3.12] - 2026-12-08
+
+### <!-- 0 -->⛰️  Features
+
+- Build hierarchy and zero-C interop
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Fix abort, mutex, copy, and order tests
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.3.12
+
 ## [0.3.11] - 2026-12-08
 
 ### <!-- 1 -->🐛 Bug Fixes

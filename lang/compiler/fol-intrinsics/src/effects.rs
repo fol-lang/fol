@@ -92,7 +92,7 @@ pub const fn intrinsic_effect(entry: &IntrinsicEntry) -> Option<IntrinsicEffect>
         | 326..=332
         | 359
         | 361
-        | 363 => Filesystem,
+        | 363..=365 => Filesystem,
         121..=127 | 178..=186 | 233 | 239..=243 | 261..=262 | 285..=291 | 343..=344 => Network,
         143..=145 => Randomness,
         190..=194 => Atomics,

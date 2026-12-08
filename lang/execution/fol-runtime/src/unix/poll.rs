@@ -283,6 +283,24 @@ pub fn fd_dup(handle: FolInt) -> FolInt {
     })())
 }
 
+pub fn fd_adopt(raw: FolInt) -> FolInt {
+    report_i64((|| {
+        let raw_fd = i32::try_from(raw)
+            .ok()
+            .filter(|&fd| fd >= 0)
+            .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "invalid raw fd"))?;
+        let owned = dup_cloexec(raw_fd)?;
+        fd_table().insert(FdResource::Raw(owned))
+    })())
+}
+
+pub fn fd_raw(handle: FolInt) -> FolInt {
+    report_i64((|| {
+        let entry = fd_table().resolve(handle)?;
+        Ok(entry.raw_fd() as FolInt)
+    })())
+}
+
 pub fn fd_dup2(from: FolInt, to_fd: FolInt) -> FolInt {
     report_i64((|| {
         let entry = fd_table().resolve(from)?;

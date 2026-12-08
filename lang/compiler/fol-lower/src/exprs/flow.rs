@@ -348,7 +348,20 @@ pub(crate) fn lower_when_statement(
 
         cursor.switch_block(body_block)?;
         if let Some((symbol, payload_type)) = on_payload {
-            let payload_local = cursor.allocate_local(payload_type, None);
+            let effective_payload_type = if matches!(
+                type_table.get(subject.type_id),
+                Some(crate::LoweredType::Borrowed { .. })
+            ) {
+                type_table
+                    .find(&crate::LoweredType::Borrowed {
+                        inner: payload_type,
+                        mutable: false,
+                    })
+                    .unwrap_or(payload_type)
+            } else {
+                payload_type
+            };
+            let payload_local = cursor.allocate_local(effective_payload_type, None);
             cursor.push_instr(
                 Some(payload_local),
                 crate::LoweredInstrKind::UnwrapShell {
@@ -1353,7 +1366,20 @@ pub(crate) fn lower_when_expression(
 
         cursor.switch_block(body_block)?;
         if let Some((symbol, payload_type)) = on_payload {
-            let payload_local = cursor.allocate_local(payload_type, None);
+            let effective_payload_type = if matches!(
+                type_table.get(subject.type_id),
+                Some(crate::LoweredType::Borrowed { .. })
+            ) {
+                type_table
+                    .find(&crate::LoweredType::Borrowed {
+                        inner: payload_type,
+                        mutable: false,
+                    })
+                    .unwrap_or(payload_type)
+            } else {
+                payload_type
+            };
+            let payload_local = cursor.allocate_local(effective_payload_type, None);
             cursor.push_instr(
                 Some(payload_local),
                 crate::LoweredInstrKind::UnwrapShell {
@@ -1727,6 +1753,54 @@ fn lower_switch_scrutinee(
                 }
             }
         }
+    }
+    let stripped = strip_comments_ast(expr);
+    if matches!(
+        stripped,
+        AstNode::FieldAccess { .. } | AstNode::IndexAccess { .. }
+    ) {
+        let mark = cursor.instruction_mark();
+        if let Some((owner, path, target_ty)) = super::expressions::lower_local_place_path(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            stripped,
+        )? {
+            let target_is_move_shell = !path.is_empty()
+                && type_table.moves_on_transfer(target_ty)
+                && matches!(
+                    type_table.get(target_ty),
+                    Some(crate::LoweredType::Optional { .. } | crate::LoweredType::Error { .. })
+                );
+            if target_is_move_shell {
+                if let Some(borrow_ty) = type_table.find(&crate::LoweredType::Borrowed {
+                    inner: target_ty,
+                    mutable: false,
+                }) {
+                    let borrow_local = cursor.allocate_local(borrow_ty, None);
+                    cursor.push_instr(
+                        Some(borrow_local),
+                        LoweredInstrKind::ConstructBorrow {
+                            type_id: borrow_ty,
+                            owner,
+                            path,
+                            mutable: false,
+                        },
+                    )?;
+                    return Ok(LoweredValue {
+                        local_id: borrow_local,
+                        type_id: borrow_ty,
+                        recoverable_error_type: None,
+                    });
+                }
+            }
+        }
+        cursor.discard_instructions_after(mark);
     }
     lower_expression_observed(
         typed_package,

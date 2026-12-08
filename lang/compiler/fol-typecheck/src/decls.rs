@@ -547,7 +547,17 @@ fn lower_top_level_declaration(
                     ..
                 } => {
                     let mut lowered = BTreeMap::new();
-                    for (field_name, field_type) in fields {
+                    let ordered: Vec<&String> = if field_order.len() == fields.len() {
+                        field_order.iter().collect()
+                    } else {
+                        let mut keys: Vec<&String> = fields.keys().collect();
+                        keys.sort();
+                        keys
+                    };
+                    for field_name in ordered {
+                        let Some(field_type) = fields.get(field_name) else {
+                            continue;
+                        };
                         lowered.insert(
                             field_name.clone(),
                             lower_type(typed, resolved, type_scope, field_type)?,
@@ -584,7 +594,9 @@ fn lower_top_level_declaration(
                     let ordered: Vec<&String> = if variant_order.len() == variants.len() {
                         variant_order.iter().collect()
                     } else {
-                        variants.keys().collect()
+                        let mut keys: Vec<&String> = variants.keys().collect();
+                        keys.sort();
+                        keys
                     };
                     for (index, variant_name) in ordered.into_iter().enumerate() {
                         let variant_type = variants.get(variant_name).and_then(|t| t.as_ref());
@@ -3754,7 +3766,10 @@ fn lower_type_inner(
         }
         FolType::Record { fields } => {
             let mut lowered = BTreeMap::new();
-            for (field_name, field_type) in fields {
+            let mut keys: Vec<&String> = fields.keys().collect();
+            keys.sort();
+            for field_name in keys {
+                let field_type = &fields[field_name];
                 lowered.insert(
                     field_name.clone(),
                     lower_type(typed, resolved, scope_id, field_type)?,
@@ -3766,7 +3781,10 @@ fn lower_type_inner(
         }
         FolType::Entry { variants } => {
             let mut lowered = BTreeMap::new();
-            for (variant_name, variant_type) in variants {
+            let mut keys: Vec<&String> = variants.keys().collect();
+            keys.sort();
+            for variant_name in keys {
+                let variant_type = &variants[variant_name];
                 lowered.insert(
                     variant_name.clone(),
                     variant_type

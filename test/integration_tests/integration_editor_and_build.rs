@@ -1207,7 +1207,7 @@ fn test_v3_memory_m1_examples_build_run_and_emit_unique_ownership() {
         } else if example.contains("move_stack_vs_heap") {
             assert!(emitted.contains("Box<"));
             assert!(emitted.contains("Box::new"));
-            assert!(emitted.contains(".clone()"));
+            assert!(emitted.contains("std::mem::take"));
         } else if example.contains("owner_reinitialize") {
             assert!(emitted.contains("Box<"));
             assert!(emitted.contains("Box::new"));

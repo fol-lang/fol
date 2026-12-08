@@ -730,6 +730,8 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                 callback_context_last,
                 callback_keeper_record,
                 callback_kept_by,
+                callback_kept_by_return,
+                callback_table_kept,
                 releases_kept,
                 written_arg,
                 callback_keeper_context,
@@ -1055,7 +1057,7 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                     ),
                     None => "*mut core::ffi::c_void".to_string(),
                 };
-                let kept = callback_kept_by.is_some();
+                let kept = callback_kept_by.is_some() || *callback_kept_by_return;
                 trampoline.push_str(&render_callback_trampoline(
                     type_table,
                     routine,
@@ -1072,7 +1074,17 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                         && callback_context_setter.is_none()
                         && callback_keeper_record.is_none(),
                 )?);
-                if let Some(keeper) = *callback_kept_by {
+                if *callback_kept_by_return {
+                    if index == 0 {
+                        kept_install
+                            .push_str("    let __fol_ret_ctx = rt::callback_alloc_context();\n");
+                    }
+                    kept_install.push_str(&format!(
+                        "    static __FOL_SITE_{index}: u8 = 0;\n\
+                         \x20   rt::callback_keep_at(__fol_ret_ctx, (&__FOL_SITE_{index} as *const u8) as usize, \
+                         {closure_local}.clone());\n"
+                    ));
+                } else if let Some(keeper) = *callback_kept_by {
                     // Moved into storage keyed by the keeper and this site,
                     // which is how the trampoline finds it from any later
                     // call on that handle. The keeper is already rendered as
@@ -1088,7 +1100,11 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                     installed_closures.push(closure_local);
                 }
             }
-            if let Some(keeper) = *callback_kept_by {
+            if *callback_kept_by_return {
+                if *callback_context {
+                    rendered_args.push("__fol_ret_ctx".to_string());
+                }
+            } else if let Some(keeper) = *callback_kept_by {
                 let keeper = rendered_args[keeper].clone();
                 if let Some(setter) = callback_context_setter {
                     // The keeper's user data is FOL's: the keeper's own
@@ -1109,6 +1125,12 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                     // never dereferenced: the trampolines read their slots.
                     rendered_args.push(format!("(&{first}) as *const _ as *mut core::ffi::c_void"));
                 }
+            }
+            if *callback_table_kept {
+                kept_install.push_str(
+                    "    let mut __fol_table_slot: (*mut core::ffi::c_void, unsafe fn(*mut core::ffi::c_void)) = (core::ptr::null_mut(), rt::callback_noop_drop);\n",
+                );
+                rendered_args.push("&mut __fol_table_slot".to_string());
             }
             // A consumed handle is the release of everything it kept. Its
             // address is taken before the call and the kept closures dropped
@@ -1137,6 +1159,14 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                 if execution == TargetExecution::Hosted {
                     released.push_str(&format!(
                         "    rt::callback_release_kept(__fol_raw_{position});\n"
+                    ));
+                }
+            }
+            if *callback_table_kept {
+                if let Some(keeper) = *callback_kept_by {
+                    let keeper_expr = rendered_args[keeper].clone();
+                    released.push_str(&format!(
+                        "    rt::callback_keep_table(({keeper_expr}).cast(), __fol_table_slot.0, __fol_table_slot.1);\n"
                     ));
                 }
             }
@@ -1268,19 +1298,41 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                         fol_lower::LoweredType::Builtin(fol_lower::LoweredBuiltinType::Str)
                     )
                 });
+            let keep_ret_table = if *callback_kept_by_return && *callback_table_kept {
+                "rt::callback_keep_table(__fol_ret_ctx, __fol_table_slot.0, __fol_table_slot.1); "
+            } else {
+                ""
+            };
             let adopt = |inner: &str| {
-                format!(
-                    "{{ let __fol_handle = rt::FolHandle::from_raw({inner}); \
-                     if __fol_handle.is_null() {{ rt::handle_produced_null(\"{symbol}\"); }} \
-                     __fol_handle }}"
-                )
+                if *callback_kept_by_return {
+                    format!(
+                        "{{ let __fol_ptr = {inner}; {keep_ret_table}\
+                         if __fol_ptr.is_null() {{ rt::callback_release_kept(__fol_ret_ctx); rt::handle_produced_null(\"{symbol}\"); }} \
+                         rt::callback_bind_alias(__fol_ptr, __fol_ret_ctx); \
+                         rt::FolHandle::from_raw(__fol_ptr) }}"
+                    )
+                } else {
+                    format!(
+                        "{{ let __fol_handle = rt::FolHandle::from_raw({inner}); \
+                         if __fol_handle.is_null() {{ rt::handle_produced_null(\"{symbol}\"); }} \
+                         __fol_handle }}"
+                    )
+                }
             };
             let adopt_optional = |inner: &str| {
-                format!(
-                    "{{ let __fol_ptr = {inner}; \
-                     if __fol_ptr.is_null() {{ rt::FolOption::nil() }} \
-                     else {{ rt::FolOption::some(rt::FolHandle::from_raw(__fol_ptr)) }} }}"
-                )
+                if *callback_kept_by_return {
+                    format!(
+                        "{{ let __fol_ptr = {inner}; {keep_ret_table}\
+                         if __fol_ptr.is_null() {{ rt::callback_release_kept(__fol_ret_ctx); rt::FolOption::nil() }} \
+                         else {{ rt::callback_bind_alias(__fol_ptr, __fol_ret_ctx); rt::FolOption::some(rt::FolHandle::from_raw(__fol_ptr)) }} }}"
+                    )
+                } else {
+                    format!(
+                        "{{ let __fol_ptr = {inner}; \
+                         if __fol_ptr.is_null() {{ rt::FolOption::nil() }} \
+                         else {{ rt::FolOption::some(rt::FolHandle::from_raw(__fol_ptr)) }} }}"
+                    )
+                }
             };
             let record_vec_result = instruction
                 .result
@@ -1805,13 +1857,17 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
             // This is the shell-present test behind `when ... on ... *`. An
             // `opt[T]` is present when it is `some`; an `err[T]` shell is present
             // when it holds a stored error (`nil` means no error).
-            let is_error_shell = routine
+            let shell_type = routine
                 .locals
                 .get(*operand)
                 .and_then(|local| local.type_id)
-                .and_then(|type_id| type_table.get(type_id))
-                .is_some_and(|ty| matches!(ty, LoweredType::Error { .. }));
-            let operand = render_local_name(package_identity, routine, *operand)?;
+                .and_then(|type_id| match type_table.get(type_id) {
+                    Some(LoweredType::Borrowed { inner, .. }) => type_table.get(*inner),
+                    other => other,
+                });
+            let is_error_shell = matches!(shell_type, Some(LoweredType::Error { .. }));
+            let operand =
+                render_borrow_or_local_name(type_table, package_identity, routine, *operand)?;
             let probe = if is_error_shell { "is_err" } else { "is_some" };
             Ok(format!("{result} = {operand}.{probe}();"))
         }
@@ -2319,7 +2375,7 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                 ("read_key" | "now_ms" | "term_cols" | "term_rows", []) => {
                     format!("rt::{}()", entry.name)
                 }
-                (name, args) if matches!(entry.id.index(), 266..=352 | 361..=363) => {
+                (name, args) if matches!(entry.id.index(), 266..=352 | 361..=365) => {
                     let values = args
                         .iter()
                         .map(|value| transfer(*value))
@@ -2600,7 +2656,6 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
         }
         LoweredInstrKind::UnwrapShell { operand } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
-            let operand_name = render_local_name(package_identity, routine, *operand)?;
             let operand_local = routine.locals.get(*operand).ok_or_else(|| {
                 BackendError::new(
                     BackendErrorKind::InvalidInput,
@@ -2616,6 +2671,40 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                     ),
                 ));
             };
+            if let Some(LoweredType::Borrowed { inner, .. }) = type_table.get(type_id) {
+                let result_id = instruction.result.ok_or_else(|| {
+                    BackendError::new(
+                        BackendErrorKind::InvalidInput,
+                        "shell unwrap missing result local",
+                    )
+                })?;
+                let operand_expr =
+                    render_borrow_or_local_name(type_table, package_identity, routine, *operand)?;
+                let expression = match type_table.get(*inner) {
+                    Some(LoweredType::Optional { .. }) => {
+                        format!("rt::require(rt::unwrap_optional_shell({operand_expr}.as_ref()))")
+                    }
+                    Some(LoweredType::Error { .. }) => format!(
+                        "match {operand_expr} {{ rt::FolError::Err(ref __fol_err) => __fol_err, rt::FolError::Nil => rt::panic(\"unwrap on nil error shell\") }}"
+                    ),
+                    other => {
+                        return Err(BackendError::new(
+                            BackendErrorKind::InvalidInput,
+                            format!(
+                                "borrowed shell unwrap expected optional/error local but found {other:?}"
+                            ),
+                        ))
+                    }
+                };
+                return Ok(render_result_assignment(
+                    type_table,
+                    routine,
+                    result_id,
+                    &result,
+                    &expression,
+                ));
+            }
+            let operand_name = render_local_name(package_identity, routine, *operand)?;
             let operand = if type_table.moves_on_transfer(type_id) {
                 if routine.blocks.len() > 1 {
                     format!("{mem}::take(&mut {operand_name})")

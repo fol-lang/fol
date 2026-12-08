@@ -1,6 +1,7 @@
 use crate::eval::BuildEvaluationOperation;
 use crate::runtime::{
-    BuildRuntimeDependencyExport, BuildRuntimeDependencyQuery, BuildRuntimeGeneratedFile,
+    BuildRuntimeArtifactDependencyCImport, BuildRuntimeDependencyExport,
+    BuildRuntimeDependencyQuery, BuildRuntimeExportedCImport, BuildRuntimeGeneratedFile,
 };
 use std::collections::BTreeMap;
 
@@ -12,5 +13,8 @@ pub struct ExecutionOutput {
     pub generated_files: Vec<BuildRuntimeGeneratedFile>,
     pub dependency_exports: Vec<BuildRuntimeDependencyExport>,
     pub dependency_queries: Vec<BuildRuntimeDependencyQuery>,
+    pub exported_c_imports: Vec<BuildRuntimeExportedCImport>,
+    pub artifact_dependency_c_imports: Vec<BuildRuntimeArtifactDependencyCImport>,
     pub run_steps: BTreeMap<String, String>,
+    pub loaded_build_files: Vec<String>,
 }

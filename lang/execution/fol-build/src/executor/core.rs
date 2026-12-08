@@ -1,12 +1,12 @@
 use crate::eval::{BuildEvaluationError, BuildEvaluationErrorKind, BuildEvaluationOperationKind};
 use fol_lexer::lexer::stage3::Elements;
-use fol_parser::ast::{AstNode, CallSurface, LoopCondition, ParsedPackage, WhenCase};
+use fol_parser::ast::{AstNode, CallSurface, FolType, LoopCondition, ParsedPackage, WhenCase};
 use fol_stream::FileStream;
-use std::collections::BTreeMap;
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use super::output::ExecutionOutput;
-use super::types::{ExecValue, HelperRoutine};
+use super::types::{ExecValue, HelperParam, HelperRoutine};
 
 pub(super) const MAX_EVAL_DEPTH: usize = 256;
 pub(super) const MAX_SCOPE_SIZE: usize = 10_000;
@@ -20,22 +20,102 @@ pub(super) fn is_valid_identifier(name: &str) -> bool {
     chars.all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_' || c == '-')
 }
 
-/// Refuse a named type in a `build.fol` annotation.
-///
-/// `build.fol` declares no types, and its handles (`.build()`, `.graph()`, an
-/// artifact) are not nameable, so a named annotation resolves to nothing. The
-/// evaluator does not otherwise read annotations, and without this check one
-/// would be accepted silently.
+fn is_known_build_handle_type(name: &str) -> bool {
+    matches!(
+        name,
+        "Artifact"
+            | "Module"
+            | "Step"
+            | "Run"
+            | "Install"
+            | "Dependency"
+            | "DependencyModule"
+            | "DependencyArtifact"
+            | "DependencyStep"
+            | "DependencyGeneratedOutput"
+            | "DependencyCImport"
+            | "GeneratedFile"
+            | "SourceFile"
+            | "SourceDir"
+            | "PkgConfig"
+            | "SystemLibrary"
+    )
+}
+
+pub(super) fn extract_param_type_name(annotation: &FolType) -> Option<String> {
+    if annotation.is_builtin_str() {
+        return Some("str".to_string());
+    }
+    match annotation {
+        FolType::Bool => Some("bol".to_string()),
+        FolType::Named { name, .. } if is_known_build_handle_type(name) => Some(name.clone()),
+        _ => None,
+    }
+}
+
+pub(super) fn validate_helper_arg_type(
+    param_name: &str,
+    expected: &str,
+    value: &ExecValue,
+) -> Result<(), BuildEvaluationError> {
+    let ok = match expected {
+        "str" => matches!(value, ExecValue::Str(_)),
+        "bol" => matches!(value, ExecValue::Bool(_)),
+        "Artifact" => matches!(value, ExecValue::Artifact(_)),
+        "Module" => matches!(value, ExecValue::Module { .. }),
+        "Step" => matches!(value, ExecValue::Step { .. }),
+        "Run" => matches!(value, ExecValue::Run { .. }),
+        "Install" => matches!(value, ExecValue::Install { .. }),
+        "Dependency" => matches!(value, ExecValue::Dependency { .. }),
+        "DependencyModule" => matches!(value, ExecValue::DependencyModule { .. }),
+        "DependencyArtifact" => matches!(value, ExecValue::DependencyArtifact { .. }),
+        "DependencyStep" => matches!(value, ExecValue::DependencyStep { .. }),
+        "DependencyGeneratedOutput" => matches!(
+            value,
+            ExecValue::GeneratedFile {
+                provenance: crate::api::PathHandleProvenance::DependencyGenerated,
+                ..
+            }
+        ),
+        "DependencyCImport" => matches!(value, ExecValue::DependencyCImport { .. }),
+        "GeneratedFile" => matches!(value, ExecValue::GeneratedFile { .. }),
+        "SourceFile" => matches!(value, ExecValue::SourceFile { .. }),
+        "SourceDir" => matches!(value, ExecValue::SourceDir { .. }),
+        "PkgConfig" => matches!(value, ExecValue::PkgConfig { .. }),
+        "SystemLibrary" => matches!(value, ExecValue::SystemLibrary { .. }),
+        _ => true,
+    };
+    if ok {
+        Ok(())
+    } else {
+        Err(BuildEvaluationError::new(
+            BuildEvaluationErrorKind::InvalidInput,
+            format!("build helper parameter '{param_name}' expected type '{expected}'"),
+        ))
+    }
+}
+
+pub(super) fn qualify_build_symbol(module_prefix: &str, name: &str) -> String {
+    if module_prefix.is_empty() {
+        name.to_string()
+    } else {
+        format!("{module_prefix}::{name}")
+    }
+}
+
 pub(super) fn reject_unresolved_type(
     annotation: &fol_parser::ast::FolType,
 ) -> Result<(), BuildEvaluationError> {
-    use fol_parser::ast::FolType;
-    // `str` is the one built-in the parser spells as a named type.
     if annotation.is_builtin_str() {
         return Ok(());
     }
     let name = match annotation {
-        FolType::Named { name, .. } => name.clone(),
+        FolType::Named { name, .. } => {
+            if is_known_build_handle_type(name) {
+                return Ok(());
+            }
+            name.clone()
+        }
         FolType::QualifiedNamed { path } => path.joined(),
         _ => return Ok(()),
     };
@@ -45,11 +125,310 @@ pub(super) fn reject_unresolved_type(
     ))
 }
 
+struct BuildModuleLoadState {
+    helpers: BTreeMap<String, HelperRoutine>,
+    module_aliases_by_prefix: BTreeMap<String, BTreeMap<String, String>>,
+    module_consts: Vec<(String, AstNode)>,
+    loaded_files: BTreeSet<String>,
+    visited_modules: BTreeSet<String>,
+    visiting_files: Vec<PathBuf>,
+    build_entry: Option<Vec<AstNode>>,
+}
+
+fn parse_build_module_file(path: &Path) -> Result<ParsedPackage, BuildEvaluationError> {
+    let path_str = path.to_str().ok_or_else(|| {
+        BuildEvaluationError::new(
+            BuildEvaluationErrorKind::InvalidInput,
+            format!("build module path '{}' is not valid UTF-8", path.display()),
+        )
+    })?;
+    let mut stream = FileStream::from_file(path_str).map_err(|error| {
+        BuildEvaluationError::new(
+            BuildEvaluationErrorKind::InvalidInput,
+            format!(
+                "could not open build module '{}': {}",
+                path.display(),
+                error
+            ),
+        )
+    })?;
+    let mut lexer = Elements::init(&mut stream);
+    let mut parser = fol_parser::ast::AstParser::new();
+    parser.parse_package(&mut lexer).map_err(|diagnostics| {
+        let message = diagnostics
+            .into_iter()
+            .next()
+            .map(|d| d.message)
+            .unwrap_or_else(|| "unknown parse error".to_string());
+        BuildEvaluationError::new(
+            BuildEvaluationErrorKind::InvalidInput,
+            format!(
+                "build module '{}' failed to parse: {}",
+                path.display(),
+                message
+            ),
+        )
+    })
+}
+
+fn resolve_local_build_module_files(
+    canonical_package_root: &Path,
+    importing_file: &Path,
+    alias: &str,
+    raw_target: &str,
+) -> Result<(String, Vec<PathBuf>), BuildEvaluationError> {
+    let trimmed = raw_target.trim();
+    if trimmed.is_empty() {
+        return Err(BuildEvaluationError::new(
+            BuildEvaluationErrorKind::InvalidInput,
+            format!("build import '{alias}' has an empty target path"),
+        ));
+    }
+    let rel_path = Path::new(trimmed);
+    if rel_path.is_absolute() {
+        return Err(BuildEvaluationError::new(
+            BuildEvaluationErrorKind::InvalidInput,
+            format!("build import '{alias}' path '{trimmed}' must be relative to the package root"),
+        ));
+    }
+    let base_dir = importing_file
+        .parent()
+        .filter(|dir| !dir.as_os_str().is_empty())
+        .unwrap_or(canonical_package_root);
+    let candidate = base_dir.join(rel_path);
+
+    let files = if candidate.is_file() {
+        vec![candidate]
+    } else if candidate.with_extension("fol").is_file() {
+        vec![candidate.with_extension("fol")]
+    } else if candidate.is_dir() {
+        let mut entries = std::fs::read_dir(&candidate)
+            .map_err(|error| {
+                BuildEvaluationError::new(
+                    BuildEvaluationErrorKind::InvalidInput,
+                    format!(
+                        "could not read build module directory '{}': {error}",
+                        candidate.display()
+                    ),
+                )
+            })?
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .filter(|path| {
+                path.is_file()
+                    && path.extension().and_then(|ext| ext.to_str()) == Some("fol")
+                    && path.file_name().and_then(|name| name.to_str()) != Some("build.fol")
+            })
+            .collect::<Vec<_>>();
+        entries.sort();
+        if entries.is_empty() {
+            return Err(BuildEvaluationError::new(
+                BuildEvaluationErrorKind::InvalidInput,
+                format!(
+                    "build import '{alias}' directory '{}' contains no '.fol' modules",
+                    candidate.display()
+                ),
+            ));
+        }
+        entries
+    } else {
+        return Err(BuildEvaluationError::new(
+            BuildEvaluationErrorKind::InvalidInput,
+            format!(
+                "build import '{alias}' could not find local module '{trimmed}' from '{}'",
+                importing_file.display()
+            ),
+        ));
+    };
+
+    let mut canonical_files = Vec::with_capacity(files.len());
+    for file in files {
+        let canonical = file.canonicalize().map_err(|error| {
+            BuildEvaluationError::new(
+                BuildEvaluationErrorKind::InvalidInput,
+                format!(
+                    "could not canonicalize build module '{}': {error}",
+                    file.display()
+                ),
+            )
+        })?;
+        if !canonical.starts_with(canonical_package_root) {
+            return Err(BuildEvaluationError::new(
+                BuildEvaluationErrorKind::InvalidInput,
+                format!(
+                    "build import '{alias}' path '{trimmed}' escapes package root '{}'",
+                    canonical_package_root.display()
+                ),
+            ));
+        }
+        canonical_files.push(canonical);
+    }
+
+    let first_rel = canonical_files[0]
+        .strip_prefix(canonical_package_root)
+        .unwrap_or(&canonical_files[0]);
+    let module_id = if canonical_files.len() == 1 {
+        first_rel
+            .with_extension("")
+            .to_string_lossy()
+            .replace('\\', "/")
+    } else {
+        first_rel
+            .parent()
+            .unwrap_or(first_rel)
+            .to_string_lossy()
+            .replace('\\', "/")
+    };
+
+    Ok((module_id, canonical_files))
+}
+
+fn load_build_module_package(
+    package: &ParsedPackage,
+    current_file: &Path,
+    canonical_package_root: &Path,
+    module_prefix: &str,
+    state: &mut BuildModuleLoadState,
+) -> Result<(), BuildEvaluationError> {
+    let mut local_aliases: BTreeMap<String, String> = BTreeMap::new();
+
+    for unit in &package.source_units {
+        for item in &unit.items {
+            if let AstNode::UseDecl {
+                name,
+                path_type,
+                import_target,
+                path_segments,
+                ..
+            } = &item.node
+            {
+                if !matches!(path_type, FolType::Location { .. }) {
+                    return Err(BuildEvaluationError::new(
+                        BuildEvaluationErrorKind::InvalidInput,
+                        format!(
+                            "build script only supports local 'loc' imports; cannot import '{name}'"
+                        ),
+                    ));
+                }
+                let raw_target = if !path_segments.is_empty() {
+                    path_segments
+                        .iter()
+                        .map(|seg| seg.spelling.as_str())
+                        .collect::<Vec<_>>()
+                        .join("/")
+                } else {
+                    import_target.clone()
+                };
+                let (target_module_id, target_files) = resolve_local_build_module_files(
+                    canonical_package_root,
+                    current_file,
+                    name,
+                    &raw_target,
+                )?;
+                local_aliases.insert(name.clone(), target_module_id.clone());
+
+                for file in target_files {
+                    if state.visiting_files.contains(&file) {
+                        return Err(BuildEvaluationError::new(
+                            BuildEvaluationErrorKind::InvalidInput,
+                            format!("cyclic build module import involving '{}'", file.display()),
+                        ));
+                    }
+                    state.loaded_files.insert(file.display().to_string());
+                    let file_key = file.display().to_string();
+                    if !state.visited_modules.insert(file_key) {
+                        continue;
+                    }
+                    state.visiting_files.push(file.clone());
+                    let parsed_sub = parse_build_module_file(&file)?;
+                    load_build_module_package(
+                        &parsed_sub,
+                        &file,
+                        canonical_package_root,
+                        &target_module_id,
+                        state,
+                    )?;
+                    state.visiting_files.pop();
+                }
+            }
+        }
+    }
+
+    state
+        .module_aliases_by_prefix
+        .entry(module_prefix.to_string())
+        .or_default()
+        .extend(local_aliases.clone());
+
+    let combined_aliases = state
+        .module_aliases_by_prefix
+        .get(module_prefix)
+        .cloned()
+        .unwrap_or_default();
+
+    for unit in &package.source_units {
+        for item in &unit.items {
+            match &item.node {
+                AstNode::ProDecl { name, body, .. }
+                    if name == "build" && module_prefix.is_empty() =>
+                {
+                    state.build_entry = Some(body.clone());
+                }
+                AstNode::FunDecl {
+                    name, params, body, ..
+                }
+                | AstNode::ProDecl {
+                    name, params, body, ..
+                } if !(name == "build" && module_prefix.is_empty()) => {
+                    let mut helper_params = Vec::with_capacity(params.len());
+                    for param in params {
+                        reject_unresolved_type(&param.param_type)?;
+                        helper_params.push(HelperParam {
+                            name: param.name.clone(),
+                            expected_type: extract_param_type_name(&param.param_type),
+                        });
+                    }
+                    state.helpers.insert(
+                        qualify_build_symbol(module_prefix, name),
+                        HelperRoutine {
+                            params: helper_params,
+                            body: body.clone(),
+                            module_prefix: module_prefix.to_string(),
+                            module_aliases: combined_aliases.clone(),
+                        },
+                    );
+                }
+                AstNode::VarDecl {
+                    name,
+                    value,
+                    type_hint,
+                    ..
+                } => {
+                    if let Some(type_hint) = type_hint {
+                        reject_unresolved_type(type_hint)?;
+                    }
+                    if let Some(value) = value.as_deref() {
+                        state
+                            .module_consts
+                            .push((qualify_build_symbol(module_prefix, name), value.clone()));
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    Ok(())
+}
+
 // ---- Main executor ---
 
 pub struct BuildBodyExecutor {
     pub(super) scope: BTreeMap<String, ExecValue>,
     pub(super) helpers: BTreeMap<String, HelperRoutine>,
+    pub(super) module_aliases_by_prefix: BTreeMap<String, BTreeMap<String, String>>,
+    pub(super) module_consts: BTreeMap<String, ExecValue>,
+    pub(super) current_module_prefix: String,
+    pub(super) current_module_aliases: BTreeMap<String, String>,
     pub(super) output: ExecutionOutput,
     pub(super) build_path_str: String,
     pub(super) package_root_str: String,
@@ -116,63 +495,66 @@ impl BuildBodyExecutor {
         package: &ParsedPackage,
         build_path: &Path,
     ) -> Result<Option<(BuildBodyExecutor, Vec<AstNode>)>, BuildEvaluationError> {
-        let mut helpers: BTreeMap<String, HelperRoutine> = BTreeMap::new();
-        let mut build_entry: Option<Vec<AstNode>> = None;
-
-        for unit in &package.source_units {
-            for item in &unit.items {
-                match &item.node {
-                    AstNode::ProDecl { name, body, .. } if name == "build" => {
-                        build_entry = Some(body.clone());
-                    }
-                    AstNode::FunDecl {
-                        name, params, body, ..
-                    }
-                    | AstNode::ProDecl {
-                        name, params, body, ..
-                    } if name != "build" => {
-                        for param in params {
-                            reject_unresolved_type(&param.param_type)?;
-                        }
-                        helpers.insert(
-                            name.clone(),
-                            HelperRoutine {
-                                params: params.iter().map(|p| p.name.clone()).collect(),
-                                body: body.clone(),
-                            },
-                        );
-                    }
-                    _ => {}
-                }
-            }
+        let package_root = build_path.parent().unwrap_or_else(|| Path::new("."));
+        let canonical_package_root = package_root
+            .canonicalize()
+            .unwrap_or_else(|_| package_root.to_path_buf());
+        let mut state = BuildModuleLoadState {
+            helpers: BTreeMap::new(),
+            module_aliases_by_prefix: BTreeMap::new(),
+            module_consts: Vec::new(),
+            loaded_files: BTreeSet::new(),
+            visited_modules: BTreeSet::new(),
+            visiting_files: Vec::new(),
+            build_entry: None,
+        };
+        if let Ok(canonical_build) = build_path.canonicalize() {
+            state
+                .loaded_files
+                .insert(canonical_build.display().to_string());
+            state.visiting_files.push(canonical_build);
+        } else {
+            state.loaded_files.insert(build_path.display().to_string());
         }
+        load_build_module_package(package, build_path, &canonical_package_root, "", &mut state)?;
 
-        let Some(body) = build_entry else {
+        let Some(body) = state.build_entry else {
             return Ok(None);
         };
 
-        let executor = BuildBodyExecutor {
+        let root_aliases = state
+            .module_aliases_by_prefix
+            .get("")
+            .cloned()
+            .unwrap_or_default();
+        let output = ExecutionOutput {
+            loaded_build_files: state.loaded_files.into_iter().collect(),
+            ..ExecutionOutput::default()
+        };
+
+        let mut executor = BuildBodyExecutor {
             scope: BTreeMap::new(),
-            helpers,
-            output: ExecutionOutput::default(),
+            helpers: state.helpers,
+            module_aliases_by_prefix: state.module_aliases_by_prefix,
+            module_consts: BTreeMap::new(),
+            current_module_prefix: String::new(),
+            current_module_aliases: root_aliases,
+            output,
             build_path_str: build_path.display().to_string(),
-            package_root_str: build_path
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .display()
-                .to_string(),
-            install_prefix_str: build_path
-                .parent()
-                .unwrap_or_else(|| Path::new("."))
-                .join(".fol/install")
-                .display()
-                .to_string(),
+            package_root_str: package_root.display().to_string(),
+            install_prefix_str: package_root.join(".fol/install").display().to_string(),
             next_run_index: 0,
             next_install_index: 0,
             last_value: None,
             resolved_inputs: BTreeMap::new(),
             recursion_depth: 0,
         };
+
+        for (const_key, const_expr) in state.module_consts {
+            if let Some(value) = executor.eval_expr(&const_expr)? {
+                executor.module_consts.insert(const_key, value);
+            }
+        }
 
         Ok(Some((executor, body)))
     }

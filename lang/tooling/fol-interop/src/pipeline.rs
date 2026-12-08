@@ -100,6 +100,7 @@ pub(crate) fn library_preference(kind: BuildCImportProviderKind) -> LibraryPrefe
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct H7ResolvedCImport {
     pub header: Option<PathBuf>,
+    pub extra_headers: Vec<PathBuf>,
     pub provider: Option<PathBuf>,
     pub provider_dependencies: Option<Vec<String>>,
     pub extra_system_include_roots: Vec<String>,
@@ -442,6 +443,10 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
         } else {
             None
         };
+        let import_package_root = match c_import.source_package_root.as_deref() {
+            Some(root) => canonical_directory(Path::new(root), "dependency package root")?,
+            None => package_root.clone(),
+        };
         let resolved_override = request.resolved_imports.get(&c_import.alias);
         let header = match (
             c_import.header_pkg_config(),
@@ -451,8 +456,8 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
                 canonical_regular_file(resolved, "header")?
             }
             (None, None) => canonical_package_file(
-                &package_root,
-                &package_root.join(&c_import.header),
+                &import_package_root,
+                &import_package_root.join(&c_import.header),
                 "header",
             )?,
             (Some(_), None) => {
@@ -475,8 +480,8 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
                 canonical_regular_file(resolved, "provider")?
             }
             (false, None) => canonical_package_file(
-                &package_root,
-                &package_root.join(&c_import.provider),
+                &import_package_root,
+                &import_package_root.join(&c_import.provider),
                 "provider",
             )?,
             (true, None) => {
@@ -495,11 +500,39 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
             compiler.clone(),
             c_import.dialect.as_deref(),
         )?;
+        let resolved_extra_headers =
+            if let Some(resolved) = resolved_override.filter(|o| !o.extra_headers.is_empty()) {
+                resolved
+                    .extra_headers
+                    .iter()
+                    .map(|path| canonical_regular_file(path, "extra header"))
+                    .collect::<Result<Vec<_>, _>>()?
+            } else {
+                c_import
+                    .extra_headers
+                    .iter()
+                    .map(|path| {
+                        if fol_build::pkg_config_header_reference(path).is_some() {
+                            Err(H7InteropError::InvalidPath {
+                                role: "extra header",
+                                path: PathBuf::from(path),
+                            })
+                        } else {
+                            canonical_package_file(
+                                &import_package_root,
+                                &import_package_root.join(path),
+                                "extra header",
+                            )
+                        }
+                    })
+                    .collect::<Result<Vec<_>, _>>()?
+            };
         let mut search = crate::source::HeaderSearch {
             include_roots: c_import.include_roots.clone(),
             system_include_roots: c_import.system_include_roots.clone(),
             defines: c_import.defines.clone(),
             sysroot: c_import.sysroot.clone(),
+            extra_headers: resolved_extra_headers,
         };
         if let Some(resolved_override) = resolved_override {
             for root_dir in &resolved_override.extra_system_include_roots {
@@ -566,7 +599,7 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
             })
             .unwrap_or_default();
         let (source, loader_decls, loader_ctx) = scan_complete_header_with_loaders(
-            &package_root,
+            &import_package_root,
             &header,
             toolchain.target(),
             wanted.as_ref(),
@@ -580,8 +613,11 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
                 .provider_dependencies
                 .iter()
                 .map(|path| {
-                    crate::source::named_file(&crate::source::resolve_against(&package_root, path))
-                        .map_err(H7InteropError::Source)
+                    crate::source::named_file(&crate::source::resolve_against(
+                        &import_package_root,
+                        path,
+                    ))
+                    .map_err(H7InteropError::Source)
                 })
                 .collect::<Result<Vec<_>, _>>()?
         } else if let Some(override_deps) =
@@ -590,8 +626,11 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
             override_deps
                 .iter()
                 .map(|path| {
-                    crate::source::named_file(&crate::source::resolve_against(&package_root, path))
-                        .map_err(H7InteropError::Source)
+                    crate::source::named_file(&crate::source::resolve_against(
+                        &import_package_root,
+                        path,
+                    ))
+                    .map_err(H7InteropError::Source)
                 })
                 .collect::<Result<Vec<_>, _>>()?
         } else if matches!(

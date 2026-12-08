@@ -387,6 +387,10 @@ pub fn canonical_build_context_method_signatures() -> Vec<BuildSemanticMethodSig
             .with_param(BuildSemanticMethodParameter::record("config"))
             .returning(BuildSemanticTypeFamily::BuildContext)
             .chainable(),
+        BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::BuildContext, "export_c_import")
+            .with_param(BuildSemanticMethodParameter::record("config"))
+            .returning(BuildSemanticTypeFamily::BuildContext)
+            .chainable(),
         BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::BuildContext, "graph")
             .returning(BuildSemanticTypeFamily::Graph),
     ]
@@ -458,6 +462,8 @@ pub fn canonical_handle_method_signatures() -> Vec<BuildSemanticMethodSignature>
                 BuildSemanticTypeFamily::GeneratedFileHandle,
             )),
         BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::ArtifactHandle, "add_c_import")
+            .with_param(BuildSemanticMethodParameter::record("config")),
+        BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::ArtifactHandle, "use_c_import")
             .with_param(BuildSemanticMethodParameter::record("config")),
         // Run handle methods
         BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::RunHandle, "add_arg")
@@ -612,6 +618,7 @@ pub fn canonical_artifact_config_shapes() -> Vec<BuildSemanticRecordShape> {
             [
                 BuildSemanticRecordField::required("alias"),
                 BuildSemanticRecordField::required("header"),
+                BuildSemanticRecordField::optional("extra_headers"),
                 BuildSemanticRecordField::required("provider"),
                 BuildSemanticRecordField::required("provider_kind"),
                 BuildSemanticRecordField::optional("default_error"),
@@ -950,7 +957,7 @@ mod tests {
             .map(|signature| signature.name.as_str())
             .collect::<Vec<_>>();
 
-        assert_eq!(signatures.len(), 10);
+        assert_eq!(signatures.len(), 11);
         assert!(names.contains(&"meta"));
         assert!(names.contains(&"add_dep"));
         assert!(names.contains(&"export_module"));
@@ -960,6 +967,7 @@ mod tests {
         assert!(names.contains(&"export_dir"));
         assert!(names.contains(&"export_path"));
         assert!(names.contains(&"export_output"));
+        assert!(names.contains(&"export_c_import"));
         assert!(names.contains(&"graph"));
         assert_eq!(
             signatures
@@ -1467,6 +1475,7 @@ mod config_shape_tests {
             Some(vec![
                 "alias".to_string(),
                 "header".to_string(),
+                "extra_headers".to_string(),
                 "provider".to_string(),
                 "provider_kind".to_string(),
                 "default_error".to_string(),

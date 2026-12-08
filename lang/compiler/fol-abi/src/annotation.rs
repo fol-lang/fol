@@ -80,6 +80,7 @@ pub struct HandleDomain {
     pub string_fields: Vec<String>,
     pub byte_fields: Vec<String>,
     pub array_fields: Vec<String>,
+    pub void_handle: bool,
 }
 
 impl HandleDomain {
@@ -101,6 +102,7 @@ pub struct HandleDomainSpec {
     pub string_fields: Vec<String>,
     pub byte_fields: Vec<String>,
     pub array_fields: Vec<String>,
+    pub void_handle: bool,
 }
 
 /// Synchronous callback declaration for an imported routine.
@@ -787,7 +789,14 @@ impl AnnotationOverlayBuilder {
 
         let mut handles = BTreeMap::new();
         for (name, spec) in self.handles {
-            if spec.destroy.is_none() && spec.record.is_none() {
+            if spec.void_handle && spec.record.is_some() {
+                return Err(AnnotationError::InvalidValue {
+                    symbol: name,
+                    key: "void_handle",
+                    detail: "cannot combine 'void_handle = true' with 'record'".to_string(),
+                });
+            }
+            if spec.destroy.is_none() && spec.record.is_none() && !spec.void_handle {
                 return Err(AnnotationError::MissingKey {
                     symbol: name,
                     key: "destroy",
@@ -797,6 +806,13 @@ impl AnnotationOverlayBuilder {
                 || !spec.string_fields.is_empty()
                 || !spec.byte_fields.is_empty()
                 || !spec.array_fields.is_empty();
+            if spec.void_handle && has_any_fields {
+                return Err(AnnotationError::InvalidValue {
+                    symbol: name,
+                    key: "void_handle",
+                    detail: "a void * handle domain cannot declare readable fields".to_string(),
+                });
+            }
             if has_any_fields && spec.record.is_none() && spec.destroy.is_none() {
                 return Err(AnnotationError::MissingKey {
                     symbol: name,
@@ -814,6 +830,7 @@ impl AnnotationOverlayBuilder {
                     string_fields: spec.string_fields,
                     byte_fields: spec.byte_fields,
                     array_fields: spec.array_fields,
+                    void_handle: spec.void_handle,
                 },
             );
         }
@@ -1482,8 +1499,13 @@ fn render_handle_domain(domain: &HandleDomain) -> String {
     } else {
         format!(",\"string_fields\":[{}]", str_list(&domain.string_fields))
     };
+    let extra_void = if domain.void_handle {
+        ",\"void_handle\":true"
+    } else {
+        ""
+    };
     format!(
-        "{{{extra_array}{extra_byte}\"context_setter\":{},\"destroy\":{},\"fields\":[{}],\"name\":{},\"record\":{}{extra_string}}}",
+        "{{{extra_array}{extra_byte}\"context_setter\":{},\"destroy\":{},\"fields\":[{}],\"name\":{},\"record\":{}{extra_string}{extra_void}}}",
         opt_str(&domain.context_setter),
         opt_str(&domain.destroy),
         str_list(&domain.fields),

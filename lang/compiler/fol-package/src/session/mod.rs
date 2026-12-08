@@ -425,7 +425,7 @@ pub fn parse_directory_package_syntax(
     let mut lexer = Elements::init(&mut stream);
     let mut parser = AstParser::new();
 
-    parser.parse_package(&mut lexer).map_err(|diagnostics| {
+    let mut parsed = parser.parse_package(&mut lexer).map_err(|diagnostics| {
         let mut iter = diagnostics.into_iter();
         let first = iter
             .next()
@@ -472,7 +472,37 @@ pub fn parse_directory_package_syntax(
             }
         }
         error
-    })
+    })?;
+    mark_build_subdir_units_as_build(root, &mut parsed);
+    Ok(parsed)
+}
+
+fn mark_build_subdir_units_as_build(root: &Path, parsed: &mut ParsedPackage) {
+    if !root.join("build.fol").is_file() {
+        return;
+    }
+    let build_dir = root.join("build");
+    if !build_dir.is_dir() {
+        return;
+    }
+    let canonical_build_dir = build_dir
+        .canonicalize()
+        .unwrap_or_else(|_| build_dir.clone());
+    for unit in &mut parsed.source_units {
+        if unit.kind == fol_parser::ast::ParsedSourceUnitKind::Build {
+            continue;
+        }
+        let unit_path = Path::new(&unit.path);
+        let in_build_dir = unit_path.starts_with(&build_dir)
+            || unit_path
+                .canonicalize()
+                .ok()
+                .is_some_and(|p| p.starts_with(&canonical_build_dir))
+            || unit.path.starts_with("build/");
+        if in_build_dir {
+            unit.kind = fol_parser::ast::ParsedSourceUnitKind::Build;
+        }
+    }
 }
 
 pub fn canonical_directory_root(

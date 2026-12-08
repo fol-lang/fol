@@ -87,13 +87,13 @@ pub use option::{
     StandardOptimizeDeclaration, StandardTargetDeclaration, UserOptionDeclaration,
 };
 pub use runtime::{
-    find_record_field, BuildExecutionRepresentation, BuildRuntimeDependency,
-    BuildRuntimeDependencyExport, BuildRuntimeDependencyExportKind, BuildRuntimeDependencyQuery,
-    BuildRuntimeDependencyQueryKind, BuildRuntimeDiagnostic, BuildRuntimeDiagnosticKind,
-    BuildRuntimeExpr, BuildRuntimeFrame, BuildRuntimeGeneratedFile, BuildRuntimeGeneratedFileKind,
-    BuildRuntimeHandle, BuildRuntimeHandleKind, BuildRuntimeLocalId, BuildRuntimeMethodCall,
-    BuildRuntimeProgram, BuildRuntimeReceiverKind, BuildRuntimeRecordField, BuildRuntimeStmt,
-    BuildRuntimeValue,
+    find_record_field, BuildExecutionRepresentation, BuildRuntimeArtifactDependencyCImport,
+    BuildRuntimeDependency, BuildRuntimeDependencyExport, BuildRuntimeDependencyExportKind,
+    BuildRuntimeDependencyQuery, BuildRuntimeDependencyQueryKind, BuildRuntimeDiagnostic,
+    BuildRuntimeDiagnosticKind, BuildRuntimeExportedCImport, BuildRuntimeExpr, BuildRuntimeFrame,
+    BuildRuntimeGeneratedFile, BuildRuntimeGeneratedFileKind, BuildRuntimeHandle,
+    BuildRuntimeHandleKind, BuildRuntimeLocalId, BuildRuntimeMethodCall, BuildRuntimeProgram,
+    BuildRuntimeReceiverKind, BuildRuntimeRecordField, BuildRuntimeStmt, BuildRuntimeValue,
 };
 pub use semantic::{
     canonical_artifact_config_shapes, canonical_build_context_config_shapes,
