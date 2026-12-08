@@ -121,6 +121,17 @@ pub fn parse_flt(text: FolStr, fallback: crate::value::FolFloat) -> crate::value
         .unwrap_or(fallback)
 }
 
+pub fn parse_flt_strict(text: FolStr) -> crate::value::FolFloat {
+    let raw = text.as_str();
+    if raw.is_empty() || raw.trim() != raw {
+        return crate::value::FolFloat::NAN;
+    }
+    match raw.parse::<crate::value::FolFloat>() {
+        Ok(value) if value.is_finite() => value,
+        _ => crate::value::FolFloat::NAN,
+    }
+}
+
 /// Integer helpers. `checked_*` faults on overflow in EVERY build profile,
 /// which is the point: plain `+` traps in debug and wraps in release, so a
 /// program that must not wrap needs a spelling that behaves the same either way.

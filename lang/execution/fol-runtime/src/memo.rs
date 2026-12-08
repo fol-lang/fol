@@ -19,8 +19,9 @@ pub use crate::builtins::{
     flt_bits, flt_ceil, flt_ceil_f, flt_copysign, flt_floor, flt_floor_f, flt_from_bits,
     flt_is_finite, flt_mul_add, flt_next_after, flt_rem, flt_round, flt_to_int, flt_trunc_f, hypot,
     int_to_chr, int_to_flt, is_inf, is_nan, len, ln, log10, log2, max, min, mod_int, parse_flt,
-    pop_count, pow, pow_float, rotl, rotr, saturating_add, saturating_mul, saturating_sub, shl,
-    shr, sin, sqrt, tan, ult, ushr, wrapping_add, wrapping_mul, wrapping_sub, FolLength,
+    parse_flt_strict, pop_count, pow, pow_float, rotl, rotr, saturating_add, saturating_mul,
+    saturating_sub, shl, shr, sin, sqrt, tan, ult, ushr, wrapping_add, wrapping_mul, wrapping_sub,
+    FolLength,
 };
 pub use crate::containers::{
     clear_map, clear_vec, contains_map, get_map, index_array, index_array_mut, index_array_ref,
