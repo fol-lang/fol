@@ -80,6 +80,7 @@ pub(crate) struct ActiveDeferScope {
 pub(crate) struct WorkspaceDeclIndex<'a> {
     typed_packages: BTreeMap<PackageIdentity, &'a fol_typecheck::TypedPackage>,
     globals: BTreeMap<(PackageIdentity, SymbolId), LoweredGlobalId>,
+    global_const_ints: BTreeMap<(PackageIdentity, SymbolId), i64>,
     routines: BTreeMap<(PackageIdentity, SymbolId), LoweredRoutineId>,
     routine_params: BTreeMap<(PackageIdentity, LoweredRoutineId), Vec<LoweredTypeId>>,
     routine_param_names: BTreeMap<(PackageIdentity, LoweredRoutineId), Vec<String>>,
@@ -107,7 +108,56 @@ impl<'a> WorkspaceDeclIndex<'a> {
             };
             index.extend_package(typed_package, lowered_package);
         }
+        index.populate_global_const_ints(packages);
         index
+    }
+
+    fn populate_global_const_ints(&mut self, packages: &BTreeMap<PackageIdentity, LoweredPackage>) {
+        for (identity, package) in packages {
+            for global in package.global_decls.values() {
+                if global.mutable {
+                    continue;
+                }
+                let mut seen = std::collections::BTreeSet::new();
+                if let Some(value) =
+                    Self::resolve_global_const_int(packages, identity, global.symbol_id, &mut seen)
+                {
+                    self.global_const_ints
+                        .insert((identity.clone(), global.symbol_id), value);
+                }
+            }
+        }
+    }
+
+    fn resolve_global_const_int(
+        packages: &BTreeMap<PackageIdentity, LoweredPackage>,
+        identity: &PackageIdentity,
+        symbol_id: SymbolId,
+        seen: &mut std::collections::BTreeSet<(PackageIdentity, SymbolId)>,
+    ) -> Option<i64> {
+        if !seen.insert((identity.clone(), symbol_id)) {
+            return None;
+        }
+        let global = packages
+            .get(identity)?
+            .global_decls
+            .values()
+            .find(|g| g.symbol_id == symbol_id)?;
+        if global.mutable {
+            return None;
+        }
+        match &global.initializer {
+            Some(crate::LoweredGlobalInit::Operand(LoweredOperand::Int(value))) => {
+                i64::try_from(*value).ok()
+            }
+            Some(crate::LoweredGlobalInit::Operand(LoweredOperand::UInt(value))) => {
+                i64::try_from(*value).ok()
+            }
+            Some(crate::LoweredGlobalInit::GlobalRef { package, symbol }) => {
+                Self::resolve_global_const_int(packages, package, *symbol, seen)
+            }
+            _ => None,
+        }
     }
 
     #[cfg(test)]
@@ -256,6 +306,16 @@ impl<'a> WorkspaceDeclIndex<'a> {
         symbol_id: SymbolId,
     ) -> Option<LoweredGlobalId> {
         self.globals.get(&(identity.clone(), symbol_id)).copied()
+    }
+
+    pub(crate) fn global_const_int(
+        &self,
+        identity: &PackageIdentity,
+        symbol_id: SymbolId,
+    ) -> Option<i64> {
+        self.global_const_ints
+            .get(&(identity.clone(), symbol_id))
+            .copied()
     }
 
     pub(crate) fn routine_id_for_symbol(

@@ -637,7 +637,7 @@ fn when_statement_lowering_keeps_a_four_block_shape_for_case_default_fallthrough
             .get(crate::LoweredBlockId(0))
             .and_then(|block| block.terminator.clone()),
         Some(LoweredTerminator::Branch {
-            condition: crate::LoweredLocalId(3),
+            condition: crate::LoweredLocalId(1),
             then_block: crate::LoweredBlockId(2),
             else_block: crate::LoweredBlockId(3),
         })
@@ -666,7 +666,7 @@ fn when_statement_lowering_keeps_a_four_block_shape_for_case_default_fallthrough
             .get(crate::LoweredBlockId(1))
             .and_then(|block| block.terminator.clone()),
         Some(LoweredTerminator::Return {
-            value: Some(crate::LoweredLocalId(7)),
+            value: Some(crate::LoweredLocalId(5)),
         })
     );
 }
@@ -710,7 +710,7 @@ fn when_expression_lowering_keeps_branch_default_and_join_block_shape() {
             .get(crate::LoweredBlockId(0))
             .and_then(|block| block.terminator.clone()),
         Some(LoweredTerminator::Branch {
-            condition: crate::LoweredLocalId(3),
+            condition: crate::LoweredLocalId(1),
             then_block: crate::LoweredBlockId(2),
             else_block: crate::LoweredBlockId(3),
         })
@@ -740,7 +740,7 @@ fn when_expression_lowering_keeps_branch_default_and_join_block_shape() {
             .and_then(|block| block.terminator.clone()),
         Some(LoweredTerminator::Return { value: None })
     );
-    assert_eq!(routine.body_result, Some(crate::LoweredLocalId(5)));
+    assert_eq!(routine.body_result, Some(crate::LoweredLocalId(3)));
 }
 
 #[test]
@@ -970,5 +970,61 @@ fn iteration_loop_lowering_produces_index_driven_control_flow() {
             .iter()
             .any(|instr| matches!(instr.kind, LoweredInstrKind::LengthOf { .. })),
         "iteration loop should use LengthOf to get container length"
+    );
+}
+
+#[test]
+fn int_when_statement_lowers_to_switch_with_const_refs() {
+    let fixture = fol_testkit::TempFixture::new("fol_lower_int_switch_const_refs")
+        .with_file("fol_lower_int_switch_const_refs.fol");
+    std::fs::write(
+        &fixture,
+        "con A: int = 10;\ncon B: int = A;\ncon C: int = 20;\nfun[] dispatch(x: int): int = {\n    var out: int = 0;\n    when(x) {\n        case(B) { out = 1; }\n        case(C) { out = 2; }\n        * {}\n    }\n    return out;\n};\n",
+    )
+    .expect("should write switch fixture");
+
+    let mut stream = FileStream::from_file(fixture.to_str().expect("utf8 temp path"))
+        .expect("Should open lowering fixture");
+    let mut lexer = fol_lexer::lexer::stage3::Elements::init(&mut stream);
+    let mut parser = AstParser::new();
+    let syntax = parser
+        .parse_package(&mut lexer)
+        .expect("Lowering fixture should parse");
+    let resolved = resolve_package_workspace(syntax).expect("Lowering fixture should resolve");
+    let typed = Typechecker::new()
+        .check_resolved_workspace(resolved)
+        .expect("Lowering fixture should typecheck");
+    let lowered = crate::LoweringSession::new(typed)
+        .lower_workspace()
+        .expect("int switch lowering should succeed");
+
+    let routine = lowered
+        .entry_package()
+        .routine_decls
+        .values()
+        .find(|routine| routine.name == "dispatch")
+        .expect("dispatch routine should exist");
+
+    let switch_term = routine
+        .blocks
+        .iter()
+        .find_map(|block| match &block.terminator {
+            Some(LoweredTerminator::Switch { cases, default, .. }) => Some((cases, default)),
+            _ => None,
+        })
+        .expect("defaultless int when should lower to Switch");
+
+    assert_eq!(switch_term.0.len(), 2);
+    assert!(matches!(
+        switch_term.0[0].0,
+        crate::LoweredSwitchCase::Int(10)
+    ));
+    assert!(matches!(
+        switch_term.0[1].0,
+        crate::LoweredSwitchCase::Int(20)
+    ));
+    assert!(
+        switch_term.1.is_some(),
+        "defaultless int switch must target an after block"
     );
 }
