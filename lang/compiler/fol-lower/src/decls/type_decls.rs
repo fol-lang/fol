@@ -100,7 +100,7 @@ fn lower_foreign_record_declarations(
         .collect();
     for (symbol_id, name, field_order) in bindings {
         let Some(runtime_type) =
-            declared_node_runtime_type(typed_package, lowered_package, symbol_id)
+            declared_node_runtime_type(typed_package, lowered_package, symbol_id, &name)
         else {
             continue;
         };
@@ -513,13 +513,21 @@ fn declared_node_runtime_type(
     typed_package: &fol_typecheck::TypedPackage,
     lowered_package: &LoweredPackage,
     symbol_id: SymbolId,
+    expected_name: &str,
 ) -> Option<crate::LoweredTypeId> {
     let table = typed_package.program.type_table();
     (0..table.len()).find_map(|raw| {
         let checked_id = fol_typecheck::CheckedTypeId(raw);
         match table.get(checked_id) {
-            Some(CheckedType::Declared { symbol, args, .. })
-                if *symbol == symbol_id && args.is_empty() =>
+            Some(CheckedType::Declared {
+                symbol,
+                name,
+                kind,
+                args,
+            }) if *symbol == symbol_id
+                && *kind == fol_typecheck::DeclaredTypeKind::Type
+                && name == expected_name
+                && args.is_empty() =>
             {
                 lowered_package.checked_type_map.get(&checked_id).copied()
             }
@@ -556,7 +564,7 @@ fn lower_record_decl(
     // record would give it the structural id while every *use* resolves to the
     // nominal one, and the backend would then find no declaration for the type
     // it was asked to render.
-    let runtime_type = declared_node_runtime_type(typed_package, lowered_package, symbol_id)
+    let runtime_type = declared_node_runtime_type(typed_package, lowered_package, symbol_id, name)
         .or_else(|| lowered_package.checked_type_map.get(&checked_type).copied())
         .ok_or_else(|| {
             LoweringError::with_kind(
