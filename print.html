@@ -36,7 +36,7 @@
             const path_to_root = "";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "searchindex-c21bdbcb.js";
+            window.path_to_searchindex_js = "searchindex-036ee632.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="toc-8a430c5b.js"></script>
@@ -416,7 +416,7 @@ fol self which                      # print the folc the current directory resol
 itself. Take the <code>fol-v&lt;version&gt;-&lt;target&gt;</code> asset from a release, drop it on
 your <code>PATH</code>, and set your home:</p>
 <pre><code class="language-console">$ curl -fL -o ~/.local/bin/fol \
-    https://github.com/fol-lang/fol/releases/download/v0.3.6/fol-v0.3.6-x86_64-linux
+    https://github.com/fol-lang/fol/releases/download/v0.3.9/fol-v0.3.9-x86_64-linux
 $ chmod +x ~/.local/bin/fol
 $ export FOL_HOME="$HOME/.fol"        # add to your shell profile
 </code></pre>
@@ -8927,6 +8927,9 @@ fun[exp] join(parts: vec[str], sep: str): str
 fun[exp] to_upper(text: str): str
 fun[exp] to_lower(text: str): str
 fun[exp] to_int(text: str, fallback: int): int
+fun[exp] to_flt(text: str, fallback: flt): flt
+fun[exp] parse_flt(text: str): flt / str
+fun[exp] parse_u64(text: str): u64 / str
 </code></pre>
 <p><code>to_upper</code> and <code>to_lower</code> are full Unicode mappings, not per-character ASCII:
 <code>straße</code> uppercases to <code>STRASSE</code>, which is one character longer than the input.</p>
@@ -9470,6 +9473,7 @@ not mistaken for a closed stream.</p>
 <!-- fol: fragment -->
 <pre><code class="language-fol">pro[exp] read_file(path: str): str
 pro[exp] write_file(path: str, contents: str): int
+pro[exp] create_new(path: str, contents: str): int
 pro[exp] dir_list(path: str): str
 </code></pre>
 <p><code>read_file</code> returns <code>""</code> for a missing file, an empty file, <strong>and</strong> a file that
@@ -9748,6 +9752,8 @@ pro[exp] spawn_ex(program: str, args: vec[str], cwd: str, env: vec[str], stdio: 
 pro[exp] wait_info(handle: int, block: bol): vec[int]
 pro[exp] set_name(name: str): int
 pro[exp] set_pdeathsig(signum: int): int
+pro[exp] trap_signal(signum: int): int
+pro[exp] pending_signal(): int
 
 pro[exp] sock_set_opt(handle: int, opt: int, value: int): int
 pro[exp] sock_get_opt(handle: int, opt: int): int
@@ -9833,6 +9839,8 @@ pro[exp] write(handle: int, bytes: vec[u8]): int
 pro[exp] close(handle: int): int
 pro[exp] dup(handle: int): int
 pro[exp] dup2(from: int, to_fd: int): int
+pro[exp] ioctl(handle: int, req: int, arg[mut, bor]: vec[u8]): int
+pro[exp] ioctl_int(handle: int, req: int, value: int): int
 
 pro[exp] epoll_open(): int
 pro[exp] epoll_ctl(ep: int, op: int, fd: int, events: int): int
@@ -9878,7 +9886,11 @@ runtime bounds and write-protection checks without exposing raw pointers.</p>
 <h2 id="stdtime--clock"><a class="header" href="#stdtime--clock"><code>std::time</code> — clock</a></h2>
 <!-- fol: fragment -->
 <pre><code class="language-fol">pro[exp] now_ms(): int
+pro[exp] now_ns(): int
+pro[exp] mono_ns(): int
+pro[exp] monotonic_ns(): u64
 pro[exp] sleep_ms(ms: int): int
+pro[exp] sleep_ns(nanos: int): int
 pro[exp] local_offset(epoch_secs: int): int
 pro[exp] local_parts(epoch_secs: int): vec[int]
 </code></pre>

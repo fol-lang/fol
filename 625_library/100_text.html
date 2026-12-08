@@ -35,7 +35,7 @@
             const path_to_root = "../";
             const default_light_theme = "navy";
             const default_dark_theme = "navy";
-            window.path_to_searchindex_js = "../searchindex-c21bdbcb.js";
+            window.path_to_searchindex_js = "../searchindex-036ee632.js";
         </script>
         <!-- Start loading toc.js asap -->
         <script src="../toc-8a430c5b.js"></script>
@@ -225,6 +225,9 @@ fun[exp] join(parts: vec[str], sep: str): str
 fun[exp] to_upper(text: str): str
 fun[exp] to_lower(text: str): str
 fun[exp] to_int(text: str, fallback: int): int
+fun[exp] to_flt(text: str, fallback: flt): flt
+fun[exp] parse_flt(text: str): flt / str
+fun[exp] parse_u64(text: str): u64 / str
 </code></pre>
 <p><code>to_upper</code> and <code>to_lower</code> are full Unicode mappings, not per-character ASCII:
 <code>straße</code> uppercases to <code>STRASSE</code>, which is one character longer than the input.</p>
