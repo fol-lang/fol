@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.8] - 2026-12-08
+
+### <!-- 0 -->⛰️  Features
+
+- Add dynamic dlopen, loader, ioctl
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Add zeromq to nix flake packages
+
 ## [0.3.7] - 2026-12-08
 
 ### <!-- 0 -->⛰️  Features

@@ -155,6 +155,14 @@ pub enum AbiType {
     CString {
         mutability: AbiMutability,
     },
+    /// A list of NUL-terminated strings (`const char *const *`) passed to C.
+    CStringList {
+        counted: bool,
+    },
+    /// An unpaired byte buffer (`const void *` / `void *`) with no length parameter.
+    RawBytes {
+        mutability: AbiMutability,
+    },
     /// A NUL-terminated C string the adapter copies out of.
     ///
     /// The result position, where `CString` cannot stand: a returned
@@ -245,6 +253,8 @@ impl AbiType {
             Self::Entry { .. } => "entry",
             Self::BorrowedString => "borrowed-string",
             Self::CString { .. } => "c-string",
+            Self::CStringList { .. } => "c-string-list",
+            Self::RawBytes { .. } => "raw-bytes",
             Self::CopiedString => "copied-string",
             Self::CopiedStringList => "copied-string-list",
             Self::Array { .. } => "array",

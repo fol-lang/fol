@@ -147,6 +147,8 @@ pub struct ForeignRoutineBinding {
     /// The FOL-visible argument position of the output buffer whose written
     /// count comes back through a pointer (`written_buffer`).
     pub written_arg: Option<usize>,
+    pub raw_bytes_args: Vec<usize>,
+    pub string_list_args: Vec<(usize, bool)>,
 }
 
 /// What a foreign type symbol names on the C side.

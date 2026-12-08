@@ -260,6 +260,8 @@ pub struct ForeignCallbacks {
     /// the call, when the kept closure is found through it. The keeper's
     /// own address is what is installed.
     pub callback_context_setter: Option<String>,
+    pub raw_bytes_args: Vec<usize>,
+    pub string_list_args: Vec<(usize, bool)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

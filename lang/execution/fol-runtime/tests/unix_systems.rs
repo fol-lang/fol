@@ -14,19 +14,19 @@ fn serial_guard() -> std::sync::MutexGuard<'static, ()> {
 use fol_runtime::memo::{FolStr, FolVec};
 use fol_runtime::std::{
     child_pid, child_spawn_ex, child_wait, child_wait_info, epoll_ctl, epoll_open, epoll_wait,
-    eventfd_open, eventfd_read, eventfd_signal, fd_chmod, fd_close, fd_dup, fd_poll, fd_read,
-    fd_set_nonblock, fd_stat, fd_truncate, fd_write, file_chmod, file_close, file_hard_link,
-    file_mkfifo, file_open, file_pread, file_pwrite, file_seek, file_stat, file_truncate,
-    file_utimens, fs_statvfs, fs_umask, inotify_open, inotify_read, inotify_unwatch, inotify_watch,
-    kill_pid, memfd_create, mmap_blit_alpha, mmap_close, mmap_fill_rect_u32, mmap_fill_u32,
-    mmap_len, mmap_open, mmap_read_bytes, mmap_read_u32, mmap_sync, mmap_write_bytes,
-    mmap_write_u32, os_error_kind, pipe_open, process_getpgid, process_id, process_ids,
-    process_ppid, process_set_name, pty_open, pty_resize, pty_spawn, shm_open, shm_unlink,
-    signal_pending, signal_trap, signalfd_open, signalfd_read, sock_get_opt, sock_set_opt,
-    sys_conf, sys_getrlimit, sys_getrusage, sys_hostname, sys_setrlimit, sys_uname, tcp_close,
-    tcp_listen, temp_file_in, timerfd_arm, timerfd_open, timerfd_read, tty_getattr, tty_isatty,
-    tty_name, tty_setattr, tty_size, unix_accept, unix_connect, unix_listen, unix_peer_cred,
-    unix_recv_fds, unix_send_fds, unix_socketpair,
+    eventfd_open, eventfd_read, eventfd_signal, fd_chmod, fd_close, fd_dup, fd_ioctl, fd_ioctl_int,
+    fd_ioctl_rc, fd_poll, fd_read, fd_set_nonblock, fd_stat, fd_truncate, fd_write, file_chmod,
+    file_close, file_hard_link, file_mkfifo, file_open, file_pread, file_pwrite, file_seek,
+    file_stat, file_truncate, file_utimens, fs_statvfs, fs_umask, inotify_open, inotify_read,
+    inotify_unwatch, inotify_watch, kill_pid, memfd_create, mmap_blit_alpha, mmap_close,
+    mmap_fill_rect_u32, mmap_fill_u32, mmap_len, mmap_open, mmap_read_bytes, mmap_read_u32,
+    mmap_sync, mmap_write_bytes, mmap_write_u32, os_error_kind, pipe_open, process_getpgid,
+    process_id, process_ids, process_ppid, process_set_name, pty_open, pty_resize, pty_spawn,
+    shm_open, shm_unlink, signal_pending, signal_trap, signalfd_open, signalfd_read, sock_get_opt,
+    sock_set_opt, sys_conf, sys_getrlimit, sys_getrusage, sys_hostname, sys_setrlimit, sys_uname,
+    tcp_close, tcp_listen, temp_file_in, timerfd_arm, timerfd_open, timerfd_read, tty_getattr,
+    tty_isatty, tty_name, tty_setattr, tty_size, unix_accept, unix_connect, unix_listen,
+    unix_peer_cred, unix_recv_fds, unix_send_fds, unix_socketpair,
 };
 
 fn temp_dir(label: &str) -> PathBuf {
@@ -526,4 +526,26 @@ fn m6_m7_process_job_control_sockopt_and_sysinfo() {
     assert!(sys_conf(4) >= 1);
 
     fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn fd_ioctl_reads_fionread_and_reports_errors() {
+    let _guard = serial_guard();
+    let pipe = pipe_open();
+    let (pr, pw) = (pipe.as_slice()[0], pipe.as_slice()[1]);
+    assert_eq!(fd_write(pw, FolVec::from_items(vec![1, 2, 3, 4, 5])), 5);
+
+    const FIONREAD: i64 = 0x541B;
+    let out = fd_ioctl(pr, FIONREAD, FolVec::from_items(vec![0u8; 4]));
+    assert_eq!(fd_ioctl_rc(), 0);
+    let bytes: [u8; 4] = out.as_slice().try_into().expect("4-byte FIONREAD result");
+    assert_eq!(i32::from_ne_bytes(bytes), 5);
+
+    // Invalid handle sets error and returns -1.
+    let _ = fd_ioctl(999_999, FIONREAD, FolVec::from_items(vec![0u8; 4]));
+    assert_eq!(fd_ioctl_rc(), -1);
+    assert_eq!(fd_ioctl_int(999_999, FIONREAD, 0), -1);
+
+    assert_eq!(fd_close(pr), 0);
+    assert_eq!(fd_close(pw), 0);
 }

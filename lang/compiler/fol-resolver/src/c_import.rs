@@ -277,6 +277,31 @@ fn inject_one(program: &mut ResolvedProgram, interface: &ImportedInterface) {
                         .iter()
                         .position(|parameter| parameter.name == written.parameter)
                 }),
+                raw_bytes_args: routine
+                    .call_parameters()
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, parameter)| {
+                        matches!(
+                            interface.types.get(parameter.type_id),
+                            Some(fol_abi::AbiType::RawBytes { .. })
+                        )
+                    })
+                    .map(|(position, _)| position)
+                    .collect(),
+                string_list_args: routine
+                    .call_parameters()
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(position, parameter)| {
+                        match interface.types.get(parameter.type_id) {
+                            Some(fol_abi::AbiType::CStringList { counted }) => {
+                                Some((position, *counted))
+                            }
+                            _ => None,
+                        }
+                    })
+                    .collect(),
             },
         );
     }
@@ -364,6 +389,8 @@ mod tests {
                     callback: None,
                     buffers: Vec::new(),
                     strings: Default::default(),
+                    string_lists: Default::default(),
+                    loader: None,
                     handle_borrows: Default::default(),
                     pass_null: Default::default(),
                     owned_buffer: None,

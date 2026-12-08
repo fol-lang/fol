@@ -196,6 +196,12 @@ impl WrittenLengthIn {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StringListUse {
+    pub parameter: String,
+    pub length: Option<String>,
+}
+
 /// Validated annotation for one selected C routine.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RoutineAnnotation {
@@ -206,7 +212,9 @@ pub struct RoutineAnnotation {
     pub handle: Option<HandleUse>,
     pub callback: Option<CallbackUse>,
     pub buffers: Vec<BufferUse>,
+    pub bytes: BTreeSet<String>,
     pub strings: BTreeSet<String>,
+    pub string_lists: Vec<StringListUse>,
     pub owned_buffer: Option<OwnedBufferUse>,
     pub pointers: BTreeMap<String, PointerContract>,
     pub handle_borrows: BTreeSet<String>,
@@ -217,6 +225,7 @@ pub struct RoutineAnnotation {
     pub written: Option<WrittenBuffer>,
     pub upcasts: Vec<Upcast>,
     pub callback_table: Option<String>,
+    pub loader: Option<String>,
 }
 
 /// Builder input for one C routine contract.
@@ -249,12 +258,16 @@ pub struct RoutineSpec {
     pub written_length: Option<String>,
     pub written_capacity: Option<i64>,
     pub written_length_in: Option<String>,
+    pub bytes: BTreeSet<String>,
     pub strings: BTreeSet<String>,
+    pub string_list: Option<Vec<String>>,
+    pub string_list_length: Option<Vec<String>>,
     pub string_result: bool,
     pub pass_null: BTreeSet<String>,
     pub pointers: BTreeMap<String, PointerContract>,
     pub upcast: Option<Vec<String>>,
     pub upcast_from: Option<Vec<String>>,
+    pub loader: Option<String>,
 }
 
 /// Validated overlay for one C import.
@@ -787,6 +800,22 @@ fn validate_cross_checks(
     buffers: &BTreeMap<String, BufferDomain>,
 ) -> Result<(), AnnotationError> {
     for routine in routines.values() {
+        if let Some(loader) = &routine.loader {
+            if !routines.contains_key(loader) {
+                return Err(AnnotationError::InvalidValue {
+                    symbol: routine.symbol.clone(),
+                    key: "loader",
+                    detail: format!("loader symbol '{loader}' must also be declared in routines"),
+                });
+            }
+            if loader == &routine.symbol {
+                return Err(AnnotationError::InvalidValue {
+                    symbol: routine.symbol.clone(),
+                    key: "loader",
+                    detail: "a routine cannot be its own loader".to_string(),
+                });
+            }
+        }
         for domain in routine.handle_borrow_domains.values() {
             if !handles.contains_key(domain) {
                 return Err(AnnotationError::UndeclaredHandle {
@@ -1284,6 +1313,44 @@ fn resolve_routine(
         });
     }
 
+    let string_lists = match (spec.string_list, spec.string_list_length) {
+        (Some(parameters), Some(lengths)) => {
+            if parameters.len() != lengths.len() {
+                return Err(AnnotationError::InvalidValue {
+                    symbol: symbol.to_string(),
+                    key: "string_list_length",
+                    detail: format!(
+                        "{} string_list parameter(s) paired with {} string_list_length parameter(s)",
+                        parameters.len(),
+                        lengths.len()
+                    ),
+                });
+            }
+            parameters
+                .into_iter()
+                .zip(lengths)
+                .map(|(parameter, length)| StringListUse {
+                    parameter,
+                    length: Some(length),
+                })
+                .collect()
+        }
+        (Some(parameters), None) => parameters
+            .into_iter()
+            .map(|parameter| StringListUse {
+                parameter,
+                length: None,
+            })
+            .collect(),
+        (None, Some(_)) => {
+            return Err(AnnotationError::MissingKey {
+                symbol: symbol.to_string(),
+                key: "string_list",
+            });
+        }
+        (None, None) => Vec::new(),
+    };
+
     let mut handle_borrows = spec.handle_borrows;
     for param in spec.handle_borrow_domains.keys() {
         handle_borrows.insert(param.clone());
@@ -1297,7 +1364,9 @@ fn resolve_routine(
         handle,
         callback,
         buffers,
+        bytes: spec.bytes,
         strings: spec.strings,
+        string_lists,
         owned_buffer,
         pointers: spec.pointers,
         handle_borrows,
@@ -1308,6 +1377,7 @@ fn resolve_routine(
         written,
         upcasts,
         callback_table: spec.callback_table,
+        loader: spec.loader,
     })
 }
 
@@ -1493,12 +1563,39 @@ fn render_routine_annotation(routine: &RoutineAnnotation) -> String {
         format!(",\"handle_borrow_domains\":{{{pairs}}}")
     };
 
+    let extra_bytes = if routine.bytes.is_empty() {
+        String::new()
+    } else {
+        format!(",\"bytes\":[{}]", str_list(&routine.bytes))
+    };
+    let extra_string_lists = if routine.string_lists.is_empty() {
+        String::new()
+    } else {
+        let items = routine
+            .string_lists
+            .iter()
+            .map(|u| {
+                format!(
+                    "{{\"length\":{},\"parameter\":{}}}",
+                    opt_str(&u.length),
+                    quoted(&u.parameter)
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(",\"string_lists\":[{items}]")
+    };
+    let extra_loader = match &routine.loader {
+        Some(loader) => format!(",\"loader\":{}", quoted(loader)),
+        None => String::new(),
+    };
+
     format!(
-        "{{\"buffers\":[{buffers}],\"callback\":{callback},\"callback_table\":{},\
+        "{{\"buffers\":[{buffers}]{extra_bytes},\"callback\":{callback},\"callback_table\":{},\
          \"effects\":{{\"allocates\":{},\"hosted\":{}}},\"error\":{error},\"fol_name\":{},\
-         \"handle\":{handle},\"handle_borrows\":[{}]{handle_borrow_domains},\"owned_buffer\":{owned_buffer},\
+         \"handle\":{handle},\"handle_borrows\":[{}]{handle_borrow_domains}{extra_loader},\"owned_buffer\":{owned_buffer},\
          \"pass_null\":[{}],\"pointers\":[{pointers}],\"releases_kept\":{},\
-         \"string_result\":{},\"strings\":[{}],\"symbol\":{},\"upcasts\":[{upcasts}],\
+         \"string_result\":{},\"strings\":[{}]{extra_string_lists},\"symbol\":{},\"upcasts\":[{upcasts}],\
          \"written\":{written}}}",
         opt_str(&routine.callback_table),
         routine.effects.allocates,

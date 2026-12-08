@@ -14,27 +14,41 @@ use fol_abi::{
     ImportedInterface, ImportedRoutine,
 };
 
-/// Render the adapter module for one import.
-///
-/// The module name matches `fol_backend::mangle::foreign_adapter_module_name`,
-/// because that is what the emitted call sites reach for. The two are checked
-/// against each other by `adapter_module_name_matches_the_backend_spelling`.
+/// How the generated adapter invokes native symbols.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AdapterDispatch {
+    Linked,
+    Dynamic { default_soname: String },
+}
+
+/// Render the adapter module for one import using direct linked symbols.
 pub fn render_adapter_module(
     interface: &ImportedInterface,
     raw_crate: &str,
     pointees: &crate::interface::HandlePointees,
 ) -> Result<String, AdapterError> {
+    let empty_sigs = crate::interface::RawFnSignatures::new();
+    render_adapter_module_with_dispatch(
+        interface,
+        raw_crate,
+        pointees,
+        &empty_sigs,
+        &AdapterDispatch::Linked,
+    )
+}
+
+/// Render the adapter module for one import with the chosen symbol dispatch mode.
+pub fn render_adapter_module_with_dispatch(
+    interface: &ImportedInterface,
+    raw_crate: &str,
+    pointees: &crate::interface::HandlePointees,
+    raw_sigs: &crate::interface::RawFnSignatures,
+    dispatch: &AdapterDispatch,
+) -> Result<String, AdapterError> {
     let mut rendered = String::new();
     rendered.push_str(&format!(
         "// Generated FOL-owned safe adapters for C import '{}'.\n\
          // Every `unsafe` call to this provider appears here and nowhere else.\n\
-         //\n\
-         // `dead_code` and `non_snake_case` are relaxed because the surface is\n\
-         // generated from C: not every imported routine is called, and C names\n\
-         // are kept verbatim so they stay greppable back to the header. The\n\
-         // denials below are the point -- this module is the only place\n\
-         // `unsafe` appears for this provider, so it is the one place worth\n\
-         // holding to a stricter standard than the rest of the tree.\n\
          #[allow(dead_code, non_snake_case)]\n\
          #[deny(unsafe_op_in_unsafe_fn)]\n\
          #[deny(clippy::undocumented_unsafe_blocks)]\n\
@@ -44,6 +58,10 @@ pub fn render_adapter_module(
         interface.alias,
         adapter_module_name(&interface.alias),
     ));
+
+    if let AdapterDispatch::Dynamic { default_soname } = dispatch {
+        rendered.push_str(&render_dynamic_runtime(default_soname));
+    }
 
     // The shared spelling, one per domain, before anything refers to it.
     for (domain, provider) in pointees {
@@ -62,10 +80,6 @@ pub fn render_adapter_module(
     if !pointees.is_empty() {
         rendered.push('\n');
     }
-    // And one per mounted record, for the layout assertion the generated crate
-    // makes against it. A record crosses by address, so FOL's struct having the
-    // provider's layout is a promise; this is what lets it be checked instead
-    // of argued.
     let mut records: Vec<&str> = interface
         .types
         .iter()
@@ -86,18 +100,166 @@ pub fn render_adapter_module(
         rendered.push('\n');
     }
 
+    let is_dynamic = matches!(dispatch, AdapterDispatch::Dynamic { .. });
     for routine in &interface.routines {
-        // A buffer domain's release gets no adapter. FOL cannot call it -- it
-        // takes a raw address FOL never holds -- and the producer that does
-        // call it reaches the certified symbol directly.
+        if matches!(
+            routine.symbol.as_str(),
+            crate::interface::DYNAMIC_LOAD_SYMBOL
+                | crate::interface::DYNAMIC_AVAILABLE_SYMBOL
+                | crate::interface::DYNAMIC_ERROR_SYMBOL
+        ) {
+            continue;
+        }
+        if routine.field_read.is_some() {
+            continue;
+        }
+        if routine.loader.is_some() || is_dynamic {
+            rendered.push_str(&render_symbol_resolver(
+                interface, routine, raw_crate, raw_sigs, is_dynamic,
+            )?);
+        }
+    }
+
+    for routine in &interface.routines {
         if !routine.renders_adapter() {
             continue;
         }
-        rendered.push_str(&render_adapter(interface, routine, raw_crate)?);
+        rendered.push_str(&render_adapter(interface, routine, raw_crate, is_dynamic)?);
     }
 
     rendered.push_str("}\n");
     Ok(rendered)
+}
+
+fn render_dynamic_runtime(default_soname: &str) -> String {
+    format!(
+        "    const __FOL_DEFAULT_SONAME: &str = {default_soname:?};\n\
+         \x20   const __FOL_RTLD_NOW_LOCAL: core::ffi::c_int = 2;\n\
+         \x20   static __FOL_DL_HANDLE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();\n\
+         \x20   static __FOL_DL_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());\n\
+         \x20   static __FOL_DL_ERR: std::sync::Mutex<std::string::String> = std::sync::Mutex::new(std::string::String::new());\n\
+         \x20   extern \"C\" {{\n\
+         \x20       fn dlopen(filename: *const core::ffi::c_char, flags: core::ffi::c_int) -> *mut core::ffi::c_void;\n\
+         \x20       fn dlsym(handle: *mut core::ffi::c_void, symbol: *const core::ffi::c_char) -> *mut core::ffi::c_void;\n\
+         \x20       fn dlerror() -> *const core::ffi::c_char;\n\
+         \x20   }}\n\
+         \x20   fn __fol_set_dl_err(msg: std::string::String) {{\n\
+         \x20       if let Ok(mut guard) = __FOL_DL_ERR.lock() {{\n\
+         \x20           *guard = msg;\n\
+         \x20       }}\n\
+         \x20   }}\n\
+         \x20   fn __fol_open_path(path: &str) -> Result<usize, std::string::String> {{\n\
+         \x20       if let Some(&h) = __FOL_DL_HANDLE.get() {{\n\
+         \x20           return Ok(h);\n\
+         \x20       }}\n\
+         \x20       let _guard = __FOL_DL_LOCK.lock().unwrap_or_else(|e| e.into_inner());\n\
+         \x20       if let Some(&h) = __FOL_DL_HANDLE.get() {{\n\
+         \x20           return Ok(h);\n\
+         \x20       }}\n\
+         \x20       let cpath = std::ffi::CString::new(path)\n\
+         \x20           .map_err(|_| std::string::String::from(\"library path contains interior NUL\"))?;\n\
+         \x20       // SAFETY: `cpath` is a NUL-terminated library name/path; handle stays resident.\n\
+         \x20       let handle = unsafe {{ dlopen(cpath.as_ptr(), __FOL_RTLD_NOW_LOCAL) }};\n\
+         \x20       if handle.is_null() {{\n\
+         \x20           // SAFETY: `dlerror` returns NULL or a NUL-terminated error string.\n\
+         \x20           let msg = unsafe {{\n\
+         \x20               let err = dlerror();\n\
+         \x20               if err.is_null() {{\n\
+         \x20                   std::string::String::from(\"dlopen failed\")\n\
+         \x20               }} else {{\n\
+         \x20                   core::ffi::CStr::from_ptr(err).to_string_lossy().into_owned()\n\
+         \x20               }}\n\
+         \x20           }};\n\
+         \x20           __fol_set_dl_err(msg.clone());\n\
+         \x20           return Err(msg);\n\
+         \x20       }}\n\
+         \x20       __fol_set_dl_err(std::string::String::new());\n\
+         \x20       let addr = handle as usize;\n\
+         \x20       let _ = __FOL_DL_HANDLE.set(addr);\n\
+         \x20       Ok(addr)\n\
+         \x20   }}\n\
+         \x20   fn __fol_resolve_sym(name: &str) -> *mut core::ffi::c_void {{\n\
+         \x20       let handle = __fol_open_path(__FOL_DEFAULT_SONAME).unwrap_or_else(|err| {{\n\
+         \x20           panic!(\"fol interop fault: failed to dynamically load '{{__FOL_DEFAULT_SONAME}}': {{err}}\")\n\
+         \x20       }});\n\
+         \x20       let cname = std::ffi::CString::new(name).expect(\"C symbol has no interior NUL\");\n\
+         \x20       // SAFETY: `handle` is a live process-resident dlopen handle and `cname` is NUL-terminated.\n\
+         \x20       let ptr = unsafe {{ dlsym(handle as *mut core::ffi::c_void, cname.as_ptr()) }};\n\
+         \x20       if ptr.is_null() {{\n\
+         \x20           panic!(\"fol interop fault: symbol '{{name}}' not found in '{{__FOL_DEFAULT_SONAME}}'\");\n\
+         \x20       }}\n\
+         \x20       ptr\n\
+         \x20   }}\n\n"
+    )
+}
+
+fn render_symbol_resolver(
+    interface: &ImportedInterface,
+    routine: &ImportedRoutine,
+    raw_crate: &str,
+    raw_sigs: &crate::interface::RawFnSignatures,
+    is_dynamic: bool,
+) -> Result<String, AdapterError> {
+    let symbol = &routine.symbol;
+    let fn_sig = raw_sigs
+        .get(symbol)
+        .ok_or_else(|| AdapterError::UnsupportedType {
+            symbol: symbol.clone(),
+            detail: "missing raw C function signature for runtime symbol dispatch".to_string(),
+        })?;
+    let resolve_expr = if let Some(loader) = &routine.loader {
+        let loader_uses_slot = is_dynamic
+            || interface
+                .routines
+                .iter()
+                .any(|r| r.symbol == *loader && r.loader.is_some());
+        let loader_call = if loader_uses_slot {
+            format!("(__fol_sym_{loader}())")
+        } else {
+            format!("{raw_crate}::{loader}")
+        };
+        format!(
+            "let __cname = std::ffi::CString::new({symbol:?}).expect(\"symbol has no NUL\");\n\
+             \x20           // SAFETY: `{loader}` resolves a C proc address for `{symbol}`.\n\
+             \x20           let __raw = unsafe {{ {loader_call}(__cname.as_ptr() as *const _) }};\n\
+             \x20           let __addr = __fol_proc_addr(__raw);\n\
+             \x20           if __addr == 0 {{\n\
+             \x20               panic!(\"fol interop fault: loader '{loader}' returned NULL for '{symbol}'\");\n\
+             \x20           }}\n\
+             \x20           __addr"
+        )
+    } else {
+        format!("__fol_resolve_sym({symbol:?}) as usize")
+    };
+    let helper = if routine.loader.is_some() {
+        format!(
+            "    #[inline]\n\
+             \x20   fn __fol_sym_{symbol}() -> {fn_sig} {{\n\
+             \x20       #[inline(always)]\n\
+             \x20       fn __fol_proc_addr<T>(v: T) -> usize {{\n\
+             \x20           // SAFETY: proc-address loaders return either a raw pointer or Option<fn>.\n\
+             \x20           unsafe {{ core::mem::transmute_copy(&v) }}\n\
+             \x20       }}\n\
+             \x20       static __SLOT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();\n\
+             \x20       let __addr = *__SLOT.get_or_init(|| {{\n\
+             \x20           {resolve_expr}\n\
+             \x20       }});\n\
+             \x20       // SAFETY: resolved pointer matches header-measured C signature for `{symbol}`.\n\
+             \x20       unsafe {{ core::mem::transmute(__addr) }}\n\
+             \x20   }}\n"
+        )
+    } else {
+        format!(
+            "    #[inline]\n\
+             \x20   fn __fol_sym_{symbol}() -> {fn_sig} {{\n\
+             \x20       static __SLOT: std::sync::OnceLock<usize> = std::sync::OnceLock::new();\n\
+             \x20       let __addr = *__SLOT.get_or_init(|| {resolve_expr});\n\
+             \x20       // SAFETY: resolved pointer matches header-measured C signature for `{symbol}`.\n\
+             \x20       unsafe {{ core::mem::transmute(__addr) }}\n\
+             \x20   }}\n"
+        )
+    };
+    Ok(helper)
 }
 
 /// Mirrors `fol_backend::mangle::foreign_adapter_module_name`.
@@ -112,11 +274,45 @@ fn render_adapter(
     interface: &ImportedInterface,
     routine: &ImportedRoutine,
     raw_crate: &str,
+    is_dynamic: bool,
 ) -> Result<String, AdapterError> {
+    if routine.symbol == crate::interface::DYNAMIC_LOAD_SYMBOL {
+        return Ok(
+            "    #[allow(clippy::not_unsafe_ptr_arg_deref)]\n\
+             \x20   #[inline]\n\
+             \x20   pub fn load(path: *const core::ffi::c_char) -> bool {\n\
+             \x20       if path.is_null() {\n\
+             \x20           return false;\n\
+             \x20       }\n\
+             \x20       // SAFETY: `path` is a NUL-terminated C string built by the FOL call site.\n\
+             \x20       let text = unsafe { core::ffi::CStr::from_ptr(path) }.to_string_lossy();\n\
+             \x20       __fol_open_path(&text).is_ok()\n\
+             \x20   }\n"
+                .to_string(),
+        );
+    }
+    if routine.symbol == crate::interface::DYNAMIC_AVAILABLE_SYMBOL {
+        return Ok("    #[inline]\n\
+             \x20   pub fn available() -> bool {\n\
+             \x20       __fol_open_path(__FOL_DEFAULT_SONAME).is_ok()\n\
+             \x20   }\n"
+            .to_string());
+    }
+    if routine.symbol == crate::interface::DYNAMIC_ERROR_SYMBOL {
+        return Ok("    #[inline]\n\
+             \x20   pub fn load_error() -> std::string::String {\n\
+             \x20       __FOL_DL_ERR.lock().map(|g| g.clone()).unwrap_or_default()\n\
+             \x20   }\n"
+            .to_string());
+    }
     if let Some(read) = &routine.field_read {
         return render_field_read(interface, routine, read);
     }
-    let raw = format!("{raw_crate}::{}", routine.symbol);
+    let raw = if routine.loader.is_some() || is_dynamic {
+        format!("(__fol_sym_{}())", routine.symbol)
+    } else {
+        format!("{raw_crate}::{}", routine.symbol)
+    };
     let mut params = Vec::new();
     // Whether any record crosses this adapter by address. Such a function
     // reads or writes through a raw pointer it was handed, which is what the
@@ -193,6 +389,23 @@ fn render_adapter(
                 rust_scalar(&interface.types, length.type_id, &routine.symbol)?
             ));
         }
+        if let Some(len_name) = routine
+            .string_list_named(&parameter.name)
+            .and_then(|use_| use_.length.as_deref())
+        {
+            let length = routine
+                .parameters
+                .iter()
+                .find(|candidate| candidate.name == len_name)
+                .ok_or_else(|| AdapterError::UnknownType {
+                    symbol: routine.symbol.clone(),
+                })?;
+            params.push(format!(
+                "{}: {}",
+                rust_param_name(&length.name),
+                rust_scalar(&interface.types, length.type_id, &routine.symbol)?
+            ));
+        }
     }
     // The context is hidden from FOL but not from the adapter: FOL passes the
     // trampoline and the closure address as two ordinary arguments here, and
@@ -216,7 +429,7 @@ fn render_adapter(
     // A produced buffer is its own shape: the provider's memory is validated,
     // copied out of, and released before the call returns, so nothing FOL
     // holds afterwards points into it.
-    if let Some(body) = owned_buffer_body(interface, routine, raw_crate, &raw)? {
+    if let Some(body) = owned_buffer_body(interface, routine, raw_crate, &raw, is_dynamic)? {
         return Ok(format!(
             "    #[inline]\n    pub fn {}({params}) -> {} {{\n{body}    }}\n",
             rust_param_name(&routine.fol_name),
@@ -766,6 +979,7 @@ fn owned_buffer_body(
     routine: &ImportedRoutine,
     raw_crate: &str,
     raw: &str,
+    is_dynamic: bool,
 ) -> Result<Option<String>, AdapterError> {
     let Some(use_) = &routine.owned_buffer else {
         return Ok(None);
@@ -785,6 +999,15 @@ fn owned_buffer_body(
     let length_type = out_pointee(&interface.types, routine, length_index)?;
     let capacity_index = routine.owned_capacity_index();
 
+    let destroy_has_loader = interface
+        .routines
+        .iter()
+        .any(|r| r.symbol == *destroy && r.loader.is_some());
+    let destroy_callee = if is_dynamic || destroy_has_loader {
+        format!("(__fol_sym_{destroy}())")
+    } else {
+        format!("{raw_crate}::{destroy}")
+    };
     let mut lines = vec![format!("        let mut {length_name}: {length_type} = 0;")];
     let mut capacity_check = Vec::new();
     if let Some(index) = capacity_index {
@@ -798,7 +1021,7 @@ fn owned_buffer_body(
                 .to_string(),
             "            // released once, at the capacity it reported, and never read."
                 .to_string(),
-            format!("            unsafe {{ {raw_crate}::{destroy}({refused_release}) }};"),
+            format!("            unsafe {{ {destroy_callee}({refused_release}) }};"),
             format!(
                 "            panic!(\"fol interop fault: '{}' reported a longer buffer than \
                  the capacity it allocated\");",
@@ -855,7 +1078,7 @@ fn owned_buffer_body(
         "        // SAFETY: the address came from this domain's one producer and has not"
             .to_string(),
         "        // been released; the copy above no longer points into it.".to_string(),
-        format!("        unsafe {{ {raw_crate}::{destroy}({release_args}) }};"),
+        format!("        unsafe {{ {destroy_callee}({release_args}) }};"),
         "        __fol_copy".to_string(),
     ]);
     Ok(Some(format!("{}\n", lines.join("\n"))))
@@ -974,10 +1197,12 @@ fn cast_argument(
         {
             format!("{name} as _")
         }
-        Some(AbiType::BorrowedSlice { mutability, .. }) => match mutability {
+        Some(AbiType::BorrowedSlice { mutability, .. })
+        | Some(AbiType::RawBytes { mutability }) => match mutability {
             fol_abi::AbiMutability::Const => format!("{name} as *const _"),
             fol_abi::AbiMutability::Mutable => format!("{name} as *mut _"),
         },
+        Some(AbiType::CStringList { .. }) => format!("{name} as _"),
         // The address FOL handed over is an address of the provider's own
         // struct: FOL's twin is `repr(C)` and pinned to GERC's offsets field by
         // field at compile time. A `const` pointer parameter is that address;
@@ -1109,6 +1334,14 @@ fn rust_scalar(
         // the length of the call.
         AbiType::CString { mutability } => format!(
             "*{} core::ffi::c_char",
+            match mutability {
+                fol_abi::AbiMutability::Const => "const",
+                fol_abi::AbiMutability::Mutable => "mut",
+            }
+        ),
+        AbiType::CStringList { .. } => "*const *const core::ffi::c_char".to_string(),
+        AbiType::RawBytes { mutability } => format!(
+            "*{} u8",
             match mutability {
                 fol_abi::AbiMutability::Const => "const",
                 fol_abi::AbiMutability::Mutable => "mut",
@@ -1274,6 +1507,8 @@ mod tests {
                     callback: None,
                     buffers: Vec::new(),
                     strings: Default::default(),
+                    string_lists: Default::default(),
+                    loader: None,
                     handle_borrows: Default::default(),
                     pass_null: Default::default(),
                     owned_buffer: None,
@@ -1314,6 +1549,8 @@ mod tests {
                     callback: None,
                     buffers: Vec::new(),
                     strings: Default::default(),
+                    string_lists: Default::default(),
+                    loader: None,
                     handle_borrows: Default::default(),
                     pass_null: Default::default(),
                     owned_buffer: None,

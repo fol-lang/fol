@@ -560,6 +560,13 @@ impl BuildBodyExecutor {
                             })?;
                             spec.written_capacity = Some(cap);
                         }
+                        "bytes" => {
+                            spec.bytes.extend(self.resolve_string_list_node(
+                                method,
+                                &prop.value,
+                                key,
+                            )?);
+                        }
                         "string" => {
                             spec.strings.extend(self.resolve_string_list_node(
                                 method,
@@ -567,6 +574,15 @@ impl BuildBodyExecutor {
                                 key,
                             )?);
                         }
+                        "string_list" => {
+                            spec.string_list =
+                                Some(self.resolve_string_or_list_node(method, &prop.value, key)?);
+                        }
+                        "string_list_length" => {
+                            spec.string_list_length =
+                                Some(self.resolve_string_or_list_node(method, &prop.value, key)?);
+                        }
+                        "loader" => spec.loader = Some(expect_str()?),
                         "string_result" => {
                             spec.string_result =
                                 self.resolve_bool_node(&prop.value).ok_or_else(|| {

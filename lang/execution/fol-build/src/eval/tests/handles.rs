@@ -1246,7 +1246,7 @@ fn build_source_evaluator_rejects_invalid_c_import_kind_paths_and_duplicates() {
             "native/widget.o",
             "Object",
             "",
-            "add_c_import config is invalid: 'provider_kind' must be one of object, static, shared, got 'Object'",
+            "add_c_import config is invalid: 'provider_kind' must be one of object, static, shared, dynamic, got 'Object'",
         ),
         (
             "native/widget.h",

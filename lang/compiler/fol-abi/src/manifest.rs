@@ -140,6 +140,12 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
         AbiType::CString { mutability } => {
             fields.push(("mutability".to_string(), quoted(&format!("{mutability:?}"))));
         }
+        AbiType::CStringList { counted } => {
+            fields.push(("counted".to_string(), counted.to_string()));
+        }
+        AbiType::RawBytes { mutability } => {
+            fields.push(("mutability".to_string(), quoted(&format!("{mutability:?}"))));
+        }
         // No fields of its own: the kind is the whole fact. A copied string
         // has no mutability, because FOL never holds the provider's address.
         AbiType::CopiedString | AbiType::CopiedStringList => {}
@@ -625,6 +631,15 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ManifestError> {
                 _ => crate::types::AbiMutability::Mutable,
             },
         },
+        "c-string-list" => AbiType::CStringList {
+            counted: matches!(entry.field("counted")?, JsonValue::Bool(true)),
+        },
+        "raw-bytes" => AbiType::RawBytes {
+            mutability: match entry.string_field("mutability")? {
+                "Const" => crate::types::AbiMutability::Const,
+                _ => crate::types::AbiMutability::Mutable,
+            },
+        },
         "copied-string" => AbiType::CopiedString,
         "copied-string-list" => AbiType::CopiedStringList,
         "array" => AbiType::Array {
@@ -962,6 +977,8 @@ fn expand_type(id: AbiTypeId, table: &AbiTypeTable) -> String {
             format!("slice({},{mutability:?})", expand_type(*element, table))
         }
         AbiType::CString { mutability } => format!("cstring({mutability:?})"),
+        AbiType::CStringList { counted } => format!("cstring_list({counted})"),
+        AbiType::RawBytes { mutability } => format!("raw_bytes({mutability:?})"),
         AbiType::CopiedString => "copied cstring".to_string(),
         AbiType::CopiedStringList => "copied cstring list".to_string(),
         AbiType::Array { element, len } => format!("{}[{len}]", expand_type(*element, table)),

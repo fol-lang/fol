@@ -667,6 +667,8 @@ pub(crate) fn render_core_instruction_for_execution(
                 written_arg,
                 callback_keeper_context,
                 callback_context_setter,
+                raw_bytes_args,
+                string_list_args,
             } = callbacks.as_ref();
             // The callee is a FOL-generated safe adapter, not the raw provider
             // symbol. Section 4.13 keeps validation, the error convention, and
@@ -695,6 +697,32 @@ pub(crate) fn render_core_instruction_for_execution(
                     // whole call, and the provider gets an address into it.
                     if string_args.contains(&position) {
                         return Ok(format!("__fol_cstr_{position}.as_ptr()"));
+                    }
+                    if let Some((_, counted)) =
+                        string_list_args.iter().find(|(pos, _)| *pos == position)
+                    {
+                        if *counted {
+                            return Ok(format!(
+                                "__fol_cstr_ptrs_{position}.as_ptr(), \
+                                 rt::require_buffer_length(__fol_cstrs_{position}.len(), {symbol:?})"
+                            ));
+                        }
+                        return Ok(format!("__fol_cstr_ptrs_{position}.as_ptr()"));
+                    }
+                    if raw_bytes_args.contains(&position) {
+                        let base = rendered
+                            .trim_end_matches(".clone()")
+                            .trim_start_matches("&mut *")
+                            .trim_start_matches("&*")
+                            .to_string();
+                        if buffer_is_mutable(type_table, routine, *arg) {
+                            return Ok(format!(
+                                "{{ let __s = {base}.as_mut_slice(); if __s.is_empty() {{ core::ptr::null_mut() }} else {{ __s.as_mut_ptr() }} }}"
+                            ));
+                        }
+                        return Ok(format!(
+                            "{{ let __s = {base}.as_slice(); if __s.is_empty() {{ core::ptr::null() }} else {{ __s.as_ptr() }} }}"
+                        ));
                     }
                     // A paired buffer is one FOL value and two C arguments.
                     // The length is derived from the value rather than passed
@@ -1056,6 +1084,27 @@ pub(crate) fn render_core_instruction_for_execution(
                 cstrings.push_str(&format!(
                     "    let __fol_cstr_{position} = match std::ffi::CString::new({base}.as_str()) {{\n                     \x20       Ok(__fol_text) => __fol_text,\n                     \x20       Err(_) => rt::foreign_string_has_interior_nul({symbol:?}),\n                     \x20   }};\n"
                 ));
+            }
+            for (position, counted) in string_list_args {
+                let value =
+                    render_local_list(type_table, package_identity, routine, &[args[*position]])?;
+                let base = value
+                    .trim_end_matches(".clone()")
+                    .trim_start_matches("&mut *")
+                    .trim_start_matches("&*")
+                    .to_string();
+                cstrings.push_str(&format!(
+                    "    let __fol_cstrs_{position}: std::vec::Vec<std::ffi::CString> = {base}.as_slice().iter().map(|__s| match std::ffi::CString::new(__s.as_str()) {{ Ok(__t) => __t, Err(_) => rt::foreign_string_has_interior_nul({symbol:?}) }}).collect();\n"
+                ));
+                if *counted {
+                    cstrings.push_str(&format!(
+                        "    let __fol_cstr_ptrs_{position}: std::vec::Vec<*const core::ffi::c_char> = __fol_cstrs_{position}.iter().map(|__s| __s.as_ptr()).collect();\n"
+                    ));
+                } else {
+                    cstrings.push_str(&format!(
+                        "    let mut __fol_cstr_ptrs_{position}: std::vec::Vec<*const core::ffi::c_char> = __fol_cstrs_{position}.iter().map(|__s| __s.as_ptr()).collect();\n    __fol_cstr_ptrs_{position}.push(core::ptr::null());\n"
+                    ));
+                }
             }
             // A list of lent handles crosses as an array of their addresses,
             // built here and dropped after the call; the loans themselves stay
@@ -2058,7 +2107,7 @@ pub(crate) fn render_core_instruction_for_execution(
                 ("read_key" | "now_ms" | "term_cols" | "term_rows", []) => {
                     format!("rt::{}()", entry.name)
                 }
-                (name, args) if matches!(entry.id.index(), 266..=352) => {
+                (name, args) if matches!(entry.id.index(), 266..=352 | 361..=363) => {
                     let values = args
                         .iter()
                         .map(|value| {

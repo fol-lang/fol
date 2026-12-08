@@ -2205,7 +2205,15 @@ fn lower_foreign_call(
         .params
         .iter()
         .enumerate()
-        .filter(|(_, param)| {
+        .filter(|(position, param)| {
+            if binding.raw_bytes_args.contains(position)
+                || binding
+                    .string_list_args
+                    .iter()
+                    .any(|(pos, _)| pos == position)
+            {
+                return false;
+            }
             let Some(fol_typecheck::CheckedType::Borrowed { inner, .. }) =
                 typed_package.program.type_table().get(**param)
             else {
@@ -2255,6 +2263,8 @@ fn lower_foreign_call(
         written_arg: binding.written_arg,
         callback_keeper_context: binding.callback_keeper_context,
         callback_context_setter: binding.callback_context_setter.clone(),
+        raw_bytes_args: binding.raw_bytes_args.clone(),
+        string_list_args: binding.string_list_args.clone(),
     });
     // A `void` provider -- a destroy, most importantly -- produces no value.
     // The call still has to be emitted; only the result local is absent.

@@ -516,6 +516,32 @@ fn checked_type_for(
             mutable: false,
         }));
     }
+    if let AbiType::CStringList { .. } = abi_type {
+        let str_ty = typed
+            .type_table_mut()
+            .intern(CheckedType::Builtin(BuiltinType::Str));
+        let inner = typed.type_table_mut().intern(CheckedType::Vector {
+            element_type: str_ty,
+        });
+        return Ok(typed.type_table_mut().intern(CheckedType::Borrowed {
+            inner,
+            mutable: false,
+        }));
+    }
+    if let AbiType::RawBytes { mutability } = abi_type {
+        let mutable = matches!(mutability, fol_abi::AbiMutability::Mutable);
+        let u8_ty = typed
+            .type_table_mut()
+            .intern(CheckedType::Builtin(BuiltinType::Int(
+                fol_types::IntWidth::U8,
+            )));
+        let inner = typed.type_table_mut().intern(CheckedType::Vector {
+            element_type: u8_ty,
+        });
+        return Ok(typed
+            .type_table_mut()
+            .intern(CheckedType::Borrowed { inner, mutable }));
+    }
     // A pointer to a record is that record, crossing by address: FOL passes
     // its own value's address, the provider reads it at the offsets the layout
     // assertion pins, and nothing is copied. A `const` pointer is a shared
@@ -645,6 +671,8 @@ mod tests {
                     callback: None,
                     buffers: Vec::new(),
                     strings: Default::default(),
+                    string_lists: Default::default(),
+                    loader: None,
                     handle_borrows: Default::default(),
                     pass_null: Default::default(),
                     owned_buffer: None,
@@ -690,6 +718,8 @@ mod tests {
                     callback: None,
                     buffers: Vec::new(),
                     strings: Default::default(),
+                    string_lists: Default::default(),
+                    loader: None,
                     handle_borrows: Default::default(),
                     pass_null: Default::default(),
                     owned_buffer: None,

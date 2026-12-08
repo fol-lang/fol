@@ -297,7 +297,7 @@ impl ResolvedPkgConfig {
 
         let ext = match kind {
             BuildCImportProviderKind::Static => "a",
-            BuildCImportProviderKind::Shared => "so",
+            BuildCImportProviderKind::Shared | BuildCImportProviderKind::Dynamic => "so",
             BuildCImportProviderKind::Object => "o",
         };
         let filename = format!("lib{lib_name}.{ext}");
@@ -332,7 +332,10 @@ fn finalize_library_path(
             path: candidate.to_path_buf(),
             detail: error.to_string(),
         })?;
-    if kind == BuildCImportProviderKind::Shared {
+    if matches!(
+        kind,
+        BuildCImportProviderKind::Shared | BuildCImportProviderKind::Dynamic
+    ) {
         if let Some(target) = unwrap_linker_script(&canonical) {
             return target.canonicalize().map_err(|error| PkgConfigError::Io {
                 path: target,
@@ -594,8 +597,17 @@ fn probe_host_includes(compiler: &Path) -> Result<Vec<PathBuf>, PkgConfigError> 
         .collect())
 }
 
+/// Extracts the `DT_SONAME` entry from an ELF64 shared object, if present.
+pub fn read_elf_soname(path: &Path) -> Option<String> {
+    read_elf_dynamic_strings(path, 14).and_then(|mut values| values.drain(..).next())
+}
+
 /// Minimal ELF64 parser extracting `DT_NEEDED` soname strings from `PT_DYNAMIC`.
 fn read_elf_dt_needed(path: &Path) -> Option<Vec<String>> {
+    read_elf_dynamic_strings(path, 1)
+}
+
+fn read_elf_dynamic_strings(path: &Path, target_tag: u64) -> Option<Vec<String>> {
     let bytes = std::fs::read(path).ok()?;
     if bytes.len() < 64 || &bytes[0..4] != b"\x7fELF" {
         return None;
@@ -631,7 +643,6 @@ fn read_elf_dt_needed(path: &Path) -> Option<Vec<String>> {
     const PT_LOAD: u32 = 1;
     const PT_DYNAMIC: u32 = 2;
     const DT_NULL: u64 = 0;
-    const DT_NEEDED: u64 = 1;
     const DT_STRTAB: u64 = 5;
 
     let mut loads: Vec<(u64, u64, u64)> = Vec::new();
@@ -652,7 +663,7 @@ fn read_elf_dt_needed(path: &Path) -> Option<Vec<String>> {
 
     let (dyn_off, dyn_sz) = dyn_segment?;
     let mut strtab_vaddr: Option<u64> = None;
-    let mut needed_offsets: Vec<u64> = Vec::new();
+    let mut str_offsets: Vec<u64> = Vec::new();
 
     let mut pos = dyn_off;
     let end = dyn_off.checked_add(dyn_sz)?;
@@ -663,8 +674,8 @@ fn read_elf_dt_needed(path: &Path) -> Option<Vec<String>> {
             break;
         } else if tag == DT_STRTAB {
             strtab_vaddr = Some(val);
-        } else if tag == DT_NEEDED {
-            needed_offsets.push(val);
+        } else if tag == target_tag {
+            str_offsets.push(val);
         }
         pos += 16;
     }
@@ -678,16 +689,16 @@ fn read_elf_dt_needed(path: &Path) -> Option<Vec<String>> {
         }
     })?;
 
-    let mut needed = Vec::with_capacity(needed_offsets.len());
-    for rel in needed_offsets {
+    let mut values = Vec::with_capacity(str_offsets.len());
+    for rel in str_offsets {
         let start = strtab_file_off.checked_add(rel as usize)?;
         let tail = bytes.get(start..)?;
         let nul = tail.iter().position(|&b| b == 0)?;
         if let Ok(name) = std::str::from_utf8(&tail[..nul]) {
-            needed.push(name.to_string());
+            values.push(name.to_string());
         }
     }
-    Some(needed)
+    Some(values)
 }
 
 fn split_shell_words(input: &str) -> Vec<String> {

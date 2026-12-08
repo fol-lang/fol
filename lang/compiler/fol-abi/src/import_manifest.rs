@@ -758,13 +758,35 @@ fn render_routine(routine: &ImportedRoutine) -> String {
             )
         })
         .unwrap_or_default();
+    let string_lists = if routine.string_lists.is_empty() {
+        String::new()
+    } else {
+        let items = routine
+            .string_lists
+            .iter()
+            .map(|u| {
+                let len = match &u.length {
+                    Some(l) => format!(",\"length\":{}", quoted(l)),
+                    None => String::new(),
+                };
+                format!("{{\"parameter\":{}{len}}}", quoted(&u.parameter))
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(",\"string_lists\":[{items}]")
+    };
+    let loader = routine
+        .loader
+        .as_ref()
+        .map(|name| format!(",\"loader\":{}", quoted(name)))
+        .unwrap_or_default();
     format!(
         "{{\"buffer\":{buffer},\"callback\":{callback},{table}\"context_setter_for\":{},\"convention\":{},\
          \"effects\":{{\"allocates\":{},\"hosted\":{}}},\
          \"error\":{},{field_read}\"fol_name\":{},\"function_pointer_result\":{},\"handle\":{handle},\
-         \"handle_borrows\":[{handle_borrows}],\"owned_buffer\":{owned},\
+         \"handle_borrows\":[{handle_borrows}]{loader},\"owned_buffer\":{owned},\
          \"origin\":{{\"column\":{},\"file\":{},\"line\":{}}},\
-         \"parameters\":[{parameters}],\"pass_null\":[{pass_null}],{releases}\"result\":{},\"strings\":[{strings}],\"symbol\":{}{upcasts}{written}}}",
+         \"parameters\":[{parameters}],\"pass_null\":[{pass_null}],{releases}\"result\":{},\"strings\":[{strings}]{string_lists},\"symbol\":{}{upcasts}{written}}}",
         match &routine.context_setter_for {
             Some(domain) => quoted(domain),
             None => "null".to_string(),
@@ -914,6 +936,16 @@ fn render_type(id: AbiTypeId, ty: &AbiType) -> String {
         // write through it decides which loan FOL has to hold.
         AbiType::CString { mutability } => format!(
             "\"kind\":\"c-string\",\"mutability\":{}",
+            quoted(match mutability {
+                AbiMutability::Const => "const",
+                AbiMutability::Mutable => "mutable",
+            })
+        ),
+        AbiType::CStringList { counted } => {
+            format!("\"counted\":{counted},\"kind\":\"c-string-list\"")
+        }
+        AbiType::RawBytes { mutability } => format!(
+            "\"kind\":\"raw-bytes\",\"mutability\":{}",
             quoted(match mutability {
                 AbiMutability::Const => "const",
                 AbiMutability::Mutable => "mutable",
@@ -1164,6 +1196,15 @@ fn read_type(entry: &JsonValue) -> Result<AbiType, ImportManifestError> {
                 _ => AbiMutability::Const,
             },
         },
+        "c-string-list" => AbiType::CStringList {
+            counted: matches!(entry.field("counted")?, JsonValue::Bool(true)),
+        },
+        "raw-bytes" => AbiType::RawBytes {
+            mutability: match entry.string_field("mutability")? {
+                "mutable" => AbiMutability::Mutable,
+                _ => AbiMutability::Const,
+            },
+        },
         "copied-string" => AbiType::CopiedString,
         "copied-string-list" => AbiType::CopiedStringList,
         "array" => AbiType::Array {
@@ -1327,6 +1368,43 @@ fn read_routine(
                 );
             }
             names
+        },
+        string_lists: match entry.field("string_lists") {
+            Ok(JsonValue::Array(items)) => {
+                let mut out = Vec::with_capacity(items.len());
+                for item in items {
+                    let parameter = item.string_field("parameter")?.to_string();
+                    let length = match item.field("length") {
+                        Ok(JsonValue::String(s)) => Some(s.clone()),
+                        Ok(JsonValue::Null) | Err(_) => None,
+                        Ok(_) => {
+                            return Err(ImportManifestError::Json(JsonError::WrongType {
+                                field: "length".to_string(),
+                                expected: "a string or null",
+                            }));
+                        }
+                    };
+                    out.push(crate::annotation::StringListUse { parameter, length });
+                }
+                out
+            }
+            Ok(JsonValue::Null) | Err(_) => Vec::new(),
+            Ok(_) => {
+                return Err(ImportManifestError::Json(JsonError::WrongType {
+                    field: "string_lists".to_string(),
+                    expected: "an array",
+                }));
+            }
+        },
+        loader: match entry.field("loader") {
+            Ok(JsonValue::String(s)) => Some(s.clone()),
+            Ok(JsonValue::Null) | Err(_) => None,
+            Ok(_) => {
+                return Err(ImportManifestError::Json(JsonError::WrongType {
+                    field: "loader".to_string(),
+                    expected: "a string or null",
+                }));
+            }
         },
         owned_buffer: owned.0,
         owned_destroy: owned.1,
@@ -1872,6 +1950,8 @@ mod tests {
                         callback: None,
                         buffers: Vec::new(),
                         strings: Default::default(),
+                        string_lists: Default::default(),
+                        loader: None,
                         handle_borrows: Default::default(),
                         pass_null: Default::default(),
                         owned_buffer: None,
@@ -1919,6 +1999,8 @@ mod tests {
                         callback: None,
                         buffers: Vec::new(),
                         strings: Default::default(),
+                        string_lists: Default::default(),
+                        loader: None,
                         handle_borrows: Default::default(),
                         pass_null: Default::default(),
                         owned_buffer: None,
