@@ -380,7 +380,7 @@ pub fn render_type_default_expr_in_workspace(
         LoweredType::Builtin(LoweredBuiltinType::Bool) => Ok("false".to_string()),
         LoweredType::Builtin(LoweredBuiltinType::Char(_)) => Ok("'\\0'".to_string()),
         LoweredType::Builtin(LoweredBuiltinType::Str) => {
-            Ok("rt_model::FolStr::new(\"\")".to_string())
+            Ok("rt_model::FolStr::from_static(\"\")".to_string())
         }
         LoweredType::Builtin(LoweredBuiltinType::Never) => Err(BackendError::new(
             BackendErrorKind::Unsupported,
@@ -492,7 +492,12 @@ fn render_uninit_routine_expr(
         (Some(ret), Some(err)) => format!(
             " -> rt::FolRecover<{}, {}>",
             crate::types::render_rust_type_in_workspace(workspace, type_table, ret)?,
-            crate::types::render_rust_type_in_workspace(workspace, type_table, err)?
+            crate::types::render_recover_error_type(
+                workspace,
+                type_table,
+                err,
+                fol_types::TargetExecution::Hosted,
+            )?
         ),
         (Some(ret), None) => format!(
             " -> {}",
@@ -510,15 +515,51 @@ fn render_uninit_routine_expr(
     ))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LastUseMoveKind {
+    DirectMove,
+    MemTake,
+}
+
 pub fn render_local_list(
     type_table: &LoweredTypeTable,
     package_identity: &PackageIdentity,
     routine: &LoweredRoutine,
     locals: &[fol_lower::LoweredLocalId],
 ) -> BackendResult<String> {
+    render_local_list_with_moves(
+        None,
+        type_table,
+        package_identity,
+        routine,
+        locals,
+        None,
+        fol_types::TargetExecution::Hosted,
+    )
+}
+
+pub(crate) fn render_local_list_with_moves(
+    workspace: Option<&LoweredWorkspace>,
+    type_table: &LoweredTypeTable,
+    package_identity: &PackageIdentity,
+    routine: &LoweredRoutine,
+    locals: &[fol_lower::LoweredLocalId],
+    move_hints: Option<&std::collections::BTreeMap<fol_lower::LoweredLocalId, LastUseMoveKind>>,
+    execution: fol_types::TargetExecution,
+) -> BackendResult<String> {
     locals
         .iter()
-        .map(|local| render_transfer_expr(type_table, package_identity, routine, *local))
+        .map(|local| {
+            render_transfer_expr_with_moves(
+                workspace,
+                type_table,
+                package_identity,
+                routine,
+                *local,
+                move_hints,
+                execution,
+            )
+        })
         .collect::<BackendResult<Vec<_>>>()
         .map(|items| items.join(", "))
 }
@@ -579,18 +620,36 @@ pub(crate) fn render_result_assignment(
     }
 }
 
-pub fn render_transfer_expr(
+#[cfg(test)]
+pub(crate) fn render_transfer_expr(
     type_table: &LoweredTypeTable,
     package_identity: &PackageIdentity,
     routine: &LoweredRoutine,
     local_id: fol_lower::LoweredLocalId,
 ) -> BackendResult<String> {
+    render_transfer_expr_with_moves(
+        None,
+        type_table,
+        package_identity,
+        routine,
+        local_id,
+        None,
+        fol_types::TargetExecution::Hosted,
+    )
+}
+
+pub(crate) fn render_transfer_expr_with_moves(
+    workspace: Option<&LoweredWorkspace>,
+    type_table: &LoweredTypeTable,
+    package_identity: &PackageIdentity,
+    routine: &LoweredRoutine,
+    local_id: fol_lower::LoweredLocalId,
+    move_hints: Option<&std::collections::BTreeMap<fol_lower::LoweredLocalId, LastUseMoveKind>>,
+    execution: fol_types::TargetExecution,
+) -> BackendResult<String> {
     let name = render_local_name(package_identity, routine, local_id)?;
-    let local_type = routine
-        .locals
-        .get(local_id)
-        .and_then(|local| local.type_id)
-        .and_then(|type_id| type_table.get(type_id));
+    let type_id = routine.locals.get(local_id).and_then(|local| local.type_id);
+    let local_type = type_id.and_then(|type_id| type_table.get(type_id));
     if let Some(LoweredType::Borrowed { mutable, .. }) = local_type {
         if is_optional_borrow_slot(type_table, routine, local_id) {
             return render_borrow_or_local_name(type_table, package_identity, routine, local_id);
@@ -601,21 +660,27 @@ pub fn render_transfer_expr(
             name
         });
     }
-    let moves = routine
-        .locals
-        .get(local_id)
-        .and_then(|local| local.type_id)
-        .is_some_and(|type_id| type_table.moves_on_transfer(type_id));
-    // Same reason `LoadLocal` takes rather than moves: generated control flow
-    // is a Rust dispatch loop, so a bare move out of a named slot is a move
-    // "in the previous iteration" as far as rustc can prove, even where FOL
-    // has proven the block runs once. The sentinel keeps the slot initialized;
-    // typecheck remains the authority that forbids reading a moved slot.
+    let moves = type_id.is_some_and(|type_id| type_table.moves_on_transfer(type_id));
+    let is_copy =
+        type_id.is_some_and(|type_id| crate::types::type_is_copy(workspace, type_table, type_id));
+    let mem = match execution {
+        fol_types::TargetExecution::Hosted => "std::mem",
+        fol_types::TargetExecution::Freestanding | fol_types::TargetExecution::BrowserWasm => {
+            "core::mem"
+        }
+    };
     Ok(
         if matches!(local_type, Some(LoweredType::ForeignHandle { .. })) {
             format!("core::mem::take(&mut {name})")
         } else if moves {
-            format!("std::mem::take(&mut {name})")
+            format!("{mem}::take(&mut {name})")
+        } else if is_copy {
+            name
+        } else if let Some(kind) = move_hints.and_then(|hints| hints.get(&local_id).copied()) {
+            match kind {
+                LastUseMoveKind::DirectMove => name,
+                LastUseMoveKind::MemTake => format!("{mem}::take(&mut {name})"),
+            }
         } else {
             format!("{name}.clone()")
         },
@@ -684,7 +749,7 @@ pub fn render_operand(operand: &LoweredOperand) -> BackendResult<String> {
         LoweredOperand::Float(bits) => Ok(format!("f64::from_bits({bits}) as _")),
         LoweredOperand::Bool(value) => Ok(value.to_string()),
         LoweredOperand::Char(value) => Ok(format!("{value:?}")),
-        LoweredOperand::Str(value) => Ok(format!("rt_model::FolStr::from({value:?})")),
+        LoweredOperand::Str(value) => Ok(format!("rt_model::FolStr::from_static({value:?})")),
         LoweredOperand::Nil => Ok("rt::FolOption::nil()".to_string()),
     }
 }

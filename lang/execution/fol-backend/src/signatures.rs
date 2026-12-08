@@ -4,7 +4,7 @@ use crate::{
         render_mutex_guard_name, validate_global_storage_type,
     },
     mangle_global_name, mangle_local_name, mangle_routine_name, render_rust_type_in_workspace,
-    render_terminator_in_workspace, BackendError, BackendErrorKind, BackendResult,
+    BackendError, BackendErrorKind, BackendResult,
 };
 use fol_lower::{
     LoweredGlobal, LoweredRoutine, LoweredRoutineType, LoweredTerminator, LoweredType,
@@ -285,6 +285,22 @@ pub fn render_routine_signature(
     routine: &LoweredRoutine,
     type_table: &LoweredTypeTable,
 ) -> BackendResult<String> {
+    render_routine_signature_for_execution(
+        workspace,
+        package_identity,
+        routine,
+        type_table,
+        TargetExecution::Hosted,
+    )
+}
+
+fn render_routine_signature_for_execution(
+    workspace: &LoweredWorkspace,
+    package_identity: &PackageIdentity,
+    routine: &LoweredRoutine,
+    type_table: &LoweredTypeTable,
+    execution: TargetExecution,
+) -> BackendResult<String> {
     let signature = routine_signature(type_table, routine.signature)?;
 
     let mut params = Vec::new();
@@ -337,7 +353,7 @@ pub fn render_routine_signature(
     }
     param_types.extend(signature.params.iter().copied());
 
-    let mut return_type = render_routine_return_type(workspace, signature, type_table)?;
+    let mut return_type = render_routine_return_type(workspace, signature, type_table, execution)?;
     let return_has_direct_borrow = signature
         .return_type
         .is_some_and(|id| type_contains_direct_borrow(type_table, id))
@@ -428,24 +444,13 @@ pub(crate) fn render_routine_definition_for_execution(
     type_table: &LoweredTypeTable,
     execution: TargetExecution,
 ) -> BackendResult<String> {
-    let header = render_routine_signature(workspace, package_identity, routine, type_table)?;
-    let local_decls = routine
-        .locals
-        .iter_with_ids()
-        .filter(|(local_id, _)| !routine.params.contains(local_id))
-        .map(|(local_id, local)| {
-            render_local_declaration(
-                workspace,
-                package_identity,
-                routine,
-                local_id,
-                local,
-                type_table,
-                execution,
-            )
-        })
-        .collect::<BackendResult<Vec<_>>>()?
-        .join("\n");
+    let header = render_routine_signature_for_execution(
+        workspace,
+        package_identity,
+        routine,
+        type_table,
+        execution,
+    )?;
     let mutex_guard_decls = routine
         .mutex_params
         .iter()
@@ -490,6 +495,36 @@ pub(crate) fn render_routine_definition_for_execution(
             )
         })
         .collect::<Vec<_>>()
+        .join("\n");
+
+    let extra_top_decls = [mutex_guard_decls.clone(), walk_decls.clone()];
+    if let Some(structured_body) = crate::structurer::try_render_structured_routine(
+        workspace,
+        package_identity,
+        routine,
+        type_table,
+        execution,
+        &extra_top_decls,
+    )? {
+        return Ok(format!("{header} {{\n{structured_body}}}\n"));
+    }
+
+    let local_decls = routine
+        .locals
+        .iter_with_ids()
+        .filter(|(local_id, _)| !routine.params.contains(local_id))
+        .map(|(local_id, local)| {
+            render_local_declaration(
+                workspace,
+                package_identity,
+                routine,
+                local_id,
+                local,
+                type_table,
+                execution,
+            )
+        })
+        .collect::<BackendResult<Vec<_>>>()?
         .join("\n");
     let local_section = [local_decls, mutex_guard_decls, walk_decls]
         .into_iter()
@@ -647,6 +682,29 @@ fn render_local_declaration(
     type_table: &LoweredTypeTable,
     execution: TargetExecution,
 ) -> BackendResult<String> {
+    render_local_declaration_with_indent(
+        workspace,
+        package_identity,
+        routine,
+        local_id,
+        local,
+        type_table,
+        execution,
+        "    ",
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_local_declaration_with_indent(
+    workspace: &LoweredWorkspace,
+    package_identity: &PackageIdentity,
+    routine: &LoweredRoutine,
+    local_id: fol_lower::LoweredLocalId,
+    local: &fol_lower::LoweredLocal,
+    type_table: &LoweredTypeTable,
+    execution: TargetExecution,
+    indent: &str,
+) -> BackendResult<String> {
     if execution == TargetExecution::Freestanding {
         if let Some(LoweredType::Routine(signature)) =
             local.type_id.and_then(|id| type_table.get(id))
@@ -662,14 +720,21 @@ fn render_local_declaration(
                 local_id,
                 local.name.as_deref(),
             );
-            return Ok(format!("    let mut {name}: {ty} = Default::default();"));
+            return Ok(format!(
+                "{indent}let mut {name}: {ty} = Default::default();"
+            ));
         }
     }
     let mut rendered_type = match (local.type_id, routine.recoverable_error_type(local_id)) {
         (Some(type_id), Some(error_type)) => format!(
             "rt::FolRecover<{}, {}>",
             render_rust_type_in_workspace(Some(workspace), type_table, type_id)?,
-            render_rust_type_in_workspace(Some(workspace), type_table, error_type)?,
+            crate::types::render_recover_error_type(
+                Some(workspace),
+                type_table,
+                error_type,
+                execution,
+            )?,
         ),
         (Some(type_id), None) => {
             render_rust_type_in_workspace(Some(workspace), type_table, type_id)?
@@ -691,10 +756,10 @@ fn render_local_declaration(
             );
             if crate::instructions::is_optional_borrow_slot(type_table, routine, local_id) {
                 return Ok(format!(
-                    "    let mut {name}: Option<{rendered_type}> = None;"
+                    "{indent}let mut {name}: Option<{rendered_type}> = None;"
                 ));
             }
-            return Ok(format!("    let mut {name}: {rendered_type};"));
+            return Ok(format!("{indent}let mut {name}: {rendered_type};"));
         }
         // A slot that reaches a routine value has no `Default` to fall back on
         // (`Rc<dyn Fn>` implements none), so it is built from its type's own
@@ -733,7 +798,7 @@ fn render_local_declaration(
         _ => "Default::default()".to_string(),
     };
     Ok(format!(
-        "    let mut {}: {} = {};",
+        "{indent}let mut {}: {} = {};",
         mangle_local_name(
             package_identity,
             routine.id,
@@ -809,12 +874,13 @@ fn render_block_body(
     })?;
     let rendered_terminator = format!(
         "{indentation}{}",
-        render_terminator_in_workspace(
+        crate::control::render_terminator_for_execution(
             Some(workspace),
             package_identity,
             type_table,
             routine,
             terminator,
+            execution,
         )?
     );
     Ok(if instructions.is_empty() {
@@ -828,6 +894,7 @@ fn render_routine_return_type(
     workspace: &LoweredWorkspace,
     signature: &LoweredRoutineType,
     type_table: &LoweredTypeTable,
+    execution: TargetExecution,
 ) -> BackendResult<String> {
     let success_type = match signature.return_type {
         Some(return_type) => {
@@ -839,7 +906,12 @@ fn render_routine_return_type(
         Some(error_type) => format!(
             " -> rt::FolRecover<{}, {}>",
             success_type,
-            render_rust_type_in_workspace(Some(workspace), type_table, error_type)?
+            crate::types::render_recover_error_type(
+                Some(workspace),
+                type_table,
+                error_type,
+                execution,
+            )?
         ),
         None if signature.return_type.is_some() => format!(" -> {success_type}"),
         None => String::new(),

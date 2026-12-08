@@ -10,10 +10,11 @@ use fol_types::TargetExecution;
 
 use super::helpers::{
     is_optional_borrow_slot, render_borrow_or_local_name, render_global_load, render_global_path,
-    render_local_list, render_local_name, render_mutex_guard_name, render_namespace_module_path,
-    render_native_intrinsic_expression, render_operand, render_result_assignment,
-    render_routine_path, render_transfer_expr, render_type_path, rendered_result_local,
-    resolve_global_decl, resolve_routine_decl, resolve_type_decl, validate_global_storage_type,
+    render_local_list, render_local_list_with_moves, render_local_name, render_mutex_guard_name,
+    render_namespace_module_path, render_native_intrinsic_expression, render_operand,
+    render_result_assignment, render_routine_path, render_transfer_expr_with_moves,
+    render_type_path, rendered_result_local, resolve_global_decl, resolve_routine_decl,
+    resolve_type_decl, validate_global_storage_type, LastUseMoveKind,
 };
 use super::portable_callback as portable;
 
@@ -130,6 +131,7 @@ fn mutable_storage_reference(
 /// comparison or cast on `&T`, so a borrowed slot is peeled down to the value
 /// it points at.
 fn render_operator_operand(
+    workspace: Option<&LoweredWorkspace>,
     type_table: &LoweredTypeTable,
     package_identity: &PackageIdentity,
     routine: &LoweredRoutine,
@@ -145,17 +147,23 @@ fn render_operator_operand(
     }
     if depth == 0 {
         Ok(name)
+    } else if type_id.is_some_and(|id| crate::types::type_is_copy(workspace, type_table, id)) {
+        Ok(format!("({}{name})", "*".repeat(depth)))
     } else {
         Ok(format!("({}{name}).clone()", "*".repeat(depth)))
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn render_call_arguments(
+    workspace: Option<&LoweredWorkspace>,
     type_table: &LoweredTypeTable,
     package_identity: &PackageIdentity,
     caller: &LoweredRoutine,
     callee: &LoweredRoutine,
     args: &[fol_lower::LoweredLocalId],
+    move_hints: Option<&std::collections::BTreeMap<LoweredLocalId, LastUseMoveKind>>,
+    execution: TargetExecution,
 ) -> BackendResult<String> {
     args.iter()
         .enumerate()
@@ -166,12 +174,27 @@ fn render_call_arguments(
                 if caller.mutex_params.contains(local_id) {
                     Ok(format!("{name}.clone()"))
                 } else {
-                    let value =
-                        render_transfer_expr(type_table, package_identity, caller, *local_id)?;
+                    let value = render_transfer_expr_with_moves(
+                        workspace,
+                        type_table,
+                        package_identity,
+                        caller,
+                        *local_id,
+                        move_hints,
+                        execution,
+                    )?;
                     Ok(format!("rt::FolMutex::from_value({value})"))
                 }
             } else {
-                render_transfer_expr(type_table, package_identity, caller, *local_id)
+                render_transfer_expr_with_moves(
+                    workspace,
+                    type_table,
+                    package_identity,
+                    caller,
+                    *local_id,
+                    move_hints,
+                    execution,
+                )
             }
         })
         .collect::<BackendResult<Vec<_>>>()
@@ -328,25 +351,19 @@ fn render_place_reference(
                 let (elem_type, indexed_ref) = match type_table.get(container_ty) {
                     Some(LoweredType::Vector { element_type }) => {
                         let helper = if mutable {
-                            "rt::index_vec_mut"
+                            "rt::vec_get_mut"
                         } else {
-                            "rt::index_vec_ref"
+                            "rt::vec_get_ref"
                         };
-                        (
-                            *element_type,
-                            format!("rt::require({helper}({cur_ref}, {index_name}.clone()))"),
-                        )
+                        (*element_type, format!("{helper}({cur_ref}, {index_name})"))
                     }
                     Some(LoweredType::Array { element_type, .. }) => {
                         let helper = if mutable {
-                            "rt::index_array_mut"
+                            "rt::arr_get_mut"
                         } else {
-                            "rt::index_array_ref"
+                            "rt::arr_get_ref"
                         };
-                        (
-                            *element_type,
-                            format!("rt::require({helper}({cur_ref}, {index_name}.clone()))"),
-                        )
+                        (*element_type, format!("{helper}({cur_ref}, {index_name})"))
                     }
                     other => {
                         return Err(BackendError::new(
@@ -403,9 +420,40 @@ pub(crate) fn render_core_instruction_for_execution(
     instruction: &LoweredInstr,
     execution: TargetExecution,
 ) -> BackendResult<String> {
+    render_core_instruction_for_execution_with_moves(
+        workspace,
+        package_identity,
+        type_table,
+        routine,
+        instruction,
+        execution,
+        None,
+    )
+}
+
+pub(crate) fn render_core_instruction_for_execution_with_moves(
+    workspace: Option<&LoweredWorkspace>,
+    package_identity: &PackageIdentity,
+    type_table: &LoweredTypeTable,
+    routine: &LoweredRoutine,
+    instruction: &LoweredInstr,
+    execution: TargetExecution,
+    move_hints: Option<&std::collections::BTreeMap<LoweredLocalId, LastUseMoveKind>>,
+) -> BackendResult<String> {
     let mem = match execution {
         TargetExecution::Hosted => "std::mem",
         TargetExecution::Freestanding | TargetExecution::BrowserWasm => "core::mem",
+    };
+    let transfer = |local_id: LoweredLocalId| {
+        render_transfer_expr_with_moves(
+            workspace,
+            type_table,
+            package_identity,
+            routine,
+            local_id,
+            move_hints,
+            execution,
+        )
     };
     match &instruction.kind {
         LoweredInstrKind::ConstraintCall { method, .. } => Err(BackendError::new(
@@ -458,7 +506,7 @@ pub(crate) fn render_core_instruction_for_execution(
                 if source_is_mutex {
                     format!("{source_name}.clone()")
                 } else {
-                    render_transfer_expr(type_table, package_identity, routine, *local)?
+                    transfer(*local)?
                 }
             };
             let result_id = instruction.result.ok_or_else(|| {
@@ -495,7 +543,7 @@ pub(crate) fn render_core_instruction_for_execution(
                     render_local_name(package_identity, routine, *value)?
                 )
             } else {
-                render_transfer_expr(type_table, package_identity, routine, *value)?
+                transfer(*value)?
             };
             if target_is_mut_borrow && !value_is_borrow {
                 let target_ref =
@@ -542,7 +590,7 @@ pub(crate) fn render_core_instruction_for_execution(
             value,
         } => {
             let base_id = *base;
-            let value = render_transfer_expr(type_table, package_identity, routine, *value)?;
+            let value = transfer(*value)?;
             let field = crate::escape_rust_field_ident(field);
             if path.is_empty() {
                 let base =
@@ -585,7 +633,7 @@ pub(crate) fn render_core_instruction_for_execution(
         LoweredInstrKind::StoreGlobal { global, value } => {
             let (global_identity, global_decl) = resolve_global_decl(workspace, *global)?;
             validate_global_storage_type(type_table, global_decl.type_id)?;
-            let value = render_transfer_expr(type_table, package_identity, routine, *value)?;
+            let value = transfer(*value)?;
             if !global_decl.mutable {
                 return Err(BackendError::new(
                     BackendErrorKind::Unsupported,
@@ -616,8 +664,16 @@ pub(crate) fn render_core_instruction_for_execution(
             error_type: None,
         } => {
             let (callee_identity, callee_decl) = resolve_routine_decl(workspace, *callee)?;
-            let rendered_args =
-                render_call_arguments(type_table, package_identity, routine, callee_decl, args)?;
+            let rendered_args = render_call_arguments(
+                workspace,
+                type_table,
+                package_identity,
+                routine,
+                callee_decl,
+                args,
+                move_hints,
+                execution,
+            )?;
             let callee_name = render_routine_path(workspace, callee_identity, callee_decl)?;
             match instruction.result {
                 Some(result_id) => {
@@ -636,8 +692,16 @@ pub(crate) fn render_core_instruction_for_execution(
             error_type: Some(_),
         } => {
             let (callee_identity, callee_decl) = resolve_routine_decl(workspace, *callee)?;
-            let rendered_args =
-                render_call_arguments(type_table, package_identity, routine, callee_decl, args)?;
+            let rendered_args = render_call_arguments(
+                workspace,
+                type_table,
+                package_identity,
+                routine,
+                callee_decl,
+                args,
+                move_hints,
+                execution,
+            )?;
             let callee_name = render_routine_path(workspace, callee_identity, callee_decl)?;
             match instruction.result {
                 Some(result_id) => {
@@ -1425,8 +1489,16 @@ pub(crate) fn render_core_instruction_for_execution(
             detached,
         } => {
             let (callee_identity, callee_decl) = resolve_routine_decl(workspace, *callee)?;
-            let rendered_args =
-                render_call_arguments(type_table, package_identity, routine, callee_decl, args)?;
+            let rendered_args = render_call_arguments(
+                workspace,
+                type_table,
+                package_identity,
+                routine,
+                callee_decl,
+                args,
+                move_hints,
+                execution,
+            )?;
             let callee_name = render_routine_path(workspace, callee_identity, callee_decl)?;
             // A detached task is spawned without a join handle, so it is not
             // joined at scope or process exit (V3_PROC).
@@ -1442,8 +1514,16 @@ pub(crate) fn render_core_instruction_for_execution(
         LoweredInstrKind::AsyncCall { callee, args, .. } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let (callee_identity, callee_decl) = resolve_routine_decl(workspace, *callee)?;
-            let rendered_args =
-                render_call_arguments(type_table, package_identity, routine, callee_decl, args)?;
+            let rendered_args = render_call_arguments(
+                workspace,
+                type_table,
+                package_identity,
+                routine,
+                callee_decl,
+                args,
+                move_hints,
+                execution,
+            )?;
             let callee_name = render_routine_path(workspace, callee_identity, callee_decl)?;
             Ok(format!(
                 "{result} = rt::spawn_eventual(move || {callee_name}({rendered_args}));"
@@ -1477,7 +1557,7 @@ pub(crate) fn render_core_instruction_for_execution(
             // unsent payload wrapped as an error when the receiver has closed.
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let channel = render_local_name(package_identity, routine, *channel)?;
-            let value = render_transfer_expr(type_table, package_identity, routine, *value)?;
+            let value = transfer(*value)?;
             Ok(format!(
                 "{result} = match {channel}.send({value}) {{ Ok(()) => rt::FolError::nil(), Err(__fol_unsent) => rt::FolError::new(__fol_unsent) }};"
             ))
@@ -1525,13 +1605,13 @@ pub(crate) fn render_core_instruction_for_execution(
                 "indexed assignment",
             )?;
             let index_name = render_local_name(package_identity, routine, *index)?;
-            let value = render_transfer_expr(type_table, package_identity, routine, *value)?;
+            let value = transfer(*value)?;
             let call = match type_table.get(container_type) {
                 Some(LoweredType::Array { .. }) => {
-                    format!("rt::store_array({container_ref}, {index_name}.clone(), {value})")
+                    format!("rt::arr_set({container_ref}, {index_name}, {value});")
                 }
                 Some(LoweredType::Vector { .. }) => {
-                    format!("rt::store_vec({container_ref}, {index_name}.clone(), {value})")
+                    format!("rt::vec_set({container_ref}, {index_name}, {value});")
                 }
                 other => {
                     return Err(BackendError::new(
@@ -1542,11 +1622,11 @@ pub(crate) fn render_core_instruction_for_execution(
                     ))
                 }
             };
-            Ok(format!("rt::require({call});"))
+            Ok(call)
         }
         LoweredInstrKind::ReadPlace { base, path } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
-            let (_, leaf_ref) = render_place_reference(
+            let (leaf_type, leaf_ref) = render_place_reference(
                 workspace,
                 type_table,
                 package_identity,
@@ -1556,7 +1636,11 @@ pub(crate) fn render_core_instruction_for_execution(
                 false,
                 "place read",
             )?;
-            Ok(format!("{result} = (*({leaf_ref})).clone();"))
+            if crate::types::type_is_copy(workspace, type_table, leaf_type) {
+                Ok(format!("{result} = *({leaf_ref});"))
+            } else {
+                Ok(format!("{result} = (*({leaf_ref})).clone();"))
+            }
         }
         LoweredInstrKind::LengthOfPlace { base, path } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
@@ -1604,9 +1688,33 @@ pub(crate) fn render_core_instruction_for_execution(
                     ),
                 ));
             }
+            match op {
+                ContainerMutateOp::MapGet => {
+                    let result = rendered_result_local(package_identity, routine, instruction)?;
+                    let key_ref = observed_local(type_table, package_identity, routine, args[0])?;
+                    return Ok(format!(
+                        "{result} = rt::get_map({container_ref}, {key_ref});"
+                    ));
+                }
+                ContainerMutateOp::MapRemove => {
+                    let result = rendered_result_local(package_identity, routine, instruction)?;
+                    let key_ref = observed_local(type_table, package_identity, routine, args[0])?;
+                    return Ok(format!(
+                        "{result} = rt::remove_map({container_ref}, {key_ref});"
+                    ));
+                }
+                ContainerMutateOp::MapContains => {
+                    let result = rendered_result_local(package_identity, routine, instruction)?;
+                    let key_ref = observed_local(type_table, package_identity, routine, args[0])?;
+                    return Ok(format!(
+                        "{result} = rt::contains_map({container_ref}, {key_ref});"
+                    ));
+                }
+                _ => {}
+            }
             let rendered = args
                 .iter()
-                .map(|arg| render_transfer_expr(type_table, package_identity, routine, *arg))
+                .map(|arg| transfer(*arg))
                 .collect::<BackendResult<Vec<_>>>()?;
             match op {
                 ContainerMutateOp::VecPush => {
@@ -1687,7 +1795,7 @@ pub(crate) fn render_core_instruction_for_execution(
         }
         LoweredInstrKind::StoreMutexValue { mutex, value } => {
             let guard = render_mutex_guard_name(*mutex);
-            let value = render_transfer_expr(type_table, package_identity, routine, *value)?;
+            let value = transfer(*value)?;
             Ok(format!(
                 "**{guard}.as_mut().expect(\"mutex assignment requires .lock()\") = {value};"
             ))
@@ -1786,7 +1894,18 @@ pub(crate) fn render_core_instruction_for_execution(
                         "field load missing result local",
                     )
                 })?;
-                let expr = format!("{base}.{field}.clone()");
+                let result_is_copy = routine
+                    .locals
+                    .get(result_id)
+                    .and_then(|local| local.type_id)
+                    .is_some_and(|type_id| {
+                        crate::types::type_is_copy(workspace, type_table, type_id)
+                    });
+                let expr = if result_is_copy {
+                    format!("{base}.{field}")
+                } else {
+                    format!("{base}.{field}.clone()")
+                };
                 Ok(render_result_assignment(
                     type_table, routine, result_id, &result, &expr,
                 ))
@@ -1837,7 +1956,9 @@ pub(crate) fn render_core_instruction_for_execution(
                 // already replaced a templated copy's generic locals, so this
                 // reads the concrete type.
                 let spelling = type_table.render_type(peeled);
-                Ok(format!("{result} = rt_model::FolStr::from({spelling:?});"))
+                Ok(format!(
+                    "{result} = rt_model::FolStr::from_static({spelling:?});"
+                ))
             } else {
                 Ok(format!("{result} = {mem}::size_of_val({observed}) as i64;"))
             }
@@ -1879,9 +2000,7 @@ pub(crate) fn render_core_instruction_for_execution(
                     }
                     let values = args
                         .iter()
-                        .map(|value| {
-                            render_transfer_expr(type_table, package_identity, routine, *value)
-                        })
+                        .map(|value| transfer(*value))
                         .collect::<BackendResult<Vec<_>>>()?;
                     format!(
                         "crate::browser::{}({})",
@@ -1908,8 +2027,7 @@ pub(crate) fn render_core_instruction_for_execution(
                             "board operations require a board image",
                         ));
                     }
-                    let value =
-                        render_transfer_expr(type_table, package_identity, routine, *value)?;
+                    let value = transfer(*value)?;
                     format!("crate::board::uart_try_write({value})")
                 }
                 (name, args) if fol_intrinsics::is_rv64_user_device(entry) => {
@@ -1921,9 +2039,7 @@ pub(crate) fn render_core_instruction_for_execution(
                     }
                     let values = args
                         .iter()
-                        .map(|value| {
-                            render_transfer_expr(type_table, package_identity, routine, *value)
-                        })
+                        .map(|value| transfer(*value))
                         .collect::<BackendResult<Vec<_>>>()?;
                     format!(
                         "crate::board::user::fol_{}({})",
@@ -1936,8 +2052,7 @@ pub(crate) fn render_core_instruction_for_execution(
                 // it writes into, so no runtime function could know it.
                 ("widen", [value]) => {
                     let width = result_int_width(type_table, routine, instruction)?;
-                    let value =
-                        render_transfer_expr(type_table, package_identity, routine, *value)?;
+                    let value = transfer(*value)?;
                     format!("({value} as {})", width.rust_primitive())
                 }
                 // `try_from` is the checked conversion. The reported error
@@ -1945,8 +2060,7 @@ pub(crate) fn render_core_instruction_for_execution(
                 // one it was rather than only that something failed.
                 ("narrow", [value]) => {
                     let width = result_int_width(type_table, routine, instruction)?;
-                    let value =
-                        render_transfer_expr(type_table, package_identity, routine, *value)?;
+                    let value = transfer(*value)?;
                     format!(
                         "{{ let __fol_narrowed = {value}; match <{target}>::try_from(__fol_narrowed) {{ Ok(fitted) => rt::FolRecover::Ok(fitted), Err(_) => rt::FolRecover::Err(__fol_narrowed as rt::FolInt) }} }}",
                         target = width.rust_primitive()
@@ -2065,8 +2179,7 @@ pub(crate) fn render_core_instruction_for_execution(
                 | ("read_file", [value])
                 | ("arg_at", [value])
                 | ("write_err", [value]) => {
-                    let value =
-                        render_transfer_expr(type_table, package_identity, routine, *value)?;
+                    let value = transfer(*value)?;
                     format!("rt::{}({value})", entry.name)
                 }
                 ("arg_count", []) => "rt::arg_count()".to_string(),
@@ -2085,15 +2198,12 @@ pub(crate) fn render_core_instruction_for_execution(
                 // the message is a `str`, which does not exist below `memo`,
                 // so the bare form has to stay callable at `core`.
                 ("assert", [condition]) => {
-                    let condition =
-                        render_transfer_expr(type_table, package_identity, routine, *condition)?;
+                    let condition = transfer(*condition)?;
                     format!("rt::assert_that({condition})")
                 }
                 ("assert", [condition, message]) => {
-                    let condition =
-                        render_transfer_expr(type_table, package_identity, routine, *condition)?;
-                    let message =
-                        render_transfer_expr(type_table, package_identity, routine, *message)?;
+                    let condition = transfer(*condition)?;
+                    let message = transfer(*message)?;
                     format!("rt::assert_message({condition}, {message})")
                 }
                 ("backtrace", []) => "rt::backtrace()".to_string(),
@@ -2170,9 +2280,8 @@ pub(crate) fn render_core_instruction_for_execution(
                 | ("file_read", [path, contents])
                 | ("file_write", [path, contents])
                 | ("float_to_str", [path, contents]) => {
-                    let first = render_transfer_expr(type_table, package_identity, routine, *path)?;
-                    let second =
-                        render_transfer_expr(type_table, package_identity, routine, *contents)?;
+                    let first = transfer(*path)?;
+                    let second = transfer(*contents)?;
                     format!("rt::{}({first}, {second})", entry.name)
                 }
                 ("str_replace", [text, from, to])
@@ -2185,30 +2294,26 @@ pub(crate) fn render_core_instruction_for_execution(
                 | ("file_lock", [text, from, to])
                 | ("child_spawn_io", [text, from, to])
                 | ("run_input", [text, from, to]) => {
-                    let text = render_transfer_expr(type_table, package_identity, routine, *text)?;
-                    let from = render_transfer_expr(type_table, package_identity, routine, *from)?;
-                    let to = render_transfer_expr(type_table, package_identity, routine, *to)?;
+                    let text = transfer(*text)?;
+                    let from = transfer(*from)?;
+                    let to = transfer(*to)?;
                     format!("rt::{}({text}, {from}, {to})", entry.name)
                 }
                 ("str_sub", [text, start, count]) => {
                     let text = observed_local(type_table, package_identity, routine, *text)?;
-                    let start =
-                        render_transfer_expr(type_table, package_identity, routine, *start)?;
-                    let count =
-                        render_transfer_expr(type_table, package_identity, routine, *count)?;
+                    let start = transfer(*start)?;
+                    let count = transfer(*count)?;
                     format!("rt::str_sub({text}, {start}, {count})")
                 }
                 ("str_find_from", [text, needle, start]) => {
                     let text = observed_local(type_table, package_identity, routine, *text)?;
                     let needle = observed_local(type_table, package_identity, routine, *needle)?;
-                    let start =
-                        render_transfer_expr(type_table, package_identity, routine, *start)?;
+                    let start = transfer(*start)?;
                     format!("rt::str_find_from({text}, {needle}, {start})")
                 }
                 ("str_byte", [text, index]) => {
                     let text = observed_local(type_table, package_identity, routine, *text)?;
-                    let index =
-                        render_transfer_expr(type_table, package_identity, routine, *index)?;
+                    let index = transfer(*index)?;
                     format!("rt::str_byte({text}, {index})")
                 }
                 ("read_key" | "now_ms" | "term_cols" | "term_rows", []) => {
@@ -2217,9 +2322,7 @@ pub(crate) fn render_core_instruction_for_execution(
                 (name, args) if matches!(entry.id.index(), 266..=352 | 361..=363) => {
                     let values = args
                         .iter()
-                        .map(|value| {
-                            render_transfer_expr(type_table, package_identity, routine, *value)
-                        })
+                        .map(|value| transfer(*value))
                         .collect::<BackendResult<Vec<_>>>()?;
                     format!("rt::{name}({})", values.join(", "))
                 }
@@ -2252,17 +2355,28 @@ pub(crate) fn render_core_instruction_for_execution(
         }
         LoweredInstrKind::ExtractRecoverableError { operand } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
-            let operand = render_local_name(package_identity, routine, *operand)?;
+            let operand_name = render_local_name(package_identity, routine, *operand)?;
+            let boxed = routine
+                .recoverable_error_type(*operand)
+                .or_else(|| {
+                    instruction
+                        .result
+                        .and_then(|id| routine.locals.get(id))
+                        .and_then(|local| local.type_id)
+                })
+                .is_some_and(|err_ty| {
+                    crate::types::should_box_recover_error(workspace, type_table, err_ty, execution)
+                });
+            let deref = if boxed { "*" } else { "" };
             Ok(format!(
-                "{result} = {mem}::take(&mut {operand}).into_error().expect(\"extract of recoverable error failed: result contains a value\");"
+                "{result} = {deref}{mem}::take(&mut {operand_name}).into_error().expect(\"extract of recoverable error failed: result contains a value\");"
             ))
         }
         LoweredInstrKind::ConstructOptional { value, .. } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let expression = match value {
                 Some(value) => {
-                    let value =
-                        render_transfer_expr(type_table, package_identity, routine, *value)?;
+                    let value = transfer(*value)?;
                     format!("rt::FolOption::some({value})")
                 }
                 None => "rt::FolOption::nil()".to_string(),
@@ -2378,7 +2492,7 @@ pub(crate) fn render_core_instruction_for_execution(
             type_id,
         } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
-            let value = render_transfer_expr(type_table, package_identity, routine, *value)?;
+            let value = transfer(*value)?;
             let sync = matches!(
                 type_table.get(*type_id),
                 Some(LoweredType::Pointer { sync: true, .. })
@@ -2461,7 +2575,7 @@ pub(crate) fn render_core_instruction_for_execution(
         }
         LoweredInstrKind::StoreDeref { pointer, value } => {
             let pointer = render_local_name(package_identity, routine, *pointer)?;
-            let value = render_transfer_expr(type_table, package_identity, routine, *value)?;
+            let value = transfer(*value)?;
             Ok(format!("*{pointer} = {value};"))
         }
         LoweredInstrKind::GiveBackBorrow { borrow } => {
@@ -2476,8 +2590,7 @@ pub(crate) fn render_core_instruction_for_execution(
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let expression = match value {
                 Some(value) => {
-                    let value =
-                        render_transfer_expr(type_table, package_identity, routine, *value)?;
+                    let value = transfer(*value)?;
                     format!("rt::FolError::new({value})")
                 }
                 // `nil` error shell: no stored error (the success state).
@@ -2509,6 +2622,8 @@ pub(crate) fn render_core_instruction_for_execution(
                 } else {
                     operand_name
                 }
+            } else if crate::types::type_is_copy(workspace, type_table, type_id) {
+                operand_name
             } else {
                 format!("{operand_name}.clone()")
             };
@@ -2532,7 +2647,15 @@ pub(crate) fn render_core_instruction_for_execution(
         }
         LoweredInstrKind::ConstructLinear { kind, elements, .. } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
-            let elements = render_local_list(type_table, package_identity, routine, elements)?;
+            let elements = render_local_list_with_moves(
+                workspace,
+                type_table,
+                package_identity,
+                routine,
+                elements,
+                move_hints,
+                execution,
+            )?;
             let expression = match kind {
                 LoweredLinearKind::Array => format!("[{elements}]"),
                 LoweredLinearKind::Vector => {
@@ -2546,7 +2669,15 @@ pub(crate) fn render_core_instruction_for_execution(
         }
         LoweredInstrKind::ConstructSet { members, .. } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
-            let members = render_local_list(type_table, package_identity, routine, members)?;
+            let members = render_local_list_with_moves(
+                workspace,
+                type_table,
+                package_identity,
+                routine,
+                members,
+                move_hints,
+                execution,
+            )?;
             Ok(format!(
                 "{result} = rt_model::FolSet::from_items(vec![{members}]);"
             ))
@@ -2555,13 +2686,7 @@ pub(crate) fn render_core_instruction_for_execution(
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let entries = entries
                 .iter()
-                .map(|(key, value)| {
-                    Ok(format!(
-                        "({}, {})",
-                        render_transfer_expr(type_table, package_identity, routine, *key)?,
-                        render_transfer_expr(type_table, package_identity, routine, *value)?
-                    ))
-                })
+                .map(|(key, value)| Ok(format!("({}, {})", transfer(*key)?, transfer(*value)?)))
                 .collect::<BackendResult<Vec<_>>>()?
                 .join(", ");
             Ok(format!(
@@ -2575,9 +2700,7 @@ pub(crate) fn render_core_instruction_for_execution(
                 .map(|tuple| {
                     let values = tuple
                         .iter()
-                        .map(|value| {
-                            render_transfer_expr(type_table, package_identity, routine, *value)
-                        })
+                        .map(|value| transfer(*value))
                         .collect::<BackendResult<Vec<_>>>()?;
                     Ok(match values.as_slice() {
                         [single] => single.clone(),
@@ -2618,7 +2741,7 @@ pub(crate) fn render_core_instruction_for_execution(
             )?;
             let values = values
                 .iter()
-                .map(|value| render_transfer_expr(type_table, package_identity, routine, *value))
+                .map(|value| transfer(*value))
                 .collect::<BackendResult<Vec<_>>>()?;
             let tuple = match values.as_slice() {
                 [single] => single.clone(),
@@ -2646,7 +2769,7 @@ pub(crate) fn render_core_instruction_for_execution(
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let bound = args
                 .iter()
-                .map(|arg| render_transfer_expr(type_table, package_identity, routine, *arg))
+                .map(|arg| transfer(*arg))
                 .collect::<BackendResult<Vec<_>>>()?;
             let arity = bound.len() + free_mask.count_ones() as usize;
             let relation = match relation {
@@ -2735,16 +2858,29 @@ pub(crate) fn render_core_instruction_for_execution(
             };
             let (runtime_type, container_ref) =
                 observed_storage_reference(type_table, type_id, &container_name);
+            let elem_is_copy = crate::types::type_is_copy(workspace, type_table, result_type);
             let expression = match type_table.get(runtime_type) {
-                Some(LoweredType::Array { .. }) => format!(
-                    "rt::require(rt::index_array({container_ref}, {index_name}.clone())).clone()"
-                ),
-                Some(LoweredType::Vector { .. }) => format!(
-                    "rt::require(rt::index_vec({container_ref}, {index_name}.clone())).clone()"
-                ),
-                Some(LoweredType::Sequence { .. }) => format!(
-                    "rt::require(rt::index_seq({container_ref}, {index_name}.clone())).clone()"
-                ),
+                Some(LoweredType::Array { .. }) => {
+                    if elem_is_copy {
+                        format!("*rt::arr_get_ref({container_ref}, {index_name})")
+                    } else {
+                        format!("rt::arr_get_ref({container_ref}, {index_name}).clone()")
+                    }
+                }
+                Some(LoweredType::Vector { .. }) => {
+                    if elem_is_copy {
+                        format!("*rt::vec_get_ref({container_ref}, {index_name})")
+                    } else {
+                        format!("rt::vec_get_ref({container_ref}, {index_name}).clone()")
+                    }
+                }
+                Some(LoweredType::Sequence { .. }) => {
+                    if elem_is_copy {
+                        format!("*rt::seq_get_ref({container_ref}, {index_name})")
+                    } else {
+                        format!("rt::seq_get_ref({container_ref}, {index_name}).clone()")
+                    }
+                }
                 Some(LoweredType::Set { .. }) => format!(
                     "rt::require(rt::index_set({container_ref}, {index_name}.clone())).clone()"
                 ),
@@ -2849,7 +2985,7 @@ pub(crate) fn render_core_instruction_for_execution(
                     Ok(format!(
                         "{}: {}",
                         crate::escape_rust_field_ident(field),
-                        render_transfer_expr(type_table, package_identity, routine, *local)?
+                        transfer(*local)?
                     ))
                 })
                 .collect::<BackendResult<Vec<_>>>()?
@@ -2887,10 +3023,7 @@ pub(crate) fn render_core_instruction_for_execution(
             let type_name = render_type_path(workspace, type_identity, type_decl)?;
             let variant = crate::escape_rust_field_ident(variant);
             let expression = match payload {
-                Some(payload) => format!(
-                    "{type_name}::{variant}({})",
-                    render_transfer_expr(type_table, package_identity, routine, *payload)?
-                ),
+                Some(payload) => format!("{type_name}::{variant}({})", transfer(*payload)?),
                 None => format!("{type_name}::{variant}"),
             };
             Ok(format!("{result} = {expression};"))
@@ -2898,8 +3031,10 @@ pub(crate) fn render_core_instruction_for_execution(
         LoweredInstrKind::BinaryOp { op, left, right } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let left_id = *left;
-            let left = render_operator_operand(type_table, package_identity, routine, left_id)?;
-            let right = render_operator_operand(type_table, package_identity, routine, *right)?;
+            let left =
+                render_operator_operand(workspace, type_table, package_identity, routine, left_id)?;
+            let right =
+                render_operator_operand(workspace, type_table, package_identity, routine, *right)?;
             let expression = match op {
                 LoweredBinaryOp::Add => format!("{left} + {right}"),
                 LoweredBinaryOp::Sub => format!("{left} - {right}"),
@@ -2943,7 +3078,13 @@ pub(crate) fn render_core_instruction_for_execution(
         }
         LoweredInstrKind::UnaryOp { op, operand } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
-            let operand = render_operator_operand(type_table, package_identity, routine, *operand)?;
+            let operand = render_operator_operand(
+                workspace,
+                type_table,
+                package_identity,
+                routine,
+                *operand,
+            )?;
             let expression = match op {
                 LoweredUnaryOp::Neg => format!("-{operand}"),
                 LoweredUnaryOp::Not => format!("!{operand}"),
@@ -2955,7 +3096,13 @@ pub(crate) fn render_core_instruction_for_execution(
             target_type,
         } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
-            let operand = render_operator_operand(type_table, package_identity, routine, *operand)?;
+            let operand = render_operator_operand(
+                workspace,
+                type_table,
+                package_identity,
+                routine,
+                *operand,
+            )?;
             let target =
                 crate::types::render_rust_type_in_workspace(workspace, type_table, *target_type)?;
             Ok(format!("{result} = {operand} as {target};"))
@@ -3085,9 +3232,7 @@ pub(crate) fn render_core_instruction_for_execution(
             let callee_name = render_local_name(package_identity, routine, *callee)?;
             let args = args
                 .iter()
-                .map(|local_id| {
-                    render_transfer_expr(type_table, package_identity, routine, *local_id)
-                })
+                .map(|local_id| transfer(*local_id))
                 .collect::<BackendResult<Vec<_>>>()?;
             let call = if execution == TargetExecution::Freestanding {
                 format!("{callee_name}.call({})", portable::tuple(&args))

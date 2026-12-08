@@ -29,6 +29,20 @@ pub(crate) fn cached_runtime_rlib(
     machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
 ) -> BackendResult<PathBuf> {
+    cached_runtime_rlib_with_panic(
+        paths,
+        machine_target,
+        profile,
+        crate::config::BackendPanicStrategy::Unwind,
+    )
+}
+
+pub(crate) fn cached_runtime_rlib_with_panic(
+    paths: &BackendBuildPaths,
+    machine_target: &ResolvedTarget,
+    profile: BackendBuildProfile,
+    panic_strategy: crate::config::BackendPanicStrategy,
+) -> BackendResult<PathBuf> {
     let runtime_source = super::runtime::backend_runtime_source_entry();
     let source_root = runtime_source
         .parent()
@@ -39,11 +53,12 @@ pub(crate) fn cached_runtime_rlib(
                 runtime_source.display()
             ))
         })?;
-    let probe = super::build::configure_runtime_rustc_command(
+    let probe = super::build::configure_runtime_rustc_command_with_panic(
         &runtime_source,
         Path::new("."),
         machine_target,
         profile,
+        panic_strategy,
     )?;
     let key = runtime_cache_key(&source_root, &probe)?;
     let domain = super::runtime::backend_runtime_build_dir(paths, machine_target, profile)?;
@@ -53,7 +68,14 @@ pub(crate) fn cached_runtime_rlib(
         crate::progress::notify(crate::BackendProgressEvent::RuntimeCompiling {
             target: machine_target.rust_target_triple().to_string(),
         });
-        compile_entry(&runtime_source, &domain, &key, machine_target, profile)?;
+        compile_entry(
+            &runtime_source,
+            &domain,
+            &key,
+            machine_target,
+            profile,
+            panic_strategy,
+        )?;
     } else {
         crate::progress::notify(crate::BackendProgressEvent::RuntimeCached {
             target: machine_target.rust_target_triple().to_string(),
@@ -74,6 +96,7 @@ fn compile_entry(
     key: &str,
     machine_target: &ResolvedTarget,
     profile: BackendBuildProfile,
+    panic_strategy: crate::config::BackendPanicStrategy,
 ) -> BackendResult<()> {
     let entry = domain.join(key);
     let nanos = SystemTime::now()
@@ -87,11 +110,12 @@ fn compile_entry(
             staging.display()
         ))
     })?;
-    let mut command = super::build::configure_runtime_rustc_command(
+    let mut command = super::build::configure_runtime_rustc_command_with_panic(
         runtime_source,
         &staging,
         machine_target,
         profile,
+        panic_strategy,
     )?;
     let output = command.output().map_err(|error| {
         let _ = fs::remove_dir_all(&staging);

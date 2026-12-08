@@ -87,6 +87,13 @@ impl BackendBuildProfile {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum BackendPanicStrategy {
+    #[default]
+    Unwind,
+    Abort,
+}
+
 /// A C sanitizer runtime the final link carries.
 ///
 /// The pinned stable rustc has no sanitizer instrumentation (`-Zsanitizer` is
