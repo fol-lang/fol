@@ -101,6 +101,10 @@ path = "test/v4_c_multi_import.rs"
 name = "v4_c_pkg_config"
 path = "test/v4_c_pkg_config.rs"
 
+[[test]]
+name = "v4_c_dynamic"
+path = "test/v4_c_dynamic.rs"
+
 # The ASan/UBSan boundary lane section 16 requires for the M7 pointer and
 # resource slices. Separate from `v4_c_export` because it needs a
 # sanitizer-capable C toolchain and runs each consumer instrumented.

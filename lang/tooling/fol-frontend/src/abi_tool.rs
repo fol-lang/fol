@@ -259,7 +259,13 @@ fn c_type(types: &fol_abi::AbiTypeTable, id: fol_abi::AbiTypeId) -> String {
         .trim_start()
         .to_string(),
         Some(fol_abi::AbiType::CopiedString) => "const char *".to_string(),
-        Some(fol_abi::AbiType::CopiedStringList) => "const char *const *".to_string(),
+        Some(fol_abi::AbiType::CopiedStringList) | Some(fol_abi::AbiType::CStringList { .. }) => {
+            "const char *const *".to_string()
+        }
+        Some(fol_abi::AbiType::RawBytes { mutability }) => match mutability {
+            fol_abi::AbiMutability::Const => "const void *".to_string(),
+            fol_abi::AbiMutability::Mutable => "void *".to_string(),
+        },
         Some(fol_abi::AbiType::Array { element, len }) => {
             format!("{}[{len}]", c_type(types, *element))
         }

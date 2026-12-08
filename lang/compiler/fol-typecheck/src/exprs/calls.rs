@@ -622,6 +622,7 @@ const CONTAINER_TYPED_INTRINSICS: &[&str] = &[
     "fd_poll",
     "fd_read",
     "fd_write",
+    "fd_ioctl",
     "epoll_wait",
     "signalfd_open",
     "signalfd_read",
@@ -855,14 +856,13 @@ fn terminal_intrinsic_signature(
         | "inotify_unwatch" | "process_setpgid" | "kill_pid" | "tty_setpgrp" | "sock_get_opt" => {
             Some((vec![builtins.int, builtins.int], builtins.int))
         }
-        "epoll_open" | "inotify_open" | "process_ppid" | "process_setsid" => {
+        "epoll_open" | "inotify_open" | "process_ppid" | "process_setsid" | "fd_ioctl_rc" => {
             Some((Vec::new(), builtins.int))
         }
         "epoll_ctl" | "mmap_fill_u32" => Some((vec![builtins.int; 4], builtins.int)),
         "timerfd_open" => Some((vec![builtins.bool_], builtins.int)),
-        "timerfd_arm" | "mmap_write_u32" | "fd_chown" | "sock_set_opt" | "sys_setrlimit" => {
-            Some((vec![builtins.int; 3], builtins.int))
-        }
+        "timerfd_arm" | "mmap_write_u32" | "fd_chown" | "sock_set_opt" | "sys_setrlimit"
+        | "fd_ioctl_int" => Some((vec![builtins.int; 3], builtins.int)),
         "unix_connect" | "memfd_create" | "file_chmod" | "file_truncate" | "file_mkfifo" => {
             Some((vec![builtins.str_, builtins.int], builtins.int))
         }
@@ -1089,6 +1089,7 @@ fn type_terminal_intrinsic(
             "fd_poll" => (vec![ints, ints, int_], ints),
             "fd_read" => (vec![int_, int_], bytes),
             "fd_write" => (vec![int_, bytes], int_),
+            "fd_ioctl" => (vec![int_, int_, bytes], bytes),
             "epoll_wait" => (vec![int_, int_, int_], ints),
             "signalfd_open" => (vec![ints], int_),
             "signalfd_read" | "unix_socketpair" | "unix_peer_cred" | "tty_size" | "tty_getattr"

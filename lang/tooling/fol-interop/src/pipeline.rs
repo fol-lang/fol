@@ -33,7 +33,7 @@ use crate::{
     materialization::{
         attach_generated_bindings_into, InteropGeneratedPlan, InteropMaterializationPlanError,
     },
-    source::{scan_complete_header, InteropSourceError},
+    source::{scan_complete_header_with_loaders, InteropSourceError},
     toolchain::{CertifiedCToolchain, InteropToolchainError},
 };
 
@@ -49,7 +49,9 @@ pub(crate) fn native_input_for(
     match kind {
         BuildCImportProviderKind::Object => NativeInput::ObjectPath(provider),
         BuildCImportProviderKind::Static => NativeInput::StaticLibraryPath(provider),
-        BuildCImportProviderKind::Shared => NativeInput::DynamicLibraryPath(provider),
+        BuildCImportProviderKind::Shared | BuildCImportProviderKind::Dynamic => {
+            NativeInput::DynamicLibraryPath(provider)
+        }
     }
 }
 
@@ -58,7 +60,9 @@ fn expected_link_kind(kind: BuildCImportProviderKind) -> RustLinkArtifactKind {
     match kind {
         BuildCImportProviderKind::Object => RustLinkArtifactKind::Object,
         BuildCImportProviderKind::Static => RustLinkArtifactKind::StaticLibrary,
-        BuildCImportProviderKind::Shared => RustLinkArtifactKind::DynamicLibrary,
+        BuildCImportProviderKind::Shared | BuildCImportProviderKind::Dynamic => {
+            RustLinkArtifactKind::DynamicLibrary
+        }
     }
 }
 
@@ -84,9 +88,9 @@ pub fn is_cortex_m_static_import_artifact(artifact: &fol_build::BuildArtifact) -
 pub(crate) fn library_preference(kind: BuildCImportProviderKind) -> LibraryPreference {
     match kind {
         BuildCImportProviderKind::Static => LibraryPreference::StaticOnly,
-        BuildCImportProviderKind::Object | BuildCImportProviderKind::Shared => {
-            LibraryPreference::DynamicOnly
-        }
+        BuildCImportProviderKind::Object
+        | BuildCImportProviderKind::Shared
+        | BuildCImportProviderKind::Dynamic => LibraryPreference::DynamicOnly,
     }
 }
 
@@ -413,6 +417,14 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
         {
             return Err(H7InteropError::CortexMProviderPolicy);
         }
+        if provider_kind == BuildCImportProviderKind::Dynamic
+            && (artifact.fol_model == fol_build::BuildArtifactFolModel::Core
+                || certified_triple.contains("musl"))
+        {
+            return Err(H7InteropError::UnsupportedTarget(format!(
+                "provider_kind = \"dynamic\" requires a hosted dynamically-linked target, not '{certified_triple}'"
+            )));
+        }
         let overlay = c_import.overlay.clone();
         let bound_manifest = if cortex_m {
             let path = fol_abi::import_manifest_path(&package_root, &c_import.alias);
@@ -515,6 +527,16 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
         let wanted: Option<BTreeSet<String>> = overlay
             .as_ref()
             .map(|overlay| overlay.routines().map(|r| r.symbol.clone()).collect());
+        let loader_symbols: BTreeSet<String> = overlay
+            .as_ref()
+            .map(|overlay| {
+                overlay
+                    .routines()
+                    .filter(|r| r.loader.is_some())
+                    .map(|r| r.symbol.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
         if let Some(first) = c_import.library_paths.first() {
             return Err(H7InteropError::LibrarySearchPathsUnsupported {
                 first: first.clone(),
@@ -543,11 +565,12 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
                     .collect()
             })
             .unwrap_or_default();
-        let source = scan_complete_header(
+        let (source, loader_decls, loader_ctx) = scan_complete_header_with_loaders(
             &package_root,
             &header,
             toolchain.target(),
             wanted.as_ref(),
+            &loader_symbols,
             &opaque_handles,
             &readable_records,
             &search,
@@ -571,7 +594,10 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
                         .map_err(H7InteropError::Source)
                 })
                 .collect::<Result<Vec<_>, _>>()?
-        } else if provider_kind == BuildCImportProviderKind::Shared {
+        } else if matches!(
+            provider_kind,
+            BuildCImportProviderKind::Shared | BuildCImportProviderKind::Dynamic
+        ) {
             crate::pkg_config::resolve_shared_dependencies(&provider, &compiler)
                 .map_err(H7InteropError::PkgConfig)?
         } else {
@@ -602,15 +628,31 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
 
         match overlay.as_ref() {
             Some(overlay) => {
-                let (interface, pointees) = crate::interface::project_imported_interface(
-                    &c_import.alias,
-                    artifact.target.clone(),
-                    &source,
-                    &bundle,
-                    overlay,
-                    capability_model(artifact.fol_model),
-                )
-                .map_err(H7InteropError::ImportRejected)?;
+                let (mut interface, pointees) =
+                    crate::interface::project_imported_interface_with_loaders(
+                        &c_import.alias,
+                        artifact.target.clone(),
+                        &source,
+                        &bundle,
+                        overlay,
+                        capability_model(artifact.fol_model),
+                        &loader_decls,
+                        &loader_ctx,
+                    )
+                    .map_err(H7InteropError::ImportRejected)?;
+                let dispatch = if provider_kind == BuildCImportProviderKind::Dynamic {
+                    crate::interface::attach_dynamic_loader_routines(&mut interface);
+                    let default_soname = crate::pkg_config::read_elf_soname(&provider)
+                        .or_else(|| {
+                            provider
+                                .file_name()
+                                .map(|n| n.to_string_lossy().into_owned())
+                        })
+                        .unwrap_or_default();
+                    crate::adapter::AdapterDispatch::Dynamic { default_soname }
+                } else {
+                    crate::adapter::AdapterDispatch::Linked
+                };
                 if bound_manifest
                     .as_ref()
                     .is_some_and(|manifest| manifest.interface != interface)
@@ -619,9 +661,27 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
                         "bound and measured interfaces",
                     ));
                 }
-                let rendered =
-                    crate::adapter::render_adapter_module(&interface, &raw_crate_name, &pointees)
-                        .map_err(H7InteropError::Adapter)?;
+                let raw_sigs = if provider_kind == BuildCImportProviderKind::Dynamic
+                    || interface.routines.iter().any(|r| r.loader.is_some())
+                {
+                    crate::interface::collect_raw_fn_signatures_with_loaders(
+                        &bundle,
+                        overlay,
+                        &raw_crate_name,
+                        &loader_decls,
+                        &loader_ctx,
+                    )
+                } else {
+                    crate::interface::RawFnSignatures::new()
+                };
+                let rendered = crate::adapter::render_adapter_module_with_dispatch(
+                    &interface,
+                    &raw_crate_name,
+                    &pointees,
+                    &raw_sigs,
+                    &dispatch,
+                )
+                .map_err(H7InteropError::Adapter)?;
                 adapter_sections.push(rendered);
             }
             None => {
@@ -689,7 +749,7 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
                 return Err(H7InteropError::FingerprintMismatch("provider bytes"));
             }
             bundled_archive = Some((provider, fol_abi::sha256(&bytes)));
-        } else {
+        } else if provider_kind != BuildCImportProviderKind::Dynamic {
             rustc_link_arguments.extend(bundle.link_plan().rustc_arguments()?.into_arguments());
         }
 

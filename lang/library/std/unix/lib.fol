@@ -56,6 +56,19 @@ pro[exp] dup2(from: int, to_fd: int): int = {
     return .fd_dup2(from, to_fd);
 };
 
+pro[exp] ioctl(handle: int, req: int, arg[mut, bor]: vec[u8]): int = {
+    var out: vec[u8] = .fd_ioctl(handle, req, [cln]arg);
+    var rc: int = .fd_ioctl_rc();
+    if (rc >= 0) {
+        arg = out;
+    };
+    return rc;
+};
+
+pro[exp] ioctl_int(handle: int, req: int, value: int): int = {
+    return .fd_ioctl_int(handle, req, value);
+};
+
 pro[exp] epoll_open(): int = {
     return .epoll_open();
 };

@@ -21,8 +21,8 @@ use crate::{
     analysis::{preflight_temporary_parent, strict_compile_only_policy},
     generation::generate_raw_bindings,
     identity::compiled_component_revisions,
-    interface::project_imported_interface,
-    source::scan_complete_header,
+    interface::project_imported_interface_with_loaders,
+    source::scan_complete_header_with_loaders,
     toolchain::CertifiedCToolchain,
 };
 
@@ -93,6 +93,15 @@ pub fn bind_c(request: BindCRequest<'_>) -> Result<ImportManifest, BindCError> {
     let package_root = canonical_directory(request.package_root)?;
     let header = canonical_file(request.header)?;
     let provider = canonical_file(request.provider)?;
+    if request.provider_kind == fol_build::BuildCImportProviderKind::Dynamic
+        && (request.model == fol_abi::CapabilityModel::Core
+            || request.target.as_str().contains("musl"))
+    {
+        return Err(BindCError::Analysis(format!(
+            "provider_kind = \"dynamic\" requires a hosted dynamically-linked target, not '{}'",
+            request.target.as_str()
+        )));
+    }
     let compiler = canonical_file(request.compiler)?;
     let temporary_parent = preflight_temporary_parent(request.temporary_parent)
         .map_err(|error| BindCError::Policy(error.to_string()))?;
@@ -105,6 +114,11 @@ pub fn bind_c(request: BindCRequest<'_>) -> Result<ImportManifest, BindCError> {
     // variadic elsewhere in the header does not make the header unusable.
     let wanted: std::collections::BTreeSet<String> = overlay
         .routines()
+        .map(|routine| routine.symbol.clone())
+        .collect();
+    let loader_symbols: std::collections::BTreeSet<String> = overlay
+        .routines()
+        .filter(|routine| routine.loader.is_some())
         .map(|routine| routine.symbol.clone())
         .collect();
     let opaque_handles: std::collections::BTreeSet<String> = overlay
@@ -124,11 +138,12 @@ pub fn bind_c(request: BindCRequest<'_>) -> Result<ImportManifest, BindCError> {
                 .flat_map(|routine| routine.upcasts.iter().map(|upcast| upcast.derived.clone())),
         )
         .collect();
-    let source = scan_complete_header(
+    let (source, loader_decls, loader_ctx) = scan_complete_header_with_loaders(
         &package_root,
         &header,
         toolchain.target(),
         Some(&wanted),
+        &loader_symbols,
         &opaque_handles,
         &readable_records,
         &request.search,
@@ -157,7 +172,11 @@ pub fn bind_c(request: BindCRequest<'_>) -> Result<ImportManifest, BindCError> {
 
     let mut dependencies = Vec::with_capacity(request.provider_dependencies.len());
     if request.provider_dependencies.is_empty()
-        && request.provider_kind == fol_build::BuildCImportProviderKind::Shared
+        && matches!(
+            request.provider_kind,
+            fol_build::BuildCImportProviderKind::Shared
+                | fol_build::BuildCImportProviderKind::Dynamic
+        )
     {
         dependencies = crate::pkg_config::resolve_shared_dependencies(&provider, &compiler)
             .map_err(|error| BindCError::Analysis(error.to_string()))?;
@@ -221,15 +240,20 @@ pub fn bind_c(request: BindCRequest<'_>) -> Result<ImportManifest, BindCError> {
     let target_triple = request.target.as_str().to_string();
     // The pointee map matters only where adapters are generated; a manifest
     // records the interface alone.
-    let (interface, _pointees) = project_imported_interface(
+    let (mut interface, _pointees) = project_imported_interface_with_loaders(
         request.alias,
         request.target,
         &source,
         &bundle,
         overlay,
         request.model,
+        &loader_decls,
+        &loader_ctx,
     )
     .map_err(BindCError::Rejected)?;
+    if request.provider_kind == fol_build::BuildCImportProviderKind::Dynamic {
+        crate::interface::attach_dynamic_loader_routines(&mut interface);
+    }
 
     let revisions = compiled_component_revisions();
     Ok(ImportManifest {

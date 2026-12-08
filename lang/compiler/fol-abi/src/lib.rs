@@ -22,7 +22,7 @@ pub use annotation::{
     is_c_identifier, AnnotationError, AnnotationOverlay, AnnotationOverlayBuilder, BufferDomain,
     BufferRole, BufferUse, CallbackContext, CallbackUse, HandleDomain, HandleDomainSpec,
     HandleRole, HandleUse, ImportEffects, ImportErrorConvention, OwnedBufferUse, PointerContract,
-    RoutineAnnotation, RoutineSpec, Upcast, WrittenBuffer, WrittenLengthIn,
+    RoutineAnnotation, RoutineSpec, StringListUse, Upcast, WrittenBuffer, WrittenLengthIn,
 };
 pub use compat::{
     classify_duplicate_symbols, classify_external_symbol, is_reserved_c_identifier,

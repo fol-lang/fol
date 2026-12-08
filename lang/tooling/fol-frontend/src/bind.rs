@@ -158,9 +158,11 @@ pub fn load_c_import_interfaces(
                         resolve_interop_compiler(attachment.compiler.as_deref(), config).ok();
                     let dep_paths: Vec<String> = if !attachment.provider_dependencies.is_empty() {
                         attachment.provider_dependencies.clone()
-                    } else if attachment.provider_kind
-                        == fol_package::BuildCImportProviderKind::Shared
-                    {
+                    } else if matches!(
+                        attachment.provider_kind,
+                        fol_package::BuildCImportProviderKind::Shared
+                            | fol_package::BuildCImportProviderKind::Dynamic
+                    ) {
                         if let Some(ref compiler) = compiler_opt {
                             fol_interop::resolve_shared_dependencies(
                                 &resolved_inputs.provider_path,

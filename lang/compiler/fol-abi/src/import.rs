@@ -42,6 +42,10 @@ pub struct ImportedRoutine {
     pub buffers: Vec<crate::annotation::BufferUse>,
     /// Parameters the overlay declared NUL-terminated C strings.
     pub strings: std::collections::BTreeSet<String>,
+    /// Parameters carrying `const char *const *` string lists (counted or NUL-terminated).
+    pub string_lists: Vec<crate::annotation::StringListUse>,
+    /// Optional runtime proc-address loader symbol (e.g. `eglGetProcAddress`).
+    pub loader: Option<String>,
     /// Parameters carrying handles this routine is only handed.
     ///
     /// A routine consumes at most one handle -- the one its `handle` use names
@@ -201,6 +205,24 @@ impl ImportedRoutine {
             .collect()
     }
 
+    /// The parameters carrying counted string lists' lengths, by index.
+    pub fn string_list_length_indices(&self) -> Vec<usize> {
+        self.string_lists
+            .iter()
+            .filter_map(|use_| {
+                let len = use_.length.as_deref()?;
+                self.parameters
+                    .iter()
+                    .position(|parameter| parameter.name == len)
+            })
+            .collect()
+    }
+
+    /// The string-list pairing whose address is the parameter named `name`.
+    pub fn string_list_named(&self, name: &str) -> Option<&crate::annotation::StringListUse> {
+        self.string_lists.iter().find(|use_| use_.parameter == name)
+    }
+
     /// The buffer pairing whose address is the parameter named `name`.
     pub fn buffer_named(&self, name: &str) -> Option<&crate::annotation::BufferUse> {
         self.buffers.iter().find(|use_| use_.parameter == name)
@@ -257,6 +279,7 @@ impl ImportedRoutine {
         let out = self.out_parameter_index();
         let context = self.callback_context_index();
         let lengths = self.buffer_length_indices();
+        let sl_lengths = self.string_list_length_indices();
         // An owned buffer's length and capacity are reported *by* the
         // provider, so a FOL caller has nothing to pass: the adapter supplies
         // the storage and reads them back.
@@ -269,6 +292,7 @@ impl ImportedRoutine {
                 Some(*index) != out
                     && Some(*index) != context
                     && !lengths.contains(index)
+                    && !sl_lengths.contains(index)
                     && Some(*index) != reported
                     && Some(*index) != capacity
                     && !self.pass_null.contains(&parameter.name)
@@ -1358,6 +1382,8 @@ mod tests {
             callback: None,
             buffers: Vec::new(),
             strings: Default::default(),
+            string_lists: Default::default(),
+            loader: None,
             handle_borrows: Default::default(),
             pass_null: Default::default(),
             owned_buffer: None,
@@ -1397,6 +1423,8 @@ mod tests {
             callback: None,
             buffers: Vec::new(),
             strings: Default::default(),
+            string_lists: Default::default(),
+            loader: None,
             handle_borrows: Default::default(),
             pass_null: Default::default(),
             owned_buffer: None,
@@ -1438,6 +1466,8 @@ mod tests {
                     callback: None,
                     buffers: Vec::new(),
                     strings: Default::default(),
+                    string_lists: Default::default(),
+                    loader: None,
                     handle_borrows: Default::default(),
                     pass_null: Default::default(),
                     owned_buffer: None,

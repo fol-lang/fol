@@ -58,6 +58,7 @@ pub enum BuildCImportProviderKind {
     Object,
     Static,
     Shared,
+    Dynamic,
 }
 
 impl BuildCImportProviderKind {
@@ -66,6 +67,7 @@ impl BuildCImportProviderKind {
             "object" => Some(Self::Object),
             "static" => Some(Self::Static),
             "shared" => Some(Self::Shared),
+            "dynamic" => Some(Self::Dynamic),
             _ => None,
         }
     }
@@ -75,18 +77,19 @@ impl BuildCImportProviderKind {
             Self::Object => "object",
             Self::Static => "static",
             Self::Shared => "shared",
+            Self::Dynamic => "dynamic",
         }
     }
 
     /// The spellings this build accepts, for a diagnostic that lists them.
-    pub const ACCEPTED: &'static [&'static str] = &["object", "static", "shared"];
+    pub const ACCEPTED: &'static [&'static str] = &["object", "static", "shared", "dynamic"];
 
     /// The native link-input kind a provider of this kind must be on disk.
     pub fn native_kind(self) -> crate::native::NativeArtifactKind {
         match self {
             Self::Object => crate::native::NativeArtifactKind::Object,
             Self::Static => crate::native::NativeArtifactKind::StaticLibrary,
-            Self::Shared => crate::native::NativeArtifactKind::SharedLibrary,
+            Self::Shared | Self::Dynamic => crate::native::NativeArtifactKind::SharedLibrary,
         }
     }
 }

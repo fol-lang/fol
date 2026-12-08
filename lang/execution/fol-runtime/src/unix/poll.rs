@@ -580,6 +580,76 @@ pub fn eventfd_read(handle: FolInt) -> FolInt {
     val.min(i64::MAX as u64) as FolInt
 }
 
+#[cfg(target_env = "musl")]
+extern "C" {
+    fn ioctl(fd: i32, request: i32, ...) -> i32;
+}
+
+#[cfg(not(target_env = "musl"))]
+extern "C" {
+    fn ioctl(fd: i32, request: usize, ...) -> i32;
+}
+
+std::thread_local! {
+    static LAST_IOCTL_RC: std::cell::Cell<FolInt> = const { std::cell::Cell::new(0) };
+}
+
+pub fn fd_ioctl_rc() -> FolInt {
+    LAST_IOCTL_RC.with(|cell| cell.get())
+}
+
+pub fn fd_ioctl(handle: FolInt, request: FolInt, bytes: FolVec<u8>) -> FolVec<u8> {
+    let mut buf = bytes.as_slice().to_vec();
+    let entry = match fd_table().resolve(handle) {
+        Ok(e) => e,
+        Err(error) => {
+            note_os_error(&error);
+            LAST_IOCTL_RC.with(|cell| cell.set(-1));
+            return FolVec::from_items(buf);
+        }
+    };
+    let raw = entry.raw_fd();
+    let ptr = if buf.is_empty() {
+        std::ptr::null_mut()
+    } else {
+        buf.as_mut_ptr()
+    };
+    let result = eintr_retry(|| {
+        #[cfg(target_env = "musl")]
+        let rc = unsafe { ioctl(raw, request as i32, ptr) };
+        #[cfg(not(target_env = "musl"))]
+        let rc = unsafe { ioctl(raw, request as usize, ptr) };
+        rc as isize
+    });
+    match result {
+        Ok(rc) => {
+            clear_os_error();
+            LAST_IOCTL_RC.with(|cell| cell.set(rc as FolInt));
+            FolVec::from_items(buf)
+        }
+        Err(error) => {
+            note_os_error(&error);
+            LAST_IOCTL_RC.with(|cell| cell.set(-1));
+            FolVec::from_items(buf)
+        }
+    }
+}
+
+pub fn fd_ioctl_int(handle: FolInt, request: FolInt, value: FolInt) -> FolInt {
+    report_i64((|| {
+        let entry = fd_table().resolve(handle)?;
+        let raw = entry.raw_fd();
+        let rc = eintr_retry(|| {
+            #[cfg(target_env = "musl")]
+            let rc = unsafe { ioctl(raw, request as i32, value as usize) };
+            #[cfg(not(target_env = "musl"))]
+            let rc = unsafe { ioctl(raw, request as usize, value as usize) };
+            rc as isize
+        })?;
+        Ok(rc as FolInt)
+    })())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{EpollEvent, SignalfdSiginfo};

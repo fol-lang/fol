@@ -3,8 +3,10 @@ use std::path::{Path, PathBuf};
 
 use parc::{
     contract::{
-        CTypeKind, CompleteSourcePackage, CompletionBlocker, IncompleteSource, RecordCompleteness,
-        Selection, SourceDeclarationKind, TargetSpec, TypeQualifiers,
+        CType, CTypeKind, CallingConvention, CompleteSourcePackage, CompletionBlocker,
+        DeclarationId, DeclarationOccurrence, FunctionPrototype, IncompleteSource,
+        RecordCompleteness, Selection, SourceDeclarationKind, SourceFile, TargetSpec,
+        TypeQualifiers,
     },
     scan::{
         scan_headers, PathMapping, PathMappingError, PathMappingRule, PreprocessorMode, ScanConfig,
@@ -12,16 +14,37 @@ use parc::{
     },
 };
 
+/// Parameter extracted from a header declaration resolved through a runtime proc loader.
+#[derive(Debug, Clone)]
+pub(crate) struct LoaderParameter {
+    pub name: Option<String>,
+    pub ty: CType,
+}
+
+/// Header function or `PFN*PROC` typedef resolved via a runtime proc-address loader.
+#[derive(Debug, Clone)]
+pub(crate) struct LoaderFunctionDecl {
+    pub symbol: String,
+    pub return_type: CType,
+    pub parameters: Vec<LoaderParameter>,
+    pub variadic: bool,
+    pub calling_convention: CallingConvention,
+    pub occurrences: Vec<DeclarationOccurrence>,
+}
+
+/// Alias, record, enum, and file tables captured from PARC for loader-projected signatures.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct LoaderTypeContext {
+    pub aliases: BTreeMap<DeclarationId, CType>,
+    pub alias_names: BTreeMap<String, CType>,
+    pub record_names: BTreeMap<DeclarationId, String>,
+    pub enum_names: BTreeMap<DeclarationId, String>,
+    pub files: Vec<SourceFile>,
+}
+
 /// Scan one package-local header through PARC and require a complete supported
 /// declaration closure before any native inspection or generated-file work.
-///
-/// `wanted` names the symbols the annotation overlay selected. Only those and
-/// their type closure enter the source package, which is what section 4.13
-/// means by "unsupported declarations may remain in the header": a real C
-/// header almost always declares a variadic somewhere, and selecting the whole
-/// file would make every such header unusable over a declaration nobody asked
-/// to call. Passing `None` selects everything supported, which is what the
-/// fixed H7 smoke still wants.
+#[cfg(test)]
 pub(crate) fn scan_complete_header(
     package_root: &Path,
     header: &Path,
@@ -31,6 +54,40 @@ pub(crate) fn scan_complete_header(
     readable_records: &BTreeSet<String>,
     search: &HeaderSearch,
 ) -> Result<CompleteSourcePackage, InteropSourceError> {
+    let empty_loaders = BTreeSet::new();
+    let (complete, _, _) = scan_complete_header_with_loaders(
+        package_root,
+        header,
+        target,
+        wanted,
+        &empty_loaders,
+        opaque_handles,
+        readable_records,
+        search,
+    )?;
+    Ok(complete)
+}
+
+/// Scan one header through PARC, separating runtime proc-loaded routines from
+/// ELF-linked routines while keeping all types reached by loader routines in the closure.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn scan_complete_header_with_loaders(
+    package_root: &Path,
+    header: &Path,
+    target: &TargetSpec,
+    wanted: Option<&BTreeSet<String>>,
+    loader_symbols: &BTreeSet<String>,
+    opaque_handles: &BTreeSet<String>,
+    readable_records: &BTreeSet<String>,
+    search: &HeaderSearch,
+) -> Result<
+    (
+        CompleteSourcePackage,
+        Vec<LoaderFunctionDecl>,
+        LoaderTypeContext,
+    ),
+    InteropSourceError,
+> {
     let root = canonical_directory(package_root)?;
     let header = canonical_file(header)?;
     let system_roots = search
@@ -119,10 +176,19 @@ pub(crate) fn scan_complete_header(
 
     let report = scan_headers(&config)?;
 
+    let mut loader_decls = Vec::new();
+    let loader_ctx = if loader_symbols.is_empty() {
+        LoaderTypeContext::default()
+    } else {
+        collect_loader_type_context(report.package())
+    };
+
     let selection = match wanted {
         Some(wanted) => {
             let mut roots = Vec::new();
+            let mut reachability_roots = Vec::new();
             let mut unsupported = Vec::new();
+            let mut matched_loaders = BTreeSet::new();
             for declaration in report.package().declarations() {
                 let Some(name) = declaration.name.as_ref() else {
                     continue;
@@ -130,17 +196,55 @@ pub(crate) fn scan_complete_header(
                 if !wanted.contains(&name.original) {
                     continue;
                 }
-                // A *selected* declaration that PARC could not model is a hard
-                // rejection: the author asked to call this one.
-                if declaration.support.is_supported() {
-                    roots.push(declaration.id);
-                } else {
+                if !declaration.support.is_supported() {
                     unsupported.push(unsupported_declaration(
                         &name.original,
                         &declaration.support,
                         declaration.occurrences.first().map(|entry| entry.range),
                         report.package().files(),
                     ));
+                    continue;
+                }
+                if loader_symbols.contains(&name.original) {
+                    if let SourceDeclarationKind::Function(function) = &declaration.kind {
+                        matched_loaders.insert(name.original.clone());
+                        reachability_roots.push(declaration.id);
+                        loader_decls.push(LoaderFunctionDecl {
+                            symbol: name.original.clone(),
+                            return_type: function.return_type.clone(),
+                            parameters: function
+                                .parameters
+                                .iter()
+                                .map(|p| LoaderParameter {
+                                    name: p.name.as_ref().map(|n| n.original.clone()),
+                                    ty: p.ty.clone(),
+                                })
+                                .collect(),
+                            variadic: matches!(
+                                function.prototype,
+                                FunctionPrototype::Prototyped { variadic: true }
+                            ),
+                            calling_convention: function.calling_convention.clone(),
+                            occurrences: declaration.occurrences.clone(),
+                        });
+                        continue;
+                    }
+                }
+                roots.push(declaration.id);
+                reachability_roots.push(declaration.id);
+            }
+            // Fallback for Khronos-style headers (`PFNEGLCREATEIMAGEKHRPROC`) when prototypes are hidden.
+            for symbol in loader_symbols {
+                if !wanted.contains(symbol) || matched_loaders.contains(symbol) {
+                    continue;
+                }
+                let pfn_name = format!("PFN{}PROC", symbol.to_ascii_uppercase());
+                if let Some((decl_id, decl)) =
+                    extract_pfn_loader_decl(report.package(), &loader_ctx, symbol, &pfn_name)
+                {
+                    matched_loaders.insert(symbol.clone());
+                    reachability_roots.push(decl_id);
+                    loader_decls.push(decl);
                 }
             }
             if !unsupported.is_empty() {
@@ -148,61 +252,37 @@ pub(crate) fn scan_complete_header(
                 return Err(InteropSourceError::UnsupportedSelection(unsupported));
             }
             if roots.is_empty() {
-                // With the reasons the scan already has. A header whose
-                // declarations were destroyed reads exactly like a header that
-                // never declared them, and saying only the latter left the
-                // author with nothing to act on.
                 return Err(InteropSourceError::NothingSelected {
                     reasons: scan_reasons(report.package()),
                 });
             }
-            // Every complete record the selected routines reach joins the
-            // selection.
-            //
-            // PARC minimises its closure: a record reached through a pointer
-            // needs only its opaque form, because holding an address does not
-            // need a layout. That is right for PARC and wrong for FOL, which
-            // has to project the fields -- so `const struct S *s` arrived
-            // classified opaque and was refused as "incomplete" with the
-            // definition sitting in the same header.
-            //
-            // `Selection::Only` grants a definition to whatever it names, so
-            // naming the records asks for what FOL actually needs. `retain`
-            // answers which ones that is: naming every record in the package
-            // instead made a header's hardest record everyone's problem --
-            // `sqlite3.h` was refused over a `volatile void **` inside
-            // `sqlite3_vfs` for a caller who asked only for a version number.
-            //
-            // Only *complete* and *supported* ones are added: an incomplete
-            // record has no definition to ask for, and an unsupported one
-            // would turn a header FOL could otherwise use into a rejection.
             let reachable = report
                 .package()
-                .retain(&selection_of(&roots)?)
+                .retain(&selection_of(&reachability_roots)?)
                 .map_err(|error| selection_problem(error.to_string()))?;
             for declaration in reachable.declarations() {
-                let SourceDeclarationKind::Record(record) = &declaration.kind else {
-                    continue;
-                };
-                // A record the overlay declared a handle domain stays opaque
-                // even though the header defines it: the library uses it as an
-                // address the caller never dereferences -- jansson's `json_t`,
-                // a complete struct with a `volatile` refcount used purely as a
-                // ref-counted handle. Granting its definition would ask FOL to
-                // project fields nobody reads, and one of them may be a shape
-                // FOL refuses.
-                let is_handle = declaration
-                    .name
-                    .as_ref()
-                    .is_some_and(|name| opaque_handles.contains(&name.normalized));
-                if record.completeness != RecordCompleteness::Complete
-                    || is_handle
-                    || !declaration.support.is_supported()
-                    || roots.contains(&declaration.id)
-                {
-                    continue;
+                match &declaration.kind {
+                    SourceDeclarationKind::Record(record) => {
+                        let is_handle = declaration
+                            .name
+                            .as_ref()
+                            .is_some_and(|name| opaque_handles.contains(&name.normalized));
+                        if record.completeness != RecordCompleteness::Complete
+                            || is_handle
+                            || !declaration.support.is_supported()
+                            || roots.contains(&declaration.id)
+                        {
+                            continue;
+                        }
+                        roots.push(declaration.id);
+                    }
+                    SourceDeclarationKind::Enum(_) => {
+                        if declaration.support.is_supported() && !roots.contains(&declaration.id) {
+                            roots.push(declaration.id);
+                        }
+                    }
+                    _ => {}
                 }
-                roots.push(declaration.id);
             }
             // A record whose fields are read through a handle is asked for by
             // name: it is reached only through a pointer, if at all -- a face's
@@ -311,7 +391,7 @@ pub(crate) fn scan_complete_header(
         })
         .collect();
 
-    report.into_complete(&selection).map_err(|error| {
+    let complete = report.into_complete(&selection).map_err(|error| {
         // Resolved here, because `Display` has no file table and a range
         // without one is a byte offset into a header nobody can find.
         let mut located = Vec::new();
@@ -352,7 +432,99 @@ pub(crate) fn scan_complete_header(
         located.sort();
         located.dedup();
         InteropSourceError::Incomplete { error, located }
-    })
+    })?;
+    Ok((complete, loader_decls, loader_ctx))
+}
+
+fn collect_loader_type_context(package: &parc::contract::SourcePackage) -> LoaderTypeContext {
+    let mut ctx = LoaderTypeContext {
+        files: package.files().to_vec(),
+        ..LoaderTypeContext::default()
+    };
+    for declaration in package.declarations() {
+        match &declaration.kind {
+            SourceDeclarationKind::TypeAlias(alias) if declaration.support.is_supported() => {
+                ctx.aliases.insert(declaration.id, alias.target.clone());
+                if let Some(name) = declaration.name.as_ref() {
+                    ctx.alias_names
+                        .insert(name.original.clone(), alias.target.clone());
+                }
+            }
+            SourceDeclarationKind::Record(_) => {
+                if let Some(name) = declaration.name.as_ref() {
+                    ctx.record_names
+                        .insert(declaration.id, name.original.clone());
+                }
+            }
+            SourceDeclarationKind::Enum(_) => {
+                if let Some(name) = declaration.name.as_ref() {
+                    ctx.enum_names.insert(declaration.id, name.original.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    ctx
+}
+
+fn extract_pfn_loader_decl(
+    package: &parc::contract::SourcePackage,
+    ctx: &LoaderTypeContext,
+    symbol: &str,
+    pfn_name: &str,
+) -> Option<(DeclarationId, LoaderFunctionDecl)> {
+    let declaration = package.declarations().iter().find(|decl| {
+        decl.support.is_supported()
+            && decl
+                .name
+                .as_ref()
+                .is_some_and(|name| name.original == pfn_name)
+            && matches!(decl.kind, SourceDeclarationKind::TypeAlias(_))
+    })?;
+    let SourceDeclarationKind::TypeAlias(alias) = &declaration.kind else {
+        return None;
+    };
+    let mut current = &alias.target;
+    for _ in 0..=ctx.aliases.len() {
+        match &current.kind {
+            CTypeKind::AliasRef(next) => current = ctx.aliases.get(next)?,
+            CTypeKind::Pointer(inner) => {
+                let mut target = inner.as_ref();
+                for _ in 0..=ctx.aliases.len() {
+                    match &target.kind {
+                        CTypeKind::AliasRef(next) => target = ctx.aliases.get(next)?,
+                        CTypeKind::Function(fn_ty) => {
+                            return Some((
+                                declaration.id,
+                                LoaderFunctionDecl {
+                                    symbol: symbol.to_string(),
+                                    return_type: (*fn_ty.return_type).clone(),
+                                    parameters: fn_ty
+                                        .parameters
+                                        .iter()
+                                        .map(|p| LoaderParameter {
+                                            name: p.name.clone(),
+                                            ty: p.ty.clone(),
+                                        })
+                                        .collect(),
+                                    variadic: matches!(
+                                        fn_ty.prototype,
+                                        FunctionPrototype::Prototyped { variadic: true }
+                                    ),
+                                    calling_convention: fn_ty.calling_convention.clone(),
+                                    occurrences: declaration.occurrences.clone(),
+                                },
+                            ));
+                        }
+                        _ => return None,
+                    }
+                }
+                return None;
+            }
+            _ => return None,
+        }
+    }
+    None
 }
 
 /// Where the C preprocessor is allowed to look, and what it starts with.
