@@ -104,7 +104,7 @@ fn build_parse_error(path: &Path, diagnostics: Vec<fol_diagnostics::Diagnostic>)
         .next()
         .expect("build parser should produce at least one error");
     let origin = first.primary_location().map(|loc| SyntaxOrigin {
-        file: loc.file.clone(),
+        file: loc.file.as_deref().map(Into::into),
         line: loc.line,
         column: loc.column,
         length: loc.length.unwrap_or(1),
@@ -122,7 +122,7 @@ fn build_parse_error(path: &Path, diagnostics: Vec<fol_diagnostics::Diagnostic>)
         if let Some(loc) = extra.primary_location() {
             error = error.with_related_origin(
                 SyntaxOrigin {
-                    file: loc.file.clone(),
+                    file: loc.file.as_deref().map(Into::into),
                     line: loc.line,
                     column: loc.column,
                     length: loc.length.unwrap_or(1),

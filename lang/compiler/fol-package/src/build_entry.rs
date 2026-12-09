@@ -135,7 +135,7 @@ pub fn validate_build_entry_cardinality(
                         .origin(candidate.syntax_id)
                         .cloned()
                         .unwrap_or(fol_parser::ast::SyntaxOrigin {
-                            file: Some(candidate.source_unit_path.clone()),
+                            file: Some(candidate.source_unit_path.as_str().into()),
                             line: 1,
                             column: 1,
                             length: 5,

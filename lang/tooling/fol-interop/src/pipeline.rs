@@ -780,14 +780,15 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
                 path: provider.clone(),
                 source,
             })?;
+            let digest = fol_abi::sha256(&bytes);
             if ArtifactFingerprint::from_content(&bytes) != linked_provider.artifact_fingerprint()
                 || bound_manifest.as_ref().is_none_or(|manifest| {
-                    manifest.provenance.provider_digest != fol_abi::sha256_hex(&bytes)
+                    manifest.provenance.provider_digest != fol_abi::format_sha256_hex(&digest)
                 })
             {
                 return Err(H7InteropError::FingerprintMismatch("provider bytes"));
             }
-            bundled_archive = Some((provider, fol_abi::sha256(&bytes)));
+            bundled_archive = Some((provider, digest));
         } else if provider_kind != BuildCImportProviderKind::Dynamic {
             rustc_link_arguments.extend(bundle.link_plan().rustc_arguments()?.into_arguments());
         }

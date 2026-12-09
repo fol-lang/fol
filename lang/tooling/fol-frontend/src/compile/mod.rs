@@ -2257,14 +2257,23 @@ fn validate_build_dependency_queries(
     config: &FrontendConfig,
     package_root: &Path,
 ) -> FrontendResult<()> {
-    let build_path = package_root.join("build.fol");
     let Some(evaluated) = evaluate_package_build(package_root, config)? else {
         return Ok(());
     };
+    validate_build_dependency_queries_with_eval(workspace, config, package_root, &evaluated)
+}
+
+pub(crate) fn validate_build_dependency_queries_with_eval(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    package_root: &Path,
+    evaluated: &fol_package::build_eval::EvaluatedBuildSource,
+) -> FrontendResult<()> {
     if evaluated.evaluated.dependency_queries.is_empty() {
         return Ok(());
     }
 
+    let build_path = package_root.join("build.fol");
     let metadata =
         fol_package::parse_package_metadata_from_build(&build_path).map_err(FrontendError::from)?;
     let package_store_root = crate::roots::store_read_root(config, workspace);

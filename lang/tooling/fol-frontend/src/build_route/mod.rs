@@ -1,5 +1,5 @@
 use crate::{FrontendError, FrontendErrorKind, FrontendProfile, FrontendResult, FrontendWorkspace};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[cfg(test)]
 mod tests;
@@ -302,27 +302,7 @@ fn plan_member_execution_from_build_source(
     member: &FrontendMemberBuildRoute,
     config: &crate::FrontendConfig,
 ) -> FrontendResult<FrontendMemberExecutionPlan> {
-    let build_path = member.member_root.join("build.fol");
-    let source = std::fs::read_to_string(&build_path).map_err(|error| {
-        FrontendError::new(
-            FrontendErrorKind::CommandFailed,
-            format!(
-                "failed to read build file '{}': {error}",
-                build_path.display()
-            ),
-        )
-    })?;
-    let inputs = crate::compile::build_evaluation_inputs(&member.member_root, config)?;
-    let evaluated = fol_package::evaluate_build_source(
-        &fol_package::BuildEvaluationRequest {
-            package_root: member.member_root.display().to_string(),
-            inputs,
-            operations: Vec::new(),
-        },
-        &build_path,
-        &source,
-    )
-    .map_err(|error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()))?;
+    let evaluated = crate::compile::evaluate_package_build(&member.member_root, config)?;
     let Some(mut evaluated) = evaluated else {
         return Err(FrontendError::new(
             FrontendErrorKind::InvalidInput,
@@ -332,7 +312,12 @@ fn plan_member_execution_from_build_source(
             ),
         ));
     };
-    validate_dependency_queries_for_member(workspace, config, member, &evaluated)?;
+    crate::compile::validate_build_dependency_queries_with_eval(
+        workspace,
+        config,
+        &member.member_root,
+        &evaluated,
+    )?;
     crate::compile::resolve_artifact_dependency_c_imports(
         workspace,
         config,
@@ -341,164 +326,6 @@ fn plan_member_execution_from_build_source(
     )?;
 
     plan_member_execution_from_graph(member, &evaluated.result.graph, &evaluated.evaluated, true)
-}
-
-fn validate_dependency_queries_for_member(
-    workspace: &FrontendWorkspace,
-    _config: &crate::FrontendConfig,
-    member: &FrontendMemberBuildRoute,
-    evaluated: &fol_package::build_eval::EvaluatedBuildSource,
-) -> FrontendResult<()> {
-    if evaluated.evaluated.dependency_queries.is_empty() {
-        return Ok(());
-    }
-
-    let metadata =
-        fol_package::parse_package_metadata_from_build(&member.member_root.join("build.fol"))
-            .map_err(FrontendError::from)?;
-    let package_store_root = crate::roots::store_read_root(_config, workspace);
-    let std_root = crate::roots::std_root(_config, workspace);
-
-    for query in &evaluated.evaluated.dependency_queries {
-        let metadata_dependency = metadata
-            .dependencies
-            .iter()
-            .find(|dependency| dependency.alias == query.dependency_alias);
-        let evaluated_dependency = evaluated
-            .result
-            .dependency_requests
-            .iter()
-            .find(|dependency| dependency.alias == query.dependency_alias);
-        let dependency_root = dependency_root_for_query(
-            &member.member_root,
-            &package_store_root,
-            std_root.as_deref(),
-            metadata_dependency,
-            evaluated_dependency,
-        )?;
-        let syntax = fol_package::parse_directory_package_syntax(
-            &dependency_root,
-            &query.dependency_alias,
-            fol_package::PackageSourceKind::Package,
-        )
-        .map_err(FrontendError::from)?;
-        let surface = fol_package::build_dependency::project_dependency_surface(
-            &query.dependency_alias,
-            &dependency_root,
-            &syntax,
-        )
-        .map_err(FrontendError::from)?;
-        let exported = match query.kind {
-            fol_package::BuildRuntimeDependencyQueryKind::Module => {
-                surface.find_module(&query.query_name).is_some()
-            }
-            fol_package::BuildRuntimeDependencyQueryKind::Artifact => {
-                surface.find_artifact(&query.query_name).is_some()
-            }
-            fol_package::BuildRuntimeDependencyQueryKind::Step => {
-                surface.find_step(&query.query_name).is_some()
-            }
-            fol_package::BuildRuntimeDependencyQueryKind::File => {
-                surface.find_file(&query.query_name).is_some()
-            }
-            fol_package::BuildRuntimeDependencyQueryKind::Dir => {
-                surface.find_dir(&query.query_name).is_some()
-            }
-            fol_package::BuildRuntimeDependencyQueryKind::Path => {
-                surface.find_path(&query.query_name).is_some()
-            }
-            fol_package::BuildRuntimeDependencyQueryKind::GeneratedOutput => {
-                surface.find_generated_output(&query.query_name).is_some()
-            }
-            fol_package::BuildRuntimeDependencyQueryKind::CImport => {
-                crate::compile::evaluate_package_build(&dependency_root, _config)?.is_some_and(
-                    |dep_eval| {
-                        dep_eval
-                            .evaluated
-                            .exported_c_imports
-                            .iter()
-                            .any(|item| item.name == query.query_name)
-                    },
-                )
-            }
-        };
-        if !exported {
-            return Err(FrontendError::new(
-                FrontendErrorKind::InvalidInput,
-                format!(
-                    "dependency '{}' does not export {} '{}'",
-                    query.dependency_alias,
-                    dependency_query_kind_label(query.kind),
-                    query.query_name
-                ),
-            ));
-        }
-    }
-
-    Ok(())
-}
-
-fn dependency_root_for_query(
-    member_root: &Path,
-    package_store_root: &Path,
-    std_root: Option<&Path>,
-    metadata_dependency: Option<&fol_package::PackageDependencyDecl>,
-    evaluated_dependency: Option<&fol_package::DependencyRequest>,
-) -> FrontendResult<PathBuf> {
-    if let Some(dependency) = metadata_dependency {
-        return Ok(match dependency.source_kind {
-            fol_package::PackageDependencySourceKind::Local => member_root.join(&dependency.target),
-            fol_package::PackageDependencySourceKind::PackageStore => {
-                package_store_root.join(&dependency.target)
-            }
-            fol_package::PackageDependencySourceKind::Git => {
-                package_store_root.join(&dependency.alias)
-            }
-            fol_package::PackageDependencySourceKind::Internal => std_root
-                .map(Path::to_path_buf)
-                .unwrap_or_else(|| package_store_root.join(&dependency.alias)),
-        });
-    }
-
-    if let Some(dependency) = evaluated_dependency {
-        let local_root = member_root.join(&dependency.package);
-        if local_root.join("build.fol").is_file() {
-            return Ok(local_root);
-        }
-        let package_root = package_store_root.join(&dependency.package);
-        if package_root.join("build.fol").is_file() {
-            return Ok(package_root);
-        }
-        let alias_root = package_store_root.join(&dependency.alias);
-        if alias_root.join("build.fol").is_file() {
-            return Ok(alias_root);
-        }
-    }
-
-    let alias = metadata_dependency
-        .map(|dependency| dependency.alias.as_str())
-        .or_else(|| evaluated_dependency.map(|dependency| dependency.alias.as_str()))
-        .unwrap_or("<unknown>");
-    Err(FrontendError::new(
-        FrontendErrorKind::InvalidInput,
-        format!(
-            "build dependency query references undeclared dependency alias '{}'",
-            alias
-        ),
-    ))
-}
-
-fn dependency_query_kind_label(kind: fol_package::BuildRuntimeDependencyQueryKind) -> &'static str {
-    match kind {
-        fol_package::BuildRuntimeDependencyQueryKind::Module => "module",
-        fol_package::BuildRuntimeDependencyQueryKind::Artifact => "artifact",
-        fol_package::BuildRuntimeDependencyQueryKind::Step => "step",
-        fol_package::BuildRuntimeDependencyQueryKind::File => "file",
-        fol_package::BuildRuntimeDependencyQueryKind::Dir => "dir",
-        fol_package::BuildRuntimeDependencyQueryKind::Path => "path",
-        fol_package::BuildRuntimeDependencyQueryKind::GeneratedOutput => "generated output",
-        fol_package::BuildRuntimeDependencyQueryKind::CImport => "c_import",
-    }
 }
 
 pub(crate) fn plan_member_execution_from_graph(

@@ -48,6 +48,35 @@ enum Step {
     Done(bool),
 }
 
+#[derive(Default)]
+pub struct TypeCheckerCache {
+    infer_cache: FxMap<ExprId, ExprId>,
+    infer_only_cache: FxMap<ExprId, ExprId>,
+    whnf_cache: FxMap<ExprId, ExprId>,
+    whnf_core_cache: FxMap<ExprId, ExprId>,
+    eqv: FxMap<ExprId, ExprId>,
+    failure: FxSet<(ExprId, ExprId)>,
+    env_len: usize,
+}
+
+impl Clone for TypeCheckerCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl TypeCheckerCache {
+    pub fn clear(&mut self) {
+        self.infer_cache.clear();
+        self.infer_only_cache.clear();
+        self.whnf_cache.clear();
+        self.whnf_core_cache.clear();
+        self.eqv.clear();
+        self.failure.clear();
+        self.env_len = 0;
+    }
+}
+
 pub struct TypeChecker<'a> {
     pub store: &'a mut Store,
     env: &'a Environment,
@@ -66,6 +95,18 @@ pub struct TypeChecker<'a> {
 
 impl<'a> TypeChecker<'a> {
     pub fn new(store: &'a mut Store, env: &'a Environment, limits: Limits) -> TypeChecker<'a> {
+        Self::with_cache(store, env, limits, TypeCheckerCache::default())
+    }
+
+    pub fn with_cache(
+        store: &'a mut Store,
+        env: &'a Environment,
+        limits: Limits,
+        mut cache: TypeCheckerCache,
+    ) -> TypeChecker<'a> {
+        if cache.env_len != env.len() {
+            cache.clear();
+        }
         TypeChecker {
             store,
             env,
@@ -74,12 +115,24 @@ impl<'a> TypeChecker<'a> {
             fuel: limits.fuel,
             depth: 0,
             nat_accel: true,
-            infer_cache: FxMap::default(),
-            infer_only_cache: FxMap::default(),
-            whnf_cache: FxMap::default(),
-            whnf_core_cache: FxMap::default(),
-            eqv: FxMap::default(),
-            failure: FxSet::default(),
+            infer_cache: cache.infer_cache,
+            infer_only_cache: cache.infer_only_cache,
+            whnf_cache: cache.whnf_cache,
+            whnf_core_cache: cache.whnf_core_cache,
+            eqv: cache.eqv,
+            failure: cache.failure,
+        }
+    }
+
+    pub fn into_cache(self) -> TypeCheckerCache {
+        TypeCheckerCache {
+            infer_cache: self.infer_cache,
+            infer_only_cache: self.infer_only_cache,
+            whnf_cache: self.whnf_cache,
+            whnf_core_cache: self.whnf_core_cache,
+            eqv: self.eqv,
+            failure: self.failure,
+            env_len: self.env.len(),
         }
     }
 

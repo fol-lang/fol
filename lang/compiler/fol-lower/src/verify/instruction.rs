@@ -356,7 +356,7 @@ pub(super) fn verify_instruction(
             // terminal hook yields a value and must write one.
             let forwards_operand = matches!(
                 fol_intrinsics::intrinsic_by_id(*intrinsic).map(|entry| entry.name),
-                Some("echo" | "write" | "assert")
+                Some("echo" | "write" | "write_err" | "assert")
             );
             match (forwards_operand, instr.result) {
                 (true, Some(result)) => errors.push(LoweringError::with_kind(

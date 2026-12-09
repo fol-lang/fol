@@ -814,7 +814,7 @@ impl BuildBodyExecutor {
                 name.trim()
             ),
             fol_parser::ast::SyntaxOrigin {
-                file: Some(self.build_path_str.clone()),
+                file: Some(self.build_path_str.as_str().into()),
                 line: 1,
                 column: 1,
                 length: name.len(),

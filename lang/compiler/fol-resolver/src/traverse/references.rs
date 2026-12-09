@@ -136,18 +136,36 @@ pub fn record_qualified_identifier_reference(
         path,
         &[],
         "qualified identifier",
-        if diagnose_unresolved {
-            qualified_path_origin(program, path)
-        } else {
-            None
-        },
+        None,
     ) {
         Ok(symbol_id) => symbol_id,
         Err(error) if error.kind() == crate::ResolverErrorKind::UnresolvedName => {
             match resolve_entry_type_prefix(program, scope_id, path) {
                 Some(type_symbol) => type_symbol,
+                None if diagnose_unresolved => {
+                    return resolve_qualified_symbol(
+                        program,
+                        scope_id,
+                        path,
+                        &[],
+                        "qualified identifier",
+                        qualified_path_origin(program, path),
+                    )
+                    .map(|_| unreachable!());
+                }
                 None => return Err(error),
             }
+        }
+        Err(_) if diagnose_unresolved => {
+            return resolve_qualified_symbol(
+                program,
+                scope_id,
+                path,
+                &[],
+                "qualified identifier",
+                qualified_path_origin(program, path),
+            )
+            .map(|_| unreachable!());
         }
         Err(error) => return Err(error),
     };
@@ -177,18 +195,36 @@ pub fn record_qualified_function_call_reference(
         path,
         &[SymbolKind::Routine, SymbolKind::ValueBinding],
         "qualified callable routine",
-        if diagnose_unresolved {
-            qualified_path_origin(program, path)
-        } else {
-            None
-        },
+        None,
     ) {
         Ok(symbol_id) => symbol_id,
         Err(error) if error.kind() == crate::ResolverErrorKind::UnresolvedName => {
             match resolve_entry_type_prefix(program, scope_id, path) {
                 Some(type_symbol) => type_symbol,
+                None if diagnose_unresolved => {
+                    return resolve_qualified_symbol(
+                        program,
+                        scope_id,
+                        path,
+                        &[SymbolKind::Routine, SymbolKind::ValueBinding],
+                        "qualified callable routine",
+                        qualified_path_origin(program, path),
+                    )
+                    .map(|_| unreachable!());
+                }
                 None => return Err(error),
             }
+        }
+        Err(_) if diagnose_unresolved => {
+            return resolve_qualified_symbol(
+                program,
+                scope_id,
+                path,
+                &[SymbolKind::Routine, SymbolKind::ValueBinding],
+                "qualified callable routine",
+                qualified_path_origin(program, path),
+            )
+            .map(|_| unreachable!());
         }
         Err(error) => return Err(error),
     };

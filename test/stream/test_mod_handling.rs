@@ -226,7 +226,7 @@ mod mod_handling_tests {
 
         let mut char_count = 0;
         let mut file_switches = 0;
-        let mut current_file: Option<String> = None;
+        let mut current_file: Option<std::sync::Arc<str>> = None;
 
         // Stream characters and track file transitions
         while let Some((_ch, loc)) = stream.next_char() {

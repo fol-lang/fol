@@ -974,6 +974,288 @@ impl AstNode {
         }
     }
 
+    /// Visit all direct child nodes without allocating a temporary `Vec`.
+    pub fn for_each_child<'a, F: FnMut(&'a AstNode)>(&'a self, f: &mut F) {
+        match self {
+            AstNode::VarDecl { value, .. } | AstNode::LabDecl { value, .. } => {
+                if let Some(v) = value.as_deref() {
+                    f(v);
+                }
+            }
+            AstNode::DestructureDecl { value, .. } => f(value.as_ref()),
+            AstNode::FunDecl {
+                body, inquiries, ..
+            }
+            | AstNode::ProDecl {
+                body, inquiries, ..
+            }
+            | AstNode::AnonymousFun {
+                body, inquiries, ..
+            }
+            | AstNode::AnonymousPro {
+                body, inquiries, ..
+            } => {
+                for node in body {
+                    f(node);
+                }
+                for node in inquiries {
+                    f(node);
+                }
+            }
+            AstNode::LogDecl { clauses, .. } => {
+                for clause in clauses {
+                    f(&clause.body);
+                }
+            }
+            AstNode::ThmDecl {
+                statement, proof, ..
+            } => {
+                f(statement.as_ref());
+                if let Some(proof) = proof {
+                    visit_tactic_args(&proof.tactics, f);
+                }
+            }
+            AstNode::Quantified { body, .. } => f(body.as_ref()),
+            AstNode::Connective { left, right, .. } | AstNode::BinaryOp { left, right, .. } => {
+                f(left.as_ref());
+                f(right.as_ref());
+            }
+            AstNode::DefDecl { body, .. }
+            | AstNode::SegDecl { body, .. }
+            | AstNode::StdDecl { body, .. }
+            | AstNode::Inquiry { body, .. }
+            | AstNode::PipeOrHandler { body, .. }
+            | AstNode::Dfr { body, .. }
+            | AstNode::Edf { body, .. } => {
+                for node in body {
+                    f(node);
+                }
+            }
+            AstNode::UnaryOp { operand, .. } | AstNode::OwnershipOp { operand, .. } => {
+                f(operand.as_ref());
+            }
+            AstNode::NamedArgument { value, .. }
+            | AstNode::Unpack { value }
+            | AstNode::Yield { value } => f(value.as_ref()),
+            AstNode::Spawn { task, .. } => f(task.as_ref()),
+            AstNode::FunctionCall { args, .. } | AstNode::QualifiedFunctionCall { args, .. } => {
+                for arg in args {
+                    f(arg);
+                }
+            }
+            AstNode::MethodCall { object, args, .. } => {
+                f(object.as_ref());
+                for arg in args {
+                    f(arg);
+                }
+            }
+            AstNode::Invoke { callee, args } => {
+                f(callee.as_ref());
+                for arg in args {
+                    f(arg);
+                }
+            }
+            AstNode::TemplateCall { object, .. } | AstNode::FieldAccess { object, .. } => {
+                f(object.as_ref());
+            }
+            AstNode::Assignment { target, value } => {
+                f(target.as_ref());
+                f(value.as_ref());
+            }
+            AstNode::When {
+                expr,
+                cases,
+                default,
+            } => {
+                f(expr.as_ref());
+                for case in cases {
+                    match case {
+                        WhenCase::Case { condition, body }
+                        | WhenCase::Is {
+                            value: condition,
+                            body,
+                        }
+                        | WhenCase::In {
+                            range: condition,
+                            body,
+                        }
+                        | WhenCase::Has {
+                            member: condition,
+                            body,
+                        }
+                        | WhenCase::On {
+                            channel: condition,
+                            body,
+                        } => {
+                            f(condition);
+                            for node in body {
+                                f(node);
+                            }
+                        }
+                        WhenCase::Of { body, .. } => {
+                            for node in body {
+                                f(node);
+                            }
+                        }
+                    }
+                }
+                if let Some(default_body) = default {
+                    for node in default_body {
+                        f(node);
+                    }
+                }
+            }
+            AstNode::Loop {
+                condition, body, ..
+            } => {
+                for node in body {
+                    f(node);
+                }
+                match condition.as_ref() {
+                    LoopCondition::Condition(cond) => f(cond.as_ref()),
+                    LoopCondition::Iteration {
+                        iterable,
+                        condition: iter_cond,
+                        ..
+                    } => {
+                        f(iterable.as_ref());
+                        if let Some(cond) = iter_cond {
+                            f(cond.as_ref());
+                        }
+                    }
+                }
+            }
+            AstNode::Select { arms, default, .. } => {
+                for arm in arms {
+                    f(&arm.channel);
+                    for node in &arm.body {
+                        f(node);
+                    }
+                }
+                if let Some(default_body) = default {
+                    for node in default_body {
+                        f(node);
+                    }
+                }
+            }
+            AstNode::Block { statements, .. } => {
+                for node in statements {
+                    f(node);
+                }
+            }
+            AstNode::Program { declarations } => {
+                for node in declarations {
+                    f(node);
+                }
+            }
+            AstNode::Commented {
+                leading_comments,
+                node,
+                trailing_comments,
+            } => {
+                for c in leading_comments {
+                    f(c);
+                }
+                f(node.as_ref());
+                for c in trailing_comments {
+                    f(c);
+                }
+            }
+            AstNode::ContainerLiteral { elements, .. } => {
+                for elem in elements {
+                    f(elem);
+                }
+            }
+            AstNode::RecordInit { fields, .. } => {
+                for field in fields {
+                    f(&field.value);
+                }
+            }
+            AstNode::Rolling {
+                expr,
+                bindings,
+                condition,
+            } => {
+                f(expr.as_ref());
+                for binding in bindings {
+                    f(&binding.iterable);
+                }
+                if let Some(cond) = condition {
+                    f(cond.as_ref());
+                }
+            }
+            AstNode::IndexAccess { container, index } => {
+                f(container.as_ref());
+                f(index.as_ref());
+            }
+            AstNode::ChannelAccess { channel, .. } => f(channel.as_ref()),
+            AstNode::SliceAccess {
+                container,
+                start,
+                end,
+                ..
+            } => {
+                f(container.as_ref());
+                if let Some(start) = start {
+                    f(start.as_ref());
+                }
+                if let Some(end) = end {
+                    f(end.as_ref());
+                }
+            }
+            AstNode::PatternAccess {
+                container,
+                patterns,
+            } => {
+                f(container.as_ref());
+                for pattern in patterns {
+                    f(pattern);
+                }
+            }
+            AstNode::Return { value, .. } => {
+                if let Some(v) = value.as_deref() {
+                    f(v);
+                }
+            }
+            AstNode::Range { start, end, .. } => {
+                if let Some(s) = start {
+                    f(s.as_ref());
+                }
+                if let Some(e) = end {
+                    f(e.as_ref());
+                }
+            }
+            AstNode::AsyncStage
+            | AstNode::AwaitStage
+            | AstNode::Comment { .. }
+            | AstNode::TypeDecl { .. }
+            | AstNode::UseDecl { .. }
+            | AstNode::AliasDecl { .. }
+            | AstNode::Identifier { .. }
+            | AstNode::QualifiedIdentifier { .. }
+            | AstNode::Literal(_)
+            | AstNode::Wildcard { .. }
+            | AstNode::Pattern(_)
+            | AstNode::Break => {}
+        }
+    }
+
+    /// Return the minimum `SyntaxNodeId` in this subtree without heap allocations.
+    pub fn min_syntax_id(&self) -> Option<SyntaxNodeId> {
+        fn walk(node: &AstNode, best: &mut Option<SyntaxNodeId>) {
+            if let Some(id) = node.syntax_id() {
+                *best = Some(match *best {
+                    Some(prev) if prev <= id => prev,
+                    _ => id,
+                });
+            }
+            node.for_each_child(&mut |child| walk(child, best));
+        }
+        let mut best = None;
+        walk(self, &mut best);
+        best
+    }
+
     /// Accept a visitor for the visitor pattern
     pub fn accept<V: super::visitor::AstVisitor>(&self, visitor: &mut V) {
         visitor.visit(self);
@@ -991,16 +1273,23 @@ fn thm_decl_visibility(options: &[ThmOption]) -> ParsedDeclVisibility {
 }
 
 fn collect_tactic_args<'a>(tactics: &'a [super::types::Tactic], out: &mut Vec<&'a AstNode>) {
+    visit_tactic_args(tactics, &mut |node| out.push(node));
+}
+
+fn visit_tactic_args<'a, F: FnMut(&'a AstNode)>(tactics: &'a [super::types::Tactic], f: &mut F) {
     for tactic in tactics {
-        out.extend(tactic.args.iter().flat_map(|arg| arg.nodes()));
-        out.extend(
-            tactic
-                .options
-                .iter()
-                .filter_map(|option| option.value.as_ref()),
-        );
+        for arg in &tactic.args {
+            for node in arg.nodes() {
+                f(node);
+            }
+        }
+        for option in &tactic.options {
+            if let Some(value) = option.value.as_ref() {
+                f(value);
+            }
+        }
         for arm in &tactic.arms {
-            collect_tactic_args(&arm.body, out);
+            visit_tactic_args(&arm.body, f);
         }
     }
 }

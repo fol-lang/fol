@@ -85,7 +85,7 @@ impl ResolverError {
 
     pub fn diagnostic_location(&self) -> Option<DiagnosticLocation> {
         self.origin.as_ref().map(|origin| DiagnosticLocation {
-            file: origin.file.clone(),
+            file: origin.file.as_deref().map(str::to_string),
             line: origin.line,
             column: origin.column,
             length: Some(origin.length),
@@ -115,7 +115,7 @@ impl ToDiagnosticLocation for ResolverError {
     fn to_diagnostic_location(&self, file: Option<String>) -> DiagnosticLocation {
         if let Some(origin) = &self.origin {
             DiagnosticLocation {
-                file: file.or_else(|| origin.file.clone()),
+                file: file.or_else(|| origin.file.as_deref().map(str::to_string)),
                 line: origin.line,
                 column: origin.column,
                 length: Some(origin.length),
@@ -140,7 +140,7 @@ impl ToDiagnostic for ResolverError {
         for (origin, message) in &self.related_origins {
             diagnostic = diagnostic.with_secondary_label(
                 DiagnosticLocation {
-                    file: origin.file.clone(),
+                    file: origin.file.as_deref().map(str::to_string),
                     line: origin.line,
                     column: origin.column,
                     length: Some(origin.length),
@@ -271,7 +271,7 @@ mod tests {
             ResolverErrorKind::UnresolvedName,
             "could not resolve `answer`",
             SyntaxOrigin {
-                file: Some("pkg/main.fol".to_string()),
+                file: Some("pkg/main.fol".into()),
                 line: 12,
                 column: 4,
                 length: 6,
@@ -294,7 +294,7 @@ mod tests {
             ResolverErrorKind::DuplicateSymbol,
             "duplicate symbol `value`",
             SyntaxOrigin {
-                file: Some("pkg/main.fol".to_string()),
+                file: Some("pkg/main.fol".into()),
                 line: 7,
                 column: 1,
                 length: 5,
@@ -370,7 +370,7 @@ mod tests {
             ResolverErrorKind::UnresolvedName,
             "could not resolve `answer`",
             SyntaxOrigin {
-                file: Some(path.to_string_lossy().into_owned()),
+                file: Some(path.to_string_lossy().into_owned().into()),
                 line: 1,
                 column: 8,
                 length: 6,
@@ -394,7 +394,7 @@ mod tests {
             ResolverErrorKind::UnresolvedName,
             "could not resolve `answer`",
             SyntaxOrigin {
-                file: Some("pkg/main.fol".to_string()),
+                file: Some("pkg/main.fol".into()),
                 line: 2,
                 column: 12,
                 length: 6,
@@ -415,7 +415,7 @@ mod tests {
             ResolverErrorKind::DuplicateSymbol,
             "duplicate symbol 'value'",
             SyntaxOrigin {
-                file: Some("pkg/10_second.fol".to_string()),
+                file: Some("pkg/10_second.fol".into()),
                 line: 1,
                 column: 1,
                 length: 5,
@@ -423,7 +423,7 @@ mod tests {
         )
         .with_related_origin(
             SyntaxOrigin {
-                file: Some("pkg/00_first.fol".to_string()),
+                file: Some("pkg/00_first.fol".into()),
                 line: 1,
                 column: 1,
                 length: 5,

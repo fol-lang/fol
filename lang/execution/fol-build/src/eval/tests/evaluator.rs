@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 fn build_evaluation_operations_keep_origin_and_payload_shape() {
     let operation = BuildEvaluationOperation {
         origin: Some(SyntaxOrigin {
-            file: Some("build.fol".to_string()),
+            file: Some("build.fol".into()),
             line: 2,
             column: 1,
             length: 3,
@@ -174,7 +174,7 @@ fn build_evaluator_rejects_unsupported_operations_with_source_origins() {
         inputs: BuildEvaluationInputs::default(),
         operations: vec![BuildEvaluationOperation {
             origin: Some(SyntaxOrigin {
-                file: Some("build.fol".to_string()),
+                file: Some("build.fol".into()),
                 line: 8,
                 column: 1,
                 length: 4,

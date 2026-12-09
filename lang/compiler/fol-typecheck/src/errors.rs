@@ -121,7 +121,7 @@ impl TypecheckError {
 
     pub fn diagnostic_location(&self) -> Option<DiagnosticLocation> {
         self.origin.as_ref().map(|origin| DiagnosticLocation {
-            file: origin.file.clone(),
+            file: origin.file.as_deref().map(str::to_string),
             line: origin.line,
             column: origin.column,
             length: Some(origin.length),
@@ -146,7 +146,7 @@ impl ToDiagnosticLocation for TypecheckError {
     fn to_diagnostic_location(&self, file: Option<String>) -> DiagnosticLocation {
         if let Some(origin) = &self.origin {
             DiagnosticLocation {
-                file: file.or_else(|| origin.file.clone()),
+                file: file.or_else(|| origin.file.as_deref().map(str::to_string)),
                 line: origin.line,
                 column: origin.column,
                 length: Some(origin.length),
@@ -171,7 +171,7 @@ impl ToDiagnostic for TypecheckError {
         for (origin, message) in &self.related_origins {
             diagnostic = diagnostic.with_secondary_label(
                 DiagnosticLocation {
-                    file: origin.file.clone(),
+                    file: origin.file.as_deref().map(str::to_string),
                     line: origin.line,
                     column: origin.column,
                     length: Some(origin.length),

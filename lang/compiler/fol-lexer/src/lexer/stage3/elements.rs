@@ -69,11 +69,20 @@ impl Elements {
         Ok(())
     }
     pub fn curr(&self, ignore: bool) -> Con<Element> {
-        if ignore && self.win.1.clone()?.key().is_space() {
+        if ignore
+            && self
+                .win
+                .1
+                .as_ref()
+                .is_ok_and(|token| token.key().is_space())
+        {
             self.peek(0, false)
         } else {
             self.win.1.clone()
         }
+    }
+    pub fn next_slice(&self) -> &[Con<Element>] {
+        &self.win.2
     }
     pub fn next_vec(&self) -> Vec<Con<Element>> {
         self.win.2.clone()
@@ -86,6 +95,9 @@ impl Elements {
         } else {
             token.clone()
         }
+    }
+    pub fn prev_iter(&self) -> impl DoubleEndedIterator<Item = &Con<Element>> {
+        self.win.0.iter().rev()
     }
     pub fn prev_vec(&self) -> Vec<Con<Element>> {
         let mut rev = self.win.0.clone();

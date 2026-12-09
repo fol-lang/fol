@@ -16,39 +16,41 @@ con QUOTE: str = "\"";
 
 fun[exp] parse_row(line: str): vec[str] = {
     var[mut] fields: vec[str] = {};
-    var[mut] current: str = "";
+    var[mut] current: vec[u8] = {};
+    var bytes: vec[u8] = .str_bytes(line);
     var[mut] quoted: bol = false;
     var[mut] i: int = 0;
-    var total: int = .len(line);
+    var total: int = .len(bytes);
     loop (i < total) {
-        var piece: str = .str_sub(line, i, 1);
+        var byte: u8 = bytes[i];
+        var b: int = .widen(byte);
         if (quoted) {
-            if (piece == QUOTE) {
+            if (b == 34) {
                 // A doubled quote inside a quoted field is one literal quote.
-                if (i + 1 < total and .str_sub(line, i + 1, 1) == QUOTE) {
-                    current = current + QUOTE;
+                if (i + 1 < total and bytes[i + 1] == 34) {
+                    current.push(34);
                     i = i + 1;
                 } else {
                     quoted = false;
                 };
             } else {
-                current = current + piece;
+                current.push(byte);
             };
         } else {
-            if (piece == QUOTE) {
+            if (b == 34) {
                 quoted = true;
             } else {
-                if (piece == COMMA) {
-                    fields.push(current);
-                    current = "";
+                if (b == 44) {
+                    fields.push(.str_from_bytes(current));
+                    current = {};
                 } else {
-                    current = current + piece;
+                    current.push(byte);
                 };
             };
         };
         i = i + 1;
     };
-    fields.push(current);
+    fields.push(.str_from_bytes(current));
     return fields;
 };
 
@@ -64,18 +66,21 @@ fun[exp] encode_field(value: str): str = {
 };
 
 fun[exp] encode_row(fields: vec[str]): str = {
-    var[mut] out: str = "";
+    var[mut] out: vec[u8] = {};
     var[mut] i: int = 0;
     var total: int = .len(fields);
     loop (i < total) {
         if (i > 0) {
-            out = out + COMMA;
+            out.push(44);
         } else {
         };
-        out = out + encode_field(fields[i]);
+        var encoded: vec[u8] = .str_bytes(encode_field(fields[i]));
+        each (byte in encoded) {
+            out.push(byte);
+        };
         i = i + 1;
     };
-    return out;
+    return .str_from_bytes(out);
 };
 
 // A trailing newline yields no extra empty record, which is what every CSV

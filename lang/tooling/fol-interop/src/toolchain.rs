@@ -1,4 +1,7 @@
+use std::collections::HashMap;
 use std::path::{Component, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use fol_types::ResolvedTarget;
 use linc::native::{CertificationToolchain, NativeError};
@@ -62,6 +65,15 @@ impl CertifiedCToolchain {
                 compiler_executable,
             ));
         }
+        let cache_key =
+            toolchain_cache_key(selected_target.as_str(), &compiler_executable, dialect);
+        if let Some(key) = cache_key.as_ref() {
+            if let Ok(guard) = certified_toolchain_cache().lock() {
+                if let Some(cached) = guard.get(key) {
+                    return Ok(cached.clone());
+                }
+            }
+        }
         let certification = CertificationToolchain::observe(
             compiler_executable,
             Vec::new(),
@@ -95,10 +107,16 @@ impl CertifiedCToolchain {
             certified_target(selected_target.as_str(), identity.clone(), dialect)?
         };
 
-        Ok(Self {
+        let observed = Self {
             certification,
             target,
-        })
+        };
+        if let Some(key) = cache_key {
+            if let Ok(mut guard) = certified_toolchain_cache().lock() {
+                guard.insert(key, observed.clone());
+            }
+        }
+        Ok(observed)
     }
 
     pub fn target(&self) -> &TargetSpec {
@@ -108,6 +126,30 @@ impl CertifiedCToolchain {
     pub(crate) const fn certification(&self) -> &CertificationToolchain {
         &self.certification
     }
+}
+
+type ToolchainCacheKey = (String, PathBuf, Option<String>, u64, SystemTime);
+
+fn certified_toolchain_cache() -> &'static Mutex<HashMap<ToolchainCacheKey, CertifiedCToolchain>> {
+    static CACHE: OnceLock<Mutex<HashMap<ToolchainCacheKey, CertifiedCToolchain>>> =
+        OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn toolchain_cache_key(
+    target: &str,
+    compiler: &std::path::Path,
+    dialect: Option<&str>,
+) -> Option<ToolchainCacheKey> {
+    let meta = std::fs::metadata(compiler).ok()?;
+    let modified = meta.modified().ok()?;
+    Some((
+        target.to_owned(),
+        compiler.to_path_buf(),
+        dialect.map(str::to_owned),
+        meta.len(),
+        modified,
+    ))
 }
 
 #[derive(Debug)]

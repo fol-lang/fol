@@ -544,7 +544,7 @@ fn materialize_package_metadata_from_build(
         }
         let source_target = format!("{}:{}", dependency.source, dependency.target);
         let dependency_origin = dependency.origin.clone().unwrap_or_else(|| SyntaxOrigin {
-            file: Some(path.to_string_lossy().to_string()),
+            file: Some(path.to_string_lossy().into_owned().into()),
             line: 1,
             column: 1,
             length: dependency.alias.len().max(1),

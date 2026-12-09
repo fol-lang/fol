@@ -34,13 +34,17 @@ fn project(mask: Mask, tuple: &[Value]) -> Tuple {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Store {
     pub tuples: BTreeSet<Tuple>,
-    indexes: BTreeMap<Mask, BTreeMap<Tuple, Vec<Tuple>>>,
+    items: Vec<Tuple>,
+    indexes: BTreeMap<Mask, BTreeMap<Tuple, Vec<usize>>>,
 }
 
 pub(crate) enum Matches<'s> {
     All(btree_set::Iter<'s, Tuple>),
     One(Option<&'s Tuple>),
-    Group(std::slice::Iter<'s, Tuple>),
+    Group {
+        items: &'s [Tuple],
+        indices: std::slice::Iter<'s, usize>,
+    },
 }
 
 impl<'s> Iterator for Matches<'s> {
@@ -50,7 +54,7 @@ impl<'s> Iterator for Matches<'s> {
         match self {
             Self::All(iter) => iter.next(),
             Self::One(tuple) => tuple.take(),
-            Self::Group(iter) => iter.next(),
+            Self::Group { items, indices } => indices.next().map(|&idx| &items[idx]),
         }
     }
 }
@@ -59,6 +63,7 @@ impl Store {
     fn new(tuples: BTreeSet<Tuple>) -> Self {
         Self {
             tuples,
+            items: Vec::new(),
             indexes: BTreeMap::new(),
         }
     }
@@ -67,11 +72,12 @@ impl Store {
         if self.tuples.contains(&tuple) {
             return false;
         }
-        for (mask, index) in &mut self.indexes {
-            index
-                .entry(project(*mask, &tuple))
-                .or_default()
-                .push(tuple.clone());
+        if !self.indexes.is_empty() {
+            let idx = self.items.len();
+            for (mask, index) in &mut self.indexes {
+                index.entry(project(*mask, &tuple)).or_default().push(idx);
+            }
+            self.items.push(tuple.clone());
         }
         self.tuples.insert(tuple)
     }
@@ -80,12 +86,12 @@ impl Store {
         if mask == 0 || mask == full_mask(arity) || self.indexes.contains_key(&mask) {
             return;
         }
-        let mut index: BTreeMap<Tuple, Vec<Tuple>> = BTreeMap::new();
-        for tuple in &self.tuples {
-            index
-                .entry(project(mask, tuple))
-                .or_default()
-                .push(tuple.clone());
+        if self.items.is_empty() && !self.tuples.is_empty() {
+            self.items.extend(self.tuples.iter().cloned());
+        }
+        let mut index: BTreeMap<Tuple, Vec<usize>> = BTreeMap::new();
+        for (idx, tuple) in self.items.iter().enumerate() {
+            index.entry(project(mask, tuple)).or_default().push(idx);
         }
         self.indexes.insert(mask, index);
     }
@@ -106,7 +112,10 @@ impl Store {
             .get(&mask)
             .and_then(|index| index.get(key))
             .map_or(&[][..], Vec::as_slice);
-        Matches::Group(group.iter())
+        Matches::Group {
+            items: &self.items,
+            indices: group.iter(),
+        }
     }
 }
 
@@ -125,8 +134,13 @@ struct Exec<'e> {
     goal_nodes: &'e [Option<usize>],
     stores: &'e [Store],
     deltas: &'e BTreeMap<usize, Store>,
+    head_node: usize,
     head_arity: usize,
     keep_bindings: bool,
+    fuel: Option<u64>,
+    spent: u64,
+    join_steps: u64,
+    novel: BTreeSet<Tuple>,
     out: Vec<Derived>,
 }
 
@@ -161,10 +175,25 @@ impl<'e> Exec<'e> {
         let plan = self.plan;
         let clause = self.clause;
         let Some(op) = plan.ops.get(step) else {
-            let tuple = bindings[..self.head_arity]
+            let tuple: Tuple = bindings[..self.head_arity]
                 .iter()
                 .map(|value| value.clone().expect("safe clauses bind the head"))
                 .collect();
+            if self.stores[self.head_node].tuples.contains(&tuple)
+                || self
+                    .deltas
+                    .get(&self.head_node)
+                    .is_some_and(|delta| delta.tuples.contains(&tuple))
+            {
+                return Ok(());
+            }
+            if let Some(fuel) = self.fuel {
+                if self.novel.insert(tuple.clone())
+                    && self.spent.saturating_add(self.novel.len() as u64) > fuel
+                {
+                    return Err(EvalError::FuelExhausted { fuel });
+                }
+            }
             let all = if self.keep_bindings {
                 bindings
                     .iter()
@@ -193,6 +222,12 @@ impl<'e> Exec<'e> {
                 let mut newly = Vec::new();
                 for store in self.sources(node, version).into_iter().flatten() {
                     for tuple in store.matching(bound, arity, &key) {
+                        if let Some(fuel) = self.fuel {
+                            self.join_steps += 1;
+                            if self.join_steps > fuel.saturating_mul(4096).max(65_536) {
+                                return Err(EvalError::FuelExhausted { fuel });
+                            }
+                        }
                         let mut fits = true;
                         for (column, arg) in goal.args.iter().enumerate() {
                             if bound & bit(column) != 0 {
@@ -355,8 +390,13 @@ impl Engine<'_, '_> {
             goal_nodes,
             stores,
             deltas,
+            head_node: node,
             head_arity: program.relation(relation).arity(),
             keep_bindings: self.keep_bindings,
+            fuel: self.fuel,
+            spent: self.spent,
+            join_steps: 0,
+            novel: BTreeSet::new(),
             out: Vec::new(),
         };
         let mut bindings = vec![None; clause.vars.len()];

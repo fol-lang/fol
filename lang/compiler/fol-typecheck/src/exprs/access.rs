@@ -69,7 +69,7 @@ pub(crate) fn type_inner_place_access(
         typed,
         context,
         container_raw,
-        node_origin(resolved, container),
+        (resolved, container),
         "inner-place access '[]' receiver",
     )?;
     let container_type =
@@ -188,7 +188,7 @@ pub(crate) fn type_field_access(
         typed,
         context,
         object_raw,
-        node_origin(resolved, object),
+        (resolved, object),
         format!("field access '.{field}' receiver"),
     )?;
     let object_type = object_expr.required_value(format!(

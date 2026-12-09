@@ -13,13 +13,12 @@ pub fn resolve_visible_symbol(
     name: &str,
     origin: Option<fol_parser::ast::SyntaxOrigin>,
 ) -> Result<SymbolId, ResolverError> {
-    match resolve_lexical_symbol_of_kinds(program, starting_scope, name, &[], None, origin.clone())
-    {
+    match resolve_lexical_symbol_of_kinds(program, starting_scope, name, &[], None, None) {
         Ok(symbol_id) => Ok(symbol_id),
         Err(error) if error.kind() == ResolverErrorKind::UnresolvedName => {
             resolve_imported_symbol_of_kinds(program, starting_scope, name, &[], None, origin)
         }
-        Err(error) => Err(error),
+        Err(_) => resolve_lexical_symbol_of_kinds(program, starting_scope, name, &[], None, origin),
     }
 }
 
@@ -163,7 +162,7 @@ pub fn resolve_visible_or_imported_symbol_of_kinds(
         name,
         allowed_kinds,
         missing_role,
-        origin.clone(),
+        None,
     ) {
         Ok(symbol_id) => Ok(symbol_id),
         Err(error) if error.kind() == ResolverErrorKind::UnresolvedName => {
@@ -176,7 +175,14 @@ pub fn resolve_visible_or_imported_symbol_of_kinds(
                 origin,
             )
         }
-        Err(error) => Err(error),
+        Err(_) => resolve_lexical_symbol_of_kinds(
+            program,
+            starting_scope,
+            name,
+            allowed_kinds,
+            missing_role,
+            origin,
+        ),
     }
 }
 
@@ -474,7 +480,7 @@ fn with_unresolved_name_suggestion(
         message: format!("replace with '{replacement}'"),
         replacement: Some(replacement),
         location: Some(DiagnosticLocation {
-            file: origin.file.clone(),
+            file: origin.file.as_deref().map(str::to_string),
             line: origin.line,
             column: origin.column,
             length: Some(origin.length),

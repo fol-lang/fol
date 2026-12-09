@@ -6,7 +6,7 @@ use fol_kernel::hash::{FxMap, FxSet};
 use fol_kernel::store::StoreCheckpoint;
 use fol_kernel::{
     BinderInfo, ConstantInfo, ConstantKind, Declaration, ExprId, ExprKind, Hints, Kernel,
-    KernelError, LevelId, Limits, NameId, Store, TypeChecker,
+    KernelError, LevelId, Limits, NameId, Store, TypeChecker, TypeCheckerCache,
 };
 
 use crate::meta::{head_beta, AllocationSnapshot, MVarKind, MetaCtx};
@@ -136,6 +136,7 @@ pub struct Engine {
     pub pending_calls: Vec<(ExprId, ExprId)>,
     /// Decrease obligations of the `[dec = m]` definition being elaborated.
     pub wf_obligations: Vec<crate::tactic::Goal>,
+    tc_cache: TypeCheckerCache,
 }
 
 pub(crate) struct StatementCheckpoint {
@@ -169,6 +170,7 @@ impl Engine {
             logic: crate::logic::Bridge::default(),
             pending_calls: Vec::new(),
             wf_obligations: Vec::new(),
+            tc_cache: TypeCheckerCache::default(),
         }
     }
 
@@ -192,6 +194,7 @@ impl Engine {
         self.pending_calls.truncate(mark.pending_calls);
         self.wf_obligations.truncate(mark.wf_obligations);
         self.k.store.discard_since(mark.store);
+        self.tc_cache.clear();
         self.fuel = mark.fuel;
         self.fresh_counter = mark.fresh_counter;
     }
@@ -221,11 +224,16 @@ impl Engine {
     ) -> FR<T> {
         let mut limits = self.klimits;
         limits.fuel = limits.fuel.min(self.fuel.left.saturating_mul(16).max(1));
-        let (r, used) = {
-            let mut tc = TypeChecker::new(&mut self.k.store, &self.k.env, limits);
+        let cache = std::mem::take(&mut self.tc_cache);
+        let (r, used, cache) = {
+            let mut tc = TypeChecker::with_cache(&mut self.k.store, &self.k.env, limits, cache);
             let r = f(&mut tc);
-            (r, tc.fuel_used())
+            let used = tc.fuel_used();
+            (r, used, tc.into_cache())
         };
+        if r.is_ok() {
+            self.tc_cache = cache;
+        }
         self.charge(used)?;
         r.map_err(|e| match e {
             KernelError::FuelExhausted => Fail::Fuel("reduction"),
@@ -451,18 +459,85 @@ pub fn kernel_limits(fuel: u64) -> Limits {
 }
 
 /// Stack size for the threads that run elaboration and the kernel.
-pub const STACK_SIZE: usize = 1 << 30;
+pub const STACK_SIZE: usize = 128 << 20;
 
-/// Runs `f` on a thread with a stack large enough for raised depth limits.
-pub fn with_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
-    std::thread::scope(|s| {
-        let handle = std::thread::Builder::new()
+thread_local! {
+    static ON_BIG_STACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+type BigStackJob = Box<dyn FnOnce() + Send + 'static>;
+
+struct BigStackWorker {
+    tx: std::sync::mpsc::Sender<BigStackJob>,
+}
+
+impl BigStackWorker {
+    fn spawn() -> Self {
+        let (tx, rx) = std::sync::mpsc::channel::<BigStackJob>();
+        std::thread::Builder::new()
+            .name("fol-proof-worker".to_string())
             .stack_size(STACK_SIZE)
-            .spawn_scoped(s, f)
-            .expect("spawn elaboration thread");
-        match handle.join() {
-            Ok(v) => v,
-            Err(p) => std::panic::resume_unwind(p),
-        }
-    })
+            .spawn(move || {
+                ON_BIG_STACK.with(|flag| flag.set(true));
+                while let Ok(job) = rx.recv() {
+                    job();
+                }
+            })
+            .expect("spawn elaboration worker thread");
+        Self { tx }
+    }
+}
+
+fn big_stack_pool() -> &'static std::sync::Mutex<Vec<BigStackWorker>> {
+    static POOL: std::sync::OnceLock<std::sync::Mutex<Vec<BigStackWorker>>> =
+        std::sync::OnceLock::new();
+    POOL.get_or_init(|| std::sync::Mutex::new(Vec::new()))
+}
+
+/// Runs `f` on a reusable worker thread with a stack large enough for raised depth limits.
+pub fn with_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    if ON_BIG_STACK.with(std::cell::Cell::get) {
+        return f();
+    }
+    let worker = big_stack_pool()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .pop()
+        .unwrap_or_else(BigStackWorker::spawn);
+
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(1);
+    let mut f_opt = Some(f);
+    let mut outcome: Option<std::thread::Result<T>> = None;
+    let job_ref: &mut (dyn FnMut() + Send) = &mut || {
+        let f = f_opt.take().expect("big stack job runs once");
+        outcome = Some(std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)));
+    };
+    let job_ptr: *mut (dyn FnMut() + Send + 'static) =
+        unsafe { std::mem::transmute::<*mut (dyn FnMut() + Send + '_), _>(job_ref) };
+    // SAFETY: `done_tx.send(())` runs strictly after `(*ptr.0)()` returns, and
+    // this function blocks on `done_rx.recv()` before returning or dropping locals.
+    struct SendPtr(*mut (dyn FnMut() + Send + 'static));
+    unsafe impl Send for SendPtr {}
+    let ptr = SendPtr(job_ptr);
+    let send_ok = worker
+        .tx
+        .send(Box::new(move || {
+            let ptr = ptr;
+            unsafe { (*ptr.0)() };
+            let _ = done_tx.send(());
+        }))
+        .is_ok();
+    if send_ok {
+        done_rx.recv().expect("big stack worker dropped completion");
+    } else {
+        panic!("big stack worker exited unexpectedly");
+    }
+    big_stack_pool()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(worker);
+    match outcome.expect("big stack worker produced no result") {
+        Ok(v) => v,
+        Err(p) => std::panic::resume_unwind(p),
+    }
 }

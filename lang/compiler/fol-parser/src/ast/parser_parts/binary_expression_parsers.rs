@@ -418,7 +418,7 @@ impl AstParser {
         &self,
         tokens: &fol_lexer::lexer::stage3::Elements,
     ) -> Option<KEYWORD> {
-        for candidate in tokens.next_vec() {
+        for candidate in tokens.next_slice() {
             let token = match candidate {
                 Ok(token) => token,
                 Err(_) => continue,

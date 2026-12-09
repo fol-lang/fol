@@ -350,7 +350,7 @@ impl AstParser {
         let first = tokens.curr(false)?;
         let binding = first.key().is_ident() && {
             let mut next = None;
-            for candidate in tokens.next_vec() {
+            for candidate in tokens.next_slice() {
                 let Ok(token) = candidate else {
                     continue;
                 };

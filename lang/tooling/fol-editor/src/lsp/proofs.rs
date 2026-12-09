@@ -56,7 +56,9 @@ pub(super) fn collect_proof_input(
     if !declares {
         return None;
     }
-    let input = fol_proof::front::collect(resolved);
+    let input = fol_proof::front::collect_with_reader(resolved, |path| {
+        fol_stream::read_source_text(std::path::Path::new(path))
+    });
     (!input.is_empty()).then_some(input)
 }
 

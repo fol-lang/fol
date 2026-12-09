@@ -216,6 +216,7 @@ pro[] main(): int = {
     bad = bad + stale_handles_fail_safely();
     bad = bad + numeric_corners();
     bad = bad + unicode_is_never_split();
+    bad = bad + maps_large_tally_and_sum_values();
     return bad;
 };
 
@@ -764,5 +765,19 @@ pro[] unicode_is_never_split(): int = {
     var unsplit: vec[str] = std::strn::split("é", "");
     bad = bad + want_int("empty delimiter leaves one token", .len(unsplit), 1);
     bad = bad + want("empty delimiter preserves text", unsplit[0], "é");
+    return bad;
+};
+
+pro[] maps_large_tally_and_sum_values(): int = {
+    var[mut] bad: int = 0;
+    var[mut] items: vec[str] = {};
+    var[mut] i: int = 0;
+    loop (i < 5000) {
+        items.push("k" + std::fmt::int_to_str(i % 1000));
+        i = i + 1;
+    };
+    var counts: map[str, int] = std::maps::tally(items);
+    bad = bad + want_int("tally unique keys", .len(counts), 1000);
+    bad = bad + want_int("tally sum_values", std::maps::sum_values(counts), 5000);
     return bad;
 };

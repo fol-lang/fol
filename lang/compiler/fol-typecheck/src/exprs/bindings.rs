@@ -151,7 +151,7 @@ pub(crate) fn type_binding_initializer(
                 typed,
                 context,
                 actual_expr,
-                value.and_then(|node| node_origin(resolved, node)),
+                (resolved, value),
                 format!("initializer for '{name}'"),
             )?;
             let actual = actual_expr
@@ -159,7 +159,7 @@ pub(crate) fn type_binding_initializer(
             reject_nested_eventual_value(
                 typed,
                 actual,
-                value.and_then(|node| node_origin(resolved, node)),
+                (resolved, value),
                 format!("initializer for '{name}'"),
             )?;
             let actual_view = owned_or_borrowed_inner(typed, actual);
@@ -168,7 +168,7 @@ pub(crate) fn type_binding_initializer(
                 expected,
                 actual_view,
                 format!("initializer for '{name}'"),
-                value.and_then(|node| node_origin(resolved, node)),
+                (resolved, value),
             )?;
             if borrowing {
                 let borrowed = register_borrow_binding(
@@ -288,7 +288,7 @@ pub(crate) fn type_binding_initializer(
             reject_nested_eventual_value(
                 typed,
                 inferred,
-                value.and_then(|node| node_origin(resolved, node)),
+                (resolved, value),
                 format!("initializer for '{name}'"),
             )?;
             let symbol = typed.typed_symbol_mut(symbol_id).ok_or_else(|| {
@@ -537,76 +537,71 @@ pub(crate) fn owned_or_borrowed_inner(
 }
 
 pub(crate) fn type_contains_eventual(typed: &TypedProgram, type_id: crate::CheckedTypeId) -> bool {
+    if !typed.type_table().has_channel_or_eventual() {
+        return false;
+    }
     fn contains(
         typed: &TypedProgram,
         type_id: crate::CheckedTypeId,
-        visiting: &mut BTreeSet<crate::CheckedTypeId>,
+        visited: &mut BTreeSet<crate::CheckedTypeId>,
     ) -> bool {
-        if !visiting.insert(type_id) {
+        if !visited.insert(type_id) {
             return false;
         }
-        let result = if let Some(apparent) = typed.apparent_type_override(type_id) {
-            contains(typed, apparent, visiting)
-        } else {
-            match typed.type_table().get(type_id) {
-                Some(CheckedType::Eventual { .. }) => true,
-                Some(CheckedType::Declared { args, .. }) => {
-                    args.iter().any(|arg| contains(typed, *arg, visiting))
-                }
-                Some(CheckedType::Array { element_type, .. })
-                | Some(CheckedType::Vector { element_type })
-                | Some(CheckedType::Sequence { element_type })
-                | Some(CheckedType::Channel { element_type })
-                | Some(CheckedType::ChannelSender { element_type })
-                | Some(CheckedType::ChannelReceiver { element_type }) => {
-                    contains(typed, *element_type, visiting)
-                }
-                Some(CheckedType::Optional { inner })
-                | Some(CheckedType::Owned { inner })
-                | Some(CheckedType::Borrowed { inner, .. }) => contains(typed, *inner, visiting),
-                Some(CheckedType::Pointer { target, .. }) => contains(typed, *target, visiting),
-                Some(CheckedType::Error { inner }) => {
-                    inner.is_some_and(|inner| contains(typed, inner, visiting))
-                }
-                Some(CheckedType::Set { member_types })
-                | Some(CheckedType::Relation {
-                    columns: member_types,
-                }) => member_types
-                    .iter()
-                    .any(|member| contains(typed, *member, visiting)),
-                Some(CheckedType::Map {
-                    key_type,
-                    value_type,
-                }) => {
-                    contains(typed, *key_type, visiting) || contains(typed, *value_type, visiting)
-                }
-                Some(CheckedType::Record { fields }) => fields
-                    .values()
-                    .any(|field| contains(typed, *field, visiting)),
-                Some(CheckedType::Entry { variants }) => variants
-                    .values()
-                    .flatten()
-                    .any(|variant| contains(typed, *variant, visiting)),
-                Some(CheckedType::Routine(signature)) => {
-                    signature
-                        .params
-                        .iter()
-                        .any(|param| contains(typed, *param, visiting))
-                        || signature
-                            .return_type
-                            .is_some_and(|ret| contains(typed, ret, visiting))
-                        || signature
-                            .error_type
-                            .is_some_and(|error| contains(typed, error, visiting))
-                }
-                // An opaque handle is an address; nothing is nested inside it.
-                Some(CheckedType::ForeignHandle { .. }) | Some(CheckedType::Builtin(_)) | None => {
-                    false
-                }
+        if let Some(apparent) = typed.apparent_type_override(type_id) {
+            return contains(typed, apparent, visited);
+        }
+        match typed.type_table().get(type_id) {
+            Some(CheckedType::Eventual { .. }) => true,
+            Some(CheckedType::Declared { args, .. }) => {
+                args.iter().any(|arg| contains(typed, *arg, visited))
             }
-        };
-        visiting.remove(&type_id);
-        result
+            Some(CheckedType::Array { element_type, .. })
+            | Some(CheckedType::Vector { element_type })
+            | Some(CheckedType::Sequence { element_type })
+            | Some(CheckedType::Channel { element_type })
+            | Some(CheckedType::ChannelSender { element_type })
+            | Some(CheckedType::ChannelReceiver { element_type }) => {
+                contains(typed, *element_type, visited)
+            }
+            Some(CheckedType::Optional { inner })
+            | Some(CheckedType::Owned { inner })
+            | Some(CheckedType::Borrowed { inner, .. }) => contains(typed, *inner, visited),
+            Some(CheckedType::Pointer { target, .. }) => contains(typed, *target, visited),
+            Some(CheckedType::Error { inner }) => {
+                inner.is_some_and(|inner| contains(typed, inner, visited))
+            }
+            Some(CheckedType::Set { member_types })
+            | Some(CheckedType::Relation {
+                columns: member_types,
+            }) => member_types
+                .iter()
+                .any(|member| contains(typed, *member, visited)),
+            Some(CheckedType::Map {
+                key_type,
+                value_type,
+            }) => contains(typed, *key_type, visited) || contains(typed, *value_type, visited),
+            Some(CheckedType::Record { fields }) => fields
+                .values()
+                .any(|field| contains(typed, *field, visited)),
+            Some(CheckedType::Entry { variants }) => variants
+                .values()
+                .flatten()
+                .any(|variant| contains(typed, *variant, visited)),
+            Some(CheckedType::Routine(signature)) => {
+                signature
+                    .params
+                    .iter()
+                    .any(|param| contains(typed, *param, visited))
+                    || signature
+                        .return_type
+                        .is_some_and(|ret| contains(typed, ret, visited))
+                    || signature
+                        .error_type
+                        .is_some_and(|error| contains(typed, error, visited))
+            }
+            Some(CheckedType::ForeignHandle { .. }) | Some(CheckedType::Builtin(_)) | None => false,
+        }
     }
 
     contains(typed, type_id, &mut BTreeSet::new())
@@ -631,17 +626,17 @@ pub(crate) fn type_has_nested_eventual(
 pub(crate) fn reject_nested_eventual_value(
     typed: &TypedProgram,
     type_id: crate::CheckedTypeId,
-    origin: Option<fol_parser::ast::SyntaxOrigin>,
+    origin: impl super::helpers::IntoLazyOrigin,
     surface: impl Into<String>,
 ) -> Result<(), TypecheckError> {
-    if !type_has_nested_eventual(typed, type_id) {
+    if !typed.type_table().has_channel_or_eventual() || !type_has_nested_eventual(typed, type_id) {
         return Ok(());
     }
     let message = format!(
         "{} cannot embed the internal eventual type in a composite value; transfer or await the eventual directly",
         surface.into()
     );
-    Err(match origin {
+    Err(match origin.into_origin() {
         Some(origin) => TypecheckError::with_origin(TypecheckErrorKind::Ownership, message, origin),
         None => TypecheckError::new(TypecheckErrorKind::Ownership, message),
     })
@@ -1137,113 +1132,118 @@ pub(crate) fn reject_untagged_owned_transfer(
 /// value category cannot be recovered faithfully from structural lowered
 /// types alone (notably nominal pointer pointees).
 pub fn ownership_moves_on_transfer(typed: &TypedProgram, type_id: crate::CheckedTypeId) -> bool {
-    ownership_moves_on_transfer_inner(typed, type_id, &mut BTreeSet::new())
+    if let Some(cached) = typed.moves_on_transfer_cache().get(type_id) {
+        return cached;
+    }
+    let mut visited = std::collections::HashSet::new();
+    let mut hit_cycle = false;
+    ownership_moves_on_transfer_inner(typed, type_id, &mut visited, &mut hit_cycle)
 }
 
 fn ownership_moves_on_transfer_inner(
     typed: &TypedProgram,
     type_id: crate::CheckedTypeId,
-    visiting: &mut BTreeSet<crate::CheckedTypeId>,
+    visited: &mut std::collections::HashSet<crate::CheckedTypeId>,
+    hit_cycle: &mut bool,
 ) -> bool {
-    if !visiting.insert(type_id) {
+    if let Some(cached) = typed.moves_on_transfer_cache().get(type_id) {
+        return cached;
+    }
+    if !visited.insert(type_id) {
+        *hit_cycle = true;
         return false;
     }
+    let mut child_cycle = false;
     let moves = if typed.type_claims_fin(type_id) {
-        // A `fin` value owns a finalizable resource; it is affine and must move
-        // on transfer, never duplicate — regardless of how copy-safe its fields
-        // look structurally (plan §4.1: `copy` and `fin` cannot coexist).
         true
     } else if let Some(apparent) = typed.apparent_type_override(type_id) {
-        ownership_moves_on_transfer_inner(typed, apparent, visiting)
+        ownership_moves_on_transfer_inner(typed, apparent, visited, &mut child_cycle)
     } else {
         match typed.type_table().get(type_id) {
             Some(CheckedType::Owned { .. })
-            // An opaque handle is the sole owner of a foreign resource whose
-            // release must happen exactly once, so it moves on every transfer.
             | Some(CheckedType::ForeignHandle { .. })
-            // A unique `ptr[T]` (`shared: false, weak: false`) is the sole,
-            // move-only owner. A `ptr[weak, T]` is clone-safe like the shared
-            // `Rc`/`Arc` it observes (`std::rc::Weak`/`sync::Weak` are `Clone`
-            // and never keep the pointee alive), so it is NOT affine here.
-            | Some(CheckedType::Pointer { shared: false, weak: false, .. })
+            | Some(CheckedType::Pointer {
+                shared: false,
+                weak: false,
+                ..
+            })
             | Some(CheckedType::Eventual { .. })
             | Some(CheckedType::Channel { .. })
-            // A `chn[rx, T]` receiver is unique: it is affine and always moves,
-            // never clones (unlike the clone-capable `chn[tx, T]` sender).
             | Some(CheckedType::ChannelReceiver { .. }) => true,
             Some(CheckedType::Declared {
                 kind: crate::DeclaredTypeKind::GenericParameter,
                 symbol,
                 ..
-            }) => {
-                // A `copy`/`clone` capability bound is the body's promise that
-                // every actual duplicates safely, and
-                // `check_generic_capability_constraints` enforces that against
-                // the concrete argument at each call site — including the `fin`
-                // conflict, which it silently missed until `662cbf86`. Honouring
-                // the bound here is what lets a generic routine read an element
-                // out of a container it owns.
-                //
-                // Without a bound the body cannot know, so transfers stay
-                // conservative; call-site checking still classifies the actual.
-                !typed
-                    .generic_capability_constraints(*symbol)
-                    .is_some_and(|bounds| {
-                        bounds.contains("copy") || bounds.contains("clone")
-                    })
-            }
+            }) => !typed
+                .generic_capability_constraints(*symbol)
+                .is_some_and(|bounds| bounds.contains("copy") || bounds.contains("clone")),
             Some(CheckedType::Declared { symbol, args, .. }) => {
-                args.iter()
-                    .any(|arg| ownership_moves_on_transfer_inner(typed, *arg, visiting))
-                    || typed
-                        .typed_symbol(*symbol)
-                        .and_then(|symbol| symbol.declared_type)
-                        .is_some_and(|declared| {
-                            ownership_moves_on_transfer_inner(typed, declared, visiting)
-                        })
+                args.iter().any(|arg| {
+                    ownership_moves_on_transfer_inner(typed, *arg, visited, &mut child_cycle)
+                }) || typed
+                    .typed_symbol(*symbol)
+                    .and_then(|symbol| symbol.declared_type)
+                    .is_some_and(|declared| {
+                        ownership_moves_on_transfer_inner(
+                            typed,
+                            declared,
+                            visited,
+                            &mut child_cycle,
+                        )
+                    })
             }
             Some(CheckedType::Array { element_type, .. })
             | Some(CheckedType::Vector { element_type })
             | Some(CheckedType::Sequence { element_type }) => {
-                ownership_moves_on_transfer_inner(typed, *element_type, visiting)
+                ownership_moves_on_transfer_inner(typed, *element_type, visited, &mut child_cycle)
             }
             Some(CheckedType::Optional { inner })
             | Some(CheckedType::Error { inner: Some(inner) }) => {
-                ownership_moves_on_transfer_inner(typed, *inner, visiting)
+                ownership_moves_on_transfer_inner(typed, *inner, visited, &mut child_cycle)
             }
             Some(CheckedType::Set { member_types })
             | Some(CheckedType::Relation {
                 columns: member_types,
-            }) => member_types
-                .iter()
-                .any(|member| ownership_moves_on_transfer_inner(typed, *member, visiting)),
+            }) => member_types.iter().any(|member| {
+                ownership_moves_on_transfer_inner(typed, *member, visited, &mut child_cycle)
+            }),
             Some(CheckedType::Map {
                 key_type,
                 value_type,
             }) => {
-                ownership_moves_on_transfer_inner(typed, *key_type, visiting)
-                    || ownership_moves_on_transfer_inner(typed, *value_type, visiting)
+                ownership_moves_on_transfer_inner(typed, *key_type, visited, &mut child_cycle)
+                    || ownership_moves_on_transfer_inner(
+                        typed,
+                        *value_type,
+                        visited,
+                        &mut child_cycle,
+                    )
             }
-            Some(CheckedType::Record { fields }) => fields
-                .values()
-                .any(|field| ownership_moves_on_transfer_inner(typed, *field, visiting)),
-            Some(CheckedType::Entry { variants }) => variants
-                .values()
-                .flatten()
-                .any(|variant| ownership_moves_on_transfer_inner(typed, *variant, visiting)),
+            Some(CheckedType::Record { fields }) => fields.values().any(|field| {
+                ownership_moves_on_transfer_inner(typed, *field, visited, &mut child_cycle)
+            }),
+            Some(CheckedType::Entry { variants }) => variants.values().flatten().any(|variant| {
+                ownership_moves_on_transfer_inner(typed, *variant, visited, &mut child_cycle)
+            }),
             Some(CheckedType::Builtin(_))
             | Some(CheckedType::Borrowed { .. })
             | Some(CheckedType::Pointer { shared: true, .. })
-            // A `ptr[weak, T]` observer is clone-safe (never keeps the pointee
-            // alive), so it is not affine — like the shared pointer it observes.
-            | Some(CheckedType::Pointer { shared: false, weak: true, .. })
+            | Some(CheckedType::Pointer {
+                shared: false,
+                weak: true,
+                ..
+            })
             | Some(CheckedType::ChannelSender { .. })
             | Some(CheckedType::Error { inner: None })
             | Some(CheckedType::Routine(_))
             | None => false,
         }
     };
-    visiting.remove(&type_id);
+    if moves || !child_cycle {
+        typed.moves_on_transfer_cache().insert(type_id, moves);
+    } else {
+        *hit_cycle = true;
+    }
     moves
 }
 

@@ -655,7 +655,7 @@ pub(crate) fn type_node_with_expectation(
     })
     .map_err(|error| locate_error_at_node(resolved, node, error))?;
     if let Some(type_id) = result.value_type {
-        helpers::reject_embedded_full_channel(typed, type_id, node_origin(resolved, node))?;
+        helpers::reject_embedded_full_channel_for_node(typed, resolved, type_id, node)?;
     }
     Ok(result)
 }
@@ -2506,7 +2506,11 @@ fn type_body_inner(
     // again. Uses nested in branches/loops attribute to their enclosing
     // top-level statement, which keeps the release conservative (a statement is
     // never split), so this is sound without a full CFG.
-    let last_use = compute_last_statement_use(resolved, nodes);
+    let last_use = if owns_scope && nodes.len() > 1 {
+        compute_last_statement_use(resolved, nodes)
+    } else {
+        BTreeMap::new()
+    };
     let result = (|| {
         let mut final_expr = TypedExpr::none();
         let mut pending_value = None;
@@ -2677,7 +2681,8 @@ fn compute_last_statement_use(
     fn collect(
         node: &AstNode,
         resolved: &ResolvedProgram,
-        out: &mut std::collections::BTreeSet<SymbolId>,
+        index: usize,
+        last_use: &mut BTreeMap<SymbolId, usize>,
     ) {
         if let AstNode::Identifier {
             syntax_id: Some(syntax_id),
@@ -2688,21 +2693,15 @@ fn compute_last_statement_use(
                 .reference_at(*syntax_id, ReferenceKind::Identifier)
                 .and_then(|reference| reference.resolved)
             {
-                out.insert(symbol);
+                last_use.insert(symbol, index);
             }
         }
-        for child in node.children() {
-            collect(child, resolved, out);
-        }
+        node.for_each_child(&mut |child| collect(child, resolved, index, last_use));
     }
 
     let mut last_use = BTreeMap::new();
     for (index, node) in nodes.iter().enumerate() {
-        let mut symbols = std::collections::BTreeSet::new();
-        collect(node, resolved, &mut symbols);
-        for symbol in symbols {
-            last_use.insert(symbol, index);
-        }
+        collect(node, resolved, index, &mut last_use);
     }
     last_use
 }

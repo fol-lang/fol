@@ -14,6 +14,23 @@ pub(crate) struct EvaluatedPackageBuild {
     pub plan: fol_build::BuildEvaluationResult,
 }
 
+type BuildFileCacheKey = (PathBuf, u64, std::time::SystemTime);
+type BuildFileCacheMap =
+    std::collections::HashMap<BuildFileCacheKey, std::sync::Arc<EvaluatedPackageBuild>>;
+
+fn package_build_cache() -> &'static std::sync::Mutex<BuildFileCacheMap> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<BuildFileCacheMap>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn build_file_cache_key(build_path: &Path) -> Option<BuildFileCacheKey> {
+    let canonical = std::fs::canonicalize(build_path).ok()?;
+    let meta = std::fs::metadata(&canonical).ok()?;
+    let modified = meta.modified().ok()?;
+    Some((canonical, meta.len(), modified))
+}
+
 pub(crate) struct LibrarySourcePlan {
     pub source_root: PathBuf,
     pub excluded_files: BTreeSet<PathBuf>,
@@ -24,8 +41,16 @@ pub(crate) struct LibrarySourcePlan {
 
 pub(crate) fn evaluate_package_build_file(
     package_root: &Path,
-) -> Result<EvaluatedPackageBuild, PackageError> {
+) -> Result<std::sync::Arc<EvaluatedPackageBuild>, PackageError> {
     let build_path = package_root.join("build.fol");
+    let cache_key = build_file_cache_key(&build_path);
+    if let Some(key) = cache_key.as_ref() {
+        if let Ok(guard) = package_build_cache().lock() {
+            if let Some(cached) = guard.get(key) {
+                return Ok(std::sync::Arc::clone(cached));
+            }
+        }
+    }
     let (executor, body) = BuildBodyExecutor::from_file(&build_path)
         .map_err(|error| {
             PackageError::new(
@@ -74,7 +99,13 @@ pub(crate) fn evaluate_package_build_file(
             ),
         )
     })?;
-    Ok(EvaluatedPackageBuild { exec_output, plan })
+    let evaluated = std::sync::Arc::new(EvaluatedPackageBuild { exec_output, plan });
+    if let Some(key) = cache_key {
+        if let Ok(mut guard) = package_build_cache().lock() {
+            guard.insert(key, std::sync::Arc::clone(&evaluated));
+        }
+    }
+    Ok(evaluated)
 }
 
 fn dir_contains_fol_files(dir: &Path) -> bool {

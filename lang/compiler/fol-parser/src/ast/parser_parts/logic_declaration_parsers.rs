@@ -300,7 +300,7 @@ impl AstParser {
             return false;
         }
         let mut expect_name = false;
-        for candidate in tokens.next_vec() {
+        for candidate in tokens.next_slice() {
             let Ok(token) = candidate else {
                 continue;
             };

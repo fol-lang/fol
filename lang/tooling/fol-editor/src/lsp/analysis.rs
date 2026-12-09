@@ -134,23 +134,113 @@ pub(super) fn analyze_document_semantics<'a>(
 
     #[cfg(test)]
     MATERIALIZE_ANALYSIS_OVERLAY_CALLS.with(|cell| cell.set(cell.get() + 1));
-    let overlay = materialize_open_documents_overlay(mapping, document, open_documents)?;
-    if let Some(package_root) = overlay.package_root() {
-        let source_scope = overlay.artifact_source_scope().unwrap_or(package_root);
+
+    let open_docs: Vec<&EditorDocument> = open_documents.into_iter().collect();
+    let has_unsaved_build_fol = is_build_document
+        || open_docs.iter().any(|doc| {
+            doc.path
+                .as_path()
+                .file_name()
+                .and_then(|name| name.to_str())
+                == Some("build.fol")
+        });
+    let can_use_virtual_overlay = mapping.package_root.as_deref().is_some_and(|pkg_root| {
+        !has_unsaved_build_fol
+            && mapping
+                .active_internal_standard_aliases
+                .iter()
+                .all(|alias| pkg_root.join(".fol/pkg").join(alias).exists())
+            && (mapping.document_path.exists()
+                || mapping.document_path.parent().is_some_and(Path::is_dir))
+    });
+
+    if can_use_virtual_overlay {
+        let mut virtual_overlay = fol_stream::SourceOverlay::new();
+        let insert_doc = |overlay: &mut fol_stream::SourceOverlay, path: &Path, text: &str| {
+            let shared: Arc<str> = Arc::from(text);
+            overlay.insert(path.to_path_buf(), Arc::clone(&shared));
+            if let Ok(canon) = std::fs::canonicalize(path) {
+                overlay.insert(canon, shared);
+            } else if let (Some(parent), Some(name)) = (path.parent(), path.file_name()) {
+                if let Ok(canon_parent) = std::fs::canonicalize(parent) {
+                    overlay.insert(canon_parent.join(name), shared);
+                }
+            }
+        };
+        for opened in &open_docs {
+            if opened.path != document.path {
+                insert_doc(&mut virtual_overlay, opened.path.as_path(), &opened.text);
+            }
+        }
+        insert_doc(&mut virtual_overlay, &mapping.document_path, &document.text);
+
+        let analyzed_analysis_root = std::fs::canonicalize(&mapping.analysis_root)
+            .unwrap_or_else(|_| mapping.analysis_root.clone());
+        let analyzed_package_root = mapping
+            .package_root
+            .as_ref()
+            .map(|root| std::fs::canonicalize(root).unwrap_or_else(|_| root.clone()));
+        let analyzed_source_scope = mapping
+            .artifact_source_scope
+            .as_ref()
+            .map(|scope| std::fs::canonicalize(scope).unwrap_or_else(|_| scope.clone()));
+        let analyzed_document_path =
+            std::fs::canonicalize(&mapping.document_path).unwrap_or_else(|_| {
+                mapping
+                    .document_path
+                    .parent()
+                    .and_then(|p| std::fs::canonicalize(p).ok())
+                    .and_then(|cp| mapping.document_path.file_name().map(|n| cp.join(n)))
+                    .unwrap_or_else(|| mapping.document_path.clone())
+            });
+
+        return fol_stream::with_source_overlay(&virtual_overlay, || {
+            analyze_document_in_roots(
+                document,
+                mapping,
+                &analyzed_analysis_root,
+                analyzed_package_root.as_deref(),
+                analyzed_source_scope.as_deref(),
+                &analyzed_document_path,
+            )
+        });
+    }
+
+    let overlay = materialize_open_documents_overlay(mapping, document, open_docs)?;
+    analyze_document_in_roots(
+        document,
+        mapping,
+        overlay.analysis_root(),
+        overlay.package_root(),
+        overlay.artifact_source_scope(),
+        overlay.document_path(),
+    )
+}
+
+fn analyze_document_in_roots(
+    document: &EditorDocument,
+    mapping: &EditorWorkspaceMapping,
+    analyzed_analysis_root: &Path,
+    analyzed_package_root: Option<&Path>,
+    analyzed_source_scope: Option<&Path>,
+    analyzed_document_path: &Path,
+) -> EditorResult<SemanticSnapshot> {
+    if let Some(package_root) = analyzed_package_root {
+        let source_scope = analyzed_source_scope.unwrap_or(package_root);
         let parser_diags = parse_directory_diagnostics(source_scope)?
             .into_iter()
             .collect::<Vec<_>>();
         let parser_lsp_diags = parser_diags
             .iter()
-            .filter(|diagnostic| diagnostic_targets_path(diagnostic, overlay.document_path()))
+            .filter(|diagnostic| diagnostic_targets_path(diagnostic, analyzed_document_path))
             .map(diagnostic_to_lsp)
             .collect::<Vec<_>>();
         if !parser_lsp_diags.is_empty() {
             return Ok(SemanticSnapshot {
                 source_analysis_root: mapping.analysis_root.clone(),
-                analyzed_analysis_root: overlay.analysis_root().to_path_buf(),
-                analyzed_path: Some(overlay.document_path().to_path_buf()),
-                analyzed_package_root: overlay.package_root().map(Path::to_path_buf),
+                analyzed_analysis_root: analyzed_analysis_root.to_path_buf(),
+                analyzed_path: Some(analyzed_document_path.to_path_buf()),
+                analyzed_package_root: analyzed_package_root.map(Path::to_path_buf),
                 source_document_path: mapping.document_path.clone(),
                 source_package_root: mapping.package_root.clone(),
                 active_fol_model: mapping.active_fol_model,
@@ -171,13 +261,13 @@ pub(super) fn analyze_document_semantics<'a>(
             // publishing them; otherwise a neighbor/build-file error could be
             // misattributed to this document's URI.
             let current_parser_diags =
-                parse_single_file_diagnostics(overlay.document_path(), &document.text)?;
+                parse_single_file_diagnostics(analyzed_document_path, &document.text)?;
             if !current_parser_diags.is_empty() {
                 return Ok(SemanticSnapshot {
                     source_analysis_root: mapping.analysis_root.clone(),
-                    analyzed_analysis_root: overlay.analysis_root().to_path_buf(),
-                    analyzed_path: Some(overlay.document_path().to_path_buf()),
-                    analyzed_package_root: overlay.package_root().map(Path::to_path_buf),
+                    analyzed_analysis_root: analyzed_analysis_root.to_path_buf(),
+                    analyzed_path: Some(analyzed_document_path.to_path_buf()),
+                    analyzed_package_root: analyzed_package_root.map(Path::to_path_buf),
                     source_document_path: mapping.document_path.clone(),
                     source_package_root: mapping.package_root.clone(),
                     active_fol_model: mapping.active_fol_model,
@@ -208,19 +298,19 @@ pub(super) fn analyze_document_semantics<'a>(
                 let lsp_diags = parser_diags
                     .iter()
                     .filter(|diagnostic| {
-                        diagnostic_targets_path(diagnostic, overlay.document_path())
+                        diagnostic_targets_path(diagnostic, analyzed_document_path)
                     })
                     .map(diagnostic_to_lsp)
                     .chain(
-                        diagnostic_targets_path(&diagnostic, overlay.document_path())
+                        diagnostic_targets_path(&diagnostic, analyzed_document_path)
                             .then(|| diagnostic_to_lsp(&diagnostic)),
                     )
                     .collect();
                 return Ok(SemanticSnapshot {
                     source_analysis_root: mapping.analysis_root.clone(),
-                    analyzed_analysis_root: overlay.analysis_root().to_path_buf(),
-                    analyzed_path: Some(overlay.document_path().to_path_buf()),
-                    analyzed_package_root: overlay.package_root().map(Path::to_path_buf),
+                    analyzed_analysis_root: analyzed_analysis_root.to_path_buf(),
+                    analyzed_path: Some(analyzed_document_path.to_path_buf()),
+                    analyzed_package_root: analyzed_package_root.map(Path::to_path_buf),
                     source_document_path: mapping.document_path.clone(),
                     source_package_root: mapping.package_root.clone(),
                     active_fol_model: mapping.active_fol_model,
@@ -265,9 +355,9 @@ pub(super) fn analyze_document_semantics<'a>(
                     .collect::<Vec<_>>();
                 return Ok(SemanticSnapshot {
                     source_analysis_root: mapping.analysis_root.clone(),
-                    analyzed_analysis_root: overlay.analysis_root().to_path_buf(),
-                    analyzed_path: Some(overlay.document_path().to_path_buf()),
-                    analyzed_package_root: overlay.package_root().map(Path::to_path_buf),
+                    analyzed_analysis_root: analyzed_analysis_root.to_path_buf(),
+                    analyzed_path: Some(analyzed_document_path.to_path_buf()),
+                    analyzed_package_root: analyzed_package_root.map(Path::to_path_buf),
                     source_document_path: mapping.document_path.clone(),
                     source_package_root: mapping.package_root.clone(),
                     active_fol_model: mapping.active_fol_model,
@@ -279,7 +369,7 @@ pub(super) fn analyze_document_semantics<'a>(
                     diagnostics: diagnostics
                         .iter()
                         .filter(|diagnostic| {
-                            diagnostic_targets_path(diagnostic, overlay.document_path())
+                            diagnostic_targets_path(diagnostic, analyzed_document_path)
                         })
                         .map(diagnostic_to_lsp)
                         .collect(),
@@ -306,9 +396,9 @@ pub(super) fn analyze_document_semantics<'a>(
         match typechecker.check_resolved_workspace(resolved.clone()) {
             Ok(typed_workspace) => Ok(SemanticSnapshot {
                 source_analysis_root: mapping.analysis_root.clone(),
-                analyzed_analysis_root: overlay.analysis_root().to_path_buf(),
-                analyzed_path: Some(overlay.document_path().to_path_buf()),
-                analyzed_package_root: overlay.package_root().map(Path::to_path_buf),
+                analyzed_analysis_root: analyzed_analysis_root.to_path_buf(),
+                analyzed_path: Some(analyzed_document_path.to_path_buf()),
+                analyzed_package_root: analyzed_package_root.map(Path::to_path_buf),
                 source_document_path: mapping.document_path.clone(),
                 source_package_root: mapping.package_root.clone(),
                 active_fol_model: mapping.active_fol_model,
@@ -329,9 +419,9 @@ pub(super) fn analyze_document_semantics<'a>(
                     .collect::<Vec<_>>();
                 Ok(SemanticSnapshot {
                     source_analysis_root: mapping.analysis_root.clone(),
-                    analyzed_analysis_root: overlay.analysis_root().to_path_buf(),
-                    analyzed_path: Some(overlay.document_path().to_path_buf()),
-                    analyzed_package_root: overlay.package_root().map(Path::to_path_buf),
+                    analyzed_analysis_root: analyzed_analysis_root.to_path_buf(),
+                    analyzed_path: Some(analyzed_document_path.to_path_buf()),
+                    analyzed_package_root: analyzed_package_root.map(Path::to_path_buf),
                     source_document_path: mapping.document_path.clone(),
                     source_package_root: mapping.package_root.clone(),
                     active_fol_model: mapping.active_fol_model,
@@ -343,7 +433,7 @@ pub(super) fn analyze_document_semantics<'a>(
                     diagnostics: diagnostics
                         .iter()
                         .filter(|diagnostic| {
-                            diagnostic_targets_path(diagnostic, overlay.document_path())
+                            diagnostic_targets_path(diagnostic, analyzed_document_path)
                         })
                         .map(diagnostic_to_lsp)
                         .collect(),
@@ -529,10 +619,10 @@ pub(super) fn syntax_at_position(
         let Some(origin) = program.syntax_index().origin(syntax_id) else {
             continue;
         };
-        let Some(file) = &origin.file else {
+        let Some(file) = origin.file.as_deref() else {
             continue;
         };
-        if file != &path_text {
+        if file != path_text.as_ref() {
             continue;
         }
         let start_line = origin.line.saturating_sub(1) as u32;
@@ -566,10 +656,10 @@ pub(super) fn nearest_scope_before_position(
         let Some(origin) = program.syntax_index().origin(syntax_id) else {
             continue;
         };
-        let Some(file) = &origin.file else {
+        let Some(file) = origin.file.as_deref() else {
             continue;
         };
-        if file != &path_text {
+        if file != path_text.as_ref() {
             continue;
         }
         let start = (

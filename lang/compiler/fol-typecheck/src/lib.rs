@@ -374,7 +374,7 @@ mod tests {
             TypecheckErrorKind::Unsupported,
             "generics are not yet supported",
             SyntaxOrigin {
-                file: Some("pkg/main.fol".to_string()),
+                file: Some("pkg/main.fol".into()),
                 line: 3,
                 column: 5,
                 length: 7,
@@ -1149,6 +1149,29 @@ mod tests {
                 .iter()
                 .any(|e| e.message().contains("no non-recursive base variant")),
             "expected unconstructible recursive entry rejection, got: {rec_errs:#?}"
+        );
+    }
+
+    #[test]
+    fn diamond_record_dag_typechecks_in_linear_time() {
+        let mut src = String::from("typ D0: rec = { x: int };\n");
+        for i in 1..=20 {
+            src.push_str(&format!(
+                "typ D{i}: rec = {{ a: D{}, b: D{} }};\n",
+                i - 1,
+                i - 1
+            ));
+        }
+        src.push_str(
+            "fun[] touch(v: D20): int = { return v.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.x; };\n\
+             fun[] main(): int = { return 0; };\n",
+        );
+        let started = std::time::Instant::now();
+        typecheck_fixture_ok(&src);
+        assert!(
+            started.elapsed() < std::time::Duration::from_secs(2),
+            "20-level diamond record DAG took {:?} (expected linear time)",
+            started.elapsed()
         );
     }
 }

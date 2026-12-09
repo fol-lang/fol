@@ -1,7 +1,8 @@
 use crate::{
     instructions::{
-        reads_relation_position, relation_walk_name, render_core_instruction_for_execution,
-        render_mutex_guard_name, validate_global_storage_type,
+        reads_relation_position, reads_set_position, relation_walk_name,
+        render_core_instruction_for_execution, render_mutex_guard_name, set_walk_name,
+        validate_global_storage_type,
     },
     mangle_global_name, mangle_local_name, mangle_routine_name, render_rust_type_in_workspace,
     BackendError, BackendErrorKind, BackendResult,
@@ -493,12 +494,20 @@ pub(crate) fn render_routine_definition_for_execution(
         .iter_with_ids()
         .flat_map(|(_, block)| block.instructions.iter())
         .filter_map(|instruction_id| routine.instructions.get(*instruction_id))
-        .filter(|instruction| reads_relation_position(type_table, routine, instruction))
-        .map(|instruction| {
-            format!(
-                "    let mut {} = fol_runtime::logic::Walk::new();",
-                relation_walk_name(instruction)
-            )
+        .filter_map(|instruction| {
+            if reads_relation_position(type_table, routine, instruction) {
+                Some(format!(
+                    "    let mut {} = fol_runtime::logic::Walk::new();",
+                    relation_walk_name(instruction)
+                ))
+            } else if reads_set_position(type_table, routine, instruction) {
+                Some(format!(
+                    "    let mut {} = rt::FolSetWalk::new();",
+                    set_walk_name(instruction)
+                ))
+            } else {
+                None
+            }
         })
         .collect::<Vec<_>>()
         .join("\n");
@@ -720,6 +729,31 @@ pub(crate) fn render_local_declaration_with_indent(
     execution: TargetExecution,
     indent: &str,
 ) -> BackendResult<String> {
+    render_local_declaration_with_indent_opt_init(
+        workspace,
+        package_identity,
+        routine,
+        local_id,
+        local,
+        type_table,
+        execution,
+        indent,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn render_local_declaration_with_indent_opt_init(
+    workspace: &LoweredWorkspace,
+    package_identity: &PackageIdentity,
+    routine: &LoweredRoutine,
+    local_id: fol_lower::LoweredLocalId,
+    local: &fol_lower::LoweredLocal,
+    type_table: &LoweredTypeTable,
+    execution: TargetExecution,
+    indent: &str,
+    defer_init: bool,
+) -> BackendResult<String> {
     if execution == TargetExecution::Freestanding {
         if let Some(LoweredType::Routine(signature)) =
             local.type_id.and_then(|id| type_table.get(id))
@@ -760,6 +794,21 @@ pub(crate) fn render_local_declaration_with_indent(
         && routine.recoverable_error_type(local_id).is_none()
     {
         rendered_type = format!("rt::FolMutex<{rendered_type}>");
+    }
+    if defer_init
+        && !routine.mutex_params.contains(&local_id)
+        && !matches!(
+            local.type_id.and_then(|id| type_table.get(id)),
+            Some(fol_lower::LoweredType::Borrowed { .. })
+        )
+    {
+        let name = mangle_local_name(
+            package_identity,
+            routine.id,
+            local_id,
+            local.name.as_deref(),
+        );
+        return Ok(format!("{indent}let mut {name}: {rendered_type};"));
     }
     let initializer = match local.type_id.and_then(|id| type_table.get(id)) {
         Some(fol_lower::LoweredType::Borrowed { .. }) => {

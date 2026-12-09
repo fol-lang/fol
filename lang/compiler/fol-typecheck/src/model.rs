@@ -282,6 +282,41 @@ struct OwnershipEvent {
     origin: SyntaxOrigin,
 }
 
+#[derive(Debug, Default)]
+pub(crate) struct TypeQueryCache(std::sync::Mutex<std::collections::HashMap<CheckedTypeId, bool>>);
+
+impl Clone for TypeQueryCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for TypeQueryCache {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl TypeQueryCache {
+    pub(crate) fn get(&self, id: CheckedTypeId) -> Option<bool> {
+        self.0.lock().ok().and_then(|map| map.get(&id).copied())
+    }
+
+    pub(crate) fn insert(&self, id: CheckedTypeId, value: bool) {
+        if let Ok(mut map) = self.0.lock() {
+            map.insert(id, value);
+        }
+    }
+
+    pub(crate) fn clear(&self) {
+        if let Ok(mut map) = self.0.lock() {
+            if !map.is_empty() {
+                map.clear();
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct TypedProgram {
     capability_model: TypecheckCapabilityModel,
@@ -361,6 +396,10 @@ pub struct TypedProgram {
     logic_queries: BTreeMap<SyntaxNodeId, crate::logic::TypedLogicQuery>,
     /// The package's rule sets as checked rule IR, once every clause checked.
     logic: Option<crate::logic::TypedLogic>,
+    routines_by_name: std::collections::HashMap<String, Vec<SymbolId>>,
+    type_decl_scopes: std::collections::HashMap<(SourceUnitId, ScopeId), Vec<ScopeId>>,
+    contains_full_channel_cache: TypeQueryCache,
+    moves_on_transfer_cache: TypeQueryCache,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -830,7 +869,14 @@ impl TypedProgram {
 
     /// Record that a type (by its checked id) claims custom finalization.
     pub(crate) fn record_fin_type(&mut self, type_id: CheckedTypeId) {
-        self.fin_types.insert(type_id);
+        if self.fin_types.insert(type_id) {
+            self.invalidate_type_query_caches();
+        }
+    }
+
+    /// Whether any type in this program claims custom finalization.
+    pub fn has_fin_types(&self) -> bool {
+        !self.fin_types.is_empty()
     }
 
     /// Whether the type's own declaration claims `fin` (non-transitive, exact id).
@@ -843,6 +889,9 @@ impl TypedProgram {
     /// underlying declaration. A binding or receiver type is often a `Declared`
     /// reference rather than the interned record id recorded at declaration.
     pub fn type_resolves_to_fin(&self, type_id: CheckedTypeId) -> bool {
+        if self.fin_types.is_empty() {
+            return false;
+        }
         fn resolve(program: &TypedProgram, type_id: CheckedTypeId, depth: u8) -> bool {
             if depth > 8 {
                 return false;
@@ -869,7 +918,9 @@ impl TypedProgram {
 
     /// Record that a type claims the linear capability.
     pub(crate) fn record_lin_type(&mut self, type_id: CheckedTypeId) {
-        self.lin_types.insert(type_id);
+        if self.lin_types.insert(type_id) {
+            self.invalidate_type_query_caches();
+        }
     }
 
     /// Whether the type's own declaration claims `lin` (non-transitive).
@@ -1248,6 +1299,29 @@ impl TypedProgram {
             })
             .collect::<BTreeMap<_, _>>();
 
+        let mut routines_by_name: std::collections::HashMap<String, Vec<SymbolId>> =
+            std::collections::HashMap::new();
+        for (symbol_id, symbol) in resolved.symbols.iter_with_ids() {
+            if symbol.kind == SymbolKind::Routine {
+                routines_by_name
+                    .entry(symbol.name.clone())
+                    .or_default()
+                    .push(symbol_id);
+            }
+        }
+        let mut type_decl_scopes: std::collections::HashMap<(SourceUnitId, ScopeId), Vec<ScopeId>> =
+            std::collections::HashMap::new();
+        for (scope_id, scope) in resolved.scopes.iter_with_ids() {
+            if matches!(scope.kind, fol_resolver::ScopeKind::TypeDeclaration) {
+                if let (Some(source_unit), Some(parent)) = (scope.source_unit, scope.parent) {
+                    type_decl_scopes
+                        .entry((source_unit, parent))
+                        .or_default()
+                        .push(scope_id);
+                }
+            }
+        }
+
         Self {
             capability_model,
             target_board: None,
@@ -1296,7 +1370,42 @@ impl TypedProgram {
             imported_relations: BTreeMap::new(),
             logic_queries: BTreeMap::new(),
             logic: None,
+            routines_by_name,
+            type_decl_scopes,
+            contains_full_channel_cache: TypeQueryCache::default(),
+            moves_on_transfer_cache: TypeQueryCache::default(),
         }
+    }
+
+    pub(crate) fn invalidate_type_query_caches(&self) {
+        self.contains_full_channel_cache.clear();
+        self.moves_on_transfer_cache.clear();
+    }
+
+    pub(crate) fn contains_full_channel_cache(&self) -> &TypeQueryCache {
+        &self.contains_full_channel_cache
+    }
+
+    pub(crate) fn moves_on_transfer_cache(&self) -> &TypeQueryCache {
+        &self.moves_on_transfer_cache
+    }
+
+    pub(crate) fn routine_symbols_named(&self, name: &str) -> &[SymbolId] {
+        self.routines_by_name
+            .get(name)
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
+    }
+
+    pub(crate) fn type_decl_scopes_for(
+        &self,
+        source_unit: SourceUnitId,
+        parent_scope: ScopeId,
+    ) -> &[ScopeId] {
+        self.type_decl_scopes
+            .get(&(source_unit, parent_scope))
+            .map(Vec::as_slice)
+            .unwrap_or(&[])
     }
 
     pub(crate) fn record_imported_relation(
@@ -1485,6 +1594,14 @@ impl TypedProgram {
     }
 
     pub(crate) fn typed_symbol_mut(&mut self, symbol_id: SymbolId) -> Option<&mut TypedSymbol> {
+        if self.symbols.get(&symbol_id).is_some_and(|symbol| {
+            matches!(
+                symbol.kind,
+                SymbolKind::Type | SymbolKind::Alias | SymbolKind::Standard
+            )
+        }) {
+            self.invalidate_type_query_caches();
+        }
         self.symbols.get_mut(&symbol_id)
     }
 
@@ -1638,6 +1755,7 @@ impl TypedProgram {
     ) {
         self.apparent_type_overrides
             .insert(shell_type, apparent_type);
+        self.invalidate_type_query_caches();
     }
 
     /// Mark a generic instantiation as being expanded. Returns `false` if it is

@@ -42,7 +42,7 @@ impl AstParser {
         let mut saw_open_round = false;
         let mut saw_close_round = false;
 
-        for candidate in tokens.next_vec() {
+        for candidate in tokens.next_slice() {
             let token = match candidate {
                 Ok(token) => token,
                 Err(_) => continue,
@@ -307,7 +307,7 @@ impl AstParser {
         let mut type_square_depth = 0usize;
         let mut type_curly_depth = 0usize;
 
-        for candidate in tokens.next_vec() {
+        for candidate in tokens.next_slice() {
             let token = match candidate {
                 Ok(token) => token,
                 Err(_) => continue,

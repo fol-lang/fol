@@ -5,7 +5,7 @@ pub struct SyntaxNodeId(pub usize);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SyntaxOrigin {
-    pub file: Option<String>,
+    pub file: Option<std::sync::Arc<str>>,
     pub line: usize,
     pub column: usize,
     pub length: usize,
@@ -15,7 +15,7 @@ impl SyntaxOrigin {
     pub fn from_token(token: &fol_lexer::lexer::stage3::element::Element) -> Self {
         let loc = token.loc();
         Self {
-            file: loc.source().map(|src| src.path(true)),
+            file: loc.source().map(|src| src.path_arc()),
             line: loc.row(),
             column: loc.col(),
             length: loc.len(),
@@ -146,7 +146,7 @@ impl ParsedPackage {
         for mut entry in entries {
             let unit_index = syntax_index
                 .origin(entry.node_id)
-                .and_then(|origin| origin.file.as_ref())
+                .and_then(|origin| origin.file.as_deref())
                 .and_then(|file| path_to_index.get(file))
                 .copied()
                 .unwrap_or(0);

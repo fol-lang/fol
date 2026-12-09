@@ -87,17 +87,15 @@ impl TypecheckSession {
         &mut self,
         resolved: fol_resolver::ResolvedWorkspace,
     ) -> TypecheckResult<TypedWorkspace> {
+        let (entry_identity, mut packages) = resolved.into_parts();
         let mut typed_packages = BTreeMap::new();
         let mut in_progress = BTreeSet::new();
-        let identities = resolved
-            .packages()
-            .map(|package| package.identity.clone())
-            .collect::<Vec<_>>();
+        let identities = packages.keys().cloned().collect::<Vec<_>>();
         let mut errors = Vec::new();
 
         for identity in identities {
             if let Err(mut package_errors) = self.check_workspace_package(
-                &resolved,
+                &mut packages,
                 &identity,
                 &mut typed_packages,
                 &mut in_progress,
@@ -110,7 +108,7 @@ impl TypecheckSession {
             Ok(TypedWorkspace::new(
                 self.config.capability_model,
                 self.pointer_width,
-                resolved.entry_identity().clone(),
+                entry_identity,
                 typed_packages,
             ))
         } else {
@@ -120,7 +118,7 @@ impl TypecheckSession {
 
     fn check_workspace_package(
         &mut self,
-        workspace: &fol_resolver::ResolvedWorkspace,
+        packages: &mut BTreeMap<fol_resolver::PackageIdentity, fol_resolver::ResolvedPackage>,
         identity: &fol_resolver::PackageIdentity,
         typed_packages: &mut BTreeMap<fol_resolver::PackageIdentity, TypedPackage>,
         in_progress: &mut BTreeSet<fol_resolver::PackageIdentity>,
@@ -139,7 +137,39 @@ impl TypecheckSession {
             )]);
         }
 
-        let package = workspace.package(identity).ok_or_else(|| {
+        let dependency_identities = {
+            let package = packages.get(identity).ok_or_else(|| {
+                vec![TypecheckError::new(
+                    TypecheckErrorKind::Internal,
+                    format!(
+                        "resolved workspace lost package '{}'",
+                        identity.canonical_root
+                    ),
+                )]
+            })?;
+            package
+                .program
+                .symbols
+                .iter()
+                .filter_map(|symbol| symbol.mounted_from.as_ref())
+                .map(|provenance| provenance.package_identity.clone())
+                .filter(|dependency| dependency != identity)
+                .collect::<BTreeSet<_>>()
+        };
+
+        let mut errors = Vec::new();
+        for dependency in dependency_identities {
+            if !packages.contains_key(&dependency) && !typed_packages.contains_key(&dependency) {
+                continue;
+            }
+            if let Err(mut dependency_errors) =
+                self.check_workspace_package(packages, &dependency, typed_packages, in_progress)
+            {
+                errors.append(&mut dependency_errors);
+            }
+        }
+
+        let package = packages.remove(identity).ok_or_else(|| {
             vec![TypecheckError::new(
                 TypecheckErrorKind::Internal,
                 format!(
@@ -149,32 +179,6 @@ impl TypecheckSession {
             )]
         })?;
 
-        let dependency_identities = package
-            .program
-            .symbols
-            .iter()
-            .filter_map(|symbol| symbol.mounted_from.as_ref())
-            .map(|provenance| provenance.package_identity.clone())
-            .filter(|dependency| dependency != identity)
-            .collect::<BTreeSet<_>>();
-
-        let mut errors = Vec::new();
-        for dependency in dependency_identities {
-            if workspace.package(&dependency).is_none() {
-                continue;
-            }
-            if let Err(mut dependency_errors) =
-                self.check_workspace_package(workspace, &dependency, typed_packages, in_progress)
-            {
-                errors.append(&mut dependency_errors);
-            }
-        }
-
-        // Import capability legality belongs to the importing package and is
-        // independent of whether a dependency also failed to typecheck. Keep
-        // the source-file diagnostic available instead of letting an earlier
-        // dependency error suppress it (and, in editor routing, get filtered
-        // out because it points at another package).
         if let Err(mut package_errors) =
             validate_import_capability_model(&package.program, self.config.capability_model)
         {
@@ -185,8 +189,17 @@ impl TypecheckSession {
         }
 
         if errors.is_empty() {
+            let export_mounts = package
+                .prepared
+                .exports
+                .iter()
+                .map(|mount| TypedExportMount {
+                    source_namespace: mount.source_namespace.clone(),
+                    mounted_namespace_suffix: mount.mounted_namespace_suffix.clone(),
+                })
+                .collect();
             let mut typed = TypedProgram::from_resolved_with_model(
-                package.program.clone(),
+                package.program,
                 self.config.capability_model,
             );
             typed.target_board = self.target_board;
@@ -208,19 +221,7 @@ impl TypecheckSession {
             } else {
                 typed_packages.insert(
                     identity.clone(),
-                    TypedPackage::new(
-                        identity.clone(),
-                        package
-                            .prepared
-                            .exports
-                            .iter()
-                            .map(|mount| TypedExportMount {
-                                source_namespace: mount.source_namespace.clone(),
-                                mounted_namespace_suffix: mount.mounted_namespace_suffix.clone(),
-                            })
-                            .collect(),
-                        typed,
-                    ),
+                    TypedPackage::new(identity.clone(), export_mounts, typed),
                 );
             }
         }

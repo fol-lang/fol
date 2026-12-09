@@ -41,13 +41,13 @@ mod unit_tests {
     fn syntax_index_assigns_stable_insertion_order_ids() {
         let mut index = SyntaxIndex::default();
         let first = index.insert(SyntaxOrigin {
-            file: Some("alpha.fol".to_string()),
+            file: Some("alpha.fol".into()),
             line: 1,
             column: 1,
             length: 3,
         });
         let second = index.insert(SyntaxOrigin {
-            file: Some("beta.fol".to_string()),
+            file: Some("beta.fol".into()),
             line: 2,
             column: 4,
             length: 2,
@@ -58,7 +58,7 @@ mod unit_tests {
         assert_eq!(
             index.origin(second),
             Some(&SyntaxOrigin {
-                file: Some("beta.fol".to_string()),
+                file: Some("beta.fol".into()),
                 line: 2,
                 column: 4,
                 length: 2,

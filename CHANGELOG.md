@@ -1,5 +1,16 @@
 # Changelog
 
+## [0.3.15] - 2026-12-09
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.3.15
+
+### <!-- 4 -->⚡ Performance
+
+- Complete remaining PERF_2 optimizations
+- Implement PERF_2 compiler and runtime plan
+
 ## [0.3.14] - 2026-12-09
 
 ### <!-- 0 -->⛰️  Features

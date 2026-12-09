@@ -2012,14 +2012,7 @@ fn routine_signature_for_method(
     // rather than silently choosing one conformer.
     let mut generic_receiver_matches = 0usize;
 
-    let candidate_ids = typed
-        .resolved()
-        .symbols
-        .iter_with_ids()
-        .filter_map(|(symbol_id, symbol)| {
-            (symbol.kind == SymbolKind::Routine && symbol.name == method).then_some(symbol_id)
-        })
-        .collect::<Vec<_>>();
+    let candidate_ids = typed.routine_symbols_named(method).to_vec();
 
     for symbol_id in candidate_ids {
         let receiver_type = typed

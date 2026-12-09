@@ -2467,3 +2467,108 @@ fn backend_emit_accepts_quoted_pkg_imports_through_the_full_workspace_chain() {
         "Quoted pkg imports should survive parse, resolve, lower, typecheck, and backend emit"
     );
 }
+
+#[test]
+fn perf2_codegen_avoids_redundant_clones_and_uses_linear_set_walk() {
+    let fixture_root = temp_root("perf2_codegen");
+    let fixture = write_fixture(
+        &fixture_root,
+        concat!(
+            "typ Tag: ent = { con Text: str; con Num: int };\n",
+            "fun[] sum_vec(): int = {\n",
+            "    var items: vec[str] = { \"a\", \"bb\", \"ccc\" };\n",
+            "    var[mut] total: int = 0;\n",
+            "    each (x in items) {\n",
+            "        total = total + .len(x);\n",
+            "    };\n",
+            "    return total;\n",
+            "};\n",
+            "fun[] sum_set(): int = {\n",
+            "    var nums: set[int] = { 1 };\n",
+            "    var[mut] total: int = 0;\n",
+            "    each (n in nums) {\n",
+            "        total = total + n;\n",
+            "    };\n",
+            "    return total;\n",
+            "};\n",
+            "fun[] str_ops(a: str, b: str): str = {\n",
+            "    if (a == b) {\n",
+            "        return a + b;\n",
+            "    };\n",
+            "    return b + a;\n",
+            "};\n",
+            "fun[] match_entry(s: str): int = {\n",
+            "    var t: Tag = Tag::Text(s);\n",
+            "    when (t) {\n",
+            "        is(Tag::Text(v)) { return .len(v); }\n",
+            "        * { return 0; }\n",
+            "    };\n",
+            "};\n",
+            "fun[] main(): int = {\n",
+            "    return sum_vec() + sum_set() + .len(str_ops(\"hi\", \"yo\")) + match_entry(\"abc\");\n",
+            "};\n",
+        ),
+    );
+    let lowered = lowered_workspace_from_entry_path(&fixture);
+    let session = BackendSession::new(lowered);
+    let BackendArtifact::RustSourceCrate { files, .. } =
+        emit_generated_crate_skeleton(&session).expect("emit crate")
+    else {
+        panic!("expected RustSourceCrate");
+    };
+    let rust_source: String = files
+        .iter()
+        .map(|f| f.contents.as_str())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let _ = fs::remove_dir_all(&fixture_root);
+
+    assert!(
+        rust_source.contains("rt::FolSetWalk::new()"),
+        "set each loop must emit FolSetWalk instead of O(N^2) index_set:\n{rust_source}"
+    );
+    let sum_vec_fn = rust_source
+        .split("fn r__")
+        .find(|part| part.contains("__sum_vec("))
+        .expect("sum_vec routine should be emitted");
+    assert!(
+        !sum_vec_fn.contains("items.clone()"),
+        "read-only local vec each loop must not clone items:\n{sum_vec_fn}"
+    );
+    let str_ops_fn = rust_source
+        .split("fn r__")
+        .find(|part| part.contains("__str_ops("))
+        .expect("str_ops routine should be emitted");
+    assert!(
+        !str_ops_fn.contains("a.clone() == ") && !str_ops_fn.contains("== b.clone()"),
+        "string comparison must not clone operands:\n{str_ops_fn}"
+    );
+    assert!(
+        str_ops_fn.contains("+ &l__"),
+        "string concat RHS must borrow &rhs without cloning:\n{str_ops_fn}"
+    );
+    let match_fn = rust_source
+        .split("fn r__")
+        .find(|part| part.contains("__match_entry("))
+        .expect("match_entry routine should be emitted");
+    assert!(
+        !match_fn.contains("__fol_payload.clone()"),
+        "dead single-block entry match must move payload without cloning:\n{match_fn}"
+    );
+}
+
+#[test]
+fn perf2_mutating_local_vec_in_each_preserves_snapshot_semantics() {
+    let output = build_and_run_fixture(concat!(
+        "fun[] main(): int = {\n",
+        "    var[mut] items: vec[int] = { 1, 2, 3 };\n",
+        "    var[mut] count: int = 0;\n",
+        "    each (x in items) {\n",
+        "        count = count + x;\n",
+        "        items.push(10);\n",
+        "    };\n",
+        "    return count + .len(items);\n",
+        "};\n",
+    ));
+    assert_eq!(output.status.code(), Some(12));
+}

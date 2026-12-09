@@ -60,7 +60,7 @@ impl AstParser {
         &self,
         tokens: &fol_lexer::lexer::stage3::Elements,
     ) -> Option<fol_lexer::lexer::stage3::element::Element> {
-        for candidate in tokens.next_vec() {
+        for candidate in tokens.next_slice() {
             let token = match candidate {
                 Ok(token) => token,
                 Err(_) => continue,
@@ -71,7 +71,7 @@ impl AstParser {
                 continue;
             }
 
-            return Some(token);
+            return Some(token.clone());
         }
 
         None

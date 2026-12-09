@@ -1,8 +1,86 @@
 // FOL Stream - Sophisticated file/folder to character stream conversion
 // Handles .mod directories specially and creates unified character streams
 
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::ffi::OsStr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+/// Virtual source overrides mapping file paths to in-memory contents.
+pub type SourceOverlay = HashMap<PathBuf, Arc<str>>;
+
+thread_local! {
+    static ACTIVE_OVERLAY: RefCell<Option<SourceOverlay>> = const { RefCell::new(None) };
+}
+
+/// Runs `f` with `overlay` installed as the thread-local source overlay.
+pub fn with_source_overlay<T>(overlay: &SourceOverlay, f: impl FnOnce() -> T) -> T {
+    struct Restore(Option<SourceOverlay>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            ACTIVE_OVERLAY.with(|slot| *slot.borrow_mut() = self.0.take());
+        }
+    }
+    let previous = ACTIVE_OVERLAY.with(|slot| slot.borrow_mut().replace(overlay.clone()));
+    let _restore = Restore(previous);
+    f()
+}
+
+/// Reads a source file from the active thread-local overlay if present, else from disk.
+pub fn read_source_text(path: &Path) -> std::io::Result<String> {
+    if let Some(text) = overlay_lookup(path) {
+        return Ok(text.to_string());
+    }
+    std::fs::read_to_string(path)
+}
+
+fn overlay_lookup(path: &Path) -> Option<Arc<str>> {
+    ACTIVE_OVERLAY.with(|slot| {
+        let borrow = slot.borrow();
+        let map = borrow.as_ref()?;
+        if let Some(text) = map.get(path) {
+            return Some(Arc::clone(text));
+        }
+        if let Ok(canon) = std::fs::canonicalize(path) {
+            if let Some(text) = map.get(&canon) {
+                return Some(Arc::clone(text));
+            }
+        }
+        None
+    })
+}
+
+fn overlay_fol_files_under(directory: &Path) -> Vec<String> {
+    let dir_canon = std::fs::canonicalize(directory).unwrap_or_else(|_| directory.to_path_buf());
+    ACTIVE_OVERLAY.with(|slot| {
+        let borrow = slot.borrow();
+        let Some(map) = borrow.as_ref() else {
+            return Vec::new();
+        };
+        let mut extra = Vec::new();
+        for key in map.keys() {
+            if key.extension().and_then(OsStr::to_str) != Some("fol") {
+                continue;
+            }
+            let Ok(rel) = key.strip_prefix(&dir_canon) else {
+                continue;
+            };
+            if rel.components().any(|comp| {
+                let s = comp.as_os_str().to_string_lossy();
+                s.ends_with(".mod")
+                    || matches!(
+                        s.as_ref(),
+                        ".fol" | ".git" | ".direnv" | "target" | "result" | "node_modules"
+                    )
+            }) {
+                continue;
+            }
+            extra.push(key.to_string_lossy().to_string());
+        }
+        extra
+    })
+}
 
 /// Stream-local error type for file I/O failures.
 #[derive(Debug, Clone)]
@@ -36,7 +114,7 @@ pub trait CharacterProvider {
 pub struct Location {
     pub row: usize,
     pub col: usize,
-    pub file: Option<String>,
+    pub file: Option<std::sync::Arc<str>>,
 }
 
 /// Source file representation with namespace information
@@ -173,7 +251,7 @@ impl FileStream {
         // Eager loading is intentional for this hardening cycle so stream identity,
         // traversal order, and per-file location resets are fixed before later phases.
         for source in &mut sources {
-            source.data = std::fs::read_to_string(&source.path).map_err(|e| {
+            source.data = read_source_text(Path::new(&source.path)).map_err(|e| {
                 StreamError::ReadFailed(format!("Failed to read file {}: {}", source.path, e))
             })?;
         }
@@ -182,7 +260,7 @@ impl FileStream {
             .iter()
             .map(|source| source.data.chars().collect::<Vec<_>>().into_boxed_slice())
             .collect::<Vec<_>>();
-        let first_file = sources[0].path.clone();
+        let first_file: std::sync::Arc<str> = sources[0].path.as_str().into();
         Ok(Self {
             sources,
             char_buffers,
@@ -208,7 +286,7 @@ impl FileStream {
             .iter()
             .map(|source| source.data.chars().collect::<Vec<_>>().into_boxed_slice())
             .collect::<Vec<_>>();
-        let first_file = sources[0].path.clone();
+        let first_file: std::sync::Arc<str> = sources[0].path.as_str().into();
         Ok(Self {
             sources,
             char_buffers,
@@ -247,7 +325,7 @@ impl CharacterProvider for FileStream {
                     self.location = Location {
                         row: 1,
                         col: 1,
-                        file: Some(self.sources[self.current_source].path.clone()),
+                        file: Some(self.sources[self.current_source].path.as_str().into()),
                     };
                 }
                 continue;
@@ -293,7 +371,16 @@ fn source(
             });
         }
         SourceType::Folder => {
-            let discovered_files = from_dir(&validated_path)?;
+            let mut discovered_files = from_dir(&validated_path)?;
+            let extra_overlay_files = overlay_fol_files_under(Path::new(&validated_path));
+            if !extra_overlay_files.is_empty() {
+                for extra in extra_overlay_files {
+                    if !discovered_files.contains(&extra) {
+                        discovered_files.push(extra);
+                    }
+                }
+                discovered_files.sort();
+            }
             if discovered_files.is_empty() {
                 return Err(StreamError::InvalidPath("No .fol files found".to_string()));
             }
@@ -368,6 +455,9 @@ fn check_validity(input: &str, source_type: SourceType) -> Result<String, Stream
     let path = Path::new(input);
 
     if !path.exists() {
+        if source_type == SourceType::File && overlay_lookup(path).is_some() {
+            return Ok(path.to_string_lossy().to_string());
+        }
         return Err(StreamError::InvalidPath(format!(
             "Path {} does not exist",
             input

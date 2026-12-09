@@ -218,7 +218,7 @@ mod tests {
             column: 8,
             symbol: LoweredSourceSymbol::Global(LoweredGlobalId(0)),
             origin: SyntaxOrigin {
-                file: Some("app/main.fol".to_string()),
+                file: Some("app/main.fol".into()),
                 line: 2,
                 column: 3,
                 length: 5,
