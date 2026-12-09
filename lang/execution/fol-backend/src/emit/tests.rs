@@ -1911,7 +1911,7 @@ fn rustc_backend_build_mode_runs_multi_package_workspace_programs() {
             "use std: pkg = {\"std\"};\n",
             "use math: pkg = {\"math\"};\n",
             "fun[] main(): int = {\n",
-            "    return loc_answer + std::fmt::answer() + math::src::pkg_answer;\n",
+            "    return loc_answer + std::fmt::answer() + math::pkg_answer;\n",
             "};\n",
         ),
     )
@@ -2323,7 +2323,7 @@ fn executable_backend_runs_across_loc_std_and_pkg_package_graphs() {
             "use std: pkg = {\"std\"};\n",
             "use math: pkg = {\"math\"};\n",
             "fun[] main(): int = {\n",
-            "    return loc_answer + std::fmt::answer() + math::src::pkg_answer;\n",
+            "    return loc_answer + std::fmt::answer() + math::pkg_answer;\n",
             "};\n",
         ),
     )
@@ -2430,7 +2430,7 @@ fn backend_emit_accepts_quoted_pkg_imports_through_the_full_workspace_chain() {
         concat!(
             "use json: pkg = {\"json\"};\n",
             "fun[] main(): int = {\n",
-            "    return json::src::answer;\n",
+            "    return json::answer;\n",
             "};\n",
         ),
     )

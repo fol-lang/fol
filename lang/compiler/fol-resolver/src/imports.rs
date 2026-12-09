@@ -74,6 +74,13 @@ pub(crate) fn resolve_import_target_with_session(
     let Some(import) = program.import(import_id).cloned() else {
         return Ok(());
     };
+    if session.loading_stack.len() > 1
+        && program
+            .source_unit(import.source_unit)
+            .is_some_and(|unit| unit.kind == fol_parser::ast::ParsedSourceUnitKind::Build)
+    {
+        return Ok(());
+    }
 
     match &import.path_type {
         FolType::Location { .. } => {
@@ -151,19 +158,26 @@ fn intra_package_namespace_scope(
 /// names one of this program's checked C imports.
 fn c_import_namespace_scope(
     session: &ResolverSession,
-    program: &ResolvedProgram,
+    program: &mut ResolvedProgram,
     import: &crate::ResolvedImport,
 ) -> Option<ScopeId> {
-    // The import's own map, not the shared namespace one: a package named
-    // after its directory may own the same name, and `use alias: pkg` means
-    // the import.
-    session
+    let interface = session
         .config()
         .c_imports
         .iter()
-        .any(|interface| interface.alias == import.import_target)
-        .then(|| program.c_import_scope(&import.import_target))
-        .flatten()
+        .find(|interface| interface.alias == import.import_target)?;
+    if let Some(scope) = program.c_import_scope(&import.import_target) {
+        return Some(scope);
+    }
+    let is_standard = session
+        .loading_stack
+        .last()
+        .is_some_and(|identity| identity.source_kind == PackageSourceKind::Standard);
+    if is_standard || session.has_active_declared_dependency(&import.import_target) {
+        return None;
+    }
+    crate::c_import::inject_c_import_namespaces(program, std::slice::from_ref(interface));
+    program.c_import_scope(&import.import_target)
 }
 
 fn resolve_package_target_from_store(
@@ -171,18 +185,43 @@ fn resolve_package_target_from_store(
     program: &mut ResolvedProgram,
     import: &crate::ResolvedImport,
 ) -> Result<ScopeId, ResolverError> {
-    let store_root = session.config().package_store_root.clone().ok_or_else(|| {
-        ResolverError::new(
-            ResolverErrorKind::InvalidInput,
-            format!(
-                "resolver pkg import '{}' requires an explicit package store root",
-                import.import_target
-            ),
-        )
-    })?;
-    let loaded =
-        session.load_package_from_store_target(Path::new(&store_root), &import.import_target)?;
-    program.mount_loaded_package(&loaded)
+    let (loaded, subpath) = match session.resolve_declared_dependency_target(&import.import_target)
+    {
+        Some(result) => result?,
+        None => {
+            let store_root = session.config().package_store_root.clone().ok_or_else(|| {
+                ResolverError::new(
+                    ResolverErrorKind::InvalidInput,
+                    format!(
+                        "resolver pkg import '{}' requires an explicit package store root",
+                        import.import_target
+                    ),
+                )
+            })?;
+            session.load_package_and_subpath_from_store_target(
+                Path::new(&store_root),
+                &import.import_target,
+            )?
+        }
+    };
+    let root_scope = program.mount_loaded_package(&loaded)?;
+    if let Some(subpath) = subpath {
+        program
+            .resolve_mounted_submodule_scope(root_scope, &subpath)
+            .map_err(|message| {
+                import_error(
+                    program,
+                    import.alias_symbol,
+                    ResolverErrorKind::UnresolvedName,
+                    format!(
+                        "resolver pkg import target '{}': {message}",
+                        import.import_target
+                    ),
+                )
+            })
+    } else {
+        Ok(root_scope)
+    }
 }
 
 fn resolve_location_target_in_loaded_set(
@@ -261,8 +300,14 @@ fn import_error_from(
     alias_symbol: crate::SymbolId,
     error: ResolverError,
 ) -> ResolverError {
-    if error.origin().is_some() {
-        error
+    let use_origin = program
+        .symbol(alias_symbol)
+        .and_then(|symbol| symbol.origin.clone());
+    if let Some(primary) = error.origin().cloned() {
+        match use_origin {
+            Some(origin) if origin != primary => error.with_related_origin(origin, "imported here"),
+            _ => error,
+        }
     } else {
         import_error(
             program,

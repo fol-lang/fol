@@ -676,6 +676,7 @@ pub fn check_workspace_with_config(
     if config.locked_fetch {
         crate::fetch_workspace_with_config(workspace, config)?;
     }
+    crate::fetch::sync_local_dependencies_with_config(workspace, config)?;
     let progress = crate::progress::BuildProgress::start(
         config.output.mode,
         workspace.members.len().saturating_mul(5),
@@ -881,6 +882,7 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
     if config.locked_fetch {
         crate::fetch_workspace_with_config(workspace, config)?;
     }
+    crate::fetch::sync_local_dependencies_with_config(workspace, config)?;
     let source_installs = if install_source_directories {
         source_install::plan(selections, config)?
     } else {
@@ -1583,6 +1585,7 @@ pub fn emit_rust_with_config(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
 ) -> FrontendResult<FrontendCommandResult> {
+    crate::fetch::sync_local_dependencies_with_config(workspace, config)?;
     let output_root = workspace.build_root.join("emit").join("rust");
     let mut result = FrontendCommandResult::new("emit rust", "emitted 0 Rust crate(s)");
     let mut emitted = 0usize;
@@ -1759,6 +1762,7 @@ pub fn emit_lowered_with_config(
     workspace: &FrontendWorkspace,
     config: &FrontendConfig,
 ) -> FrontendResult<FrontendCommandResult> {
+    crate::fetch::sync_local_dependencies_with_config(workspace, config)?;
     let output_root = workspace.build_root.join("emit").join("lowered");
     fs::create_dir_all(&output_root).map_err(|error| {
         FrontendError::new(
@@ -2414,18 +2418,57 @@ pub(crate) fn resolve_artifact_dependency_c_imports(
     package_root: &Path,
     evaluated: &mut fol_build::EvaluatedBuildSource,
 ) -> FrontendResult<()> {
-    let pending = evaluated.evaluated.artifact_dependency_c_imports.clone();
-    if pending.is_empty() {
+    let mut visited = std::collections::BTreeSet::new();
+    resolve_artifact_dependency_c_imports_inner(
+        workspace,
+        config,
+        package_root,
+        evaluated,
+        &mut visited,
+    )
+}
+
+fn resolve_artifact_dependency_c_imports_inner(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    package_root: &Path,
+    evaluated: &mut fol_build::EvaluatedBuildSource,
+    visited: &mut std::collections::BTreeSet<std::path::PathBuf>,
+) -> FrontendResult<()> {
+    let canonical_package_root = package_root
+        .canonicalize()
+        .unwrap_or_else(|_| package_root.to_path_buf());
+    if !visited.insert(canonical_package_root.clone()) {
         return Ok(());
     }
-    let metadata = fol_package::parse_package_metadata_from_build(&package_root.join("build.fol"))
-        .map_err(FrontendError::from)?;
+
+    let build_path = package_root.join("build.fol");
+    let pending = evaluated.evaluated.artifact_dependency_c_imports.clone();
+    if pending.is_empty() && !build_path.is_file() {
+        return Ok(());
+    }
+    let metadata_dependencies = match fol_package::parse_package_metadata_from_build(&build_path) {
+        Ok(meta) => meta.dependencies,
+        Err(error) if !pending.is_empty() => return Err(FrontendError::from(error)),
+        Err(_) => Vec::new(),
+    };
+    let has_non_internal_dep = metadata_dependencies
+        .iter()
+        .any(|dep| dep.source_kind != fol_package::PackageDependencySourceKind::Internal)
+        || evaluated
+            .result
+            .dependency_requests
+            .iter()
+            .any(|dep| dep.package != "standard");
+    if pending.is_empty() && !has_non_internal_dep {
+        return Ok(());
+    }
+
     let package_store_root = crate::roots::store_read_root(config, workspace);
     let std_root = crate::roots::std_root(config, workspace);
 
     for req in pending {
-        let metadata_dependency = metadata
-            .dependencies
+        let metadata_dependency = metadata_dependencies
             .iter()
             .find(|dependency| dependency.alias == req.dependency_alias);
         let evaluated_dependency = evaluated
@@ -2503,7 +2546,202 @@ pub(crate) fn resolve_artifact_dependency_c_imports(
             runtime_artifact.c_imports.push(attachment);
         }
     }
+
+    let mut dependency_roots = Vec::new();
+    let mut seen_dep_roots = std::collections::BTreeSet::new();
+    for dep in &metadata_dependencies {
+        if dep.source_kind == fol_package::PackageDependencySourceKind::Internal {
+            continue;
+        }
+        let dep_root = resolve_dependency_query_root(
+            package_root,
+            &package_store_root,
+            std_root.as_deref(),
+            Some(dep),
+            None,
+        )?;
+        if dep_root.join("build.fol").is_file() {
+            let canonical = dep_root.canonicalize().unwrap_or_else(|_| dep_root.clone());
+            if seen_dep_roots.insert(canonical) {
+                dependency_roots.push(dep_root);
+            }
+        }
+    }
+    for req in &evaluated.result.dependency_requests {
+        if req.package == "standard"
+            || metadata_dependencies
+                .iter()
+                .any(|dep| dep.alias == req.alias)
+        {
+            continue;
+        }
+        if let Ok(dep_root) = resolve_dependency_query_root(
+            package_root,
+            &package_store_root,
+            std_root.as_deref(),
+            None,
+            Some(req),
+        ) {
+            if dep_root.join("build.fol").is_file() {
+                let canonical = dep_root.canonicalize().unwrap_or_else(|_| dep_root.clone());
+                if seen_dep_roots.insert(canonical) {
+                    dependency_roots.push(dep_root);
+                }
+            }
+        }
+    }
+
+    let mut transitive_decls = Vec::new();
+    for dep_root in dependency_roots {
+        let Some(mut dep_eval) = evaluate_package_build(&dep_root, config)? else {
+            continue;
+        };
+        resolve_artifact_dependency_c_imports_inner(
+            workspace,
+            config,
+            &dep_root,
+            &mut dep_eval,
+            visited,
+        )?;
+        let library_ids: std::collections::BTreeSet<_> = dep_eval
+            .result
+            .graph
+            .artifacts()
+            .iter()
+            .filter(|artifact| {
+                matches!(
+                    artifact.kind,
+                    fol_package::BuildArtifactKind::StaticLibrary
+                        | fol_package::BuildArtifactKind::SharedLibrary
+                        | fol_package::BuildArtifactKind::Object
+                )
+            })
+            .map(|artifact| artifact.id)
+            .collect();
+        if library_ids.is_empty() {
+            continue;
+        }
+        let canonical_dep_root = dep_root
+            .canonicalize()
+            .unwrap_or_else(|_| dep_root.clone())
+            .display()
+            .to_string();
+        for attachment in dep_eval.result.graph.c_imports() {
+            if !library_ids.contains(&attachment.artifact_id) {
+                continue;
+            }
+            let decl = c_import_attachment_to_declaration(attachment, &canonical_dep_root);
+            transitive_decls.push(decl);
+        }
+    }
+
+    if transitive_decls.is_empty() {
+        return Ok(());
+    }
+
+    let target_artifacts: Vec<(fol_package::BuildArtifactId, String)> = evaluated
+        .result
+        .graph
+        .artifacts()
+        .iter()
+        .map(|artifact| (artifact.id, artifact.name.clone()))
+        .collect();
+    let canonical_package_root_str = canonical_package_root.display().to_string();
+    for (artifact_id, artifact_name) in target_artifacts {
+        for decl in &transitive_decls {
+            if let Some(existing) = evaluated
+                .result
+                .graph
+                .c_imports_for(artifact_id)
+                .find(|existing| existing.alias == decl.alias)
+            {
+                if c_import_matches_declaration(existing, decl, &canonical_package_root_str) {
+                    continue;
+                }
+                return Err(FrontendError::new(
+                    FrontendErrorKind::InvalidInput,
+                    format!(
+                        "conflicting transitive C import alias '{}' on artifact '{}': '{}' ({}) vs '{}' ({})",
+                        decl.alias,
+                        artifact_name,
+                        existing.header,
+                        existing.provider,
+                        decl.header,
+                        decl.provider
+                    ),
+                ));
+            }
+            let attachment = evaluated
+                .result
+                .graph
+                .add_c_import(artifact_id, decl.clone())
+                .map_err(|error| {
+                    FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
+                })?;
+            if let Some(runtime_artifact) = evaluated
+                .evaluated
+                .artifacts
+                .iter_mut()
+                .find(|artifact| artifact.name == artifact_name)
+            {
+                runtime_artifact.c_imports.push(attachment);
+            }
+        }
+    }
     Ok(())
+}
+
+fn c_import_attachment_to_declaration(
+    attachment: &fol_package::BuildCImportAttachment,
+    default_source_root: &str,
+) -> fol_package::BuildCImportDeclaration {
+    fol_package::BuildCImportDeclaration {
+        alias: attachment.alias.clone(),
+        header: attachment.header.clone(),
+        extra_headers: attachment.extra_headers.clone(),
+        provider: attachment.provider.clone(),
+        provider_kind: Some(attachment.provider_kind),
+        overlay: attachment.overlay.clone(),
+        target: attachment.target.clone(),
+        dialect: attachment.dialect.clone(),
+        compiler: attachment.compiler.clone(),
+        sysroot: attachment.sysroot.clone(),
+        include_roots: attachment.include_roots.clone(),
+        system_include_roots: attachment.system_include_roots.clone(),
+        defines: attachment.defines.clone(),
+        system_headers: attachment.system_headers.clone(),
+        library_paths: attachment.library_paths.clone(),
+        provider_dependencies: attachment.provider_dependencies.clone(),
+        source_package_root: attachment
+            .source_package_root
+            .clone()
+            .or_else(|| Some(default_source_root.to_string())),
+    }
+}
+
+fn c_import_matches_declaration(
+    existing: &fol_package::BuildCImportAttachment,
+    decl: &fol_package::BuildCImportDeclaration,
+    default_package_root: &str,
+) -> bool {
+    let existing_root = existing
+        .source_package_root
+        .as_deref()
+        .unwrap_or(default_package_root);
+    let decl_root = decl
+        .source_package_root
+        .as_deref()
+        .unwrap_or(default_package_root);
+    let same_header = existing.header == decl.header
+        && (existing.header_pkg_config().is_some()
+            || Path::new(&existing.header).is_absolute()
+            || existing_root == decl_root);
+    let same_provider = existing.provider == decl.provider
+        && existing.provider_kind == decl.provider_kind.unwrap_or_default()
+        && (existing.provider_pkg_config().is_some()
+            || Path::new(&existing.provider).is_absolute()
+            || existing_root == decl_root);
+    same_header && same_provider
 }
 
 fn compile_member_workspace_targeted(

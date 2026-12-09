@@ -1316,8 +1316,8 @@ fn workspace_typechecking_keeps_transitive_pkg_import_declaration_facts() {
                 "store/json/src/lib.fol",
                 concat!(
                     "use core: pkg = {\"core\"};\n",
-                    "var[exp] answer: core::src::Count = 42;\n",
-                    "fun[exp] bump(value: core::src::Count): core::src::Count = {\n",
+                    "var[exp] answer: core::Count = 42;\n",
+                    "fun[exp] bump(value: core::Count): core::Count = {\n",
                     "    return value + 1;\n",
                     "};\n",
                 ),

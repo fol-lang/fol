@@ -6,30 +6,25 @@ use crate::{
 };
 use fol_build::executor::BuildBodyExecutor;
 use fol_parser::ast::{ParsedPackage, ParsedSourceUnitKind};
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
-pub fn dependency_modules_from_exports(
-    alias: &str,
-    exports: &[PreparedExportMount],
-) -> Vec<DependencyModuleSurface> {
-    exports
-        .iter()
-        .map(|export| DependencyModuleSurface {
-            name: export
-                .mounted_namespace_suffix
-                .as_deref()
-                .unwrap_or(alias)
-                .to_string(),
-            source_namespace: export.source_namespace.clone(),
-        })
-        .collect()
+pub(crate) struct EvaluatedPackageBuild {
+    pub exec_output: fol_build::executor::ExecutionOutput,
+    pub plan: fol_build::BuildEvaluationResult,
 }
 
-pub fn project_dependency_surface(
-    alias: &str,
+pub(crate) struct LibrarySourcePlan {
+    pub source_root: PathBuf,
+    pub excluded_files: BTreeSet<PathBuf>,
+    pub excluded_dirs: Vec<PathBuf>,
+    pub exe_root_files: BTreeSet<PathBuf>,
+    pub exports: Vec<PreparedExportMount>,
+}
+
+pub(crate) fn evaluate_package_build_file(
     package_root: &Path,
-    syntax: &ParsedPackage,
-) -> Result<DependencyBuildSurface, PackageError> {
+) -> Result<EvaluatedPackageBuild, PackageError> {
     let build_path = package_root.join("build.fol");
     let (executor, body) = BuildBodyExecutor::from_file(&build_path)
         .map_err(|error| {
@@ -79,6 +74,255 @@ pub fn project_dependency_surface(
             ),
         )
     })?;
+    Ok(EvaluatedPackageBuild { exec_output, plan })
+}
+
+fn dir_contains_fol_files(dir: &Path) -> bool {
+    dir.is_dir()
+        && dir
+            .to_str()
+            .and_then(|s| fol_stream::Source::init(s, fol_stream::SourceType::Folder).ok())
+            .is_some_and(|sources| !sources.is_empty())
+}
+
+fn resolve_module_root_dir(package_root: &Path, root_module: &str) -> Option<PathBuf> {
+    let trimmed = root_module.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let candidate = package_root.join(trimmed);
+    let dir = if candidate.is_dir() {
+        candidate
+    } else if candidate.is_file() || trimmed.ends_with(".fol") {
+        candidate.parent()?.to_path_buf()
+    } else {
+        candidate
+    };
+    let canonical = std::fs::canonicalize(&dir).unwrap_or(dir);
+    canonical.is_dir().then_some(canonical)
+}
+
+fn common_ancestor_bounded(dirs: &[PathBuf], floor: &Path) -> PathBuf {
+    let Some(mut common) = dirs.first().cloned() else {
+        return floor.to_path_buf();
+    };
+    for dir in &dirs[1..] {
+        while !dir.starts_with(&common) {
+            if !common.pop() || !common.starts_with(floor) {
+                return floor.to_path_buf();
+            }
+        }
+    }
+    if common.starts_with(floor) {
+        common
+    } else {
+        floor.to_path_buf()
+    }
+}
+
+fn canonical_or_join(base: &Path, rel: &str) -> PathBuf {
+    let p = Path::new(rel);
+    let joined = if p.is_absolute() {
+        p.to_path_buf()
+    } else {
+        base.join(p)
+    };
+    std::fs::canonicalize(&joined).unwrap_or(joined)
+}
+
+fn namespace_for_module_dir(package_name: &str, source_root: &Path, module_dir: &Path) -> String {
+    let Ok(rel) = module_dir.strip_prefix(source_root) else {
+        return package_name.to_string();
+    };
+    let mut parts = vec![package_name.to_string()];
+    for comp in rel.components() {
+        if let std::path::Component::Normal(os) = comp {
+            if let Some(seg) = os.to_str() {
+                if !seg.is_empty() {
+                    parts.push(seg.to_string());
+                }
+            }
+        }
+    }
+    parts.join("::")
+}
+
+pub(crate) fn resolve_library_source_plan(
+    canonical_root: &Path,
+    package_name: &str,
+    eval: &EvaluatedPackageBuild,
+) -> LibrarySourcePlan {
+    let modules_by_name: BTreeMap<&str, &str> = eval
+        .exec_output
+        .operations
+        .iter()
+        .filter_map(|op| match &op.kind {
+            BuildEvaluationOperationKind::AddModule(req) => {
+                Some((req.name.as_str(), req.root_module.as_str()))
+            }
+            _ => None,
+        })
+        .collect();
+
+    let exported_module_pairs: Vec<(&str, PathBuf)> = eval
+        .exec_output
+        .dependency_exports
+        .iter()
+        .filter(|exp| exp.kind == fol_build::BuildRuntimeDependencyExportKind::Module)
+        .filter_map(|exp| {
+            let root_mod = modules_by_name.get(exp.target_name.as_str())?;
+            let dir = resolve_module_root_dir(canonical_root, root_mod)?;
+            Some((exp.name.as_str(), dir))
+        })
+        .collect();
+
+    let canonical_src = canonical_root.join("src");
+    let canonical_src_real =
+        std::fs::canonicalize(&canonical_src).unwrap_or_else(|_| canonical_src.clone());
+    let src_has_fol = dir_contains_fol_files(&canonical_src_real);
+
+    let source_root = if !exported_module_pairs.is_empty() {
+        let dirs: Vec<PathBuf> = exported_module_pairs
+            .iter()
+            .map(|(_, d)| d.clone())
+            .collect();
+        let common = common_ancestor_bounded(&dirs, canonical_root);
+        if src_has_fol && common.starts_with(&canonical_src_real) {
+            canonical_src_real.clone()
+        } else {
+            common
+        }
+    } else if let Some(lib_dir) = eval
+        .exec_output
+        .operations
+        .iter()
+        .find_map(|op| match &op.kind {
+            BuildEvaluationOperationKind::AddStaticLib(req) => match &req.root_module {
+                fol_build::api::BuildArtifactConfigValue::Literal(root) => {
+                    resolve_module_root_dir(canonical_root, root)
+                }
+                _ => None,
+            },
+            BuildEvaluationOperationKind::AddSharedLib(req) => match &req.root_module {
+                fol_build::api::BuildArtifactConfigValue::Literal(root) => {
+                    resolve_module_root_dir(canonical_root, root)
+                }
+                _ => None,
+            },
+            _ => None,
+        })
+    {
+        lib_dir
+    } else if src_has_fol {
+        canonical_src_real.clone()
+    } else {
+        canonical_root.to_path_buf()
+    };
+
+    let mut excluded_files = BTreeSet::new();
+    let canonical_build = canonical_or_join(canonical_root, "build.fol");
+    for file in &eval.exec_output.loaded_build_files {
+        let path = canonical_or_join(canonical_root, file);
+        if path != canonical_build {
+            excluded_files.insert(path);
+        }
+    }
+
+    let mut excluded_dirs = Vec::new();
+    if source_root == canonical_root {
+        let build_dir = canonical_root.join("build");
+        if build_dir.is_dir() {
+            excluded_dirs.push(std::fs::canonicalize(&build_dir).unwrap_or(build_dir));
+        }
+        let test_dir = canonical_root.join("test");
+        if test_dir.is_dir() {
+            excluded_dirs.push(std::fs::canonicalize(&test_dir).unwrap_or(test_dir));
+        }
+    }
+
+    let mut exe_root_files = BTreeSet::new();
+    for op in &eval.exec_output.operations {
+        match &op.kind {
+            BuildEvaluationOperationKind::AddExe(req) => {
+                if let fol_build::api::BuildArtifactConfigValue::Literal(root) = &req.root_module {
+                    let path = canonical_or_join(canonical_root, root);
+                    if path.is_file() {
+                        exe_root_files.insert(path);
+                    }
+                }
+            }
+            BuildEvaluationOperationKind::AddTest(req) => {
+                if let fol_build::api::BuildArtifactConfigValue::Literal(root) = &req.root_module {
+                    let path = canonical_or_join(canonical_root, root);
+                    if path.is_file() {
+                        excluded_files.insert(path);
+                    } else if path.is_dir() {
+                        excluded_dirs.push(path);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    let exports = exported_module_pairs
+        .into_iter()
+        .map(|(export_name, dir)| {
+            let source_namespace = namespace_for_module_dir(package_name, &source_root, &dir);
+            let mounted_namespace_suffix = (export_name != package_name
+                && !(export_name == "root" && source_namespace == package_name))
+                .then(|| export_name.to_string());
+            PreparedExportMount {
+                source_namespace,
+                mounted_namespace_suffix,
+            }
+        })
+        .collect();
+
+    LibrarySourcePlan {
+        source_root,
+        excluded_files,
+        excluded_dirs,
+        exe_root_files,
+        exports,
+    }
+}
+
+pub fn dependency_modules_from_exports(
+    alias: &str,
+    exports: &[PreparedExportMount],
+) -> Vec<DependencyModuleSurface> {
+    exports
+        .iter()
+        .map(|export| DependencyModuleSurface {
+            name: export
+                .mounted_namespace_suffix
+                .as_deref()
+                .unwrap_or(alias)
+                .to_string(),
+            source_namespace: export.source_namespace.clone(),
+        })
+        .collect()
+}
+
+pub fn project_dependency_surface(
+    alias: &str,
+    package_root: &Path,
+    syntax: &ParsedPackage,
+) -> Result<DependencyBuildSurface, PackageError> {
+    let eval = evaluate_package_build_file(package_root)?;
+    project_dependency_surface_from_eval(alias, package_root, syntax, &eval)
+}
+
+pub(crate) fn project_dependency_surface_from_eval(
+    alias: &str,
+    package_root: &Path,
+    syntax: &ParsedPackage,
+    eval: &EvaluatedPackageBuild,
+) -> Result<DependencyBuildSurface, PackageError> {
+    let build_path = package_root.join("build.fol");
+    let exec_output = &eval.exec_output;
+    let plan = &eval.plan;
 
     let mut source_roots = syntax
         .source_units

@@ -120,7 +120,7 @@ fn test_resolver_workspace_keeps_transitive_loaded_packages() {
     .expect("Should write json build definition");
     fs::write(
         store_root.join("json/src/lib.fol"),
-        "use core: pkg = {\"core\"};\nvar[exp] answer: int = core::src::shared;\n",
+        "use core: pkg = {\"core\"};\nvar[exp] answer: int = core::shared;\n",
     )
     .expect("Should write json package sources");
 
@@ -142,7 +142,7 @@ fn test_resolver_workspace_keeps_transitive_loaded_packages() {
 
     fs::write(
         app_root.join("main.fol"),
-        "use json: pkg = {\"json\"};\nfun[] main(): int = {\n    return json::src::answer;\n};\n",
+        "use json: pkg = {\"json\"};\nfun[] main(): int = {\n    return json::answer;\n};\n",
     )
     .expect("Should write the transitive import fixture");
 
@@ -178,7 +178,7 @@ fn test_resolver_workspace_keeps_transitive_loaded_packages() {
     assert!(
         workspace.entry_program().all_references().any(|reference| {
             reference.kind == ReferenceKind::QualifiedIdentifier
-                && reference.name == "json::src::answer"
+                && reference.name == "json::answer"
                 && reference.resolved.is_some()
         }),
         "Workspace handoff should preserve existing entry-package resolution"

@@ -506,7 +506,7 @@ fn test_cli_accepts_explicit_package_store_root_configuration() {
     .expect("Should write the installed package export fixture");
     fs::write(
         app_root.join("main.fol"),
-        "use json: pkg = {\"json\"};\nfun[] main(): int = {\n    return json::src::answer;\n};\n",
+        "use json: pkg = {\"json\"};\nfun[] main(): int = {\n    return json::answer;\n};\n",
     )
     .expect("Should write the pkg import fixture");
 
@@ -659,7 +659,7 @@ fn test_cli_dump_lowered_succeeds_for_pkg_import_graphs() {
     .expect("Should write the installed package export fixture");
     fs::write(
         app_root.join("main.fol"),
-        "use json: pkg = {\"json\"};\nfun[] main(): int = {\n    return json::src::answer;\n};\n",
+        "use json: pkg = {\"json\"};\nfun[] main(): int = {\n    return json::answer;\n};\n",
     )
     .expect("Should write the pkg import fixture");
 

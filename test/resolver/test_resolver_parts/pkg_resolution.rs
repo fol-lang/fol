@@ -63,7 +63,7 @@ fn test_resolver_resolves_pkg_imports_from_the_configured_package_store_root() {
     .expect("Should write the installed package export fixture");
     fs::write(
         app_root.join("main.fol"),
-        "use json: pkg = {\"json\"};\nfun[] main(): int = {\n    return json::src::answer;\n};\n",
+        "use json: pkg = {\"json\"};\nfun[] main(): int = {\n    return json::answer;\n};\n",
     )
     .expect("Should write the pkg import fixture");
 
@@ -90,11 +90,8 @@ fn test_resolver_resolves_pkg_imports_from_the_configured_package_store_root() {
     let target_scope = import
         .target_scope
         .expect("Configured pkg imports should resolve to a mounted root scope");
-    let answer_scope = resolved
-        .namespace_scope("json::src")
-        .expect("Mounted pkg roots should expose semantic source namespaces");
     let answer_symbol = resolved
-        .symbols_in_scope(answer_scope)
+        .symbols_in_scope(target_scope)
         .into_iter()
         .find(|symbol| symbol.name == "answer" && symbol.kind == SymbolKind::ValueBinding)
         .expect("Mounted pkg roots should expose semantic namespace symbols");
@@ -107,8 +104,7 @@ fn test_resolver_resolves_pkg_imports_from_the_configured_package_store_root() {
         .references_in_scope(routine_scope_id)
         .into_iter()
         .find(|reference| {
-            reference.kind == ReferenceKind::QualifiedIdentifier
-                && reference.name == "json::src::answer"
+            reference.kind == ReferenceKind::QualifiedIdentifier && reference.name == "json::answer"
         })
         .expect("Routine scope should record the qualified pkg-imported identifier reference");
 
@@ -158,7 +154,7 @@ fn test_resolver_pkg_imports_expose_semantic_internal_namespaces() {
     .expect("Should write the internal source fixture");
     fs::write(
         app_root.join("main.fol"),
-        "use json: pkg = {\"json\"};\nfun[] main(): int = {\n    return json::src::internal::secret;\n};\n",
+        "use json: pkg = {\"json\"};\nfun[] main(): int = {\n    return json::internal::secret;\n};\n",
     )
     .expect("Should write the internal pkg import fixture");
 
@@ -187,7 +183,7 @@ fn test_resolver_pkg_imports_expose_semantic_internal_namespaces() {
         .into_iter()
         .any(|reference| {
             reference.kind == ReferenceKind::QualifiedIdentifier
-                && reference.name == "json::src::internal::secret"
+                && reference.name == "json::internal::secret"
                 && reference.resolved.is_some()
         }));
 
@@ -264,7 +260,7 @@ fn test_resolver_resolves_qualified_pkg_names_through_declared_export_namespaces
         concat!(
             "use json: pkg = {\"json\"};\n",
             "fun[] main(): int = {\n",
-            "    return json::src::root::answer + json::src::fmt::formatted;\n",
+            "    return json::root::answer + json::fmt::formatted;\n",
             "};\n",
         ),
     )
@@ -294,7 +290,7 @@ fn test_resolver_resolves_qualified_pkg_names_through_declared_export_namespaces
         .target_scope
         .expect("Configured pkg imports should resolve to a mounted root scope");
     let answer_scope = resolved
-        .namespace_scope("json::src::root")
+        .namespace_scope("json::root")
         .expect("Mounted pkg roots should create semantic root source namespaces");
     let answer_symbol = resolved
         .symbols_in_scope(answer_scope)
@@ -302,7 +298,7 @@ fn test_resolver_resolves_qualified_pkg_names_through_declared_export_namespaces
         .find(|symbol| symbol.name == "answer" && symbol.kind == SymbolKind::ValueBinding)
         .expect("Mounted pkg roots should expose value symbols from semantic namespaces");
     let fmt_scope = resolved
-        .namespace_scope("json::src::fmt")
+        .namespace_scope("json::fmt")
         .expect("Mounted pkg roots should create semantic nested source namespaces");
     let formatted_symbol = resolved
         .symbols_in_scope(fmt_scope)
@@ -319,7 +315,7 @@ fn test_resolver_resolves_qualified_pkg_names_through_declared_export_namespaces
         .into_iter()
         .find(|reference| {
             reference.kind == ReferenceKind::QualifiedIdentifier
-                && reference.name == "json::src::root::answer"
+                && reference.name == "json::root::answer"
         })
         .expect("Routine scope should record the qualified semantic pkg reference");
     let formatted_reference = resolved
@@ -327,7 +323,7 @@ fn test_resolver_resolves_qualified_pkg_names_through_declared_export_namespaces
         .into_iter()
         .find(|reference| {
             reference.kind == ReferenceKind::QualifiedIdentifier
-                && reference.name == "json::src::fmt::formatted"
+                && reference.name == "json::fmt::formatted"
         })
         .expect("Routine scope should record the qualified pkg namespace reference");
 
@@ -374,7 +370,7 @@ fn test_resolver_pkg_qualified_names_follow_semantic_internal_namespaces() {
         concat!(
             "use json: pkg = {\"json\"};\n",
             "fun[] main(): int = {\n",
-            "    return json::src::internal::secret;\n",
+            "    return json::internal::secret;\n",
             "};\n",
         ),
     )
@@ -405,7 +401,7 @@ fn test_resolver_pkg_qualified_names_follow_semantic_internal_namespaces() {
         .into_iter()
         .any(|reference| {
             reference.kind == ReferenceKind::QualifiedIdentifier
-                && reference.name == "json::src::internal::secret"
+                && reference.name == "json::internal::secret"
                 && reference.resolved.is_some()
         }));
 
@@ -451,12 +447,12 @@ fn test_resolver_pkg_transitive_dependencies_follow_build_definitions() {
     .expect("Should write the direct dependency build fixture");
     fs::write(
         store_root.join("json/src/root/value.fol"),
-        "use core: pkg = {\"core\"};\nvar[exp] answer: int = core::src::root::shared;\n",
+        "use core: pkg = {\"core\"};\nvar[exp] answer: int = core::root::shared;\n",
     )
     .expect("Should write the direct dependency source fixture");
     fs::write(
         app_root.join("main.fol"),
-        "use json: pkg = {\"json\"};\nfun[] main(): int = {\n    return json::src::root::answer;\n};\n",
+        "use json: pkg = {\"json\"};\nfun[] main(): int = {\n    return json::root::answer;\n};\n",
     )
     .expect("Should write the transitive pkg import fixture");
 
@@ -484,7 +480,7 @@ fn test_resolver_pkg_transitive_dependencies_follow_build_definitions() {
         .target_scope
         .expect("Configured pkg imports should resolve to a mounted root scope");
     let answer_scope = resolved
-        .namespace_scope("json::src::root")
+        .namespace_scope("json::root")
         .expect("Mounted pkg roots should expose semantic source namespaces");
     let answer_symbol = resolved
         .symbols_in_scope(answer_scope)
@@ -501,7 +497,7 @@ fn test_resolver_pkg_transitive_dependencies_follow_build_definitions() {
         .into_iter()
         .find(|reference| {
             reference.kind == ReferenceKind::QualifiedIdentifier
-                && reference.name == "json::src::root::answer"
+                && reference.name == "json::root::answer"
         })
         .expect("Routine scope should record the transitive qualified pkg reference");
 

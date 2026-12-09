@@ -186,7 +186,7 @@ fn test_resolver_keeps_pkg_import_semantics_stable_through_package_provider() {
         concat!(
             "use json: pkg = {\"json\"};\n",
             "fun[] main(): int = {\n",
-            "    return json::src::root::answer + json::src::fmt::formatted;\n",
+            "    return json::root::answer + json::fmt::formatted;\n",
             "};\n",
         ),
     )
@@ -221,7 +221,7 @@ fn test_resolver_keeps_pkg_import_semantics_stable_through_package_provider() {
         .find_map(|(scope_id, scope)| matches!(scope.kind, ScopeKind::Routine).then_some(scope_id))
         .expect("Resolver should create a routine scope for the importing package");
 
-    let answer_scope = resolved.namespace_scope("json::src::root").expect(
+    let answer_scope = resolved.namespace_scope("json::root").expect(
         "Pkg imports should expose semantic source namespaces through the provider boundary",
     );
     assert!(resolved
@@ -234,7 +234,7 @@ fn test_resolver_keeps_pkg_import_semantics_stable_through_package_provider() {
             .into_iter()
             .find(|reference| {
                 reference.kind == ReferenceKind::QualifiedIdentifier
-                    && reference.name == "json::src::fmt::formatted"
+                    && reference.name == "json::fmt::formatted"
             })
             .and_then(|reference| reference.resolved)
             .is_some(),

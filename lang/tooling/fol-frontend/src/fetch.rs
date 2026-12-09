@@ -90,14 +90,39 @@ fn lockfile_path(workspace: &FrontendWorkspace) -> PathBuf {
     workspace.root.root.join("fol.lock")
 }
 
+fn should_skip_projection_dir(name: &std::ffi::OsStr) -> bool {
+    name.to_str().is_some_and(|s| {
+        matches!(
+            s,
+            ".git" | ".fol" | ".direnv" | "target" | "result" | "node_modules"
+        ) || s.ends_with(".mod")
+    })
+}
+
 fn copy_package_projection(from: &Path, to: &Path) -> FrontendResult<()> {
     std::fs::create_dir_all(to).map_err(FrontendError::from)?;
     for entry in std::fs::read_dir(from).map_err(FrontendError::from)? {
         let entry = entry.map_err(FrontendError::from)?;
         let from_path = entry.path();
-        let to_path = to.join(entry.file_name());
+        let file_name = entry.file_name();
+        let to_path = to.join(&file_name);
         let file_type = entry.file_type().map_err(FrontendError::from)?;
-        if file_type.is_dir() {
+        if file_type.is_symlink() {
+            if !from_path.exists() {
+                continue;
+            }
+            if from_path.is_dir() {
+                if should_skip_projection_dir(&file_name) {
+                    continue;
+                }
+                copy_package_projection(&from_path, &to_path)?;
+            } else {
+                std::fs::copy(&from_path, &to_path).map_err(FrontendError::from)?;
+            }
+        } else if file_type.is_dir() {
+            if should_skip_projection_dir(&file_name) {
+                continue;
+            }
             copy_package_projection(&from_path, &to_path)?;
         } else {
             std::fs::copy(&from_path, &to_path).map_err(FrontendError::from)?;
@@ -150,13 +175,23 @@ fn comparable_path(path: &Path) -> PathBuf {
 /// deletes the very tree being copied, and the command then fails complaining
 /// that the source has no `build.fol`. Refusing here keeps a wrong flag a wrong
 /// flag instead of a destroyed standard library.
+fn remove_existing_store_slot(alias_root: &Path) -> FrontendResult<()> {
+    let Ok(meta) = std::fs::symlink_metadata(alias_root) else {
+        return Ok(());
+    };
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        std::fs::remove_file(alias_root).map_err(FrontendError::from)?;
+    } else {
+        std::fs::remove_dir_all(alias_root).map_err(FrontendError::from)?;
+    }
+    Ok(())
+}
+
 fn project_dependency_into_store(alias_root: &Path, source_root: &Path) -> FrontendResult<()> {
     let target = comparable_path(alias_root);
     let source = comparable_path(source_root);
 
     if target == source {
-        // Already materialized exactly where it belongs; copying it onto
-        // itself has nothing to add and clearing it would lose it.
         return Ok(());
     }
     if source.starts_with(&target) || target.starts_with(&source) {
@@ -171,12 +206,111 @@ fn project_dependency_into_store(alias_root: &Path, source_root: &Path) -> Front
         ));
     }
 
-    if alias_root.is_dir() {
-        std::fs::remove_dir_all(alias_root).map_err(FrontendError::from)?;
-    } else if alias_root.exists() {
-        std::fs::remove_file(alias_root).map_err(FrontendError::from)?;
-    }
+    remove_existing_store_slot(alias_root)?;
     copy_package_projection(source_root, alias_root)
+}
+
+fn link_local_dependency_into_store(alias_root: &Path, source_root: &Path) -> FrontendResult<()> {
+    let canonical_source = std::fs::canonicalize(source_root).map_err(FrontendError::from)?;
+    let target = comparable_path(alias_root);
+    if target == canonical_source {
+        return Ok(());
+    }
+    if canonical_source.starts_with(&target) || target.starts_with(&canonical_source) {
+        return Err(FrontendError::new(
+            crate::FrontendErrorKind::InvalidInput,
+            format!(
+                "refusing to link '{}' into '{}': one path contains the other",
+                source_root.display(),
+                alias_root.display()
+            ),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        if std::fs::read_link(alias_root).ok().as_deref() == Some(canonical_source.as_path()) {
+            return Ok(());
+        }
+        remove_existing_store_slot(alias_root)?;
+        if let Some(parent) = alias_root.parent() {
+            std::fs::create_dir_all(parent).map_err(FrontendError::from)?;
+        }
+        std::os::unix::fs::symlink(&canonical_source, alias_root).map_err(FrontendError::from)?;
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        project_dependency_into_store(alias_root, &canonical_source)
+    }
+}
+
+pub(crate) fn sync_local_dependencies_with_config(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+) -> FrontendResult<()> {
+    if config.package_store_root_override.is_some()
+        || workspace.package_store_root_override.is_some()
+    {
+        return Ok(());
+    }
+    let mut queued: Vec<PathBuf> = workspace
+        .members
+        .iter()
+        .map(|member| member.root.clone())
+        .collect();
+    let mut seen = BTreeSet::new();
+    let mut local_links: Vec<(String, PathBuf)> = Vec::new();
+    let mut internal_std_aliases: Vec<String> = Vec::new();
+
+    while let Some(root) = queued.pop() {
+        let canonical = std::fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+        let key = canonical.to_string_lossy().to_string();
+        if !seen.insert(key) {
+            continue;
+        }
+        let build_path = canonical.join("build.fol");
+        if !build_path.is_file() {
+            continue;
+        }
+        let Ok(metadata) = fol_package::parse_package_metadata_from_build(&build_path) else {
+            continue;
+        };
+        for dep in metadata.dependencies {
+            match dep.source_kind {
+                PackageDependencySourceKind::Local => {
+                    let dep_root = absolute_dependency_root(&canonical, &dep.target);
+                    if dep_root.join("build.fol").is_file() {
+                        local_links.push((dep.alias, dep_root.clone()));
+                        queued.push(dep_root);
+                    }
+                }
+                PackageDependencySourceKind::Internal if dep.target == "standard" => {
+                    internal_std_aliases.push(dep.alias);
+                }
+                _ => {}
+            }
+        }
+    }
+
+    if local_links.is_empty() {
+        return Ok(());
+    }
+
+    let store_root = select_package_store_root(config, workspace);
+    for (alias, dep_root) in local_links {
+        link_local_dependency_into_store(&store_root.join(alias), &dep_root)?;
+    }
+    if let Some(std_root) = crate::roots::std_root(config, workspace) {
+        if std_root.join("build.fol").is_file() {
+            for alias in internal_std_aliases {
+                let slot = store_root.join(alias);
+                if std::fs::symlink_metadata(&slot).is_err() {
+                    link_local_dependency_into_store(&slot, &std_root)?;
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn project_git_dependency_alias(
@@ -489,7 +623,7 @@ fn resolve_workspace_fetch(
                         .map_err(FrontendError::from)?;
                     fol_package::parse_package_build(&dependency_build)
                         .map_err(FrontendError::from)?;
-                    project_dependency_into_store(
+                    link_local_dependency_into_store(
                         &package_store_root.join(&dependency.alias),
                         &dependency_root,
                     )?;
