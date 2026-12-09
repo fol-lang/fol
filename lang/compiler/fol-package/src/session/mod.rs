@@ -1,5 +1,8 @@
 use crate::{
-    build_dependency::{project_dependency_surface, DependencyBuildSurfaceSet},
+    build_dependency::{
+        evaluate_package_build_file, project_dependency_surface_from_eval,
+        resolve_library_source_plan, DependencyBuildSurfaceSet,
+    },
     metadata::PackageDependencySourceKind,
     PackageBuildDefinition, PackageBuildMode, PackageConfig, PackageError, PackageErrorKind,
     PackageIdentity, PackageSourceKind, PreparedPackage,
@@ -7,7 +10,7 @@ use crate::{
 use fol_lexer::lexer::stage3::Elements;
 use fol_parser::ast::{AstParser, ParsedPackage, SyntaxOrigin, UsePathSegment};
 use fol_stream::{FileStream, Source, SourceType};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 #[derive(Debug)]
@@ -151,34 +154,58 @@ impl PackageSession {
         store_root: &Path,
         import_target: &str,
     ) -> Result<PreparedPackage, PackageError> {
+        self.load_package_and_subpath_from_store_target(store_root, import_target)
+            .map(|(prepared, _)| prepared)
+    }
+
+    pub fn load_package_and_subpath_from_store_target(
+        &mut self,
+        store_root: &Path,
+        import_target: &str,
+    ) -> Result<(PreparedPackage, Option<String>), PackageError> {
         reject_escaping_store_target(import_target)?;
+        let segments: Vec<&str> = import_target
+            .split('/')
+            .map(str::trim)
+            .filter(|segment| !segment.is_empty())
+            .collect();
+        for prefix_len in (1..=segments.len()).rev() {
+            let prefix = segments[..prefix_len].join("/");
+            let candidate_root = resolve_directory_target(store_root, &prefix);
+            if candidate_root.join("build.fol").is_file() {
+                let canonical_root =
+                    canonical_directory_root(candidate_root.as_path(), PackageSourceKind::Package)?;
+                let canonical_root_str = canonical_root.to_string_lossy().to_string();
+                let prepared = if let Some(cached) =
+                    self.cached_package_by_root(PackageSourceKind::Package, &canonical_root_str)
+                {
+                    cached
+                } else {
+                    self.load_formal_package_root(
+                        canonical_root.as_path(),
+                        canonical_root_str,
+                        PackageSourceKind::Package,
+                        Some(store_root),
+                    )?
+                };
+                let subpath =
+                    (prefix_len < segments.len()).then(|| segments[prefix_len..].join("::"));
+                return Ok((prepared, subpath));
+            }
+        }
+
         let target_root = resolve_directory_target(store_root, import_target);
         let canonical_root =
             canonical_directory_root(target_root.as_path(), PackageSourceKind::Package)?;
-        let canonical_root_str = canonical_root.to_string_lossy().to_string();
-        if let Some(cached) =
-            self.cached_package_by_root(PackageSourceKind::Package, &canonical_root_str)
-        {
-            return Ok(cached);
-        }
         let build_path = canonical_root.join("build.fol");
-        if !build_path.is_file() {
-            return Err(PackageError::new(
-                PackageErrorKind::InvalidInput,
-                format!(
-                    "package pkg import target '{}' is missing required package build file '{}'",
-                    canonical_root.display(),
-                    build_path.display()
-                ),
-            ));
-        }
-
-        self.load_formal_package_root(
-            canonical_root.as_path(),
-            canonical_root_str,
-            PackageSourceKind::Package,
-            Some(store_root),
-        )
+        Err(PackageError::new(
+            PackageErrorKind::InvalidInput,
+            format!(
+                "package pkg import target '{}' is missing required package build file '{}'",
+                canonical_root.display(),
+                build_path.display()
+            ),
+        ))
     }
 
     pub fn load_materialized_package(
@@ -192,6 +219,21 @@ impl PackageSession {
             canonical_root_str,
             PackageSourceKind::Package,
             None,
+        )
+    }
+
+    pub fn load_formal_package_directory(
+        &mut self,
+        package_root: &Path,
+        store_root: Option<&Path>,
+    ) -> Result<PreparedPackage, PackageError> {
+        let canonical_root = canonical_directory_root(package_root, PackageSourceKind::Package)?;
+        let canonical_root_str = canonical_root.to_string_lossy().to_string();
+        self.load_formal_package_root(
+            canonical_root.as_path(),
+            canonical_root_str,
+            PackageSourceKind::Package,
+            store_root,
         )
     }
 
@@ -301,12 +343,12 @@ impl PackageSession {
             return Ok(cached);
         }
 
-        if let Some(store_root) = store_root {
-            for dependency in metadata.dependencies.iter().filter(|dependency| {
-                dependency.evaluation_mode == fol_build::DependencyBuildEvaluationMode::Eager
-            }) {
-                match dependency.source_kind {
-                    PackageDependencySourceKind::PackageStore => {
+        for dependency in metadata.dependencies.iter().filter(|dependency| {
+            dependency.evaluation_mode == fol_build::DependencyBuildEvaluationMode::Eager
+        }) {
+            match dependency.source_kind {
+                PackageDependencySourceKind::PackageStore => {
+                    if let Some(store_root) = store_root {
                         let path_segments = dependency
                             .target
                             .split('/')
@@ -320,34 +362,86 @@ impl PackageSession {
                             .collect::<Vec<_>>();
                         self.load_package_from_store(store_root, &path_segments)?;
                     }
-                    PackageDependencySourceKind::Internal if dependency.target == "standard" => {
+                }
+                PackageDependencySourceKind::Local => {
+                    let target_path = Path::new(&dependency.target);
+                    let direct_root = if target_path.is_absolute() {
+                        target_path.to_path_buf()
+                    } else {
+                        canonical_root.join(target_path)
+                    };
+                    let candidate = if direct_root.join("build.fol").is_file() {
+                        Some(direct_root)
+                    } else {
+                        store_root
+                            .map(|store| store.join(&dependency.alias))
+                            .filter(|path| path.join("build.fol").is_file())
+                    };
+                    if let Some(dep_root) = candidate {
+                        let canonical_dep =
+                            canonical_directory_root(&dep_root, PackageSourceKind::Package)?;
+                        let canonical_dep_str = canonical_dep.to_string_lossy().to_string();
+                        self.load_formal_package_root(
+                            canonical_dep.as_path(),
+                            canonical_dep_str,
+                            PackageSourceKind::Package,
+                            store_root,
+                        )?;
+                    }
+                }
+                PackageDependencySourceKind::Git => {
+                    if let Some(store_root) = store_root {
+                        let alias_root = store_root.join(&dependency.alias);
+                        if alias_root.join("build.fol").is_file() {
+                            let canonical_dep =
+                                canonical_directory_root(&alias_root, PackageSourceKind::Package)?;
+                            let canonical_dep_str = canonical_dep.to_string_lossy().to_string();
+                            self.load_formal_package_root(
+                                canonical_dep.as_path(),
+                                canonical_dep_str,
+                                PackageSourceKind::Package,
+                                Some(store_root),
+                            )?;
+                        }
+                    }
+                }
+                PackageDependencySourceKind::Internal if dependency.target == "standard" => {
+                    if store_root.is_some() {
                         self.load_internal_standard_package()?;
                     }
-                    _ => {}
                 }
+                _ => {}
             }
         }
 
-        let prepared_result =
-            parse_directory_package_syntax(canonical_root, &metadata.name, source_kind).and_then(
-                |syntax| {
-                    let mut dependency_surfaces = DependencyBuildSurfaceSet::new();
-                    dependency_surfaces.add(project_dependency_surface(
-                        &metadata.name,
-                        canonical_root,
-                        &syntax,
-                    )?);
-                    Ok(PreparedPackage::with_controls(
-                        identity.clone(),
-                        metadata,
-                        build,
-                        Vec::new(),
-                        Some(dependency_surfaces),
-                        None,
-                        syntax,
-                    ))
-                },
-            );
+        let prepared_result = evaluate_package_build_file(canonical_root).and_then(|eval| {
+            let source_plan = resolve_library_source_plan(canonical_root, &metadata.name, &eval);
+            let syntax = parse_filtered_directory_package_syntax(
+                &source_plan.source_root,
+                Some(canonical_root),
+                &metadata.name,
+                source_kind,
+                &source_plan.excluded_files,
+                &source_plan.excluded_dirs,
+                &source_plan.exe_root_files,
+            )?;
+            let mut dependency_surfaces = DependencyBuildSurfaceSet::new();
+            dependency_surfaces.add(project_dependency_surface_from_eval(
+                &metadata.name,
+                canonical_root,
+                &syntax,
+                &eval,
+            )?);
+            Ok(PreparedPackage::with_controls(
+                identity.clone(),
+                metadata,
+                build,
+                source_plan.exports,
+                Some(dependency_surfaces),
+                None,
+                syntax,
+            ))
+        });
 
         self.finish_loading();
 
@@ -393,7 +487,27 @@ pub fn infer_package_root(syntax: &ParsedPackage) -> Result<PathBuf, PackageErro
 pub fn parse_directory_package_syntax(
     root: &Path,
     display_name: &str,
+    source_kind: PackageSourceKind,
+) -> Result<ParsedPackage, PackageError> {
+    parse_filtered_directory_package_syntax(
+        root,
+        None,
+        display_name,
+        source_kind,
+        &BTreeSet::new(),
+        &[],
+        &BTreeSet::new(),
+    )
+}
+
+fn parse_filtered_directory_package_syntax(
+    root: &Path,
+    formal_package_root: Option<&Path>,
+    display_name: &str,
     _source_kind: PackageSourceKind,
+    excluded_files: &BTreeSet<PathBuf>,
+    excluded_dirs: &[PathBuf],
+    exe_root_files: &BTreeSet<PathBuf>,
 ) -> Result<ParsedPackage, PackageError> {
     let root_str = root.to_str().ok_or_else(|| {
         PackageError::new(
@@ -401,8 +515,8 @@ pub fn parse_directory_package_syntax(
             format!("package root '{}' is not valid UTF-8", root.display()),
         )
     })?;
-    let sources =
-        Source::init_with_package(root_str, SourceType::Folder, display_name).map_err(|error| {
+    let mut sources = Source::init_with_package(root_str, SourceType::Folder, display_name)
+        .map_err(|error| {
             PackageError::new(
                 PackageErrorKind::InvalidInput,
                 format!(
@@ -412,6 +526,65 @@ pub fn parse_directory_package_syntax(
                 ),
             )
         })?;
+    if !excluded_files.is_empty() || !excluded_dirs.is_empty() {
+        sources.retain(|source| {
+            let path = Path::new(&source.path);
+            let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+            !excluded_files.contains(&canonical)
+                && !excluded_dirs.iter().any(|dir| canonical.starts_with(dir))
+        });
+    }
+    if !exe_root_files.is_empty() {
+        let non_exe_count = sources
+            .iter()
+            .filter(|source| {
+                let path = Path::new(&source.path);
+                let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+                !exe_root_files.contains(&canonical)
+                    && canonical
+                        .file_name()
+                        .and_then(|n| n.to_str())
+                        .is_none_or(|n| n != "build.fol")
+            })
+            .count();
+        if non_exe_count > 0 {
+            sources.retain(|source| {
+                let path = Path::new(&source.path);
+                let canonical = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+                !exe_root_files.contains(&canonical)
+            });
+        }
+    }
+    if let Some(pkg_root) = formal_package_root {
+        let build_path = pkg_root.join("build.fol");
+        if build_path.is_file() {
+            let canonical_build =
+                std::fs::canonicalize(&build_path).unwrap_or_else(|_| build_path.clone());
+            let already_present = sources.iter().any(|source| {
+                let p = Path::new(&source.path);
+                std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf()) == canonical_build
+            });
+            if !already_present {
+                if let Some(build_str) = build_path.to_str() {
+                    if let Ok(mut build_sources) =
+                        Source::init_with_package(build_str, SourceType::File, display_name)
+                    {
+                        build_sources.append(&mut sources);
+                        sources = build_sources;
+                    }
+                }
+            }
+        }
+    }
+    if sources.is_empty() {
+        return Err(PackageError::new(
+            PackageErrorKind::InvalidInput,
+            format!(
+                "package loader found no library source files under '{}'",
+                root.display()
+            ),
+        ));
+    }
     let mut stream = FileStream::from_sources(sources).map_err(|error| {
         PackageError::new(
             PackageErrorKind::InvalidInput,

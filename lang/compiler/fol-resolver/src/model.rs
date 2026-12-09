@@ -849,6 +849,45 @@ impl ResolvedProgram {
         Ok(root_scope)
     }
 
+    pub(crate) fn resolve_mounted_submodule_scope(
+        &self,
+        root_scope: ScopeId,
+        subpath: &str,
+    ) -> Result<ScopeId, String> {
+        let root_name = match self.scopes.get(root_scope).map(|scope| &scope.kind) {
+            Some(ScopeKind::ProgramRoot { package }) => package.as_str(),
+            _ => {
+                return Err(format!(
+                    "could not resolve submodule '{}' because package root scope is missing",
+                    subpath
+                ));
+            }
+        };
+        let target_ns = format!("{root_name}::{subpath}");
+        if let Some(scope_id) = self.namespace_scopes.get(&target_ns).copied() {
+            return Ok(scope_id);
+        }
+        let prefix = format!("{root_name}::");
+        let available: Vec<&str> = self
+            .namespace_scopes
+            .keys()
+            .filter_map(|ns| ns.strip_prefix(&prefix))
+            .collect();
+        if available.is_empty() {
+            Err(format!(
+                "package '{}' does not export submodule '{}' (no submodules available)",
+                root_name, subpath
+            ))
+        } else {
+            Err(format!(
+                "package '{}' does not export submodule '{}'; available submodules: {}",
+                root_name,
+                subpath,
+                available.join(", ")
+            ))
+        }
+    }
+
     fn mount_declared_package_exports(
         &mut self,
         loaded: &LoadedPackage,
@@ -860,12 +899,23 @@ impl ResolvedProgram {
             exported_symbol_scopes(&loaded.program)
         {
             for export in &loaded.prepared.exports {
-                if foreign_namespace != export.source_namespace {
+                let relative_sub = if foreign_namespace == export.source_namespace {
+                    Some(None)
+                } else {
+                    foreign_namespace
+                        .strip_prefix(&format!("{}::", export.source_namespace))
+                        .map(Some)
+                };
+                let Some(relative_sub) = relative_sub else {
                     continue;
-                }
-                let mounted_namespace = match export.mounted_namespace_suffix.as_deref() {
+                };
+                let base_namespace = match export.mounted_namespace_suffix.as_deref() {
                     Some(suffix) => format!("{root_name}::{suffix}"),
                     None => root_name.to_string(),
+                };
+                let mounted_namespace = match relative_sub {
+                    Some(sub) => format!("{base_namespace}::{sub}"),
+                    None => base_namespace,
                 };
                 let mounted_scope = if mounted_namespace == root_name {
                     root_scope

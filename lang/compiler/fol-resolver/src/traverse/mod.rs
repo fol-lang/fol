@@ -15,11 +15,15 @@ pub fn collect_routine_scopes(
     program: &mut ResolvedProgram,
 ) -> Result<(), Vec<ResolverError>> {
     let mut errors = Vec::new();
+    let skip_build_units = session.loading_stack.len() > 1;
     let work_items = program
         .syntax()
         .source_units
         .iter()
         .enumerate()
+        .filter(|(_, syntax_unit)| {
+            !skip_build_units || syntax_unit.kind != fol_parser::ast::ParsedSourceUnitKind::Build
+        })
         .flat_map(|(source_unit_id, syntax_unit)| {
             syntax_unit
                 .items

@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.3.14] - 2026-12-09
+
+### <!-- 0 -->⛰️  Features
+
+- First-class library and loc imports
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.3.14
+
 ## [0.3.13] - 2026-12-08
 
 ### <!-- 1 -->🐛 Bug Fixes

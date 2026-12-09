@@ -339,13 +339,15 @@ fn from_dir(directory: &str) -> Result<Vec<String>, StreamError> {
         let filename = entry.file_name().to_string_lossy().to_string();
 
         if entry.path().is_dir() {
-            // CRITICAL: Skip .mod directories - this is the key innovation!
-            // .mod directories contain module-specific mixed content
-            if filename.ends_with(".mod") || filename == ".fol" {
+            if filename.ends_with(".mod")
+                || matches!(
+                    filename.as_str(),
+                    ".fol" | ".git" | ".direnv" | "target" | "result" | "node_modules"
+                )
+            {
                 continue;
             }
 
-            // Recursively process non-.mod directories
             let recursive_files = from_dir(&filepath)?;
             files.extend(recursive_files);
         } else {

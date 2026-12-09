@@ -52,7 +52,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.13"
+version = "0.3.14"
 
 [package]
 name = "fol"
@@ -112,6 +112,10 @@ path = "test/v4_c_zero_native.rs"
 [[test]]
 name = "v4_build_hierarchy"
 path = "test/v4_build_hierarchy.rs"
+
+[[test]]
+name = "v4_pkg_imports"
+path = "test/v4_pkg_imports.rs"
 
 # The ASan/UBSan boundary lane section 16 requires for the M7 pointer and
 # resource slices. Separate from `v4_c_export` because it needs a

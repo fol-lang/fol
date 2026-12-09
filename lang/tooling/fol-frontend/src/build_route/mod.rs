@@ -190,6 +190,7 @@ pub fn execute_workspace_build_route(
     request: &FrontendWorkspaceBuildRequest,
 ) -> FrontendResult<crate::FrontendCommandResult> {
     let effective_config = execution_config_for_profile(config, request.profile);
+    crate::fetch::sync_local_dependencies_with_config(workspace, &effective_config)?;
     let route = plan_workspace_build_route(workspace, request.requested_step.clone())?;
     let member_plans = route
         .members

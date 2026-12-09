@@ -423,7 +423,7 @@ fn test_cli_json_resolver_errors_report_missing_bundled_std_modules() {
     .expect("Should write app build fixture");
     fs::write(
         app_root.join("src/main.fol"),
-        "use os: pkg = {\"std/os\"};\nfun[] main(): int = {\n    return 0;\n};\n",
+        "use missing_mod: pkg = {\"std/missing_mod\"};\nfun[] main(): int = {\n    return 0;\n};\n",
     )
     .expect("Should write missing bundled std module fixture");
 
@@ -449,7 +449,7 @@ fn test_cli_json_resolver_errors_report_missing_bundled_std_modules() {
         .as_str()
         .expect("Resolver diagnostic message should stay a string");
     assert!(message.contains("resolver pkg import target"));
-    assert!(message.contains("std/os"));
+    assert!(message.contains("std/missing_mod"));
 
     fs::remove_dir_all(&temp_root).ok();
 }

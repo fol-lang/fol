@@ -3,10 +3,13 @@ use crate::{
     model::{ResolvedProgram, ResolvedWorkspace},
     traverse, ResolverError, ResolverErrorKind, ResolverResult,
 };
-use fol_package::{effective_std_root, PackageSession, PreparedPackage};
+use fol_package::{
+    effective_std_root, PackageDependencyDecl, PackageDependencySourceKind, PackageSession,
+    PreparedPackage,
+};
 use fol_parser::ast::ParsedPackage;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[cfg(test)]
 mod tests;
@@ -45,12 +48,19 @@ pub(crate) struct LoadedPackage {
     pub program: ResolvedProgram,
 }
 
+#[derive(Debug, Clone)]
+struct ActivePackageDeps {
+    canonical_root: PathBuf,
+    dependencies: Vec<PackageDependencyDecl>,
+}
+
 #[derive(Debug)]
 pub struct ResolverSession {
     config: ResolverConfig,
     package_session: PackageSession,
     loaded_packages: BTreeMap<PackageIdentity, LoadedPackage>,
     pub(crate) loading_stack: Vec<PackageIdentity>,
+    package_deps_stack: Vec<ActivePackageDeps>,
     /// Nesting depth of ghost and proof declarations being traversed; the
     /// ghost-only built-in type names resolve only inside them.
     pub(crate) ghost_depth: usize,
@@ -71,6 +81,7 @@ impl ResolverSession {
             config,
             loaded_packages: BTreeMap::new(),
             loading_stack: Vec::new(),
+            package_deps_stack: Vec::new(),
             ghost_depth: 0,
         }
     }
@@ -120,8 +131,12 @@ impl ResolverSession {
         prepared: PreparedPackage,
     ) -> ResolverResult<ResolvedWorkspace> {
         let entry_identity = resolver_package_identity(&prepared.identity);
+        let entry_deps = Self::active_deps_for_prepared(&prepared);
+        self.package_deps_stack.push(entry_deps);
         let entry_program =
-            self.resolve_parsed_package(prepared.syntax.clone(), Some(entry_identity.clone()))?;
+            self.resolve_parsed_package(prepared.syntax.clone(), Some(entry_identity.clone()));
+        self.package_deps_stack.pop();
+        let entry_program = entry_program?;
 
         Ok(ResolvedWorkspace::new(
             entry_identity,
@@ -129,6 +144,37 @@ impl ResolverSession {
             entry_program,
             self.loaded_packages.values().cloned().collect::<Vec<_>>(),
         ))
+    }
+
+    fn active_deps_for_prepared(prepared: &PreparedPackage) -> ActivePackageDeps {
+        let root = PathBuf::from(&prepared.identity.canonical_root);
+        if let Some(meta) = &prepared.metadata {
+            return ActivePackageDeps {
+                canonical_root: root,
+                dependencies: meta.dependencies.clone(),
+            };
+        }
+        let mut cursor = root.as_path();
+        loop {
+            let build_path = cursor.join("build.fol");
+            if build_path.is_file() {
+                if let Ok(meta) = fol_package::parse_package_metadata_from_build(&build_path) {
+                    return ActivePackageDeps {
+                        canonical_root: cursor.to_path_buf(),
+                        dependencies: meta.dependencies,
+                    };
+                }
+                break;
+            }
+            let Some(parent) = cursor.parent() else {
+                break;
+            };
+            cursor = parent;
+        }
+        ActivePackageDeps {
+            canonical_root: root,
+            dependencies: Vec::new(),
+        }
     }
 
     pub(crate) fn resolve_parsed_package(
@@ -196,15 +242,89 @@ impl ResolverSession {
         self.load_prepared_package(prepared)
     }
 
+    #[cfg(test)]
     pub(crate) fn load_package_from_store_target(
         &mut self,
         store_root: &Path,
         import_target: &str,
     ) -> Result<LoadedPackage, ResolverError> {
-        let prepared = self
+        let (loaded, _) =
+            self.load_package_and_subpath_from_store_target(store_root, import_target)?;
+        Ok(loaded)
+    }
+
+    pub(crate) fn load_package_and_subpath_from_store_target(
+        &mut self,
+        store_root: &Path,
+        import_target: &str,
+    ) -> Result<(LoadedPackage, Option<String>), ResolverError> {
+        let (prepared, subpath) = self
             .package_session
-            .load_package_from_store_target(store_root, import_target)?;
-        self.load_prepared_package(prepared)
+            .load_package_and_subpath_from_store_target(store_root, import_target)?;
+        let loaded = self.load_prepared_package(prepared)?;
+        Ok((loaded, subpath))
+    }
+
+    pub(crate) fn has_active_declared_dependency(&self, alias: &str) -> bool {
+        self.package_deps_stack
+            .last()
+            .is_some_and(|active| active.dependencies.iter().any(|dep| dep.alias == alias))
+    }
+
+    pub(crate) fn resolve_declared_dependency_target(
+        &mut self,
+        import_target: &str,
+    ) -> Option<Result<(LoadedPackage, Option<String>), ResolverError>> {
+        let segments: Vec<&str> = import_target
+            .split('/')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .collect();
+        let &alias = segments.first()?;
+        let subpath = (segments.len() > 1).then(|| segments[1..].join("::"));
+        let active = self.package_deps_stack.last()?.clone();
+        let dep = active.dependencies.iter().find(|dep| dep.alias == alias)?;
+        let store_root = self.config.package_store_root.clone().map(PathBuf::from);
+        match dep.source_kind {
+            PackageDependencySourceKind::Local => {
+                let target_path = Path::new(&dep.target);
+                let dep_root = if target_path.is_absolute() {
+                    target_path.to_path_buf()
+                } else {
+                    active.canonical_root.join(target_path)
+                };
+                if !dep_root.join("build.fol").is_file() {
+                    return None;
+                }
+                let result = self
+                    .package_session
+                    .load_formal_package_directory(&dep_root, store_root.as_deref())
+                    .map_err(ResolverError::from)
+                    .and_then(|prepared| self.load_prepared_package(prepared))
+                    .map(|loaded| (loaded, subpath));
+                Some(result)
+            }
+            PackageDependencySourceKind::Internal if dep.target == "standard" => {
+                if store_root
+                    .as_ref()
+                    .is_some_and(|root| root.join(alias).join("build.fol").is_file())
+                {
+                    return None;
+                }
+                let std_root = PathBuf::from(self.config.std_root.as_deref()?);
+                if !std_root.join("build.fol").is_file() {
+                    return None;
+                }
+                let result = self
+                    .package_session
+                    .load_formal_package_directory(&std_root, store_root.as_deref())
+                    .map_err(ResolverError::from)
+                    .and_then(|prepared| self.load_prepared_package(prepared))
+                    .map(|loaded| (loaded, subpath));
+                Some(result)
+            }
+            _ => None,
+        }
     }
 
     fn load_prepared_package(
@@ -222,16 +342,13 @@ impl ResolverSession {
         }
 
         self.loading_stack.push(identity.clone());
+        self.package_deps_stack
+            .push(Self::active_deps_for_prepared(&prepared));
 
         let loaded_result: Result<LoadedPackage, ResolverError> = (|| {
             let program = self
                 .resolve_parsed_package(prepared.syntax.clone(), None)
                 .map_err(|errors| {
-                    // Only one error can be reported here, but say *where* it
-                    // came from and how much else went wrong. Without this a
-                    // broken dependency surfaces at the consumer as a bare
-                    // "unresolved name", pointing at the import instead of at
-                    // the real failure inside the imported package.
                     let root = &prepared.identity.canonical_root;
                     let suppressed = errors.len().saturating_sub(1);
                     let Some(first) = errors.into_iter().next() else {
@@ -240,8 +357,17 @@ impl ResolverSession {
                             format!("resolver failed to load package root '{root}'"),
                         );
                     };
+                    let origin = first.origin().cloned();
+                    let loc_suffix = origin
+                        .as_ref()
+                        .and_then(|o| {
+                            o.file
+                                .as_deref()
+                                .map(|f| format!(" at {f}:{}:{}", o.line, o.column))
+                        })
+                        .unwrap_or_default();
                     let mut message = format!(
-                        "imported package '{root}' failed to load: {}",
+                        "imported package '{root}' failed to load{loc_suffix}: {}",
                         first.message()
                     );
                     if suppressed > 0 {
@@ -250,7 +376,10 @@ impl ResolverSession {
                             if suppressed == 1 { "" } else { "s" }
                         ));
                     }
-                    ResolverError::new(first.kind(), message)
+                    match origin {
+                        Some(origin) => ResolverError::with_origin(first.kind(), message, origin),
+                        None => ResolverError::new(first.kind(), message),
+                    }
                 })?;
             Ok(LoadedPackage {
                 identity,
@@ -259,6 +388,7 @@ impl ResolverSession {
             })
         })();
 
+        self.package_deps_stack.pop();
         self.loading_stack.pop();
 
         let loaded = loaded_result?;

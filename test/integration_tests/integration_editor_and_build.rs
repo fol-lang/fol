@@ -1675,8 +1675,8 @@ fn test_v3_imported_qualified_processor_targets_execute() {
         "use workers: pkg = {\"workers\"};\n\
          use std: pkg = {\"std\"};\n\
          pro[] main(): int = {\n\
-             [>]workers::src::launch();\n\
-             var pending = workers::src::compute() | async;\n\
+             [>]workers::launch();\n\
+             var pending = workers::compute() | async;\n\
              return std::io::echo_int(pending | await);\n\
          };\n",
         false,
@@ -3067,7 +3067,7 @@ fn test_core_artifact_accepts_transitive_core_pkg_dependency() {
         concat!(
             "use corelib: pkg = {\"corelib\"};\n",
             "fun[] main(): int = {\n",
-            "    return corelib::src::answer();\n",
+            "    return corelib::answer();\n",
             "};\n",
         ),
         false,
@@ -3104,7 +3104,7 @@ fn test_core_artifact_rejects_transitive_mem_pkg_dependency() {
         concat!(
             "use memolib: pkg = {\"memolib\"};\n",
             "fun[] main(): int = {\n",
-            "    var value: str = memolib::src::helper();\n",
+            "    var value: str = memolib::helper();\n",
             "    return 0;\n",
             "};\n",
         ),
@@ -3143,7 +3143,7 @@ fn test_core_artifact_rejects_transitive_hosted_pkg_dependency() {
         concat!(
             "use stdlib: pkg = {\"stdlib\"};\n",
             "fun[] main(): int = {\n",
-            "    return stdlib::src::helper();\n",
+            "    return stdlib::helper();\n",
             "};\n",
         ),
         false,
@@ -3186,7 +3186,7 @@ fn test_mem_artifact_accepts_transitive_mem_pkg_dependency() {
         concat!(
             "use memolib: pkg = {\"memolib\"};\n",
             "fun[] main(): int = {\n",
-            "    return memolib::src::size();\n",
+            "    return memolib::size();\n",
             "};\n",
         ),
         false,
@@ -3223,7 +3223,7 @@ fn test_memo_artifact_rejects_transitive_hosted_echo_dependency() {
         concat!(
             "use stdlib: pkg = {\"stdlib\"};\n",
             "fun[] main(): int = {\n",
-            "    return stdlib::src::helper();\n",
+            "    return stdlib::helper();\n",
             "};\n",
         ),
         false,
@@ -3276,7 +3276,7 @@ fn test_memo_plus_bundled_std_artifact_accepts_core_and_memo_pkg_dependencies() 
             "use memolib: pkg = {\"memolib\"};\n",
             "use std: pkg = {\"std\"};\n",
             "pro[] main(): int = {\n",
-            "    return std::io::echo_int(corelib::src::answer() + memolib::src::size());\n",
+            "    return std::io::echo_int(corelib::answer() + memolib::size());\n",
             "};\n",
         ),
         true,
@@ -3344,7 +3344,7 @@ fn test_memo_plus_bundled_std_consumer_emits_effective_std_runtime_only() {
             "use memolib: pkg = {\"memolib\"};\n",
             "use std: pkg = {\"std\"};\n",
             "pro[] main(): int = {\n",
-            "    return std::io::echo_int(memolib::src::size());\n",
+            "    return std::io::echo_int(memolib::size());\n",
             "};\n",
         ),
         true,
@@ -3393,7 +3393,7 @@ fn test_core_illegal_dependency_failure_happens_before_emission() {
         concat!(
             "use memolib: pkg = {\"memolib\"};\n",
             "fun[] main(): int = {\n",
-            "    var value: str = memolib::src::helper();\n",
+            "    var value: str = memolib::helper();\n",
             "    return 0;\n",
             "};\n",
         ),

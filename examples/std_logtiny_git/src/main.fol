@@ -1,7 +1,7 @@
 use logtiny: pkg = {"logtiny"};
 
 fun[] main(): int = {
-    var ready: bol = logtiny::src::smoke();
+    var ready: bol = logtiny::smoke();
     when(ready) {
         case(true) { return 0; }
         * { return 1; }
