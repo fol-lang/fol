@@ -70,7 +70,7 @@ impl LoweringError {
 
     pub fn diagnostic_location(&self) -> Option<DiagnosticLocation> {
         self.origin.as_ref().map(|origin| DiagnosticLocation {
-            file: origin.file.clone(),
+            file: origin.file.as_deref().map(str::to_string),
             line: origin.line,
             column: origin.column,
             length: Some(origin.length),
@@ -90,7 +90,7 @@ impl ToDiagnosticLocation for LoweringError {
     fn to_diagnostic_location(&self, file: Option<String>) -> DiagnosticLocation {
         if let Some(origin) = &self.origin {
             DiagnosticLocation {
-                file: file.or_else(|| origin.file.clone()),
+                file: file.or_else(|| origin.file.as_deref().map(str::to_string)),
                 line: origin.line,
                 column: origin.column,
                 length: Some(origin.length),
@@ -128,7 +128,7 @@ mod tests {
             LoweringErrorKind::InvalidInput,
             "typed lowering input was incomplete",
             SyntaxOrigin {
-                file: Some("pkg/main.fol".to_string()),
+                file: Some("pkg/main.fol".into()),
                 line: 4,
                 column: 7,
                 length: 3,
@@ -152,7 +152,7 @@ mod tests {
             LoweringErrorKind::Unsupported,
             "generics are not yet supported",
             SyntaxOrigin {
-                file: Some("pkg/build.fol".to_string()),
+                file: Some("pkg/build.fol".into()),
                 line: 2,
                 column: 1,
                 length: 4,

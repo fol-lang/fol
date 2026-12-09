@@ -322,7 +322,7 @@ fn source_map_entry(
     LoweredSourceMapEntry {
         symbol,
         origin: SyntaxOrigin {
-            file: Some(file.to_string()),
+            file: Some(file.into()),
             line,
             column,
             length,

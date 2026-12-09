@@ -3361,6 +3361,16 @@ fn lower_binary_op(
         direct_local_identifier_value(typed_package, cursor, node)
             .filter(|val| !cursor.routine.mutex_params.contains(&val.local_id))
     };
+    let is_str_type = |ty: LoweredTypeId| -> bool {
+        match type_table.get(ty) {
+            Some(crate::LoweredType::Builtin(crate::LoweredBuiltinType::Str)) => true,
+            Some(crate::LoweredType::Borrowed { inner, .. }) => matches!(
+                type_table.get(*inner),
+                Some(crate::LoweredType::Builtin(crate::LoweredBuiltinType::Str))
+            ),
+            _ => false,
+        }
+    };
     let (left_val, right_val) = if is_comparison
         && !left_variant
         && !right_variant
@@ -3408,6 +3418,26 @@ fn lower_binary_op(
             )?;
             (left_val, right_val)
         }
+    } else if op == LoweredBinaryOp::Add
+        && !left_variant
+        && !right_variant
+        && !literal_left
+        && !is_literal_operand(right)
+        && direct_non_mutex(right).is_some_and(|r| is_str_type(r.type_id))
+    {
+        let r = direct_non_mutex(right).expect("str rhs checked above");
+        let left_val = lower_expression(
+            typed_package,
+            type_table,
+            checked_type_map,
+            current_identity,
+            decl_index,
+            cursor,
+            source_unit_id,
+            scope_id,
+            left,
+        )?;
+        (left_val, r)
     } else if (left_variant && !right_variant) || literal_left {
         let right_val = if is_comparison && !right_variant {
             if let Some(r) = direct_non_mutex(right) {

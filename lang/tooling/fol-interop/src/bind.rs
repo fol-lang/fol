@@ -300,11 +300,10 @@ pub fn bind_c(request: BindCRequest<'_>) -> Result<ImportManifest, BindCError> {
 /// consumes from outside the compiler, so a collision has to be infeasible to
 /// arrange rather than merely unlikely to occur.
 fn content_digest(path: &Path) -> Result<String, BindCError> {
-    let bytes = std::fs::read(path).map_err(|source| BindCError::Io {
+    fol_abi::sha256_file_hex(path).map_err(|source| BindCError::Io {
         path: path.to_owned(),
         source,
-    })?;
-    Ok(fol_abi::sha256_hex(&bytes))
+    })
 }
 
 /// Paths in the manifest are package-relative, so the same package binds to the

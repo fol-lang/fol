@@ -151,7 +151,7 @@ pub(crate) fn type_binding_initializer(
                 typed,
                 context,
                 actual_expr,
-                value.and_then(|node| node_origin(resolved, node)),
+                (resolved, value),
                 format!("initializer for '{name}'"),
             )?;
             let actual = actual_expr
@@ -159,7 +159,7 @@ pub(crate) fn type_binding_initializer(
             reject_nested_eventual_value(
                 typed,
                 actual,
-                value.and_then(|node| node_origin(resolved, node)),
+                (resolved, value),
                 format!("initializer for '{name}'"),
             )?;
             let actual_view = owned_or_borrowed_inner(typed, actual);
@@ -168,7 +168,7 @@ pub(crate) fn type_binding_initializer(
                 expected,
                 actual_view,
                 format!("initializer for '{name}'"),
-                value.and_then(|node| node_origin(resolved, node)),
+                (resolved, value),
             )?;
             if borrowing {
                 let borrowed = register_borrow_binding(
@@ -288,7 +288,7 @@ pub(crate) fn type_binding_initializer(
             reject_nested_eventual_value(
                 typed,
                 inferred,
-                value.and_then(|node| node_origin(resolved, node)),
+                (resolved, value),
                 format!("initializer for '{name}'"),
             )?;
             let symbol = typed.typed_symbol_mut(symbol_id).ok_or_else(|| {
@@ -537,76 +537,71 @@ pub(crate) fn owned_or_borrowed_inner(
 }
 
 pub(crate) fn type_contains_eventual(typed: &TypedProgram, type_id: crate::CheckedTypeId) -> bool {
+    if !typed.type_table().has_channel_or_eventual() {
+        return false;
+    }
     fn contains(
         typed: &TypedProgram,
         type_id: crate::CheckedTypeId,
-        visiting: &mut BTreeSet<crate::CheckedTypeId>,
+        visited: &mut BTreeSet<crate::CheckedTypeId>,
     ) -> bool {
-        if !visiting.insert(type_id) {
+        if !visited.insert(type_id) {
             return false;
         }
-        let result = if let Some(apparent) = typed.apparent_type_override(type_id) {
-            contains(typed, apparent, visiting)
-        } else {
-            match typed.type_table().get(type_id) {
-                Some(CheckedType::Eventual { .. }) => true,
-                Some(CheckedType::Declared { args, .. }) => {
-                    args.iter().any(|arg| contains(typed, *arg, visiting))
-                }
-                Some(CheckedType::Array { element_type, .. })
-                | Some(CheckedType::Vector { element_type })
-                | Some(CheckedType::Sequence { element_type })
-                | Some(CheckedType::Channel { element_type })
-                | Some(CheckedType::ChannelSender { element_type })
-                | Some(CheckedType::ChannelReceiver { element_type }) => {
-                    contains(typed, *element_type, visiting)
-                }
-                Some(CheckedType::Optional { inner })
-                | Some(CheckedType::Owned { inner })
-                | Some(CheckedType::Borrowed { inner, .. }) => contains(typed, *inner, visiting),
-                Some(CheckedType::Pointer { target, .. }) => contains(typed, *target, visiting),
-                Some(CheckedType::Error { inner }) => {
-                    inner.is_some_and(|inner| contains(typed, inner, visiting))
-                }
-                Some(CheckedType::Set { member_types })
-                | Some(CheckedType::Relation {
-                    columns: member_types,
-                }) => member_types
-                    .iter()
-                    .any(|member| contains(typed, *member, visiting)),
-                Some(CheckedType::Map {
-                    key_type,
-                    value_type,
-                }) => {
-                    contains(typed, *key_type, visiting) || contains(typed, *value_type, visiting)
-                }
-                Some(CheckedType::Record { fields }) => fields
-                    .values()
-                    .any(|field| contains(typed, *field, visiting)),
-                Some(CheckedType::Entry { variants }) => variants
-                    .values()
-                    .flatten()
-                    .any(|variant| contains(typed, *variant, visiting)),
-                Some(CheckedType::Routine(signature)) => {
-                    signature
-                        .params
-                        .iter()
-                        .any(|param| contains(typed, *param, visiting))
-                        || signature
-                            .return_type
-                            .is_some_and(|ret| contains(typed, ret, visiting))
-                        || signature
-                            .error_type
-                            .is_some_and(|error| contains(typed, error, visiting))
-                }
-                // An opaque handle is an address; nothing is nested inside it.
-                Some(CheckedType::ForeignHandle { .. }) | Some(CheckedType::Builtin(_)) | None => {
-                    false
-                }
+        if let Some(apparent) = typed.apparent_type_override(type_id) {
+            return contains(typed, apparent, visited);
+        }
+        match typed.type_table().get(type_id) {
+            Some(CheckedType::Eventual { .. }) => true,
+            Some(CheckedType::Declared { args, .. }) => {
+                args.iter().any(|arg| contains(typed, *arg, visited))
             }
-        };
-        visiting.remove(&type_id);
-        result
+            Some(CheckedType::Array { element_type, .. })
+            | Some(CheckedType::Vector { element_type })
+            | Some(CheckedType::Sequence { element_type })
+            | Some(CheckedType::Channel { element_type })
+            | Some(CheckedType::ChannelSender { element_type })
+            | Some(CheckedType::ChannelReceiver { element_type }) => {
+                contains(typed, *element_type, visited)
+            }
+            Some(CheckedType::Optional { inner })
+            | Some(CheckedType::Owned { inner })
+            | Some(CheckedType::Borrowed { inner, .. }) => contains(typed, *inner, visited),
+            Some(CheckedType::Pointer { target, .. }) => contains(typed, *target, visited),
+            Some(CheckedType::Error { inner }) => {
+                inner.is_some_and(|inner| contains(typed, inner, visited))
+            }
+            Some(CheckedType::Set { member_types })
+            | Some(CheckedType::Relation {
+                columns: member_types,
+            }) => member_types
+                .iter()
+                .any(|member| contains(typed, *member, visited)),
+            Some(CheckedType::Map {
+                key_type,
+                value_type,
+            }) => contains(typed, *key_type, visited) || contains(typed, *value_type, visited),
+            Some(CheckedType::Record { fields }) => fields
+                .values()
+                .any(|field| contains(typed, *field, visited)),
+            Some(CheckedType::Entry { variants }) => variants
+                .values()
+                .flatten()
+                .any(|variant| contains(typed, *variant, visited)),
+            Some(CheckedType::Routine(signature)) => {
+                signature
+                    .params
+                    .iter()
+                    .any(|param| contains(typed, *param, visited))
+                    || signature
+                        .return_type
+                        .is_some_and(|ret| contains(typed, ret, visited))
+                    || signature
+                        .error_type
+                        .is_some_and(|error| contains(typed, error, visited))
+            }
+            Some(CheckedType::ForeignHandle { .. }) | Some(CheckedType::Builtin(_)) | None => false,
+        }
     }
 
     contains(typed, type_id, &mut BTreeSet::new())
@@ -631,17 +626,17 @@ pub(crate) fn type_has_nested_eventual(
 pub(crate) fn reject_nested_eventual_value(
     typed: &TypedProgram,
     type_id: crate::CheckedTypeId,
-    origin: Option<fol_parser::ast::SyntaxOrigin>,
+    origin: impl super::helpers::IntoLazyOrigin,
     surface: impl Into<String>,
 ) -> Result<(), TypecheckError> {
-    if !type_has_nested_eventual(typed, type_id) {
+    if !typed.type_table().has_channel_or_eventual() || !type_has_nested_eventual(typed, type_id) {
         return Ok(());
     }
     let message = format!(
         "{} cannot embed the internal eventual type in a composite value; transfer or await the eventual directly",
         surface.into()
     );
-    Err(match origin {
+    Err(match origin.into_origin() {
         Some(origin) => TypecheckError::with_origin(TypecheckErrorKind::Ownership, message, origin),
         None => TypecheckError::new(TypecheckErrorKind::Ownership, message),
     })

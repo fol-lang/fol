@@ -480,7 +480,7 @@ fn with_unresolved_name_suggestion(
         message: format!("replace with '{replacement}'"),
         replacement: Some(replacement),
         location: Some(DiagnosticLocation {
-            file: origin.file.clone(),
+            file: origin.file.as_deref().map(str::to_string),
             line: origin.line,
             column: origin.column,
             length: Some(origin.length),

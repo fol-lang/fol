@@ -123,8 +123,27 @@ pub fn int_to_chr(value: FolInt) -> crate::value::FolChar {
         })
 }
 
+const ASCII_BYTES: &str = "\x00\x01\x02\x03\x04\x05\x06\x07\x08\x09\x0a\x0b\x0c\x0d\x0e\x0f\
+\x10\x11\x12\x13\x14\x15\x16\x17\x18\x19\x1a\x1b\x1c\x1d\x1e\x1f\
+\x20!\"#$%&'()*+,-./0123456789:;<=>?\
+@ABCDEFGHIJKLMNOPQRSTUVWXYZ[\\]^_\
+`abcdefghijklmnopqrstuvwxyz{|}~\x7f";
+
+const _: () = assert!(ASCII_BYTES.len() == 128);
+
+#[inline]
+pub(crate) fn ascii_byte_str(byte: u8) -> FolStr {
+    let idx = byte as usize;
+    FolStr::from_static(&ASCII_BYTES[idx..idx + 1])
+}
+
 pub fn chr_to_str(value: crate::value::FolChar) -> FolStr {
-    FolStr::new(value.to_string())
+    let code = value as u32;
+    if code < 128 {
+        return ascii_byte_str(code as u8);
+    }
+    let mut buf = [0u8; 4];
+    FolStr::new(value.encode_utf8(&mut buf))
 }
 
 pub fn parse_flt(text: FolStr, fallback: crate::value::FolFloat) -> crate::value::FolFloat {

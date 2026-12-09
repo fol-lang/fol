@@ -638,7 +638,9 @@ fn diagnostic_intrinsic_lowering_emits_runtime_hooks_and_forwards_values() {
         1,
         "the '.echo' runtime hook should forward exactly one argument",
     );
-    let loaded_param =
+    let param_local = if hook_args[0] == routine.params[0] {
+        Some(routine.params[0])
+    } else {
         routine
             .instructions
             .iter()
@@ -649,11 +651,12 @@ fn diagnostic_intrinsic_lowering_emits_runtime_hooks_and_forwards_values() {
                     Some(*local)
                 }
                 _ => None,
-            });
+            })
+    };
     assert_eq!(
-        loaded_param,
+        param_local,
         Some(routine.params[0]),
-        "the '.echo' hook argument should come from loading the flag parameter",
+        "the '.echo' hook argument should reference the flag parameter",
     );
     assert!(
         matches!(

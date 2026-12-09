@@ -373,10 +373,14 @@ fn unwrap_linker_script(path: &Path) -> Option<PathBuf> {
             continue;
         };
         if candidate.is_file() {
-            if let Ok(head) = std::fs::read(&candidate) {
-                if head.starts_with(b"\x7fELF") {
-                    return Some(candidate);
-                }
+            use std::io::Read;
+            let mut head = [0u8; 4];
+            if std::fs::File::open(&candidate)
+                .and_then(|mut file| file.read_exact(&mut head))
+                .is_ok()
+                && head == *b"\x7fELF"
+            {
+                return Some(candidate);
             }
         }
     }
@@ -395,6 +399,14 @@ pub fn resolve_shared_dependencies(
             path: provider.to_path_buf(),
             detail: error.to_string(),
         })?;
+    let cache_key = shared_dep_cache_key(&provider_canon, compiler);
+    if let Some(key) = cache_key.as_ref() {
+        if let Ok(guard) = shared_dep_cache().lock() {
+            if let Some(cached) = guard.get(key) {
+                return Ok(cached.clone());
+            }
+        }
+    }
     let ldd_output = list_dynamic_dependencies(&provider_canon, compiler)?;
 
     let mut soname_to_path: BTreeMap<String, PathBuf> = BTreeMap::new();
@@ -443,7 +455,36 @@ pub fn resolve_shared_dependencies(
         }
     }
 
-    Ok(topo_sort_shared_libraries(&ordered_paths, &soname_to_path))
+    let sorted = topo_sort_shared_libraries(&ordered_paths, &soname_to_path);
+    if let Some(key) = cache_key {
+        if let Ok(mut guard) = shared_dep_cache().lock() {
+            guard.insert(key, sorted.clone());
+        }
+    }
+    Ok(sorted)
+}
+
+type SharedDepCacheKey = (PathBuf, u64, std::time::SystemTime, PathBuf);
+type SharedDepCacheMap = std::collections::HashMap<SharedDepCacheKey, Vec<PathBuf>>;
+
+fn shared_dep_cache() -> &'static std::sync::Mutex<SharedDepCacheMap> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<SharedDepCacheMap>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn shared_dep_cache_key(provider_canon: &Path, compiler: &Path) -> Option<SharedDepCacheKey> {
+    let meta = std::fs::metadata(provider_canon).ok()?;
+    let modified = meta.modified().ok()?;
+    let compiler_canon = compiler
+        .canonicalize()
+        .unwrap_or_else(|_| compiler.to_path_buf());
+    Some((
+        provider_canon.to_path_buf(),
+        meta.len(),
+        modified,
+        compiler_canon,
+    ))
 }
 
 fn topo_sort_shared_libraries(

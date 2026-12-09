@@ -10,7 +10,7 @@ pub mod laws;
 pub mod run;
 pub mod source;
 
-pub use collect::{collect, LoopMeasure, ProofDecl, ProofInput};
+pub use collect::{collect, collect_with_reader, LoopMeasure, ProofDecl, ProofInput};
 pub use convert::{ConvertError, Converter};
 pub use run::{check, goals_at, ProofDiagnostic, ProofOptions, ProofOutcome, Verdict};
 pub use source::SourceText;

@@ -170,7 +170,7 @@ mod tests {
             fol_package::PackageErrorKind::InvalidInput,
             "bad package",
             fol_parser::ast::SyntaxOrigin {
-                file: Some("pkg/build.fol".to_string()),
+                file: Some("pkg/build.fol".into()),
                 line: 7,
                 column: 3,
                 length: 5,

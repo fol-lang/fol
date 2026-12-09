@@ -374,7 +374,7 @@ mod tests {
             TypecheckErrorKind::Unsupported,
             "generics are not yet supported",
             SyntaxOrigin {
-                file: Some("pkg/main.fol".to_string()),
+                file: Some("pkg/main.fol".into()),
                 line: 3,
                 column: 5,
                 length: 7,

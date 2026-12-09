@@ -277,10 +277,10 @@ impl SemanticSnapshot {
             let Some(origin) = symbol.origin.as_ref() else {
                 continue;
             };
-            let Some(file) = origin.file.as_ref() else {
+            let Some(file) = origin.file.as_deref() else {
                 continue;
             };
-            if file != &path_text {
+            if file != path_text.as_ref() {
                 continue;
             }
             // Explicit parameters carry their own source-name origin and must
@@ -319,10 +319,10 @@ impl SemanticSnapshot {
             let Some(origin) = program.syntax_index().origin(syntax_id) else {
                 continue;
             };
-            let Some(file) = origin.file.as_ref() else {
+            let Some(file) = origin.file.as_deref() else {
                 continue;
             };
-            if file != &path_text {
+            if file != path_text.as_ref() {
                 continue;
             }
             let line = origin.line.saturating_sub(1) as u32;
@@ -1607,10 +1607,10 @@ impl SemanticSnapshot {
             let Some(origin) = program.syntax_index().origin(syntax_id) else {
                 continue;
             };
-            let Some(file) = origin.file.as_ref() else {
+            let Some(file) = origin.file.as_deref() else {
                 continue;
             };
-            if file != &path_text {
+            if file != path_text.as_ref() {
                 continue;
             }
             if !origin_contains(origin, line, column) {
@@ -2301,7 +2301,7 @@ impl SemanticSnapshot {
         // ordinary renameable source. The build entry routine name is a
         // fixed contract with the build system, so rename stays outside the
         // safe boundary for symbols declared in a build file.
-        if Path::new(declaration_file)
+        if Path::new(declaration_file.as_ref())
             .file_name()
             .and_then(|name| name.to_str())
             == Some("build.fol")
@@ -2311,7 +2311,7 @@ impl SemanticSnapshot {
                 "rename does not support build entry symbols",
             ));
         }
-        if declaration_file != &analyzed_path_text {
+        if declaration_file.as_ref() != analyzed_path_text.as_str() {
             return Err(EditorError::new(
                 EditorErrorKind::InvalidInput,
                 "rename currently supports same-file symbols only",
@@ -2328,10 +2328,10 @@ impl SemanticSnapshot {
             let Some(origin) = program.syntax_index().origin(syntax_id) else {
                 continue;
             };
-            let Some(file) = origin.file.as_ref() else {
+            let Some(file) = origin.file.as_deref() else {
                 continue;
             };
-            if file != &analyzed_path_text {
+            if file != analyzed_path_text.as_str() {
                 return Err(EditorError::new(
                     EditorErrorKind::InvalidInput,
                     "rename currently supports same-file symbols only",
@@ -2358,12 +2358,14 @@ impl SemanticSnapshot {
                 let Some(origin) = &symbol.origin else {
                     continue;
                 };
-                let Some(file) = &origin.file else { continue };
-                if file != &path_text {
+                let Some(file) = origin.file.as_deref() else {
+                    continue;
+                };
+                if file != path_text.as_ref() {
                     continue;
                 }
                 let range = location_to_range(&fol_diagnostics::DiagnosticLocation {
-                    file: Some(file.clone()),
+                    file: Some(file.to_string()),
                     line: origin.line,
                     column: origin.column,
                     length: Some(origin.length),
@@ -2611,8 +2613,10 @@ impl SemanticSnapshot {
             let Some(origin) = &symbol.origin else {
                 continue;
             };
-            let Some(file) = &origin.file else { continue };
-            if file != &path_text {
+            let Some(file) = origin.file.as_deref() else {
+                continue;
+            };
+            if file != path_text.as_ref() {
                 continue;
             }
             let line = origin.line.saturating_sub(1) as u32;
@@ -3578,10 +3582,10 @@ fn reference_at_position_in_program(
         let Some(origin) = program.syntax_index().origin(syntax_id) else {
             continue;
         };
-        let Some(file) = origin.file.as_ref() else {
+        let Some(file) = origin.file.as_deref() else {
             continue;
         };
-        if file != &path_text {
+        if file != path_text.as_ref() {
             continue;
         }
         // A qualified type's origin is its first segment; the reference spans
@@ -3609,10 +3613,10 @@ fn reference_at_position_in_program(
         let Some(origin) = symbol.origin.as_ref() else {
             continue;
         };
-        let Some(file) = origin.file.as_ref() else {
+        let Some(file) = origin.file.as_deref() else {
             continue;
         };
-        if file != &path_text {
+        if file != path_text.as_ref() {
             continue;
         }
         if !origin_contains(origin, line, column) {
@@ -4176,7 +4180,7 @@ fn syntax_document_symbol_for_node(
     };
     let selection_origin = program.syntax_index().origin(syntax_id)?.clone();
     let selection_range = location_to_range(&fol_diagnostics::DiagnosticLocation {
-        file: selection_origin.file.clone(),
+        file: selection_origin.file.as_deref().map(str::to_string),
         line: selection_origin.line,
         column: selection_origin.column,
         length: Some(selection_origin.length),
@@ -4196,7 +4200,7 @@ fn expanded_node_range(
     origin: &fol_parser::ast::SyntaxOrigin,
 ) -> LspRange {
     let mut range = location_to_range(&fol_diagnostics::DiagnosticLocation {
-        file: origin.file.clone(),
+        file: origin.file.as_deref().map(str::to_string),
         line: origin.line,
         column: origin.column,
         length: Some(origin.length),
@@ -4216,7 +4220,7 @@ fn max_range_for_node(program: &fol_resolver::ResolvedProgram, node: &AstNode) -
         .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
         .map(|origin| {
             location_to_range(&fol_diagnostics::DiagnosticLocation {
-                file: origin.file.clone(),
+                file: origin.file.as_deref().map(str::to_string),
                 line: origin.line,
                 column: origin.column,
                 length: Some(origin.length),

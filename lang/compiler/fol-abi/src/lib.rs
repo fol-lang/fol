@@ -53,7 +53,7 @@ pub use manifest::{
 pub use metadata::{
     aggregate_matrix, c_projection_for, full_matrix, scalar_matrix, AbiTypeMatrixRow, STATUS_VALUES,
 };
-pub use sha256::{sha256, sha256_hex};
+pub use sha256::{format_sha256_hex, sha256, sha256_file, sha256_file_hex, sha256_hex, Sha256};
 pub use types::{
     handle_pointee_alias, record_layout_alias, AbiEscape, AbiField, AbiMutability, AbiNullability,
     AbiOwnership, AbiScalar, AbiType, AbiTypeId, AbiTypeTable, AbiVariant, CallbackContextSlot,

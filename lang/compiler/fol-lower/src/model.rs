@@ -367,6 +367,23 @@ impl LoweredPackage {
     }
 }
 
+#[derive(Debug, Default)]
+struct LoweredCopyCache(std::sync::Mutex<std::collections::HashMap<LoweredTypeId, bool>>);
+
+impl Clone for LoweredCopyCache {
+    fn clone(&self) -> Self {
+        Self::default()
+    }
+}
+
+impl PartialEq for LoweredCopyCache {
+    fn eq(&self, _other: &Self) -> bool {
+        true
+    }
+}
+
+impl Eq for LoweredCopyCache {}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoweredWorkspace {
     entry_identity: PackageIdentity,
@@ -376,6 +393,8 @@ pub struct LoweredWorkspace {
     source_map: LoweredSourceMap,
     recoverable_abi: LoweredRecoverableAbi,
     pointer_width: u16,
+    foreign_record_decls: BTreeMap<LoweredTypeId, (PackageIdentity, SymbolId)>,
+    copy_cache: LoweredCopyCache,
 }
 
 impl LoweredWorkspace {
@@ -387,6 +406,19 @@ impl LoweredWorkspace {
         source_map: LoweredSourceMap,
         recoverable_abi: LoweredRecoverableAbi,
     ) -> Self {
+        let mut foreign_record_decls = BTreeMap::new();
+        for (pkg_id, pkg) in &packages {
+            for (&sym_id, decl) in &pkg.type_decls {
+                if matches!(
+                    type_table.get(decl.runtime_type),
+                    Some(crate::LoweredType::ForeignRecord { .. })
+                ) {
+                    foreign_record_decls
+                        .entry(decl.runtime_type)
+                        .or_insert_with(|| (pkg_id.clone(), sym_id));
+                }
+            }
+        }
         Self {
             entry_identity,
             packages,
@@ -395,6 +427,27 @@ impl LoweredWorkspace {
             source_map,
             recoverable_abi,
             pointer_width: fol_types::IntWidth::DEFAULT_POINTER_WIDTH,
+            foreign_record_decls,
+            copy_cache: LoweredCopyCache::default(),
+        }
+    }
+
+    pub fn foreign_record_decl(&self, type_id: LoweredTypeId) -> Option<&LoweredTypeDecl> {
+        let (pkg_id, sym_id) = self.foreign_record_decls.get(&type_id)?;
+        self.packages.get(pkg_id)?.type_decls.get(sym_id)
+    }
+
+    pub fn cached_type_is_copy(&self, type_id: LoweredTypeId) -> Option<bool> {
+        self.copy_cache
+            .0
+            .lock()
+            .ok()
+            .and_then(|map| map.get(&type_id).copied())
+    }
+
+    pub fn cache_type_is_copy(&self, type_id: LoweredTypeId, value: bool) {
+        if let Ok(mut map) = self.copy_cache.0.lock() {
+            map.insert(type_id, value);
         }
     }
 
@@ -442,6 +495,8 @@ impl LoweredWorkspace {
             source_map: self.source_map.clone(),
             recoverable_abi: self.recoverable_abi.clone(),
             pointer_width: self.pointer_width,
+            foreign_record_decls: self.foreign_record_decls.clone(),
+            copy_cache: LoweredCopyCache::default(),
         }
     }
 

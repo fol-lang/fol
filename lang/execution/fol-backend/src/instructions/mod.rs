@@ -12,7 +12,8 @@ pub(crate) use helpers::{
     validate_global_storage_type, with_direct_borrows, LastUseMoveKind,
 };
 pub(crate) use render::{
-    reads_relation_position, relation_walk_name, render_core_instruction_for_execution,
-    render_core_instruction_for_execution_with_moves,
+    reads_relation_position, reads_set_position, relation_walk_name,
+    render_core_instruction_for_execution, render_core_instruction_for_execution_with_moves,
+    set_walk_name,
 };
 pub use render::{render_core_instruction, render_core_instruction_in_workspace};

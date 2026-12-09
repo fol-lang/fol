@@ -127,6 +127,14 @@ fn canonical_names(ws: &ResolvedWorkspace, program: &ResolvedProgram) -> CanonMa
 
 /// Collects the proof input of `ws`; source files are read from disk.
 pub fn collect(ws: &ResolvedWorkspace) -> ProofInput {
+    collect_with_reader(ws, |path| std::fs::read_to_string(path))
+}
+
+/// Collects the proof input of `ws` using `read_file` to load source text.
+pub fn collect_with_reader(
+    ws: &ResolvedWorkspace,
+    read_file: impl Fn(&str) -> std::io::Result<String>,
+) -> ProofInput {
     let mut input = ProofInput {
         entry_package: ws.entry_identity().display_name.clone(),
         ..ProofInput::default()
@@ -153,7 +161,7 @@ pub fn collect(ws: &ResolvedWorkspace) -> ProofInput {
                 continue;
             }
             let canon = canon.get_or_insert_with(|| canonical_names(ws, program));
-            let text = match std::fs::read_to_string(&unit.path) {
+            let text = match read_file(&unit.path) {
                 Ok(t) => t,
                 Err(e) => {
                     input.errors.push((
@@ -262,12 +270,33 @@ fn is_exec_logic(node: &AstNode) -> bool {
 
 fn node_has_measure(node: &AstNode) -> bool {
     match strip_comments(node) {
-        AstNode::FunDecl { body, .. } => {
-            let mut out = Vec::new();
-            loop_measures(body, &mut out);
-            !out.is_empty()
-        }
+        AstNode::FunDecl { body, .. } => body.iter().any(node_contains_loop_measure),
         _ => false,
+    }
+}
+
+fn node_contains_loop_measure(node: &AstNode) -> bool {
+    match node {
+        AstNode::Loop {
+            syntax_id: Some(_),
+            decreases: Some(_),
+            ..
+        } => true,
+        AstNode::Loop { body, .. } => body.iter().any(node_contains_loop_measure),
+        AstNode::FunDecl { .. }
+        | AstNode::ProDecl { .. }
+        | AstNode::LogDecl { .. }
+        | AstNode::AnonymousFun { .. }
+        | AstNode::AnonymousPro { .. } => false,
+        other => {
+            let mut found = false;
+            other.for_each_child(&mut |child| {
+                if !found && node_contains_loop_measure(child) {
+                    found = true;
+                }
+            });
+            found
+        }
     }
 }
 
@@ -310,9 +339,7 @@ fn walk_loops<'a>(node: &'a AstNode, out: &mut Vec<(SyntaxNodeId, &'a AstNode)>)
         AstNode::FunDecl { .. } | AstNode::ProDecl { .. } | AstNode::LogDecl { .. } => {}
         AstNode::AnonymousFun { .. } | AstNode::AnonymousPro { .. } => {}
         other => {
-            for child in other.children() {
-                walk_loops(child, out);
-            }
+            other.for_each_child(&mut |child| walk_loops(child, out));
         }
     }
 }

@@ -61,9 +61,19 @@ fun[exp] put(T: clone)(cells: vec[T], width: int, row: int, col: int, value: T):
 // Takes a fallback because a generic cell type has no zero to default to.
 fun[exp] row_of(T: clone)(cells: vec[T], width: int, row: int, fallback: T): vec[T] = {
     var[mut] out: vec[T] = {};
+    var total: int = .len(cells);
     var[mut] col: int = 0;
     loop (col < width) {
-        out.push(cell(cells, width, row, col, [cln]fallback));
+        if (row < 0 or col < 0) {
+            out.push([cln]fallback);
+        } else {
+            var spot: int = offset(width, row, col);
+            if (spot >= total) {
+                out.push([cln]fallback);
+            } else {
+                out.push([cln]cells[spot]);
+            };
+        };
         col = col + 1;
     };
     return out;
@@ -71,9 +81,19 @@ fun[exp] row_of(T: clone)(cells: vec[T], width: int, row: int, fallback: T): vec
 
 fun[exp] column_of(T: clone)(cells: vec[T], width: int, height: int, col: int, fallback: T): vec[T] = {
     var[mut] out: vec[T] = {};
+    var total: int = .len(cells);
     var[mut] row: int = 0;
     loop (row < height) {
-        out.push(cell(cells, width, row, col, [cln]fallback));
+        if (row < 0 or col < 0 or col >= width) {
+            out.push([cln]fallback);
+        } else {
+            var spot: int = offset(width, row, col);
+            if (spot >= total) {
+                out.push([cln]fallback);
+            } else {
+                out.push([cln]cells[spot]);
+            };
+        };
         row = row + 1;
     };
     return out;
@@ -83,13 +103,25 @@ fun[exp] column_of(T: clone)(cells: vec[T], width: int, height: int, col: int, f
 // `fallback`. This is the shape every cellular-automaton and flood-fill wants.
 fun[exp] neighbours(T: clone)(cells: vec[T], width: int, row: int, col: int, fallback: T): vec[T] = {
     var[mut] out: vec[T] = {};
+    var total: int = .len(cells);
     var[mut] dr: int = 0 - 1;
     loop (dr <= 1) {
         var[mut] dc: int = 0 - 1;
         loop (dc <= 1) {
             if (dr == 0 and dc == 0) {
             } else {
-                out.push(cell(cells, width, row + dr, col + dc, [cln]fallback));
+                var nr: int = row + dr;
+                var nc: int = col + dc;
+                if (nr < 0 or nc < 0 or nc >= width) {
+                    out.push([cln]fallback);
+                } else {
+                    var spot: int = offset(width, nr, nc);
+                    if (spot >= total) {
+                        out.push([cln]fallback);
+                    } else {
+                        out.push([cln]cells[spot]);
+                    };
+                };
             };
             dc = dc + 1;
         };

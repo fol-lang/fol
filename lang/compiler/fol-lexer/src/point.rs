@@ -17,6 +17,10 @@ impl Source {
     pub fn path(&self, _abs: bool) -> String {
         self.path.to_string()
     }
+
+    pub fn path_arc(&self) -> std::sync::Arc<str> {
+        std::sync::Arc::clone(&self.path)
+    }
 }
 
 /// A location somewhere in the sourcecode.

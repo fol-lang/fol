@@ -520,9 +520,18 @@ pub fn type_is_copy(
     type_table: &LoweredTypeTable,
     type_id: LoweredTypeId,
 ) -> bool {
+    if let Some(ws) = workspace {
+        if let Some(cached) = ws.cached_type_is_copy(type_id) {
+            return cached;
+        }
+    }
     let mut visited = std::collections::HashSet::new();
     let mut memo = std::collections::HashMap::new();
-    type_is_copy_inner(workspace, type_table, type_id, &mut visited, &mut memo)
+    let result = type_is_copy_inner(workspace, type_table, type_id, &mut visited, &mut memo);
+    if let Some(ws) = workspace {
+        ws.cache_type_is_copy(type_id, result);
+    }
+    result
 }
 
 fn type_is_copy_inner(
@@ -534,6 +543,12 @@ fn type_is_copy_inner(
 ) -> bool {
     if let Some(&cached) = memo.get(&type_id) {
         return cached;
+    }
+    if let Some(ws) = workspace {
+        if let Some(cached) = ws.cached_type_is_copy(type_id) {
+            memo.insert(type_id, cached);
+            return cached;
+        }
     }
     if !visiting.insert(type_id) {
         return false;
@@ -569,21 +584,14 @@ fn type_is_copy_inner(
             .values()
             .flatten()
             .all(|payload| type_is_copy_inner(workspace, type_table, *payload, visiting, memo)),
-        Some(LoweredType::ForeignRecord { .. }) => workspace.is_some_and(|ws| {
-            ws.packages().any(|pkg| {
-                pkg.type_decls.values().any(|decl| {
-                    if decl.runtime_type != type_id {
-                        return false;
-                    }
-                    match &decl.kind {
-                        LoweredTypeDeclKind::Record { fields } => fields.iter().all(|field| {
-                            type_is_copy_inner(workspace, type_table, field.type_id, visiting, memo)
-                        }),
-                        _ => false,
-                    }
-                })
-            })
-        }),
+        Some(LoweredType::ForeignRecord { .. }) => workspace
+            .and_then(|ws| ws.foreign_record_decl(type_id))
+            .is_some_and(|decl| match &decl.kind {
+                LoweredTypeDeclKind::Record { fields } => fields.iter().all(|field| {
+                    type_is_copy_inner(workspace, type_table, field.type_id, visiting, memo)
+                }),
+                _ => false,
+            }),
         Some(LoweredType::Named {
             package, symbol, ..
         }) => workspace

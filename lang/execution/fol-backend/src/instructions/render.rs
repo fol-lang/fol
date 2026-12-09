@@ -32,6 +32,84 @@ pub(crate) fn relation_walk_name(instruction: &LoweredInstr) -> String {
     format!("__fol_walk_{}", instruction.id.0)
 }
 
+/// The `rt::FolSetWalk` a loop read of a set position goes through.
+pub(crate) fn set_walk_name(instruction: &LoweredInstr) -> String {
+    format!("__fol_set_walk_{}", instruction.id.0)
+}
+
+fn block_is_in_loop(routine: &LoweredRoutine, start: usize) -> bool {
+    let mut visited = std::collections::BTreeSet::new();
+    let mut stack = Vec::new();
+    let push_succs = |idx: usize, stack: &mut Vec<usize>| {
+        if let Some(block) = routine.blocks.get(fol_lower::LoweredBlockId(idx)) {
+            match block.terminator.as_ref() {
+                Some(fol_lower::LoweredTerminator::Jump { target }) => stack.push(target.0),
+                Some(fol_lower::LoweredTerminator::Branch {
+                    then_block,
+                    else_block,
+                    ..
+                }) => {
+                    stack.push(then_block.0);
+                    stack.push(else_block.0);
+                }
+                Some(fol_lower::LoweredTerminator::Switch { cases, default, .. }) => {
+                    for (_, target) in cases {
+                        stack.push(target.0);
+                    }
+                    if let Some(target) = default {
+                        stack.push(target.0);
+                    }
+                }
+                _ => {}
+            }
+        }
+    };
+    push_succs(start, &mut stack);
+    while let Some(curr) = stack.pop() {
+        if curr == start {
+            return true;
+        }
+        if visited.insert(curr) {
+            push_succs(curr, &mut stack);
+        }
+    }
+    false
+}
+
+fn instruction_in_loop(routine: &LoweredRoutine, instr_id: fol_lower::LoweredInstrId) -> bool {
+    let Some(block_idx) = routine
+        .blocks
+        .iter()
+        .position(|block| block.instructions.contains(&instr_id))
+    else {
+        return false;
+    };
+    block_is_in_loop(routine, block_idx)
+}
+
+/// Whether `instruction` reads a position of a set inside a loop
+/// (e.g. an `each` loop), where batched range walking avoids O(N^2) `.nth(i)`.
+pub(crate) fn reads_set_position(
+    type_table: &LoweredTypeTable,
+    routine: &LoweredRoutine,
+    instruction: &LoweredInstr,
+) -> bool {
+    if !instruction_in_loop(routine, instruction.id) {
+        return false;
+    }
+    let LoweredInstrKind::IndexAccess { container, .. } = &instruction.kind else {
+        return false;
+    };
+    routine
+        .locals
+        .get(*container)
+        .and_then(|local| local.type_id)
+        .is_some_and(|type_id| {
+            let (runtime_type, _) = observed_storage_reference(type_table, type_id, "");
+            matches!(type_table.get(runtime_type), Some(LoweredType::Set { .. }))
+        })
+}
+
 /// Whether `instruction` reads a position of a relation, the read an `each`
 /// loop over a relation makes.
 pub(crate) fn reads_relation_position(
@@ -2143,6 +2221,23 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                         target = width.rust_primitive()
                     )
                 }
+                ("echo", [value]) | ("write", [value]) | ("write_err", [value])
+                    if instruction.result.is_none() =>
+                {
+                    let name = render_local_name(package_identity, routine, *value)?;
+                    let is_borrowed = routine
+                        .locals
+                        .get(*value)
+                        .and_then(|local| local.type_id)
+                        .is_some_and(|type_id| {
+                            matches!(type_table.get(type_id), Some(LoweredType::Borrowed { .. }))
+                        });
+                    if is_borrowed {
+                        format!("rt::{}_ref({name})", entry.name)
+                    } else {
+                        format!("rt::{}_ref(&{name})", entry.name)
+                    }
+                }
                 ("echo", [value])
                 | ("write", [value])
                 | ("int_to_str", [value])
@@ -2991,6 +3086,12 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                         format!("rt::seq_get_ref({container_ref}, {index_name}).clone()")
                     }
                 }
+                Some(LoweredType::Set { .. }) if reads_set_position(type_table, routine, instruction) => {
+                    format!(
+                        "rt::require({}.at({container_ref}, {index_name}))",
+                        set_walk_name(instruction)
+                    )
+                }
                 Some(LoweredType::Set { .. }) => format!(
                     "rt::require(rt::index_set({container_ref}, {index_name}.clone())).clone()"
                 ),
@@ -3150,11 +3251,46 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                     | LoweredBinaryOp::Gt
                     | LoweredBinaryOp::Ge
             );
+            let rhs_is_str_concat = matches!(op, LoweredBinaryOp::Add)
+                && routine
+                    .locals
+                    .get(*right)
+                    .and_then(|local| local.type_id)
+                    .is_some_and(|ty| match type_table.get(ty) {
+                        Some(LoweredType::Builtin(fol_lower::LoweredBuiltinType::Str)) => true,
+                        Some(LoweredType::Borrowed { inner, .. }) => matches!(
+                            type_table.get(*inner),
+                            Some(LoweredType::Builtin(fol_lower::LoweredBuiltinType::Str))
+                        ),
+                        _ => false,
+                    });
             let (left, right) = if is_cmp {
                 (
                     render_comparison_operand(type_table, package_identity, routine, left_id)?,
                     render_comparison_operand(type_table, package_identity, routine, *right)?,
                 )
+            } else if rhs_is_str_concat {
+                let left_expr = render_operator_operand(
+                    workspace,
+                    type_table,
+                    package_identity,
+                    routine,
+                    left_id,
+                )?;
+                let right_name = render_local_name(package_identity, routine, *right)?;
+                let right_is_borrowed = routine
+                    .locals
+                    .get(*right)
+                    .and_then(|local| local.type_id)
+                    .is_some_and(|ty| {
+                        matches!(type_table.get(ty), Some(LoweredType::Borrowed { .. }))
+                    });
+                let right_expr = if right_is_borrowed {
+                    right_name
+                } else {
+                    format!("&{right_name}")
+                };
+                (left_expr, right_expr)
             } else {
                 (
                     render_operator_operand(

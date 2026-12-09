@@ -16,7 +16,7 @@ fn build_evaluation_error_exposes_origin_as_a_diagnostic_location() {
         BuildEvaluationErrorKind::Unsupported,
         "random clock reads are outside the build evaluator subset",
         SyntaxOrigin {
-            file: Some("app/build.fol".to_string()),
+            file: Some("app/build.fol".into()),
             line: 4,
             column: 2,
             length: 5,
@@ -160,7 +160,7 @@ fn forbidden_capability_errors_lower_to_unsupported_diagnostics() {
     let error = forbidden_capability_error(
         ForbiddenBuildTimeOperation::ArbitraryNetworkAccess,
         Some(SyntaxOrigin {
-            file: Some("build.fol".to_string()),
+            file: Some("build.fol".into()),
             line: 4,
             column: 2,
             length: 5,

@@ -297,6 +297,83 @@ pub fn index_set<T: Ord>(values: &FolSet<T>, index: FolInt) -> Result<&T, Runtim
     })
 }
 
+const SET_WALK_BATCH: usize = 64;
+
+#[derive(Debug, Clone)]
+pub struct FolSetWalk<T> {
+    next: FolInt,
+    ahead: Vec<T>,
+    resume: Option<T>,
+    last_ptr: usize,
+    last_len: usize,
+}
+
+impl<T: Ord + Clone> Default for FolSetWalk<T> {
+    fn default() -> Self {
+        Self {
+            next: 0,
+            ahead: Vec::new(),
+            resume: None,
+            last_ptr: 0,
+            last_len: 0,
+        }
+    }
+}
+
+impl<T: Ord + Clone> FolSetWalk<T> {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn at(&mut self, values: &FolSet<T>, index: FolInt) -> Result<T, RuntimeError> {
+        use std::ops::Bound;
+
+        let ptr = values as *const FolSet<T> as usize;
+        let len = values.len();
+        let same_set = ptr == self.last_ptr && len == self.last_len;
+        if index == 0 || !same_set || index != self.next || self.ahead.is_empty() {
+            let mut batch: Vec<T> = match &self.resume {
+                Some(last) if same_set && index == self.next && index > 0 => values
+                    .as_set()
+                    .range((Bound::Excluded(last), Bound::Unbounded))
+                    .take(SET_WALK_BATCH)
+                    .cloned()
+                    .collect(),
+                _ => {
+                    let position = normalize_index(index, len)?;
+                    values
+                        .as_set()
+                        .iter()
+                        .skip(position)
+                        .take(SET_WALK_BATCH)
+                        .cloned()
+                        .collect()
+                }
+            };
+            if batch.is_empty() {
+                return Err(RuntimeError::new(
+                    RuntimeErrorKind::InvalidInput,
+                    format!("index out of bounds: the len is {len} but the index is {index}"),
+                ));
+            }
+            self.resume = batch.last().cloned();
+            batch.reverse();
+            self.ahead = batch;
+            self.next = index;
+            self.last_ptr = ptr;
+            self.last_len = len;
+        }
+        let item = self.ahead.pop().ok_or_else(|| {
+            RuntimeError::new(
+                RuntimeErrorKind::InvalidInput,
+                format!("index out of bounds: the len is {len} but the index is {index}"),
+            )
+        })?;
+        self.next += 1;
+        Ok(item)
+    }
+}
+
 pub fn slice_vec<T: Clone>(
     values: &FolVec<T>,
     start: FolInt,

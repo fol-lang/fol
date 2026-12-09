@@ -407,6 +407,9 @@ pub(crate) fn type_is_eventual(typed: &TypedProgram, type_id: CheckedTypeId) -> 
 /// that claims custom finalization (`fin`). Used to forbid `fin` values in
 /// positions that never run finalization, such as top-level/global storage.
 pub(crate) fn type_contains_fin(typed: &TypedProgram, type_id: CheckedTypeId) -> bool {
+    if !typed.has_fin_types() {
+        return false;
+    }
     fn contains(
         typed: &TypedProgram,
         type_id: CheckedTypeId,
@@ -470,81 +473,81 @@ pub(crate) fn type_contains_fin(typed: &TypedProgram, type_id: CheckedTypeId) ->
 /// owned binding or parameter, so a contained `fin` value has no owner that
 /// would ever call its finalizer.
 pub(crate) fn type_has_nested_fin(typed: &TypedProgram, type_id: CheckedTypeId) -> bool {
-    let mut current = type_id;
-    let mut peeled = BTreeSet::new();
-    loop {
-        if !peeled.insert(current) {
-            return false;
-        }
-        if let Some(apparent) = typed.apparent_type_override(current) {
-            current = apparent;
-            continue;
-        }
-        match typed.type_table().get(current) {
-            Some(CheckedType::Declared { symbol, args, .. }) => {
-                if args.iter().any(|arg| type_contains_fin(typed, *arg)) {
-                    return true;
+    if !typed.has_fin_types() {
+        return false;
+    }
+    fn walk(
+        typed: &TypedProgram,
+        type_id: CheckedTypeId,
+        visited: &mut BTreeSet<CheckedTypeId>,
+    ) -> bool {
+        let mut current = type_id;
+        loop {
+            if !visited.insert(current) {
+                return false;
+            }
+            if let Some(apparent) = typed.apparent_type_override(current) {
+                current = apparent;
+                continue;
+            }
+            match typed.type_table().get(current) {
+                Some(CheckedType::Declared { symbol, args, .. }) => {
+                    if args.iter().any(|arg| type_contains_fin(typed, *arg)) {
+                        return true;
+                    }
+                    match typed
+                        .typed_symbol(*symbol)
+                        .and_then(|symbol| symbol.declared_type)
+                    {
+                        Some(declared) => current = declared,
+                        None => return false,
+                    }
                 }
-                match typed
-                    .typed_symbol(*symbol)
-                    .and_then(|symbol| symbol.declared_type)
-                {
-                    Some(declared) => current = declared,
-                    None => return false,
+                Some(CheckedType::Record { fields }) => {
+                    return fields.values().any(|field| {
+                        !typed.type_resolves_to_fin(*field) && walk(typed, *field, visited)
+                    });
                 }
+                Some(CheckedType::Entry { variants }) => {
+                    return variants
+                        .values()
+                        .flatten()
+                        .any(|variant| type_contains_fin(typed, *variant));
+                }
+                Some(CheckedType::Array { element_type, .. })
+                | Some(CheckedType::Vector { element_type })
+                | Some(CheckedType::Sequence { element_type }) => {
+                    let element_type = *element_type;
+                    return !typed.type_resolves_to_fin(element_type)
+                        && type_contains_fin(typed, element_type);
+                }
+                Some(CheckedType::Set { member_types })
+                | Some(CheckedType::Relation {
+                    columns: member_types,
+                }) => {
+                    return member_types.iter().any(|member| {
+                        !typed.type_resolves_to_fin(*member) && type_contains_fin(typed, *member)
+                    });
+                }
+                Some(CheckedType::Map {
+                    key_type,
+                    value_type,
+                }) => {
+                    let (key_type, value_type) = (*key_type, *value_type);
+                    return [key_type, value_type].iter().any(|part| {
+                        !typed.type_resolves_to_fin(*part) && type_contains_fin(typed, *part)
+                    });
+                }
+                Some(CheckedType::Optional { inner }) | Some(CheckedType::Owned { inner }) => {
+                    let inner = *inner;
+                    return !typed.type_resolves_to_fin(inner) && type_contains_fin(typed, inner);
+                }
+                _ => return false,
             }
-            // A record field is finalizable: lowering walks the field path at
-            // scope exit and calls the field's own finalizer before the holder
-            // dies. Only a field that *itself* hides an unreachable `fin`
-            // deeper down is a problem, so recurse with this same rule.
-            Some(CheckedType::Record { fields }) => {
-                let fields = fields.clone();
-                return fields.values().any(|field| {
-                    !typed.type_resolves_to_fin(*field) && type_has_nested_fin(typed, *field)
-                });
-            }
-            Some(CheckedType::Entry { variants }) => {
-                return variants
-                    .values()
-                    .flatten()
-                    .any(|variant| type_contains_fin(typed, *variant))
-            }
-            // A container whose elements are `fin` is finalized by iterating it
-            // at scope exit. One that merely *contains* a `fin` deeper down is
-            // not: reaching those would need a field walk per element, which
-            // scope-exit iteration does not express.
-            Some(CheckedType::Array { element_type, .. })
-            | Some(CheckedType::Vector { element_type })
-            | Some(CheckedType::Sequence { element_type }) => {
-                let element_type = *element_type;
-                return !typed.type_resolves_to_fin(element_type)
-                    && type_contains_fin(typed, element_type);
-            }
-            Some(CheckedType::Set { member_types })
-            | Some(CheckedType::Relation {
-                columns: member_types,
-            }) => {
-                let member_types = member_types.clone();
-                return member_types.iter().any(|member| {
-                    !typed.type_resolves_to_fin(*member) && type_contains_fin(typed, *member)
-                });
-            }
-            Some(CheckedType::Map {
-                key_type,
-                value_type,
-            }) => {
-                let (key_type, value_type) = (*key_type, *value_type);
-                return [key_type, value_type].iter().any(|part| {
-                    !typed.type_resolves_to_fin(*part) && type_contains_fin(typed, *part)
-                });
-            }
-            Some(CheckedType::Optional { inner }) | Some(CheckedType::Owned { inner }) => {
-                let inner = *inner;
-                return !typed.type_resolves_to_fin(inner) && type_contains_fin(typed, inner);
-            }
-            _ => return false,
         }
     }
+
+    walk(typed, type_id, &mut BTreeSet::new())
 }
 
 /// Reject a storage position that would swallow a nested `fin` value. Silently
@@ -783,18 +786,40 @@ pub(crate) fn merge_recoverable_effects(
     Ok(merged)
 }
 
+pub(crate) trait IntoLazyOrigin {
+    fn into_origin(self) -> Option<SyntaxOrigin>;
+}
+
+impl IntoLazyOrigin for Option<SyntaxOrigin> {
+    fn into_origin(self) -> Option<SyntaxOrigin> {
+        self
+    }
+}
+
+impl IntoLazyOrigin for (&ResolvedProgram, &AstNode) {
+    fn into_origin(self) -> Option<SyntaxOrigin> {
+        node_origin(self.0, self.1)
+    }
+}
+
+impl IntoLazyOrigin for (&ResolvedProgram, Option<&AstNode>) {
+    fn into_origin(self) -> Option<SyntaxOrigin> {
+        self.1.and_then(|node| node_origin(self.0, node))
+    }
+}
+
 pub(crate) fn plain_value_expr(
     typed: &TypedProgram,
     context: TypeContext,
     expr: TypedExpr,
-    origin: Option<SyntaxOrigin>,
+    origin: impl IntoLazyOrigin,
     usage: impl Into<String>,
 ) -> Result<TypedExpr, TypecheckError> {
     if expr.recoverable_effect.is_some() {
         match context.error_call_mode {
             ErrorCallMode::Propagate => {
                 let _ = typed;
-                reject_recoverable_plain_use(origin, usage)?;
+                reject_recoverable_plain_use(origin.into_origin(), usage)?;
             }
             ErrorCallMode::Observe => {}
         }
@@ -1213,7 +1238,7 @@ pub(crate) fn ensure_assignable(
     expected: CheckedTypeId,
     actual: CheckedTypeId,
     surface: String,
-    origin: Option<SyntaxOrigin>,
+    origin: impl IntoLazyOrigin,
 ) -> Result<(), TypecheckError> {
     if is_v1_assignable(typed, expected, actual)? {
         return Ok(());
@@ -1224,7 +1249,7 @@ pub(crate) fn ensure_assignable(
         describe_type(typed, expected),
         describe_type(typed, actual)
     );
-    Err(match origin {
+    Err(match origin.into_origin() {
         Some(origin) => {
             TypecheckError::with_origin(TypecheckErrorKind::IncompatibleType, message, origin)
         }

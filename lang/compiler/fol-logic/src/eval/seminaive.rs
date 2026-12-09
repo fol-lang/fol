@@ -34,13 +34,17 @@ fn project(mask: Mask, tuple: &[Value]) -> Tuple {
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Store {
     pub tuples: BTreeSet<Tuple>,
-    indexes: BTreeMap<Mask, BTreeMap<Tuple, Vec<Tuple>>>,
+    items: Vec<Tuple>,
+    indexes: BTreeMap<Mask, BTreeMap<Tuple, Vec<usize>>>,
 }
 
 pub(crate) enum Matches<'s> {
     All(btree_set::Iter<'s, Tuple>),
     One(Option<&'s Tuple>),
-    Group(std::slice::Iter<'s, Tuple>),
+    Group {
+        items: &'s [Tuple],
+        indices: std::slice::Iter<'s, usize>,
+    },
 }
 
 impl<'s> Iterator for Matches<'s> {
@@ -50,7 +54,7 @@ impl<'s> Iterator for Matches<'s> {
         match self {
             Self::All(iter) => iter.next(),
             Self::One(tuple) => tuple.take(),
-            Self::Group(iter) => iter.next(),
+            Self::Group { items, indices } => indices.next().map(|&idx| &items[idx]),
         }
     }
 }
@@ -59,6 +63,7 @@ impl Store {
     fn new(tuples: BTreeSet<Tuple>) -> Self {
         Self {
             tuples,
+            items: Vec::new(),
             indexes: BTreeMap::new(),
         }
     }
@@ -67,11 +72,12 @@ impl Store {
         if self.tuples.contains(&tuple) {
             return false;
         }
-        for (mask, index) in &mut self.indexes {
-            index
-                .entry(project(*mask, &tuple))
-                .or_default()
-                .push(tuple.clone());
+        if !self.indexes.is_empty() {
+            let idx = self.items.len();
+            for (mask, index) in &mut self.indexes {
+                index.entry(project(*mask, &tuple)).or_default().push(idx);
+            }
+            self.items.push(tuple.clone());
         }
         self.tuples.insert(tuple)
     }
@@ -80,12 +86,12 @@ impl Store {
         if mask == 0 || mask == full_mask(arity) || self.indexes.contains_key(&mask) {
             return;
         }
-        let mut index: BTreeMap<Tuple, Vec<Tuple>> = BTreeMap::new();
-        for tuple in &self.tuples {
-            index
-                .entry(project(mask, tuple))
-                .or_default()
-                .push(tuple.clone());
+        if self.items.is_empty() && !self.tuples.is_empty() {
+            self.items.extend(self.tuples.iter().cloned());
+        }
+        let mut index: BTreeMap<Tuple, Vec<usize>> = BTreeMap::new();
+        for (idx, tuple) in self.items.iter().enumerate() {
+            index.entry(project(mask, tuple)).or_default().push(idx);
         }
         self.indexes.insert(mask, index);
     }
@@ -106,7 +112,10 @@ impl Store {
             .get(&mask)
             .and_then(|index| index.get(key))
             .map_or(&[][..], Vec::as_slice);
-        Matches::Group(group.iter())
+        Matches::Group {
+            items: &self.items,
+            indices: group.iter(),
+        }
     }
 }
 

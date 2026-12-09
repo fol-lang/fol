@@ -488,8 +488,16 @@ pub(crate) fn lower_dot_intrinsic_call(
         _ => [None, None],
     };
     let strings_observed = match canonical_name {
-        "str_byte" | "str_sub" => 1,
+        "str_byte" | "str_sub" | "len" => 1,
         "str_find_from" => 2,
+        "echo" | "write" | "write_err"
+            if matches!(
+                lowering_mode,
+                Some(fol_intrinsics::IntrinsicLoweringMode::RuntimeHook)
+            ) =>
+        {
+            1
+        }
         _ => 0,
     };
     let lowered_args = args
@@ -497,11 +505,11 @@ pub(crate) fn lower_dot_intrinsic_call(
         .enumerate()
         .map(|(index, arg)| {
             if index < strings_observed
-                && args[index + 1..]
-                    .iter()
-                    .all(|node| matches!(node, AstNode::Literal(_) | AstNode::Identifier { .. }))
+                && args[index + 1..].iter().all(is_side_effect_free_index_expr)
             {
-                if let Some(value) = direct_local_identifier_value(typed_package, cursor, arg) {
+                if let Some(value) = direct_local_identifier_value(typed_package, cursor, arg)
+                    .filter(|value| !cursor.routine.mutex_params.contains(&value.local_id))
+                {
                     return Ok(value);
                 }
             }
@@ -535,10 +543,10 @@ pub(crate) fn lower_dot_intrinsic_call(
         .collect::<Result<Vec<_>, _>>()?;
 
     let kind = match lowering_mode {
-        // `echo` and `write` forward their operand unchanged; the hook runs
-        // for its side effect only.
+        // `echo`, `write`, and `write_err` forward their operand unchanged;
+        // the hook runs for its side effect only.
         Some(fol_intrinsics::IntrinsicLoweringMode::RuntimeHook)
-            if canonical_name == "echo" || canonical_name == "write" =>
+            if matches!(canonical_name, "echo" | "write" | "write_err") =>
         {
             let [operand] = lowered_args.as_slice() else {
                 return Err(LoweringError::with_kind(
@@ -2649,4 +2657,37 @@ pub(crate) fn resolve_reference_symbol<'a>(
                 format!("reference '{display_name}' lost its resolved symbol"),
             )
         })
+}
+
+fn is_side_effect_free_index_expr(node: &AstNode) -> bool {
+    use fol_parser::ast::{BinaryOperator, UnaryOperator};
+    match node {
+        AstNode::Literal(_) | AstNode::Identifier { .. } => true,
+        AstNode::Commented { node, .. } => is_side_effect_free_index_expr(node),
+        AstNode::FieldAccess { object, .. } => is_side_effect_free_index_expr(object),
+        AstNode::UnaryOp { op, operand } => {
+            matches!(op, UnaryOperator::Neg | UnaryOperator::Not)
+                && is_side_effect_free_index_expr(operand)
+        }
+        AstNode::BinaryOp { op, left, right } => {
+            matches!(
+                op,
+                BinaryOperator::Add
+                    | BinaryOperator::Sub
+                    | BinaryOperator::Mul
+                    | BinaryOperator::Div
+                    | BinaryOperator::Mod
+                    | BinaryOperator::Eq
+                    | BinaryOperator::Ne
+                    | BinaryOperator::Lt
+                    | BinaryOperator::Le
+                    | BinaryOperator::Gt
+                    | BinaryOperator::Ge
+                    | BinaryOperator::And
+                    | BinaryOperator::Or
+            ) && is_side_effect_free_index_expr(left)
+                && is_side_effect_free_index_expr(right)
+        }
+        _ => false,
+    }
 }

@@ -72,7 +72,7 @@ impl PackageError {
 
     pub fn diagnostic_location(&self) -> Option<DiagnosticLocation> {
         self.origin.as_ref().map(|origin| DiagnosticLocation {
-            file: origin.file.clone(),
+            file: origin.file.as_deref().map(str::to_string),
             line: origin.line,
             column: origin.column,
             length: Some(origin.length),
@@ -97,7 +97,7 @@ impl ToDiagnosticLocation for PackageError {
     fn to_diagnostic_location(&self, file: Option<String>) -> DiagnosticLocation {
         if let Some(origin) = &self.origin {
             DiagnosticLocation {
-                file: file.or_else(|| origin.file.clone()),
+                file: file.or_else(|| origin.file.as_deref().map(str::to_string)),
                 line: origin.line,
                 column: origin.column,
                 length: Some(origin.length),
@@ -122,7 +122,7 @@ impl ToDiagnostic for PackageError {
         for (origin, message) in &self.related_origins {
             diagnostic = diagnostic.with_secondary_label(
                 DiagnosticLocation {
-                    file: origin.file.clone(),
+                    file: origin.file.as_deref().map(str::to_string),
                     line: origin.line,
                     column: origin.column,
                     length: Some(origin.length),
@@ -161,7 +161,7 @@ mod tests {
             PackageErrorKind::InvalidInput,
             "invalid package metadata",
             SyntaxOrigin {
-                file: Some("pkg/build.fol".to_string()),
+                file: Some("pkg/build.fol".into()),
                 line: 4,
                 column: 1,
                 length: 4,
@@ -184,7 +184,7 @@ mod tests {
             PackageErrorKind::InvalidInput,
             "duplicate package metadata field",
             SyntaxOrigin {
-                file: Some("pkg/build.fol".to_string()),
+                file: Some("pkg/build.fol".into()),
                 line: 2,
                 column: 1,
                 length: 4,
@@ -234,7 +234,7 @@ mod tests {
             PackageErrorKind::InvalidInput,
             "duplicate package metadata field",
             SyntaxOrigin {
-                file: Some(path.to_string_lossy().into_owned()),
+                file: Some(path.to_string_lossy().into_owned().into()),
                 line: 1,
                 column: 1,
                 length: 4,
@@ -258,7 +258,7 @@ mod tests {
             PackageErrorKind::InvalidInput,
             "duplicate package metadata field",
             SyntaxOrigin {
-                file: Some("pkg/build.fol".to_string()),
+                file: Some("pkg/build.fol".into()),
                 line: 2,
                 column: 1,
                 length: 4,
@@ -279,7 +279,7 @@ mod tests {
             PackageErrorKind::InvalidInput,
             "duplicate package metadata field",
             SyntaxOrigin {
-                file: Some("pkg/build.fol".to_string()),
+                file: Some("pkg/build.fol".into()),
                 line: 3,
                 column: 1,
                 length: 4,
@@ -287,7 +287,7 @@ mod tests {
         )
         .with_related_origin(
             SyntaxOrigin {
-                file: Some("pkg/build.fol".to_string()),
+                file: Some("pkg/build.fol".into()),
                 line: 1,
                 column: 1,
                 length: 4,

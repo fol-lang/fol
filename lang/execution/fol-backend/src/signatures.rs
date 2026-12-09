@@ -1,7 +1,8 @@
 use crate::{
     instructions::{
-        reads_relation_position, relation_walk_name, render_core_instruction_for_execution,
-        render_mutex_guard_name, validate_global_storage_type,
+        reads_relation_position, reads_set_position, relation_walk_name,
+        render_core_instruction_for_execution, render_mutex_guard_name, set_walk_name,
+        validate_global_storage_type,
     },
     mangle_global_name, mangle_local_name, mangle_routine_name, render_rust_type_in_workspace,
     BackendError, BackendErrorKind, BackendResult,
@@ -493,12 +494,20 @@ pub(crate) fn render_routine_definition_for_execution(
         .iter_with_ids()
         .flat_map(|(_, block)| block.instructions.iter())
         .filter_map(|instruction_id| routine.instructions.get(*instruction_id))
-        .filter(|instruction| reads_relation_position(type_table, routine, instruction))
-        .map(|instruction| {
-            format!(
-                "    let mut {} = fol_runtime::logic::Walk::new();",
-                relation_walk_name(instruction)
-            )
+        .filter_map(|instruction| {
+            if reads_relation_position(type_table, routine, instruction) {
+                Some(format!(
+                    "    let mut {} = fol_runtime::logic::Walk::new();",
+                    relation_walk_name(instruction)
+                ))
+            } else if reads_set_position(type_table, routine, instruction) {
+                Some(format!(
+                    "    let mut {} = rt::FolSetWalk::new();",
+                    set_walk_name(instruction)
+                ))
+            } else {
+                None
+            }
         })
         .collect::<Vec<_>>()
         .join("\n");

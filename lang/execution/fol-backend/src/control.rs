@@ -242,11 +242,32 @@ fn render_switch_terminator(
 
     let (entry_type_path, variant_layouts) =
         resolve_entry_switch_info(workspace, type_table, scrutinee_type)?;
-    let scrut_expr = match type_table.get(scrutinee_type) {
-        Some(LoweredType::Borrowed { .. } | LoweredType::Owned { .. }) => {
-            format!("&*{scrutinee_name}")
+    let has_payload_binding = cases.iter().any(|(case, _)| {
+        matches!(
+            case,
+            LoweredSwitchCase::EntryVariant {
+                payload_binding: Some(_),
+                ..
+            }
+        )
+    });
+    let move_scrutinee = has_payload_binding
+        && !routine.params.contains(&scrutinee)
+        && !routine.mutex_params.contains(&scrutinee)
+        && !matches!(
+            type_table.get(scrutinee_type),
+            Some(LoweredType::Borrowed { .. } | LoweredType::Owned { .. })
+        )
+        && crate::structurer::local_is_single_block(routine, scrutinee);
+    let scrut_expr = if move_scrutinee {
+        scrutinee_name.clone()
+    } else {
+        match type_table.get(scrutinee_type) {
+            Some(LoweredType::Borrowed { .. } | LoweredType::Owned { .. }) => {
+                format!("&*{scrutinee_name}")
+            }
+            _ => format!("&{scrutinee_name}"),
         }
-        _ => format!("&{scrutinee_name}"),
     };
     let mut arms = Vec::with_capacity(cases.len() + 1);
     for (case, target) in cases {
@@ -270,7 +291,9 @@ fn render_switch_terminator(
         let arm = match (variant_payload, payload_binding) {
             (Some(payload_ty), Some(binding_local)) => {
                 let binding_name = render_local_name(package_identity, routine, *binding_local)?;
-                let transfer = if is_copy_payload_type(workspace, type_table, payload_ty) {
+                let transfer = if move_scrutinee {
+                    "__fol_payload"
+                } else if is_copy_payload_type(workspace, type_table, payload_ty) {
                     "*__fol_payload"
                 } else {
                     "__fol_payload.clone()"
@@ -286,8 +309,13 @@ fn render_switch_terminator(
             ),
             (None, Some(binding_local)) => {
                 let binding_name = render_local_name(package_identity, routine, *binding_local)?;
+                let transfer = if move_scrutinee {
+                    "__fol_payload"
+                } else {
+                    "__fol_payload.clone()"
+                };
                 format!(
-                    "{entry_type_path}::{rust_variant}(__fol_payload) => {{ {binding_name} = __fol_payload.clone(); __fol_next_block = {}; }}",
+                    "{entry_type_path}::{rust_variant}(__fol_payload) => {{ {binding_name} = {transfer}; __fol_next_block = {}; }}",
                     target.0
                 )
             }

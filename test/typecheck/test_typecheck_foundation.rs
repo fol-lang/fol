@@ -12,7 +12,7 @@ fn typecheck_errors_keep_exact_diagnostic_locations() {
         TypecheckErrorKind::InvalidInput,
         "declared type is not valid in this position",
         SyntaxOrigin {
-            file: Some("pkg/main.fol".to_string()),
+            file: Some("pkg/main.fol".into()),
             line: 5,
             column: 9,
             length: 3,
@@ -36,7 +36,7 @@ fn typecheck_errors_lower_to_stable_structured_diagnostics() {
         TypecheckErrorKind::Unsupported,
         "blueprints are not part of the V1 typecheck milestone",
         SyntaxOrigin {
-            file: Some("pkg/main.fol".to_string()),
+            file: Some("pkg/main.fol".into()),
             line: 2,
             column: 1,
             length: 3,
@@ -44,7 +44,7 @@ fn typecheck_errors_lower_to_stable_structured_diagnostics() {
     )
     .with_related_origin(
         SyntaxOrigin {
-            file: Some("pkg/std.fol".to_string()),
+            file: Some("pkg/std.fol".into()),
             line: 1,
             column: 1,
             length: 3,

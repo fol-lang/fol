@@ -996,6 +996,45 @@ fn instr_supports_inline_let(instr: &LoweredInstr) -> bool {
     )
 }
 
+pub(crate) fn local_is_single_block(routine: &LoweredRoutine, target: LoweredLocalId) -> bool {
+    let mut touched_block: Option<usize> = None;
+    let mut reads = Vec::new();
+    let mut writes = Vec::new();
+    let mut bindings = Vec::new();
+    for (block_idx, block) in routine.blocks.iter().enumerate() {
+        let mut touches = false;
+        for &instr_id in &block.instructions {
+            if let Some(instr) = routine.instructions.get(instr_id) {
+                reads.clear();
+                writes.clear();
+                collect_instr_operands(instr, &mut reads, &mut writes);
+                if reads.contains(&target) || writes.contains(&target) {
+                    touches = true;
+                    break;
+                }
+            }
+        }
+        if !touches {
+            if let Some(term) = &block.terminator {
+                reads.clear();
+                bindings.clear();
+                collect_terminator_locals(term, &mut reads, &mut bindings);
+                if reads.contains(&target) || bindings.iter().any(|(_, b)| *b == target) {
+                    touches = true;
+                }
+            }
+        }
+        if touches {
+            match touched_block {
+                None => touched_block = Some(block_idx),
+                Some(prev) if prev != block_idx => return false,
+                _ => {}
+            }
+        }
+    }
+    touched_block.is_some()
+}
+
 pub(crate) fn compute_block_local_inlines(
     routine: &LoweredRoutine,
     type_table: &LoweredTypeTable,

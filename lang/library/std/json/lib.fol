@@ -63,44 +63,50 @@ fun[exp] escape(text: str): str = {
 // `\uXXXX` is decoded for the Basic Multilingual Plane. Surrogate pairs are
 // left as-is rather than silently producing a wrong character.
 fun[exp] unescape(text: str): str = {
-    var[mut] out: str = "";
+    var[mut] out: vec[u8] = {};
+    var source: vec[u8] = .str_bytes(text);
     var[mut] i: int = 0;
-    var total: int = .len(text);
+    var total: int = .len(source);
     loop (i < total) {
-        var piece: str = .str_sub(text, i, 1);
-        if (piece == BACKSLASH and i + 1 < total) {
-            var next: str = .str_sub(text, i + 1, 1);
-            if (next == ESC_N) {
-                out = out + .byte_to_str(10);
+        var byte: u8 = source[i];
+        var b: int = .widen(byte);
+        if (b == 92 and i + 1 < total) {
+            var next_byte: u8 = source[i + 1];
+            var nb: int = .widen(next_byte);
+            if (nb == 110) {
+                out.push(10);
             } else {
-                if (next == ESC_R) {
-                    out = out + .byte_to_str(13);
+                if (nb == 114) {
+                    out.push(13);
                 } else {
-                    if (next == ESC_T) {
-                        out = out + .byte_to_str(9);
+                    if (nb == 116) {
+                        out.push(9);
                     } else {
-                        if (next == ESC_U and i + 5 < total) {
+                        if (nb == 117 and i + 5 < total) {
                             var hex: str = .str_sub(text, i + 2, 4);
                             var point: int = hex_value(hex);
                             if (point >= 0 and point < 55296) {
-                                out = out + .chr_to_str(.int_to_chr(point));
+                                var encoded: vec[u8] = .str_bytes(.chr_to_str(.int_to_chr(point)));
+                                each (eb in encoded) {
+                                    out.push(eb);
+                                };
                                 i = i + 4;
                             } else {
-                                out = out + next;
+                                out.push(next_byte);
                             };
                         } else {
-                            out = out + next;
+                            out.push(next_byte);
                         };
                     };
                 };
             };
             i = i + 2;
         } else {
-            out = out + piece;
+            out.push(byte);
             i = i + 1;
         };
     };
-    return out;
+    return .str_from_bytes(out);
 };
 
 fun hex_value(text: str): int = {
@@ -133,27 +139,27 @@ fun[exp] is_balanced(text: str): bol = {
     var[mut] i: int = 0;
     var total: int = .len(text);
     loop (i < total) {
-        var piece: str = .str_sub(text, i, 1);
+        var b: int = .str_byte(text, i);
         if (escaped) {
             escaped = false;
         } else {
             if (in_string) {
-                if (piece == BACKSLASH) {
+                if (b == 92) {
                     escaped = true;
                 } else {
-                    if (piece == QUOTE) {
+                    if (b == 34) {
                         in_string = false;
                     } else {
                     };
                 };
             } else {
-                if (piece == QUOTE) {
+                if (b == 34) {
                     in_string = true;
                 } else {
-                    if (piece == OPEN_OBJ or piece == OPEN_ARR) {
+                    if (b == 123 or b == 91) {
                         depth = depth + 1;
                     } else {
-                        if (piece == CLOSE_OBJ or piece == CLOSE_ARR) {
+                        if (b == 125 or b == 93) {
                             depth = depth - 1;
                             if (depth < 0) {
                                 return false;
@@ -181,31 +187,31 @@ fun[exp] max_depth(text: str): int = {
     var[mut] i: int = 0;
     var total: int = .len(text);
     loop (i < total) {
-        var piece: str = .str_sub(text, i, 1);
+        var b: int = .str_byte(text, i);
         if (escaped) {
             escaped = false;
         } else {
             if (in_string) {
-                if (piece == BACKSLASH) {
+                if (b == 92) {
                     escaped = true;
                 } else {
-                    if (piece == QUOTE) {
+                    if (b == 34) {
                         in_string = false;
                     } else {
                     };
                 };
             } else {
-                if (piece == QUOTE) {
+                if (b == 34) {
                     in_string = true;
                 } else {
-                    if (piece == OPEN_OBJ or piece == OPEN_ARR) {
+                    if (b == 123 or b == 91) {
                         depth = depth + 1;
                         if (depth > deepest) {
                             deepest = depth;
                         } else {
                         };
                     } else {
-                        if (piece == CLOSE_OBJ or piece == CLOSE_ARR) {
+                        if (b == 125 or b == 93) {
                             depth = depth - 1;
                         } else {
                         };
@@ -234,30 +240,30 @@ fun[exp] split_top_level(text: str): vec[str] = {
     var[mut] i: int = 0;
     var total: int = .len(text);
     loop (i < total) {
-        var piece: str = .str_sub(text, i, 1);
+        var b: int = .str_byte(text, i);
         if (escaped) {
             escaped = false;
         } else {
             if (in_string) {
-                if (piece == BACKSLASH) {
+                if (b == 92) {
                     escaped = true;
                 } else {
-                    if (piece == QUOTE) {
+                    if (b == 34) {
                         in_string = false;
                     } else {
                     };
                 };
             } else {
-                if (piece == QUOTE) {
+                if (b == 34) {
                     in_string = true;
                 } else {
-                    if (piece == OPEN_OBJ or piece == OPEN_ARR) {
+                    if (b == 123 or b == 91) {
                         depth = depth + 1;
                     } else {
-                        if (piece == CLOSE_OBJ or piece == CLOSE_ARR) {
+                        if (b == 125 or b == 93) {
                             depth = depth - 1;
                         } else {
-                            if (piece == COMMA and depth == 0) {
+                            if (b == 44 and depth == 0) {
                                 parts.push(strn::trim(.str_sub(text, start, i - start)));
                                 start = i + 1;
                             } else {
@@ -325,17 +331,17 @@ fun[exp] key_split_point(entry: str): int = {
     var[mut] i: int = 0;
     var total: int = .len(entry);
     loop (i < total) {
-        var piece: str = .str_sub(entry, i, 1);
+        var b: int = .str_byte(entry, i);
         if (escaped) {
             escaped = false;
         } else {
-            if (piece == BACKSLASH) {
+            if (b == 92) {
                 escaped = true;
             } else {
-                if (piece == QUOTE) {
+                if (b == 34) {
                     in_string = in_string == false;
                 } else {
-                    if (piece == COLON and in_string == false) {
+                    if (b == 58 and in_string == false) {
                         return i;
                     } else {
                     };

@@ -874,6 +874,11 @@ impl TypedProgram {
         }
     }
 
+    /// Whether any type in this program claims custom finalization.
+    pub fn has_fin_types(&self) -> bool {
+        !self.fin_types.is_empty()
+    }
+
     /// Whether the type's own declaration claims `fin` (non-transitive, exact id).
     pub fn type_claims_fin(&self, type_id: CheckedTypeId) -> bool {
         self.fin_types.contains(&type_id)
@@ -884,6 +889,9 @@ impl TypedProgram {
     /// underlying declaration. A binding or receiver type is often a `Declared`
     /// reference rather than the interned record id recorded at declaration.
     pub fn type_resolves_to_fin(&self, type_id: CheckedTypeId) -> bool {
+        if self.fin_types.is_empty() {
+            return false;
+        }
         fn resolve(program: &TypedProgram, type_id: CheckedTypeId, depth: u8) -> bool {
             if depth > 8 {
                 return false;

@@ -129,13 +129,16 @@ fun[exp] to_lower(text: str): str = {
 };
 
 fun[exp] repeat(text: str, times: int): str = {
-    var[mut] built: str = "";
+    var chunk: vec[u8] = .str_bytes(text);
+    var[mut] built: vec[u8] = {};
     var[mut] i: int = 0;
     loop (i < times) {
-        built = built + text;
+        each (byte in chunk) {
+            built.push(byte);
+        };
         i = i + 1;
     };
-    return built;
+    return .str_from_bytes(built);
 };
 
 // Padding counts CHARACTERS, since the point is display width.
@@ -229,18 +232,24 @@ fun[exp] lines(text: str): vec[str] = {
 };
 
 fun[exp] join(parts: vec[str], sep: str): str = {
-    var[mut] built: str = "";
+    var sep_bytes: vec[u8] = .str_bytes(sep);
+    var[mut] built: vec[u8] = {};
     var[mut] i: int = 0;
     var total: int = .len(parts);
     loop (i < total) {
         if (i > 0) {
-            built = built + sep;
+            each (sb in sep_bytes) {
+                built.push(sb);
+            };
         } else {
         };
-        built = built + parts[i];
+        var part_bytes: vec[u8] = .str_bytes(parts[i]);
+        each (pb in part_bytes) {
+            built.push(pb);
+        };
         i = i + 1;
     };
-    return built;
+    return .str_from_bytes(built);
 };
 
 fun[exp] count_matches(text: str, needle: str): int = {
@@ -250,13 +259,12 @@ fun[exp] count_matches(text: str, needle: str): int = {
     } else {
     };
     var[mut] found: int = 0;
-    var[mut] rest: str = text;
-    var[mut] hit: int = .str_find(rest, needle);
+    var[mut] start: int = 0;
+    var[mut] hit: int = .str_find_from(text, needle, start);
     loop (hit >= 0) {
         found = found + 1;
-        var used: int = hit + width;
-        rest = .str_sub(rest, used, .len(rest) - used);
-        hit = .str_find(rest, needle);
+        start = hit + width;
+        hit = .str_find_from(text, needle, start);
     };
     return found;
 };

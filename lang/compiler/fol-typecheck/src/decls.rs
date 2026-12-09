@@ -5629,15 +5629,12 @@ fn type_transitively_non_thread_safe(
         }) => nested.extend([*key_type, *value_type]),
         _ => {}
     }
-    let mut result = false;
     for field_type in nested {
         if type_transitively_non_thread_safe(typed, field_type, visiting)? {
-            result = true;
-            break;
+            return Ok(true);
         }
     }
-    visiting.remove(&apparent);
-    Ok(result)
+    Ok(false)
 }
 
 /// The first direct record field of `type_id` that transitively contains a
@@ -5799,15 +5796,12 @@ fn type_transitively_non_clone(
         }) => nested.extend([*key_type, *value_type]),
         _ => {}
     }
-    let mut result = false;
     for field_type in nested {
         if type_transitively_non_clone(typed, field_type, visiting)? {
-            result = true;
-            break;
+            return Ok(true);
         }
     }
-    visiting.remove(&apparent);
-    Ok(result)
+    Ok(false)
 }
 
 /// The first direct record field of `type_id` that transitively contains a

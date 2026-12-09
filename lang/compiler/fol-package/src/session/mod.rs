@@ -604,7 +604,7 @@ fn parse_filtered_directory_package_syntax(
             .next()
             .expect("parse_package should produce at least one error");
         let origin = first.primary_location().map(|loc| SyntaxOrigin {
-            file: loc.file.clone(),
+            file: loc.file.as_deref().map(Into::into),
             line: loc.line,
             column: loc.column,
             length: loc.length.unwrap_or(1),
@@ -630,12 +630,12 @@ fn parse_filtered_directory_package_syntax(
         let primary_file = error.origin().and_then(|origin| origin.file.clone());
         for extra in iter {
             if let Some(loc) = extra.primary_location() {
-                if loc.file == primary_file {
+                if loc.file.as_deref() == primary_file.as_deref() {
                     continue;
                 }
                 error = error.with_related_origin(
                     SyntaxOrigin {
-                        file: loc.file.clone(),
+                        file: loc.file.as_deref().map(Into::into),
                         line: loc.line,
                         column: loc.column,
                         length: loc.length.unwrap_or(1),

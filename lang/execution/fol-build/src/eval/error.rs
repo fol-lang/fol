@@ -65,7 +65,7 @@ impl BuildEvaluationError {
 
     pub fn diagnostic_location(&self) -> Option<DiagnosticLocation> {
         self.origin.as_ref().map(|origin| DiagnosticLocation {
-            file: origin.file.clone(),
+            file: origin.file.as_deref().map(str::to_string),
             line: origin.line,
             column: origin.column,
             length: Some(origin.length),
@@ -144,7 +144,7 @@ impl ToDiagnosticLocation for BuildEvaluationError {
     fn to_diagnostic_location(&self, file: Option<String>) -> DiagnosticLocation {
         if let Some(origin) = &self.origin {
             DiagnosticLocation {
-                file: file.or_else(|| origin.file.clone()),
+                file: file.or_else(|| origin.file.as_deref().map(str::to_string)),
                 line: origin.line,
                 column: origin.column,
                 length: Some(origin.length),

@@ -30,7 +30,7 @@ pub use crate::containers::{
     index_vec_ref, insert_map, insert_vec, keys_map, lookup_map, pop_vec, push_vec, remove_map,
     remove_vec, render_array, render_map, render_seq, render_set, render_vec, reserve_vec,
     seq_get_ref, slice_seq, slice_vec, sort_vec, store_array, store_vec, swap_vec, truncate_vec,
-    values_map, vec_get_mut, vec_get_ref, vec_set, FolArray,
+    values_map, vec_get_mut, vec_get_ref, vec_set, FolArray, FolSetWalk,
 };
 pub use crate::error::{assert_message, assert_that, require};
 pub use crate::shell::{
@@ -180,6 +180,32 @@ impl Add for FolStr {
     }
 }
 
+impl Add<&FolStr> for FolStr {
+    type Output = FolStr;
+
+    #[inline]
+    fn add(self, rhs: &FolStr) -> FolStr {
+        if rhs.is_empty() {
+            return self;
+        }
+        if self.is_empty() {
+            return rhs.clone();
+        }
+        match self.0 {
+            Cow::Owned(mut s) => {
+                s.push_str(rhs.as_str());
+                FolStr(Cow::Owned(s))
+            }
+            Cow::Borrowed(a) => {
+                let mut s = String::with_capacity(a.len() + rhs.len());
+                s.push_str(a);
+                s.push_str(rhs.as_str());
+                FolStr(Cow::Owned(s))
+            }
+        }
+    }
+}
+
 impl Add<char> for FolStr {
     type Output = FolStr;
 
@@ -196,6 +222,18 @@ impl Add<FolStr> for char {
 
     #[inline]
     fn add(self, rhs: FolStr) -> FolStr {
+        let mut built = String::with_capacity(rhs.len() + self.len_utf8());
+        built.push(self);
+        built.push_str(rhs.as_str());
+        FolStr(Cow::Owned(built))
+    }
+}
+
+impl Add<&FolStr> for char {
+    type Output = FolStr;
+
+    #[inline]
+    fn add(self, rhs: &FolStr) -> FolStr {
         let mut built = String::with_capacity(rhs.len() + self.len_utf8());
         built.push(self);
         built.push_str(rhs.as_str());
