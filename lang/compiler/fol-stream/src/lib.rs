@@ -36,7 +36,7 @@ pub trait CharacterProvider {
 pub struct Location {
     pub row: usize,
     pub col: usize,
-    pub file: Option<String>,
+    pub file: Option<std::sync::Arc<str>>,
 }
 
 /// Source file representation with namespace information
@@ -182,7 +182,7 @@ impl FileStream {
             .iter()
             .map(|source| source.data.chars().collect::<Vec<_>>().into_boxed_slice())
             .collect::<Vec<_>>();
-        let first_file = sources[0].path.clone();
+        let first_file: std::sync::Arc<str> = sources[0].path.as_str().into();
         Ok(Self {
             sources,
             char_buffers,
@@ -208,7 +208,7 @@ impl FileStream {
             .iter()
             .map(|source| source.data.chars().collect::<Vec<_>>().into_boxed_slice())
             .collect::<Vec<_>>();
-        let first_file = sources[0].path.clone();
+        let first_file: std::sync::Arc<str> = sources[0].path.as_str().into();
         Ok(Self {
             sources,
             char_buffers,
@@ -247,7 +247,7 @@ impl CharacterProvider for FileStream {
                     self.location = Location {
                         row: 1,
                         col: 1,
-                        file: Some(self.sources[self.current_source].path.clone()),
+                        file: Some(self.sources[self.current_source].path.as_str().into()),
                     };
                 }
                 continue;

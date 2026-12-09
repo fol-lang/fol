@@ -3348,18 +3348,96 @@ fn lower_binary_op(
     // it in that shape too; otherwise the literal reached rustc as a `char`
     // against a `FolStr`.
     let literal_left = is_literal_operand(left);
-    let (left_val, right_val) = if (left_variant && !right_variant) || literal_left {
-        let right_val = lower_expression(
-            typed_package,
-            type_table,
-            checked_type_map,
-            current_identity,
-            decl_index,
-            cursor,
-            source_unit_id,
-            scope_id,
-            right,
-        )?;
+    let is_comparison = matches!(
+        op,
+        LoweredBinaryOp::Eq
+            | LoweredBinaryOp::Ne
+            | LoweredBinaryOp::Lt
+            | LoweredBinaryOp::Le
+            | LoweredBinaryOp::Gt
+            | LoweredBinaryOp::Ge
+    );
+    let direct_non_mutex = |node: &AstNode| -> Option<LoweredValue> {
+        direct_local_identifier_value(typed_package, cursor, node)
+            .filter(|val| !cursor.routine.mutex_params.contains(&val.local_id))
+    };
+    let (left_val, right_val) = if is_comparison
+        && !left_variant
+        && !right_variant
+        && !literal_left
+        && !is_literal_operand(right)
+    {
+        if let (Some(l), Some(r)) = (direct_non_mutex(left), direct_non_mutex(right)) {
+            (l, r)
+        } else if let Some(r) = direct_non_mutex(right) {
+            let left_val = lower_expression(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                left,
+            )?;
+            (left_val, r)
+        } else {
+            let left_val = lower_expression(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                left,
+            )?;
+            let right_val = lower_expression_expected(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                None,
+                right,
+            )?;
+            (left_val, right_val)
+        }
+    } else if (left_variant && !right_variant) || literal_left {
+        let right_val = if is_comparison && !right_variant {
+            if let Some(r) = direct_non_mutex(right) {
+                r
+            } else {
+                lower_expression(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    source_unit_id,
+                    scope_id,
+                    right,
+                )?
+            }
+        } else {
+            lower_expression(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                right,
+            )?
+        };
         let left_val = lower_expression_expected(
             typed_package,
             type_table,
@@ -3374,17 +3452,35 @@ fn lower_binary_op(
         )?;
         (left_val, right_val)
     } else {
-        let left_val = lower_expression(
-            typed_package,
-            type_table,
-            checked_type_map,
-            current_identity,
-            decl_index,
-            cursor,
-            source_unit_id,
-            scope_id,
-            left,
-        )?;
+        let left_val = if is_comparison && !left_variant && is_literal_operand(right) {
+            if let Some(l) = direct_non_mutex(left) {
+                l
+            } else {
+                lower_expression(
+                    typed_package,
+                    type_table,
+                    checked_type_map,
+                    current_identity,
+                    decl_index,
+                    cursor,
+                    source_unit_id,
+                    scope_id,
+                    left,
+                )?
+            }
+        } else {
+            lower_expression(
+                typed_package,
+                type_table,
+                checked_type_map,
+                current_identity,
+                decl_index,
+                cursor,
+                source_unit_id,
+                scope_id,
+                left,
+            )?
+        };
         let expected = ((right_variant && !left_variant) || is_literal_operand(right))
             .then_some(left_val.type_id);
         let right_val = lower_expression_expected(

@@ -72,103 +72,137 @@ pub(crate) fn require_direct_channel_binding(
 }
 
 pub(crate) fn type_embeds_full_channel(typed: &TypedProgram, type_id: CheckedTypeId) -> bool {
-    fn embeds(
+    if !typed.type_table().has_channel_or_eventual() {
+        return false;
+    }
+    fn contains_channel(
         typed: &TypedProgram,
         type_id: CheckedTypeId,
-        root: bool,
-        visiting: &mut BTreeSet<CheckedTypeId>,
+        visited: &mut std::collections::HashSet<CheckedTypeId>,
+        hit_cycle: &mut bool,
     ) -> bool {
-        if !visiting.insert(type_id) {
+        if let Some(cached) = typed.contains_full_channel_cache().get(type_id) {
+            return cached;
+        }
+        if !visited.insert(type_id) {
+            *hit_cycle = true;
             return false;
         }
+        let mut child_cycle = false;
         let result = if let Some(apparent) = typed.apparent_type_override(type_id) {
-            embeds(typed, apparent, root, visiting)
+            contains_channel(typed, apparent, visited, &mut child_cycle)
         } else {
             match typed.type_table().get(type_id) {
-                Some(CheckedType::Channel { element_type }) => {
-                    !root || embeds(typed, *element_type, false, visiting)
-                }
+                Some(CheckedType::Channel { .. }) | Some(CheckedType::Eventual { .. }) => true,
                 Some(CheckedType::ChannelSender { element_type })
                 | Some(CheckedType::ChannelReceiver { element_type }) => {
-                    embeds(typed, *element_type, false, visiting)
+                    contains_channel(typed, *element_type, visited, &mut child_cycle)
                 }
                 Some(CheckedType::Declared { symbol, args, .. }) => {
-                    args.iter().any(|arg| embeds(typed, *arg, false, visiting))
+                    args.iter()
+                        .any(|arg| contains_channel(typed, *arg, visited, &mut child_cycle))
                         || typed
                             .typed_symbol(*symbol)
                             .and_then(|symbol| symbol.declared_type)
-                            .is_some_and(|declared| embeds(typed, declared, root, visiting))
+                            .is_some_and(|declared| {
+                                contains_channel(typed, declared, visited, &mut child_cycle)
+                            })
                 }
                 Some(CheckedType::Record { fields }) => fields
                     .values()
-                    .any(|field| embeds(typed, *field, false, visiting)),
+                    .any(|field| contains_channel(typed, *field, visited, &mut child_cycle)),
                 Some(CheckedType::Entry { variants }) => variants
                     .values()
                     .flatten()
-                    .any(|variant| embeds(typed, *variant, false, visiting)),
+                    .any(|variant| contains_channel(typed, *variant, visited, &mut child_cycle)),
                 Some(CheckedType::Array { element_type, .. })
                 | Some(CheckedType::Vector { element_type })
                 | Some(CheckedType::Sequence { element_type }) => {
-                    embeds(typed, *element_type, false, visiting)
+                    contains_channel(typed, *element_type, visited, &mut child_cycle)
                 }
                 Some(CheckedType::Set { member_types })
                 | Some(CheckedType::Relation {
                     columns: member_types,
                 }) => member_types
                     .iter()
-                    .any(|member| embeds(typed, *member, false, visiting)),
+                    .any(|member| contains_channel(typed, *member, visited, &mut child_cycle)),
                 Some(CheckedType::Map {
                     key_type,
                     value_type,
                 }) => {
-                    embeds(typed, *key_type, false, visiting)
-                        || embeds(typed, *value_type, false, visiting)
+                    contains_channel(typed, *key_type, visited, &mut child_cycle)
+                        || contains_channel(typed, *value_type, visited, &mut child_cycle)
                 }
                 Some(CheckedType::Optional { inner })
                 | Some(CheckedType::Owned { inner })
                 | Some(CheckedType::Borrowed { inner, .. })
                 | Some(CheckedType::Pointer { target: inner, .. }) => {
-                    embeds(typed, *inner, false, visiting)
+                    contains_channel(typed, *inner, visited, &mut child_cycle)
                 }
-                Some(CheckedType::Error { inner }) => {
-                    inner.is_some_and(|inner| embeds(typed, inner, false, visiting))
-                }
-                // An `evt[T]` is a scope-bound one-shot handle: like a full
-                // channel, it cannot be embedded in an aggregate that could
-                // outlive its parent scope `L` (V3_MEM §8.1). Conservative
-                // until region-scoped storage proofs land.
-                Some(CheckedType::Eventual {
-                    value_type,
-                    error_type,
-                }) => {
-                    !root
-                        || embeds(typed, *value_type, false, visiting)
-                        || error_type.is_some_and(|error| embeds(typed, error, false, visiting))
-                }
-                // A routine type is a wrapper too: a full channel or eventual
-                // in its parameters or results would ride the routine value
-                // past frame boundaries.
-                Some(CheckedType::Routine(signature)) => {
-                    let signature = signature.clone();
-                    signature
-                        .params
-                        .iter()
-                        .copied()
-                        .chain(signature.return_type)
-                        .chain(signature.error_type)
-                        .any(|part| embeds(typed, part, false, visiting))
-                }
-                // An opaque handle embeds nothing: it is one address.
+                Some(CheckedType::Error { inner }) => inner
+                    .is_some_and(|inner| contains_channel(typed, inner, visited, &mut child_cycle)),
+                Some(CheckedType::Routine(signature)) => signature
+                    .params
+                    .iter()
+                    .copied()
+                    .chain(signature.return_type)
+                    .chain(signature.error_type)
+                    .any(|part| contains_channel(typed, part, visited, &mut child_cycle)),
                 Some(CheckedType::ForeignHandle { .. }) | Some(CheckedType::Builtin(_)) | None => {
                     false
                 }
             }
         };
-        visiting.remove(&type_id);
+        if result || !child_cycle {
+            typed.contains_full_channel_cache().insert(type_id, result);
+        } else {
+            *hit_cycle = true;
+        }
         result
     }
 
-    embeds(typed, type_id, true, &mut BTreeSet::new())
+    fn embeds_root(
+        typed: &TypedProgram,
+        type_id: CheckedTypeId,
+        root_visited: &mut std::collections::HashSet<CheckedTypeId>,
+    ) -> bool {
+        if !root_visited.insert(type_id) {
+            return false;
+        }
+        if let Some(apparent) = typed.apparent_type_override(type_id) {
+            return embeds_root(typed, apparent, root_visited);
+        }
+        let mut visited = std::collections::HashSet::new();
+        let mut hit_cycle = false;
+        match typed.type_table().get(type_id) {
+            Some(CheckedType::Channel { element_type }) => {
+                contains_channel(typed, *element_type, &mut visited, &mut hit_cycle)
+            }
+            Some(CheckedType::Eventual {
+                value_type,
+                error_type,
+            }) => {
+                contains_channel(typed, *value_type, &mut visited, &mut hit_cycle)
+                    || error_type.is_some_and(|error| {
+                        contains_channel(typed, error, &mut visited, &mut hit_cycle)
+                    })
+            }
+            Some(CheckedType::Declared { symbol, args, .. }) => {
+                args.iter()
+                    .any(|arg| contains_channel(typed, *arg, &mut visited, &mut hit_cycle))
+                    || typed
+                        .typed_symbol(*symbol)
+                        .and_then(|symbol| symbol.declared_type)
+                        .is_some_and(|declared| embeds_root(typed, declared, root_visited))
+            }
+            _ => contains_channel(typed, type_id, &mut visited, &mut hit_cycle),
+        }
+    }
+
+    if let Some(false) = typed.contains_full_channel_cache().get(type_id) {
+        return false;
+    }
+    embeds_root(typed, type_id, &mut std::collections::HashSet::new())
 }
 
 pub(crate) fn reject_embedded_full_channel(
@@ -184,6 +218,18 @@ pub(crate) fn reject_embedded_full_channel(
         || TypecheckError::new(TypecheckErrorKind::Unsupported, message),
         |origin| TypecheckError::with_origin(TypecheckErrorKind::Unsupported, message, origin),
     ))
+}
+
+pub(crate) fn reject_embedded_full_channel_for_node(
+    typed: &TypedProgram,
+    resolved: &ResolvedProgram,
+    type_id: CheckedTypeId,
+    node: &AstNode,
+) -> Result<(), TypecheckError> {
+    if !type_embeds_full_channel(typed, type_id) {
+        return Ok(());
+    }
+    reject_embedded_full_channel(typed, type_id, node_origin(resolved, node))
 }
 
 pub(crate) fn type_contains_shared_pointer(typed: &TypedProgram, type_id: CheckedTypeId) -> bool {
@@ -265,7 +311,6 @@ pub(crate) fn type_contains_shared_pointer(typed: &TypedProgram, type_id: Checke
                 | None => false,
             }
         };
-        visiting.remove(&type_id);
         result
     }
 
@@ -342,7 +387,6 @@ pub(crate) fn type_contains_borrowed(typed: &TypedProgram, type_id: CheckedTypeI
                 | None => false,
             }
         };
-        visiting.remove(&type_id);
         result
     }
 
@@ -414,7 +458,6 @@ pub(crate) fn type_contains_fin(typed: &TypedProgram, type_id: CheckedTypeId) ->
                 _ => false,
             }
         };
-        visiting.remove(&type_id);
         result
     }
 
@@ -1074,17 +1117,11 @@ pub(crate) fn collect_syntax_ids(node: &AstNode, syntax_ids: &mut BTreeSet<Synta
     if let Some(syntax_id) = node.syntax_id() {
         syntax_ids.insert(syntax_id);
     }
-    for child in node.children() {
-        collect_syntax_ids(child, syntax_ids);
-    }
+    node.for_each_child(&mut |child| collect_syntax_ids(child, syntax_ids));
 }
 
 pub(crate) fn node_origin(resolved: &ResolvedProgram, node: &AstNode) -> Option<SyntaxOrigin> {
-    let mut syntax_ids = BTreeSet::new();
-    collect_syntax_ids(node, &mut syntax_ids);
-    syntax_ids
-        .into_iter()
-        .next()
+    node.min_syntax_id()
         .and_then(|syntax_id| origin_for(resolved, syntax_id))
 }
 
@@ -1108,16 +1145,14 @@ pub(crate) fn find_symbol_in_scope(
     name: &str,
     kind: SymbolKind,
 ) -> Option<SymbolId> {
+    let canonical = fol_types::canonical_identifier_key(name);
     resolved
-        .symbols
-        .iter_with_ids()
-        .find(|(_, symbol)| {
-            symbol.source_unit == source_unit_id
-                && symbol.scope == scope_id
-                && symbol.name == name
-                && symbol.kind == kind
+        .symbols_named_in_scope(scope_id, &canonical)
+        .into_iter()
+        .find(|symbol| {
+            symbol.source_unit == source_unit_id && symbol.name == name && symbol.kind == kind
         })
-        .map(|(symbol_id, _)| symbol_id)
+        .map(|symbol| symbol.id)
 }
 
 pub(crate) fn find_symbol_in_scope_chain(

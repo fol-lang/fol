@@ -483,7 +483,7 @@ pub(crate) fn insert_import_record(
     import_target: String,
     path_segments: Vec<UsePathSegment>,
 ) -> ImportId {
-    let import_id = program.imports.push(ResolvedImport {
+    program.push_import(ResolvedImport {
         id: ImportId(0),
         alias_symbol,
         alias_name: alias_name.to_string(),
@@ -493,11 +493,7 @@ pub(crate) fn insert_import_record(
         scope: scope_id,
         source_unit: source_unit_id,
         target_scope: None,
-    });
-    if let Some(import) = program.imports.get_mut(import_id) {
-        import.id = import_id;
-    }
-    import_id
+    })
 }
 
 fn fol_type_key(typ: &FolType) -> String {

@@ -12,15 +12,14 @@ impl AstParser {
             return false;
         }
 
-        let mut significant =
-            tokens
-                .next_vec()
-                .into_iter()
-                .filter_map(Result::ok)
-                .filter(|token| {
-                    let key = token.key();
-                    !Self::key_is_soft_ignorable(&key)
-                });
+        let mut significant = tokens
+            .next_slice()
+            .iter()
+            .filter_map(|t| t.as_ref().ok())
+            .filter(|token| {
+                let key = token.key();
+                !Self::key_is_soft_ignorable(&key)
+            });
 
         let Some(mut name_token) = significant.next() else {
             return false;
@@ -42,7 +41,7 @@ impl AstParser {
             };
             name_token = next_name;
         }
-        if !(Self::token_to_named_label(&name_token).is_some() || name_token.key().is_illegal()) {
+        if !(Self::token_to_named_label(name_token).is_some() || name_token.key().is_illegal()) {
             return false;
         }
 
@@ -836,7 +835,7 @@ impl AstParser {
         tokens: &fol_lexer::lexer::stage3::Elements,
     ) -> Option<fol_lexer::lexer::stage3::element::Element> {
         let mut significant = vec![tokens.curr(false).ok()?];
-        for candidate in tokens.next_vec() {
+        for candidate in tokens.next_slice() {
             let token = match candidate {
                 Ok(token) => token,
                 Err(_) => continue,
@@ -845,7 +844,7 @@ impl AstParser {
             if Self::key_is_soft_ignorable(&key) {
                 continue;
             }
-            significant.push(token);
+            significant.push(token.clone());
             if significant.len() >= 32 {
                 break;
             }

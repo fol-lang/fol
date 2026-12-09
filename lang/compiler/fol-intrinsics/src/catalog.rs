@@ -2793,14 +2793,49 @@ pub const fn all_intrinsics() -> &'static [IntrinsicEntry] {
     intrinsic_registry()
 }
 
+struct IntrinsicLookupIndex {
+    by_name: std::collections::HashMap<&'static str, &'static IntrinsicEntry>,
+    by_alias: std::collections::HashMap<&'static str, &'static IntrinsicEntry>,
+    by_id: std::collections::HashMap<IntrinsicId, &'static IntrinsicEntry>,
+    by_surface_name:
+        std::collections::HashMap<(IntrinsicSurface, &'static str), &'static IntrinsicEntry>,
+}
+
+fn lookup_index() -> &'static IntrinsicLookupIndex {
+    static INDEX: std::sync::OnceLock<IntrinsicLookupIndex> = std::sync::OnceLock::new();
+    INDEX.get_or_init(|| {
+        let mut by_name = std::collections::HashMap::with_capacity(INTRINSICS.len());
+        let mut by_alias = std::collections::HashMap::new();
+        let mut by_id = std::collections::HashMap::with_capacity(INTRINSICS.len());
+        let mut by_surface_name = std::collections::HashMap::with_capacity(INTRINSICS.len() * 2);
+        for entry in INTRINSICS {
+            by_name.entry(entry.name).or_insert(entry);
+            by_id.entry(entry.id).or_insert(entry);
+            by_surface_name
+                .entry((entry.surface, entry.name))
+                .or_insert(entry);
+            for &alias in entry.aliases {
+                by_alias.entry(alias).or_insert(entry);
+                by_surface_name
+                    .entry((entry.surface, alias))
+                    .or_insert(entry);
+            }
+        }
+        IntrinsicLookupIndex {
+            by_name,
+            by_alias,
+            by_id,
+            by_surface_name,
+        }
+    })
+}
+
 pub fn intrinsic_by_canonical_name(name: &str) -> Option<&'static IntrinsicEntry> {
-    intrinsic_registry().iter().find(|entry| entry.name == name)
+    lookup_index().by_name.get(name).copied()
 }
 
 pub fn intrinsic_by_alias(alias: &str) -> Option<&'static IntrinsicEntry> {
-    intrinsic_registry()
-        .iter()
-        .find(|entry| entry.aliases.contains(&alias))
+    lookup_index().by_alias.get(alias).copied()
 }
 
 pub fn intrinsics_for_surface(surface: IntrinsicSurface) -> Vec<&'static IntrinsicEntry> {
@@ -2811,16 +2846,17 @@ pub fn intrinsics_for_surface(surface: IntrinsicSurface) -> Vec<&'static Intrins
 }
 
 pub fn intrinsic_by_id(id: IntrinsicId) -> Option<&'static IntrinsicEntry> {
-    intrinsic_registry().iter().find(|entry| entry.id == id)
+    lookup_index().by_id.get(&id).copied()
 }
 
 pub fn reserved_intrinsic_for_surface(
     surface: IntrinsicSurface,
     name: &str,
 ) -> Option<&'static IntrinsicEntry> {
-    intrinsic_registry().iter().find(|entry| {
-        entry.surface == surface && (entry.name == name || entry.aliases.contains(&name))
-    })
+    lookup_index()
+        .by_surface_name
+        .get(&(surface, name))
+        .copied()
 }
 
 pub fn is_reserved_intrinsic_name_for_surface(surface: IntrinsicSurface, name: &str) -> bool {

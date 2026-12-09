@@ -527,17 +527,27 @@ pub(crate) fn lower_loop_statement(
                 );
             }
 
-            let immutable_borrowed_param =
+            let direct_read_only_iterable =
                 super::expressions::direct_local_identifier_value(typed_package, cursor, iterable)
                     .filter(|value| {
-                        cursor.routine.params.contains(&value.local_id)
+                        if cursor.routine.mutex_params.contains(&value.local_id) {
+                            return false;
+                        }
+                        if cursor.routine.params.contains(&value.local_id)
                             && matches!(
                                 type_table.get(value.type_id),
                                 Some(crate::LoweredType::Borrowed { mutable: false, .. })
                             )
+                        {
+                            return true;
+                        }
+                        let Some(iter_name) = direct_identifier_name(iterable) else {
+                            return false;
+                        };
+                        !ast_may_mutate_name(body, condition.as_deref(), iter_name)
                     });
-            let lowered_iterable = if let Some(param) = immutable_borrowed_param {
-                param
+            let lowered_iterable = if let Some(direct) = direct_read_only_iterable {
+                direct
             } else {
                 lower_expression(
                     typed_package,
@@ -2365,4 +2375,44 @@ fn try_lower_when_expression_switch(
         )
     })?;
     Ok(Some(value))
+}
+
+fn direct_identifier_name(node: &AstNode) -> Option<&str> {
+    match node {
+        AstNode::Identifier { name, .. } => Some(name.as_str()),
+        AstNode::Commented { node, .. } => direct_identifier_name(node),
+        _ => None,
+    }
+}
+
+fn ast_may_mutate_name(body: &[AstNode], condition: Option<&AstNode>, target: &str) -> bool {
+    fn mentions_name(node: &AstNode, target: &str) -> bool {
+        match node {
+            AstNode::Identifier { name, .. } => return name == target,
+            AstNode::QualifiedIdentifier { path } => {
+                if path.segments.first().is_some_and(|seg| seg == target) {
+                    return true;
+                }
+            }
+            AstNode::AnonymousFun { captures, .. }
+            | AstNode::AnonymousPro { captures, .. }
+            | AstNode::Dfr { captures, .. }
+            | AstNode::Edf { captures, .. } => {
+                if captures.iter().any(|cap| cap.name == target) {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        let mut found = false;
+        node.for_each_child(&mut |child| {
+            if !found && mentions_name(child, target) {
+                found = true;
+            }
+        });
+        found
+    }
+
+    condition.is_some_and(|cond| mentions_name(cond, target))
+        || body.iter().any(|stmt| mentions_name(stmt, target))
 }

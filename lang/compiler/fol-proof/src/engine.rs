@@ -6,7 +6,7 @@ use fol_kernel::hash::{FxMap, FxSet};
 use fol_kernel::store::StoreCheckpoint;
 use fol_kernel::{
     BinderInfo, ConstantInfo, ConstantKind, Declaration, ExprId, ExprKind, Hints, Kernel,
-    KernelError, LevelId, Limits, NameId, Store, TypeChecker,
+    KernelError, LevelId, Limits, NameId, Store, TypeChecker, TypeCheckerCache,
 };
 
 use crate::meta::{head_beta, AllocationSnapshot, MVarKind, MetaCtx};
@@ -136,6 +136,7 @@ pub struct Engine {
     pub pending_calls: Vec<(ExprId, ExprId)>,
     /// Decrease obligations of the `[dec = m]` definition being elaborated.
     pub wf_obligations: Vec<crate::tactic::Goal>,
+    tc_cache: TypeCheckerCache,
 }
 
 pub(crate) struct StatementCheckpoint {
@@ -169,6 +170,7 @@ impl Engine {
             logic: crate::logic::Bridge::default(),
             pending_calls: Vec::new(),
             wf_obligations: Vec::new(),
+            tc_cache: TypeCheckerCache::default(),
         }
     }
 
@@ -192,6 +194,7 @@ impl Engine {
         self.pending_calls.truncate(mark.pending_calls);
         self.wf_obligations.truncate(mark.wf_obligations);
         self.k.store.discard_since(mark.store);
+        self.tc_cache.clear();
         self.fuel = mark.fuel;
         self.fresh_counter = mark.fresh_counter;
     }
@@ -221,11 +224,16 @@ impl Engine {
     ) -> FR<T> {
         let mut limits = self.klimits;
         limits.fuel = limits.fuel.min(self.fuel.left.saturating_mul(16).max(1));
-        let (r, used) = {
-            let mut tc = TypeChecker::new(&mut self.k.store, &self.k.env, limits);
+        let cache = std::mem::take(&mut self.tc_cache);
+        let (r, used, cache) = {
+            let mut tc = TypeChecker::with_cache(&mut self.k.store, &self.k.env, limits, cache);
             let r = f(&mut tc);
-            (r, tc.fuel_used())
+            let used = tc.fuel_used();
+            (r, used, tc.into_cache())
         };
+        if r.is_ok() {
+            self.tc_cache = cache;
+        }
         self.charge(used)?;
         r.map_err(|e| match e {
             KernelError::FuelExhausted => Fail::Fuel("reduction"),
@@ -451,14 +459,31 @@ pub fn kernel_limits(fuel: u64) -> Limits {
 }
 
 /// Stack size for the threads that run elaboration and the kernel.
-pub const STACK_SIZE: usize = 1 << 30;
+pub const STACK_SIZE: usize = 128 << 20;
+
+thread_local! {
+    static ON_BIG_STACK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
 
 /// Runs `f` on a thread with a stack large enough for raised depth limits.
 pub fn with_big_stack<T: Send>(f: impl FnOnce() -> T + Send) -> T {
+    if ON_BIG_STACK.with(std::cell::Cell::get) {
+        return f();
+    }
     std::thread::scope(|s| {
         let handle = std::thread::Builder::new()
             .stack_size(STACK_SIZE)
-            .spawn_scoped(s, f)
+            .spawn_scoped(s, || {
+                struct Reset;
+                impl Drop for Reset {
+                    fn drop(&mut self) {
+                        ON_BIG_STACK.with(|flag| flag.set(false));
+                    }
+                }
+                ON_BIG_STACK.with(|flag| flag.set(true));
+                let _reset = Reset;
+                f()
+            })
             .expect("spawn elaboration thread");
         match handle.join() {
             Ok(v) => v,

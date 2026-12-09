@@ -16,9 +16,9 @@ impl AstParser {
             return false;
         }
         let significant = tokens
-            .next_vec()
-            .into_iter()
-            .filter_map(Result::ok)
+            .next_slice()
+            .iter()
+            .filter_map(|t| t.as_ref().ok())
             .filter(|token| !Self::key_is_soft_ignorable(&token.key()))
             .take(2)
             .collect::<Vec<_>>();
@@ -43,9 +43,9 @@ impl AstParser {
             // Skip the deref marker: nothing for `*`, the `drf` + `]` for `[drf]`.
             let skip = if is_bracket { 2 } else { 0 };
             let significant = tokens
-                .next_vec()
-                .into_iter()
-                .filter_map(Result::ok)
+                .next_slice()
+                .iter()
+                .filter_map(|t| t.as_ref().ok())
                 .filter(|token| !Self::key_is_soft_ignorable(&token.key()))
                 .skip(skip)
                 .take(2)
@@ -63,7 +63,7 @@ impl AstParser {
         let mut round_depth = 0usize;
         let mut expect_member_ident = false;
         let mut expect_path_ident = false;
-        for candidate in tokens.next_vec() {
+        for candidate in tokens.next_slice() {
             let token = match candidate {
                 Ok(token) => token,
                 Err(_) => continue,
@@ -190,7 +190,7 @@ impl AstParser {
 
     pub(super) fn lookahead_is_call(&self, tokens: &fol_lexer::lexer::stage3::Elements) -> bool {
         let mut allow_path_segment = false;
-        for candidate in tokens.next_vec() {
+        for candidate in tokens.next_slice() {
             let token = match candidate {
                 Ok(token) => token,
                 Err(_) => continue,
@@ -226,7 +226,7 @@ impl AstParser {
     ) -> bool {
         let mut saw_dot = false;
         let mut allow_path_segment = false;
-        for candidate in tokens.next_vec() {
+        for candidate in tokens.next_slice() {
             let token = match candidate {
                 Ok(token) => token,
                 Err(_) => continue,
@@ -282,7 +282,7 @@ impl AstParser {
         let mut expect_path_segment = false;
         let mut expect_member_name = false;
 
-        for candidate in tokens.next_vec() {
+        for candidate in tokens.next_slice() {
             let token = match candidate {
                 Ok(token) => token,
                 Err(_) => continue,
@@ -386,7 +386,7 @@ impl AstParser {
         &self,
         tokens: &fol_lexer::lexer::stage3::Elements,
     ) -> Option<KEYWORD> {
-        for candidate in tokens.prev_vec() {
+        for candidate in tokens.prev_iter() {
             let token = match candidate {
                 Ok(token) => token,
                 Err(_) => continue,
@@ -411,7 +411,7 @@ impl AstParser {
         let mut square_depth = 0usize;
         let mut curly_depth = 0usize;
 
-        for candidate in tokens.next_vec() {
+        for candidate in tokens.next_slice() {
             let token = match candidate {
                 Ok(token) => token,
                 Err(_) => continue,

@@ -19,7 +19,7 @@ pub struct Elements {
 
 struct Gen {
     file: FileStream,
-    previous_file: Option<String>,
+    previous_file: Option<std::sync::Arc<str>>,
     pending: Option<Con<Part<char>>>,
     emitted_eof: bool,
 }

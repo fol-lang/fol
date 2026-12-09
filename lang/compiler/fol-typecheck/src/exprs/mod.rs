@@ -655,7 +655,7 @@ pub(crate) fn type_node_with_expectation(
     })
     .map_err(|error| locate_error_at_node(resolved, node, error))?;
     if let Some(type_id) = result.value_type {
-        helpers::reject_embedded_full_channel(typed, type_id, node_origin(resolved, node))?;
+        helpers::reject_embedded_full_channel_for_node(typed, resolved, type_id, node)?;
     }
     Ok(result)
 }

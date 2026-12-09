@@ -657,6 +657,16 @@ impl HeaderSearch {
     /// Shared by `tool bind c` and the build graph so the two cannot drift into
     /// reading the same compiler differently.
     pub fn extend_from_compiler(&mut self, compiler: &Path) -> Result<(), InteropSourceError> {
+        let cache_key = compiler_probe_cache_key(compiler);
+        if let Some(key) = cache_key.as_ref() {
+            if let Ok(guard) = compiler_defaults_cache().lock() {
+                if let Some((roots, defines)) = guard.get(key) {
+                    self.system_include_roots.extend(roots.iter().cloned());
+                    self.defines.extend(defines.iter().cloned());
+                    return Ok(());
+                }
+            }
+        }
         // `-E -Wp,-v` prints the angled search list between two banners.
         let listing = ask_compiler(compiler, &["-E", "-Wp,-v", "-"])?;
         let mut roots = Vec::new();
@@ -681,8 +691,8 @@ impl HeaderSearch {
                 compiler: compiler.to_path_buf(),
             });
         }
-        self.system_include_roots.extend(roots);
 
+        let mut defines = Vec::new();
         for line in ask_compiler(compiler, &["-dM", "-E", "-"])?.lines() {
             let Some(rest) = line.strip_prefix("#define ") else {
                 continue;
@@ -694,14 +704,37 @@ impl HeaderSearch {
             if name.contains('(') {
                 continue;
             }
-            self.defines.push(if body.is_empty() {
+            defines.push(if body.is_empty() {
                 name.to_string()
             } else {
                 format!("{name}={body}")
             });
         }
+        if let Some(key) = cache_key {
+            if let Ok(mut guard) = compiler_defaults_cache().lock() {
+                guard.insert(key, (roots.clone(), defines.clone()));
+            }
+        }
+        self.system_include_roots.extend(roots);
+        self.defines.extend(defines);
         Ok(())
     }
+}
+
+type CompilerProbeKey = (PathBuf, u64, std::time::SystemTime);
+type CompilerDefaultsMap = std::collections::HashMap<CompilerProbeKey, (Vec<String>, Vec<String>)>;
+
+fn compiler_defaults_cache() -> &'static std::sync::Mutex<CompilerDefaultsMap> {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<CompilerDefaultsMap>> =
+        std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn compiler_probe_cache_key(compiler: &Path) -> Option<CompilerProbeKey> {
+    let canonical = std::fs::canonicalize(compiler).ok()?;
+    let meta = std::fs::metadata(&canonical).ok()?;
+    let modified = meta.modified().ok()?;
+    Some((canonical, meta.len(), modified))
 }
 
 /// Ask the C compiler about itself, with an empty translation unit on stdin.

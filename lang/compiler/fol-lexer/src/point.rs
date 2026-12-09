@@ -6,16 +6,16 @@ use std::path::Path;
 // Simple Source type for location tracking
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct Source {
-    path: String,
+    path: std::sync::Arc<str>,
 }
 
 impl Source {
-    pub fn new(path: String) -> Self {
-        Self { path }
+    pub fn new(path: impl Into<std::sync::Arc<str>>) -> Self {
+        Self { path: path.into() }
     }
 
     pub fn path(&self, _abs: bool) -> String {
-        self.path.clone()
+        self.path.to_string()
     }
 }
 
@@ -88,7 +88,10 @@ impl Location {
             col: stream_loc.col,
             len: 1,
             deep: 0,
-            src: stream_loc.file.as_ref().map(|f| Source::new(f.clone())),
+            src: stream_loc
+                .file
+                .as_ref()
+                .map(|f| Source::new(std::sync::Arc::clone(f))),
         }
     }
 

@@ -510,7 +510,7 @@ fn lower_top_level_declaration(
         } => {
             let symbol_id = find_symbol_id(resolved, source_unit_id, &[SymbolKind::Type], name)?;
             let type_scope =
-                find_top_level_type_decl_scope(resolved, source_unit_id, item, symbol_id)?;
+                find_top_level_type_decl_scope(typed, resolved, source_unit_id, item, symbol_id)?;
             let generic_params = generic_params_in_scope(resolved, type_scope, item, generics)?;
             let generic_constraints = lower_generic_constraints_for_params(
                 typed,
@@ -5108,6 +5108,20 @@ fn find_symbol_id(
     allowed_kinds: &[SymbolKind],
     name: &str,
 ) -> Result<SymbolId, TypecheckError> {
+    let canonical = canonical_identifier_key(name);
+    if let Some(unit) = resolved.source_unit(source_unit_id) {
+        if let Some(symbol) = resolved
+            .symbols_named_in_scope(unit.scope_id, &canonical)
+            .into_iter()
+            .find(|symbol| {
+                symbol.source_unit == source_unit_id
+                    && symbol.name == name
+                    && allowed_kinds.contains(&symbol.kind)
+            })
+        {
+            return Ok(symbol.id);
+        }
+    }
     resolved
         .symbols
         .iter_with_ids()
@@ -5143,6 +5157,19 @@ pub(crate) fn find_routine_symbol_id(
         .join(",");
     let duplicate_key = format!("routine#{canonical_name}#{receiver}#{params}");
 
+    if let Some(unit) = resolved.source_unit(source_unit_id) {
+        if let Some(symbol) = resolved
+            .symbols_named_in_scope(unit.scope_id, &canonical_name)
+            .into_iter()
+            .find(|symbol| {
+                symbol.source_unit == source_unit_id
+                    && symbol.kind == SymbolKind::Routine
+                    && symbol.duplicate_key == duplicate_key
+            })
+        {
+            return Ok(symbol.id);
+        }
+    }
     resolved
         .symbols
         .iter_with_ids()
@@ -5178,15 +5205,14 @@ fn find_routine_symbol_id_in_scope(
     let duplicate_key = format!("routine#{canonical_name}#_#{params}");
 
     resolved
-        .symbols
-        .iter_with_ids()
-        .find(|(_, symbol)| {
+        .symbols_named_in_scope(scope_id, &canonical_name)
+        .into_iter()
+        .find(|symbol| {
             symbol.source_unit == source_unit_id
-                && symbol.scope == scope_id
                 && symbol.kind == SymbolKind::Routine
                 && symbol.duplicate_key == duplicate_key
         })
-        .map(|(symbol_id, _)| symbol_id)
+        .map(|symbol| symbol.id)
         .ok_or_else(|| {
             internal_error(
                 format!(
@@ -5204,16 +5230,16 @@ pub(crate) fn find_symbol_id_in_scope(
     allowed_kinds: &[SymbolKind],
     name: &str,
 ) -> Result<SymbolId, TypecheckError> {
+    let canonical = canonical_identifier_key(name);
     resolved
-        .symbols
-        .iter_with_ids()
-        .find(|(_, symbol)| {
+        .symbols_named_in_scope(scope_id, &canonical)
+        .into_iter()
+        .find(|symbol| {
             symbol.source_unit == source_unit_id
-                && symbol.scope == scope_id
                 && symbol.name == name
                 && allowed_kinds.contains(&symbol.kind)
         })
-        .map(|(symbol_id, _)| symbol_id)
+        .map(|symbol| symbol.id)
         .ok_or_else(|| {
             internal_error(
                 format!(
@@ -5954,6 +5980,7 @@ fn unsupported_v1_decl_with_origin(
 }
 
 fn find_top_level_type_decl_scope(
+    typed: &TypedProgram,
     resolved: &ResolvedProgram,
     source_unit_id: SourceUnitId,
     item: &ParsedTopLevel,
@@ -5991,18 +6018,8 @@ fn find_top_level_type_decl_scope(
             )
         })?;
 
-    let candidate_scopes = resolved
-        .scopes
-        .iter_with_ids()
-        .filter_map(|(scope_id, scope)| {
-            (matches!(scope.kind, fol_resolver::ScopeKind::TypeDeclaration)
-                && scope.parent == Some(parent_scope)
-                && scope.source_unit == Some(source_unit_id))
-            .then_some(scope_id)
-        })
-        .collect::<Vec<_>>();
-
-    candidate_scopes
+    typed
+        .type_decl_scopes_for(source_unit_id, parent_scope)
         .get(type_scope_index)
         .copied()
         .ok_or_else(|| {

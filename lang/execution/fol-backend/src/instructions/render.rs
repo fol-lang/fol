@@ -130,6 +130,27 @@ fn mutable_storage_reference(
 /// The name an operator site reads a local through. Rust has no arithmetic,
 /// comparison or cast on `&T`, so a borrowed slot is peeled down to the value
 /// it points at.
+fn render_comparison_operand(
+    type_table: &LoweredTypeTable,
+    package_identity: &PackageIdentity,
+    routine: &LoweredRoutine,
+    local_id: fol_lower::LoweredLocalId,
+) -> BackendResult<String> {
+    let name = render_borrow_or_local_name(type_table, package_identity, routine, local_id)?;
+    let mut type_id = routine.locals.get(local_id).and_then(|local| local.type_id);
+    let mut depth = 0usize;
+    while let Some(LoweredType::Borrowed { inner, .. }) = type_id.and_then(|id| type_table.get(id))
+    {
+        depth += 1;
+        type_id = Some(*inner);
+    }
+    if depth == 0 {
+        Ok(name)
+    } else {
+        Ok(format!("({}{name})", "*".repeat(depth)))
+    }
+}
+
 fn render_operator_operand(
     workspace: Option<&LoweredWorkspace>,
     type_table: &LoweredTypeTable,
@@ -3120,10 +3141,38 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
         LoweredInstrKind::BinaryOp { op, left, right } => {
             let result = rendered_result_local(package_identity, routine, instruction)?;
             let left_id = *left;
-            let left =
-                render_operator_operand(workspace, type_table, package_identity, routine, left_id)?;
-            let right =
-                render_operator_operand(workspace, type_table, package_identity, routine, *right)?;
+            let is_cmp = matches!(
+                op,
+                LoweredBinaryOp::Eq
+                    | LoweredBinaryOp::Ne
+                    | LoweredBinaryOp::Lt
+                    | LoweredBinaryOp::Le
+                    | LoweredBinaryOp::Gt
+                    | LoweredBinaryOp::Ge
+            );
+            let (left, right) = if is_cmp {
+                (
+                    render_comparison_operand(type_table, package_identity, routine, left_id)?,
+                    render_comparison_operand(type_table, package_identity, routine, *right)?,
+                )
+            } else {
+                (
+                    render_operator_operand(
+                        workspace,
+                        type_table,
+                        package_identity,
+                        routine,
+                        left_id,
+                    )?,
+                    render_operator_operand(
+                        workspace,
+                        type_table,
+                        package_identity,
+                        routine,
+                        *right,
+                    )?,
+                )
+            };
             let expression = match op {
                 LoweredBinaryOp::Add => format!("{left} + {right}"),
                 LoweredBinaryOp::Sub => format!("{left} - {right}"),

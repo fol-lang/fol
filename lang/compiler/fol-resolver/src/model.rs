@@ -315,6 +315,10 @@ impl ResolvedWorkspace {
         &self.entry_identity
     }
 
+    pub fn into_parts(self) -> (PackageIdentity, BTreeMap<PackageIdentity, ResolvedPackage>) {
+        (self.entry_identity, self.packages)
+    }
+
     pub fn entry_package(&self) -> &ResolvedPackage {
         self.packages
             .get(&self.entry_identity)
@@ -379,6 +383,7 @@ pub struct ResolvedProgram {
     /// scanning the whole table.
     references_by_syntax: BTreeMap<SyntaxNodeId, Vec<ReferenceId>>,
     pub imports: IdTable<ImportId, ResolvedImport>,
+    imports_by_scope: BTreeMap<ScopeId, Vec<ImportId>>,
 }
 
 impl ResolvedProgram {
@@ -475,6 +480,7 @@ impl ResolvedProgram {
             references: IdTable::new(),
             references_by_syntax: BTreeMap::new(),
             imports: IdTable::new(),
+            imports_by_scope: BTreeMap::new(),
         }
     }
 
@@ -746,11 +752,24 @@ impl ResolvedProgram {
             .collect()
     }
 
+    pub(crate) fn push_import(&mut self, import: ResolvedImport) -> ImportId {
+        let scope_id = import.scope;
+        let import_id = self.imports.push(import);
+        if let Some(slot) = self.imports.get_mut(import_id) {
+            slot.id = import_id;
+        }
+        self.imports_by_scope
+            .entry(scope_id)
+            .or_default()
+            .push(import_id);
+        import_id
+    }
+
     pub fn imports_in_scope(&self, scope_id: ScopeId) -> Vec<&ResolvedImport> {
-        self.imports
-            .iter()
-            .filter(|import| import.scope == scope_id)
-            .collect()
+        let Some(ids) = self.imports_by_scope.get(&scope_id) else {
+            return Vec::new();
+        };
+        ids.iter().filter_map(|id| self.imports.get(*id)).collect()
     }
 
     pub(crate) fn add_scope(

@@ -17,7 +17,7 @@ impl AstParser {
         let mut header_closed = false;
         let mut saw_colon_after_header = false;
         let mut saw_assign_after_header = false;
-        for candidate in tokens.next_vec() {
+        for candidate in tokens.next_slice() {
             let token = match candidate {
                 Ok(token) => token,
                 Err(_) => continue,

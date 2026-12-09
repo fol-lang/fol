@@ -65,27 +65,30 @@ fn shadowed_entry_symbol(
     typed_package: &fol_typecheck::TypedPackage,
     type_table: &crate::LoweredTypeTable,
     checked_type_map: &BTreeMap<fol_typecheck::CheckedTypeId, LoweredTypeId>,
+    starting_scope: ScopeId,
     canonical_name: &str,
     field: &str,
 ) -> Option<fol_resolver::ResolvedSymbol> {
-    typed_package
-        .program
-        .resolved()
-        .symbols
-        .iter()
-        .find(|symbol| {
-            matches!(
+    let resolved = typed_package.program.resolved();
+    let mut current_scope = Some(starting_scope);
+    while let Some(scope_id) = current_scope {
+        for symbol in resolved.symbols_named_in_scope(scope_id, canonical_name) {
+            if matches!(
                 symbol.kind,
                 fol_resolver::SymbolKind::Type | fol_resolver::SymbolKind::Alias
-            ) && symbol.canonical_name == canonical_name
-                && typed_package
-                    .program
-                    .typed_symbol(symbol.id)
-                    .and_then(|typed| typed.declared_type)
-                    .and_then(|declared| checked_type_map.get(&declared).copied())
-                    .is_some_and(|lowered| entry_declares_variant(type_table, lowered, field))
-        })
-        .cloned()
+            ) && typed_package
+                .program
+                .typed_symbol(symbol.id)
+                .and_then(|typed| typed.declared_type)
+                .and_then(|declared| checked_type_map.get(&declared).copied())
+                .is_some_and(|lowered| entry_declares_variant(type_table, lowered, field))
+            {
+                return Some(symbol.clone());
+            }
+        }
+        current_scope = resolved.scope(scope_id).and_then(|scope| scope.parent);
+    }
+    None
 }
 
 /// Whether the lowered entry type carries a variant of this name.
@@ -164,6 +167,7 @@ pub(crate) fn resolve_entry_variant_target(
             typed_package,
             type_table,
             checked_type_map,
+            resolved_symbol.scope,
             &resolved_symbol.canonical_name,
             field,
         ) else {

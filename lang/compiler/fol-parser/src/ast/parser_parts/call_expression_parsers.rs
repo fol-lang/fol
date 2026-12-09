@@ -15,7 +15,7 @@ impl AstParser {
 
         let mut saw_name = false;
 
-        for candidate in tokens.next_vec() {
+        for candidate in tokens.next_slice() {
             let token = match candidate {
                 Ok(token) => token,
                 Err(_) => continue,
@@ -82,7 +82,7 @@ impl AstParser {
             return false;
         }
 
-        for candidate in tokens.next_vec() {
+        for candidate in tokens.next_slice() {
             let token = match candidate {
                 Ok(token) => token,
                 Err(_) => continue,

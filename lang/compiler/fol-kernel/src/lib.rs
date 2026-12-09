@@ -45,4 +45,4 @@ pub use level::LevelKind;
 pub use name::NameKind;
 pub use nat::Nat;
 pub use store::{ExprId, FVarId, LevelId, LevelsId, NameId, NatId, Store, StrId, WellKnown};
-pub use tc::{Limits, TypeChecker};
+pub use tc::{Limits, TypeChecker, TypeCheckerCache};

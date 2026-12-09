@@ -302,27 +302,7 @@ fn plan_member_execution_from_build_source(
     member: &FrontendMemberBuildRoute,
     config: &crate::FrontendConfig,
 ) -> FrontendResult<FrontendMemberExecutionPlan> {
-    let build_path = member.member_root.join("build.fol");
-    let source = std::fs::read_to_string(&build_path).map_err(|error| {
-        FrontendError::new(
-            FrontendErrorKind::CommandFailed,
-            format!(
-                "failed to read build file '{}': {error}",
-                build_path.display()
-            ),
-        )
-    })?;
-    let inputs = crate::compile::build_evaluation_inputs(&member.member_root, config)?;
-    let evaluated = fol_package::evaluate_build_source(
-        &fol_package::BuildEvaluationRequest {
-            package_root: member.member_root.display().to_string(),
-            inputs,
-            operations: Vec::new(),
-        },
-        &build_path,
-        &source,
-    )
-    .map_err(|error| FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string()))?;
+    let evaluated = crate::compile::evaluate_package_build(&member.member_root, config)?;
     let Some(mut evaluated) = evaluated else {
         return Err(FrontendError::new(
             FrontendErrorKind::InvalidInput,

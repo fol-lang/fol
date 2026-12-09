@@ -277,11 +277,16 @@ pub enum CheckedType {
 pub struct TypeTable {
     types: Vec<CheckedType>,
     canonical_ids: BTreeMap<CheckedType, CheckedTypeId>,
+    has_channel_or_eventual: bool,
 }
 
 impl TypeTable {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    pub fn has_channel_or_eventual(&self) -> bool {
+        self.has_channel_or_eventual
     }
 
     pub fn len(&self) -> usize {
@@ -299,6 +304,15 @@ impl TypeTable {
     pub fn intern(&mut self, ty: CheckedType) -> CheckedTypeId {
         if let Some(id) = self.canonical_ids.get(&ty) {
             return *id;
+        }
+        if matches!(
+            ty,
+            CheckedType::Channel { .. }
+                | CheckedType::ChannelSender { .. }
+                | CheckedType::ChannelReceiver { .. }
+                | CheckedType::Eventual { .. }
+        ) {
+            self.has_channel_or_eventual = true;
         }
 
         let id = CheckedTypeId(self.types.len());

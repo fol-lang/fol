@@ -2141,6 +2141,11 @@ pub(crate) fn try_render_structured_routine(
     }
 
     let last_use_moves = compute_last_use_moves(workspace, routine, type_table, &cfg, &inline_defs);
+    let single_block_locals: BTreeSet<LoweredLocalId> = touched
+        .iter()
+        .filter(|(_, blocks)| blocks.len() == 1)
+        .map(|(local_id, _)| *local_id)
+        .collect();
 
     let mut out = String::new();
     let ctx = EmitCtx {
@@ -2153,6 +2158,7 @@ pub(crate) fn try_render_structured_routine(
         arm_local_bindings: &arm_local_bindings,
         scope_decls: &scope_decls,
         last_use_moves: &last_use_moves,
+        single_block_locals: &single_block_locals,
         skip_instrs: &skip_instrs,
         option_if_lets: &option_if_lets,
         unwrap_overrides: &unwrap_overrides,
@@ -2176,6 +2182,7 @@ struct EmitCtx<'a> {
     arm_local_bindings: &'a BTreeSet<LoweredLocalId>,
     scope_decls: &'a BTreeMap<usize, Vec<LoweredLocalId>>,
     last_use_moves: &'a BTreeMap<LoweredInstrId, BTreeMap<LoweredLocalId, LastUseMoveKind>>,
+    single_block_locals: &'a BTreeSet<LoweredLocalId>,
     skip_instrs: &'a BTreeSet<LoweredInstrId>,
     option_if_lets: &'a BTreeMap<(usize, usize), OptionIfLet>,
     unwrap_overrides: &'a BTreeMap<LoweredInstrId, (String, bool)>,
@@ -2186,6 +2193,73 @@ struct EmitCtx<'a> {
 }
 
 impl<'a> EmitCtx<'a> {
+    fn is_definitely_initialized_in_scope(
+        &self,
+        scope: &Scope,
+        local_id: LoweredLocalId,
+        local: &fol_lower::LoweredLocal,
+    ) -> bool {
+        if self.execution == TargetExecution::Freestanding
+            || self.routine.mutex_params.contains(&local_id)
+        {
+            return false;
+        }
+        let Some(type_id) = local.type_id else {
+            return false;
+        };
+        if matches!(
+            self.type_table.get(type_id),
+            Some(LoweredType::Borrowed { .. })
+        ) {
+            return false;
+        }
+        if crate::types::type_is_copy(Some(self.workspace), self.type_table, type_id) {
+            return false;
+        }
+        let Some(Stmt::BlockInstrs { block }) = scope.stmts.first() else {
+            return false;
+        };
+        let Some(blk) = self.routine.blocks.get(*block) else {
+            return false;
+        };
+        let mut reads = Vec::new();
+        let mut writes = Vec::new();
+        for &instr_id in &blk.instructions {
+            if self.skip_instrs.contains(&instr_id) {
+                continue;
+            }
+            let Some(instr) = self.routine.instructions.get(instr_id) else {
+                continue;
+            };
+            if self.unwrap_overrides.contains_key(&instr_id) {
+                if instr.result == Some(local_id) {
+                    return true;
+                }
+                continue;
+            }
+            reads.clear();
+            writes.clear();
+            collect_instr_operands(instr, &mut reads, &mut writes);
+            if reads.contains(&local_id) {
+                return false;
+            }
+            let full_assign = (instr.result == Some(local_id) && instr_supports_inline_let(instr))
+                || (self.store_collapses.get(&instr_id) == Some(&local_id)
+                    && instr_supports_inline_let(instr))
+                || matches!(
+                    instr.kind,
+                    LoweredInstrKind::StoreLocal { local: target, .. } if target == local_id
+                );
+            if full_assign {
+                return true;
+            }
+            if writes.contains(&local_id) {
+                return false;
+            }
+        }
+        false
+    }
+
     fn emit_scope(&self, scope: &Scope, indent: usize, out: &mut String) -> BackendResult<()> {
         let pad = "    ".repeat(indent);
         if let Some(locals) = self.scope_decls.get(&scope.id) {
@@ -2196,7 +2270,8 @@ impl<'a> EmitCtx<'a> {
                         format!("lowered local {:?} is missing", local_id),
                     )
                 })?;
-                let decl = crate::signatures::render_local_declaration_with_indent(
+                let defer_init = self.is_definitely_initialized_in_scope(scope, local_id, local);
+                let decl = crate::signatures::render_local_declaration_with_indent_opt_init(
                     self.workspace,
                     self.package_identity,
                     self.routine,
@@ -2205,6 +2280,7 @@ impl<'a> EmitCtx<'a> {
                     self.type_table,
                     self.execution,
                     &pad,
+                    defer_init,
                 )?;
                 out.push_str(&decl);
                 out.push('\n');
@@ -2532,11 +2608,22 @@ impl<'a> EmitCtx<'a> {
 
         let (entry_type_path, variant_layouts) =
             resolve_entry_switch_info(Some(self.workspace), self.type_table, scrutinee_type)?;
-        let scrut_expr = match self.type_table.get(scrutinee_type) {
-            Some(LoweredType::Borrowed { .. } | LoweredType::Owned { .. }) => {
-                format!("&*{scrutinee_name}")
+        let move_scrutinee = self.single_block_locals.contains(&scrutinee)
+            && !self.routine.params.contains(&scrutinee)
+            && !self.routine.mutex_params.contains(&scrutinee)
+            && !matches!(
+                self.type_table.get(scrutinee_type),
+                Some(LoweredType::Borrowed { .. } | LoweredType::Owned { .. })
+            );
+        let scrut_expr = if move_scrutinee {
+            scrutinee_name.clone()
+        } else {
+            match self.type_table.get(scrutinee_type) {
+                Some(LoweredType::Borrowed { .. } | LoweredType::Owned { .. }) => {
+                    format!("&*{scrutinee_name}")
+                }
+                _ => format!("&{scrutinee_name}"),
             }
-            _ => format!("&{scrutinee_name}"),
         };
         out.push_str(&format!("{pad}match {scrut_expr} {{\n"));
         for (case, _, arm_scope) in cases {
@@ -2568,7 +2655,9 @@ impl<'a> EmitCtx<'a> {
                             .get(*binding_local)
                             .and_then(|l| l.name.as_deref()),
                     );
-                    let transfer = if is_copy_payload_type(
+                    let transfer = if move_scrutinee {
+                        "__fol_payload"
+                    } else if is_copy_payload_type(
                         Some(self.workspace),
                         self.type_table,
                         payload_ty,
@@ -2613,6 +2702,11 @@ impl<'a> EmitCtx<'a> {
                             .get(*binding_local)
                             .and_then(|l| l.name.as_deref()),
                     );
+                    let transfer = if move_scrutinee {
+                        "__fol_payload"
+                    } else {
+                        "__fol_payload.clone()"
+                    };
                     let assign = if self.arm_local_bindings.contains(binding_local) {
                         let ty = render_local_type_for_inline(
                             self.workspace,
@@ -2621,9 +2715,9 @@ impl<'a> EmitCtx<'a> {
                             self.type_table,
                             self.execution,
                         )?;
-                        format!("let mut {binding_name}: {ty} = __fol_payload.clone();")
+                        format!("let mut {binding_name}: {ty} = {transfer};")
                     } else {
-                        format!("{binding_name} = __fol_payload.clone();")
+                        format!("{binding_name} = {transfer};")
                     };
                     out.push_str(&format!(
                         "{arm_pad}{entry_type_path}::{rust_variant}(__fol_payload) => {{\n\

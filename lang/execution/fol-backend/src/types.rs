@@ -520,20 +520,21 @@ pub fn type_is_copy(
     type_table: &LoweredTypeTable,
     type_id: LoweredTypeId,
 ) -> bool {
-    type_is_copy_inner(
-        workspace,
-        type_table,
-        type_id,
-        &mut std::collections::BTreeSet::new(),
-    )
+    let mut visited = std::collections::HashSet::new();
+    let mut memo = std::collections::HashMap::new();
+    type_is_copy_inner(workspace, type_table, type_id, &mut visited, &mut memo)
 }
 
 fn type_is_copy_inner(
     workspace: Option<&LoweredWorkspace>,
     type_table: &LoweredTypeTable,
     type_id: LoweredTypeId,
-    visiting: &mut std::collections::BTreeSet<LoweredTypeId>,
+    visiting: &mut std::collections::HashSet<LoweredTypeId>,
+    memo: &mut std::collections::HashMap<LoweredTypeId, bool>,
 ) -> bool {
+    if let Some(&cached) = memo.get(&type_id) {
+        return cached;
+    }
     if !visiting.insert(type_id) {
         return false;
     }
@@ -548,27 +549,26 @@ fn type_is_copy_inner(
         Some(LoweredType::Pointer { raw: true, .. }) => true,
         Some(LoweredType::Borrowed { mutable: false, .. }) => true,
         Some(LoweredType::Optional { inner }) => {
-            type_is_copy_inner(workspace, type_table, *inner, visiting)
+            type_is_copy_inner(workspace, type_table, *inner, visiting, memo)
         }
-        Some(LoweredType::Error { inner }) => {
-            inner.is_none_or(|inner| type_is_copy_inner(workspace, type_table, inner, visiting))
-        }
+        Some(LoweredType::Error { inner }) => inner
+            .is_none_or(|inner| type_is_copy_inner(workspace, type_table, inner, visiting, memo)),
         Some(LoweredType::Array {
             element_type,
             size: Some(_),
-        }) => type_is_copy_inner(workspace, type_table, *element_type, visiting),
+        }) => type_is_copy_inner(workspace, type_table, *element_type, visiting, memo),
         Some(LoweredType::Record {
             fields, finalized, ..
         }) => {
             !*finalized
                 && fields
                     .values()
-                    .all(|field| type_is_copy_inner(workspace, type_table, *field, visiting))
+                    .all(|field| type_is_copy_inner(workspace, type_table, *field, visiting, memo))
         }
         Some(LoweredType::Entry { variants }) => variants
             .values()
             .flatten()
-            .all(|payload| type_is_copy_inner(workspace, type_table, *payload, visiting)),
+            .all(|payload| type_is_copy_inner(workspace, type_table, *payload, visiting, memo)),
         Some(LoweredType::ForeignRecord { .. }) => workspace.is_some_and(|ws| {
             ws.packages().any(|pkg| {
                 pkg.type_decls.values().any(|decl| {
@@ -577,7 +577,7 @@ fn type_is_copy_inner(
                     }
                     match &decl.kind {
                         LoweredTypeDeclKind::Record { fields } => fields.iter().all(|field| {
-                            type_is_copy_inner(workspace, type_table, field.type_id, visiting)
+                            type_is_copy_inner(workspace, type_table, field.type_id, visiting, memo)
                         }),
                         _ => false,
                     }
@@ -595,22 +595,23 @@ fn type_is_copy_inner(
                 }
                 match &decl.kind {
                     LoweredTypeDeclKind::Alias { target_type } => {
-                        type_is_copy_inner(workspace, type_table, *target_type, visiting)
+                        type_is_copy_inner(workspace, type_table, *target_type, visiting, memo)
                     }
                     LoweredTypeDeclKind::Record { fields } => fields.iter().all(|field| {
-                        type_is_copy_inner(workspace, type_table, field.type_id, visiting)
+                        type_is_copy_inner(workspace, type_table, field.type_id, visiting, memo)
                     }),
                     LoweredTypeDeclKind::Entry { variants } => variants
                         .iter()
                         .filter_map(|variant| variant.payload_type)
                         .all(|payload| {
-                            type_is_copy_inner(workspace, type_table, payload, visiting)
+                            type_is_copy_inner(workspace, type_table, payload, visiting, memo)
                         }),
                 }
             }),
         _ => false,
     };
     visiting.remove(&type_id);
+    memo.insert(type_id, result);
     result
 }
 

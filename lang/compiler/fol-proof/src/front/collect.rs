@@ -136,8 +136,8 @@ pub fn collect(ws: &ResolvedWorkspace) -> ProofInput {
     let lawful = super::laws::lawful_names(ws);
     for pkg in packages {
         let program = &pkg.program;
-        let canon = canonical_names(ws, program);
         let syntax = program.syntax();
+        let mut canon: Option<CanonMap> = None;
         let mut decls = Vec::new();
         for unit in &syntax.source_units {
             if unit.kind != ParsedSourceUnitKind::Ordinary {
@@ -152,6 +152,7 @@ pub fn collect(ws: &ResolvedWorkspace) -> ProofInput {
             if !wants {
                 continue;
             }
+            let canon = canon.get_or_insert_with(|| canonical_names(ws, program));
             let text = match std::fs::read_to_string(&unit.path) {
                 Ok(t) => t,
                 Err(e) => {
@@ -171,7 +172,7 @@ pub fn collect(ws: &ResolvedWorkspace) -> ProofInput {
             };
             let src = SourceText::new(&unit.path, text);
             let ns = namespace_segments(&unit.namespace);
-            let mut conv = Converter::new(&src, &syntax.syntax_index, &canon);
+            let mut conv = Converter::new(&src, &syntax.syntax_index, canon);
             conv.namespace = ns.clone();
             for item in &unit.items {
                 let node = strip_comments(&item.node);

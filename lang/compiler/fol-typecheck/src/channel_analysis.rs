@@ -6,15 +6,15 @@ use std::collections::{BTreeMap, BTreeSet};
 type ParamKey = (SymbolId, usize);
 
 #[derive(Clone)]
-struct RoutineInfo {
+struct RoutineInfo<'a> {
     symbol: SymbolId,
     source_unit: SourceUnitId,
     scope: ScopeId,
     param_names: Vec<String>,
     param_symbols: Vec<SymbolId>,
     channel_params: BTreeMap<usize, CheckedTypeId>,
-    body: Vec<AstNode>,
-    inquiries: Vec<AstNode>,
+    body: &'a [AstNode],
+    inquiries: &'a [AstNode],
 }
 
 /// Refine every `chn[T]` routine parameter to the capability it actually
@@ -23,6 +23,9 @@ struct RoutineInfo {
 /// propagated through aliases and the named call graph before bodies are type
 /// checked, so spawn and imported-call checks cannot be bypassed by wrappers.
 pub(crate) fn refine_channel_parameters(typed: &mut TypedProgram) -> Result<(), TypecheckError> {
+    if !typed.type_table().has_channel_or_eventual() {
+        return Ok(());
+    }
     let resolved = typed.shared_resolved();
     let syntax = resolved.syntax();
     let mut routines = Vec::new();
@@ -56,7 +59,13 @@ pub(crate) fn refine_channel_parameters(typed: &mut TypedProgram) -> Result<(), 
 
     let mut receivers = BTreeSet::new();
     let mut dependencies = Vec::new();
+    if local_channel_keys.is_empty() {
+        return Ok(());
+    }
     for info in &routines {
+        if info.channel_params.is_empty() {
+            continue;
+        }
         analyze_routine(
             typed,
             &resolved,
@@ -121,6 +130,9 @@ pub(crate) fn refine_channel_parameters(typed: &mut TypedProgram) -> Result<(), 
 }
 
 pub(crate) fn validate_endpoint_lifecycles(typed: &TypedProgram) -> Result<(), TypecheckError> {
+    if !typed.type_table().has_channel_or_eventual() {
+        return Ok(());
+    }
     let resolved = typed.resolved();
     let syntax = resolved.syntax();
     let mut routines = Vec::new();
@@ -143,12 +155,12 @@ pub(crate) fn validate_endpoint_lifecycles(typed: &TypedProgram) -> Result<(), T
     Ok(())
 }
 
-fn collect_routines(
+fn collect_routines<'a>(
     typed: &TypedProgram,
     resolved: &ResolvedProgram,
     source_unit: SourceUnitId,
-    node: &AstNode,
-    routines: &mut Vec<RoutineInfo>,
+    node: &'a AstNode,
+    routines: &mut Vec<RoutineInfo<'a>>,
 ) -> Result<(), TypecheckError> {
     match strip_comments(node) {
         AstNode::FunDecl {
@@ -213,28 +225,28 @@ fn collect_routines(
                 param_names: params.iter().map(|param| param.name.clone()).collect(),
                 param_symbols,
                 channel_params,
-                body: body.clone(),
-                inquiries: inquiries.clone(),
+                body,
+                inquiries,
             });
             for child in body.iter().chain(inquiries) {
                 collect_nested_routines(typed, resolved, source_unit, child, routines)?;
             }
         }
         other => {
-            for child in other.children() {
-                collect_routines(typed, resolved, source_unit, child, routines)?;
-            }
+            other.for_each_child(&mut |child| {
+                let _ = collect_routines(typed, resolved, source_unit, child, routines);
+            });
         }
     }
     Ok(())
 }
 
-fn collect_nested_routines(
+fn collect_nested_routines<'a>(
     typed: &TypedProgram,
     resolved: &ResolvedProgram,
     source_unit: SourceUnitId,
-    node: &AstNode,
-    routines: &mut Vec<RoutineInfo>,
+    node: &'a AstNode,
+    routines: &mut Vec<RoutineInfo<'a>>,
 ) -> Result<(), TypecheckError> {
     let node = strip_comments(node);
     if matches!(node, AstNode::FunDecl { .. } | AstNode::ProDecl { .. }) {
@@ -246,8 +258,16 @@ fn collect_nested_routines(
     ) {
         return Ok(());
     }
-    for child in node.children() {
-        collect_nested_routines(typed, resolved, source_unit, child, routines)?;
+    let mut err = None;
+    node.for_each_child(&mut |child| {
+        if err.is_none() {
+            if let Err(e) = collect_nested_routines(typed, resolved, source_unit, child, routines) {
+                err = Some(e);
+            }
+        }
+    });
+    if let Some(e) = err {
+        return Err(e);
     }
     Ok(())
 }
@@ -256,8 +276,8 @@ fn collect_nested_routines(
 fn analyze_routine(
     typed: &TypedProgram,
     resolved: &ResolvedProgram,
-    info: &RoutineInfo,
-    routines: &[RoutineInfo],
+    info: &RoutineInfo<'_>,
+    routines: &[RoutineInfo<'_>],
     routine_by_symbol: &BTreeMap<SymbolId, usize>,
     local_channel_keys: &BTreeMap<ParamKey, ()>,
     receivers: &mut BTreeSet<ParamKey>,
@@ -276,7 +296,7 @@ fn analyze_routine(
 
     loop {
         let before = aliases.clone();
-        for node in info.body.iter().chain(&info.inquiries) {
+        for node in info.body.iter().chain(info.inquiries.iter()) {
             collect_aliases(resolved, info, node, &mut aliases);
         }
         if aliases == before {
@@ -285,7 +305,7 @@ fn analyze_routine(
     }
 
     let mut safe_identifiers = BTreeSet::new();
-    for node in info.body.iter().chain(&info.inquiries) {
+    for node in info.body.iter().chain(info.inquiries.iter()) {
         collect_safe_uses_and_calls(
             typed,
             resolved,
@@ -300,7 +320,7 @@ fn analyze_routine(
             &mut safe_identifiers,
         );
     }
-    for node in info.body.iter().chain(&info.inquiries) {
+    for node in info.body.iter().chain(info.inquiries.iter()) {
         collect_unsafe_uses(
             resolved,
             info.symbol,
@@ -702,7 +722,7 @@ fn validate_endpoint_lifecycle(
 
     loop {
         let before = aliases.clone();
-        for node in info.body.iter().chain(&info.inquiries) {
+        for node in info.body.iter().chain(info.inquiries.iter()) {
             collect_endpoint_aliases(resolved, info, node, &mut aliases);
         }
         if aliases == before {
@@ -711,7 +731,7 @@ fn validate_endpoint_lifecycle(
     }
 
     let mut consumed = BTreeMap::new();
-    for node in info.body.iter().chain(&info.inquiries) {
+    for node in info.body.iter().chain(info.inquiries.iter()) {
         validate_endpoint_node(typed, resolved, info, node, &aliases, &mut consumed)?;
     }
     Ok(())

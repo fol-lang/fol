@@ -443,12 +443,22 @@ fn copy_directory_tree_inner(
         // the live `target/` build tree is both wasteful and racy: cargo can
         // rewrite or delete object files mid-copy, surfacing spurious
         // "No such file" failures. Skip those non-source directories entirely.
+        let parent_is_fol = from.file_name().and_then(|n| n.to_str()) == Some(".fol");
         if file_type.is_dir()
             && name.to_str().is_some_and(|name| {
                 matches!(
                     name,
-                    "target" | ".tmp" | ".git" | ".jj" | ".hg" | ".svn" | "node_modules"
-                )
+                    "target"
+                        | ".tmp"
+                        | ".git"
+                        | ".jj"
+                        | ".hg"
+                        | ".svn"
+                        | "node_modules"
+                        | ".direnv"
+                        | ".cargo"
+                        | "result"
+                ) || (parent_is_fol && matches!(name, "build" | "cache"))
             })
         {
             continue;
@@ -461,7 +471,7 @@ fn copy_directory_tree_inner(
                 )
             })?;
             copy_directory_tree_inner(&source, &target, overlay_base)?;
-        } else if file_type.is_file() {
+        } else if file_type.is_file() && fs::hard_link(&source, &target).is_err() {
             fs::copy(&source, &target).map_err(|error| {
                 EditorError::new(
                     EditorErrorKind::Internal,

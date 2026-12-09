@@ -731,17 +731,62 @@ pub fn thread_id() -> crate::value::FolInt {
 /// The `Arc` is cloned OUT of the registry before the operation, so the map lock
 /// is never held across one. Consistent with the socket rule, and it keeps
 /// contention on the counter rather than on the registry.
-fn atomics() -> &'static Mutex<
-    std::collections::HashMap<crate::value::FolInt, Arc<std::sync::atomic::AtomicI64>>,
-> {
-    static ATOMICS: OnceLock<
-        Mutex<std::collections::HashMap<crate::value::FolInt, Arc<std::sync::atomic::AtomicI64>>>,
-    > = OnceLock::new();
-    ATOMICS.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+const ATOMIC_CHUNK_SHIFT: usize = 10;
+const ATOMIC_CHUNK_SIZE: usize = 1 << ATOMIC_CHUNK_SHIFT;
+const ATOMIC_MAX_CHUNKS: usize = 1024;
+const ATOMIC_SLAB_CAPACITY: usize = ATOMIC_CHUNK_SIZE * ATOMIC_MAX_CHUNKS;
+
+struct AtomicSlabEntry {
+    value: std::sync::atomic::AtomicI64,
+    ready: std::sync::atomic::AtomicBool,
 }
 
-fn atomic_slot(handle: crate::value::FolInt) -> Option<Arc<std::sync::atomic::AtomicI64>> {
-    atomics()
+type AtomicSlabChunk = Box<[AtomicSlabEntry]>;
+
+struct AtomicSlab {
+    chunks: Box<[OnceLock<AtomicSlabChunk>]>,
+    overflow:
+        Mutex<std::collections::HashMap<crate::value::FolInt, Arc<std::sync::atomic::AtomicI64>>>,
+}
+
+fn atomic_slab() -> &'static AtomicSlab {
+    static SLAB: OnceLock<AtomicSlab> = OnceLock::new();
+    SLAB.get_or_init(|| {
+        let mut chunks = Vec::with_capacity(ATOMIC_MAX_CHUNKS);
+        for _ in 0..ATOMIC_MAX_CHUNKS {
+            chunks.push(OnceLock::new());
+        }
+        AtomicSlab {
+            chunks: chunks.into_boxed_slice(),
+            overflow: Mutex::new(std::collections::HashMap::new()),
+        }
+    })
+}
+
+#[inline]
+fn atomic_slab_slot(handle: crate::value::FolInt) -> Option<&'static std::sync::atomic::AtomicI64> {
+    if handle <= 0 {
+        return None;
+    }
+    let idx = (handle - 1) as usize;
+    if idx >= ATOMIC_SLAB_CAPACITY {
+        return None;
+    }
+    let chunk = atomic_slab().chunks[idx >> ATOMIC_CHUNK_SHIFT].get()?;
+    let entry = &chunk[idx & (ATOMIC_CHUNK_SIZE - 1)];
+    if entry.ready.load(Ordering::Acquire) {
+        Some(&entry.value)
+    } else {
+        None
+    }
+}
+
+fn atomic_overflow_slot(handle: crate::value::FolInt) -> Option<Arc<std::sync::atomic::AtomicI64>> {
+    if handle <= 0 || ((handle - 1) as usize) < ATOMIC_SLAB_CAPACITY {
+        return None;
+    }
+    atomic_slab()
+        .overflow
         .lock()
         .unwrap_or_else(|error| error.into_inner())
         .get(&handle)
@@ -751,22 +796,49 @@ fn atomic_slot(handle: crate::value::FolInt) -> Option<Arc<std::sync::atomic::At
 pub fn atomic_new(initial: crate::value::FolInt) -> crate::value::FolInt {
     static NEXT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(1);
     let handle = NEXT.fetch_add(1, Ordering::Relaxed);
-    atomics()
-        .lock()
-        .unwrap_or_else(|error| error.into_inner())
-        .insert(handle, Arc::new(std::sync::atomic::AtomicI64::new(initial)));
+    let idx = (handle - 1) as usize;
+    let slab = atomic_slab();
+    if idx < ATOMIC_SLAB_CAPACITY {
+        let chunk = slab.chunks[idx >> ATOMIC_CHUNK_SHIFT].get_or_init(|| {
+            let mut entries = Vec::with_capacity(ATOMIC_CHUNK_SIZE);
+            for _ in 0..ATOMIC_CHUNK_SIZE {
+                entries.push(AtomicSlabEntry {
+                    value: std::sync::atomic::AtomicI64::new(0),
+                    ready: std::sync::atomic::AtomicBool::new(false),
+                });
+            }
+            entries.into_boxed_slice()
+        });
+        let entry = &chunk[idx & (ATOMIC_CHUNK_SIZE - 1)];
+        entry.value.store(initial, Ordering::Relaxed);
+        entry.ready.store(true, Ordering::Release);
+    } else {
+        slab.overflow
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+            .insert(handle, Arc::new(std::sync::atomic::AtomicI64::new(initial)));
+    }
     handle
 }
 
+#[inline]
 pub fn atomic_load(handle: crate::value::FolInt) -> crate::value::FolInt {
-    atomic_slot(handle).map_or(0, |slot| slot.load(Ordering::SeqCst))
+    if let Some(slot) = atomic_slab_slot(handle) {
+        return slot.load(Ordering::SeqCst);
+    }
+    atomic_overflow_slot(handle).map_or(0, |slot| slot.load(Ordering::SeqCst))
 }
 
+#[inline]
 pub fn atomic_store(
     handle: crate::value::FolInt,
     value: crate::value::FolInt,
 ) -> crate::value::FolInt {
-    match atomic_slot(handle) {
+    if let Some(slot) = atomic_slab_slot(handle) {
+        slot.store(value, Ordering::SeqCst);
+        return 0;
+    }
+    match atomic_overflow_slot(handle) {
         Some(slot) => {
             slot.store(value, Ordering::SeqCst);
             0
@@ -777,22 +849,33 @@ pub fn atomic_store(
 
 /// Adds and returns the value BEFORE the addition, so concurrent callers each
 /// get a distinct number — that is what makes it usable as a ticket dispenser.
+#[inline]
 pub fn atomic_add(
     handle: crate::value::FolInt,
     delta: crate::value::FolInt,
 ) -> crate::value::FolInt {
-    atomic_slot(handle).map_or(0, |slot| slot.fetch_add(delta, Ordering::SeqCst))
+    if let Some(slot) = atomic_slab_slot(handle) {
+        return slot.fetch_add(delta, Ordering::SeqCst);
+    }
+    atomic_overflow_slot(handle).map_or(0, |slot| slot.fetch_add(delta, Ordering::SeqCst))
 }
 
 /// Compare-and-swap. Returns the value that was actually there: equal to
 /// `expected` means the swap happened, anything else means it did not and tells
 /// the caller what to retry against.
+#[inline]
 pub fn atomic_cas(
     handle: crate::value::FolInt,
     expected: crate::value::FolInt,
     desired: crate::value::FolInt,
 ) -> crate::value::FolInt {
-    let Some(slot) = atomic_slot(handle) else {
+    if let Some(slot) = atomic_slab_slot(handle) {
+        return match slot.compare_exchange(expected, desired, Ordering::SeqCst, Ordering::SeqCst) {
+            Ok(previous) => previous,
+            Err(actual) => actual,
+        };
+    }
+    let Some(slot) = atomic_overflow_slot(handle) else {
         return -1;
     };
     match slot.compare_exchange(expected, desired, Ordering::SeqCst, Ordering::SeqCst) {
@@ -1268,6 +1351,7 @@ pub(crate) fn child_wait_detail(
         }
         guard.waiting = true;
     }
+    let mut delay_us: u64 = 50;
     loop {
         {
             let mut guard = slot.lock().unwrap_or_else(|error| error.into_inner());
@@ -1286,7 +1370,8 @@ pub(crate) fn child_wait_detail(
                 }
             }
         }
-        std::thread::sleep(std::time::Duration::from_millis(1));
+        std::thread::sleep(std::time::Duration::from_micros(delay_us));
+        delay_us = (delay_us * 2).min(1000);
     }
 }
 
@@ -2126,6 +2211,9 @@ pub fn str_normalize(text: FolStr, form: crate::value::FolInt) -> FolStr {
 pub fn str_is_normalized(text: FolStr, form: crate::value::FolInt) -> crate::value::FolBool {
     if !(0..=3).contains(&form) {
         return false;
+    }
+    if text.as_str().is_ascii() {
+        return true;
     }
     str_normalize(text.clone(), form).as_str() == text.as_str()
 }

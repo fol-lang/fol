@@ -120,8 +120,12 @@ fun[exp] values_of(K: ord + clone, V: clone)(source: map[K, V]): vec[V] = {
 // The value is `int` because the routine adds; the key stays generic.
 fun[exp] bump(K: ord + clone)(source: map[K, int], key: K, amount: int): map[K, int] = {
     var[mut] out: map[K, int] = [mov]source;
-    var current: int = get_or(out, [cln]key, 0);
-    out.insert([cln]key, current + amount);
+    var[mut] next_val: int = amount;
+    when(out.get([cln]key)) {
+        on(current) { next_val = current + amount; }
+        * { }
+    }
+    out.insert([cln]key, next_val);
     return out;
 };
 
@@ -130,7 +134,13 @@ fun[exp] tally(K: ord + clone)(items: vec[K]): map[K, int] = {
     var[mut] out: map[K, int] = {};
     var[mut] i: int = 0;
     loop (i < .len(items)) {
-        out = bump([mov]out, [cln]items[i], 1);
+        var key: K = [cln]items[i];
+        var[mut] next_val: int = 1;
+        when(out.get([cln]key)) {
+            on(current) { next_val = current + 1; }
+            * { }
+        }
+        out.insert(key, next_val);
         i = i + 1;
     };
     return out;
@@ -141,7 +151,10 @@ fun[exp] sum_values(K: ord + clone)(source: map[K, int]): int = {
     var names: vec[K] = source.keys();
     var[mut] i: int = 0;
     loop (i < .len(names)) {
-        total = total + get_or(source, [cln]names[i], 0);
+        when(source.get([cln]names[i])) {
+            on(v) { total = total + v; }
+            * { }
+        }
         i = i + 1;
     };
     return total;

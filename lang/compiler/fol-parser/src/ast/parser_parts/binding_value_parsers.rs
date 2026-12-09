@@ -52,9 +52,9 @@ impl AstParser {
         tokens: &fol_lexer::lexer::stage3::Elements,
     ) -> bool {
         let mut iter = tokens
-            .next_vec()
-            .into_iter()
-            .filter_map(Result::ok)
+            .next_slice()
+            .iter()
+            .filter_map(|t| t.as_ref().ok())
             .filter(|token| {
                 let key = token.key();
                 !Self::key_is_soft_ignorable(&key)
@@ -64,7 +64,7 @@ impl AstParser {
             Some(token) => token,
             None => return false,
         };
-        if !(Self::token_to_named_label(&first).is_some() || first.key().is_illegal()) {
+        if !(Self::token_to_named_label(first).is_some() || first.key().is_illegal()) {
             return false;
         }
 
