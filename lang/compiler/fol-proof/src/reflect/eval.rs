@@ -15,6 +15,7 @@ pub enum Value {
     Str(String),
     Unit,
     Record(Vec<Value>),
+    Entry(String, Option<Box<Value>>),
     List(Vec<Value>),
     Opt(Option<Box<Value>>),
 }
@@ -31,6 +32,8 @@ impl std::fmt::Display for Value {
                 let parts: Vec<String> = vs.iter().map(|v| v.to_string()).collect();
                 write!(f, "{{{}}}", parts.join(", "))
             }
+            Value::Entry(v, None) => write!(f, "{v}"),
+            Value::Entry(v, Some(p)) => write!(f, "{v}({p})"),
             Value::Opt(None) => write!(f, "nil"),
             Value::Opt(Some(v)) => write!(f, "{v}"),
         }
@@ -187,10 +190,23 @@ impl Engine {
         }
         if let Some(c) = self.k.store.const_name(f) {
             if let Some(info) = self.find(c).and_then(|i| i.as_constructor()) {
+                let is_struct = matches!(
+                    self.globals.info.get(&info.induct),
+                    Some(crate::engine::GlobalKind::Type {
+                        structure: true,
+                        ..
+                    })
+                );
                 let np = info.num_params as usize;
                 let mut vs = Vec::new();
                 for &a in &args[np.min(args.len())..] {
                     vs.push(self.read_value(a)?);
+                }
+                if !is_struct {
+                    let full = self.k.store.render_name(c);
+                    let variant = full.rsplit('.').next().unwrap_or(&full).to_string();
+                    let payload = vs.into_iter().next().map(Box::new);
+                    return Ok(Value::Entry(variant, payload));
                 }
                 return Ok(Value::Record(vs));
             }

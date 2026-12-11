@@ -38,12 +38,19 @@ pub fn model_constants() -> &'static [String] {
             "res.bind_err",
             "res.is_err",
             "List.get_opt",
+            "List.push",
+            "List.set_opt",
+            "List.pop_opt",
+            "List.take",
+            "List.insert_opt",
+            "List.remove_opt",
+            "List.swap_opt",
         ]
         .iter()
         .map(|s| s.to_string())
         .collect();
         for w in crate::widths::all() {
-            for m in ["chk", "nz", "nov", "min", "max", "fit"] {
+            for m in ["chk", "nz", "nov", "min", "max", "fit", "sat_int"] {
                 out.push(w.name(m));
             }
         }
@@ -73,6 +80,15 @@ struct Active {
     mark: usize,
 }
 
+/// Self-recursion state for a reflected `fun[dec = m]`.
+struct SelfRec {
+    params: Vec<ExprId>,
+    param_tys: Vec<ExprId>,
+    rec: ExprId,
+    measure: ExprId,
+    mark: usize,
+}
+
 struct Tx<'a> {
     e: &'a mut Engine,
     ws: &'a LoweredWorkspace,
@@ -90,34 +106,99 @@ struct Tx<'a> {
     /// Joins in scope: the bound local and the locals passed to it.
     joins: BTreeMap<LoweredBlockId, (ExprId, Vec<LoweredLocalId>)>,
     join_names: BTreeSet<NameId>,
+    /// Active local borrows: borrow local -> (owner local, place path, mutable).
+    borrows: BTreeMap<LoweredLocalId, (LoweredLocalId, Vec<fol_lower::LoweredPlaceProj>, bool)>,
+    /// Routine parameters with `[bor, mut]T`, packed alongside the return value.
+    mut_borrow_params: Vec<(usize, LoweredLocalId, ExprId)>,
+    /// Well-founded self-recursion context when reflecting `fun[dec = m]`.
+    self_rec: Option<SelfRec>,
 }
 
 /// `String.utf8_len`: the UTF-8 byte length of a string, `.len` on `str`.
 const UTF8_LEN: &str = "String.utf8_len";
 
+fn collect_type_generics(
+    table: &fol_lower::LoweredTypeTable,
+    t: LoweredTypeId,
+    seen: &mut BTreeSet<LoweredTypeId>,
+    out: &mut Vec<String>,
+) {
+    if !seen.insert(t) {
+        return;
+    }
+    let Some(ty) = table.get(t).cloned() else {
+        return;
+    };
+    match ty {
+        LoweredType::GenericParameter { name } => {
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+        LoweredType::Optional { inner }
+        | LoweredType::Owned { inner }
+        | LoweredType::Borrowed { inner, .. } => collect_type_generics(table, inner, seen, out),
+        LoweredType::Vector { element_type }
+        | LoweredType::Sequence { element_type }
+        | LoweredType::Array { element_type, .. } => {
+            collect_type_generics(table, element_type, seen, out)
+        }
+        LoweredType::Error { inner: Some(i) } => {
+            collect_type_generics(table, i, seen, out);
+        }
+        LoweredType::Record { fields, .. } => {
+            for &f in fields.values() {
+                collect_type_generics(table, f, seen, out);
+            }
+        }
+        LoweredType::Entry { variants } => {
+            for pt in variants.values().flatten() {
+                collect_type_generics(table, *pt, seen, out);
+            }
+        }
+        LoweredType::Routine(r) => {
+            for p in r.params {
+                collect_type_generics(table, p, seen, out);
+            }
+            if let Some(rt) = r.return_type {
+                collect_type_generics(table, rt, seen, out);
+            }
+            if let Some(et) = r.error_type {
+                collect_type_generics(table, et, seen, out);
+            }
+        }
+        _ => {}
+    }
+}
+
 /// The generic parameters a routine is reflected over: those of its generic
-/// receiver `Box[T]`, or of the generic type a default body is supplied for.
+/// receiver `Box[T]`, of the generic type a default body is supplied for, or
+/// of a free generic routine's signature.
 fn routine_generics(
     ws: &LoweredWorkspace,
     routine: &LoweredRoutine,
     supplied_for: Option<LoweredTypeId>,
     path: &str,
 ) -> R<Vec<String>> {
-    let Some(receiver) = supplied_for.or(routine.receiver_type) else {
-        return Ok(Vec::new());
-    };
-    if super::generic_record(ws, receiver).is_none()
-        || !super::types::has_generic(ws.type_table(), receiver)
-    {
-        return Ok(Vec::new());
+    if let Some(receiver) = supplied_for.or(routine.receiver_type) {
+        if super::generic_record(ws, receiver).is_some()
+            && super::types::has_generic(ws.type_table(), receiver)
+        {
+            return super::types::instance_generics(ws, receiver).ok_or_else(|| {
+                ReflectError::new(
+                    path,
+                    "generic receiver",
+                    "a generic receiver is reflectable when its type arguments are its generic parameters",
+                )
+            });
+        }
     }
-    super::types::instance_generics(ws, receiver).ok_or_else(|| {
-        ReflectError::new(
-            path,
-            "generic receiver",
-            "a generic receiver is reflectable when its type arguments are its generic parameters",
-        )
-    })
+    let mut out = Vec::new();
+    let mut seen = BTreeSet::new();
+    if let Some(sig) = routine.signature {
+        collect_type_generics(ws.type_table(), sig, &mut seen, &mut out);
+    }
+    Ok(out)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -201,7 +282,7 @@ fn translate_over(
             format!("`{path}` is already declared"),
         ));
     }
-    let r_ty = match sig.return_type {
+    let base_r_ty = match sig.return_type {
         Some(t) => kernel_type(e, ws, st, path, t)?,
         None => named(e, "unt"),
     };
@@ -209,6 +290,28 @@ fn translate_over(
         Some(t) => kernel_type(e, ws, st, path, t)?,
         None => named(e, "nvr"),
     };
+    let mut mut_borrow_params = Vec::new();
+    let mut r_ty = base_r_ty;
+    for (idx, &p) in routine.params.iter().enumerate() {
+        let lt = routine
+            .locals
+            .get(p)
+            .and_then(|x| x.type_id)
+            .ok_or_else(|| ReflectError::new(path, "local", "a local has no lowered type"))?;
+        if matches!(
+            ws.type_table().get(lt),
+            Some(LoweredType::Borrowed { mutable: true, .. })
+        ) {
+            let pty = kernel_type(e, ws, st, path, lt)?;
+            let prod = {
+                let n = e.k.store.name("Prod");
+                let z = e.k.store.level_zero();
+                e.k.store.mk_const(n, &[z, z])
+            };
+            r_ty = e.app(prod, &[r_ty, pty]);
+            mut_borrow_params.push((idx, p, pty));
+        }
+    }
     let mut tx = Tx {
         e,
         ws,
@@ -225,10 +328,15 @@ fn translate_over(
         loops: Vec::new(),
         joins: BTreeMap::new(),
         join_names: BTreeSet::new(),
+        borrows: BTreeMap::new(),
+        mut_borrow_params,
+        self_rec: None,
     };
     let mut env = Env::new();
     let mut params = Vec::new();
     let mut fvars = Vec::new();
+    let mut val_fvars = Vec::new();
+    let mut val_tys = Vec::new();
     for (name, &x) in generics.iter().zip(vars) {
         tx.ctx.push(CtxEntry {
             fvar: x,
@@ -246,6 +354,8 @@ fn translate_over(
             kind: LocalKind::Param,
         });
         fvars.push(x);
+        val_fvars.push(x);
+        val_tys.push(ty);
         params.push(("self".to_string(), t));
     }
     for (i, &p) in routine.params.iter().enumerate() {
@@ -260,7 +370,142 @@ fn translate_over(
         });
         env.insert(p, x);
         fvars.push(x);
+        val_fvars.push(x);
+        val_tys.push(ty);
         params.push((name, lt));
+    }
+    let is_self_rec = routine.instructions.iter().any(
+        |ins| matches!(ins.kind, LoweredInstrKind::Call { callee, .. } if callee == routine.id),
+    );
+    if is_self_rec {
+        if let Some(measure_term) = opts.fn_measures.get(path).cloned() {
+            let m_body = tx.elab_measure(&measure_term, &env)?;
+            let sty = tx.tuple_ty(&val_tys);
+            let y = tx.e.mk_local("y", sty, BinderInfo::Default);
+            let n = val_fvars.len();
+            let ycomps: Vec<ExprId> = (0..n).map(|k| tx.component(y, k, n)).collect();
+            let m_y = tx.subst(m_body, &val_fvars, &ycomps);
+            let lt_rel = tx.capp("Nat.lt", &[m_y, m_body]);
+            let out_ty = tx.out_ty();
+            let arrow = {
+                let anon = tx.e.k.store.anonymous();
+                tx.e.k
+                    .store
+                    .mk_pi(anon, BinderInfo::Default, lt_rel, out_ty)
+            };
+            let rec_ty = tx.e.k.store.mk_pi_fvars(&[y], arrow);
+            let rec = tx.e.mk_local("rec", rec_ty, BinderInfo::Default);
+            let mark = tx.ctx.len();
+            tx.push(rec, "rec", LocalKind::Hidden);
+            tx.self_rec = Some(SelfRec {
+                params: val_fvars.clone(),
+                param_tys: val_tys.clone(),
+                rec,
+                measure: m_body,
+                mark,
+            });
+            let body = tx.run(routine.entry_block, 0, &mut env, 0)?;
+            let sr = tx.self_rec.take().unwrap();
+            let s = tx.e.mk_local("s", sty, BinderInfo::Default);
+            let scomps: Vec<ExprId> = (0..n).map(|k| tx.component(s, k, n)).collect();
+            let m_s = tx.subst(sr.measure, &val_fvars, &scomps);
+            let m_y2 = tx.subst(m_y, &val_fvars, &scomps);
+            let lt2 = tx.capp("Nat.lt", &[m_y2, m_s]);
+            let arrow2 = {
+                let anon = tx.e.k.store.anonymous();
+                tx.e.k.store.mk_pi(anon, BinderInfo::Default, lt2, out_ty)
+            };
+            let rec2_ty = tx.e.k.store.mk_pi_fvars(&[y], arrow2);
+            let rec2 = tx.e.mk_local("rec", rec2_ty, BinderInfo::Default);
+            let fbody = tx.subst(body, &val_fvars, &scomps);
+            let fbody = tx.e.replace_local_with(fbody, sr.rec, rec2);
+            let ff = tx.e.k.store.mk_lambda_fvars(&[s, rec2], fbody);
+            let x = tx.e.mk_local("x", sty, BinderInfo::Default);
+            let xcomps: Vec<ExprId> = (0..n).map(|k| tx.component(x, k, n)).collect();
+            let m_x = tx.subst(sr.measure, &val_fvars, &xcomps);
+            let m_fn = tx.e.k.store.mk_lambda_fvars(&[x], m_x);
+            let a = tx.e.mk_local("a", sty, BinderInfo::Default);
+            let bb = tx.e.mk_local("b", sty, BinderInfo::Default);
+            let ma = tx.app(m_fn, &[a]);
+            let mb = tx.app(m_fn, &[bb]);
+            let ma = tx.e.head_beta(ma);
+            let mb = tx.e.head_beta(mb);
+            let rel_body = tx.capp("Nat.lt", &[ma, mb]);
+            let rel = tx.e.k.store.mk_lambda_fvars(&[a, bb], rel_body);
+            let w = tx.e.mk_local("_", sty, BinderInfo::Default);
+            let motive = tx.e.k.store.mk_lambda_fvars(&[w], out_ty);
+            let st0 = tx.tuple(&val_fvars, &val_tys);
+            let wf = {
+                let c = tx.cl("wf.measure_wf", &[0]);
+                tx.app(c, &[sty, m_fn, st0])
+            };
+            let fix = tx.cl("acc_fix", &[1, 1]);
+            let value_body = tx.app(fix, &[sty, rel, motive, ff, st0, wf]);
+            let ty = tx.e.k.store.mk_pi_fvars(&fvars, out_ty);
+            let value = tx.e.k.store.mk_lambda_fvars(&fvars, value_body);
+            tx.define(kname, ty, value)?;
+            let lconst = tx.e.cnst(kname, &[]);
+            let yr = tx.e.mk_local("y", sty, BinderInfo::Default);
+            let yrc: Vec<ExprId> = (0..n).map(|k| tx.component(yr, k, n)).collect();
+            let m_yr = tx.subst(sr.measure, &val_fvars, &yrc);
+            let hr_ty = tx.capp("Nat.lt", &[m_yr, sr.measure]);
+            let hr = tx.e.mk_local("h", hr_ty, BinderInfo::Default);
+            let mut rargs: Vec<ExprId> = vars.to_vec();
+            rargs.extend(yrc);
+            let rcall = tx.app(lconst, &rargs);
+            let rlam = tx.e.k.store.mk_lambda_fvars(&[yr, hr], rcall);
+            let eq_rhs = tx.e.replace_local_with(body, sr.rec, rlam);
+            let eq_rhs = tx.simp(eq_rhs);
+            let lhs = tx.app(lconst, &fvars);
+            let inv_y = tx.e.mk_local("y", sty, BinderInfo::Default);
+            let inv_rel = tx.app(rel, &[inv_y, st0]);
+            let inv_h = tx.e.mk_local("h", inv_rel, BinderInfo::Default);
+            let inv = {
+                let c = tx.cl("Acc.inv", &[1]);
+                tx.app(c, &[sty, rel, st0, inv_y, wf, inv_h])
+            };
+            let rec_inv = tx.app(fix, &[sty, rel, motive, ff, inv_y, inv]);
+            let rec_lam = tx.e.k.store.mk_lambda_fvars(&[inv_y, inv_h], rec_inv);
+            let mid = tx.app(ff, &[st0, rec_lam]);
+            let unfold = {
+                let c = tx.cl("acc_fix_eq", &[1, 1]);
+                tx.app(c, &[sty, rel, motive, ff, st0, wf])
+            };
+            let refl = {
+                let c = tx.cl("Eq.refl", &[1]);
+                tx.app(c, &[out_ty, mid])
+            };
+            let proof = {
+                let c = tx.cl("Eq.trans", &[1]);
+                tx.app(c, &[out_ty, lhs, mid, eq_rhs, unfold, refl])
+            };
+            tx.equation_by(kname, "eq_unfold", &fvars, out_ty, lhs, eq_rhs, proof)?;
+            let eqn = tx.e.k.store.name_append(kname, "eq_unfold");
+            tx.e.globals.info.insert(
+                kname,
+                GlobalKind::Fun {
+                    eqns: vec![eqn],
+                    recursive: true,
+                },
+            );
+            return Ok(ReflectedFn {
+                fol_name: path.to_string(),
+                kernel: kname,
+                routine: routine.id,
+                params,
+                ret: sig.return_type,
+                error: sig.error_type,
+                loops: std::mem::take(&mut tx.loops),
+                supplied_for,
+                type_params: generics.to_vec(),
+                instance_of: None,
+                mut_borrow_params: tx
+                    .mut_borrow_params
+                    .iter()
+                    .map(|(idx, _, _)| *idx)
+                    .collect(),
+            });
+        }
     }
     let body = tx.run(routine.entry_block, 0, &mut env, 0)?;
     let out_ty = tx.out_ty();
@@ -291,6 +536,11 @@ fn translate_over(
         supplied_for,
         type_params: generics.to_vec(),
         instance_of: None,
+        mut_borrow_params: tx
+            .mut_borrow_params
+            .iter()
+            .map(|(idx, _, _)| *idx)
+            .collect(),
     })
 }
 
@@ -356,8 +606,34 @@ impl Tx<'_> {
         kernel_type(self.e, self.ws, self.st, &self.path, t)
     }
 
+    /// Peels `[own]`, `[bor]`, and named alias wrappers.
+    fn peel_shell(&self, mut t: LoweredTypeId) -> LoweredTypeId {
+        for _ in 0..8 {
+            match self.ws.type_table().get(t) {
+                Some(LoweredType::Owned { inner }) | Some(LoweredType::Borrowed { inner, .. }) => {
+                    t = *inner
+                }
+                Some(LoweredType::Named {
+                    package, symbol, ..
+                }) => {
+                    match self
+                        .ws
+                        .package(package)
+                        .and_then(|p| p.type_decls.get(symbol))
+                    {
+                        Some(d) => t = d.runtime_type,
+                        None => break,
+                    }
+                }
+                _ => break,
+            }
+        }
+        t
+    }
+
     /// The width of an integer type.
     fn width_of(&self, t: LoweredTypeId) -> Option<Width> {
+        let t = self.peel_shell(t);
         match self.ws.type_table().get(t) {
             Some(LoweredType::Builtin(fol_lower::LoweredBuiltinType::Int(w))) => {
                 Some(crate::widths::width_for(*w, self.e.pointer_width))
@@ -375,6 +651,7 @@ impl Tx<'_> {
 
     /// `Char` or `String` when `t` is `chr` or `str`: values compared with `==` only.
     fn eq_only(&self, t: LoweredTypeId) -> Option<&'static str> {
+        let t = self.peel_shell(t);
         match self.ws.type_table().get(t) {
             Some(LoweredType::Builtin(fol_lower::LoweredBuiltinType::Char(_))) => Some("Char"),
             Some(LoweredType::Builtin(fol_lower::LoweredBuiltinType::Str)) => Some("String"),
@@ -488,6 +765,7 @@ impl Tx<'_> {
     }
 
     fn is_bool(&self, t: LoweredTypeId) -> bool {
+        let t = self.peel_shell(t);
         matches!(
             self.ws.type_table().get(t),
             Some(LoweredType::Builtin(fol_lower::LoweredBuiltinType::Bool))
@@ -950,6 +1228,65 @@ impl Tx<'_> {
                             let rw = self.result_width(result)?;
                             return self.chk(&rw, v, result, b, i, env, depth);
                         }
+                        ("wrapping_add" | "wrapping_sub" | "wrapping_mul", [a, c], Some(w)) => {
+                            let (va, vc) = (self.val(&w, *a), self.val(&w, *c));
+                            let f = match name {
+                                "wrapping_add" => "Int.add",
+                                "wrapping_sub" => "Int.sub",
+                                _ => "Int.mul",
+                            };
+                            let raw = self.capp(f, &[va, vc]);
+                            let wrapped = self.capp(&w.name("wrap_int"), &[raw]);
+                            let rw = self.result_width(result)?;
+                            return self.chk(&rw, wrapped, result, b, i, env, depth);
+                        }
+                        (
+                            "saturating_add" | "saturating_sub" | "saturating_mul",
+                            [a, c],
+                            Some(w),
+                        ) => {
+                            let (va, vc) = (self.val(&w, *a), self.val(&w, *c));
+                            let f = match name {
+                                "saturating_add" => "Int.add",
+                                "saturating_sub" => "Int.sub",
+                                _ => "Int.mul",
+                            };
+                            let raw = self.capp(f, &[va, vc]);
+                            let sat = self.capp(&w.name("sat_int"), &[raw]);
+                            let rw = self.result_width(result)?;
+                            return self.chk(&rw, sat, result, b, i, env, depth);
+                        }
+                        ("checked_add" | "checked_sub" | "checked_mul", [a, c], Some(w)) => {
+                            let (va, vc) = (self.val(&w, *a), self.val(&w, *c));
+                            let f = match name {
+                                "checked_add" => "Int.add",
+                                "checked_sub" => "Int.sub",
+                                _ => "Int.mul",
+                            };
+                            let v = self.capp(f, &[va, vc]);
+                            let rw = self.result_width(result)?;
+                            return self.chk(&rw, v, result, b, i, env, depth);
+                        }
+                        ("checked_div", [a, c], Some(w)) => {
+                            return self.divmod(&w, false, *a, *c, result, b, i, env, depth);
+                        }
+                        ("bit_and" | "bit_or" | "bit_xor", [a, c], Some(w)) => {
+                            let v = self.capp(&w.name(&format!("{name}_int")), &[*a, *c]);
+                            let rw = self.result_width(result)?;
+                            return self.chk(&rw, v, result, b, i, env, depth);
+                        }
+                        ("bit_not", [a], Some(w)) => {
+                            let v = self.capp(&w.name("bit_not_int"), &[*a]);
+                            let rw = self.result_width(result)?;
+                            return self.chk(&rw, v, result, b, i, env, depth);
+                        }
+                        ("shl" | "shr" | "ushr", [a, s], Some(w)) => {
+                            let sw = widths
+                                .as_ref()
+                                .and_then(|ws| ws.get(1).copied())
+                                .unwrap_or(w);
+                            return self.shift(&w, &sw, name, *a, *s, result, b, i, env, depth);
+                        }
                         ("assert", [c, ..], _) => {
                             let c = *c;
                             return self.assert(c, b, i, env, depth);
@@ -976,6 +1313,7 @@ impl Tx<'_> {
                     return self.call(
                         *callee,
                         receiver,
+                        args,
                         &vals,
                         error_type.is_some(),
                         result,
@@ -1018,6 +1356,36 @@ impl Tx<'_> {
                     let c = self.e.cnst(model.ctor, &[]);
                     let c = self.app(c, &model.params);
                     Some(self.app(c, &vals))
+                }
+                K::ConstructEntry {
+                    type_id,
+                    variant,
+                    payload,
+                } => {
+                    self.kty(*type_id)?;
+                    let model = self
+                        .st
+                        .entries
+                        .get(type_id)
+                        .cloned()
+                        .ok_or_else(|| self.err("entry", "the entry type has no model"))?;
+                    let (_, ctor, _) = model
+                        .variants
+                        .iter()
+                        .find(|(v, _, _)| v == variant)
+                        .cloned()
+                        .ok_or_else(|| {
+                            self.err("entry literal", format!("unknown variant `{variant}`"))
+                        })?;
+                    let c = self.e.cnst(ctor, &[]);
+                    let c = self.app(c, &model.params);
+                    match payload {
+                        Some(p) => {
+                            let pv = self.get(env, *p)?;
+                            Some(self.app(c, &[pv]))
+                        }
+                        None => Some(c),
+                    }
                 }
                 K::FieldAccess { base, field } => {
                     let bt = self.local_type(*base)?;
@@ -1094,6 +1462,69 @@ impl Tx<'_> {
                     let vi = self.val(&w, ix);
                     return self.index(l, vi, result, b, i, env, depth);
                 }
+                K::ConstructOwned { value, .. }
+                | K::ConsumeOwned { value }
+                | K::ReadBorrow { borrow: value } => Some(self.get(env, *value)?),
+                K::ConstructBorrow {
+                    owner,
+                    path,
+                    mutable,
+                    ..
+                } => {
+                    if let Some(r) = result {
+                        self.borrows.insert(r, (*owner, path.clone(), *mutable));
+                    }
+                    return self.read_place_cps(*owner, path, result, b, i, env, depth);
+                }
+                K::GiveBackBorrow { borrow } => {
+                    if let Some((owner, path, true)) = self.borrows.get(borrow).cloned() {
+                        let cur = self.get(env, *borrow)?;
+                        return self.update_place_cps(owner, &path, cur, b, i, env, depth);
+                    }
+                    None
+                }
+                K::ConstructError { value, .. } => Some(match value {
+                    Some(v) => self.get(env, *v)?,
+                    None => self.c("unt.mk"),
+                }),
+                K::ReadPlace { base, path } => {
+                    return self.read_place_cps(*base, path, result, b, i, env, depth);
+                }
+                K::LengthOfPlace { base, path } => {
+                    let rw = self.result_width(result)?;
+                    return self.length_of_place_cps(*base, path, rw, result, b, i, env, depth);
+                }
+                K::StoreField {
+                    base,
+                    path,
+                    field,
+                    value,
+                } => {
+                    let mut full = path.clone();
+                    full.push(fol_lower::LoweredPlaceProj::Field(field.clone()));
+                    let val = self.get(env, *value)?;
+                    return self.update_place_cps(*base, &full, val, b, i, env, depth);
+                }
+                K::StoreIndex {
+                    base,
+                    path,
+                    index,
+                    value,
+                } => {
+                    let mut full = path.clone();
+                    full.push(fol_lower::LoweredPlaceProj::Index(*index));
+                    let val = self.get(env, *value)?;
+                    return self.update_place_cps(*base, &full, val, b, i, env, depth);
+                }
+                K::ContainerMutate {
+                    base,
+                    path,
+                    op,
+                    args,
+                } => {
+                    return self
+                        .container_mutate_cps(*base, path, *op, args, result, b, i, env, depth);
+                }
                 other => {
                     return Err(self.err(
                         kind_name(other),
@@ -1131,26 +1562,10 @@ impl Tx<'_> {
     }
 
     fn record_of(&mut self, t: LoweredTypeId) -> R<super::RecordModel> {
-        let mut cur = t;
-        for _ in 0..8 {
-            if let Some(m) = self.st.records.get(&cur) {
-                return Ok(m.clone());
-            }
-            match self.ws.type_table().get(cur) {
-                Some(LoweredType::Named {
-                    package, symbol, ..
-                }) => {
-                    match self
-                        .ws
-                        .package(package)
-                        .and_then(|p| p.type_decls.get(symbol))
-                    {
-                        Some(d) => cur = d.runtime_type,
-                        None => break,
-                    }
-                }
-                _ => break,
-            }
+        let cur = self.peel_shell(t);
+        self.kty(cur)?;
+        if let Some(m) = self.st.records.get(&cur) {
+            return Ok(m.clone());
         }
         Err(self.err("field access", "the base is not a reflected record"))
     }
@@ -1396,6 +1811,515 @@ impl Tx<'_> {
     }
 
     #[allow(clippy::too_many_arguments)]
+    fn shift(
+        &mut self,
+        w: &Width,
+        sw: &Width,
+        name: &str,
+        a: ExprId,
+        s: ExprId,
+        result: Option<LoweredLocalId>,
+        b: LoweredBlockId,
+        i: usize,
+        env: &mut Env,
+        depth: usize,
+    ) -> R<ExprId> {
+        let vs = self.val(sw, s);
+        let zero = self.int_lit(0);
+        let limit = self.int_lit(w.bits as i128);
+        let p_lo = self.capp("Int.le", &[zero, vs]);
+        let inst_lo = self.capp("Int.decLe", &[zero, vs]);
+        let p_hi = self.capp("Int.lt", &[vs, limit]);
+        let inst_hi = self.capp("Int.decLt", &[vs, limit]);
+        let rw = self.result_width(result)?;
+        let mark = self.ctx.len();
+        let h_lo = self.hyp("h_sh_lo", p_lo);
+        let h_hi = self.hyp("h_sh_hi", p_hi);
+        let n = self.capp("Int.nat_abs", &[vs]);
+        let v = self.capp(&w.name(&format!("{name}_int")), &[a, n]);
+        let inner = self.chk(&rw, v, result, b, i, env, depth);
+        self.ctx.truncate(mark);
+        let inner = inner?;
+        let brk = self.brk();
+        let np_hi = self.capp("Not", &[p_hi]);
+        let hn_hi = self.e.mk_local("h_sh_hi", np_hi, BinderInfo::Default);
+        let on_hi_false = self.e.k.store.mk_lambda_fvars(&[hn_hi], brk);
+        let on_hi_true = self.e.k.store.mk_lambda_fvars(&[h_hi], inner);
+        let check_hi = self.dec_rec(p_hi, inst_hi, on_hi_false, on_hi_true);
+        let np_lo = self.capp("Not", &[p_lo]);
+        let hn_lo = self.e.mk_local("h_sh_lo", np_lo, BinderInfo::Default);
+        let on_lo_false = self.e.k.store.mk_lambda_fvars(&[hn_lo], brk);
+        let on_lo_true = self.e.k.store.mk_lambda_fvars(&[h_lo], check_hi);
+        Ok(self.dec_rec(p_lo, inst_lo, on_lo_false, on_lo_true))
+    }
+
+    fn field_type_of(&self, ty: LoweredTypeId, field: &str) -> R<LoweredTypeId> {
+        let cur = self.peel_shell(ty);
+        match self.ws.type_table().get(cur) {
+            Some(LoweredType::Record { fields, .. }) => fields
+                .get(field)
+                .copied()
+                .ok_or_else(|| self.err("field access", format!("no field `{field}`"))),
+            _ => Err(self.err("field access", "the base is not a record")),
+        }
+    }
+
+    fn elem_type_of(&self, ty: LoweredTypeId) -> R<LoweredTypeId> {
+        let cur = self.peel_shell(ty);
+        match self.ws.type_table().get(cur) {
+            Some(
+                LoweredType::Vector { element_type }
+                | LoweredType::Sequence { element_type }
+                | LoweredType::Array { element_type, .. },
+            ) => Ok(*element_type),
+            _ => Err(self.err("index", "the container is not a sequence")),
+        }
+    }
+
+    fn read_path_with(
+        &mut self,
+        cur_val: ExprId,
+        cur_ty: LoweredTypeId,
+        path: &[fol_lower::LoweredPlaceProj],
+        env: &mut Env,
+        cont: &mut dyn FnMut(&mut Self, ExprId, LoweredTypeId, &mut Env) -> R<ExprId>,
+    ) -> R<ExprId> {
+        let Some((first, rest)) = path.split_first() else {
+            return cont(self, cur_val, cur_ty, env);
+        };
+        match first {
+            fol_lower::LoweredPlaceProj::Field(field) => {
+                let model = self.record_of(cur_ty)?;
+                let idx = model
+                    .fields
+                    .iter()
+                    .position(|f| f == field)
+                    .ok_or_else(|| self.err("field access", format!("no field `{field}`")))?;
+                let next_ty = self.field_type_of(cur_ty, field)?;
+                let next_val = self.e.k.store.mk_proj(model.ind, idx as u32, cur_val);
+                self.read_path_with(next_val, next_ty, rest, env, cont)
+            }
+            fol_lower::LoweredPlaceProj::Index(idx_local) => {
+                let ix = self.get(env, *idx_local)?;
+                let w = self.local_width(*idx_local)?;
+                let vi = self.val(&w, ix);
+                let next_ty = self.elem_type_of(cur_ty)?;
+                let lt = self.infer(cur_val)?;
+                let elem = self.type_arg(lt)?;
+                let zero = self.int_lit(0);
+                let p = self.capp("Int.le", &[zero, vi]);
+                let inst = self.capp("Int.decLe", &[zero, vi]);
+                let mark = self.ctx.len();
+                let h = self.hyp("h_ix", p);
+                let n = self.capp("Int.nat_abs", &[vi]);
+                let get = self.capp("List.get_opt", &[elem, cur_val, n]);
+                let x = self.e.mk_local("el", elem, BinderInfo::Default);
+                self.push(x, "el", LocalKind::Param);
+                let mut env2 = env.clone();
+                let inner_body = self.read_path_with(x, next_ty, rest, &mut env2, cont);
+                self.ctx.truncate(mark);
+                let inner_body = inner_body?;
+                let k = self.e.k.store.mk_lambda_fvars(&[x], inner_body);
+                let (r, e) = (self.r_ty, self.e_ty);
+                let bound = self.capp("opt.bind", &[elem, r, e, get, k]);
+                let on_true = self.e.k.store.mk_lambda_fvars(&[h], bound);
+                let np = self.capp("Not", &[p]);
+                let hn = self.e.mk_local("h_ix", np, BinderInfo::Default);
+                let brk = self.brk();
+                let on_false = self.e.k.store.mk_lambda_fvars(&[hn], brk);
+                Ok(self.dec_rec(p, inst, on_false, on_true))
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn read_place_cps(
+        &mut self,
+        base: LoweredLocalId,
+        path: &[fol_lower::LoweredPlaceProj],
+        result: Option<LoweredLocalId>,
+        b: LoweredBlockId,
+        i: usize,
+        env: &mut Env,
+        depth: usize,
+    ) -> R<ExprId> {
+        let base_val = self.get(env, base)?;
+        let base_ty = self.local_type(base)?;
+        self.read_path_with(base_val, base_ty, path, env, &mut |me, v, _, env| {
+            let mut env2 = env.clone();
+            if let Some(r) = result {
+                env2.insert(r, v);
+            }
+            me.run(b, i + 1, &mut env2, depth)
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn length_of_place_cps(
+        &mut self,
+        base: LoweredLocalId,
+        path: &[fol_lower::LoweredPlaceProj],
+        rw: Width,
+        result: Option<LoweredLocalId>,
+        b: LoweredBlockId,
+        i: usize,
+        env: &mut Env,
+        depth: usize,
+    ) -> R<ExprId> {
+        let base_val = self.get(env, base)?;
+        let base_ty = self.local_type(base)?;
+        self.read_path_with(base_val, base_ty, path, env, &mut |me, l, ot, env| {
+            if me.eq_only(ot) == Some("String") {
+                let len = me.utf8_len()?;
+                let n = me.app(len, &[l]);
+                let v = me.capp("Int.ofNat", &[n]);
+                return me.chk(&rw, v, result, b, i, env, depth);
+            }
+            let lt = me.infer(l)?;
+            let elem = me.type_arg(lt)?;
+            let len = me.cl("List.len", &[0]);
+            let n = me.app(len, &[elem, l]);
+            let v = me.capp("Int.ofNat", &[n]);
+            me.chk(&rw, v, result, b, i, env, depth)
+        })
+    }
+
+    fn update_path_with(
+        &mut self,
+        cur_val: ExprId,
+        cur_ty: LoweredTypeId,
+        path: &[fol_lower::LoweredPlaceProj],
+        new_leaf: ExprId,
+        env: &mut Env,
+        cont: &mut dyn FnMut(&mut Self, ExprId, &mut Env) -> R<ExprId>,
+    ) -> R<ExprId> {
+        let Some((first, rest)) = path.split_first() else {
+            return cont(self, new_leaf, env);
+        };
+        match first {
+            fol_lower::LoweredPlaceProj::Field(field) => {
+                let model = self.record_of(cur_ty)?;
+                let idx = model
+                    .fields
+                    .iter()
+                    .position(|f| f == field)
+                    .ok_or_else(|| self.err("field update", format!("no field `{field}`")))?;
+                let next_ty = self.field_type_of(cur_ty, field)?;
+                let next_val = self.e.k.store.mk_proj(model.ind, idx as u32, cur_val);
+                self.update_path_with(
+                    next_val,
+                    next_ty,
+                    rest,
+                    new_leaf,
+                    env,
+                    &mut |me, updated, env| {
+                        let mut field_vals = Vec::with_capacity(model.fields.len());
+                        for j in 0..model.fields.len() {
+                            if j == idx {
+                                field_vals.push(updated);
+                            } else {
+                                field_vals.push(me.e.k.store.mk_proj(model.ind, j as u32, cur_val));
+                            }
+                        }
+                        let c = me.e.cnst(model.ctor, &[]);
+                        let c = me.app(c, &model.params);
+                        let rebuilt = me.app(c, &field_vals);
+                        cont(me, rebuilt, env)
+                    },
+                )
+            }
+            fol_lower::LoweredPlaceProj::Index(idx_local) => {
+                let ix = self.get(env, *idx_local)?;
+                let w = self.local_width(*idx_local)?;
+                let vi = self.val(&w, ix);
+                let next_ty = self.elem_type_of(cur_ty)?;
+                let lt = self.infer(cur_val)?;
+                let elem = self.type_arg(lt)?;
+                let zero = self.int_lit(0);
+                let p = self.capp("Int.le", &[zero, vi]);
+                let inst = self.capp("Int.decLe", &[zero, vi]);
+                let mark = self.ctx.len();
+                let h = self.hyp("h_ix", p);
+                let n = self.capp("Int.nat_abs", &[vi]);
+                let bound = if rest.is_empty() {
+                    let set = self.capp("List.set_opt", &[elem, cur_val, n, new_leaf]);
+                    let l2 = self.e.mk_local("xs", lt, BinderInfo::Default);
+                    self.push(l2, "xs", LocalKind::Param);
+                    let mut env2 = env.clone();
+                    let body = cont(self, l2, &mut env2);
+                    let body = body?;
+                    let k = self.e.k.store.mk_lambda_fvars(&[l2], body);
+                    let (r, e) = (self.r_ty, self.e_ty);
+                    self.capp("opt.bind", &[lt, r, e, set, k])
+                } else {
+                    let get = self.capp("List.get_opt", &[elem, cur_val, n]);
+                    let x = self.e.mk_local("el", elem, BinderInfo::Default);
+                    self.push(x, "el", LocalKind::Param);
+                    let mut env2 = env.clone();
+                    let body = self.update_path_with(
+                        x,
+                        next_ty,
+                        rest,
+                        new_leaf,
+                        &mut env2,
+                        &mut |me, updated_el, env3| {
+                            let set = me.capp("List.set_opt", &[elem, cur_val, n, updated_el]);
+                            let l2 = me.e.mk_local("xs", lt, BinderInfo::Default);
+                            let mark2 = me.ctx.len();
+                            me.push(l2, "xs", LocalKind::Param);
+                            let inner = cont(me, l2, env3);
+                            me.ctx.truncate(mark2);
+                            let inner = inner?;
+                            let k = me.e.k.store.mk_lambda_fvars(&[l2], inner);
+                            let (r, e) = (me.r_ty, me.e_ty);
+                            Ok(me.capp("opt.bind", &[lt, r, e, set, k]))
+                        },
+                    )?;
+                    let k = self.e.k.store.mk_lambda_fvars(&[x], body);
+                    let (r, e) = (self.r_ty, self.e_ty);
+                    self.capp("opt.bind", &[elem, r, e, get, k])
+                };
+                self.ctx.truncate(mark);
+                let on_true = self.e.k.store.mk_lambda_fvars(&[h], bound);
+                let np = self.capp("Not", &[p]);
+                let hn = self.e.mk_local("h_ix", np, BinderInfo::Default);
+                let brk = self.brk();
+                let on_false = self.e.k.store.mk_lambda_fvars(&[hn], brk);
+                Ok(self.dec_rec(p, inst, on_false, on_true))
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn update_place_cps(
+        &mut self,
+        base: LoweredLocalId,
+        path: &[fol_lower::LoweredPlaceProj],
+        new_val: ExprId,
+        b: LoweredBlockId,
+        i: usize,
+        env: &mut Env,
+        depth: usize,
+    ) -> R<ExprId> {
+        let base_val = self.get(env, base)?;
+        let base_ty = self.local_type(base)?;
+        self.update_path_with(
+            base_val,
+            base_ty,
+            path,
+            new_val,
+            env,
+            &mut |me, updated, env| {
+                let mut env2 = env.clone();
+                env2.insert(base, updated);
+                me.run(b, i + 1, &mut env2, depth)
+            },
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn container_mutate_cps(
+        &mut self,
+        base: LoweredLocalId,
+        path: &[fol_lower::LoweredPlaceProj],
+        op: fol_lower::ContainerMutateOp,
+        args: &[LoweredLocalId],
+        result: Option<LoweredLocalId>,
+        b: LoweredBlockId,
+        i: usize,
+        env: &mut Env,
+        depth: usize,
+    ) -> R<ExprId> {
+        use fol_lower::ContainerMutateOp as Op;
+        if matches!(op, Op::VecReserve) {
+            return self.run(b, i + 1, env, depth);
+        }
+        let base_val = self.get(env, base)?;
+        let base_ty = self.local_type(base)?;
+        self.read_path_with(base_val, base_ty, path, env, &mut |me, list_val, _, env| {
+            let lt = me.infer(list_val)?;
+            let elem = me.type_arg(lt)?;
+            match op {
+                Op::VecPush => {
+                    let v = me.get(env, args[0])?;
+                    let next = me.capp("List.push", &[elem, list_val, v]);
+                    me.update_place_cps(base, path, next, b, i, env, depth)
+                }
+                Op::VecClear => {
+                    let nil = me.cl("List.nil", &[0]);
+                    let next = me.app(nil, &[elem]);
+                    me.update_place_cps(base, path, next, b, i, env, depth)
+                }
+                Op::VecPop => {
+                    let prod_ty = {
+                        let p = me.cl("Prod", &[0, 0]);
+                        me.app(p, &[elem, lt])
+                    };
+                    let pop = me.capp("List.pop_opt", &[elem, list_val]);
+                    let opt_ty = me.capp("opt", &[prod_ty]);
+                    let w = me.e.mk_local("_", opt_ty, BinderInfo::Default);
+                    let out = me.out_ty();
+                    let motive = me.e.k.store.mk_lambda_fvars(&[w], out);
+                    let mut env_none = env.clone();
+                    if let Some(r) = result {
+                        let non = me.capp("opt.non", &[elem]);
+                        env_none.insert(r, non);
+                    }
+                    let on_none = me.run(b, i + 1, &mut env_none, depth)?;
+                    let pair = me.e.mk_local("popped", prod_ty, BinderInfo::Default);
+                    let mark = me.ctx.len();
+                    me.push(pair, "popped", LocalKind::Param);
+                    let prod_name = me.e.k.store.name("Prod");
+                    let popped_v = me.e.k.store.mk_proj(prod_name, 0, pair);
+                    let popped_xs = me.e.k.store.mk_proj(prod_name, 1, pair);
+                    let mut env_some = env.clone();
+                    if let Some(r) = result {
+                        let som = me.capp("opt.som", &[elem, popped_v]);
+                        env_some.insert(r, som);
+                    }
+                    let some_body =
+                        me.update_place_cps(base, path, popped_xs, b, i, &mut env_some, depth);
+                    me.ctx.truncate(mark);
+                    let on_some = me.e.k.store.mk_lambda_fvars(&[pair], some_body?);
+                    let rec = me.cl("opt.rec", &[1]);
+                    Ok(me.app(rec, &[prod_ty, motive, on_none, on_some, pop]))
+                }
+                Op::VecTruncate => {
+                    let ix = me.get(env, args[0])?;
+                    let w = me.local_width(args[0])?;
+                    let vi = me.val(&w, ix);
+                    let zero = me.int_lit(0);
+                    let p = me.capp("Int.le", &[zero, vi]);
+                    let inst = me.capp("Int.decLe", &[zero, vi]);
+                    let mark = me.ctx.len();
+                    let h = me.hyp("h_tr", p);
+                    let n = me.capp("Int.nat_abs", &[vi]);
+                    let taken = me.capp("List.take", &[elem, n, list_val]);
+                    let mut env_t = env.clone();
+                    let on_true_body =
+                        me.update_place_cps(base, path, taken, b, i, &mut env_t, depth);
+                    me.ctx.truncate(mark);
+                    let on_true = me.e.k.store.mk_lambda_fvars(&[h], on_true_body?);
+                    let np = me.capp("Not", &[p]);
+                    let hn = me.e.mk_local("h_tr", np, BinderInfo::Default);
+                    let nil = me.cl("List.nil", &[0]);
+                    let empty = me.app(nil, &[elem]);
+                    let mut env_f = env.clone();
+                    let on_false_body =
+                        me.update_place_cps(base, path, empty, b, i, &mut env_f, depth)?;
+                    let on_false = me.e.k.store.mk_lambda_fvars(&[hn], on_false_body);
+                    Ok(me.dec_rec(p, inst, on_false, on_true))
+                }
+                Op::VecInsertAt => {
+                    let ix = me.get(env, args[0])?;
+                    let w = me.local_width(args[0])?;
+                    let vi = me.val(&w, ix);
+                    let v = me.get(env, args[1])?;
+                    let zero = me.int_lit(0);
+                    let p = me.capp("Int.le", &[zero, vi]);
+                    let inst = me.capp("Int.decLe", &[zero, vi]);
+                    let mark = me.ctx.len();
+                    let h = me.hyp("h_ins", p);
+                    let n = me.capp("Int.nat_abs", &[vi]);
+                    let ins = me.capp("List.insert_opt", &[elem, list_val, n, v]);
+                    let l2 = me.e.mk_local("xs", lt, BinderInfo::Default);
+                    me.push(l2, "xs", LocalKind::Param);
+                    let mut env2 = env.clone();
+                    let body = me.update_place_cps(base, path, l2, b, i, &mut env2, depth);
+                    me.ctx.truncate(mark);
+                    let k = me.e.k.store.mk_lambda_fvars(&[l2], body?);
+                    let (r, e) = (me.r_ty, me.e_ty);
+                    let bound = me.capp("opt.bind", &[lt, r, e, ins, k]);
+                    let on_true = me.e.k.store.mk_lambda_fvars(&[h], bound);
+                    let np = me.capp("Not", &[p]);
+                    let hn = me.e.mk_local("h_ins", np, BinderInfo::Default);
+                    let brk = me.brk();
+                    let on_false = me.e.k.store.mk_lambda_fvars(&[hn], brk);
+                    Ok(me.dec_rec(p, inst, on_false, on_true))
+                }
+                Op::VecRemoveAt => {
+                    let ix = me.get(env, args[0])?;
+                    let w = me.local_width(args[0])?;
+                    let vi = me.val(&w, ix);
+                    let prod_ty = {
+                        let p = me.cl("Prod", &[0, 0]);
+                        me.app(p, &[elem, lt])
+                    };
+                    let zero = me.int_lit(0);
+                    let p = me.capp("Int.le", &[zero, vi]);
+                    let inst = me.capp("Int.decLe", &[zero, vi]);
+                    let mark = me.ctx.len();
+                    let h = me.hyp("h_rem", p);
+                    let n = me.capp("Int.nat_abs", &[vi]);
+                    let rem = me.capp("List.remove_opt", &[elem, list_val, n]);
+                    let pair = me.e.mk_local("removed", prod_ty, BinderInfo::Default);
+                    me.push(pair, "removed", LocalKind::Param);
+                    let prod_name = me.e.k.store.name("Prod");
+                    let rem_v = me.e.k.store.mk_proj(prod_name, 0, pair);
+                    let rem_xs = me.e.k.store.mk_proj(prod_name, 1, pair);
+                    let mut env2 = env.clone();
+                    if let Some(r) = result {
+                        env2.insert(r, rem_v);
+                    }
+                    let body = me.update_place_cps(base, path, rem_xs, b, i, &mut env2, depth);
+                    me.ctx.truncate(mark);
+                    let k = me.e.k.store.mk_lambda_fvars(&[pair], body?);
+                    let (r, e) = (me.r_ty, me.e_ty);
+                    let bound = me.capp("opt.bind", &[prod_ty, r, e, rem, k]);
+                    let on_true = me.e.k.store.mk_lambda_fvars(&[h], bound);
+                    let np = me.capp("Not", &[p]);
+                    let hn = me.e.mk_local("h_rem", np, BinderInfo::Default);
+                    let brk = me.brk();
+                    let on_false = me.e.k.store.mk_lambda_fvars(&[hn], brk);
+                    Ok(me.dec_rec(p, inst, on_false, on_true))
+                }
+                Op::VecSwap => {
+                    let ix = me.get(env, args[0])?;
+                    let wx = me.local_width(args[0])?;
+                    let vx = me.val(&wx, ix);
+                    let iy = me.get(env, args[1])?;
+                    let wy = me.local_width(args[1])?;
+                    let vy = me.val(&wy, iy);
+                    let zero = me.int_lit(0);
+                    let px = me.capp("Int.le", &[zero, vx]);
+                    let inst_x = me.capp("Int.decLe", &[zero, vx]);
+                    let py = me.capp("Int.le", &[zero, vy]);
+                    let inst_y = me.capp("Int.decLe", &[zero, vy]);
+                    let mark = me.ctx.len();
+                    let hx = me.hyp("h_sx", px);
+                    let hy = me.hyp("h_sy", py);
+                    let nx = me.capp("Int.nat_abs", &[vx]);
+                    let ny = me.capp("Int.nat_abs", &[vy]);
+                    let sw = me.capp("List.swap_opt", &[elem, list_val, nx, ny]);
+                    let l2 = me.e.mk_local("xs", lt, BinderInfo::Default);
+                    me.push(l2, "xs", LocalKind::Param);
+                    let mut env2 = env.clone();
+                    let body = me.update_place_cps(base, path, l2, b, i, &mut env2, depth);
+                    me.ctx.truncate(mark);
+                    let k = me.e.k.store.mk_lambda_fvars(&[l2], body?);
+                    let (r, e) = (me.r_ty, me.e_ty);
+                    let bound = me.capp("opt.bind", &[lt, r, e, sw, k]);
+                    let brk = me.brk();
+                    let on_y_true = me.e.k.store.mk_lambda_fvars(&[hy], bound);
+                    let npy = me.capp("Not", &[py]);
+                    let hny = me.e.mk_local("h_sy", npy, BinderInfo::Default);
+                    let on_y_false = me.e.k.store.mk_lambda_fvars(&[hny], brk);
+                    let check_y = me.dec_rec(py, inst_y, on_y_false, on_y_true);
+                    let on_x_true = me.e.k.store.mk_lambda_fvars(&[hx], check_y);
+                    let npx = me.capp("Not", &[px]);
+                    let hnx = me.e.mk_local("h_sx", npx, BinderInfo::Default);
+                    let on_x_false = me.e.k.store.mk_lambda_fvars(&[hnx], brk);
+                    Ok(me.dec_rec(px, inst_x, on_x_false, on_x_true))
+                }
+                other => Err(me.err(
+                    format!("container `{}`", other.method_name()),
+                    "this container operation is not reflectable yet",
+                )),
+            }
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
     /// A call of `callee`. An instance the kernel has linked to its generic
     /// routine is called as that routine at the instance's type arguments; a
     /// generic routine takes its type arguments from its receiver's type.
@@ -1404,6 +2328,7 @@ impl Tx<'_> {
         &mut self,
         callee: fol_lower::LoweredRoutineId,
         receiver: Option<LoweredTypeId>,
+        arg_locals: &[LoweredLocalId],
         args: &[ExprId],
         recoverable: bool,
         result: Option<LoweredLocalId>,
@@ -1412,6 +2337,27 @@ impl Tx<'_> {
         env: &mut Env,
         depth: usize,
     ) -> R<ExprId> {
+        if callee == self.routine.id {
+            if let Some(sr) = self.self_rec.as_ref() {
+                let sr_params = sr.params.clone();
+                let sr_tys = sr.param_tys.clone();
+                let sr_rec = sr.rec;
+                let sr_measure = sr.measure;
+                let sr_mark = sr.mark;
+                let next = self.subst(sr_measure, &sr_params, args);
+                let next = self.simp(next);
+                let goal_ty = self.capp("Nat.lt", &[next, sr_measure]);
+                let proof = self.obligation(goal_ty, 0, sr_mark)?;
+                let st = self.tuple(args, &sr_tys);
+                let o = self.app(sr_rec, &[st, proof]);
+                let (t, fe) = (self.r_ty, self.e_ty);
+                if recoverable {
+                    let res = self.capp("res", &[t, fe]);
+                    return self.bind_cps("out.catch", &[t, fe], res, o, result, b, i, env, depth);
+                }
+                return self.bind_cps("out.then", &[t, fe], t, o, result, b, i, env, depth);
+            }
+        }
         let f = self
             .st
             .fns
@@ -1443,10 +2389,69 @@ impl Tx<'_> {
         };
         if recoverable {
             let res = self.capp("res", &[t, fe]);
-            self.bind_cps("out.catch", &[t, fe], res, o, result, b, i, env, depth)
-        } else {
-            self.bind_cps("out.then", &[t, fe], t, o, result, b, i, env, depth)
+            return self.bind_cps("out.catch", &[t, fe], res, o, result, b, i, env, depth);
         }
+        if !f.mut_borrow_params.is_empty() {
+            let packed = self.e.mk_local("res_pack", t, BinderInfo::Default);
+            let mark = self.ctx.len();
+            self.push(packed, "res_pack", LocalKind::Param);
+            let prod_name = self.e.k.store.name("Prod");
+            let mut cur = packed;
+            let mut updates = Vec::with_capacity(f.mut_borrow_params.len());
+            for &pidx in f.mut_borrow_params.iter().rev() {
+                let updated_val = self.e.k.store.mk_proj(prod_name, 1, cur);
+                cur = self.e.k.store.mk_proj(prod_name, 0, cur);
+                if let Some(&arg_loc) = arg_locals.get(pidx) {
+                    updates.push((arg_loc, updated_val));
+                }
+            }
+            let mut env2 = env.clone();
+            if let Some(r) = result {
+                env2.insert(r, cur);
+            }
+            let mut borrow_writebacks = Vec::new();
+            for (arg_loc, val) in updates {
+                env2.insert(arg_loc, val);
+                if let Some((owner, path, true)) = self.borrows.get(&arg_loc).cloned() {
+                    borrow_writebacks.push((owner, path, val));
+                }
+            }
+            let rest = self.apply_writebacks(&borrow_writebacks, b, i, &mut env2, depth);
+            self.ctx.truncate(mark);
+            let k = self.e.k.store.mk_lambda_fvars(&[packed], rest?);
+            let (r, e) = (self.r_ty, self.e_ty);
+            return Ok(self.capp("out.then", &[t, fe, r, e, o, k]));
+        }
+        self.bind_cps("out.then", &[t, fe], t, o, result, b, i, env, depth)
+    }
+
+    fn apply_writebacks(
+        &mut self,
+        writebacks: &[(LoweredLocalId, Vec<fol_lower::LoweredPlaceProj>, ExprId)],
+        b: LoweredBlockId,
+        i: usize,
+        env: &mut Env,
+        depth: usize,
+    ) -> R<ExprId> {
+        let Some(((owner, path, val), rest)) = writebacks.split_first() else {
+            return self.run(b, i + 1, env, depth);
+        };
+        let owner_val = self.get(env, *owner)?;
+        let owner_ty = self.local_type(*owner)?;
+        let owner = *owner;
+        let val = *val;
+        self.update_path_with(
+            owner_val,
+            owner_ty,
+            path,
+            val,
+            env,
+            &mut |me, updated, env| {
+                let mut env2 = env.clone();
+                env2.insert(owner, updated);
+                me.apply_writebacks(rest, b, i, &mut env2, depth)
+            },
+        )
     }
 
     // ------------------------------------------------------------------ control
@@ -1615,10 +2620,21 @@ impl Tx<'_> {
         let (r, e) = (self.r_ty, self.e_ty);
         match t {
             LoweredTerminator::Return { value } => {
-                let v = match value {
+                let mut v = match value {
                     Some(v) => self.get(env, v)?,
                     None => self.c("unt.mk"),
                 };
+                if !self.mut_borrow_params.is_empty() {
+                    let mut acc_ty = self.infer(v)?;
+                    let mparams = self.mut_borrow_params.clone();
+                    for (_, ploc, pty) in mparams {
+                        let pv = self.get(env, ploc)?;
+                        let mk = self.cl("Prod.mk", &[0, 0]);
+                        v = self.app(mk, &[acc_ty, pty, v, pv]);
+                        let prod = self.cl("Prod", &[0, 0]);
+                        acc_ty = self.app(prod, &[acc_ty, pty]);
+                    }
+                }
                 Ok(self.capp("out.ret", &[r, e, v]))
             }
             LoweredTerminator::Report { value } => {
@@ -1670,8 +2686,11 @@ impl Tx<'_> {
                 None => Ok(self.brk()),
             };
         };
+        if matches!(first.0, fol_lower::LoweredSwitchCase::EntryVariant { .. }) {
+            return self.translate_entry_switch(scrutinee, cases, default, env, depth);
+        }
         let (fol_lower::LoweredSwitchCase::Int(val), target) = first else {
-            return Err(self.err("switch", "entry switch reflection is not supported"));
+            return Err(self.err("switch", "unsupported switch case"));
         };
         let scrut_ty = self.local_type(scrutinee)?;
         let width = self
@@ -1690,6 +2709,90 @@ impl Tx<'_> {
             &mut |me, env, d| me.goto(target, env, d),
             &mut |me, env, d| me.translate_switch(scrutinee, rest, default, env, d),
         )
+    }
+
+    fn translate_entry_switch(
+        &mut self,
+        scrutinee: LoweredLocalId,
+        cases: &[(fol_lower::LoweredSwitchCase, LoweredBlockId)],
+        default: Option<LoweredBlockId>,
+        env: &mut Env,
+        depth: usize,
+    ) -> R<ExprId> {
+        let scrut_ty = self.local_type(scrutinee)?;
+        let scrut_kty = self.kty(scrut_ty)?;
+        let model = self
+            .st
+            .entries
+            .get(&scrut_ty)
+            .cloned()
+            .ok_or_else(|| self.err("switch", "the switch scrutinee has no entry model"))?;
+        let scrut_val = self.get(env, scrutinee)?;
+        let out_ty = self.capp("out", &[self.r_ty, self.e_ty]);
+        let motive_var = self.e.mk_local("_", scrut_kty, BinderInfo::Default);
+        let motive = self.e.k.store.mk_lambda_fvars(&[motive_var], out_ty);
+        let mut minors = Vec::with_capacity(model.variants.len());
+        for (vname, _, payload_ty) in &model.variants {
+            let matched = cases.iter().find_map(|(case, target)| match case {
+                fol_lower::LoweredSwitchCase::EntryVariant {
+                    variant,
+                    payload_binding,
+                } if variant == vname => Some((*payload_binding, *target)),
+                _ => None,
+            });
+            let minor = match (matched, payload_ty) {
+                (Some((binding, target)), Some(pt)) => {
+                    let pty = self.kty(*pt)?;
+                    let x = self.e.mk_local("v", pty, BinderInfo::Default);
+                    let mut branch_env = env.clone();
+                    if let Some(loc) = binding {
+                        branch_env.insert(loc, x);
+                    }
+                    let mark = self.ctx.len();
+                    self.ctx.push(CtxEntry {
+                        fvar: x,
+                        name: "v".to_string(),
+                        kind: LocalKind::Param,
+                    });
+                    let body = self.goto(target, &mut branch_env, depth);
+                    self.ctx.truncate(mark);
+                    self.e.k.store.mk_lambda_fvars(&[x], body?)
+                }
+                (Some((_, target)), None) => {
+                    let mut branch_env = env.clone();
+                    self.goto(target, &mut branch_env, depth)?
+                }
+                (None, Some(pt)) => {
+                    let pty = self.kty(*pt)?;
+                    let x = self.e.mk_local("_", pty, BinderInfo::Default);
+                    let body = match default {
+                        Some(target) => {
+                            let mut branch_env = env.clone();
+                            self.goto(target, &mut branch_env, depth)?
+                        }
+                        None => self.brk(),
+                    };
+                    self.e.k.store.mk_lambda_fvars(&[x], body)
+                }
+                (None, None) => match default {
+                    Some(target) => {
+                        let mut branch_env = env.clone();
+                        self.goto(target, &mut branch_env, depth)?
+                    }
+                    None => self.brk(),
+                },
+            };
+            minors.push(minor);
+        }
+        let rec_name = self.e.k.store.name_append(model.ind, "rec");
+        let one = self.e.k.store.wk.one;
+        let rec = self.e.k.store.mk_const(rec_name, &[one]);
+        let mut args = Vec::with_capacity(model.params.len() + 2 + minors.len());
+        args.extend(model.params);
+        args.push(motive);
+        args.extend(minors);
+        args.push(scrut_val);
+        Ok(self.app(rec, &args))
     }
 
     fn goto(&mut self, to: LoweredBlockId, env: &mut Env, depth: usize) -> R<ExprId> {

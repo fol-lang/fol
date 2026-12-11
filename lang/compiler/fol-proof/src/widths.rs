@@ -17,6 +17,7 @@ pub struct Width {
     pub kernel: &'static str,
     pub lo: i128,
     pub hi: u128,
+    pub bits: u16,
 }
 
 impl Width {
@@ -58,12 +59,21 @@ pub fn width_for(w: IntWidth, pointer_width: u16) -> Width {
         0 => 0,
         m => -((m - 1) as i128) - 1,
     };
+    let bits = match w {
+        IntWidth::I8 | IntWidth::U8 => 8,
+        IntWidth::I16 | IntWidth::U16 => 16,
+        IntWidth::I32 | IntWidth::U32 => 32,
+        IntWidth::I64 | IntWidth::U64 => 64,
+        IntWidth::I128 | IntWidth::U128 => 128,
+        IntWidth::Arch | IntWidth::UArch => pointer_width,
+    };
     Width {
         int: w,
         fol: w.fol_spelling(),
         kernel: kernel_name(w),
         lo,
         hi: highest,
+        bits,
     }
 }
 
@@ -120,15 +130,50 @@ fn raw_int(v: i128) -> String {
 pub fn instantiate(template: &str, w: &Width) -> String {
     let lo = raw_int(w.lo);
     let hi = format!("(Int.ofNat {})", w.hi);
+    let modulus = if w.bits == 128 {
+        "340282366920938463463374607431768211456".to_string()
+    } else {
+        (1u128 << w.bits).to_string()
+    };
+    let half = (1u128 << (w.bits - 1)).to_string();
+    let max_u = if w.bits == 128 {
+        u128::MAX.to_string()
+    } else {
+        ((1u128 << w.bits) - 1).to_string()
+    };
     let mut text = template
         .replace("@K@", w.kernel)
         .replace("@F@", w.fol)
         .replace("@LO@", &lo)
-        .replace("@HI@", &hi);
+        .replace("@HI@", &hi)
+        .replace("@BITS@", &w.bits.to_string())
+        .replace("@MOD@", &modulus)
+        .replace("@HALF@", &half)
+        .replace("@MAXU@", &max_u);
     if !w.signed() {
         text = strip_signed(&text);
+    } else {
+        text = strip_unsigned(&text);
     }
     text
+}
+
+/// Removes the `; unsigned` ... `; end unsigned` sections of a template.
+fn strip_unsigned(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut skipping = false;
+    for line in text.lines() {
+        match line.trim() {
+            "; unsigned" => skipping = true,
+            "; end unsigned" => skipping = false,
+            _ if !skipping => {
+                out.push_str(line);
+                out.push('\n');
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 /// Removes the `; signed` ... `; end signed` sections of a template.

@@ -420,6 +420,8 @@ pub enum AstNode {
         body: Vec<AstNode>,
         /// `loop[dec = measure]`: a proof-only termination measure.
         decreases: Option<Box<AstNode>>,
+        /// `loop[inv = prop]`: proof-only loop invariants.
+        invariants: Vec<AstNode>,
     },
 
     /// Multi-arm channel select statement.

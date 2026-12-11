@@ -128,6 +128,7 @@ impl Engine {
             }
         }
         let target = self.instantiate(g.target);
+        self.last_lia_cex = None;
         let found = if self.zl_relevant(&hyps, target) {
             let mut budget = MAX_GOAL_SPLITS;
             self.zl_goal(&hyps, target, &mut budget).at_t(span)?
@@ -138,14 +139,27 @@ impl Engine {
             Some(p) => self.close(g, p).at_t(span),
             None => {
                 let shown = self.show(g.target);
+                let hint = match self.last_lia_cex.take() {
+                    Some(cex) => format!("; counterexample: {cex}"),
+                    None => " (it decides `nat`, `big`, and `int` (in)equalities)".to_string(),
+                };
                 Err(crate::tactic::TacFlow::Fail(crate::scope::Located {
                     span,
                     fail: Fail::msg(format!(
-                        "`lia` found no linear certificate for `{shown}` (it decides `nat`, `big`, and `int` (in)equalities)"
+                        "`lia` found no linear certificate for `{shown}`{hint}"
                     )),
                 }))
             }
         }
+    }
+
+    pub(crate) fn zl_goal_public(
+        &mut self,
+        hyps: &[(ExprId, ExprId)],
+        target: ExprId,
+        budget: &mut u32,
+    ) -> FR<Option<ExprId>> {
+        self.zl_goal(hyps, target, budget)
     }
 
     // ------------------------------------------------------------------ goals
@@ -158,6 +172,9 @@ impl Engine {
     ) -> FR<Option<ExprId>> {
         self.tick()?;
         let t = self.instantiate(target);
+        if let Some(p) = self.zl_spec(hyps, t, budget)? {
+            return Ok(Some(p));
+        }
         let t = self.zl_norm(t)?;
         if self.k.store.is_const_named(t, self.n.true_) {
             return Ok(Some(self.cnst(self.n.true_intro, &[])));
@@ -227,8 +244,14 @@ impl Engine {
         if let Some(p) = self.zl_chain(hyps, t, budget)? {
             return Ok(Some(p));
         }
+        if let Some(p) = self.zl_spec(hyps, t, budget)? {
+            return Ok(Some(p));
+        }
+        if let Some(p) = self.zl_arith(hyps, t)? {
+            return Ok(Some(p));
+        }
         if *budget > 0 {
-            if let Some((t2, eq)) = self.zl_unfold_loop(t)? {
+            if let Some((t2, eq)) = self.zl_unfold_loop(hyps, t)? {
                 *budget -= 1;
                 return Ok(match self.zl_goal(hyps, t2, budget)? {
                     Some(p) => Some(self.zl_rewrite_back(t, t2, eq.0, eq.1, eq.2, p)?),
@@ -236,7 +259,7 @@ impl Engine {
                 });
             }
         }
-        self.zl_arith(hyps, t)
+        Ok(None)
     }
 
     /// True when `m` is a call of a reflected routine: its outcome is opaque.
@@ -275,7 +298,11 @@ impl Engine {
     /// The first call of a reflected loop in `t`, rewritten once by its
     /// unfolding equation: `(t2, (call, rhs, equation proof))`.
     #[allow(clippy::type_complexity)]
-    fn zl_unfold_loop(&mut self, t: ExprId) -> FR<Option<(ExprId, (ExprId, ExprId, ExprId))>> {
+    fn zl_unfold_loop(
+        &mut self,
+        hyps: &[(ExprId, ExprId)],
+        t: ExprId,
+    ) -> FR<Option<(ExprId, (ExprId, ExprId, ExprId))>> {
         let mut cands = Vec::new();
         self.k.store.find_expr(t, &mut |s, x| {
             if matches!(s.kind(x), ExprKind::App(..)) && !s.has_loose_bvars(x) {
@@ -289,6 +316,16 @@ impl Engine {
                 Some(n) => n,
                 None => continue,
             };
+            let has_ih = hyps.iter().any(|&(_, ht)| {
+                matches!(self.k.store.kind(ht), ExprKind::Pi(..))
+                    && self
+                        .k
+                        .store
+                        .find_expr(ht, &mut |s, e| s.is_const_named(e, n))
+            });
+            if has_ih {
+                continue;
+            }
             let eqn = match self.globals.info.get(&n) {
                 Some(crate::engine::GlobalKind::Fun {
                     eqns,
@@ -451,6 +488,115 @@ impl Engine {
         Ok(None)
     }
 
+    /// Modular contract application: closes `out.holds (f args) q` or
+    /// `out.holds (out.then (f args) k) q` using `f::spec` without unfolding `f`.
+    fn zl_spec(
+        &mut self,
+        hyps: &[(ExprId, ExprId)],
+        t: ExprId,
+        budget: &mut u32,
+    ) -> FR<Option<ExprId>> {
+        if *budget == 0 {
+            return Ok(None);
+        }
+        let holds_name = self.k.store.name("out.holds");
+        let then_name = self.k.store.name("out.then");
+        let Some(hargs) = self.match_app(t, holds_name, 4) else {
+            return Ok(None);
+        };
+        let (u_ty, e_ty, subject, q_pred) = (hargs[0], hargs[1], hargs[2], hargs[3]);
+        let (call_expr, then_k, inner_t, inner_f) =
+            if let Some(targs) = self.match_app(subject, then_name, 6) {
+                (targs[4], Some(targs[5]), targs[0], targs[1])
+            } else {
+                (subject, None, u_ty, e_ty)
+            };
+        let (fn_head, call_args) = self.k.store.app_args(call_expr);
+        let Some(fn_name) = self.k.store.const_name(fn_head) else {
+            return Ok(None);
+        };
+        let Some(&spec_name) = self.globals.specs.get(&fn_name) else {
+            return Ok(None);
+        };
+        let Some(spec_ty) = self.find(spec_name).map(|i| i.ty) else {
+            return Ok(None);
+        };
+        let snap = self.meta.snapshot();
+        let mut cur_ty = spec_ty;
+        let mut spec_proof = self.cnst(spec_name, &[]);
+        let mut arg_idx = 0;
+        let mut reqs = Vec::new();
+        while let ExprKind::Pi(_, _, d, b) = self.k.store.kind(cur_ty) {
+            if !self.k.store.has_loose_bvars(b) && self.is_prop(d)? {
+                reqs.push(d);
+                cur_ty = b;
+            } else if arg_idx < call_args.len() {
+                let a = call_args[arg_idx];
+                arg_idx += 1;
+                spec_proof = self.app(spec_proof, &[a]);
+                cur_ty = self.k.store.instantiate1(b, a);
+            } else {
+                self.meta.rollback(snap);
+                return Ok(None);
+            }
+        }
+        let Some(spec_hargs) = self.match_app(cur_ty, holds_name, 4) else {
+            self.meta.rollback(snap);
+            return Ok(None);
+        };
+        if !self.unify(spec_hargs[2], call_expr)? {
+            self.meta.rollback(snap);
+            return Ok(None);
+        }
+        let p_pred = self.instantiate(spec_hargs[3]);
+        *budget -= 1;
+        for req in reqs {
+            let req = self.instantiate(req);
+            let Some(rp) = self.zl_goal(hyps, req, budget)? else {
+                self.meta.rollback(snap);
+                return Ok(None);
+            };
+            spec_proof = self.app(spec_proof, &[rp]);
+        }
+        let x = self.mk_local("res", inner_t, BinderInfo::Default);
+        let p_x_app = self.app(p_pred, &[x]);
+        let p_x = self.head_beta(p_x_app);
+        let hx = self.mk_local("h_ens", p_x, BinderInfo::Default);
+        let mut hyps2 = hyps.to_vec();
+        hyps2.push((hx, p_x));
+        let post_goal = match then_k {
+            Some(k) => {
+                let kx_app = self.app(k, &[x]);
+                let kx = self.head_beta(kx_app);
+                self.zapp("out.holds", &[], &[u_ty, e_ty, kx, q_pred])
+            }
+            None => {
+                let qx_app = self.app(q_pred, &[x]);
+                self.head_beta(qx_app)
+            }
+        };
+        let Some(post_pr) = self.zl_goal(&hyps2, post_goal, budget)? else {
+            self.meta.rollback(snap);
+            return Ok(None);
+        };
+        let imp = self.k.store.mk_lambda_fvars(&[x, hx], post_pr);
+        let combined = match then_k {
+            Some(k) => self.zapp(
+                "out.holds_then",
+                &[],
+                &[
+                    inner_t, inner_f, u_ty, e_ty, call_expr, p_pred, k, q_pred, spec_proof, imp,
+                ],
+            ),
+            None => self.zapp(
+                "out.holds_mono",
+                &[],
+                &[u_ty, e_ty, call_expr, p_pred, q_pred, spec_proof, imp],
+            ),
+        };
+        Ok(Some(combined))
+    }
+
     /// Proves `d -> body` (`body` is `False` when `None`).
     fn zl_intro(
         &mut self,
@@ -474,11 +620,33 @@ impl Engine {
     /// Unfolds the exec model, β-reduces, reduces projections and recursors on
     /// constructors, and evaluates closed conditions.
     pub fn zl_norm(&mut self, e: ExprId) -> FR<ExprId> {
+        let mut memo = fol_kernel::hash::FxMap::default();
+        self.zl_norm_memo(e, &mut memo)
+    }
+
+    fn zl_norm_memo(
+        &mut self,
+        e: ExprId,
+        memo: &mut fol_kernel::hash::FxMap<ExprId, ExprId>,
+    ) -> FR<ExprId> {
+        if let Some(&cached) = memo.get(&e) {
+            return Ok(cached);
+        }
+        let res = self.zl_norm_step(e, memo)?;
+        memo.insert(e, res);
+        Ok(res)
+    }
+
+    fn zl_norm_step(
+        &mut self,
+        e: ExprId,
+        memo: &mut fol_kernel::hash::FxMap<ExprId, ExprId>,
+    ) -> FR<ExprId> {
         self.tick()?;
         match self.k.store.kind(e) {
             ExprKind::App(..) => {}
             ExprKind::Proj(s, i, x) => {
-                let x2 = self.zl_norm(x)?;
+                let x2 = self.zl_norm_memo(x, memo)?;
                 if self.is_ctor_app(x2) {
                     let (f, args) = self.k.store.app_args(x2);
                     let np = self
@@ -490,7 +658,7 @@ impl Engine {
                         .map(|c| c.num_params as usize)
                         .unwrap_or(0);
                     if let Some(&v) = args.get(np + i as usize) {
-                        return self.zl_norm(v);
+                        return self.zl_norm_memo(v, memo);
                     }
                 }
                 return Ok(if x2 == x {
@@ -501,8 +669,8 @@ impl Engine {
             }
             ExprKind::Lam(n, bi, d, b) | ExprKind::Pi(n, bi, d, b) => {
                 let is_pi = matches!(self.k.store.kind(e), ExprKind::Pi(..));
-                let d2 = self.zl_norm(d)?;
-                let b2 = self.zl_norm(b)?;
+                let d2 = self.zl_norm_memo(d, memo)?;
+                let b2 = self.zl_norm_memo(b, memo)?;
                 if d2 == d && b2 == b {
                     return Ok(e);
                 }
@@ -517,11 +685,11 @@ impl Engine {
         let (f, args) = self.k.store.app_args(e);
         if let ExprKind::Lam(..) = self.k.store.kind(f) {
             let r = self.head_beta(e);
-            return self.zl_norm(r);
+            return self.zl_norm_memo(r, memo);
         }
         let mut nargs = Vec::with_capacity(args.len());
         for &a in &args {
-            nargs.push(self.zl_norm(a)?);
+            nargs.push(self.zl_norm_memo(a, memo)?);
         }
         let e2 = self.app(f, &nargs);
         let name = match self.k.store.const_name(f) {
@@ -529,11 +697,16 @@ impl Engine {
             None => return Ok(e2),
         };
         let rendered = self.k.store.render_name(name);
-        if crate::reflect::model_constants().contains(&rendered)
-            && !self.zl_opaque_outcome(&rendered, &nargs)
+        let is_type_inv = self.globals.type_invariants.values().any(|&v| v == name);
+        let is_known_decide =
+            name == self.n.decide && nargs.len() == 2 && self.is_ctor_app(nargs[1]);
+        if is_type_inv
+            || is_known_decide
+            || (crate::reflect::model_constants().contains(&rendered)
+                && !self.zl_opaque_outcome(&rendered, &nargs))
         {
             if let Some(u) = self.unfold_head(e2, Transparency::Default) {
-                return self.zl_norm(u);
+                return self.zl_norm_memo(u, memo);
             }
         }
         let major = match self.find(name).map(|i| i.kind.clone()) {
@@ -559,7 +732,7 @@ impl Engine {
         if r == e3 {
             return Ok(e3);
         }
-        self.zl_norm(r)
+        self.zl_norm_memo(r, memo)
     }
 
     /// A recursor (of the split set) in `t` stuck on an open major premise,
@@ -610,6 +783,15 @@ impl Engine {
             };
             let (_, args) = self.k.store.app_args(x);
             if let Some(&m) = args.get(idx) {
+                let (h, m) = if h == "Bool.rec" {
+                    if let Some((_, inst)) = self.decide_parts(m) {
+                        ("Decidable.rec".to_string(), inst)
+                    } else {
+                        (h, m)
+                    }
+                } else {
+                    (h, m)
+                };
                 if !self.is_ctor_app(m)
                     && !self.zl_is_call(m)
                     && !out.iter().any(|c: &(String, ExprId)| c.1 == m)
@@ -721,6 +903,16 @@ impl Engine {
         }
         if let Some((bt, a, b)) = self.match_eq(ty) {
             if self.k.store.is_const_named(bt, self.n.bool_) {
+                let a_true = self.k.store.is_const_named(a, self.n.bool_true);
+                let a_false = self.k.store.is_const_named(a, self.n.bool_false);
+                let b_true = self.k.store.is_const_named(b, self.n.bool_true);
+                let b_false = self.k.store.is_const_named(b, self.n.bool_false);
+                if (a_true && b_false) || (a_false && b_true) {
+                    let f = self.false_prop();
+                    let nc = self.zapp("Bool.noConfusion", &[0], &[f, a, b, h]);
+                    out.atomic.push((nc, f));
+                    return Ok(());
+                }
                 if let Some((p, inst)) = self.decide_parts(a) {
                     if self.k.store.is_const_named(b, self.n.bool_true) {
                         let pr = self.zapp("of_decide_eq_true", &[], &[p, inst, h]);
@@ -1375,6 +1567,12 @@ impl Engine {
     }
 
     fn zl_leaf(&mut self, atomic: &[(ExprId, ExprId)]) -> FR<Option<ExprId>> {
+        let f = self.false_prop();
+        for &(h, t) in atomic {
+            if t == f {
+                return Ok(Some(h));
+            }
+        }
         let mut memo = BTreeMap::new();
         let mut nat_hyps: Vec<(ExprId, ExprId)> = Vec::new();
         for &(h, t) in atomic {

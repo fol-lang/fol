@@ -574,6 +574,39 @@ impl AstParser {
                         "Ghost declarations are only allowed at file scope".to_string(),
                     ))
                 }
+                "inv" if !self.is_inside_routine() => {
+                    let _ = tokens.bump();
+                    self.skip_ignorable(tokens)?;
+                    let equal = tokens.curr(false)?;
+                    if !matches!(equal.key(), KEYWORD::Symbol(SYMBOL::Equal)) {
+                        return Err(ParseError::from_token(
+                            &equal,
+                            "Expected '=' after type option 'inv'".to_string(),
+                        ));
+                    }
+                    let _ = tokens.bump();
+                    self.skip_ignorable(tokens)?;
+                    let expr = self.parse_proposition(tokens)?;
+                    options.push(TypeOption::Invariant(Box::new(expr)));
+                    self.skip_ignorable(tokens)?;
+                    let sep = tokens.curr(false)?;
+                    Self::reject_illegal_token(&sep)?;
+                    if matches!(
+                        sep.key(),
+                        KEYWORD::Symbol(SYMBOL::Comma) | KEYWORD::Symbol(SYMBOL::Semi)
+                    ) {
+                        let _ = tokens.bump();
+                        continue;
+                    }
+                    if matches!(sep.key(), KEYWORD::Symbol(SYMBOL::SquarC)) {
+                        let _ = tokens.bump();
+                        return Ok(options);
+                    }
+                    return Err(ParseError::from_token(
+                        &sep,
+                        "Expected ',', ';', or ']' in type options".to_string(),
+                    ));
+                }
                 _ => {
                     return Err(ParseError::from_token(
                         &token,

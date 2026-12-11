@@ -696,6 +696,8 @@ pub struct LoweredRoutine {
     /// equivalent become emitted trait bounds; the rest stay FOL-side
     /// obligations checked at the call site.
     pub generic_bounds: BTreeMap<String, BTreeSet<String>>,
+    /// Arithmetic instructions proved non-overflowing by an axiom-free kernel proof (`--proof-opt`).
+    pub proven_safe_instrs: BTreeSet<LoweredInstrId>,
     recoverable_locals: RecoverableLocals,
 }
 
@@ -738,6 +740,7 @@ impl LoweredRoutine {
             body_result: None,
             loop_headers: Vec::new(),
             generic_bounds: BTreeMap::new(),
+            proven_safe_instrs: BTreeSet::new(),
             recoverable_locals: RecoverableLocals::default(),
         }
     }

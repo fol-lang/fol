@@ -393,3 +393,57 @@ fn formatting_v5_proof_programs_and_showcases_is_idempotent() {
         );
     }
 }
+
+#[test]
+fn lsp_publishes_live_proof_diagnostics_goals_after_and_tactic_completions() {
+    let (root, uri) = sample_package_root("proof_m5_lsp");
+    fs::write(root.join("src/main.fol"), LEMMAS).unwrap();
+    let mut server = EditorLspServer::new(EditorConfig::default());
+    let published = open_document(&mut server, uri.clone(), LEMMAS);
+
+    let diag_codes: Vec<String> = published
+        .iter()
+        .flat_map(|p| p.diagnostics.iter())
+        .map(|d| d.code.clone())
+        .collect();
+    assert!(
+        diag_codes.iter().any(|c| c.starts_with("V100")),
+        "expected live V100x proof diagnostic for `thm bad`, got {diag_codes:?}"
+    );
+
+    // `fol/goals` reports goalsBefore, goalsAfter, and status on `lemma_a`.
+    let g = goals(&mut server, &uri, 5, 4).expect("goals on `fix h;`");
+    assert_eq!(g.status, "proved", "{g:?}");
+    assert_eq!(g.goals_before.len(), 1, "{g:?}");
+    assert_eq!(g.goals_after.len(), 1, "{g:?}");
+    assert!(
+        g.goals_after[0]
+            .hypotheses
+            .iter()
+            .any(|h| h.names.split(", ").any(|n| n == "h")),
+        "goalsAfter should include `h` introduced by `fix h;`: {g:?}"
+    );
+
+    // New M3 tactics (`admit`, `ring`, `bv`) appear in tactic-name completions,
+    // and hypothesis `h` appears in tactic-argument completions on `qed h;`.
+    let tactics = completion_labels(&mut server, &uri, 6, 4);
+    for expected in ["admit", "ring", "bv"] {
+        assert!(
+            tactics.iter().any(|(l, _)| l == expected),
+            "missing tactic `{expected}` in {tactics:?}"
+        );
+    }
+    let arg_completions = completion_labels(&mut server, &uri, 6, 8);
+    assert!(
+        arg_completions.iter().any(|(l, _)| l == "h"),
+        "expected hypothesis `h` in proof argument completions: {arg_completions:?}"
+    );
+
+    // Persistent verdict cache exists under `.fol/build/proof/lsp.verdicts`.
+    assert!(
+        root.join(".fol/build/proof/lsp.verdicts").exists(),
+        "expected persistent LSP verdict cache file"
+    );
+
+    fs::remove_dir_all(root).ok();
+}

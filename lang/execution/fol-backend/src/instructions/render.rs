@@ -3309,7 +3309,19 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                     )?,
                 )
             };
+            let safe_int_arith = routine.proven_safe_instrs.contains(&instruction.id)
+                && !rhs_is_str_concat
+                && !operand_is_float(type_table, routine, left_id);
             let expression = match op {
+                LoweredBinaryOp::Add if safe_int_arith => {
+                    format!("({left}).wrapping_add({right})")
+                }
+                LoweredBinaryOp::Sub if safe_int_arith => {
+                    format!("({left}).wrapping_sub({right})")
+                }
+                LoweredBinaryOp::Mul if safe_int_arith => {
+                    format!("({left}).wrapping_mul({right})")
+                }
                 LoweredBinaryOp::Add => format!("{left} + {right}"),
                 LoweredBinaryOp::Sub => format!("{left} - {right}"),
                 LoweredBinaryOp::Mul => format!("{left} * {right}"),

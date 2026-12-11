@@ -158,3 +158,92 @@
 (def eqs_@F@ () (eqs.{0} @K@)
   (eqs.mk.{0} @K@ (fun ((a @K@) (b @K@)) (Int.beq (proj @K@ 0 a) (proj @K@ 0 b)))
     @K@.beq_refl @K@.beq_symm @K@.beq_trans))
+
+; Two's-complement bit-pattern conversions, wrapping/saturating arithmetic,
+; and bitwise operations for this width.
+(def @K@.mod_nat () (-> Int Nat)
+  (fun ((v Int))
+    (Int.rec.{1} (fun ((_ Int)) Nat)
+      (fun ((n Nat)) (Nat.mod n @MOD@))
+      (fun ((n Nat))
+        (Bool.rec.{1} (fun ((_ Bool)) Nat)
+          (Nat.sub @MOD@ (Nat.mod (Nat.succ n) @MOD@))
+          Nat.zero
+          (Nat.beq (Nat.mod (Nat.succ n) @MOD@) Nat.zero)))
+      v)))
+
+(def @K@.to_bits () (-> @K@ Nat)
+  (fun ((a @K@)) (@K@.mod_nat (proj @K@ 0 a))))
+
+; signed
+(def @K@.from_bits () (-> Nat Int)
+  (fun ((u Nat))
+    (Decidable.rec.{1} (Nat.le @HALF@ (Nat.mod u @MOD@))
+      (fun ((_ (Decidable (Nat.le @HALF@ (Nat.mod u @MOD@))))) Int)
+      (fun ((_ (Not (Nat.le @HALF@ (Nat.mod u @MOD@)))))
+        (Int.ofNat (Nat.mod u @MOD@)))
+      (fun ((_ (Nat.le @HALF@ (Nat.mod u @MOD@))))
+        (Int.sub (Int.ofNat (Nat.mod u @MOD@)) (Int.ofNat @MOD@)))
+      (Nat.decLe @HALF@ (Nat.mod u @MOD@)))))
+; end signed
+
+; unsigned
+(def @K@.from_bits () (-> Nat Int)
+  (fun ((u Nat)) (Int.ofNat (Nat.mod u @MOD@))))
+; end unsigned
+
+(def @K@.wrap_int () (-> Int Int)
+  (fun ((v Int)) (@K@.from_bits (@K@.mod_nat v))))
+
+(def @K@.sat_int () (-> Int Int)
+  (fun ((v Int))
+    (Decidable.rec.{1} (Int.lt v @LO@)
+      (fun ((_ (Decidable (Int.lt v @LO@)))) Int)
+      (fun ((_ (Not (Int.lt v @LO@))))
+        (Decidable.rec.{1} (Int.lt @HI@ v)
+          (fun ((_ (Decidable (Int.lt @HI@ v)))) Int)
+          (fun ((_ (Not (Int.lt @HI@ v)))) v)
+          (fun ((_ (Int.lt @HI@ v))) @HI@)
+          (Int.decLt @HI@ v)))
+      (fun ((_ (Int.lt v @LO@))) @LO@)
+      (Int.decLt v @LO@))))
+
+(def @K@.bit_and_int () (-> @K@ @K@ Int)
+  (fun ((a @K@) (b @K@))
+    (@K@.from_bits (Nat.bit_op @BITS@ Bool.and (@K@.to_bits a) (@K@.to_bits b)))))
+
+(def @K@.bit_or_int () (-> @K@ @K@ Int)
+  (fun ((a @K@) (b @K@))
+    (@K@.from_bits (Nat.bit_op @BITS@ Bool.or (@K@.to_bits a) (@K@.to_bits b)))))
+
+(def @K@.bit_xor_int () (-> @K@ @K@ Int)
+  (fun ((a @K@) (b @K@))
+    (@K@.from_bits (Nat.bit_op @BITS@ Bool.xor (@K@.to_bits a) (@K@.to_bits b)))))
+
+(def @K@.bit_not_int () (-> @K@ Int)
+  (fun ((a @K@))
+    (@K@.from_bits (Nat.sub @MAXU@ (@K@.to_bits a)))))
+
+(def @K@.shl_int () (-> @K@ Nat Int)
+  (fun ((a @K@) (s Nat))
+    (@K@.from_bits (Nat.mul (@K@.to_bits a) (Nat.pow 2 s)))))
+
+; signed
+(def @K@.shr_int () (-> @K@ Nat Int)
+  (fun ((a @K@) (s Nat))
+    (Int.rec.{1} (fun ((_ Int)) Int)
+      (fun ((n Nat)) (Int.ofNat (Nat.div n (Nat.pow 2 s))))
+      (fun ((n Nat))
+        (Int.neg (Int.ofNat (Nat.div (Nat.add n (Nat.pow 2 s)) (Nat.pow 2 s)))))
+      (proj @K@ 0 a))))
+; end signed
+
+; unsigned
+(def @K@.shr_int () (-> @K@ Nat Int)
+  (fun ((a @K@) (s Nat))
+    (Int.ofNat (Nat.div (@K@.to_bits a) (Nat.pow 2 s)))))
+; end unsigned
+
+(def @K@.ushr_int () (-> @K@ Nat Int)
+  (fun ((a @K@) (s Nat))
+    (@K@.from_bits (Nat.div (@K@.to_bits a) (Nat.pow 2 s)))))

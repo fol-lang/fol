@@ -511,6 +511,49 @@ impl LoweredWorkspace {
     pub fn recoverable_abi(&self) -> &LoweredRecoverableAbi {
         &self.recoverable_abi
     }
+
+    /// Marks integer `Add`/`Sub`/`Mul` instructions inside unconditionally total
+    /// routines (whose FOL paths are in `verified_total`) as proven overflow-free.
+    pub fn mark_proven_safe_routines(
+        &mut self,
+        verified_total: &std::collections::BTreeSet<String>,
+    ) {
+        if verified_total.is_empty() {
+            return;
+        }
+        for pkg in self.packages.values_mut() {
+            let units = pkg.source_units.clone();
+            for routine in pkg.routine_decls.values_mut() {
+                let Some(su) = routine.source_unit_id else {
+                    continue;
+                };
+                let Some(unit) = units.iter().find(|u| u.source_unit_id == su) else {
+                    continue;
+                };
+                let path = if unit.namespace.is_empty() {
+                    routine.name.clone()
+                } else {
+                    format!("{}::{}", unit.namespace, routine.name)
+                };
+                if !verified_total.contains(&path) {
+                    continue;
+                }
+                for instr in routine.instructions.iter() {
+                    if matches!(
+                        instr.kind,
+                        crate::control::LoweredInstrKind::BinaryOp {
+                            op: crate::control::LoweredBinaryOp::Add
+                                | crate::control::LoweredBinaryOp::Sub
+                                | crate::control::LoweredBinaryOp::Mul,
+                            ..
+                        }
+                    ) {
+                        routine.proven_safe_instrs.insert(instr.id);
+                    }
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

@@ -226,6 +226,39 @@ fun[exp] member_value(doc: Doc[bor], member: int): int = {
     return doc.nodes[member].first;
 };
 
+thm[exp] none_is_neg_one: none() == -1 = prf {
+    evl;
+};
+
+thm[exp] kind_of_oob(doc: Doc, index: int):
+    lst::len(doc.nodes) <= 9223372036854775807 ->
+    (index < 0 or index >= big::ofNat(lst::len(doc.nodes))) ->
+    kind_of(doc, index) == -1 = prf {
+    fix hl, h;
+    unf kind_of;
+    unf none;
+    lia;
+};
+
+thm[exp] text_of_oob(doc: Doc, index: int):
+    lst::len(doc.nodes) <= 9223372036854775807 ->
+    (index < 0 or index >= big::ofNat(lst::len(doc.nodes))) ->
+    text_of(doc, index) == "" = prf {
+    fix hl, h;
+    unf text_of;
+    lia;
+};
+
+thm[exp] member_value_oob(doc: Doc, member: int):
+    lst::len(doc.nodes) <= 9223372036854775807 ->
+    (member < 0 or member >= big::ofNat(lst::len(doc.nodes))) ->
+    member_value(doc, member) == -1 = prf {
+    fix hl, h;
+    unf member_value;
+    unf none;
+    lia;
+};
+
 fun[exp] field(doc: Doc[bor], object: int, name: str): int = {
     var members: vec[int] = child_indices(doc, object);
     var[mut] i: int = 0;

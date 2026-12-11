@@ -533,8 +533,8 @@ fn test_proof_and_ghost_option_rules_are_enforced_by_the_parser() {
         ("thm[axm] t: true = prf { rfl; };", "has no proof"),
         ("thm t: true;", "Expected '= prf"),
         (
-            "fun[dec = 1] f(): int = { return 1; };",
-            "'dec' requires 'gho'",
+            "pro[dec = 1] p(): int = { return 1; };",
+            "Unknown routine option",
         ),
         (
             "pro[gho] p(): int = { return 1; };",

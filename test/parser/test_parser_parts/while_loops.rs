@@ -61,7 +61,8 @@ fn test_top_level_while_loop_parsing() {
             condition,
             body,
             decreases: None,
-        } => {
+            invariants,
+        } if invariants.is_empty() => {
             assert!(
                 syntax_id.is_some(),
                 "loop keyword should retain a scope anchor"

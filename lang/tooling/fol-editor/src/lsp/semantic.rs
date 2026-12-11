@@ -583,7 +583,8 @@ impl SemanticSnapshot {
             CompletionContext::ProofTactic {
                 name_position: false,
             } => {
-                let mut items = self.local_completion_items(position);
+                let mut items = self.proof_hypothesis_completion_items(position);
+                items.extend(self.local_completion_items(position));
                 items.extend(self.current_package_top_level_completion_items());
                 items.extend(self.current_package_theorem_completion_items());
                 items.extend(self.import_alias_completion_items(position));

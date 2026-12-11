@@ -30,6 +30,10 @@ pub struct FrontendConfig {
     pub refresh_fetch: bool,
     /// Ignore cached proof verdicts (`--recheck`).
     pub proof_recheck: bool,
+    /// Fail when any theorem depends on `Proof.admit` (`--deny-admit`).
+    pub proof_deny_admit: bool,
+    /// Elide overflow checks in axiom-free proven-total routines (`--proof-opt`).
+    pub proof_opt: bool,
     /// Refuse to re-run PARC/LINC/GERC when `.fol/abi/` is missing or stale (`--frozen-abi`).
     pub frozen_abi: bool,
 }
@@ -58,6 +62,8 @@ impl Default for FrontendConfig {
             offline_fetch: false,
             refresh_fetch: false,
             proof_recheck: false,
+            proof_deny_admit: false,
+            proof_opt: false,
             frozen_abi: false,
         }
     }

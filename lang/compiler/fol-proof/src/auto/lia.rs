@@ -321,6 +321,147 @@ fn fourier_motzkin(sides: &[Linear], natoms: usize, fuel: &mut u64, cut: bool) -
     }
 }
 
+/// Extracts a concrete non-negative integer assignment satisfying all linear
+/// constraints in `sides` by recording the Fourier–Motzkin elimination stack
+/// and back-substituting when no contradiction exists.
+fn find_counterexample(sides: &[Linear], natoms: usize) -> Option<Vec<i128>> {
+    if natoms == 0 || natoms > 32 {
+        return None;
+    }
+    let nf = sides.len() / 2;
+    let mut orig: Vec<(Vec<i128>, i128)> = Vec::with_capacity(nf + natoms);
+    for i in 0..nf {
+        let (l, r) = (&sides[2 * i], &sides[2 * i + 1]);
+        let mut c = vec![0i128; natoms];
+        for (j, slot) in c.iter_mut().enumerate() {
+            *slot = l.coeffs.get(j).copied().unwrap_or(0) - r.coeffs.get(j).copied().unwrap_or(0);
+        }
+        orig.push((c, l.constant - r.constant));
+    }
+    for j in 0..natoms {
+        let mut c = vec![0i128; natoms];
+        c[j] = -1;
+        orig.push((c, 0));
+    }
+    type FmRow = (Vec<i128>, i128);
+    let mut rows = orig.clone();
+    let mut stack: Vec<(usize, Vec<FmRow>)> = Vec::new();
+    let mut fuel = 8_000usize;
+    loop {
+        if fuel == 0 {
+            return None;
+        }
+        fuel -= 1;
+        let mut live = Vec::new();
+        for r in rows {
+            if r.0.iter().all(|&x| x == 0) {
+                if r.1 > 0 {
+                    return None;
+                }
+            } else if !live.contains(&r) {
+                live.push(r);
+            }
+        }
+        rows = live;
+        if rows.is_empty() {
+            break;
+        }
+        let mut best: Option<(usize, usize)> = None;
+        for j in 0..natoms {
+            let pos = rows.iter().filter(|r| r.0[j] > 0).count();
+            let neg = rows.iter().filter(|r| r.0[j] < 0).count();
+            if pos + neg == 0 {
+                continue;
+            }
+            let cost = pos * neg;
+            if best.is_none_or(|(_, bc)| cost < bc) {
+                best = Some((j, cost));
+            }
+        }
+        let j = best?.0;
+        stack.push((j, rows.clone()));
+        let mut next: Vec<(Vec<i128>, i128)> =
+            rows.iter().filter(|r| r.0[j] == 0).cloned().collect();
+        let pos: Vec<&(Vec<i128>, i128)> = rows.iter().filter(|r| r.0[j] > 0).collect();
+        let neg: Vec<&(Vec<i128>, i128)> = rows.iter().filter(|r| r.0[j] < 0).collect();
+        for p in &pos {
+            for n in &neg {
+                let a = -n.0[j];
+                let b = p.0[j];
+                let mut c = Vec::with_capacity(natoms);
+                for k in 0..natoms {
+                    c.push(p.0[k].checked_mul(a)?.checked_add(n.0[k].checked_mul(b)?)?);
+                }
+                let kv = p.1.checked_mul(a)?.checked_add(n.1.checked_mul(b)?)?;
+                let mut g = kv.abs();
+                for &x in &c {
+                    g = gcd(g, x);
+                }
+                if g > 1 {
+                    for x in &mut c {
+                        *x /= g;
+                    }
+                    next.push((c, kv / g));
+                } else {
+                    next.push((c, kv));
+                }
+                if next.len() > 2000 {
+                    return None;
+                }
+            }
+        }
+        rows = next;
+    }
+    let mut vals = vec![0i128; natoms];
+    for (j, step_rows) in stack.into_iter().rev() {
+        let mut lo: i128 = 0;
+        let mut hi: Option<i128> = None;
+        for (c, k) in &step_rows {
+            if c[j] == 0 {
+                continue;
+            }
+            let mut rest = *k;
+            for (idx, &coeff) in c.iter().enumerate() {
+                if idx != j {
+                    rest = rest.checked_add(coeff.checked_mul(vals[idx])?)?;
+                }
+            }
+            if c[j] > 0 {
+                // c[j] * x_j + rest <= 0  ==>  x_j <= floor(-rest / c[j])
+                let bound = (-rest).div_euclid(c[j]);
+                hi = Some(match hi {
+                    Some(cur) => cur.min(bound),
+                    None => bound,
+                });
+            } else {
+                // c[j] * x_j + rest <= 0  ==>  (-c[j]) * x_j >= rest  ==>  x_j >= ceil(rest / (-c[j]))
+                let d = -c[j];
+                let bound = if rest <= 0 { 0 } else { (rest + d - 1) / d };
+                lo = lo.max(bound);
+            }
+        }
+        if let Some(h) = hi {
+            if lo > h {
+                return None;
+            }
+            vals[j] = lo;
+        } else {
+            vals[j] = lo;
+        }
+    }
+    // Verify the concrete assignment satisfies every original constraint.
+    for (c, k) in &orig {
+        let mut sum = *k;
+        for (idx, &coeff) in c.iter().enumerate() {
+            sum = sum.checked_add(coeff.checked_mul(vals[idx])?)?;
+        }
+        if sum > 0 {
+            return None;
+        }
+    }
+    Some(vals)
+}
+
 impl Engine {
     fn lin_const(&mut self, name: &str) -> ExprId {
         let n = self.k.store.name(name);
@@ -578,7 +719,14 @@ impl Engine {
             .or_else(|| fourier_motzkin(&sides, natoms, &mut fuel, true));
         let cert = match found.map(|c| prune(c, nf)) {
             Some(c) if cert_holds(&sides, natoms, &c).is_some() => c,
-            _ => return Ok(None),
+            _ => {
+                if self.last_lia_cex.is_none() {
+                    if let Some(vals) = find_counterexample(&sides, natoms) {
+                        self.last_lia_cex = self.format_lia_cex(&atoms, &vals);
+                    }
+                }
+                return Ok(None);
+            }
         };
         let nat = self.nat_ty();
         let zero = self.k.store.level_zero();
@@ -822,5 +970,58 @@ impl Engine {
 
     pub fn tac_lia(&mut self, g: &Goal, span: Span) -> TF<()> {
         self.lia_auto(g, span)
+    }
+
+    /// Formats a feasible Fourier–Motzkin witness into human-readable bindings
+    /// (`a = ..., b = ...`), combining `Int.pos`/`Int.ngp` pairs back to signed values.
+    fn format_lia_cex(&mut self, atoms: &[ExprId], vals: &[i128]) -> Option<String> {
+        let mut int_vals: std::collections::BTreeMap<String, i128> =
+            std::collections::BTreeMap::new();
+        let mut nat_vals: std::collections::BTreeMap<String, i128> =
+            std::collections::BTreeMap::new();
+        for (&atom, &val) in atoms.iter().zip(vals.iter()) {
+            let (f, args) = self.k.store.app_args(atom);
+            let head = self.k.store.const_name(f).map(|n| self.render_name(n));
+            if matches!(head.as_deref(), Some("Int.pos") | Some("Int.ngp")) && args.len() == 1 {
+                let inner = args[0];
+                let name = match self.k.store.kind(inner) {
+                    ExprKind::FVar(_) => self.local_name(inner),
+                    ExprKind::Proj(k, 0, base) if self.n.width(k).is_some() => {
+                        if matches!(self.k.store.kind(base), ExprKind::FVar(_)) {
+                            self.local_name(base)
+                        } else {
+                            self.show(base)
+                        }
+                    }
+                    _ => self.show(inner),
+                };
+                if name.starts_with('_') {
+                    continue;
+                }
+                let entry = int_vals.entry(name).or_insert(0);
+                if head.as_deref() == Some("Int.pos") {
+                    *entry = entry.saturating_add(val);
+                } else {
+                    *entry = entry.saturating_sub(val);
+                }
+            } else if matches!(self.k.store.kind(atom), ExprKind::FVar(_)) {
+                let name = self.local_name(atom);
+                if !name.starts_with('_') {
+                    nat_vals.insert(name, val);
+                }
+            }
+        }
+        let mut parts: Vec<String> = int_vals
+            .into_iter()
+            .map(|(k, v)| format!("{k} = {v}"))
+            .collect();
+        for (k, v) in nat_vals {
+            parts.push(format!("{k} = {v}"));
+        }
+        if parts.is_empty() {
+            None
+        } else {
+            Some(parts.join(", "))
+        }
     }
 }

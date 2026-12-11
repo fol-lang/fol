@@ -129,12 +129,18 @@ pub struct LspProofGoal {
     pub target: String,
 }
 
-/// The `fol/goals` result: the goals before the tactic at the position.
+/// The `fol/goals` result: the goals before and after the tactic at the position.
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct LspProofGoals {
     /// The theorem's full FOL path.
     pub theorem: String,
     pub goals: Vec<LspProofGoal>,
+    #[serde(default, rename = "goalsBefore")]
+    pub goals_before: Vec<LspProofGoal>,
+    #[serde(default, rename = "goalsAfter")]
+    pub goals_after: Vec<LspProofGoal>,
+    #[serde(default)]
+    pub status: String,
     /// The goals as `fol tool proof goals` prints them.
     pub rendered: String,
 }

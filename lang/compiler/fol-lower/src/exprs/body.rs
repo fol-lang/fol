@@ -1186,6 +1186,7 @@ pub(crate) fn lower_body_node(
             body,
             // The measure is proof-only and erased here.
             decreases: _,
+            invariants: _,
         } => {
             lower_loop_statement(
                 typed_package,

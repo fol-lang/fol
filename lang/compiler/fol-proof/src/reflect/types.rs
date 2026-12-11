@@ -11,7 +11,7 @@ use fol_lower::{
     LoweredWorkspace,
 };
 
-use super::{RecordModel, ReflectError, ReflectState};
+use super::{EntryModel, RecordModel, ReflectError, ReflectState};
 use crate::engine::{kernel_limits, Engine, GlobalKind, DEFAULT_FUEL};
 
 pub(crate) fn kernel_type(
@@ -75,6 +75,18 @@ pub(crate) fn kernel_type(
             let c = e.k.store.mk_const(model.ind, &[]);
             e.app(c, &model.params)
         }
+        LoweredType::Entry { variants } => {
+            let model = entry_model(e, ws, st, routine, t, &variants)?;
+            let c = e.k.store.mk_const(model.ind, &[]);
+            e.app(c, &model.params)
+        }
+        LoweredType::Owned { inner } | LoweredType::Borrowed { inner, .. } => {
+            kernel_type(e, ws, st, routine, inner)?
+        }
+        LoweredType::Error { inner } => match inner {
+            Some(i) => kernel_type(e, ws, st, routine, i)?,
+            None => named(e, "unt"),
+        },
         LoweredType::Named {
             package, symbol, ..
         } => {
@@ -141,6 +153,9 @@ pub(crate) fn has_generic(table: &LoweredTypeTable, t: LoweredTypeId) -> bool {
                     .values()
                     .chain(args.iter())
                     .any(|&f| walk(table, f, seen))
+            }
+            LoweredType::Entry { variants } => {
+                variants.values().flatten().any(|&v| walk(table, v, seen))
             }
             LoweredType::Routine(r) => r
                 .params
@@ -432,6 +447,108 @@ fn record_model(
         params: Vec::new(),
     };
     st.records.insert(t, m.clone());
+    Ok(m)
+}
+
+fn entry_model(
+    e: &mut Engine,
+    ws: &LoweredWorkspace,
+    st: &mut ReflectState,
+    routine: &str,
+    t: LoweredTypeId,
+    variants: &std::collections::BTreeMap<String, Option<LoweredTypeId>>,
+) -> Result<EntryModel, ReflectError> {
+    if let Some(m) = st.entries.get(&t) {
+        return Ok(m.clone());
+    }
+    let mut order: Vec<(String, Option<LoweredTypeId>)> =
+        variants.iter().map(|(k, v)| (k.clone(), *v)).collect();
+    for p in ws.packages() {
+        for d in p.type_decls.values() {
+            if d.runtime_type == t {
+                if let LoweredTypeDeclKind::Entry { variants: vs } = &d.kind {
+                    if vs.len() == order.len() && vs.iter().all(|v| variants.contains_key(&v.name))
+                    {
+                        order = vs
+                            .iter()
+                            .map(|v| (v.name.clone(), v.payload_type))
+                            .collect();
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    let base = match super::type_path(ws, t) {
+        Some(p) => {
+            crate::names::kernel_path(&p.split("::").map(str::to_string).collect::<Vec<_>>())
+        }
+        None => format!("ent_{}", t.0),
+    };
+    let ind = e.k.store.name(&base);
+    let mut variant_entries = Vec::with_capacity(order.len());
+    let mut ctors = Vec::with_capacity(order.len());
+    let mut ctor_names = Vec::with_capacity(order.len());
+    let mut ctor_fields = Vec::with_capacity(order.len());
+    let self_ty = e.k.store.mk_const(ind, &[]);
+    for (vname, payload_ty) in &order {
+        let ctor = e.k.store.name_append(ind, vname);
+        let ctor_ty = match payload_ty {
+            Some(pt) => {
+                let pty = kernel_type(e, ws, st, routine, *pt)?;
+                let n = e.k.store.name("v");
+                let x = e.k.store.mk_local(n, pty, BinderInfo::Default);
+                e.k.store.mk_pi_fvars(&[x], self_ty)
+            }
+            None => self_ty,
+        };
+        ctors.push((ctor, ctor_ty));
+        ctor_names.push(ctor);
+        ctor_fields.push(if payload_ty.is_some() {
+            vec!["v".to_string()]
+        } else {
+            Vec::new()
+        });
+        variant_entries.push((vname.clone(), ctor, *payload_ty));
+    }
+    if e.k.env.find(ind).is_none() {
+        let ty1 = {
+            let one = e.k.store.wk.one;
+            e.k.store.mk_sort(one)
+        };
+        let decl = Declaration::Inductive(InductiveDecl {
+            level_params: Vec::new(),
+            num_params: 0,
+            types: vec![InductiveType {
+                name: ind,
+                ty: ty1,
+                ctors,
+            }],
+        });
+        e.add_decl(decl, kernel_limits(DEFAULT_FUEL)).map_err(|k| {
+            ReflectError::new(
+                routine,
+                "entry type",
+                format!("the kernel rejected the entry model: {k}"),
+            )
+        })?;
+        e.globals.info.insert(
+            ind,
+            GlobalKind::Type {
+                ctors: ctor_names,
+                fields: ctor_fields,
+                structure: false,
+            },
+        );
+        e.add_no_confusion(ind)
+            .map_err(|k| ReflectError::new(routine, "entry type", format!("noConfusion: {k}")))?;
+    }
+    let m = EntryModel {
+        ind,
+        variants: variant_entries,
+        params: Vec::new(),
+    };
+    st.entries.insert(t, m.clone());
     Ok(m)
 }
 

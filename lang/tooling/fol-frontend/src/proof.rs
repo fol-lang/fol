@@ -77,6 +77,7 @@ fn options(
         cache_path: Some(cache_path_for(workspace, root, pointer_width)),
         recheck: config.proof_recheck,
         pointer_width: Some(pointer_width),
+        deny_admit: config.proof_deny_admit,
     }
 }
 
@@ -86,7 +87,7 @@ pub fn run_proof_pass(
     config: &FrontendConfig,
     package_root: &Path,
     input: &ProofInput,
-    lowered: &fol_lower::LoweredWorkspace,
+    lowered: &mut fol_lower::LoweredWorkspace,
 ) -> FrontendResult<ProofSummary> {
     if input.is_empty() {
         return Ok(ProofSummary::default());
@@ -98,6 +99,9 @@ pub fn run_proof_pass(
     );
     if !outcome.is_ok() {
         return Err(FrontendError::from_errors(outcome.diagnostics));
+    }
+    if config.proof_opt {
+        lowered.mark_proven_safe_routines(&outcome.verified_total_routines);
     }
     Ok(summary_of(&outcome))
 }

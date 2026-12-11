@@ -40,6 +40,12 @@ fun[exp] queue_front(T: clone)(values: vec[T], fallback: T): T = {
     return [cln]values[0];
 };
 
+thm[exp] queue_front_empty(T: clone)(fallback: T):
+    queue_front(lst::nil, fallback) == fallback = prf {
+    unf queue_front;
+    lia;
+};
+
 // Sifts the new element up by swapping, which keeps the element moves inside
 // the container rather than routing values back through FOL.
 fun[exp] heap_push(T: ord + clone)(values: vec[T], value: T): vec[T] = {

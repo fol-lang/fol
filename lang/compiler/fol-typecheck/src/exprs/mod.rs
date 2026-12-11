@@ -1539,6 +1539,7 @@ fn type_node_with_expectation_inner(
             body,
             // The measure is proof-only and erased here.
             decreases: _,
+            invariants: _,
         } => controlflow::type_loop(typed, resolved, context, *syntax_id, condition, body),
         AstNode::Assignment { target, value } => {
             ensure_assignable_target(

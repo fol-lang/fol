@@ -97,6 +97,24 @@ fun[exp] is_space_byte(value: int): bol = {
     return value == 32 or value == 9 or value == 10 or value == 13;
 };
 
+thm[exp] is_empty_iff_len_zero(s: str):
+    str::utf8_len(s) <= 9223372036854775807 -> (is_empty(s) <-> str::utf8_len(s) == 0) = prf {
+    fix hl;
+    unf is_empty;
+    lia;
+};
+
+thm[exp] is_space_byte_iff(b: int):
+    is_space_byte(b) <-> b == 32 or b == 9 or b == 10 or b == 13 = prf {
+    unf is_space_byte;
+    lia;
+};
+
+thm[exp] is_space_byte_returns(b: int): .ret(is_space_byte(b)) = prf {
+    unf is_space_byte;
+    lia;
+};
+
 fun[exp] trim_start(text: str): str = {
     var source: vec[chr] = .str_chars(text);
     var total: int = .len(source);

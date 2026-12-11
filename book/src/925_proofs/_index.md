@@ -126,9 +126,28 @@ The set is three-letter throughout: `fix` (intro), `qed` (exact), `app`
 (apply), `rfl`, `rew` (rewrite), `unf` (unfold), `cas` (cases), `ind`
 (induction), `ctr` (constructor), `lft`, `rgt`, `wit` (exists), `hav` (have),
 `shw` (show), `exf` (exfalso), `abs` (contradiction), `asm` (assumption), `trv`,
-`spc`, `gen`, `rvt`, `spl`, and the automation tier `smp` (simp), `lia`
-(linear arithmetic over `nat`, `big`, and `int`), `evl` (decide), and `clc`
-(calc).
+`spc`, `gen`, `rvt`, `spl`, `admit` (temporary proof hole, tracked as the
+explicit axiom `Proof::admit` and rejected under `--deny-admit` or `--release`),
+and the automation tier `smp` (simp), `lia` (linear arithmetic over `nat`,
+`big`, and `int`, reporting concrete counterexample witnesses on false goals),
+`ring` (polynomial equalities and nonlinear monotonicity over `nat`, `big`, and
+fixed-width integers), `bv` (bitwise operations and bit-width bounds), `evl`
+(decide), and `clc` (calc).
+
+```fol
+thm sq_expand(x, y: int): (x + y) * (x + y) == x * x + 2 * x * y + y * y = prf {
+    ring;
+};
+
+fun mask_nibble(x: int): int = {
+    return .bit_and(x, 15);
+};
+
+thm byte_mask(x: int): 0 <= mask_nibble(x) and mask_nibble(x) <= 15 = prf {
+    unf mask_nibble;
+    bv;
+};
+```
 
 `lia` reasons over the integers, not only over the rationals. Before and during
 its elimination it divides each constraint by the gcd of its coefficients and
@@ -243,19 +262,63 @@ of every input is proven by induction over the loop. The showcase
 stays in range, that `std::nums::sign_int` matches the sign, and that
 `std::nums::gcd` is never negative when its inputs' `.abs` fit.
 
-A routine that cannot be reflected (a `pro`, an effect, `flt`, recursion, a loop
-without a measure) is error V1003 when a theorem names it. A receiver routine
-is reflected like any other, with the receiver as its first parameter, so
-`x.m(y)` in a proposition is the routine `T::m` of `x`'s type `T`.
+A routine that cannot be reflected (a `pro`, an effect, `flt`, an unmeasured
+recursive `fun`, or a loop without a measure) is error V1003 when a theorem
+names it. Direct recursion is reflected when given a decreasing measure into
+`nat` via `fun[dec = m]`. Free generic routines and receiver routines are
+reflected alike, with receiver `self` as the first parameter, so `x.m(y)` in a
+proposition is the routine `T::m` of `x`'s type `T`.
 
-Reflected values are `bol`, every integer width, `chr`, `str`, records, `opt`,
-and `vec`, `arr`, and `seq`, which are lists. A width's value is a `big` with
-the width's range as hypotheses, and its arithmetic breaks outside that range:
-`i8` from `-128` to `127`, `u64` from `0` to `18446744073709551615`, and
-`int[arch]` and `int[uarch]` at the 64 bits of every certified target.
-`.widen` reflects, and so does `.narrow` from a width `int` holds, which
-reports the value as an `int`. In a proposition, arithmetic on every width is
-exact.
+Reflected values are `bol`, every integer width, `chr`, `str`, records, tagged
+unions (`ent` with `when`), `opt`, `err`, ownership and borrow parameters
+(`[own]`, `[bor]`, `[mut, bor]`), and `vec`, `arr`, and `seq`, which are lists
+(including in-place `.push`, `.pop`, and index mutation on `vec`). A width's
+value is a `big` with the width's range as hypotheses, and its arithmetic breaks
+outside that range: `i8` from `-128` to `127`, `u64` from `0` to
+`18446744073709551615`, and `int[arch]` and `int[uarch]` at the 64 bits of every
+certified target. Bitwise intrinsics (`.bit_and`, `.bit_or`, `.bit_xor`,
+`.bit_not`, `.shl`, `.shr`), wrapping arithmetic (`.wrapping_add`,
+`.wrapping_sub`, `.wrapping_mul`), saturating arithmetic (`.saturating_add`,
+`.saturating_sub`), `.widen`, and `.narrow` all reflect. In a proposition,
+arithmetic on every width is exact.
+
+## Contracts and invariants
+
+Executable declarations can carry inline proof obligations checked by the same
+kernel and erased completely from generated Rust:
+
+- `fun[req = P, ens = Q]` states a precondition `P` and postcondition `Q` (with
+  `res` naming the return value). Callers reuse the proven contract modularly
+  without unfolding the callee.
+- `loop[dec = m, inv = P]` proves loop invariant `P` alongside termination
+  measure `m` by strong induction over `m`, without writing a separate theorem
+  over `loop0`.
+- `typ[inv = P]` states a type invariant `P` over a record's `self` fields,
+  enforced whenever a value of that type is constructed and assumed whenever
+  one is received.
+
+```fol
+fun[req = 0 <= x and x <= 1000, ens = res >= x] bump_checked(x: int): int = {
+    return x + 1;
+};
+
+fun[req = 0 <= n and n <= 1000, ens = res == n] count_with_inv(n: int): int = {
+    var[mut] i: int = 0;
+    loop[dec = big::nat_abs(n - i), inv = 0 <= i and i <= n](i < n) {
+        i = i + 1;
+    };
+    return i;
+};
+
+typ[inv = self.lo <= self.hi] BoundRange: rec = {
+    var lo: int;
+    var hi: int;
+};
+
+fun[req = a <= b, ens = true] make_bound_range(a, b: int): BoundRange = {
+    return { lo = a, hi = b };
+};
+```
 
 ```fol
 fun[exp] add_bytes(a, b: i8): i8 = {
@@ -528,7 +591,16 @@ declaration kind, universe parameters and kernel type, then kernel-checks the
 cached proof. Malformed or mismatched entries fall back to the source proof.
 Entries with auxiliary declarations also re-run the proof instead of importing
 names that are not bound to a source declaration.
-`--recheck` ignores the cache.
+`--recheck` ignores the cache. `--deny-admit` rejects any theorem that relies on
+`Proof::admit` (also enforced automatically on `fol code build --release`).
+`--proof-opt` on `fol code build` elides redundant integer overflow checks in
+routines backed by an accepted, strictly axiom-free and admit-free proof of
+totality.
+
+Standard library modules (`std::nums`, `std::chars`, `std::grid`, `std::strn`,
+`std::fmt`, `std::heap`, `std::jsondoc`) ship kernel-checked exported theorems
+that downstream proofs can reuse directly, while proof-free packages skip
+imported standard library proofs with zero compile-time overhead.
 
 | Code | Meaning |
 |---|---|
@@ -548,8 +620,9 @@ are step counts, never time, so the verdict is the same on every machine.
 `fol tool proof axioms <theorem>` lists every axiom a theorem rests on,
 `fol tool proof show <routine>` prints a routine's reflected definition, and
 `fol tool proof goals <file>:<line>:<col>` prints the goals in front of the
-tactic at a position. The language server answers the same question through
-the `fol/goals` request.
+tactic at a position. The language server publishes live `V100x` proof
+diagnostics, offers tactic and hypothesis completions inside `prf { ... }`, and
+answers `fol/goals` with both `goalsBefore` and `goalsAfter` the cursor.
 
 ## Logicals in proofs
 
@@ -759,5 +832,6 @@ the logic, which a differential harness checks against the compiled program:
 on the same inputs, the outcome and the value returned or reported must be
 equal. The elaborator, the tactics, and the automation can fail to find a
 proof but can never admit a false one, because every theorem ends as a term the
-kernel checks. There is no way to leave a hole: the only skip is `thm[axm]`,
-which is always reported.
+kernel checks. `thm[axm]` and `admit` are the only ways to assume an unproven
+obligation, both are always reported in axiom summaries, and `--deny-admit`
+(including `--release`) rejects `admit`.

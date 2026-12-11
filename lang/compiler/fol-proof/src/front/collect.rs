@@ -5,12 +5,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use fol_parser::ast::{AstNode, FolType, ParsedSourceUnitKind, SyntaxNodeId, WhenCase};
+use fol_parser::ast::{
+    AstNode, FolType, FunOption, ParsedSourceUnitKind, SyntaxNodeId, TypeOption, WhenCase,
+};
 use fol_resolver::{ResolvedProgram, ResolvedWorkspace, SymbolKind};
 
 use super::convert::{CanonMap, ConvertError, Converter};
 use super::source::SourceText;
-use crate::pre::{Module, Term};
+use crate::pre::{Module, Span, Term};
 
 /// A `loop[dec = m]` measure of an exec routine.
 #[derive(Clone, Debug)]
@@ -19,6 +21,41 @@ pub struct LoopMeasure {
     pub routine: String,
     pub loop_syntax: SyntaxNodeId,
     pub term: Term,
+}
+
+/// A `loop[inv = P]` invariant of an exec routine.
+#[derive(Clone, Debug)]
+pub struct LoopInvariant {
+    pub package: String,
+    pub file: String,
+    pub namespace: Vec<String>,
+    pub routine: String,
+    pub loop_syntax: SyntaxNodeId,
+    pub span: Span,
+    pub term: Term,
+}
+
+/// A `fun[req = P, ens = Q]` contract on an exec routine.
+#[derive(Clone, Debug)]
+pub struct FunContract {
+    pub package: String,
+    pub file: String,
+    pub namespace: Vec<String>,
+    pub routine: String,
+    pub span: Span,
+    pub requires: Vec<Term>,
+    pub ensures: Vec<Term>,
+}
+
+/// A `typ[inv = P]` invariant on an exec type.
+#[derive(Clone, Debug)]
+pub struct TypeInvariant {
+    pub package: String,
+    pub file: String,
+    pub namespace: Vec<String>,
+    pub ty: String,
+    pub span: Span,
+    pub invariants: Vec<Term>,
 }
 
 /// One erased declaration, ready for the elaborator.
@@ -37,6 +74,10 @@ pub struct ProofInput {
     /// Erased declarations, dependencies first and in dependency order.
     pub decls: Vec<ProofDecl>,
     pub measures: Vec<LoopMeasure>,
+    pub fn_measures: BTreeMap<String, Term>,
+    pub loop_invariants: Vec<LoopInvariant>,
+    pub contracts: Vec<FunContract>,
+    pub type_invariants: Vec<TypeInvariant>,
     /// Full paths of exec `log` declarations and `con` relations.
     pub exec_logic: BTreeSet<String>,
     /// Declarations that could not be converted, by file.
@@ -49,7 +90,12 @@ pub struct ProofInput {
 
 impl ProofInput {
     pub fn is_empty(&self) -> bool {
-        self.decls.is_empty() && self.errors.is_empty() && self.conformances.is_empty()
+        self.decls.is_empty()
+            && self.errors.is_empty()
+            && self.conformances.is_empty()
+            && self.contracts.is_empty()
+            && self.type_invariants.is_empty()
+            && self.loop_invariants.is_empty()
     }
 
     /// The entry package's theorems, by full path.
@@ -142,7 +188,22 @@ pub fn collect_with_reader(
     let mut packages: Vec<_> = ws.packages().collect();
     packages.sort_by_key(|p| p.identity == *ws.entry_identity());
     let lawful = super::laws::lawful_names(ws);
+    let entry_has_proofs = ws.package(ws.entry_identity()).is_some_and(|entry| {
+        entry.program.syntax().source_units.iter().any(|u| {
+            u.kind == ParsedSourceUnitKind::Ordinary
+                && u.items.iter().any(|i| {
+                    i.node.is_erased_declaration()
+                        || node_has_contract_or_inv(&i.node)
+                        || super::laws::wants(&i.node, &lawful)
+                })
+        })
+    });
     for pkg in packages {
+        let is_imported_std =
+            pkg.identity != *ws.entry_identity() && pkg.identity.display_name == "std";
+        if is_imported_std && !entry_has_proofs {
+            continue;
+        }
         let program = &pkg.program;
         let syntax = program.syntax();
         let mut canon: Option<CanonMap> = None;
@@ -209,9 +270,48 @@ pub fn collect_with_reader(
                     &lawful,
                 );
                 match node {
-                    AstNode::FunDecl { name, body, .. } => {
+                    AstNode::FunDecl {
+                        syntax_id,
+                        options,
+                        name,
+                        body,
+                        ..
+                    } => {
                         let owner = super::laws::owner_namespace(&conv, node, &ns);
                         let routine = full_path(&owner, name);
+                        let span = conv.span_of(*syntax_id).unwrap_or_default();
+                        let mut requires = Vec::new();
+                        let mut ensures = Vec::new();
+                        for opt in options {
+                            match opt {
+                                FunOption::Decreases(m) => match conv.term(m, span) {
+                                    Ok(term) => {
+                                        input.fn_measures.insert(routine.clone(), term);
+                                    }
+                                    Err(e) => conv.errors.push(e),
+                                },
+                                FunOption::Requires(r) => match conv.term(r, span) {
+                                    Ok(term) => requires.push(term),
+                                    Err(e) => conv.errors.push(e),
+                                },
+                                FunOption::Ensures(e_node) => match conv.term(e_node, span) {
+                                    Ok(term) => ensures.push(term),
+                                    Err(e) => conv.errors.push(e),
+                                },
+                                _ => {}
+                            }
+                        }
+                        if !requires.is_empty() || !ensures.is_empty() {
+                            input.contracts.push(FunContract {
+                                package: pkg.identity.display_name.clone(),
+                                file: unit.path.clone(),
+                                namespace: owner.clone(),
+                                routine: routine.clone(),
+                                span,
+                                requires,
+                                ensures,
+                            });
+                        }
                         let mut loops = Vec::new();
                         loop_measures(body, &mut loops);
                         for (id, m) in loops {
@@ -223,6 +323,45 @@ pub fn collect_with_reader(
                                 }),
                                 Err(e) => conv.errors.push(e),
                             }
+                        }
+                        let mut linvs = Vec::new();
+                        loop_invariants(body, &mut linvs);
+                        for (id, inv_node) in linvs {
+                            let lspan = conv.span_of(Some(id)).unwrap_or_default();
+                            match conv.term(inv_node, lspan) {
+                                Ok(term) => input.loop_invariants.push(LoopInvariant {
+                                    package: pkg.identity.display_name.clone(),
+                                    file: unit.path.clone(),
+                                    namespace: owner.clone(),
+                                    routine: routine.clone(),
+                                    loop_syntax: id,
+                                    span: lspan,
+                                    term,
+                                }),
+                                Err(e) => conv.errors.push(e),
+                            }
+                        }
+                    }
+                    AstNode::TypeDecl { options, name, .. } => {
+                        let span = Span::default();
+                        let mut invs = Vec::new();
+                        for opt in options {
+                            if let TypeOption::Invariant(expr) = opt {
+                                match conv.term(expr, span) {
+                                    Ok(term) => invs.push(term),
+                                    Err(e) => conv.errors.push(e),
+                                }
+                            }
+                        }
+                        if !invs.is_empty() {
+                            input.type_invariants.push(TypeInvariant {
+                                package: pkg.identity.display_name.clone(),
+                                file: unit.path.clone(),
+                                namespace: ns.clone(),
+                                ty: full_path(&ns, name),
+                                span,
+                                invariants: invs,
+                            });
                         }
                     }
                     AstNode::LogDecl { name, .. } => {
@@ -247,7 +386,159 @@ pub fn collect_with_reader(
         }
         input.decls.extend(order_by_dependency(decls));
     }
+    if input.entry_package != "std" {
+        prune_unreachable_std(&mut input);
+    }
     input
+}
+
+fn node_has_contract_or_inv(node: &AstNode) -> bool {
+    match strip_comments(node) {
+        AstNode::FunDecl { options, body, .. } => {
+            options
+                .iter()
+                .any(|o| matches!(o, FunOption::Requires(_) | FunOption::Ensures(_)))
+                || body.iter().any(node_contains_loop_inv)
+        }
+        AstNode::TypeDecl { options, .. } => options
+            .iter()
+            .any(|o| matches!(o, TypeOption::Invariant(_))),
+        _ => false,
+    }
+}
+
+fn node_contains_loop_inv(node: &AstNode) -> bool {
+    match strip_comments(node) {
+        AstNode::Loop {
+            invariants, body, ..
+        } => !invariants.is_empty() || body.iter().any(node_contains_loop_inv),
+        AstNode::When { cases, default, .. } => {
+            cases.iter().any(|c| match c {
+                WhenCase::Case { body, .. }
+                | WhenCase::Is { body, .. }
+                | WhenCase::In { body, .. }
+                | WhenCase::Has { body, .. }
+                | WhenCase::On { body, .. }
+                | WhenCase::Of { body, .. } => body.iter().any(node_contains_loop_inv),
+            }) || default
+                .as_ref()
+                .is_some_and(|b| b.iter().any(node_contains_loop_inv))
+        }
+        AstNode::Block { statements, .. } => statements.iter().any(node_contains_loop_inv),
+        _ => false,
+    }
+}
+
+/// Drops imported `std` theorems/contracts that are not transitively referenced
+/// by any non-`std` proof, contract, invariant, or conformance in `input`.
+fn prune_unreachable_std(input: &mut ProofInput) {
+    let mut seeds: BTreeSet<String> = BTreeSet::new();
+    let add_with_ns = |ns: &[String], raw: &str, out: &mut BTreeSet<String>| {
+        out.insert(raw.to_string());
+        if !ns.is_empty() {
+            out.insert(full_path(ns, raw));
+        }
+    };
+    for d in &input.decls {
+        if d.package != "std" {
+            for m in crate::cache::mentioned_paths(&d.module.decls[0]) {
+                add_with_ns(&d.module.namespace, &m, &mut seeds);
+            }
+        }
+    }
+    for c in &input.contracts {
+        if c.package != "std" {
+            let mut tmp = Vec::new();
+            for t in c.requires.iter().chain(c.ensures.iter()) {
+                crate::cache::collect_paths(t, &mut tmp);
+            }
+            for m in tmp {
+                add_with_ns(&c.namespace, &m, &mut seeds);
+            }
+        }
+    }
+    for li in &input.loop_invariants {
+        if li.package != "std" {
+            let mut tmp = Vec::new();
+            crate::cache::collect_paths(&li.term, &mut tmp);
+            for m in tmp {
+                add_with_ns(&li.namespace, &m, &mut seeds);
+            }
+        }
+    }
+    for ti in &input.type_invariants {
+        if ti.package != "std" {
+            let mut tmp = Vec::new();
+            for t in &ti.invariants {
+                crate::cache::collect_paths(t, &mut tmp);
+            }
+            for m in tmp {
+                add_with_ns(&ti.namespace, &m, &mut seeds);
+            }
+        }
+    }
+    if seeds.is_empty() {
+        input.decls.retain(|d| d.package != "std");
+        input.contracts.retain(|c| c.package != "std");
+        input.loop_invariants.retain(|li| li.package != "std");
+        input.type_invariants.retain(|ti| ti.package != "std");
+        return;
+    }
+    let mut reachable = seeds;
+    let mut changed = true;
+    while changed {
+        changed = false;
+        for d in &input.decls {
+            if d.package == "std" && reachable.contains(&d.path) {
+                for m in crate::cache::mentioned_paths(&d.module.decls[0]) {
+                    if reachable.insert(m.clone()) {
+                        changed = true;
+                    }
+                    if !d.module.namespace.is_empty()
+                        && reachable.insert(full_path(&d.module.namespace, &m))
+                    {
+                        changed = true;
+                    }
+                }
+            }
+        }
+        for c in &input.contracts {
+            if c.package == "std"
+                && (reachable.contains(&c.routine)
+                    || reachable.contains(&format!("{}::spec", c.routine)))
+            {
+                if reachable.insert(c.routine.clone()) {
+                    changed = true;
+                }
+                let mut tmp = Vec::new();
+                for t in c.requires.iter().chain(c.ensures.iter()) {
+                    crate::cache::collect_paths(t, &mut tmp);
+                }
+                for m in tmp {
+                    if reachable.insert(m.clone()) {
+                        changed = true;
+                    }
+                    if !c.namespace.is_empty() && reachable.insert(full_path(&c.namespace, &m)) {
+                        changed = true;
+                    }
+                }
+            }
+        }
+    }
+    input
+        .decls
+        .retain(|d| d.package != "std" || reachable.contains(&d.path));
+    input.contracts.retain(|c| {
+        c.package != "std"
+            || reachable.contains(&c.routine)
+            || reachable.contains(&format!("{}::spec", c.routine))
+    });
+    input
+        .loop_invariants
+        .retain(|li| li.package != "std" || reachable.contains(&li.routine));
+    input
+        .type_invariants
+        .retain(|ti| ti.package != "std" || reachable.contains(&ti.ty));
 }
 
 fn strip_comments(node: &AstNode) -> &AstNode {
@@ -270,7 +561,17 @@ fn is_exec_logic(node: &AstNode) -> bool {
 
 fn node_has_measure(node: &AstNode) -> bool {
     match strip_comments(node) {
-        AstNode::FunDecl { body, .. } => body.iter().any(node_contains_loop_measure),
+        AstNode::FunDecl { options, body, .. } => {
+            options.iter().any(|o| {
+                matches!(
+                    o,
+                    FunOption::Decreases(_) | FunOption::Requires(_) | FunOption::Ensures(_)
+                )
+            }) || body.iter().any(node_contains_loop_measure)
+        }
+        AstNode::TypeDecl { options, .. } => options
+            .iter()
+            .any(|o| matches!(o, TypeOption::Invariant(_))),
         _ => false,
     }
 }
@@ -279,9 +580,10 @@ fn node_contains_loop_measure(node: &AstNode) -> bool {
     match node {
         AstNode::Loop {
             syntax_id: Some(_),
-            decreases: Some(_),
+            decreases,
+            invariants,
             ..
-        } => true,
+        } if decreases.is_some() || !invariants.is_empty() => true,
         AstNode::Loop { body, .. } => body.iter().any(node_contains_loop_measure),
         AstNode::FunDecl { .. }
         | AstNode::ProDecl { .. }
@@ -304,6 +606,37 @@ fn node_contains_loop_measure(node: &AstNode) -> bool {
 pub fn loop_measures<'a>(body: &'a [AstNode], out: &mut Vec<(SyntaxNodeId, &'a AstNode)>) {
     for node in body {
         walk_loops(node, out);
+    }
+}
+
+/// Every `loop[inv = P]` in `body`, outer loops first.
+pub fn loop_invariants<'a>(body: &'a [AstNode], out: &mut Vec<(SyntaxNodeId, &'a AstNode)>) {
+    for node in body {
+        walk_loop_invs(node, out);
+    }
+}
+
+fn walk_loop_invs<'a>(node: &'a AstNode, out: &mut Vec<(SyntaxNodeId, &'a AstNode)>) {
+    match node {
+        AstNode::Loop {
+            syntax_id,
+            body,
+            invariants,
+            ..
+        } => {
+            if let Some(id) = syntax_id {
+                for inv in invariants {
+                    out.push((*id, inv));
+                }
+            }
+            loop_invariants(body, out);
+        }
+        AstNode::FunDecl { .. }
+        | AstNode::ProDecl { .. }
+        | AstNode::LogDecl { .. }
+        | AstNode::AnonymousFun { .. }
+        | AstNode::AnonymousPro { .. } => {}
+        other => other.for_each_child(&mut |child| walk_loop_invs(child, out)),
     }
 }
 

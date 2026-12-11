@@ -316,3 +316,11 @@
         (is zero (fix h) rfl)
         (is (succ k) (fix h) exf (app (not_nonneg_negSucc k)) (qed h))))
     (is (negSucc m) (fix h) (rew nat_abs_n))))
+
+(thm mul_nonneg () ((a big) (b big)) (-> (<= 0 a) (<= 0 b) (<= 0 (* a b)))
+  (cas a
+    (is (ofNat m)
+      (cas b
+        (is (ofNat n) (fix ha hb) (qed (NonNeg::mk (* m n))))
+        (is (negSucc n) (fix ha hb) exf (app (not_nonneg_negSucc n)) (qed hb))))
+    (is (negSucc m) (fix ha hb) exf (app (not_nonneg_negSucc m)) (qed ha))))

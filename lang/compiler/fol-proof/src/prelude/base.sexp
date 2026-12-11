@@ -431,3 +431,7 @@
 (axiom std.logic.quot_sound (u)
   (pi ((α (Sort u) :i) (r (-> α α Prop) :i) (a α :i) (b α :i) (h (r a b)))
     (Eq.{u} (Quot.{u} α r) (Quot.mk.{u} α r a) (Quot.mk.{u} α r b))))
+
+; ------------------------------------------------------------------ proof hole axiom
+
+(axiom Proof.admit (u) (pi ((p (Sort u))) p))

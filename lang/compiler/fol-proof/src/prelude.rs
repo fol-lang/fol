@@ -38,6 +38,7 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("big_lin.sexp", include_str!("prelude/big_lin.sexp")),
     ("big_lia.sexp", include_str!("prelude/big_lia.sexp")),
     ("exec.sexp", include_str!("prelude/exec.sexp")),
+    ("bit.sexp", include_str!("prelude/bit.sexp")),
     ("wf.sexp", include_str!("prelude/wf.sexp")),
     ("wf_nat.sexp", include_str!("prelude/wf_nat.sexp")),
     ("laws_bol.sexp", include_str!("prelude/laws_bol.sexp")),

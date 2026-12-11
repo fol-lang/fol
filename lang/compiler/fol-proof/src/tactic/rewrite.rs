@@ -305,9 +305,9 @@ impl Engine {
 
     /// Rewrites with `n`'s equation lemmas, or δ-unfolds `n` when it has none.
     pub fn unfold_in_goal(&mut self, g: Goal, n: fol_kernel::NameId, span: Span) -> TF<Goal> {
-        let eqns = match self.globals.info.get(&n) {
-            Some(GlobalKind::Fun { eqns, .. }) => eqns.clone(),
-            _ => Vec::new(),
+        let (eqns, recursive) = match self.globals.info.get(&n) {
+            Some(GlobalKind::Fun { eqns, recursive }) => (eqns.clone(), *recursive),
+            _ => (Vec::new(), false),
         };
         let mut g = g;
         let mut progress = false;
@@ -334,7 +334,8 @@ impl Engine {
                     break;
                 }
             }
-        } else {
+        }
+        if !progress && !recursive {
             let target = self.instantiate(g.target);
             let unfolded = self.delta_const(target, n);
             if unfolded != target {

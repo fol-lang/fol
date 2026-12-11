@@ -24,6 +24,8 @@ pub struct ProofOptions {
     pub recheck: bool,
     /// Target pointer width in bits; falls back to `lowered` or 64 when `None`.
     pub pointer_width: Option<u16>,
+    /// Reject any theorem depending on `Proof.admit` (`--deny-admit`).
+    pub deny_admit: bool,
 }
 
 /// A V-family error with the file position it points at.
@@ -57,6 +59,9 @@ pub struct ProofOutcome {
     pub diagnostics: Vec<ProofDiagnostic>,
     /// Routines reflected for theorems, by FOL path.
     pub reflected: Vec<String>,
+    /// Reflected routines proved unconditionally total (no `out.brk` on any input)
+    /// by an accepted, axiom-free, admit-free theorem (eligible for `--proof-opt`).
+    pub verified_total_routines: BTreeSet<String>,
 }
 
 impl ProofOutcome {
@@ -94,6 +99,7 @@ pub fn check(
         verdicts: Vec::new(),
         diagnostics: Vec::new(),
         reflected: Vec::new(),
+        verified_total_routines: BTreeSet::new(),
     };
     for (_, file, e) in &input.errors {
         let err = ProofError {
@@ -105,7 +111,12 @@ pub fn check(
         };
         out.diagnostics.push(locate(input, file, err));
     }
-    if input.decls.is_empty() && input.conformances.is_empty() {
+    if input.decls.is_empty()
+        && input.conformances.is_empty()
+        && input.contracts.is_empty()
+        && input.type_invariants.is_empty()
+        && input.loop_invariants.is_empty()
+    {
         return out;
     }
     let pointer_width = opts
@@ -149,6 +160,8 @@ pub fn check(
     for std in &input.standards {
         let _ = super::classes::declare(&mut session, std);
     }
+    super::contracts::declare_type_invariants(&mut session, reflector.as_mut(), input, &mut out);
+    super::contracts::check_contracts(&mut session, reflector.as_mut(), lowered, input, &mut out);
     let mut pending: Vec<usize> = (0..input.conformances.len()).collect();
     let mut flush = |session: &mut Session,
                      r: Option<&mut Reflector<'_>>,
@@ -205,11 +218,108 @@ pub fn check(
         flush(&mut session, reflector.as_mut(), &mut out, false);
     }
     flush(&mut session, reflector.as_mut(), &mut out, true);
+    if opts.deny_admit {
+        for v in out.verdicts.iter().filter(|v| v.theorem && v.accepted) {
+            if v.axioms
+                .iter()
+                .any(|a| a == "Proof::admit" || a == "Proof.admit")
+            {
+                let (file, span) = input
+                    .decls
+                    .iter()
+                    .find(|d| d.path == v.path)
+                    .map(|d| (d.module.file.clone(), d.module.decls[0].span))
+                    .unwrap_or_else(|| (String::new(), Span::default()));
+                out.diagnostics.push(locate(
+                    input,
+                    &file,
+                    ProofError {
+                        decl: v.path.clone(),
+                        span,
+                        kind: ProofErrorKind::TacticFailed {
+                            tactic: "admit".to_string(),
+                            message: format!(
+                                "theorem `{}` uses `admit` (`Proof.admit`), disallowed under `--deny-admit`",
+                                v.path
+                            ),
+                            goals: Vec::new(),
+                        },
+                    },
+                ));
+            }
+        }
+    }
     if let Some(p) = &opts.cache_path {
         write_cache(p, &cache);
     }
+    collect_verified_total_routines(
+        &mut session,
+        &out.verdicts,
+        &mut out.verified_total_routines,
+    );
     out.session = Some(session);
     out
+}
+
+/// Identifies reflected routines proved unconditionally total (zero preconditions,
+/// zero axioms, zero `Proof.admit`) so `--proof-opt` may elide overflow checks.
+fn collect_verified_total_routines(
+    session: &mut Session,
+    verdicts: &[Verdict],
+    out: &mut BTreeSet<String>,
+) {
+    let e = &mut session.engine;
+    let holds_name = e.k.store.name("out.holds");
+    let is_ret_name = e.k.store.name("out.is_ret");
+    for v in verdicts {
+        if !v.theorem || !v.accepted || v.assumed || !v.axioms.is_empty() {
+            continue;
+        }
+        let segs: Vec<String> = v.path.split("::").map(str::to_string).collect();
+        let kname = e.k.store.name(&crate::names::kernel_path(&segs));
+        let Some(mut ty) = e.find(kname).map(|i| i.ty) else {
+            continue;
+        };
+        let mut binders = Vec::new();
+        let mut has_precond = false;
+        while let fol_kernel::ExprKind::Pi(_, bi, d, b) = e.k.store.kind(ty) {
+            if e.is_prop(d).unwrap_or(false) {
+                has_precond = true;
+                break;
+            }
+            let x = e.mk_local("_p", d, bi);
+            binders.push(x);
+            ty = e.k.store.instantiate1(b, x);
+        }
+        if has_precond {
+            continue;
+        }
+        let subject = if let Some(args) = e.match_app(ty, holds_name, 4) {
+            Some(args[2])
+        } else if let Some((eq_ty, lhs, rhs)) = e.match_eq(ty) {
+            if e.k.store.is_const_named(eq_ty, e.n.bool_)
+                && e.k.store.is_const_named(rhs, e.n.bool_true)
+            {
+                e.match_app(lhs, is_ret_name, 3).map(|a| a[2])
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+        let Some(call) = subject else {
+            continue;
+        };
+        let (head, call_args) = e.k.store.app_args(call);
+        let Some(fn_kname) = e.k.store.const_name(head) else {
+            continue;
+        };
+        // Every parameter of `f` must be an unconstrained universally quantified binder.
+        if call_args.len() == binders.len() && call_args == binders {
+            let rendered = e.render_name(fn_kname);
+            out.insert(crate::names::fol_path(&rendered));
+        }
+    }
 }
 
 /// The `loop[dec = m]` measures, keyed by the loop ordinal reflection uses:
@@ -233,6 +343,14 @@ pub fn measures(input: &ProofInput, ws: &LoweredWorkspace) -> ReflectOptions {
             opts = opts.measure(&m.routine, l.ordinal, m.term.clone());
             for instance in r.instances_of(routine) {
                 opts = opts.measure(&instance, l.ordinal, m.term.clone());
+            }
+        }
+    }
+    for (routine_path, term) in &input.fn_measures {
+        opts = opts.fn_measure(routine_path, term.clone());
+        if let Some((_, routine)) = r.find(routine_path) {
+            for instance in r.instances_of(routine) {
+                opts = opts.fn_measure(&instance, term.clone());
             }
         }
     }
@@ -332,6 +450,14 @@ pub(super) fn reflect_mentions(
             .find(|c| r.find_type(c).is_some())
         {
             types.insert(c);
+        }
+        if let Some((parent, _)) = p.rsplit_once("::") {
+            if let Some(c) = candidates(&d.module.namespace, parent)
+                .into_iter()
+                .find(|c| r.find_type(c).is_some())
+            {
+                types.insert(c);
+            }
         }
     }
     for t in &types {

@@ -579,20 +579,7 @@ impl AstParser {
         tokens: &mut fol_lexer::lexer::stage3::Elements,
         surface: RoutineOptionSurface,
     ) -> Result<Vec<FunOption>, ParseError> {
-        let options = self.parse_routine_option_list(tokens, surface)?;
-        let ghost = fun_options_are_ghost(&options);
-        if !ghost
-            && options
-                .iter()
-                .any(|option| matches!(option, FunOption::Decreases(_)))
-        {
-            let token = tokens.curr(false)?;
-            return Err(ParseError::from_token(
-                &token,
-                "Routine option 'dec' requires 'gho'".to_string(),
-            ));
-        }
-        Ok(options)
+        self.parse_routine_option_list(tokens, surface)
     }
 
     fn parse_routine_option_list(
@@ -634,21 +621,29 @@ impl AstParser {
                 "mut" if !logical => FunOption::Mutable,
                 "itr" if !logical => FunOption::Iterator,
                 "gho" if ghostable => FunOption::Ghost,
-                "dec" if surface == RoutineOptionSurface::Function => {
+                name @ ("dec" | "req" | "ens") if surface == RoutineOptionSurface::Function => {
+                    let name = name.to_string();
                     let _ = tokens.bump();
                     self.skip_ignorable(tokens)?;
                     let equal = tokens.curr(false)?;
                     if !matches!(equal.key(), KEYWORD::Symbol(SYMBOL::Equal)) {
                         return Err(ParseError::from_token(
                             &equal,
-                            "Expected '=' after routine option 'dec'".to_string(),
+                            format!("Expected '=' after routine option '{name}'"),
                         ));
                     }
                     let _ = tokens.bump();
                     self.skip_ignorable(tokens)?;
-                    options.push(FunOption::Decreases(Box::new(
-                        self.parse_logical_expression(tokens)?,
-                    )));
+                    let expr = if name == "dec" {
+                        self.parse_logical_expression(tokens)?
+                    } else {
+                        self.parse_proposition(tokens)?
+                    };
+                    match name.as_str() {
+                        "dec" => options.push(FunOption::Decreases(Box::new(expr))),
+                        "req" => options.push(FunOption::Requires(Box::new(expr))),
+                        _ => options.push(FunOption::Ensures(Box::new(expr))),
+                    }
                     self.skip_ignorable(tokens)?;
                     let sep = tokens.curr(false)?;
                     if matches!(

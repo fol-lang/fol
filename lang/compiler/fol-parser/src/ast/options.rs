@@ -232,8 +232,12 @@ pub enum FunOption {
     Mutable,  // mut
     Iterator, // itr
     Ghost,    // gho: proof-only, erased before lowering
-    /// `dec = measure`: termination measure of a `fun[gho]`.
+    /// `dec = measure`: termination measure of a `fun`.
     Decreases(Box<super::node::AstNode>),
+    /// `req = prop`: proof-only precondition contract on a `fun`.
+    Requires(Box<super::node::AstNode>),
+    /// `ens = prop`: proof-only postcondition contract on a `fun`.
+    Ensures(Box<super::node::AstNode>),
 }
 
 /// Whether routine options mark a ghost (`[gho]`) declaration.
@@ -254,6 +258,8 @@ pub enum TypeOption {
     Extension, // ext
     Alias,     // ali — the book's typ[ali] aliasing marker
     Ghost,     // gho — proof-only type, erased before lowering
+    /// `inv = prop`: proof-only invariant predicate on a `typ`.
+    Invariant(Box<super::node::AstNode>),
 }
 
 /// Use declaration options

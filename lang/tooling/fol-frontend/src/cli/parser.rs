@@ -1028,6 +1028,12 @@ fn parse_build_command(
         if token == "--recheck" {
             cursor.advance();
             cmd.recheck = true;
+        } else if token == "--deny-admit" {
+            cursor.advance();
+            cmd.deny_admit = true;
+        } else if token == "--proof-opt" {
+            cursor.advance();
+            cmd.proof_opt = true;
         } else if token == "--frozen-abi" {
             cursor.advance();
             cmd.frozen_abi = true;
@@ -1185,6 +1191,9 @@ fn parse_check_command(
         if token == "--recheck" {
             cursor.advance();
             cmd.recheck = true;
+        } else if token == "--deny-admit" {
+            cursor.advance();
+            cmd.deny_admit = true;
         } else if token == "--frozen-abi" {
             cursor.advance();
             cmd.frozen_abi = true;

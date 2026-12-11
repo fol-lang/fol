@@ -566,12 +566,12 @@ impl AstParser {
         let _ = tokens.bump();
         self.skip_ignorable(tokens)?;
 
-        let decreases = if matches!(loop_token.key(), KEYWORD::Keyword(BUILDIN::Loop))
+        let (decreases, invariants) = if matches!(loop_token.key(), KEYWORD::Keyword(BUILDIN::Loop))
             && matches!(tokens.curr(false)?.key(), KEYWORD::Symbol(SYMBOL::SquarO))
         {
-            Some(Box::new(self.parse_loop_measure(tokens)?))
+            self.parse_loop_options(tokens)?
         } else {
-            None
+            (None, Vec::new())
         };
         self.skip_ignorable(tokens)?;
 
@@ -620,45 +620,76 @@ impl AstParser {
             condition: Box::new(condition),
             body,
             decreases,
+            invariants,
         })
     }
 
-    /// `[dec = measure]` after `loop`.
-    fn parse_loop_measure(
+    /// `[dec = measure, inv = prop, ...]` after `loop`.
+    fn parse_loop_options(
         &self,
         tokens: &mut fol_lexer::lexer::stage3::Elements,
-    ) -> Result<AstNode, ParseError> {
+    ) -> Result<(Option<Box<AstNode>>, Vec<AstNode>), ParseError> {
         let _ = tokens.bump();
-        self.skip_ignorable(tokens)?;
-        let option = tokens.curr(false)?;
-        if option.con().trim() != "dec" {
+        let mut decreases = None;
+        let mut invariants = Vec::new();
+        for _ in 0..16 {
+            self.skip_ignorable(tokens)?;
+            let option = tokens.curr(false)?;
+            if matches!(option.key(), KEYWORD::Symbol(SYMBOL::SquarC)) {
+                let _ = tokens.bump();
+                return Ok((decreases, invariants));
+            }
+            let name = option.con().trim().to_string();
+            if name != "dec" && name != "inv" {
+                return Err(ParseError::from_token(
+                    &option,
+                    "Unknown loop option".to_string(),
+                ));
+            }
+            let _ = tokens.bump();
+            self.skip_ignorable(tokens)?;
+            let equal = tokens.curr(false)?;
+            if !matches!(equal.key(), KEYWORD::Symbol(SYMBOL::Equal)) {
+                return Err(ParseError::from_token(
+                    &equal,
+                    format!("Expected '=' after loop option '{name}'"),
+                ));
+            }
+            let _ = tokens.bump();
+            self.skip_ignorable(tokens)?;
+            let expr = if name == "inv" {
+                self.parse_proposition(tokens)?
+            } else {
+                self.parse_logical_expression(tokens)?
+            };
+            if name == "dec" {
+                decreases = Some(Box::new(expr));
+            } else {
+                invariants.push(expr);
+            }
+            self.skip_ignorable(tokens)?;
+            let sep = tokens.curr(false)?;
+            if matches!(
+                sep.key(),
+                KEYWORD::Symbol(SYMBOL::Comma) | KEYWORD::Symbol(SYMBOL::Semi)
+            ) {
+                let _ = tokens.bump();
+                continue;
+            }
+            if matches!(sep.key(), KEYWORD::Symbol(SYMBOL::SquarC)) {
+                let _ = tokens.bump();
+                return Ok((decreases, invariants));
+            }
             return Err(ParseError::from_token(
-                &option,
-                "Unknown loop option".to_string(),
+                &sep,
+                "Expected ',', ';', or ']' after loop option".to_string(),
             ));
         }
-        let _ = tokens.bump();
-        self.skip_ignorable(tokens)?;
-        let equal = tokens.curr(false)?;
-        if !matches!(equal.key(), KEYWORD::Symbol(SYMBOL::Equal)) {
-            return Err(ParseError::from_token(
-                &equal,
-                "Expected '=' after loop option 'dec'".to_string(),
-            ));
-        }
-        let _ = tokens.bump();
-        self.skip_ignorable(tokens)?;
-        let measure = self.parse_logical_expression(tokens)?;
-        self.skip_ignorable(tokens)?;
         let close = tokens.curr(false)?;
-        if !matches!(close.key(), KEYWORD::Symbol(SYMBOL::SquarC)) {
-            return Err(ParseError::from_token(
-                &close,
-                "Expected ']' after loop measure".to_string(),
-            ));
-        }
-        let _ = tokens.bump();
-        Ok(measure)
+        Err(ParseError::from_token(
+            &close,
+            "Expected ']' after loop options".to_string(),
+        ))
     }
 
     pub(super) fn parse_loop_condition(

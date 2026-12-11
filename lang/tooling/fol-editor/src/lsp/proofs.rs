@@ -1,12 +1,13 @@
 //! Proof support for the language server: `fol/goals` and theorem hover.
 
+use fol_diagnostics::ToDiagnostic;
 use fol_parser::ast::AstNode;
 use fol_proof::front::{ProofDecl, ProofInput, ProofOptions, ProofOutcome, SourceText};
 use fol_proof::pre::DeclKind;
 
 use super::semantic::SemanticSnapshot;
 use super::types::{LspProofGoal, LspProofGoals, LspProofHypothesis};
-use crate::LspPosition;
+use crate::{diagnostic_to_lsp, EditorCompletionItem, LspPosition};
 
 #[derive(Default)]
 pub(super) struct ProofOutcomeCache(std::sync::OnceLock<ProofOutcome>);
@@ -33,7 +34,24 @@ fn item_triggers_proof_collection(node: &AstNode) -> bool {
     match node {
         AstNode::Commented { node, .. } => item_triggers_proof_collection(node),
         AstNode::StdDecl { body, .. } => body.iter().any(AstNode::is_erased_declaration),
-        AstNode::TypeDecl { contracts, .. } => !contracts.is_empty(),
+        AstNode::TypeDecl {
+            contracts, options, ..
+        } => {
+            !contracts.is_empty()
+                || options
+                    .iter()
+                    .any(|o| matches!(o, fol_parser::ast::TypeOption::Invariant(_)))
+        }
+        AstNode::FunDecl { options, .. } => {
+            node.is_erased_declaration()
+                || options.iter().any(|o| {
+                    matches!(
+                        o,
+                        fol_parser::ast::FunOption::Requires(_)
+                            | fol_parser::ast::FunOption::Ensures(_)
+                    )
+                })
+        }
         _ => node.is_erased_declaration(),
     }
 }
@@ -62,20 +80,75 @@ pub(super) fn collect_proof_input(
     (!input.is_empty()).then_some(input)
 }
 
+fn convert_goals(goals: &[fol_proof::tactic::GoalView]) -> Vec<LspProofGoal> {
+    goals
+        .iter()
+        .map(|goal| LspProofGoal {
+            hypotheses: goal
+                .hyps
+                .iter()
+                .map(|(names, ty)| LspProofHypothesis {
+                    names: names.clone(),
+                    ty: ty.clone(),
+                })
+                .collect(),
+            target: goal.target.clone(),
+        })
+        .collect()
+}
+
 impl SemanticSnapshot {
-    /// Checks every erased declaration once per snapshot, caching the outcome.
-    fn proof_outcome(&self, input: &ProofInput) -> &ProofOutcome {
+    fn proof_cache_path(&self) -> Option<std::path::PathBuf> {
+        let root = self.source_package_root.as_ref()?;
+        Some(
+            root.join(".fol")
+                .join("build")
+                .join("proof")
+                .join("lsp.verdicts"),
+        )
+    }
+
+    /// Checks every erased declaration once per snapshot, reusing the persistent
+    /// workspace verdict cache so untouched sibling theorems replay directly.
+    pub(super) fn proof_outcome(&self, input: &ProofInput) -> &ProofOutcome {
         self.proof_outcome.get_or_init(|| {
             let lowered = self
                 .typed_workspace
                 .clone()
                 .and_then(|typed| fol_lower::Lowerer::new().lower_typed_workspace(typed).ok());
-            fol_proof::front::check(input, lowered.as_ref(), &ProofOptions::default())
+            let opts = ProofOptions {
+                cache_path: self.proof_cache_path(),
+                ..ProofOptions::default()
+            };
+            fol_proof::front::check(input, lowered.as_ref(), &opts)
         })
     }
 
-    /// The goals before the tactic at `position` (0-based line, character
-    /// column), or `None` outside every theorem of the analyzed document.
+    /// Runs the cached proof pass and attaches `V100x` diagnostics for the
+    /// analyzed document so `textDocument/publishDiagnostics` reports live proof errors.
+    pub(super) fn collect_proof_diagnostics(&mut self) {
+        let Some(input) = self.proof_input.clone() else {
+            return;
+        };
+        let Some(analyzed_path) = self.analyzed_path.clone() else {
+            return;
+        };
+        let target_path = analyzed_path.to_string_lossy().to_string();
+        let source_path = self.source_document_path.to_string_lossy().to_string();
+        let outcome = self.proof_outcome(&input);
+        let mut new_diags = Vec::new();
+        for pd in &outcome.diagnostics {
+            if pd.file == target_path || pd.file == source_path {
+                new_diags.push(pd.to_diagnostic());
+            }
+        }
+        for diag in new_diags {
+            self.diagnostics.push(diagnostic_to_lsp(&diag));
+        }
+    }
+
+    /// The goals before and after the tactic at `position` (0-based line,
+    /// character column), or `None` outside every theorem of the analyzed document.
     pub(super) fn proof_goals_at(&self, position: LspPosition) -> Option<LspProofGoals> {
         let input = self.proof_input.as_ref()?;
         let path = self.analyzed_path.as_ref()?.to_string_lossy().to_string();
@@ -89,26 +162,55 @@ impl SemanticSnapshot {
                     })
             })?;
         let outcome = self.proof_outcome(input);
-        let goals = outcome
+        let (before, after) = outcome
             .session
             .as_ref()?
-            .goals_at(&decl.path, offset)
+            .goals_before_and_after(&decl.path, offset)
             .unwrap_or_default();
+        let status = match outcome.theorems().find(|v| v.path == decl.path) {
+            Some(v) if v.accepted => "proved",
+            _ if first_error(outcome, decl).is_some() => "failed",
+            _ => "open",
+        }
+        .to_string();
+        let goals_before = convert_goals(&before);
+        let goals_after = convert_goals(&after);
         Some(LspProofGoals {
             theorem: decl.path.clone(),
-            rendered: fol_proof::tactic::render_goals(&goals),
-            goals: goals
-                .into_iter()
-                .map(|goal| LspProofGoal {
-                    hypotheses: goal
-                        .hyps
-                        .into_iter()
-                        .map(|(names, ty)| LspProofHypothesis { names, ty })
-                        .collect(),
-                    target: goal.target,
-                })
-                .collect(),
+            rendered: fol_proof::tactic::render_goals(&before),
+            goals: goals_before.clone(),
+            goals_before,
+            goals_after,
+            status,
         })
+    }
+
+    /// In-scope proof hypotheses from the goal at `position`, for completions inside `prf { ... }`.
+    pub(super) fn proof_hypothesis_completion_items(
+        &self,
+        position: LspPosition,
+    ) -> Vec<EditorCompletionItem> {
+        let Some(goals) = self.proof_goals_at(position) else {
+            return Vec::new();
+        };
+        let Some(goal) = goals.goals_before.first() else {
+            return Vec::new();
+        };
+        let mut items = Vec::new();
+        for hyp in &goal.hypotheses {
+            for name in hyp.names.split(", ") {
+                let name = name.trim();
+                if !name.is_empty() && name != "_" {
+                    items.push(EditorCompletionItem {
+                        label: name.to_string(),
+                        kind: 6,
+                        detail: Some(format!("hypothesis: {}", hyp.ty)),
+                        insert_text: None,
+                    });
+                }
+            }
+        }
+        items
     }
 
     /// The hover of a theorem: its header and statement as written, then

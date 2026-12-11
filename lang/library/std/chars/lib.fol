@@ -78,3 +78,38 @@ fun[exp] digit_value(value: chr): int = {
     };
     return 0 - 1;
 };
+
+thm[exp] digit_value_returns(c: chr):
+    c.val <= 1114111 -> .ret(digit_value(c)) = prf {
+    fix hc;
+    unf digit_value;
+    lia;
+};
+
+thm[exp] digit_value_range(c: chr):
+    c.val <= 1114111 -> -1 <= digit_value(c) and digit_value(c) <= 15 = prf {
+    fix hc;
+    unf digit_value;
+    ctr;
+    lia;
+    lia;
+};
+
+thm[exp] is_hex_digit_iff_nonneg(c: chr):
+    c.val <= 1114111 -> (is_hex_digit(c) <-> digit_value(c) >= 0) = prf {
+    fix hc;
+    unf is_hex_digit;
+    unf digit_value;
+    ctr;
+    lia;
+    lia;
+};
+
+thm[exp] ascii_digit_value(c: chr):
+    c.val <= 1114111 and 48 <= code(c) and code(c) <= 57 ->
+    digit_value(c) == code(c) - 48 = prf {
+    unf code;
+    fix h;
+    unf digit_value;
+    lia;
+};

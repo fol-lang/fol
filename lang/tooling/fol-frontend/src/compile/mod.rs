@@ -1934,7 +1934,7 @@ pub(crate) fn compile_member_source_scope_with_proofs(
     target: Option<&fol_types::ResolvedTarget>,
     artifact_c_imports: Option<&[fol_package::BuildCImportAttachment]>,
 ) -> FrontendResult<(fol_lower::LoweredWorkspace, crate::proof::ProofSummary)> {
-    let (input, lowered) = front_end_member(
+    let (input, mut lowered) = front_end_member(
         workspace,
         config,
         package_root,
@@ -1951,7 +1951,8 @@ pub(crate) fn compile_member_source_scope_with_proofs(
         .and_then(|name| name.to_str())
         .unwrap_or("package");
     crate::progress::report_stage(crate::progress::StageKind::Prove, pkg_label, None, true);
-    let summary = crate::proof::run_proof_pass(workspace, config, package_root, &input, &lowered)?;
+    let summary =
+        crate::proof::run_proof_pass(workspace, config, package_root, &input, &mut lowered)?;
     Ok((lowered, summary))
 }
 

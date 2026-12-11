@@ -108,6 +108,10 @@ pub struct BuildCommand {
     pub keep_build_dir: bool,
     /// `--recheck`: ignore cached proof verdicts.
     pub recheck: bool,
+    /// `--deny-admit`: fail if any accepted theorem depends on `Proof.admit`.
+    pub deny_admit: bool,
+    /// `--proof-opt`: elide checked arithmetic overflow guards in axiom-free proven-total routines.
+    pub proof_opt: bool,
     /// `--frozen-abi`: fail if `.fol/abi/` is missing or stale.
     pub frozen_abi: bool,
 }
@@ -148,6 +152,8 @@ pub struct CheckCommand {
     pub locked: bool,
     /// `--recheck`: ignore cached proof verdicts.
     pub recheck: bool,
+    /// `--deny-admit`: fail if any accepted theorem depends on `Proof.admit`.
+    pub deny_admit: bool,
     /// `--frozen-abi`: fail if `.fol/abi/` is missing or stale.
     pub frozen_abi: bool,
 }
