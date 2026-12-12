@@ -130,7 +130,7 @@ fn m3_std_iter_and_grid_certified() {
         r#"
 use std: pkg = {"std"};
 
-thm use_iter_hof(T, U)(step: {fun(v: T): U}, pred: {fun(v: T): bol}, start: U, combine: {fun(a: U, v: T): U}):
+thm use_iter_hof(T, U)(step: {fun(v: T): out[U, nvr]}, pred: {fun(v: T): out[bol, nvr]}, start: U, combine: {fun(a: U, v: T): out[U, nvr]}):
     std::iter::map_to(lst::nil, step) == lst::nil
     and (std::iter::filter(lst::nil, pred) == lst::nil
          and (std::iter::fold(lst::nil, start, combine) == start

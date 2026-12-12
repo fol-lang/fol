@@ -34,6 +34,10 @@ pub struct FrontendConfig {
     pub proof_deny_admit: bool,
     /// Elide overflow checks in axiom-free proven-total routines (`--proof-opt`).
     pub proof_opt: bool,
+    /// Verify proofs in `fol test` without compiling or running binaries (`--proof-only`).
+    pub proof_only: bool,
+    /// Fuzz contracts and executable theorems with `N` samples before proving (`--fuzz`).
+    pub proof_fuzz_samples: Option<usize>,
     /// Refuse to re-run PARC/LINC/GERC when `.fol/abi/` is missing or stale (`--frozen-abi`).
     pub frozen_abi: bool,
 }
@@ -64,6 +68,8 @@ impl Default for FrontendConfig {
             proof_recheck: false,
             proof_deny_admit: false,
             proof_opt: false,
+            proof_only: false,
+            proof_fuzz_samples: None,
             frozen_abi: false,
         }
     }

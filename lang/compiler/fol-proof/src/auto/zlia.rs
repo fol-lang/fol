@@ -1120,21 +1120,47 @@ impl Engine {
                         let def_t = self.infer(def)?;
                         out.push((def, def_t));
                         terms.push(def_t);
-                        let sign = self.zapp("Int.tmod_sign", &[], &[a, b]);
-                        let sign_t = self.infer(sign)?;
-                        out.push((sign, sign_t));
-                        if let Some(nz) = self.zl_nonzero(b, facts)? {
-                            let lt = self.zapp("Int.tmod_lt", &[], &[a, b, nz]);
-                            let lt_t = self.infer(lt)?;
-                            terms.push(lt_t);
-                            out.push((lt, lt_t));
+                        if let Some(ha) = self.zl_nonneg(a, facts)? {
+                            let nn = self.zapp("Int.tmod_nonneg", &[], &[a, b, ha]);
+                            let nn_t = self.infer(nn)?;
+                            out.push((nn, nn_t));
+                            if let (Some(hb), true) = (
+                                self.zl_pos(b, facts)?,
+                                self.zl_has("Int.tmod_lt_of_nonneg_pos"),
+                            ) {
+                                let lt =
+                                    self.zapp("Int.tmod_lt_of_nonneg_pos", &[], &[a, b, ha, hb]);
+                                let lt_t = self.infer(lt)?;
+                                out.push((lt, lt_t));
+                            } else if let Some(nz) = self.zl_nonzero(b, facts)? {
+                                let lt = self.zapp("Int.tmod_lt", &[], &[a, b, nz]);
+                                let lt_t = self.infer(lt)?;
+                                terms.push(lt_t);
+                                out.push((lt, lt_t));
+                            }
+                        } else {
+                            let sign = self.zapp("Int.tmod_sign", &[], &[a, b]);
+                            let sign_t = self.infer(sign)?;
+                            out.push((sign, sign_t));
+                            if let Some(nz) = self.zl_nonzero(b, facts)? {
+                                let lt = self.zapp("Int.tmod_lt", &[], &[a, b, nz]);
+                                let lt_t = self.infer(lt)?;
+                                terms.push(lt_t);
+                                out.push((lt, lt_t));
+                            }
                         }
                     }
                     (Some("Int.nat_abs"), [a]) if self.has_fvar(*a) => {
                         seen.push(x);
-                        let c = self.zapp("Int.nat_abs_cases", &[], &[*a]);
-                        let ct = self.infer(c)?;
-                        out.push((c, ct));
+                        if let Some(ha) = self.zl_nonneg(*a, facts)? {
+                            let c = self.zapp("Int.nat_abs_nonneg", &[], &[*a, ha]);
+                            let ct = self.infer(c)?;
+                            out.push((c, ct));
+                        } else {
+                            let c = self.zapp("Int.nat_abs_cases", &[], &[*a]);
+                            let ct = self.infer(c)?;
+                            out.push((c, ct));
+                        }
                     }
                     (Some("Nat.sub"), [a, b])
                         if self.has_fvar(x) && self.zl_has("Nat.sub_cases") =>
@@ -1189,6 +1215,74 @@ impl Engine {
                         return Ok(Some(h));
                     }
                 }
+            }
+        }
+        Ok(None)
+    }
+
+    /// A proof of `0 <= a`: closed non-negative literal, `Int.ofNat`, or direct hypothesis.
+    fn zl_nonneg(&mut self, a: ExprId, facts: &Facts) -> FR<Option<ExprId>> {
+        if !self.has_fvar(a) {
+            if self.zl_closed_value(a).is_some_and(|v| v >= 0) {
+                let zero = self.zl_int_lit(0);
+                let goal = self.zapp("Int.le", &[], &[zero, a]);
+                return Ok(self.evl_proof(goal).ok().flatten());
+            }
+            return Ok(None);
+        }
+        if self.head_name(a).as_deref() == Some("Int.ofNat") {
+            let (_, args) = self.k.store.app_args(a);
+            if args.len() == 1 {
+                return Ok(Some(self.zapp("Int.nonneg_of_nat", &[], &[args[0]])));
+            }
+        }
+        let has_pos_helper = self.zl_has("Int.nonneg_of_pos");
+        for &(h, t) in &facts.atomic {
+            let hname = self.head_name(t);
+            let (_, args) = self.k.store.app_args(t);
+            match (hname.as_deref(), args.as_slice()) {
+                (Some("Int.le"), [lo, hi]) if *hi == a => {
+                    if self.zl_closed_value(*lo) == Some(0) {
+                        return Ok(Some(h));
+                    }
+                }
+                (Some("Int.lt"), [lo, hi]) if *hi == a && has_pos_helper => {
+                    if self.zl_closed_value(*lo) == Some(0) {
+                        return Ok(Some(self.zapp("Int.nonneg_of_pos", &[], &[a, h])));
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(None)
+    }
+
+    /// A proof of `0 < b`: closed positive literal or direct hypothesis (`0 < b` or `1 <= b`).
+    fn zl_pos(&mut self, b: ExprId, facts: &Facts) -> FR<Option<ExprId>> {
+        if !self.has_fvar(b) {
+            if self.zl_closed_value(b).is_some_and(|v| v > 0) {
+                let zero = self.zl_int_lit(0);
+                let goal = self.zapp("Int.lt", &[], &[zero, b]);
+                return Ok(self.evl_proof(goal).ok().flatten());
+            }
+            return Ok(None);
+        }
+        let has_one_le = self.zl_has("Int.pos_of_one_le");
+        for &(h, t) in &facts.atomic {
+            let hname = self.head_name(t);
+            let (_, args) = self.k.store.app_args(t);
+            match (hname.as_deref(), args.as_slice()) {
+                (Some("Int.lt"), [lo, hi]) if *hi == b => {
+                    if self.zl_closed_value(*lo) == Some(0) {
+                        return Ok(Some(h));
+                    }
+                }
+                (Some("Int.le"), [lo, hi]) if *hi == b && has_one_le => {
+                    if self.zl_closed_value(*lo) == Some(1) {
+                        return Ok(Some(self.zapp("Int.pos_of_one_le", &[], &[b, h])));
+                    }
+                }
+                _ => {}
             }
         }
         Ok(None)

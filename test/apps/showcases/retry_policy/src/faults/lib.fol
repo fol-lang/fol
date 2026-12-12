@@ -37,7 +37,7 @@ fun[exp] retryable(code: int): bol = {
 };
 
 // Server-supplied cool-down, in milliseconds. Only THROTTLED carries one.
-fun[exp] retry_after(code: int): int = {
+fun[exp, ens = res == 0 or res == 250] retry_after(code: int): int = {
     when(code) {
         is(Kind.THROTTLED) { return 250; }
         * { return 0; }

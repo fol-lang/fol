@@ -1,0 +1,332 @@
+use std: pkg = {"std"};
+
+thm enable_std_proofs: true = prf {
+    ctr;
+};
+
+// 1. UTF-8 string intrinsics
+fun[exp] s_byte(s: str, i: int): int = {
+    return .str_byte(s, i);
+};
+
+fun[exp] s_from_byte(b: int): str = {
+    return .byte_to_str(b);
+};
+
+fun[exp] s_sub(s: str, start: int, count: int): str = {
+    return .str_sub(s, start, count);
+};
+
+fun[exp] s_find(s: str, needle: str): int = {
+    return .str_find(s, needle);
+};
+
+fun[exp] s_find_from(s: str, needle: str, start: int): int = {
+    return .str_find_from(s, needle, start);
+};
+
+fun[exp] s_concat_len(a: str, b: str): int = {
+    return .len(a + b);
+};
+
+fun[exp] s_concat(a: str, b: str): str = {
+    return a + b;
+};
+
+// 2. Generic T: ord routines
+fun[exp] min2(T: ord + clone)(a: T, b: T): T = {
+    if (a <= b) {
+        return a;
+    } else {
+        return b;
+    };
+};
+
+fun[exp] max2(T: ord + clone)(a: T, b: T): T = {
+    if (a >= b) {
+        return a;
+    } else {
+        return b;
+    };
+};
+
+fun[exp] ord_min_int(a: int, b: int): int = {
+    return min2(a, b);
+};
+
+fun[exp] ord_max_u8(a: u8, b: u8): int = {
+    var m: u8 = max2(a, b);
+    return .widen(m);
+};
+
+fun[exp] ord_min_str(a: str, b: str): str = {
+    return min2(a, b);
+};
+
+fun[exp] ord_max_chr(a: chr, b: chr): chr = {
+    return max2(a, b);
+};
+
+fun[exp] ord_is_sorted_int(xs: vec[int]): bol = {
+    return std::vecs::is_sorted(xs);
+};
+
+fun[exp] ord_bsearch_int(xs: vec[int], target: int): int = {
+    return std::vecs::binary_search(xs, target);
+};
+
+// 3. Pure CallIndirect HOFs
+fun[exp] inc_one(x: int): int = {
+    return x + 1;
+};
+
+fun[exp] is_positive(x: int): bol = {
+    return x > 0;
+};
+
+fun[exp] add_pair(acc: int, x: int): int = {
+    return acc + x;
+};
+
+fun[exp] apply_twice(f: {fun (x: int): int}, x: int): int = {
+    return f(f(x));
+};
+
+fun[exp] hof_twice_inc(x: int): int = {
+    return apply_twice(inc_one, x);
+};
+
+fun[exp] hof_map_inc(xs: vec[int]): vec[int] = {
+    return std::iter::map_to(xs, inc_one);
+};
+
+fun[exp] hof_filter_pos(xs: vec[int]): vec[int] = {
+    return std::iter::filter(xs, is_positive);
+};
+
+fun[exp] hof_count_pos(xs: vec[int]): int = {
+    return std::iter::count_if(xs, is_positive);
+};
+
+fun[exp] hof_fold_sum(xs: vec[int], init: int): int = {
+    return std::iter::fold(xs, init, add_pair);
+};
+
+// 4. std::math wrappers for multi-field record dispatch
+fun[exp] m_rat_add(a: std::math::Rat, b: std::math::Rat): std::math::Rat = {
+    return std::math::rat_add(a, b);
+};
+
+fun[exp] m_rat_sub(a: std::math::Rat, b: std::math::Rat): std::math::Rat = {
+    return std::math::rat_sub(a, b);
+};
+
+fun[exp] m_rat_mul(a: std::math::Rat, b: std::math::Rat): std::math::Rat = {
+    return std::math::rat_mul(a, b);
+};
+
+fun[exp] m_rat_eq(a: std::math::Rat, b: std::math::Rat): bol = {
+    return std::math::rat_eq(a, b);
+};
+
+fun[exp] m_rat_le(a: std::math::Rat, b: std::math::Rat): bol = {
+    return std::math::rat_le(a, b);
+};
+
+fun[exp] m_range_clamp(r: std::math::Range, x: int): int = {
+    return std::math::range_clamp(r, x);
+};
+
+fun[exp] m_range_intersect(a: std::math::Range, b: std::math::Range): opt[std::math::Range] = {
+    return std::math::range_intersect(a, b);
+};
+
+fun[exp] m_rect_area(r: std::math::Rect): int = {
+    return std::math::rect_area(r);
+};
+
+fun[exp] m_rect_inset(r: std::math::Rect, dx: int, dy: int): std::math::Rect = {
+    return std::math::rect_inset(r, dx, dy);
+};
+
+fun[exp] m_rect_intersect(a: std::math::Rect, b: std::math::Rect): opt[std::math::Rect] = {
+    return std::math::rect_intersect(a, b);
+};
+
+pro[] print_vec(xs: vec[int]): non = {
+    .echo(.len(xs));
+    var[mut] i: int = 0;
+    loop (i < .len(xs)) {
+        .echo(xs[i]);
+        i = i + 1;
+    };
+    return;
+};
+
+pro[] main(
+    sel: int,
+    a: int,
+    b: int,
+    c: int,
+    d: int,
+    e: int,
+    f: int,
+    g: int,
+    h: int,
+    s1: str,
+    s2: str
+): int = {
+    // String intrinsics (0..6)
+    if (sel == 0) { .echo(s_byte(s1, a)); return 0; } else {};
+    if (sel == 1) { .echo(s_from_byte(a)); return 0; } else {};
+    if (sel == 2) { .echo(s_sub(s1, a, b)); return 0; } else {};
+    if (sel == 3) { .echo(s_find(s1, s2)); return 0; } else {};
+    if (sel == 4) { .echo(s_find_from(s1, s2, a)); return 0; } else {};
+    if (sel == 5) { .echo(s_concat_len(s1, s2)); return 0; } else {};
+    if (sel == 6) { .echo(s_concat(s1, s2)); return 0; } else {};
+
+    // Generic T: ord (10..15)
+    if (sel == 10) { .echo(ord_min_int(a, b)); return 0; } else {};
+    if (sel == 11) {
+        var au: u8 = .narrow(a) || 0;
+        var bu: u8 = .narrow(b) || 0;
+        .echo(ord_max_u8(au, bu));
+        return 0;
+    } else {};
+    if (sel == 12) { .echo(ord_min_str(s1, s2)); return 0; } else {};
+    if (sel == 13) { .echo(ord_max_chr(.int_to_chr(a), .int_to_chr(b))); return 0; } else {};
+    if (sel == 14) {
+        var xs: vec[int] = {a, b, c};
+        .echo(ord_is_sorted_int(xs));
+        return 0;
+    } else {};
+    if (sel == 15) {
+        var xs: vec[int] = {a, b, c};
+        .echo(ord_bsearch_int(xs, d));
+        return 0;
+    } else {};
+
+    // Pure CallIndirect HOFs (20..24)
+    if (sel == 20) { .echo(hof_twice_inc(a)); return 0; } else {};
+    if (sel == 21) {
+        var xs: vec[int] = {a, b, c};
+        print_vec(hof_map_inc(xs));
+        return 0;
+    } else {};
+    if (sel == 22) {
+        var xs: vec[int] = {a, b, c};
+        print_vec(hof_filter_pos(xs));
+        return 0;
+    } else {};
+    if (sel == 23) {
+        var xs: vec[int] = {a, b, c};
+        .echo(hof_count_pos(xs));
+        return 0;
+    } else {};
+    if (sel == 24) {
+        var xs: vec[int] = {a, b, c};
+        .echo(hof_fold_sum(xs, d));
+        return 0;
+    } else {};
+
+    // std::math::bits (30..36)
+    if (sel == 30) { .echo(std::math::is_pow2(a)); return 0; } else {};
+    if (sel == 31) { .echo(std::math::align_down(a, b)); return 0; } else {};
+    if (sel == 32) { .echo(std::math::align_up(a, b)); return 0; } else {};
+    if (sel == 33) { .echo(std::math::div_ceil(a, b)); return 0; } else {};
+    if (sel == 34) { .echo(std::math::ilog2(a)); return 0; } else {};
+    if (sel == 35) { .echo(std::math::next_pow2(a)); return 0; } else {};
+    if (sel == 36) { .echo(std::math::isqrt(a)); return 0; } else {};
+
+    // std::math::rat (40..44)
+    if (sel == 40) {
+        var ra: std::math::Rat = { num = a, den = b };
+        var rb: std::math::Rat = { num = c, den = d };
+        var r: std::math::Rat = m_rat_add(ra, rb);
+        .echo(r.num);
+        .echo(r.den);
+        return 0;
+    } else {};
+    if (sel == 41) {
+        var ra: std::math::Rat = { num = a, den = b };
+        var rb: std::math::Rat = { num = c, den = d };
+        var r: std::math::Rat = m_rat_sub(ra, rb);
+        .echo(r.num);
+        .echo(r.den);
+        return 0;
+    } else {};
+    if (sel == 42) {
+        var ra: std::math::Rat = { num = a, den = b };
+        var rb: std::math::Rat = { num = c, den = d };
+        var r: std::math::Rat = m_rat_mul(ra, rb);
+        .echo(r.num);
+        .echo(r.den);
+        return 0;
+    } else {};
+    if (sel == 43) {
+        var ra: std::math::Rat = { num = a, den = b };
+        var rb: std::math::Rat = { num = c, den = d };
+        .echo(m_rat_eq(ra, rb));
+        return 0;
+    } else {};
+    if (sel == 44) {
+        var ra: std::math::Rat = { num = a, den = b };
+        var rb: std::math::Rat = { num = c, den = d };
+        .echo(m_rat_le(ra, rb));
+        return 0;
+    } else {};
+
+    // std::math::geom (50..54)
+    if (sel == 50) {
+        var r: std::math::Range = { lo = a, hi = b };
+        .echo(m_range_clamp(r, c));
+        return 0;
+    } else {};
+    if (sel == 51) {
+        var ra: std::math::Range = { lo = a, hi = b };
+        var rb: std::math::Range = { lo = c, hi = d };
+        when(m_range_intersect(ra, rb)) {
+            on(r) {
+                .echo(r.lo);
+                .echo(r.hi);
+                return 0;
+            }
+            * {
+                .echo("nil");
+                return 0;
+            }
+        }
+    } else {};
+    if (sel == 52) {
+        var r: std::math::Rect = { x = a, y = b, w = c, h = d };
+        .echo(m_rect_area(r));
+        return 0;
+    } else {};
+    if (sel == 53) {
+        var r: std::math::Rect = { x = a, y = b, w = c, h = d };
+        var res: std::math::Rect = m_rect_inset(r, e, f);
+        .echo(res.x);
+        .echo(res.y);
+        .echo(res.w);
+        .echo(res.h);
+        return 0;
+    } else {};
+    if (sel == 54) {
+        var ra: std::math::Rect = { x = a, y = b, w = c, h = d };
+        var rb: std::math::Rect = { x = e, y = f, w = g, h = h };
+        when(m_rect_intersect(ra, rb)) {
+            on(r) {
+                .echo(r.x);
+                .echo(r.y);
+                .echo(r.w);
+                .echo(r.h);
+                return 0;
+            }
+            * {
+                .echo("nil");
+                return 0;
+            }
+        }
+    } else {};
+    return 0;
+};

@@ -1501,6 +1501,25 @@ impl Tx<'_> {
                         depth,
                     );
                 }
+                K::RoutineRef { routine } => {
+                    let rf = self
+                        .st
+                        .fns
+                        .values()
+                        .find(|f| f.routine == *routine && f.supplied_for.is_none())
+                        .cloned()
+                        .ok_or_else(|| {
+                            self.err("routine value", "the referenced routine was not reflected")
+                        })?;
+                    let fc = match &rf.instance_of {
+                        Some((g, targs)) => {
+                            let c = self.e.cnst(*g, &[]);
+                            self.app(c, targs)
+                        }
+                        None => self.e.cnst(rf.kernel, &[]),
+                    };
+                    Some(fc)
+                }
                 K::CallIndirect {
                     callee,
                     args,
@@ -1509,7 +1528,12 @@ impl Tx<'_> {
                     let f = self.get(env, *callee)?;
                     let vals: Vec<ExprId> =
                         args.iter().map(|a| self.get(env, *a)).collect::<R<_>>()?;
-                    Some(self.app(f, &vals))
+                    let o = self.app(f, &vals);
+                    let ot = self.infer(o)?;
+                    let (t, fe) = self.e.peel_out(ot).ok_or_else(|| {
+                        self.err("call", "the indirect callee's type is not an outcome")
+                    })?;
+                    return self.bind_cps("out.then", &[t, fe], t, o, result, b, i, env, depth);
                 }
                 K::CheckRecoverable { operand } => {
                     let r = self.get(env, *operand)?;

@@ -99,10 +99,13 @@ pub(crate) fn kernel_type(
             kernel_type(e, ws, st, routine, decl.runtime_type)?
         }
         LoweredType::Routine(sig) if sig.error_type.is_none() => {
-            let mut acc = match sig.return_type {
+            let ret = match sig.return_type {
                 Some(rt) => kernel_type(e, ws, st, routine, rt)?,
                 None => named(e, "unt"),
             };
+            let nvr = named(e, "nvr");
+            let out_ty = named(e, "out");
+            let mut acc = e.app(out_ty, &[ret, nvr]);
             for &pt in sig.params.iter().rev() {
                 let kpt = kernel_type(e, ws, st, routine, pt)?;
                 let x = e.mk_local("_", kpt, BinderInfo::Default);

@@ -245,6 +245,11 @@ pub(crate) fn frontend_config_from_cli(
             }
             CodeSubcommand::Test(command) => {
                 config.locked_fetch = command.locked;
+                config.proof_recheck = command.recheck;
+                config.proof_deny_admit = command.deny_admit
+                    || matches!(config.profile_override, Some(FrontendProfile::Release));
+                config.proof_only = command.proof_only;
+                config.proof_fuzz_samples = command.fuzz;
                 config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);

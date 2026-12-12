@@ -489,11 +489,18 @@ fn prune_unreachable_std(input: &mut ProofInput) {
             seeds.insert(conf.standard.segments.join("::"));
         }
     }
+    let has_non_std_surface = input.decls.iter().any(|d| d.package != "std")
+        || input.contracts.iter().any(|c| c.package != "std")
+        || input.loop_invariants.iter().any(|li| li.package != "std")
+        || input.type_invariants.iter().any(|ti| ti.package != "std")
+        || input.conformances.iter().any(|conf| conf.package != "std");
     if seeds.is_empty() {
         input.decls.retain(|d| d.package != "std");
         input.contracts.retain(|c| c.package != "std");
         input.loop_invariants.retain(|li| li.package != "std");
-        input.type_invariants.retain(|ti| ti.package != "std");
+        if !has_non_std_surface {
+            input.type_invariants.retain(|ti| ti.package != "std");
+        }
         return;
     }
     let mut reachable = seeds;
@@ -577,9 +584,11 @@ fn prune_unreachable_std(input: &mut ProofInput) {
     input
         .loop_invariants
         .retain(|li| li.package != "std" || reachable.contains(&li.routine));
-    input
-        .type_invariants
-        .retain(|ti| ti.package != "std" || reachable.contains(&ti.ty));
+    if !has_non_std_surface {
+        input
+            .type_invariants
+            .retain(|ti| ti.package != "std" || reachable.contains(&ti.ty));
+    }
 }
 
 fn strip_comments(node: &AstNode) -> &AstNode {

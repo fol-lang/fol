@@ -6,6 +6,9 @@ use fol_parser::ast::{
     AstNode, FolType, Generic, LogClause, Parameter, RoutineCapture, SyntaxNodeId,
 };
 
+use super::super::references::{
+    record_function_call_reference, record_qualified_function_call_reference,
+};
 use super::super::scope::{insert_generic_symbols, insert_local_symbol_with_origin};
 use super::types::resolve_type_reference;
 use super::RoutineContext;
@@ -148,7 +151,15 @@ pub fn traverse_theorem(
         .and_then(|syntax_id| program.syntax_index().origin(syntax_id))
         .cloned();
     if let Some(receiver) = receiver_type {
-        resolve_type_reference(session, program, source_unit_id, theorem_scope, receiver)?;
+        if let Err(type_err) =
+            resolve_type_reference(session, program, source_unit_id, theorem_scope, receiver)
+        {
+            if resolve_theorem_routine_receiver(program, source_unit_id, theorem_scope, receiver)
+                .is_err()
+            {
+                return Err(type_err);
+            }
+        }
     }
     if law || receiver_type.is_some() {
         insert_local_symbol_with_origin(
@@ -172,6 +183,78 @@ pub fn traverse_theorem(
     )?;
     super::proofs::best_effort(session, program, source_unit_id, theorem_scope, statement);
     Ok(())
+}
+
+fn is_loop_segment(seg: &str) -> bool {
+    seg.starts_with("loop") && seg.len() > 4 && seg[4..].bytes().all(|b| b.is_ascii_digit())
+}
+
+fn resolve_theorem_routine_receiver(
+    program: &mut ResolvedProgram,
+    source_unit_id: SourceUnitId,
+    scope_id: ScopeId,
+    receiver: &FolType,
+) -> Result<(), ResolverError> {
+    match receiver {
+        FolType::Named { name, syntax_id } => {
+            let origin = syntax_id
+                .and_then(|id| program.syntax_index().origin(id))
+                .cloned();
+            record_function_call_reference(
+                program,
+                source_unit_id,
+                scope_id,
+                name,
+                *syntax_id,
+                origin,
+            )?;
+            Ok(())
+        }
+        FolType::QualifiedNamed { path } => {
+            let origin = path
+                .final_syntax_id
+                .and_then(|id| program.syntax_index().origin(id))
+                .cloned();
+            if path.segments.len() >= 2 && path.segments.last().is_some_and(|s| is_loop_segment(s))
+            {
+                let prefix = &path.segments[..path.segments.len() - 1];
+                if prefix.len() == 1 {
+                    record_function_call_reference(
+                        program,
+                        source_unit_id,
+                        scope_id,
+                        &prefix[0],
+                        None,
+                        origin,
+                    )?;
+                } else {
+                    let mut q = path.clone();
+                    q.segments = prefix.to_vec();
+                    q.final_syntax_id = None;
+                    record_qualified_function_call_reference(
+                        program,
+                        source_unit_id,
+                        scope_id,
+                        &q,
+                        true,
+                    )?;
+                }
+                return Ok(());
+            }
+            record_qualified_function_call_reference(
+                program,
+                source_unit_id,
+                scope_id,
+                path,
+                true,
+            )?;
+            Ok(())
+        }
+        _ => Err(ResolverError::new(
+            crate::ResolverErrorKind::InvalidInput,
+            "theorem receiver is neither a type nor a routine",
+        )),
+    }
 }
 
 // Traversal parameters mirror the routine AST fields plus resolver context;

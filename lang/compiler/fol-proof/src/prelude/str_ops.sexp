@@ -33,7 +33,7 @@
           (List.cons.{0} Nat (Nat.add 224 (Nat.div (proj Char 0 c) 4096))
             (List.cons.{0} Nat (Nat.add 128 (Nat.mod (Nat.div (proj Char 0 c) 64) 64))
               (List.cons.{0} Nat (Nat.add 128 (Nat.mod (proj Char 0 c) 64)) (List.nil.{0} Nat))))
-          (List.cons.{0} Nat (Nat.add 240 (Nat.div (proj Char 0 c) 262144))
+          (List.cons.{0} Nat (Nat.add 240 (Nat.mod (Nat.div (proj Char 0 c) 262144) 8))
             (List.cons.{0} Nat (Nat.add 128 (Nat.mod (Nat.div (proj Char 0 c) 4096) 64))
               (List.cons.{0} Nat (Nat.add 128 (Nat.mod (Nat.div (proj Char 0 c) 64) 64))
                 (List.cons.{0} Nat (Nat.add 128 (Nat.mod (proj Char 0 c) 64)) (List.nil.{0} Nat)))))

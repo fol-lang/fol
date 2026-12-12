@@ -698,12 +698,17 @@ fn reflect_routine(
     let mut callees = Vec::new();
     let self_measured = opts.fn_measures.contains_key(path);
     for ins in routine.instructions.iter() {
-        if let LoweredInstrKind::Call { callee, .. } = &ins.kind {
-            if *callee == routine.id && self_measured {
+        let maybe_callee = match &ins.kind {
+            LoweredInstrKind::Call { callee, .. } => Some(*callee),
+            LoweredInstrKind::RoutineRef { routine: callee } => Some(*callee),
+            _ => None,
+        };
+        if let Some(callee) = maybe_callee {
+            if callee == routine.id && self_measured {
                 continue;
             }
-            if !callees.contains(callee) {
-                callees.push(*callee);
+            if !callees.contains(&callee) {
+                callees.push(callee);
             }
         }
     }

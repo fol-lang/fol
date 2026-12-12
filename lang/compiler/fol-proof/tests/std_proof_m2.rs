@@ -197,13 +197,34 @@ fun[exp] count_matching(T: clone)(xs: vec[T], keep: {fun(v: T): bol}): int = {
     return total;
 };
 
-thm apply_twice_eq(T)(x: T, f: {fun(v: T): T}):
-    apply_twice(x, f) == f(f(x)) = prf {
+thm apply_twice_eq(T)(x: T, f: {fun(v: T): out[T, nvr]}, y: T, z: T):
+    f(x) == y -> f(y) == z -> apply_twice(x, f) == z = prf {
+    fix h1, h2;
     unf apply_twice;
-    rfl;
+    rvt h1;
+    cas f(x) {
+        is ret(v) -> {
+            unf out::holds;
+            fix h1;
+            rew h1;
+            unf out::then;
+            rvt h2;
+            cas f(y) {
+                is ret(w) -> {
+                    unf out::holds;
+                    fix h2;
+                    qed h2;
+                };
+                is rpt(e) -> { cas e {}; };
+                is brk -> { unf out::holds; fix h2; exf; qed h2; };
+            };
+        };
+        is rpt(e) -> { cas e {}; };
+        is brk -> { unf out::holds; fix h1; exf; qed h1; };
+    };
 };
 
-thm count_matching_empty(T)(keep: {fun(v: T): bol}):
+thm count_matching_empty(T)(keep: {fun(v: T): out[bol, nvr]}):
     count_matching(lst::nil, keep) == 0 = prf {
     unf count_matching;
     lia;

@@ -71,15 +71,23 @@ pub fn successors(t: &LoweredTerminator) -> Vec<LoweredBlockId> {
     }
 }
 
-/// The locals an instruction reads and the one it writes.
+/// The locals an instruction reads and the ones it writes.
 pub fn uses_defs(
     kind: &LoweredInstrKind,
     result: Option<LoweredLocalId>,
-) -> (Vec<LoweredLocalId>, Option<LoweredLocalId>) {
+) -> (Vec<LoweredLocalId>, Vec<LoweredLocalId>) {
     use LoweredInstrKind as K;
+    let push_path = |locals: &mut Vec<LoweredLocalId>, path: &[fol_lower::LoweredPlaceProj]| {
+        for step in path {
+            if let fol_lower::LoweredPlaceProj::Index(idx) = step {
+                locals.push(*idx);
+            }
+        }
+    };
+    let mut defs: Vec<LoweredLocalId> = result.into_iter().collect();
     let uses: Vec<LoweredLocalId> = match kind {
         K::LoadLocal { local } => vec![*local],
-        K::StoreLocal { local, value } => return (vec![*value], Some(*local)),
+        K::StoreLocal { local, value } => return (vec![*value], vec![*local]),
         K::BinaryOp { left, right, .. } => vec![*left, *right],
         K::UnaryOp { operand, .. }
         | K::CheckRecoverable { operand }
@@ -104,21 +112,68 @@ pub fn uses_defs(
         K::ConstructOptional { value, .. } | K::ConstructError { value, .. } => {
             value.iter().copied().collect()
         }
+        K::ConstructOwned { value, .. }
+        | K::ConsumeOwned { value }
+        | K::ReadBorrow { borrow: value } => vec![*value],
+        K::ConstructBorrow {
+            owner,
+            path,
+            mutable,
+            ..
+        } => {
+            let mut locals = vec![*owner];
+            push_path(&mut locals, path);
+            if *mutable && !defs.contains(owner) {
+                defs.push(*owner);
+            }
+            locals
+        }
+        K::GiveBackBorrow { borrow } => vec![*borrow],
         K::FieldAccess { base, .. } => vec![*base],
         K::IndexAccess { container, index } => vec![*container, *index],
         K::ReadPlace { base, path } | K::LengthOfPlace { base, path } => {
             let mut locals = vec![*base];
-            for step in path {
-                if let fol_lower::LoweredPlaceProj::Index(idx) = step {
-                    locals.push(*idx);
-                }
+            push_path(&mut locals, path);
+            locals
+        }
+        K::StoreField {
+            base, path, value, ..
+        } => {
+            let mut locals = vec![*base, *value];
+            push_path(&mut locals, path);
+            if !defs.contains(base) {
+                defs.push(*base);
+            }
+            locals
+        }
+        K::StoreIndex {
+            base,
+            path,
+            index,
+            value,
+        } => {
+            let mut locals = vec![*base, *index, *value];
+            push_path(&mut locals, path);
+            if !defs.contains(base) {
+                defs.push(*base);
+            }
+            locals
+        }
+        K::ContainerMutate {
+            base, path, args, ..
+        } => {
+            let mut locals = vec![*base];
+            push_path(&mut locals, path);
+            locals.extend(args.iter().copied());
+            if !defs.contains(base) {
+                defs.push(*base);
             }
             locals
         }
         K::DropLocal { local } => vec![*local],
         _ => Vec::new(),
     };
-    (uses, result)
+    (uses, defs)
 }
 
 fn terminator_uses(t: &LoweredTerminator) -> Vec<LoweredLocalId> {
@@ -365,13 +420,13 @@ fn liveness(
         let mut d = BTreeSet::new();
         for iid in &b.instructions {
             if let Some(ins) = r.instructions.get(*iid) {
-                let (us, df) = uses_defs(&ins.kind, ins.result);
+                let (us, dfs) = uses_defs(&ins.kind, ins.result);
                 for x in us {
                     if !d.contains(&x) {
                         u.insert(x);
                     }
                 }
-                if let Some(x) = df {
+                for x in dfs {
                     d.insert(x);
                 }
             }

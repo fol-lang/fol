@@ -1144,6 +1144,27 @@ fn parse_test_command(
                 "--release" => cmd.profile.release = true,
                 "--path" => cmd.path = Some(cursor.take_value(&token, "path")?),
                 "--locked" => cmd.locked = true,
+                "--recheck" => cmd.recheck = true,
+                "--deny-admit" => cmd.deny_admit = true,
+                "--proof-only" => cmd.proof_only = true,
+                "--fuzz" => {
+                    let (_, inline) = split_eq(&token);
+                    let samples = if let Some(raw) = inline {
+                        raw.parse::<usize>().map_err(|_| {
+                            ParseError::invalid(format!("invalid --fuzz sample count: {raw}"))
+                        })?
+                    } else if let Some(next) = cursor.peek() {
+                        if let Ok(n) = next.parse::<usize>() {
+                            cursor.advance();
+                            n
+                        } else {
+                            fol_proof::fuzz::DEFAULT_FUZZ_SAMPLES
+                        }
+                    } else {
+                        fol_proof::fuzz::DEFAULT_FUZZ_SAMPLES
+                    };
+                    cmd.fuzz = Some(samples);
+                }
                 "--frozen-abi" => cmd.frozen_abi = true,
                 "--step" => cmd.step.step = Some(cursor.take_value(&token, "step")?),
                 "--target" => cmd.options.build_target = Some(cursor.take_value(&token, "target")?),
@@ -1545,6 +1566,24 @@ fn parse_proof_command(
     if matches!(sub.as_str(), "-h" | "--help") || matches!(cursor.peek(), Some("-h" | "--help")) {
         return Err(ParseError::help(proof_usage()));
     }
+    if sub == "fuzz" {
+        let samples = match cursor.peek() {
+            Some(tok) if tok.parse::<usize>().is_ok() => {
+                let raw = cursor.advance().unwrap();
+                raw.parse::<usize>().unwrap()
+            }
+            Some(tok) => {
+                return Err(ParseError::invalid(format!(
+                    "invalid sample count for `fol tool proof fuzz`: {tok}"
+                )))
+            }
+            None => fol_proof::fuzz::DEFAULT_FUZZ_SAMPLES,
+        };
+        return Ok(ProofCommand {
+            output,
+            command: ProofSubcommand::Fuzz { samples },
+        });
+    }
     let arg = cursor
         .advance()
         .ok_or_else(|| ParseError::missing(format!("`fol tool proof {sub}` takes one argument")))?
@@ -1580,7 +1619,8 @@ fn parse_proof_command(
 fn proof_usage() -> String {
     "Usage: fol tool proof axioms <THEOREM>\n\
      \x20      fol tool proof show <ROUTINE>\n\
-     \x20      fol tool proof goals <FILE>:<LINE>:<COLUMN>"
+     \x20      fol tool proof goals <FILE>:<LINE>:<COLUMN>\n\
+     \x20      fol tool proof fuzz [SAMPLES]"
         .to_string()
 }
 

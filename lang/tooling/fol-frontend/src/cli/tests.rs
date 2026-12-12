@@ -1082,6 +1082,10 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
                 step: BuildStepArgs::default(),
                 path: None,
                 locked: true,
+                recheck: false,
+                deny_admit: false,
+                proof_only: false,
+                fuzz: None,
                 frozen_abi: false,
             }),
         }))
@@ -1402,4 +1406,36 @@ fn proof_tool_parses_axioms_show_and_goals() {
             column: 5
         }
     );
+    assert_eq!(
+        parse(&["fol", "tool", "proof", "fuzz"]),
+        ProofSubcommand::Fuzz {
+            samples: fol_proof::fuzz::DEFAULT_FUZZ_SAMPLES,
+        }
+    );
+    assert_eq!(
+        parse(&["fol", "tool", "proof", "fuzz", "128"]),
+        ProofSubcommand::Fuzz { samples: 128 }
+    );
+
+    let cli = parse_clean(&[
+        "fol",
+        "code",
+        "test",
+        "--recheck",
+        "--deny-admit",
+        "--proof-only",
+        "--fuzz=32",
+    ]);
+    match cli.command {
+        Some(FrontendCommand::Code(CodeCommand {
+            command: CodeSubcommand::Test(t),
+            ..
+        })) => {
+            assert!(t.recheck);
+            assert!(t.deny_admit);
+            assert!(t.proof_only);
+            assert_eq!(t.fuzz, Some(32));
+        }
+        other => panic!("unexpected parse: {other:?}"),
+    }
 }

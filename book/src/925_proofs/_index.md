@@ -863,6 +863,41 @@ thm isqrt_bounded(n: int):
 };
 ```
 
+## Proof-based testing with `fol test`
+
+`fol code test` checks every theorem, contract, and invariant in a test target
+alongside any runtime `main()` entry, and reports the theorem count, cache hits,
+and axiom summary for every target.
+
+- **Proof-only test targets:** An `add_test` root with `thm`, `fun[req, ens]`,
+  or `typ[inv]` declarations does not need a `main()` entry; `fol code test`
+  checks its proofs directly without compiling a test binary.
+- **Strict verification:** `--deny-admit` rejects any `admit` hole (enabled
+  automatically on `--release`), `--recheck` bypasses the proof cache, and
+  `--proof-only` skips compiling and running test binaries.
+- **Spec falsification (`--fuzz`):** `fol code test --fuzz=256` (or
+  `fol tool proof fuzz 256`) deterministically samples boundary and random
+  inputs against reflected `fun[req, ens]` contracts and universally quantified
+  theorems, reporting a concrete counterexample if a spec is false before you
+  spend time trying to prove it.
+
+```fol
+fun[req = 0 <= x and x <= 1000, ens = res >= 0 and res <= 100] clamp_pct(x: int): int = {
+    if (x > 100) {
+        return 100;
+    } else {
+    };
+    return x;
+};
+
+thm clamp_pct_idempotent(x: int):
+    0 <= x and x <= 100 -> clamp_pct(x) == x = prf {
+    fix h;
+    unf clamp_pct;
+    lia;
+};
+```
+
 ## What is trusted
 
 Only the kernel, and the one translator that reflects lowered exec code into

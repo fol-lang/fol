@@ -332,3 +332,217 @@ thm[exp] bit_xor_self(k, a: nat):
         };
     };
 };
+
+thm[exp] bit_op_le_right(f: {fun(x, y: bol): bol}, k, a, b: nat):
+    (all x: bol, f(x, false) == false) ->
+    nat::bit_op(k, f, a, b) <= b = prf {
+    fix hzero;
+    rvt a, b;
+    ind k {
+        is zero -> {
+            fix a, b;
+            shw 0 <= b;
+            lia;
+        };
+        is succ(m, ih) -> {
+            fix a, b;
+            rew nat::bit_op_succ;
+            hav hih: nat::bit_op(m, f, a / 2, b / 2) <= b / 2 = ih(a / 2, b / 2);
+            hav h2: 0 < 2;
+            evl;
+            hav hlt: b % 2 < 2 = nat::mod_lt(b, 2, h2);
+            hav hdm: 2 * (b / 2) + b % 2 == b = nat::div_add_mod(b, 2);
+            cas nat::beq(b % 2, 1) {
+                is false -> {
+                    rew hzero(nat::beq(a % 2, 1));
+                    shw 0 + 2 * nat::bit_op(m, f, a / 2, b / 2) <= b;
+                    lia;
+                };
+                is true -> {
+                    hav hbeq: nat::beq(b % 2, 1) == true = h_eq;
+                    hav hbit: b % 2 == 1;
+                    cas b % 2 {
+                        is zero -> { rvt hbeq; rew h_eq; fix hb; cas hb { }; };
+                        is succ(r) -> lia;
+                    };
+                    cas f(nat::beq(a % 2, 1), true) {
+                        is false -> {
+                            shw 0 + 2 * nat::bit_op(m, f, a / 2, b / 2) <= b;
+                            lia;
+                        };
+                        is true -> {
+                            shw 1 + 2 * nat::bit_op(m, f, a / 2, b / 2) <= b;
+                            lia;
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+thm[exp] int_from_bits_bounds(u: nat):
+    -9223372036854775808 <= int::from_bits(u) and int::from_bits(u) <= 9223372036854775807 = prf {
+    unf int::from_bits;
+    hav hmpos: 0 < 18446744073709551616;
+    evl;
+    hav hlt: u % 18446744073709551616 < 18446744073709551616 =
+        nat::mod_lt(u, 18446744073709551616, hmpos);
+    cas nat::decLe(9223372036854775808, u % 18446744073709551616) {
+        is isTrue(hge) -> lia;
+        is isFalse(hno) -> lia;
+    };
+};
+
+thm int_from_bits_of_le(u, bound: nat):
+    u <= bound -> bound <= 9223372036854775807 ->
+    0 <= int::from_bits(u) and int::from_bits(u) <= big::ofNat(bound) = prf {
+    fix hle, hmax;
+    unf int::from_bits;
+    hav hlt: u < 18446744073709551616;
+    lia;
+    hav hmod: u % 18446744073709551616 == u = nat::mod_eq_of_lt(u, 18446744073709551616, hlt);
+    rew hmod;
+    cas nat::decLe(9223372036854775808, u) {
+        is isTrue(hbad) -> { exf; lia; };
+        is isFalse(hok) -> lia;
+    };
+};
+
+thm[exp] int_bit_and_bounds(a, mask: int):
+    0 <= mask ->
+    0 <= int::bit_and_int(a, mask) and int::bit_and_int(a, mask) <= mask = prf {
+    fix hm;
+    cas mask {
+        is mk(mv, hmlo, hmhi) -> {
+            rvt hm;
+            rvt hmlo;
+            rvt hmhi;
+            cas mv {
+                is negSucc(mn) -> { fix hmhi, hmlo, hm; exf; lia; };
+                is ofNat(mn) -> {
+                    fix hmhi, hmlo, hm;
+                    unf int::bit_and_int;
+                    app int_from_bits_of_le(nat::bit_op(64, band, int::to_bits(a), int::to_bits(int::mk(big::ofNat(mn), hmlo, hmhi))), mn);
+                    hav hltm: mn < 18446744073709551616;
+                    lia;
+                    hav htb: int::to_bits(int::mk(big::ofNat(mn), hmlo, hmhi)) == mn;
+                    unf int::to_bits, int::mod_nat;
+                    qed nat::mod_eq_of_lt(mn, 18446744073709551616, hltm);
+                    rew htb;
+                    hav hzero: all x: bol, band(x, false) == false;
+                    fix x;
+                    cas x { is false -> rfl; is true -> rfl; };
+                    qed bit_op_le_right(band, 64, int::to_bits(a), mn, hzero);
+                    lia;
+                };
+            };
+        };
+    };
+};
+
+thm nat_pow2_pos(s: nat): 1 <= nat::pow(2, s) = prf {
+    ind s {
+        is zero -> { evl; };
+        is succ(m, ih) -> {
+            shw 1 <= nat::pow(2, m) * 2;
+            lia;
+        };
+    };
+};
+
+thm nat_div_le_self(n, d: nat): n / d <= n = prf {
+    cas d {
+        is zero -> {
+            hav hz: n / 0 == 0;
+            unf nat::div;
+            rew hz;
+            lia;
+        };
+        is succ(k) -> {
+            hav hdm: nat::succ(k) * (n / nat::succ(k)) + n % nat::succ(k) == n =
+                nat::div_add_mod(n, nat::succ(k));
+            hav hexp: nat::succ(k) * (n / nat::succ(k)) == (n / nat::succ(k)) + k * (n / nat::succ(k));
+            ring;
+            lia;
+        };
+    };
+};
+
+thm nat_add_div_le_succ(n, d: nat): 1 <= d -> (n + d) / d <= n + 1 = prf {
+    fix hd;
+    cas d {
+        is zero -> { exf; lia; };
+        is succ(k) -> {
+            hav hdm: nat::succ(k) * ((n + nat::succ(k)) / nat::succ(k)) + (n + nat::succ(k)) % nat::succ(k) == n + nat::succ(k) =
+                nat::div_add_mod(n + nat::succ(k), nat::succ(k));
+            cas (n + nat::succ(k)) / nat::succ(k) {
+                is zero -> lia;
+                is succ(q) -> {
+                    rvt hdm;
+                    rew h_eq;
+                    fix hdm;
+                    hav hexp: nat::succ(k) * nat::succ(q) == nat::succ(k) + q + k * q;
+                    ring;
+                    lia;
+                };
+            };
+        };
+    };
+};
+
+thm[exp] int_shr_i64_bounds(a: int, s: nat):
+    -9223372036854775808 <= int::shr_int(a, s) and int::shr_int(a, s) <= 9223372036854775807 = prf {
+    unf int::shr_int;
+    hav hp: 1 <= nat::pow(2, s) = nat_pow2_pos(s);
+    cas a {
+        is mk(v, hlo, hhi) -> {
+            rvt hlo, hhi;
+            cas v {
+                is ofNat(n) -> {
+                    fix hlo, hhi;
+                    hav hle: n / nat::pow(2, s) <= n = nat_div_le_self(n, nat::pow(2, s));
+                    lia;
+                };
+                is negSucc(n) -> {
+                    fix hlo, hhi;
+                    hav hle: (n + nat::pow(2, s)) / nat::pow(2, s) <= n + 1 =
+                        nat_add_div_le_succ(n, nat::pow(2, s), hp);
+                    lia;
+                };
+            };
+        };
+    };
+};
+
+thm[exp] int_shr4_byte_bounds(b: int):
+    0 <= b -> b <= 255 ->
+    0 <= int::shr_int(b, 4) and int::shr_int(b, 4) <= 15 = prf {
+    fix h0, h255;
+    unf int::shr_int;
+    cas b {
+        is mk(v, hlo, hhi) -> {
+            rvt h0, h255;
+            cas v {
+                is ofNat(n) -> {
+                    fix h0, h255;
+                    hav hp4: nat::pow(2, 4) == 16;
+                    evl;
+                    rew hp4;
+                    lia;
+                };
+                is negSucc(n) -> {
+                    fix h0, h255;
+                    exf;
+                    lia;
+                };
+            };
+        };
+    };
+};
+
+thm[exp] int_bit_xor_bounds(a, b: int):
+    -9223372036854775808 <= int::bit_xor_int(a, b) and int::bit_xor_int(a, b) <= 9223372036854775807 = prf {
+    unf int::bit_xor_int;
+    qed int_from_bits_bounds(nat::bit_op(64, bxor, int::to_bits(a), int::to_bits(b)));
+};

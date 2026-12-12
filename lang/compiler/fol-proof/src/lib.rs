@@ -12,6 +12,7 @@ pub mod elab;
 pub mod engine;
 pub mod error;
 pub mod front;
+pub mod fuzz;
 pub mod logic;
 pub mod matching;
 pub mod meta;

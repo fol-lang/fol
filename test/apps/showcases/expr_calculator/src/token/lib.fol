@@ -31,14 +31,16 @@ fun[exp] junk(): int = { var value: int = Kind.JUNK; return value; };
 
 // One lexed token. `begin` is where it starts, `stop` is where the scanner should
 // resume, so the parser never needs to know how wide a token was.
-typ[exp] Token: rec = {
+typ[exp, inv = 0 <= self.kind and self.kind <= 9 and 0 <= self.begin and self.begin <= self.stop] Token: rec = {
     var kind: int;
     var value: int;
     var begin: int;
     var stop: int;
 };
 
-fun[exp] make(kind: int, value: int, begin: int, stop: int): Token = {
+fun[exp,
+    req = 0 <= kind and kind <= 9 and 0 <= begin and begin <= stop,
+    ens = res.kind == kind and res.value == value and res.begin == begin and res.stop == stop] make(kind: int, value: int, begin: int, stop: int): Token = {
     var built: Token = { kind = kind, value = value, begin = begin, stop = stop };
     return built;
 };

@@ -750,3 +750,279 @@ thm[exp] swap_opt_some_of_lt(T)(xs: seq[T], i, j: nat):
         };
     };
 };
+
+fun[gho] opt_cons_rem(T)(h: T, o: opt[par[T, lst[T]]]): opt[par[T, lst[T]]] = when(o) {
+    is non -> opt::non;
+    is som(p) -> opt::som(par::mk(p.fst, lst::cons(h, p.snd)));
+};
+
+thm[exp] remove_opt_some_of_lt(T)(xs: seq[T], i: nat):
+    i < lst::len(xs) ->
+    exi v: T, exi ys: seq[T],
+        lst::remove_opt(xs, i) == opt::som(par::mk(v, ys)) and lst::len(ys) + 1 == lst::len(xs) = prf {
+    rvt i;
+    ind xs {
+        is nil -> {
+            fix i, hlt;
+            hav hnil: lst::len(lst::nil) == 0 = lst::len_nil;
+            hav hlt0: i < 0;
+            rew[rev] hnil;
+            qed hlt;
+            exf;
+            lia;
+        };
+        is cons(h, tail, ih) -> {
+            fix i;
+            cas i {
+                is zero -> {
+                    fix hlt;
+                    wit h;
+                    wit tail;
+                };
+                is succ(k) -> {
+                    fix hlt;
+                    hav hc: lst::len(lst::cons(h, tail)) == lst::len(tail) + 1 = lst::len_cons(h, tail);
+                    hav hk: k < lst::len(tail);
+                    lia;
+                    hav hih = ih(k, hk);
+                    cas hih {
+                        is intro(v, hex) -> {
+                            cas hex {
+                                is intro(ys, hp) -> {
+                                    cas hp {
+                                        is intro(hrem, hlen) -> {
+                                            wit v;
+                                            wit lst::cons(h, ys);
+                                            ctr;
+                                            shw opt_cons_rem(h, lst::remove_opt(tail, k)) == opt::som(par::mk(v, lst::cons(h, ys)));
+                                            rew hrem;
+                                            shw lst::len(ys) + 1 + 1 == lst::len(tail) + 1;
+                                            rew hlen;
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+thm utf8_len_chars_cat(xs, ys: lst[chr]):
+    str::utf8_len_chars(lst::cat(xs, ys)) == str::utf8_len_chars(xs) + str::utf8_len_chars(ys) = prf {
+    ind xs {
+        is nil -> {
+            shw str::utf8_len_chars(ys) == 0 + str::utf8_len_chars(ys);
+            lia;
+        };
+        is cons(c, tail, ih) -> {
+            shw chr::utf8_len(c) + str::utf8_len_chars(lst::cat(tail, ys)) == (chr::utf8_len(c) + str::utf8_len_chars(tail)) + str::utf8_len_chars(ys);
+            rew ih;
+            lia;
+        };
+    };
+};
+
+thm[exp] utf8_len_append(a, b: str):
+    str::utf8_len(str::append(a, b)) == str::utf8_len(a) + str::utf8_len(b) = prf {
+    unf str::utf8_len, str::append;
+    qed utf8_len_chars_cat(a.data, b.data);
+};
+
+thm get_opt_le_255(xs: lst[nat], i: nat, v: nat):
+    all_p(fun(b: nat) => b <= 255, xs) -> lst::get_opt(xs, i) == opt::som(v) -> v <= 255 = prf {
+    rvt i;
+    ind xs {
+        is nil -> {
+            fix i, ha, hg;
+            rvt hg;
+            unf lst::get_opt;
+            fix hg;
+            cas hg { };
+        };
+        is cons(h, tail, ih) -> {
+            fix i;
+            cas i {
+                is zero -> {
+                    fix ha, hg;
+                    rvt ha, hg;
+                    unf all_p, lst::get_opt;
+                    fix ha, hg;
+                    cas ha {
+                        is intro(hp, _) -> {
+                            hav heq: h == v;
+                            cas hg { is refl -> rfl; };
+                            rew[rev] heq;
+                            qed hp;
+                        };
+                    };
+                };
+                is succ(k) -> {
+                    fix ha, hg;
+                    rvt ha, hg;
+                    unf all_p, lst::get_opt;
+                    fix ha, hg;
+                    cas ha {
+                        is intro(_, ht) -> qed ih(k, ht, hg);
+                    };
+                };
+            };
+        };
+    };
+};
+
+thm char_utf8_bytes_len_and_bound(c: chr):
+    lst::len(chr::utf8_bytes(c)) == chr::utf8_len(c) and
+    all_p(fun(b: nat) => b <= 255, chr::utf8_bytes(c)) = prf {
+    unf chr::utf8_bytes, chr::utf8_len;
+    hav h64pos: 0 < 64;
+    evl;
+    hav h8pos: 0 < 8;
+    evl;
+    cas nat::ble(128, c.val) {
+        is false -> {
+            hav hlt_le: not (128 <= c.val) = nat::not_le_of_ble_eq_false(128, c.val, h_eq);
+            ctr;
+            rfl;
+            unf all_p;
+            ctr;
+            lia;
+            trv;
+        };
+        is true -> {
+            cas nat::ble(2048, c.val) {
+                is false -> {
+                    hav hlt_le: not (2048 <= c.val) = nat::not_le_of_ble_eq_false(2048, c.val, h_eq);
+                    hav hm1: c.val % 64 < 64 = nat::mod_lt(c.val, 64, h64pos);
+                    ctr;
+                    rfl;
+                    unf all_p;
+                    ctr;
+                    lia;
+                    ctr;
+                    lia;
+                    trv;
+                };
+                is true -> {
+                    cas nat::ble(65536, c.val) {
+                        is false -> {
+                            hav hlt_le: not (65536 <= c.val) = nat::not_le_of_ble_eq_false(65536, c.val, h_eq);
+                            hav hm1: (c.val / 64) % 64 < 64 = nat::mod_lt(c.val / 64, 64, h64pos);
+                            hav hm2: c.val % 64 < 64 = nat::mod_lt(c.val, 64, h64pos);
+                            ctr;
+                            rfl;
+                            unf all_p;
+                            ctr;
+                            lia;
+                            ctr;
+                            lia;
+                            ctr;
+                            lia;
+                            trv;
+                        };
+                        is true -> {
+                            hav hm0: (c.val / 262144) % 8 < 8 = nat::mod_lt(c.val / 262144, 8, h8pos);
+                            hav hm1: (c.val / 4096) % 64 < 64 = nat::mod_lt(c.val / 4096, 64, h64pos);
+                            hav hm2: (c.val / 64) % 64 < 64 = nat::mod_lt(c.val / 64, 64, h64pos);
+                            hav hm3: c.val % 64 < 64 = nat::mod_lt(c.val, 64, h64pos);
+                            ctr;
+                            rfl;
+                            unf all_p;
+                            ctr;
+                            lia;
+                            ctr;
+                            lia;
+                            ctr;
+                            lia;
+                            ctr;
+                            lia;
+                            trv;
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+fun[gho] chars_bytes(cs: lst[chr]): lst[nat] = when(cs) {
+    is nil -> lst::nil;
+    is cons(c, t) -> lst::cat(chr::utf8_bytes(c), chars_bytes(t));
+};
+
+thm chars_bytes_len_and_bound(cs: lst[chr]):
+    lst::len(chars_bytes(cs)) == str::utf8_len_chars(cs) and
+    all_p(fun(b: nat) => b <= 255, chars_bytes(cs)) = prf {
+    ind cs {
+        is nil -> {
+            unf chars_bytes, str::utf8_len_chars, all_p;
+            ctr;
+            rfl;
+            trv;
+        };
+        is cons(c, tail, ih) -> {
+            hav hc = char_utf8_bytes_len_and_bound(c);
+            cas hc {
+                is intro(hclen, hcbound) -> {
+                    cas ih {
+                        is intro(ihlen, ihbound) -> {
+                            unf chars_bytes, str::utf8_len_chars;
+                            ctr;
+                            rew lst::len_cat(chr::utf8_bytes(c), chars_bytes(tail));
+                            rew hclen, ihlen;
+                            hav hiff = all_p_cat_iff(fun(b: nat) => b <= 255, chr::utf8_bytes(c), chars_bytes(tail));
+                            cas hiff {
+                                is intro(_, bwd) -> {
+                                    app bwd;
+                                    ctr;
+                                    qed hcbound;
+                                    qed ihbound;
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+thm[exp] str_byte_bounds(s: str, i: big):
+    0 <= i -> i < big::ofNat(str::utf8_len(s)) ->
+    0 <= str::byte_at(s, i) and str::byte_at(s, i) <= 255 = prf {
+    fix h0, hlt;
+    rvt h0, hlt;
+    cas i {
+        is negSucc(n) -> { fix h0, hlt; exf; lia; };
+        is ofNat(n) -> {
+            fix h0, hlt;
+            unf str::byte_at;
+            hav hb = chars_bytes_len_and_bound(s.data);
+            cas hb {
+                is intro(hblen, hbbound) -> {
+                    hav hilt: n < lst::len(str::bytes(s));
+                    shw n < lst::len(chars_bytes(s.data));
+                    rew hblen;
+                    rvt hlt;
+                    unf str::utf8_len;
+                    fix hlt;
+                    lia;
+                    hav hg = get_opt_some_of_lt(str::bytes(s), n, hilt);
+                    cas hg {
+                        is intro(b, hgb) -> {
+                            rew hgb;
+                            hav hle: b <= 255;
+                            app get_opt_le_255(str::bytes(s), n, b);
+                            qed hbbound;
+                            qed hgb;
+                            shw 0 <= big::ofNat(b) and big::ofNat(b) <= 255;
+                            lia;
+                        };
+                    };
+                };
+            };
+        };
+    };
+};

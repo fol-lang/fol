@@ -19,7 +19,7 @@ use crate::session::Session;
 use crate::tactic::{Goal, TacState};
 
 /// Declares `T::inv(self: T): prp` for every `typ[inv = P]`.
-pub(super) fn declare_type_invariants(
+pub(crate) fn declare_type_invariants(
     session: &mut Session,
     reflector: Option<&mut Reflector<'_>>,
     input: &ProofInput,
@@ -82,90 +82,227 @@ fn declare_one_type_inv(session: &mut Session, ti: &TypeInvariant) -> Result<(),
     Ok(())
 }
 
+/// Contracts and standalone loop invariants waiting for user-written
+/// `thm (f)spec` or `thm (f::loop<k>)inv` declarations to be checked first.
+#[derive(Default)]
+pub(super) struct PendingContracts {
+    loop_invs: BTreeMap<String, BTreeMap<usize, Vec<Term>>>,
+    contracts: Vec<(usize, Vec<String>)>,
+    standalone_loops: Vec<(String, usize, Vec<String>)>,
+}
+
+fn user_proof_paths(input: &ProofInput) -> BTreeSet<String> {
+    input
+        .decls
+        .iter()
+        .filter(|d| {
+            matches!(
+                d.module.decls.first().map(|x| &x.kind),
+                Some(crate::pre::DeclKind::Thm(_))
+            )
+        })
+        .map(|d| d.path.clone())
+        .collect()
+}
+
+fn awaited_proofs_for_contract(
+    routine: &str,
+    loop_invs: &BTreeMap<String, BTreeMap<usize, Vec<Term>>>,
+    user_thms: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut awaited = Vec::new();
+    let spec_path = format!("{routine}::spec");
+    if user_thms.contains(&spec_path) {
+        awaited.push(spec_path);
+    }
+    if let Some(by_ord) = loop_invs.get(routine) {
+        for ord in by_ord.keys() {
+            let lp_path = format!("{routine}::loop{ord}::inv");
+            if user_thms.contains(&lp_path) {
+                awaited.push(lp_path);
+            }
+        }
+    }
+    awaited
+}
+
+fn kernel_name_of_fol_path(e: &mut Engine, path: &str) -> NameId {
+    let segs: Vec<String> = path.split("::").map(str::to_string).collect();
+    e.k.store.name(&crate::names::kernel_path(&segs))
+}
+
+fn all_present(session: &mut Session, paths: &[String]) -> bool {
+    paths.iter().all(|p| {
+        let kn = kernel_name_of_fol_path(&mut session.engine, p);
+        session.engine.find(kn).is_some()
+    })
+}
+
 /// Checks every `fun[req = ..., ens = ...]` contract and standalone `loop[inv = ...]`.
+/// Contracts with an explicit user `thm (f)spec` or `thm (f::loop<k>)inv` are deferred
+/// until those theorems are checked, then finalized by [`flush_contracts`].
 pub(super) fn check_contracts(
     session: &mut Session,
     reflector: Option<&mut Reflector<'_>>,
     ws: Option<&LoweredWorkspace>,
     input: &ProofInput,
     out: &mut ProofOutcome,
-) {
+) -> PendingContracts {
+    let mut pending = PendingContracts::default();
     let (Some(r), Some(ws)) = (reflector, ws) else {
-        return;
+        return pending;
     };
     let loop_invs_by_routine = map_loop_invariants(input, ws);
+    let user_thms = user_proof_paths(input);
     let mut contracted_routines = BTreeSet::new();
-    for c in &input.contracts {
+    for (idx, c) in input.contracts.iter().enumerate() {
         contracted_routines.insert(c.routine.clone());
+        let awaited = awaited_proofs_for_contract(&c.routine, &loop_invs_by_routine, &user_thms);
+        if !awaited.is_empty() && !all_present(session, &awaited) {
+            pending.contracts.push((idx, awaited));
+            continue;
+        }
+        // If any earlier contract is deferred (waiting for a user `thm (f)spec`),
+        // defer later contracts too so callers see `f::spec` in `globals.specs`.
+        if !pending.contracts.is_empty() {
+            pending.contracts.push((idx, Vec::new()));
+            continue;
+        }
         check_one_contract(session, r, input, c, &loop_invs_by_routine, out);
     }
     for (routine, by_ord) in &loop_invs_by_routine {
         if contracted_routines.contains(routine) {
             continue;
         }
-        let Some(first) = input
-            .loop_invariants
-            .iter()
-            .find(|li| &li.routine == routine)
-        else {
-            continue;
-        };
-        if let Err(e) = r.reflect(session, routine) {
-            let mut err = e.to_proof_error();
-            err.decl = routine.clone();
-            err.span = first.span;
-            out.diagnostics.push(locate(input, &first.file, err));
+        for &ord in by_ord.keys() {
+            let lp_path = format!("{routine}::loop{ord}::inv");
+            if user_thms.contains(&lp_path) && !all_present(session, std::slice::from_ref(&lp_path))
+            {
+                pending
+                    .standalone_loops
+                    .push((routine.clone(), ord, vec![lp_path]));
+                continue;
+            }
+            check_standalone_loop_inv(session, r, input, routine, ord, &by_ord[&ord], out);
+        }
+    }
+    pending.loop_invs = loop_invs_by_routine;
+    pending
+}
+
+/// Finalizes deferred contracts whose user-written `thm (f)spec` / `thm (f::loop<k>)inv`
+/// proofs are now in the kernel environment (or all remaining ones when `force` is true).
+pub(super) fn flush_contracts(
+    pending: &mut PendingContracts,
+    session: &mut Session,
+    reflector: Option<&mut Reflector<'_>>,
+    input: &ProofInput,
+    out: &mut ProofOutcome,
+    force: bool,
+) {
+    let Some(r) = reflector else {
+        return;
+    };
+    let mut remaining_contracts = Vec::new();
+    let mut blocked = false;
+    for (idx, awaited) in std::mem::take(&mut pending.contracts) {
+        if !force && (blocked || !all_present(session, &awaited)) {
+            if !awaited.is_empty() {
+                blocked = true;
+            }
+            remaining_contracts.push((idx, awaited));
             continue;
         }
-        let Some(rfn) = r.reflected(routine).cloned() else {
+        let c = &input.contracts[idx];
+        check_one_contract(session, r, input, c, &pending.loop_invs, out);
+    }
+    pending.contracts = remaining_contracts;
+
+    let mut remaining_loops = Vec::new();
+    for (routine, ord, awaited) in std::mem::take(&mut pending.standalone_loops) {
+        if !force && !all_present(session, &awaited) {
+            remaining_loops.push((routine, ord, awaited));
             continue;
-        };
-        let true_post = {
-            let e = &mut session.engine;
-            let r_ty = kernel_return_ty(e, &rfn);
-            let x = e.mk_local("_", r_ty, BinderInfo::Default);
-            let t = e.cnst(e.n.true_, &[]);
-            e.k.store.mk_lambda_fvars(&[x], t)
-        };
-        for (ord, inv_terms) in by_ord {
-            let Some(lp) = rfn.loops.iter().find(|l| l.ordinal == *ord).cloned() else {
-                continue;
-            };
-            let Some(measure) = r
-                .opts
-                .measures
-                .get(routine)
-                .and_then(|m| m.get(ord))
-                .cloned()
-            else {
-                continue;
-            };
-            match prove_loop_invariant(
-                session,
-                &rfn,
-                &lp,
-                &measure,
-                inv_terms,
-                &[],
-                true_post,
-                &first.namespace,
-                first.span,
-            ) {
-                Ok(_) => {
-                    out.verdicts.push(Verdict {
-                        path: format!("{}::inv", lp.fol_name),
-                        package: first.package.clone(),
-                        theorem: true,
-                        accepted: true,
-                        cached: false,
-                        assumed: false,
-                        axioms: Vec::new(),
-                    });
-                }
-                Err(err) => {
-                    out.diagnostics.push(locate(input, &first.file, err));
-                }
+        }
+        if let Some(inv_terms) = pending.loop_invs.get(&routine).and_then(|m| m.get(&ord)) {
+            check_standalone_loop_inv(session, r, input, &routine, ord, inv_terms, out);
+        }
+    }
+    pending.standalone_loops = remaining_loops;
+}
+
+fn check_standalone_loop_inv(
+    session: &mut Session,
+    r: &mut Reflector<'_>,
+    input: &ProofInput,
+    routine: &str,
+    ord: usize,
+    inv_terms: &[Term],
+    out: &mut ProofOutcome,
+) {
+    let Some(first) = input
+        .loop_invariants
+        .iter()
+        .find(|li| li.routine == routine)
+    else {
+        return;
+    };
+    if let Err(e) = r.reflect(session, routine) {
+        let mut err = e.to_proof_error();
+        err.decl = routine.to_string();
+        err.span = first.span;
+        out.diagnostics.push(locate(input, &first.file, err));
+        return;
+    }
+    let Some(rfn) = r.reflected(routine).cloned() else {
+        return;
+    };
+    let true_post = {
+        let e = &mut session.engine;
+        let r_ty = kernel_return_ty(e, &rfn);
+        let x = e.mk_local("_", r_ty, BinderInfo::Default);
+        let t = e.cnst(e.n.true_, &[]);
+        e.k.store.mk_lambda_fvars(&[x], t)
+    };
+    let Some(lp) = rfn.loops.iter().find(|l| l.ordinal == ord).cloned() else {
+        return;
+    };
+    let Some(measure) = r
+        .opts
+        .measures
+        .get(routine)
+        .and_then(|m| m.get(&ord))
+        .cloned()
+    else {
+        return;
+    };
+    let inv_path = format!("{}::inv", lp.fol_name);
+    match prove_loop_invariant(
+        session,
+        &rfn,
+        &lp,
+        &measure,
+        inv_terms,
+        &[],
+        true_post,
+        &first.namespace,
+        first.span,
+    ) {
+        Ok(_) => {
+            if !out.verdicts.iter().any(|v| v.path == inv_path) {
+                out.verdicts.push(Verdict {
+                    path: inv_path,
+                    package: first.package.clone(),
+                    theorem: true,
+                    accepted: true,
+                    cached: false,
+                    assumed: false,
+                    axioms: Vec::new(),
+                });
             }
+        }
+        Err(err) => {
+            out.diagnostics.push(locate(input, &first.file, err));
         }
     }
 }
@@ -199,7 +336,7 @@ fn map_loop_invariants(
     out
 }
 
-fn kernel_return_ty(e: &mut Engine, rfn: &ReflectedFn) -> ExprId {
+pub(crate) fn kernel_return_ty(e: &mut Engine, rfn: &ReflectedFn) -> ExprId {
     let unt = e.k.store.name("unt");
     let Some(mut ty) = e.find(rfn.kernel).map(|i| i.ty) else {
         return e.cnst(unt, &[]);
@@ -233,17 +370,21 @@ fn check_one_contract(
     };
     if let Err(e) = r.reflect(session, &c.routine) {
         let mut err = e.to_proof_error();
-        err.decl = spec_path;
+        err.decl = spec_path.clone();
         err.span = c.span;
         out.diagnostics.push(locate(input, &c.file, err));
-        out.verdicts.push(verdict);
+        if !out.verdicts.iter().any(|v| v.path == spec_path) {
+            out.verdicts.push(verdict);
+        }
         return;
     }
     if !out.reflected.contains(&c.routine) {
         out.reflected.push(c.routine.clone());
     }
     let Some(rfn) = r.reflected(&c.routine).cloned() else {
-        out.verdicts.push(verdict);
+        if !out.verdicts.iter().any(|v| v.path == spec_path) {
+            out.verdicts.push(verdict);
+        }
         return;
     };
     let (param_fvars, req_exprs, post_lam, holds_expr, spec_ty) =
@@ -282,7 +423,7 @@ fn check_one_contract(
                 input,
                 &c.file,
                 ProofError {
-                    decl: spec_path,
+                    decl: spec_path.clone(),
                     span: c.span,
                     kind: ProofErrorKind::LawUnproven(Box::new(LawUnproven {
                         standard: "contract".to_string(),
@@ -298,7 +439,9 @@ fn check_one_contract(
                 },
             ));
         }
-        out.verdicts.push(verdict);
+        if !out.verdicts.iter().any(|v| v.path == spec_path) {
+            out.verdicts.push(verdict);
+        }
         return;
     }
 
@@ -383,7 +526,7 @@ fn check_one_contract(
                 input,
                 &c.file,
                 ProofError {
-                    decl: spec_path,
+                    decl: spec_path.clone(),
                     span: c.span,
                     kind: ProofErrorKind::LawUnproven(Box::new(LawUnproven {
                         standard: "contract".to_string(),
@@ -404,7 +547,7 @@ fn check_one_contract(
 }
 
 #[allow(clippy::type_complexity)]
-fn build_contract_statement(
+pub(crate) fn build_contract_statement(
     e: &mut Engine,
     rfn: &ReflectedFn,
     c: &FunContract,
@@ -538,9 +681,6 @@ fn prove_loop_invariant(
     let e = &mut session.engine;
     e.fuel = crate::engine::Fuel::new(DEFAULT_FUEL);
     let inv_kname = e.k.store.name_append(lp.kernel, "inv");
-    if e.k.env.contains(inv_kname) {
-        return Ok(inv_kname);
-    }
     let Some(mut lty) = e.find(lp.kernel).map(|i| i.ty) else {
         return Err(ProofError {
             decl: format!("{}::inv", lp.fol_name),
@@ -614,6 +754,37 @@ fn prove_loop_invariant(
     };
     let holds = e.app(holds_c, &[r_ty, e_ty, l_call, post_lam]);
     let anon = e.k.store.anonymous();
+
+    // If the user already proved `thm (f::loop<k>)inv`, verify its statement matches.
+    let expected_inv_ty = {
+        let inv_holds = e.k.store.mk_pi(anon, BinderInfo::Default, inv_expr, holds);
+        e.k.store.mk_pi_fvars(&l_fvars, inv_holds)
+    };
+    if let Some(existing_ty) = e.find(inv_kname).map(|i| i.ty) {
+        let ok = e
+            .with_tc(|tc| tc.is_def_eq(existing_ty, expected_inv_ty))
+            .unwrap_or(false);
+        if ok {
+            return Ok(inv_kname);
+        }
+        let expected = e.show(expected_inv_ty);
+        let actual = e.show(existing_ty);
+        return Err(ProofError {
+            decl: format!("{}::inv", lp.fol_name),
+            span,
+            kind: ProofErrorKind::LawUnproven(Box::new(LawUnproven {
+                standard: "loop".to_string(),
+                law: "inv".to_string(),
+                ty: lp.fol_name.clone(),
+                generics: Vec::new(),
+                fault: LawFault::Mismatch {
+                    written: format!("{}::inv", lp.fol_name),
+                    law_statement: expected,
+                    proof_statement: actual,
+                },
+            })),
+        });
+    }
 
     // Inner inductive statement: `P(n) := all l_fvars, Nat.le m n -> inv -> holds`
     let n_var = e.mk_local("n", nat, BinderInfo::Default);

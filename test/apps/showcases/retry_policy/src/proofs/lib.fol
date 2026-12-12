@@ -1,0 +1,69 @@
+// Proof-only specification suite for retry_policy (`fol code test`).
+
+use faults: loc = {"../faults"};
+use policy: loc = {"../policy"};
+
+thm[exp] transient_faults_are_retryable:
+    faults::retryable(faults::timeout()) == true
+    and faults::retryable(faults::refused()) == true
+    and faults::retryable(faults::throttled()) == true = prf {
+    evl;
+};
+
+thm[exp] fatal_faults_are_not_retryable:
+    faults::retryable(faults::none()) == false
+    and faults::retryable(faults::unauthorized()) == false
+    and faults::retryable(faults::corrupt()) == false = prf {
+    evl;
+};
+
+thm[exp] retry_after_in_bounds(code: int):
+    0 <= faults::retry_after(code) and faults::retry_after(code) <= 250 = prf {
+    unf faults::retry_after;
+    lia;
+};
+
+thm[exp] backoff_first_attempt_zero(pol: policy::Policy, attempt: int):
+    attempt <= 1 -> policy::backoff(pol, attempt) == 0 = prf {
+    fix h;
+    unf policy::backoff;
+    lia;
+};
+
+thm big_mul_zero_of_eq(a, b: big): b == 0 -> a * b == 0 = prf {
+    fix hb;
+    rew hb;
+    ring;
+};
+
+thm[exp] jittered_zero_pct_identity(pol: policy::Policy, delay, attempt: int):
+    pol.jitter_pct == 0 and -1000000 <= delay and delay <= 1000000 ->
+    policy::jittered(pol, delay, attempt) == delay = prf {
+    fix h;
+    unf policy::jittered;
+    hav hp: pol.jitter_pct == 0;
+    lia;
+    hav hm: delay * pol.jitter_pct == 0 = big_mul_zero_of_eq(delay, pol.jitter_pct, hp);
+    rew hm;
+    lia;
+};
+
+thm[exp] admits_rejects_fatal(pol: policy::Policy, code, attempt, waited: int):
+    faults::retryable(code) == false ->
+    policy::admits(pol, code, attempt, waited) == false = prf {
+    fix hf;
+    unf policy::admits;
+    app out::holds_then;
+    qed hf;
+    fix v, hv;
+    rew hv;
+    rfl;
+};
+
+thm[exp] admits_rejects_exhausted(pol: policy::Policy, code, attempt, waited: int):
+    attempt >= pol.max_attempts ->
+    policy::admits(pol, code, attempt, waited) == false = prf {
+    fix ha;
+    unf policy::admits, faults::retryable;
+    lia;
+};

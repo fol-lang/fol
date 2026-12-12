@@ -21,5 +21,12 @@ pro[] build(): non = {
     });
     graph.install(app);
     graph.add_run(app);
+    graph.add_test({
+        name = "retry-policy-proofs",
+        root = "src/proofs/lib.fol",
+        fol_model = "memo",
+        target = target,
+        optimize = optimize,
+    });
     return;
 };

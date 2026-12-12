@@ -93,7 +93,7 @@ impl Engine {
         }
     }
 
-    fn eval_nat_value(&mut self, e: ExprId) -> Result<u128, String> {
+    pub(crate) fn eval_nat_value(&mut self, e: ExprId) -> Result<u128, String> {
         let w = self.whnf(e).map_err(|f| f.text())?;
         match self.k.store.kind(w) {
             ExprKind::NatLit(n) => self
@@ -114,7 +114,7 @@ impl Engine {
         }
     }
 
-    fn int_value(&mut self, e: ExprId) -> Result<i128, String> {
+    pub(crate) fn int_value(&mut self, e: ExprId) -> Result<i128, String> {
         let w = self.whnf(e).map_err(|f| f.text())?;
         let (f, args) = self.k.store.app_args(w);
         if self.k.store.is_const_named(f, self.n.int_of_nat) && args.len() == 1 {
@@ -263,6 +263,29 @@ impl Engine {
                     Some(k) if self.n.width(k).is_some() => self
                         .width_literal(k, *i < 0, i.unsigned_abs())
                         .ok_or_else(|| format!("{i} does not fit `{}`", self.show(w))),
+                    Some(k) if k == self.n.int => {
+                        if *i >= 0 {
+                            let nat = Nat::parse_decimal(&(*i as u128).to_string())
+                                .unwrap_or_else(Nat::zero);
+                            let n = self.k.store.mk_nat_lit(nat);
+                            let of_nat = self.cnst(self.n.int_of_nat, &[]);
+                            Ok(self.app(of_nat, &[n]))
+                        } else {
+                            let nat = Nat::parse_decimal(&((-1 - *i) as u128).to_string())
+                                .unwrap_or_else(Nat::zero);
+                            let n = self.k.store.mk_nat_lit(nat);
+                            let neg_succ = self.cnst(self.n.int_neg_succ, &[]);
+                            Ok(self.app(neg_succ, &[n]))
+                        }
+                    }
+                    Some(k) if k == self.n.nat => {
+                        if *i < 0 {
+                            return Err(format!("{i} does not fit `Nat`"));
+                        }
+                        let nat =
+                            Nat::parse_decimal(&(*i as u128).to_string()).unwrap_or_else(Nat::zero);
+                        Ok(self.k.store.mk_nat_lit(nat))
+                    }
                     _ => self.value_term(v),
                 };
             }
@@ -320,7 +343,7 @@ impl Engine {
         r
     }
 
-    fn read_outcome(&mut self, call: ExprId) -> Result<Outcome, String> {
+    pub(crate) fn read_outcome(&mut self, call: ExprId) -> Result<Outcome, String> {
         let w = self.whnf(call).map_err(|f| f.text())?;
         let (f, args) = self.k.store.app_args(w);
         if self.name_is(f, "out.ret") && args.len() == 3 {

@@ -32,7 +32,7 @@ fun[exp] backoff(pol: Policy, attempt: int): int = {
     }
     var[mut] delay: int = pol.base_ms;
     var[mut] step: int = 2;
-    loop(step < attempt) {
+    loop[dec = big::nat_abs(attempt - step)](step < attempt) {
         when(delay >= pol.cap_ms) {
             case(true) { return pol.cap_ms; }
             * { }
@@ -49,7 +49,9 @@ fun[exp] backoff(pol: Policy, attempt: int): int = {
 // Deterministic spread in [0, 65520]. A real client would draw from a random
 // source; a reproducible mix keeps the printed schedule diffable while still
 // exercising the jitter arithmetic.
-fun[exp] spread(seed: int, attempt: int): int = {
+fun[exp,
+    req = -1000000 <= seed and seed <= 1000000 and 0 <= attempt and attempt <= 1000000,
+    ens = 0 <= res and res <= 65520] spread(seed: int, attempt: int): int = {
     var mixed: int = (seed * 1103 + attempt * 5417) % 65521;
     when(mixed < 0) {
         case(true) { return 0 - mixed; }
@@ -122,7 +124,7 @@ fun[exp] admits(pol: Policy, code: int, attempt: int, waited: int): bol = {
 fun[exp] worst_case(pol: Policy): int = {
     var[mut] total: int = 0;
     var[mut] attempt: int = 1;
-    loop(attempt <= pol.max_attempts) {
+    loop[dec = big::nat_abs(pol.max_attempts + 1 - attempt)](attempt <= pol.max_attempts) {
         total = total + backoff(pol, attempt);
         attempt = attempt + 1;
     }

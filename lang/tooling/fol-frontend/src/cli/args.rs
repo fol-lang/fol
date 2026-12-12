@@ -138,6 +138,14 @@ pub struct TestCommand {
     pub step: BuildStepArgs,
     pub path: Option<String>,
     pub locked: bool,
+    /// `--recheck`: ignore cached proof verdicts.
+    pub recheck: bool,
+    /// `--deny-admit`: fail if any accepted theorem depends on `Proof.admit`.
+    pub deny_admit: bool,
+    /// `--proof-only`: verify proofs across test targets without running binaries.
+    pub proof_only: bool,
+    /// `--fuzz [N]`: fuzz contracts and executable theorems with `N` samples.
+    pub fuzz: Option<usize>,
     pub frozen_abi: bool,
 }
 
@@ -311,6 +319,8 @@ pub enum ProofSubcommand {
         line: usize,
         column: usize,
     },
+    /// Fuzz contracts and executable theorems in the workspace.
+    Fuzz { samples: usize },
 }
 
 /// `fol tool bind c` and any future language lane.

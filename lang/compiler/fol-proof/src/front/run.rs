@@ -161,7 +161,13 @@ pub fn check(
         let _ = super::classes::declare(&mut session, std);
     }
     super::contracts::declare_type_invariants(&mut session, reflector.as_mut(), input, &mut out);
-    super::contracts::check_contracts(&mut session, reflector.as_mut(), lowered, input, &mut out);
+    let mut pending_contracts = super::contracts::check_contracts(
+        &mut session,
+        reflector.as_mut(),
+        lowered,
+        input,
+        &mut out,
+    );
     let mut pending: Vec<usize> = (0..input.conformances.len()).collect();
     let mut flush = |session: &mut Session,
                      r: Option<&mut Reflector<'_>>,
@@ -215,8 +221,24 @@ pub fn check(
             out.diagnostics.push(locate(input, &d.module.file, e));
         }
         out.verdicts.push(verdict);
+        super::contracts::flush_contracts(
+            &mut pending_contracts,
+            &mut session,
+            reflector.as_mut(),
+            input,
+            &mut out,
+            false,
+        );
         flush(&mut session, reflector.as_mut(), &mut out, false);
     }
+    super::contracts::flush_contracts(
+        &mut pending_contracts,
+        &mut session,
+        reflector.as_mut(),
+        input,
+        &mut out,
+        true,
+    );
     flush(&mut session, reflector.as_mut(), &mut out, true);
     if opts.deny_admit {
         for v in out.verdicts.iter().filter(|v| v.theorem && v.accepted) {
@@ -331,18 +353,34 @@ pub fn measures(input: &ProofInput, ws: &LoweredWorkspace) -> ReflectOptions {
         let Some((_, routine)) = r.find(&m.routine) else {
             continue;
         };
-        let Some(&(_, header)) = routine
+        if let Some(&(_, header)) = routine
             .loop_headers
             .iter()
             .find(|(id, _)| *id == m.loop_syntax)
-        else {
-            continue;
-        };
-        let cfg = crate::reflect::cfg::analyse(routine);
-        if let Some(l) = cfg.loop_at(header) {
-            opts = opts.measure(&m.routine, l.ordinal, m.term.clone());
+        {
+            let cfg = crate::reflect::cfg::analyse(routine);
+            if let Some(l) = cfg.loop_at(header) {
+                opts = opts.measure(&m.routine, l.ordinal, m.term.clone());
+                for instance in r.instances_of(routine) {
+                    opts = opts.measure(&instance, l.ordinal, m.term.clone());
+                }
+            }
+        } else {
             for instance in r.instances_of(routine) {
-                opts = opts.measure(&instance, l.ordinal, m.term.clone());
+                let Some((_, inst_routine)) = r.find(&instance) else {
+                    continue;
+                };
+                let Some(&(_, header)) = inst_routine
+                    .loop_headers
+                    .iter()
+                    .find(|(id, _)| *id == m.loop_syntax)
+                else {
+                    continue;
+                };
+                let cfg = crate::reflect::cfg::analyse(inst_routine);
+                if let Some(l) = cfg.loop_at(header) {
+                    opts = opts.measure(&instance, l.ordinal, m.term.clone());
+                }
             }
         }
     }
@@ -430,7 +468,7 @@ fn logic_refusal(
 
 /// Reflects every exec type and routine `d` mentions, and the receiver
 /// routines `x.m` names on a mentioned type; the first failure is V1003.
-pub(super) fn reflect_mentions(
+pub(crate) fn reflect_mentions(
     s: &mut Session,
     reflector: Option<&mut Reflector<'_>>,
     d: &ProofDecl,
@@ -503,7 +541,7 @@ pub(super) fn reflect_mentions(
     None
 }
 
-pub(super) fn locate(input: &ProofInput, file: &str, error: ProofError) -> ProofDiagnostic {
+pub(crate) fn locate(input: &ProofInput, file: &str, error: ProofError) -> ProofDiagnostic {
     let (line, column, length) = match input.sources.get(file) {
         Some(src) => {
             let (l, c) = src.position(error.span.start);
