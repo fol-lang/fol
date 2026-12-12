@@ -434,9 +434,16 @@ fn node_contains_loop_inv(node: &AstNode) -> bool {
 fn prune_unreachable_std(input: &mut ProofInput) {
     let mut seeds: BTreeSet<String> = BTreeSet::new();
     let add_with_ns = |ns: &[String], raw: &str, out: &mut BTreeSet<String>| {
-        out.insert(raw.to_string());
+        let mut insert_chain = |path: &str| {
+            out.insert(path.to_string());
+            if let Some((parent, _)) = path.rsplit_once("::") {
+                out.insert(parent.to_string());
+            }
+        };
+        insert_chain(raw);
         if !ns.is_empty() {
-            out.insert(full_path(ns, raw));
+            let full = full_path(ns, raw);
+            insert_chain(&full);
         }
     };
     for d in &input.decls {
@@ -477,6 +484,11 @@ fn prune_unreachable_std(input: &mut ProofInput) {
             }
         }
     }
+    for conf in &input.conformances {
+        if conf.package != "std" {
+            seeds.insert(conf.standard.segments.join("::"));
+        }
+    }
     if seeds.is_empty() {
         input.decls.retain(|d| d.package != "std");
         input.contracts.retain(|c| c.package != "std");
@@ -486,17 +498,31 @@ fn prune_unreachable_std(input: &mut ProofInput) {
     }
     let mut reachable = seeds;
     let mut changed = true;
+    let insert_with_ns = |ns: &[String], raw: &str, out: &mut BTreeSet<String>| -> bool {
+        let mut any = false;
+        let mut insert_chain = |path: &str| {
+            if out.insert(path.to_string()) {
+                any = true;
+            }
+            if let Some((parent, _)) = path.rsplit_once("::") {
+                if out.insert(parent.to_string()) {
+                    any = true;
+                }
+            }
+        };
+        insert_chain(raw);
+        if !ns.is_empty() {
+            let full = full_path(ns, raw);
+            insert_chain(&full);
+        }
+        any
+    };
     while changed {
         changed = false;
         for d in &input.decls {
             if d.package == "std" && reachable.contains(&d.path) {
                 for m in crate::cache::mentioned_paths(&d.module.decls[0]) {
-                    if reachable.insert(m.clone()) {
-                        changed = true;
-                    }
-                    if !d.module.namespace.is_empty()
-                        && reachable.insert(full_path(&d.module.namespace, &m))
-                    {
+                    if insert_with_ns(&d.module.namespace, &m, &mut reachable) {
                         changed = true;
                     }
                 }
@@ -515,10 +541,25 @@ fn prune_unreachable_std(input: &mut ProofInput) {
                     crate::cache::collect_paths(t, &mut tmp);
                 }
                 for m in tmp {
-                    if reachable.insert(m.clone()) {
+                    if insert_with_ns(&c.namespace, &m, &mut reachable) {
                         changed = true;
                     }
-                    if !c.namespace.is_empty() && reachable.insert(full_path(&c.namespace, &m)) {
+                }
+            }
+        }
+        for ti in &input.type_invariants {
+            if ti.package == "std"
+                && (reachable.contains(&ti.ty) || reachable.contains(&format!("{}::inv", ti.ty)))
+            {
+                if reachable.insert(ti.ty.clone()) {
+                    changed = true;
+                }
+                let mut tmp = Vec::new();
+                for t in &ti.invariants {
+                    crate::cache::collect_paths(t, &mut tmp);
+                }
+                for m in tmp {
+                    if insert_with_ns(&ti.namespace, &m, &mut reachable) {
                         changed = true;
                     }
                 }

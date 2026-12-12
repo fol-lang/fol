@@ -33,7 +33,7 @@ fun[exp] sort_flt(values: vec[flt]): vec[flt] = {
 fun[exp] reverse(T: clone)(values: vec[T]): vec[T] = {
     var[mut] out: vec[T] = {};
     var[mut] i: int = .len(values) - 1;
-    loop (i >= 0) {
+    loop[dec = big::nat_abs(i + 1)](i >= 0) {
         out.push([cln]values[i]);
         i = i - 1;
     };
@@ -42,7 +42,7 @@ fun[exp] reverse(T: clone)(values: vec[T]): vec[T] = {
 
 fun[exp] is_sorted(T: ord + clone)(values: vec[T]): bol = {
     var[mut] i: int = 1;
-    loop (i < .len(values)) {
+    loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         if (values[i - 1] > values[i]) {
             return false;
         } else {
@@ -55,7 +55,7 @@ fun[exp] is_sorted(T: ord + clone)(values: vec[T]): bol = {
 // Linear scan, so it works on any vector; -1 when absent.
 fun[exp] index_of(T: ord + clone)(values: vec[T], needle: T): int = {
     var[mut] i: int = 0;
-    loop (i < .len(values)) {
+    loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         if (values[i] == needle) {
             return i;
         } else {
@@ -73,7 +73,7 @@ fun[exp] contains(T: ord + clone)(values: vec[T], needle: T): bol = {
 fun[exp] binary_search(T: ord + clone)(values: vec[T], needle: T): int = {
     var[mut] low: int = 0;
     var[mut] high: int = .len(values) - 1;
-    loop (low <= high) {
+    loop[dec = big::nat_abs(high - low + 1)](low <= high) {
         var mid: int = low + (high - low) / 2;
         if (values[mid] == needle) {
             return mid;
@@ -96,7 +96,7 @@ fun[exp] min_of(T: ord + clone)(values: vec[T], fallback: T): T = {
     };
     var[mut] best: T = [cln]values[0];
     var[mut] i: int = 1;
-    loop (i < .len(values)) {
+    loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         if (values[i] < best) {
             best = [cln]values[i];
         } else {
@@ -113,7 +113,7 @@ fun[exp] max_of(T: ord + clone)(values: vec[T], fallback: T): T = {
     };
     var[mut] best: T = [cln]values[0];
     var[mut] i: int = 1;
-    loop (i < .len(values)) {
+    loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         if (values[i] > best) {
             best = [cln]values[i];
         } else {
@@ -126,7 +126,7 @@ fun[exp] max_of(T: ord + clone)(values: vec[T], fallback: T): T = {
 fun[exp] fill(T: clone)(count: int, value: T): vec[T] = {
     var[mut] out: vec[T] = {};
     var[mut] i: int = 0;
-    loop (i < count) {
+    loop[dec = big::nat_abs(count - i)](i < count) {
         out.push([cln]value);
         i = i + 1;
     };
@@ -139,7 +139,7 @@ fun[exp] slice(T: clone)(values: vec[T], start: int, count: int): vec[T] = {
     var total: int = .len(values);
     var[mut] i: int = start;
     var stop: int = start + count;
-    loop (i < stop and i < total) {
+    loop[dec = big::nat_abs(stop - i)](i < stop and i < total) {
         if (i >= 0) {
             out.push([cln]values[i]);
         } else {
@@ -152,12 +152,12 @@ fun[exp] slice(T: clone)(values: vec[T], start: int, count: int): vec[T] = {
 fun[exp] concat(T: clone)(left: vec[T], right: vec[T]): vec[T] = {
     var[mut] out: vec[T] = {};
     var[mut] i: int = 0;
-    loop (i < .len(left)) {
+    loop[dec = big::nat_abs(big::ofNat(lst::len(left)) - i)](i < .len(left)) {
         out.push([cln]left[i]);
         i = i + 1;
     };
     var[mut] j: int = 0;
-    loop (j < .len(right)) {
+    loop[dec = big::nat_abs(big::ofNat(lst::len(right)) - j)](j < .len(right)) {
         out.push([cln]right[j]);
         j = j + 1;
     };
@@ -168,7 +168,7 @@ fun[exp] concat(T: clone)(left: vec[T], right: vec[T]): vec[T] = {
 fun[exp] dedup_sorted(T: ord + clone)(values: vec[T]): vec[T] = {
     var[mut] out: vec[T] = {};
     var[mut] i: int = 0;
-    loop (i < .len(values)) {
+    loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         if (i == 0) {
             out.push([cln]values[i]);
         } else {
@@ -186,7 +186,7 @@ fun[exp] dedup_sorted(T: ord + clone)(values: vec[T]): vec[T] = {
 fun[exp] sum_int(values: vec[int]): int = {
     var[mut] total: int = 0;
     var[mut] i: int = 0;
-    loop (i < .len(values)) {
+    loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         total = total + values[i];
         i = i + 1;
     };
@@ -198,9 +198,107 @@ fun[exp] sum_int(values: vec[int]): int = {
 fun[exp] range_int(start: int, stop: int): vec[int] = {
     var[mut] out: vec[int] = {};
     var[mut] i: int = start;
-    loop (i < stop) {
+    loop[dec = big::nat_abs(stop - i)](i < stop) {
         out.push(i);
         i = i + 1;
     };
     return out;
+};
+
+thm[exp] reverse_empty(T)(xs: vec[T]): xs == lst::nil -> reverse(xs) == lst::nil = prf {
+    fix h;
+    rew h;
+    unf reverse;
+    hav h0: lst::len(lst::nil) == 0 = lst::len_nil;
+    rew h0;
+    lia;
+};
+
+thm[exp] is_sorted_empty(T: ord)(xs: vec[T]): xs == lst::nil -> is_sorted(xs) == true = prf {
+    fix h;
+    rew h;
+    unf is_sorted, is_sorted::loop0;
+    lia;
+};
+
+thm[exp] index_of_empty(T: ord)(needle: T): index_of(lst::nil, needle) == -1 = prf {
+    unf index_of, index_of::loop0;
+    lia;
+};
+
+thm[exp] contains_empty(T: ord)(needle: T): contains(lst::nil, needle) == false = prf {
+    unf contains, index_of, index_of::loop0;
+    lia;
+};
+
+thm[exp] binary_search_empty(T: ord)(needle: T): binary_search(lst::nil, needle) == -1 = prf {
+    unf binary_search;
+    hav h0: lst::len(lst::nil) == 0 = lst::len_nil;
+    rew h0;
+    lia;
+};
+
+thm[exp] min_of_empty(T: ord)(fallback: T): min_of(lst::nil, fallback) == fallback = prf {
+    unf min_of;
+    lia;
+};
+
+thm[exp] max_of_empty(T: ord)(fallback: T): max_of(lst::nil, fallback) == fallback = prf {
+    unf max_of;
+    lia;
+};
+
+thm[exp] fill_nonpos_empty(T)(count: int, value: T):
+    count <= 0 -> fill(count, value) == lst::nil = prf {
+    fix h;
+    unf fill, fill::loop0;
+    lia;
+};
+
+thm[exp] slice_empty(T)(xs: vec[T], start, count: int):
+    xs == lst::nil and 0 <= start and 0 <= count and start + count <= 1000000 ->
+    slice(xs, start, count) == lst::nil = prf {
+    fix h;
+    cas h {
+        is intro(h1, h4) -> {
+            cas h1 {
+                is intro(h2, h3) -> {
+                    cas h2 {
+                        is intro(hxs, hs) -> {
+                            rew hxs;
+                            unf slice;
+                            hav h0: lst::len(lst::nil) == 0 = lst::len_nil;
+                            rew h0;
+                            lia;
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+thm[exp] concat_empty(T)(xs: vec[T]): xs == lst::nil -> concat(xs, xs) == lst::nil = prf {
+    fix h;
+    rew h;
+    unf concat, concat::loop0, concat::loop1;
+    lia;
+};
+
+thm[exp] dedup_sorted_empty(T: ord)(xs: vec[T]): xs == lst::nil -> dedup_sorted(xs) == lst::nil = prf {
+    fix h;
+    rew h;
+    unf dedup_sorted, dedup_sorted::loop0;
+    lia;
+};
+
+thm[exp] sum_int_empty: sum_int(lst::nil) == 0 = prf {
+    evl;
+};
+
+thm[exp] range_int_empty(start, stop: int):
+    stop <= start -> range_int(start, stop) == lst::nil = prf {
+    fix h;
+    unf range_int, range_int::loop0;
+    lia;
 };

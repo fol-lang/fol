@@ -1036,7 +1036,11 @@ impl Engine {
         field: &Ident,
         span: Span,
     ) -> ER<(ExprId, ExprId)> {
-        let (b, bty) = self.elab(sc, base, None)?;
+        let (mut b, mut bty) = self.elab(sc, base, None)?;
+        if let Some((t, _)) = self.peel_out(bty) {
+            b = self.pend_call(b, t);
+            bty = t;
+        }
         for i in (0..sc.methods.len()).rev() {
             if sc.methods[i].name != field.text {
                 continue;

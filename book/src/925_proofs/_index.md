@@ -825,6 +825,44 @@ The showcase `test/apps/showcases/proven_logic` proves ground queries over a
 family tree, a negated rule, reachability with transitivity for every edge
 relation, and a clause that calls exec code.
 
+## Certified standard library, `std::proof`, and `std::math`
+
+Proofs about executable standard-library routines live in the modules they
+certify, checked axiom-free under `--deny-admit`, and are collected lazily:
+importing `std` in a package with no proof surface incurs zero proof checking.
+
+- `std::proof` (`seq`, `arith`, `laws`) provides reusable ghost lemmas over
+  sequences (`nth_or`, `take`, `drop`, `filter`, `count_if`, `mem`, `all_p`,
+  `exi_p`, `sorted_le`, and exec `vec` helpers), arithmetic (`divides`,
+  `mul_mod_left`, `pow2_*`, bitwise algebra), and lawful standards (`monoid`,
+  `commutative`, `involutive`, `idempotent`, `preorder`).
+- `std::nums`, `std::chars`, `std::fmt`, `std::grid`, `std::vecs`, `std::heap`,
+  `std::iter`, `std::strn`, `std::path`, `std::codec`, and `std::jsondoc` carry
+  in-place termination measures, contracts, and exported theorems directly over
+  their executable routines.
+- `std::math` (`bits`, `rat`, `geom`) provides verified systems math:
+  `is_pow2`, `align_down`, `align_up`, `div_ceil`, `ilog2`, `next_pow2`,
+  `isqrt` (with `isqrt_spec`), exact `Rat` rationals with `inv = self.den > 0`,
+  and discrete `Range` / `Rect` geometry with `typ[inv]`.
+
+```fol
+use std: pkg = {"std"};
+
+thm aligned_eight(x: int):
+    0 <= x and x <= 1000000 ->
+    std::math::align_up(x, 8) % 8 == 0 = prf {
+    fix h;
+    app std::math::align_up_multiple;
+    lia;
+};
+
+thm isqrt_bounded(n: int):
+    0 <= n and n <= 4611686018427387903 ->
+    std::math::isqrt_ok(n, std::math::isqrt(n)) = prf {
+    qed std::math::isqrt_spec(n);
+};
+```
+
 ## What is trusted
 
 Only the kernel, and the one translator that reflects lowered exec code into

@@ -153,7 +153,8 @@
 
 (def ord_@F@ () (ord.{0} @K@)
   (ord.mk.{0} @K@ (fun ((a @K@) (b @K@)) (Int.le (proj @K@ 0 a) (proj @K@ 0 b)))
-    @K@.le_refl @K@.le_antisymm @K@.le_trans @K@.le_total))
+    @K@.le_refl @K@.le_antisymm @K@.le_trans @K@.le_total
+    (fun ((a @K@) (b @K@)) (Int.decLe (proj @K@ 0 a) (proj @K@ 0 b)))))
 
 (def eqs_@F@ () (eqs.{0} @K@)
   (eqs.mk.{0} @K@ (fun ((a @K@) (b @K@)) (Int.beq (proj @K@ 0 a) (proj @K@ 0 b)))

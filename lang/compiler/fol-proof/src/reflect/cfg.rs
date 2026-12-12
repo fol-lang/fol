@@ -92,6 +92,12 @@ pub fn uses_defs(
         K::IntrinsicCall { args, .. } | K::RuntimeHook { args, .. } | K::Call { args, .. } => {
             args.clone()
         }
+        K::CallIndirect { callee, args, .. } => {
+            let mut v = Vec::with_capacity(args.len() + 1);
+            v.push(*callee);
+            v.extend(args.iter().copied());
+            v
+        }
         K::ConstructRecord { fields, .. } => fields.iter().map(|f| f.1).collect(),
         K::ConstructEntry { payload, .. } => payload.iter().copied().collect(),
         K::ConstructLinear { elements, .. } => elements.clone(),

@@ -303,14 +303,32 @@ pub fn record_contract_reference(
     syntax_id: Option<fol_parser::ast::SyntaxNodeId>,
     origin: Option<fol_parser::ast::SyntaxOrigin>,
 ) -> Result<ReferenceId, ResolverError> {
-    let symbol_id = resolve_visible_or_imported_symbol_of_kinds(
-        program,
-        scope_id,
-        name,
-        &[SymbolKind::Standard],
-        Some("standard"),
-        origin,
-    )?;
+    let resolved_name = instantiated_type_base(name).unwrap_or(name);
+    let symbol_id = if resolved_name.contains("::") {
+        resolve_qualified_symbol(
+            program,
+            scope_id,
+            &QualifiedPath::with_syntax_id(
+                resolved_name
+                    .split("::")
+                    .map(|segment| segment.to_string())
+                    .collect(),
+                syntax_id,
+            ),
+            &[SymbolKind::Standard],
+            "qualified standard",
+            origin,
+        )?
+    } else {
+        resolve_visible_or_imported_symbol_of_kinds(
+            program,
+            scope_id,
+            resolved_name,
+            &[SymbolKind::Standard],
+            Some("standard"),
+            origin,
+        )?
+    };
     let reference_id = program.push_reference(ResolvedReference {
         id: ReferenceId(0),
         kind: ReferenceKind::TypeName,

@@ -106,10 +106,10 @@ thm[exp] is_hex_digit_iff_nonneg(c: chr):
 };
 
 thm[exp] ascii_digit_value(c: chr):
-    c.val <= 1114111 and 48 <= code(c) and code(c) <= 57 ->
+    c.val <= 1114111 and 48 <= c.val and c.val <= 57 ->
     digit_value(c) == code(c) - 48 = prf {
-    unf code;
     fix h;
     unf digit_value;
+    unf code;
     lia;
 };

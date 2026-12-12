@@ -242,7 +242,7 @@ impl<'w> Reflector<'w> {
     pub fn routines(&self) -> Vec<(String, LoweredRoutineId)> {
         let mut out = Vec::new();
         for p in self.ws.packages() {
-            for (id, r) in p.routine_decls.iter().chain(p.generic_routines.iter()) {
+            for (id, r) in p.generic_routines.iter().chain(p.routine_decls.iter()) {
                 if let Some(path) = full_routine_path(self.ws, p, r) {
                     out.push((path, *id));
                 }
@@ -255,7 +255,7 @@ impl<'w> Reflector<'w> {
     /// `Box[int]::m`, or a generic routine `Box::m`.
     pub fn find(&self, path: &str) -> Option<(&'w fol_lower::LoweredPackage, &'w LoweredRoutine)> {
         for p in self.ws.packages() {
-            for r in p.routine_decls.values().chain(p.generic_routines.values()) {
+            for r in p.generic_routines.values().chain(p.routine_decls.values()) {
                 if full_routine_path(self.ws, p, r).as_deref() == Some(path) {
                     return Some((p, r));
                 }

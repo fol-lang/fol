@@ -49,7 +49,7 @@ thm[exp] digit_count_zero: digit_count(0) == 1 = prf {
 
 thm digit_count_loop_ge(n: nat):
     all left, found: int, big::nat_abs(left) < n ->
-    0 <= left -> 0 <= found -> found <= 1000000 ->
+    0 <= left -> 0 <= found -> found + big::ofNat(n) <= 1000000 ->
     (left > 0 or found >= 1) ->
     1 <= digit_count::loop0(left, found) = prf {
     ind n {

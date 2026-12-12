@@ -16,7 +16,7 @@ fun[exp] hex_encode(text: str): str = {
     var[mut] out: str = "";
     var[mut] i: int = 0;
     var total: int = .len(text);
-    loop (i < total) {
+    loop[dec = big::nat_abs(total - i)](i < total) {
         var byte: int = .str_byte(text, i);
         out = out + .str_sub(HEX, .shr(byte, 4), 1) + .str_sub(HEX, .bit_and(byte, 15), 1);
         i = i + 1;
@@ -34,7 +34,7 @@ fun[exp] hex_decode(text: str): str = {
     };
     var[mut] out: str = "";
     var[mut] i: int = 0;
-    loop (i < total) {
+    loop[dec = big::nat_abs(total + 1 - i)](i < total) {
         var high: int = .str_find(HEX, .str_sub(text, i, 1));
         var low: int = .str_find(HEX, .str_sub(text, i + 1, 1));
         if (high < 0 or low < 0) {
@@ -119,23 +119,28 @@ fun[exp] base64_decode(text: str): str = {
     return out;
 };
 
+fun crc32_byte(crc_in: int, byte: int): int = {
+    var[mut] crc: int = .bit_xor(crc_in, byte);
+    var[mut] bit: int = 0;
+    loop[dec = big::nat_abs(8 - bit)](bit < 8) {
+        if (.bit_and(crc, 1) == 1) {
+            crc = .bit_xor(.shr(crc, 1), 3988292384);
+        } else {
+            crc = .shr(crc, 1);
+        };
+        crc = .bit_and(crc, MASK32);
+        bit = bit + 1;
+    };
+    return crc;
+};
+
 // CRC-32 as used by zip and png: the reflected polynomial, no lookup table.
 fun[exp] crc32(text: str): int = {
     var[mut] crc: int = MASK32;
     var[mut] i: int = 0;
     var total: int = .len(text);
-    loop (i < total) {
-        crc = .bit_xor(crc, .str_byte(text, i));
-        var[mut] bit: int = 0;
-        loop (bit < 8) {
-            if (.bit_and(crc, 1) == 1) {
-                crc = .bit_xor(.shr(crc, 1), 3988292384);
-            } else {
-                crc = .shr(crc, 1);
-            };
-            crc = .bit_and(crc, MASK32);
-            bit = bit + 1;
-        };
+    loop[dec = big::nat_abs(total - i)](i < total) {
+        crc = crc32_byte(crc, .str_byte(text, i));
         i = i + 1;
     };
     return .bit_and(.bit_xor(crc, MASK32), MASK32);
@@ -145,9 +150,47 @@ fun[exp] crc32_hex(text: str): str = {
     var value: int = crc32(text);
     var[mut] out: str = "";
     var[mut] shift: int = 28;
-    loop (shift >= 0) {
+    loop[dec = big::nat_abs(shift + 4)](shift >= 0) {
         out = out + .str_sub(HEX, .bit_and(.shr(value, shift), 15), 1);
         shift = shift - 4;
     };
     return out;
+};
+
+thm[exp] hex_encode_empty: hex_encode("") == "" = prf {
+    evl;
+};
+
+thm[exp] hex_encode_hi: hex_encode("Hi") == "4869" = prf {
+    evl;
+};
+
+thm[exp] hex_decode_odd_empty(text: str):
+    str::utf8_len(text) <= 1000000 and str::utf8_len(text) % 2 != 0 ->
+    hex_decode(text) == "" = prf {
+    fix h;
+    unf hex_decode;
+    unf big::tmod;
+    hav h2: big::nat_abs(2) == 2;
+    rfl;
+    rew h2;
+    hav h2pos: 0 < 2;
+    evl;
+    hav hlt: str::utf8_len(text) % 2 < 2 = nat::mod_lt(str::utf8_len(text), 2, h2pos);
+    hav h1: str::utf8_len(text) % 2 == 1;
+    lia;
+    rew h1;
+    lia;
+};
+
+thm[exp] hex_decode_hi: hex_decode("4869") == "Hi" = prf {
+    evl;
+};
+
+thm[exp] crc32_empty_zero: crc32("") == 0 = prf {
+    evl;
+};
+
+thm[exp] crc32_hex_empty: crc32_hex("") == "00000000" = prf {
+    evl;
 };

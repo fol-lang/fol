@@ -1,0 +1,334 @@
+// Ghost arithmetic, divisibility, power-of-two, and bitwise algebra lemmas.
+
+fun[exp, gho] divides(a, b: nat): prp = exi k: nat, b == a * k;
+
+fun[exp, gho] divides_big(a, b: big): prp = exi k: big, b == a * k;
+
+// ------------------------------------------------------------------ divisibility
+
+thm[exp] divides_refl(a: nat): divides(a, a) = prf {
+    unf divides;
+    wit 1;
+    lia;
+};
+
+thm[exp] divides_zero(a: nat): divides(a, 0) = prf {
+    unf divides;
+    wit 0;
+};
+
+thm[exp] one_divides(a: nat): divides(1, a) = prf {
+    unf divides;
+    wit a;
+    lia;
+};
+
+thm[exp] divides_trans(a, b, c: nat):
+    divides(a, b) -> divides(b, c) -> divides(a, c) = prf {
+    unf divides;
+    fix hab, hbc;
+    cas hab {
+        is intro(k1, hk1) -> {
+            cas hbc {
+                is intro(k2, hk2) -> {
+                    wit k1 * k2;
+                    rew hk2, hk1;
+                    ring;
+                };
+            };
+        };
+    };
+};
+
+thm[exp] divides_add(a, b, c: nat):
+    divides(a, b) -> divides(a, c) -> divides(a, b + c) = prf {
+    unf divides;
+    fix hab, hac;
+    cas hab {
+        is intro(k1, hk1) -> {
+            cas hac {
+                is intro(k2, hk2) -> {
+                    wit k1 + k2;
+                    rew hk1, hk2;
+                    ring;
+                };
+            };
+        };
+    };
+};
+
+thm[exp] divides_mul_right(a, b, c: nat):
+    divides(a, b) -> divides(a, b * c) = prf {
+    unf divides;
+    fix hab;
+    cas hab {
+        is intro(k, hk) -> {
+            wit k * c;
+            rew hk;
+            ring;
+        };
+    };
+};
+
+thm[exp] divides_mul_left(a, b, c: nat):
+    divides(a, c) -> divides(a, b * c) = prf {
+    unf divides;
+    fix hac;
+    cas hac {
+        is intro(k, hk) -> {
+            wit b * k;
+            rew hk;
+            ring;
+        };
+    };
+};
+
+thm[exp] mul_mod_left(a, k: nat):
+    a > 0 -> (a * k) % a == 0 = prf {
+    fix ha;
+    hav hdm: a * ((a * k) / a) + (a * k) % a == a * k = nat::div_add_mod(a * k, a);
+    hav hlt: (a * k) % a < a = nat::mod_lt(a * k, a, ha);
+    hav htri: (a * k) / a + 1 <= k or (a * k) / a == k or k + 1 <= (a * k) / a;
+    lia;
+    cas htri {
+        is inl(hlo) -> {
+            cas hlo {
+                is inl(hsmall) -> {
+                    hav hm: a * ((a * k) / a + 1) <= a * k =
+                        nat::mul_le_mul_left((a * k) / a + 1, k, a, hsmall);
+                    hav hd: a * ((a * k) / a + 1) == a * ((a * k) / a) + a;
+                    ring;
+                    lia;
+                };
+                is inr(heq) -> {
+                    hav h1: a * ((a * k) / a) == a * k;
+                    rew heq;
+                    lia;
+                };
+            };
+        };
+        is inr(hbig) -> {
+            hav hm: a * (k + 1) <= a * ((a * k) / a) =
+                nat::mul_le_mul_left(k + 1, (a * k) / a, a, hbig);
+            hav hd: a * (k + 1) == a * k + a;
+            ring;
+            lia;
+        };
+    };
+};
+
+thm[exp] divides_iff_mod_zero(a, b: nat):
+    a > 0 -> (divides(a, b) <-> b % a == 0) = prf {
+    fix ha;
+    ctr;
+    unf divides;
+    fix hd;
+    cas hd {
+        is intro(k, hk) -> {
+            rew hk;
+            qed mul_mod_left(a, k, ha);
+        };
+    };
+    fix hmod;
+    unf divides;
+    wit b / a;
+    hav hdm: a * (b / a) + b % a == b = nat::div_add_mod(b, a);
+    lia;
+};
+
+thm[exp] divides_big_refl(a: big): divides_big(a, a) = prf {
+    unf divides_big;
+    wit 1;
+    lia;
+};
+
+thm[exp] divides_big_add(a, b, c: big):
+    divides_big(a, b) -> divides_big(a, c) -> divides_big(a, b + c) = prf {
+    unf divides_big;
+    fix hab, hac;
+    cas hab {
+        is intro(k1, hk1) -> {
+            cas hac {
+                is intro(k2, hk2) -> {
+                    wit k1 + k2;
+                    rew hk1, hk2;
+                    ring;
+                };
+            };
+        };
+    };
+};
+
+thm[exp] divides_big_sub(a, b, c: big):
+    divides_big(a, b) -> divides_big(a, c) -> divides_big(a, b - c) = prf {
+    unf divides_big;
+    fix hab, hac;
+    cas hab {
+        is intro(k1, hk1) -> {
+            cas hac {
+                is intro(k2, hk2) -> {
+                    wit k1 - k2;
+                    rew hk1, hk2;
+                    ring;
+                };
+            };
+        };
+    };
+};
+
+// ------------------------------------------------------------------ powers of two and bounds
+
+thm[exp] pow2_pos(k: nat):
+    1 <= nat::pow(2, k) = prf {
+    ind k {
+        is zero -> evl;
+        is succ(m, ih) -> {
+            shw 1 <= nat::pow(2, m) * 2;
+            lia;
+        };
+    };
+};
+
+thm[exp] pow2_add(a, b: nat):
+    nat::pow(2, a + b) == nat::pow(2, a) * nat::pow(2, b) = prf {
+    ind b {
+        is zero -> {
+            rew nat::add_zero;
+            shw nat::pow(2, a) == nat::pow(2, a) * 1;
+            lia;
+        };
+        is succ(k, ih) -> {
+            rew nat::add_succ;
+            shw nat::pow(2, a + k) * 2 == nat::pow(2, a) * (nat::pow(2, k) * 2);
+            rew ih;
+            ring;
+        };
+    };
+};
+
+thm[exp] pow2_mono(a, b: nat):
+    a <= b -> nat::pow(2, a) <= nat::pow(2, b) = prf {
+    fix hle;
+    hav hd: a + (b - a) == b;
+    lia;
+    rew[rev] hd;
+    rew pow2_add;
+    hav hp: 1 <= nat::pow(2, b - a) = pow2_pos(b - a);
+    hav hmul: nat::pow(2, a) * 1 <= nat::pow(2, a) * nat::pow(2, b - a) =
+        nat::mul_le_mul_left(1, nat::pow(2, b - a), nat::pow(2, a), hp);
+    lia;
+};
+
+thm[exp] div_le_self(a, b: nat):
+    b > 0 -> a / b <= a = prf {
+    fix hb;
+    hav hdm: b * (a / b) + a % b == a = nat::div_add_mod(a, b);
+    hav h1: 1 * (a / b) <= b * (a / b) = nat::mul_le_mul_right(1, b, a / b, hb);
+    lia;
+};
+
+thm[exp] mod_lt_pos(a, b: nat):
+    b > 0 -> a % b < b = prf {
+    fix hb;
+    qed nat::mod_lt(a, b, hb);
+};
+
+// ------------------------------------------------------------------ bit-op algebra
+
+fun[exp, gho] band(a, b: bol): bol = when(a) {
+    is false -> false;
+    is true -> b;
+};
+
+fun[exp, gho] bor(a, b: bol): bol = when(a) {
+    is false -> b;
+    is true -> true;
+};
+
+fun[exp, gho] bxor(a, b: bol): bol = when(a) {
+    is false -> b;
+    is true -> when(b) {
+        is false -> true;
+        is true -> false;
+    };
+};
+
+thm[exp] bit_op_comm(f: {fun(x, y: bol): bol}, k, a, b: nat):
+    (all x, y: bol, f(x, y) == f(y, x)) ->
+    nat::bit_op(k, f, a, b) == nat::bit_op(k, f, b, a) = prf {
+    fix hcomm;
+    rvt a, b;
+    ind k {
+        is zero -> { fix a, b; rfl; };
+        is succ(m, ih) -> {
+            fix a, b;
+            rew nat::bit_op_succ, nat::bit_op_succ;
+            rew ih(a / 2, b / 2);
+            rew hcomm(nat::beq(a % 2, 1), nat::beq(b % 2, 1));
+        };
+    };
+};
+
+thm[exp] bit_and_comm(k, a, b: nat):
+    nat::bit_op(k, band, a, b) == nat::bit_op(k, band, b, a) = prf {
+    app bit_op_comm;
+    fix x, y;
+    cas x {
+        is false -> { cas y { is false -> rfl; is true -> rfl; }; };
+        is true -> { cas y { is false -> rfl; is true -> rfl; }; };
+    };
+};
+
+thm[exp] bit_or_comm(k, a, b: nat):
+    nat::bit_op(k, bor, a, b) == nat::bit_op(k, bor, b, a) = prf {
+    app bit_op_comm;
+    fix x, y;
+    cas x {
+        is false -> { cas y { is false -> rfl; is true -> rfl; }; };
+        is true -> { cas y { is false -> rfl; is true -> rfl; }; };
+    };
+};
+
+thm[exp] bit_xor_comm(k, a, b: nat):
+    nat::bit_op(k, bxor, a, b) == nat::bit_op(k, bxor, b, a) = prf {
+    app bit_op_comm;
+    fix x, y;
+    cas x {
+        is false -> { cas y { is false -> rfl; is true -> rfl; }; };
+        is true -> { cas y { is false -> rfl; is true -> rfl; }; };
+    };
+};
+
+thm[exp] bit_and_zero_left(k, b: nat):
+    nat::bit_op(k, band, 0, b) == 0 = prf {
+    rvt b;
+    ind k {
+        is zero -> { fix b; rfl; };
+        is succ(m, ih) -> {
+            fix b;
+            rew nat::bit_op_succ;
+            hav h0: 0 % 2 == 0;
+            evl;
+            hav hdiv: 0 / 2 == 0;
+            evl;
+            rew h0, hdiv, ih(b / 2);
+        };
+    };
+};
+
+thm[exp] bit_xor_self(k, a: nat):
+    nat::bit_op(k, bxor, a, a) == 0 = prf {
+    rvt a;
+    ind k {
+        is zero -> { fix a; rfl; };
+        is succ(m, ih) -> {
+            fix a;
+            rew nat::bit_op_succ;
+            rew ih(a / 2);
+            cas nat::beq(a % 2, 1) {
+                is false -> evl;
+                is true -> evl;
+            };
+        };
+    };
+};

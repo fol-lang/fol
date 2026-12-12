@@ -8,6 +8,8 @@
 // Generic over the element type. The heap needs `ord` because it compares;
 // the stack and queue only need `clone`.
 
+use proof: loc = {"../proof"};
+
 fun[exp] stack_push(T: clone)(values: vec[T], value: T): vec[T] = {
     var[mut] out: vec[T] = [mov]values;
     out.push([cln]value);
@@ -40,9 +42,42 @@ fun[exp] queue_front(T: clone)(values: vec[T], fallback: T): T = {
     return [cln]values[0];
 };
 
-thm[exp] queue_front_empty(T: clone)(fallback: T):
+thm[exp] queue_front_empty(T)(fallback: T):
     queue_front(lst::nil, fallback) == fallback = prf {
     unf queue_front;
+    lia;
+};
+
+thm[exp] stack_push_len(T)(values: vec[T], value: T):
+    lst::len(stack_push(values, value)) == lst::len(values) + 1 = prf {
+    unf stack_push;
+    qed proof::len_push(values, value);
+};
+
+thm[exp] queue_push_len(T)(values: vec[T], value: T):
+    lst::len(queue_push(values, value)) == lst::len(values) + 1 = prf {
+    unf queue_push;
+    qed proof::len_push(values, value);
+};
+
+thm[exp] queue_pop_empty(T)(xs: vec[T]):
+    xs == lst::nil -> queue_pop(xs) == lst::nil = prf {
+    fix h;
+    rew h;
+    unf queue_pop;
+    lia;
+};
+
+thm[exp] queue_pop_cons(T)(h: T, tail: vec[T]):
+    lst::len(tail) <= 1000000 ->
+    queue_pop(lst::cons(h, tail)) == tail = prf {
+    fix hlen;
+    unf queue_pop;
+    hav hrem: lst::remove_opt(lst::cons(h, tail), big::nat_abs(0)) == opt::som(par::mk(h, tail));
+    rfl;
+    rew hrem;
+    hav hc: lst::len(lst::cons(h, tail)) == lst::len(tail) + 1 = lst::len_cons(h, tail);
+    rew hc;
     lia;
 };
 
@@ -52,7 +87,7 @@ fun[exp] heap_push(T: ord + clone)(values: vec[T], value: T): vec[T] = {
     var[mut] out: vec[T] = [mov]values;
     out.push([cln]value);
     var[mut] child: int = .len(out) - 1;
-    loop (child > 0) {
+    loop[dec = big::nat_abs(child)](child > 0) {
         var parent: int = (child - 1) / 2;
         if (out[parent] <= out[child]) {
             return out;
@@ -73,6 +108,24 @@ fun[exp] heap_peek(T: ord + clone)(values: vec[T], fallback: T): T = {
     return [cln]values[0];
 };
 
+thm[exp] heap_peek_empty(T: ord)(fallback: T):
+    heap_peek(lst::nil, fallback) == fallback = prf {
+    unf heap_peek;
+    lia;
+};
+
+thm[exp] heap_push_empty(T: ord)(value: T):
+    heap_push(lst::nil, value) == lst::cons(value, lst::nil) = prf {
+    unf heap_push;
+    hav hp: lst::push(lst::nil, value) == lst::cons(value, lst::nil);
+    rfl;
+    rew hp;
+    hav h1: lst::len(lst::cons(value, lst::nil)) == 1;
+    rfl;
+    rew h1;
+    lia;
+};
+
 // Drop the smallest element: move the last element to the root and sift it down.
 fun[exp] heap_pop(T: ord + clone)(values: vec[T]): vec[T] = {
     var[mut] out: vec[T] = [mov]values;
@@ -90,7 +143,7 @@ fun[exp] heap_pop(T: ord + clone)(values: vec[T]): vec[T] = {
     out.remove_at(total - 1);
     var size: int = .len(out);
     var[mut] parent: int = 0;
-    loop (true) {
+    loop[dec = big::nat_abs(size - parent)](true) {
         var left: int = parent * 2 + 1;
         var right: int = left + 1;
         var[mut] smallest: int = parent;
@@ -110,6 +163,26 @@ fun[exp] heap_pop(T: ord + clone)(values: vec[T]): vec[T] = {
         parent = smallest;
     };
     return out;
+};
+
+thm[exp] heap_pop_empty(T: ord)(xs: vec[T]):
+    xs == lst::nil -> heap_pop(xs) == lst::nil = prf {
+    fix h;
+    rew h;
+    unf heap_pop;
+    lia;
+};
+
+thm[exp] heap_pop_singleton(T: ord)(x: T):
+    heap_pop(lst::cons(x, lst::nil)) == lst::nil = prf {
+    unf heap_pop;
+    hav hrem: lst::remove_opt(lst::cons(x, lst::nil), big::nat_abs(0)) == opt::som(par::mk(x, lst::nil));
+    rfl;
+    rew hrem;
+    hav h1: lst::len(lst::cons(x, lst::nil)) == 1;
+    rfl;
+    rew h1;
+    lia;
 };
 
 // Everything in ascending order, which is what makes the heap a sort.

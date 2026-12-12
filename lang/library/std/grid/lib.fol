@@ -24,8 +24,8 @@ thm[exp] in_bounds_iff(w, h, r, c: int):
 
 thm[exp] in_bounds_requires_positive_dims(w, h, r, c: int):
     in_bounds(w, h, r, c) -> 0 < w and 0 < h = prf {
-    unf in_bounds;
     fix h_in;
+    hav hb = iff::mp(in_bounds_iff(w, h, r, c), h_in);
     lia;
 };
 
@@ -51,11 +51,17 @@ fun[exp] make(T: clone)(width: int, height: int, fill: T): vec[T] = {
     var[mut] out: vec[T] = {};
     var[mut] i: int = 0;
     var total: int = width * height;
-    loop (i < total) {
+    loop[dec = big::nat_abs(total - i)](i < total) {
         out.push([cln]fill);
         i = i + 1;
     };
     return out;
+};
+
+thm[exp] make_zero_width(T)(height: int, fill: T):
+    make(0, height, fill) == lst::nil = prf {
+    unf make;
+    lia;
 };
 
 // Out of bounds reads the fallback rather than faulting: grid neighbourhood
@@ -72,6 +78,13 @@ fun[exp] cell(T: clone)(cells: vec[T], width: int, row: int, col: int, fallback:
     } else {
     };
     return [cln]cells[spot];
+};
+
+thm[exp] cell_oob_neg(T)(cells: vec[T], width, row, col: int, fallback: T):
+    row < 0 or col < 0 or col >= width -> cell(cells, width, row, col, fallback) == fallback = prf {
+    fix h;
+    unf cell;
+    lia;
 };
 
 fun[exp] put(T: clone)(cells: vec[T], width: int, row: int, col: int, value: T): vec[T] = {

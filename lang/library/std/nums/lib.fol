@@ -172,7 +172,54 @@ thm[exp] sign_int_range(v: int): -1 <= sign_int(v) and sign_int(v) <= 1 = prf {
 thm[exp] even_odd_complement(v: int): is_even(v) <-> not is_odd(v) = prf {
     unf is_even;
     unf is_odd;
-    lia;
+    cas big::decEq(big::tmod(v, 2), 0) {
+        is isTrue(hz) -> {
+            ctr;
+            fix h1, h2;
+            rvt h2;
+            unf int::nz, int::nov, int::chk, out::holds;
+            cas big::decLe(-9223372036854775808, big::tmod(v, 2)) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(hlo) -> {
+                    cas big::decLe(big::tmod(v, 2), 9223372036854775807) {
+                        is isFalse(hbad2) -> { exf; lia; };
+                        is isTrue(hhi) -> {
+                            cas big::decEq(v, -9223372036854775808) {
+                                is isFalse(_) -> { fix hdec; cas hdec; };
+                                is isTrue(_) -> { fix hdec; cas hdec; };
+                            };
+                        };
+                    };
+                };
+            };
+            fix h1;
+            lia;
+        };
+        is isFalse(hnz) -> {
+            ctr;
+            fix h1, h2;
+            rvt h1;
+            unf int::nz, int::nov, int::chk, out::holds;
+            cas big::decLe(-9223372036854775808, big::tmod(v, 2)) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(hlo) -> {
+                    cas big::decLe(big::tmod(v, 2), 9223372036854775807) {
+                        is isFalse(hbad2) -> { exf; lia; };
+                        is isTrue(hhi) -> {
+                            cas big::decEq(v, -9223372036854775808) {
+                                is isFalse(_) -> { fix hdec; cas hdec; };
+                                is isTrue(_) -> { fix hdec; cas hdec; };
+                            };
+                        };
+                    };
+                };
+            };
+            fix h1;
+            exf;
+            app h1;
+            lia;
+        };
+    };
 };
 
 thm gcd_loop_nonneg(n: nat):

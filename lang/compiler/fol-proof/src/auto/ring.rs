@@ -617,24 +617,38 @@ impl Engine {
         let mut flat: Vec<(ExprId, ExprId)> = Vec::new();
         self.ring_flatten_ands(&base_hyps, &mut flat, 8);
 
+        fn has_mul(store: &fol_kernel::Store, e: ExprId) -> bool {
+            store.find_expr(e, &mut |s, x| {
+                let (f, args) = s.app_args(x);
+                args.len() == 2
+                    && s.const_name(f)
+                        .is_some_and(|n| s.render_name(n) == "Int.mul")
+            })
+        }
         let zero = self.int_lit(0);
         let one = self.int_lit(1);
         for &(h, ty) in &flat {
             if let Some((a, b)) = self.match_int_le(ty) {
+                if has_mul(&self.k.store, a) || has_mul(&self.k.store, b) {
+                    continue;
+                }
                 if a == zero {
                     nonnegs.push((b, h));
                 } else {
                     let diff = self.r_app("Int.sub", &[], &[b, a]);
                     let goal_le = self.r_app("Int.le", &[], &[zero, diff]);
-                    if let Some(p) = self.ring_try_lia_from(&base_hyps, goal_le).at_t(span)? {
+                    if let Some(p) = self.ring_try_lia_from(&flat, goal_le).at_t(span)? {
                         nonnegs.push((diff, p));
                     }
                 }
             } else if let Some((a, b)) = self.match_int_lt(ty) {
+                if has_mul(&self.k.store, a) || has_mul(&self.k.store, b) {
+                    continue;
+                }
                 let ba = self.r_app("Int.sub", &[], &[b, a]);
                 let diff = self.r_app("Int.sub", &[], &[ba, one]);
                 let goal_le = self.r_app("Int.le", &[], &[zero, diff]);
-                if let Some(p) = self.ring_try_lia_from(&base_hyps, goal_le).at_t(span)? {
+                if let Some(p) = self.ring_try_lia_from(&flat, goal_le).at_t(span)? {
                     nonnegs.push((diff, p));
                 }
             }
@@ -668,7 +682,7 @@ impl Engine {
                 continue;
             }
             let goal_le = self.r_app("Int.le", &[], &[zero, v]);
-            if let Some(p) = self.ring_try_lia_from(&base_hyps, goal_le).at_t(span)? {
+            if let Some(p) = self.ring_try_lia_from(&flat, goal_le).at_t(span)? {
                 nonnegs.push((v, p));
             }
         }
@@ -757,6 +771,18 @@ impl Engine {
             return Ok(None);
         }
         let mut sc = g.scope.clone();
+        // Expose unfolded `.inv` hypotheses to `lia_auto` via definitional `let` bindings.
+        for &(h, ty) in &flat {
+            let is_base = base_hyps.iter().any(|&(bh, bty)| bh == h && bty == ty);
+            if !is_base {
+                let hv = self.mk_local(
+                    &format!("h_inv_flat{}", let_hyps.len()),
+                    ty,
+                    BinderInfo::Default,
+                );
+                let_hyps.push((hv, ty, h));
+            }
+        }
         for &(hv, hty, _) in &let_hyps {
             let name = self.local_name(hv);
             sc.push(hv, &name, hty, LocalKind::Hyp);
@@ -788,7 +814,25 @@ impl Engine {
         }
         let and = self.n.and;
         for &(h, ty) in hyps {
-            let ty = self.instantiate(ty);
+            let mut ty = self.instantiate(ty);
+            let (head, args) = self.k.store.app_args(ty);
+            if let Some(f) = self.k.store.const_name(head) {
+                if self.render_name(f).ends_with(".inv") {
+                    if let Some(info) = self.find(f) {
+                        if let Some(val) = info.value() {
+                            let mut body = val;
+                            for &a in &args {
+                                if let ExprKind::Lam(_, _, _, b) = self.k.store.kind(body) {
+                                    body = self.k.store.instantiate1(b, a);
+                                } else {
+                                    body = self.k.store.mk_app(body, a);
+                                }
+                            }
+                            ty = body;
+                        }
+                    }
+                }
+            }
             if let Some(a) = self.match_app(ty, and, 2) {
                 let l = self.r_app("And.left", &[], &[a[0], a[1], h]);
                 let r = self.r_app("And.right", &[], &[a[0], a[1], h]);

@@ -1,0 +1,99 @@
+// Discrete integer intervals and 2D rectangles with type-enforced invariants.
+
+typ[exp, inv = self.lo <= self.hi] Range: rec = {
+    var lo: int;
+    var hi: int;
+};
+
+fun[exp, req = lo <= hi, ens = res.lo == lo and res.hi == hi]
+range_new(lo: int, hi: int): Range = {
+    var out: Range = { lo = lo, hi = hi };
+    return out;
+};
+
+fun[exp, req = -4611686018427387903 <= r.lo and r.hi <= 4611686018427387903, ens = res >= 0 and res == r.hi - r.lo]
+range_len(r: Range): int = {
+    return r.hi - r.lo;
+};
+
+fun[exp] range_contains(r: Range, x: int): bol = {
+    return r.lo <= x and x <= r.hi;
+};
+
+fun[exp, ens = r.lo <= res and res <= r.hi]
+range_clamp(r: Range, x: int): int = {
+    if (x < r.lo) {
+        return r.lo;
+    } else {
+    };
+    if (x > r.hi) {
+        return r.hi;
+    } else {
+    };
+    return x;
+};
+
+thm[exp] range_clamp_contained(r: Range, x: int):
+    r.lo <= r.hi -> range_contains(r, range_clamp(r, x)) == true = prf {
+    fix h;
+    unf range_contains;
+    unf range_clamp;
+    lia;
+};
+
+fun[exp] range_intersect(a: Range, b: Range): opt[Range] = {
+    var lo: int = .max(a.lo, b.lo);
+    var hi: int = .min(a.hi, b.hi);
+    if (lo > hi) {
+        return nil;
+    } else {
+    };
+    var out: Range = { lo = lo, hi = hi };
+    return out;
+};
+
+typ[exp, inv = self.w >= 0 and self.h >= 0] Rect: rec = {
+    var x: int;
+    var y: int;
+    var w: int;
+    var h: int;
+};
+
+fun[exp, req = w >= 0 and h >= 0, ens = res.x == x and res.y == y and res.w == w and res.h == h]
+rect_new(x: int, y: int, w: int, h: int): Rect = {
+    return { x = x, y = y, w = w, h = h };
+};
+
+fun[exp, req = r.w <= 3037000499 and r.h <= 3037000499, ens = res >= 0 and res == r.w * r.h]
+rect_area(r: Rect): int = {
+    return r.w * r.h;
+};
+
+fun[exp, req = -4611686018427387903 <= r.x and r.x <= 4611686018427387903 and r.w <= 4611686018427387903 and -4611686018427387903 <= r.y and r.y <= 4611686018427387903 and r.h <= 4611686018427387903]
+rect_contains(r: Rect, px: int, py: int): bol = {
+    return r.x <= px and px < r.x + r.w and r.y <= py and py < r.y + r.h;
+};
+
+fun[exp] rect_intersect(a: Rect, b: Rect): opt[Rect] = {
+    var x1: int = .max(a.x, b.x);
+    var y1: int = .max(a.y, b.y);
+    var x2: int = .min(a.x + a.w, b.x + b.w);
+    var y2: int = .min(a.y + a.h, b.y + b.h);
+    if (x2 < x1) {
+        return nil;
+    } else {
+    };
+    if (y2 < y1) {
+        return nil;
+    } else {
+    };
+    var out: Rect = { x = x1, y = y1, w = x2 - x1, h = y2 - y1 };
+    return out;
+};
+
+fun[exp, req = -2000000000 <= r.x and r.x <= 2000000000 and r.w <= 2000000000 and -2000000000 <= r.y and r.y <= 2000000000 and r.h <= 2000000000 and 0 <= dx and dx <= 1000000000 and 0 <= dy and dy <= 1000000000, ens = res.w >= 0 and res.h >= 0]
+rect_inset(r: Rect, dx: int, dy: int): Rect = {
+    var nw: int = .max(0, r.w - dx * 2);
+    var nh: int = .max(0, r.h - dy * 2);
+    return { x = r.x + dx, y = r.y + dy, w = nw, h = nh };
+};

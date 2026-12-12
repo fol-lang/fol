@@ -134,3 +134,70 @@ fun[exp] normalize(value: str): str = {
     };
     return joined;
 };
+
+thm[exp] is_absolute_empty_false: is_absolute("") == false = prf {
+    evl;
+};
+
+thm[exp] join_empty_left(right: str): join("", right) == right = prf {
+    unf join;
+    lia;
+};
+
+thm[exp] join_empty_right(left: str):
+    str::utf8_len(left) <= 1000000 -> join(left, "") == left = prf {
+    cas left {
+        is mk(cs) -> {
+            cas cs {
+                is nil -> { fix _; evl; };
+                is cons(c, tail) -> {
+                    fix h;
+                    unf join;
+                    hav hpos: 1 <= chr::utf8_len(c);
+                    unf chr::utf8_len;
+                    cas nat::ble(128, c.val) {
+                        is false -> evl;
+                        is true -> {
+                            cas nat::ble(2048, c.val) {
+                                is false -> evl;
+                                is true -> {
+                                    cas nat::ble(65536, c.val) {
+                                        is false -> evl;
+                                        is true -> evl;
+                                    };
+                                };
+                            };
+                        };
+                    };
+                    hav hlen: str::utf8_len(str::mk(lst::cons(c, tail))) == chr::utf8_len(c) + str::utf8_len_chars(tail);
+                    rfl;
+                    lia;
+                };
+            };
+        };
+    };
+};
+
+thm[exp] parent_empty: parent("") == "" = prf {
+    evl;
+};
+
+thm[exp] parent_root_child: parent("/a") == "/" = prf {
+    evl;
+};
+
+thm[exp] file_name_basic: file_name("/etc/hosts") == "hosts" and file_name("notes.md") == "notes.md" = prf {
+    evl;
+};
+
+thm[exp] extension_hidden_empty: extension(".bashrc") == "" = prf {
+    evl;
+};
+
+thm[exp] extension_basic: extension("/etc/hosts.conf") == "conf" = prf {
+    evl;
+};
+
+thm[exp] file_stem_hidden: file_stem(".bashrc") == ".bashrc" = prf {
+    evl;
+};

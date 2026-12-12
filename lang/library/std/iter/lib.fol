@@ -10,7 +10,7 @@
 fun[exp] map_to(T: clone, U: clone)(values: vec[T], step: {fun (value: T): U}): vec[U] = {
     var[mut] out: vec[U] = {};
     var[mut] i: int = 0;
-    loop (i < .len(values)) {
+    loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         out.push(step([cln]values[i]));
         i = i + 1;
     };
@@ -20,7 +20,7 @@ fun[exp] map_to(T: clone, U: clone)(values: vec[T], step: {fun (value: T): U}): 
 fun[exp] filter(T: clone)(values: vec[T], keep: {fun (value: T): bol}): vec[T] = {
     var[mut] out: vec[T] = {};
     var[mut] i: int = 0;
-    loop (i < .len(values)) {
+    loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         if (keep([cln]values[i])) {
             out.push([cln]values[i]);
         } else {
@@ -39,7 +39,7 @@ fun[exp] fold(T: clone, A: clone)(
 ): A = {
     var[mut] carried: A = [cln]start;
     var[mut] i: int = 0;
-    loop (i < .len(values)) {
+    loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         carried = step([cln]carried, [cln]values[i]);
         i = i + 1;
     };
@@ -48,7 +48,7 @@ fun[exp] fold(T: clone, A: clone)(
 
 fun[exp] any(T: clone)(values: vec[T], test: {fun (value: T): bol}): bol = {
     var[mut] i: int = 0;
-    loop (i < .len(values)) {
+    loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         if (test([cln]values[i])) {
             return true;
         } else {
@@ -60,7 +60,7 @@ fun[exp] any(T: clone)(values: vec[T], test: {fun (value: T): bol}): bol = {
 
 fun[exp] every(T: clone)(values: vec[T], test: {fun (value: T): bol}): bol = {
     var[mut] i: int = 0;
-    loop (i < .len(values)) {
+    loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         if (test([cln]values[i])) {
         } else {
             return false;
@@ -73,7 +73,7 @@ fun[exp] every(T: clone)(values: vec[T], test: {fun (value: T): bol}): bol = {
 // -1 when nothing matches, matching `vecs::index_of`.
 fun[exp] position(T: clone)(values: vec[T], test: {fun (value: T): bol}): int = {
     var[mut] i: int = 0;
-    loop (i < .len(values)) {
+    loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         if (test([cln]values[i])) {
             return i;
         } else {
@@ -86,7 +86,7 @@ fun[exp] position(T: clone)(values: vec[T], test: {fun (value: T): bol}): int = 
 fun[exp] count_if(T: clone)(values: vec[T], test: {fun (value: T): bol}): int = {
     var[mut] total: int = 0;
     var[mut] i: int = 0;
-    loop (i < .len(values)) {
+    loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         if (test([cln]values[i])) {
             total = total + 1;
         } else {
@@ -99,7 +99,7 @@ fun[exp] count_if(T: clone)(values: vec[T], test: {fun (value: T): bol}): int = 
 fun[exp] take(T: clone)(values: vec[T], count: int): vec[T] = {
     var[mut] out: vec[T] = {};
     var[mut] i: int = 0;
-    loop (i < count and i < .len(values)) {
+    loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < count and i < .len(values)) {
         out.push([cln]values[i]);
         i = i + 1;
     };
@@ -109,7 +109,7 @@ fun[exp] take(T: clone)(values: vec[T], count: int): vec[T] = {
 fun[exp] skip(T: clone)(values: vec[T], count: int): vec[T] = {
     var[mut] out: vec[T] = {};
     var[mut] i: int = count;
-    loop (i < .len(values)) {
+    loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         if (i >= 0) {
             out.push([cln]values[i]);
         } else {
@@ -123,7 +123,7 @@ fun[exp] skip(T: clone)(values: vec[T], count: int): vec[T] = {
 fun[exp] take_while(T: clone)(values: vec[T], test: {fun (value: T): bol}): vec[T] = {
     var[mut] out: vec[T] = {};
     var[mut] i: int = 0;
-    loop (i < .len(values)) {
+    loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         if (test([cln]values[i])) {
             out.push([cln]values[i]);
             i = i + 1;
@@ -138,7 +138,7 @@ fun[exp] skip_while(T: clone)(values: vec[T], test: {fun (value: T): bol}): vec[
     var[mut] out: vec[T] = {};
     var[mut] i: int = 0;
     var[mut] dropping: bol = true;
-    loop (i < .len(values)) {
+    loop[dec = big::nat_abs(big::ofNat(lst::len(values)) - i)](i < .len(values)) {
         if (dropping) {
             if (test([cln]values[i])) {
             } else {
@@ -159,9 +159,81 @@ fun[exp] skip_while(T: clone)(values: vec[T], test: {fun (value: T): bol}): vec[
 fun[exp] zip_add_int(left: vec[int], right: vec[int]): vec[int] = {
     var[mut] out: vec[int] = {};
     var[mut] i: int = 0;
-    loop (i < .len(left) and i < .len(right)) {
+    loop[dec = big::nat_abs(big::ofNat(lst::len(left)) - i)](i < .len(left) and i < .len(right)) {
         out.push(left[i] + right[i]);
         i = i + 1;
     };
     return out;
+};
+
+thm[exp] map_to_empty(T, U)(step: {fun(value: T): U}):
+    map_to(lst::nil, step) == lst::nil = prf {
+    unf map_to;
+    lia;
+};
+
+thm[exp] filter_empty(T)(keep: {fun(value: T): bol}):
+    filter(lst::nil, keep) == lst::nil = prf {
+    unf filter;
+    lia;
+};
+
+thm[exp] fold_empty(T, A)(start: A, step: {fun(carried: A, value: T): A}):
+    fold(lst::nil, start, step) == start = prf {
+    unf fold;
+    lia;
+};
+
+thm[exp] any_empty_false(T)(test: {fun(value: T): bol}):
+    any(lst::nil, test) == false = prf {
+    unf any;
+    lia;
+};
+
+thm[exp] every_empty_true(T)(test: {fun(value: T): bol}):
+    every(lst::nil, test) == true = prf {
+    unf every;
+    lia;
+};
+
+thm[exp] position_empty(T)(test: {fun(value: T): bol}):
+    position(lst::nil, test) == -1 = prf {
+    unf position;
+    lia;
+};
+
+thm[exp] count_if_empty(T)(test: {fun(value: T): bol}):
+    count_if(lst::nil, test) == 0 = prf {
+    unf count_if;
+    lia;
+};
+
+thm[exp] take_empty(T)(xs: vec[T], count: int):
+    xs == lst::nil -> take(xs, count) == lst::nil = prf {
+    fix h;
+    rew h;
+    unf take, take::loop0;
+    lia;
+};
+
+thm[exp] skip_empty(T)(xs: vec[T], count: int):
+    xs == lst::nil and 0 <= count -> skip(xs, count) == lst::nil = prf {
+    fix h;
+    cas h {
+        is intro(hxs, hc) -> {
+            rew hxs;
+            unf skip;
+            unf skip::loop0;
+            hav h0: lst::len(lst::nil) == 0 = lst::len_nil;
+            rew h0;
+            lia;
+        };
+    };
+};
+
+thm[exp] zip_add_int_empty_left(right: vec[int]):
+    lst::len(right) <= 1000000 -> zip_add_int(lst::nil, right) == lst::nil = prf {
+    fix h;
+    unf zip_add_int;
+    lia;
 };

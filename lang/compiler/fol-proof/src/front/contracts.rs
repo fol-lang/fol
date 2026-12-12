@@ -770,6 +770,15 @@ fn prove_loop_step(
         }
     }
     e.meta.rollback(snap);
+
+    let snap_ring = e.meta.snapshot();
+    if e.tac_ring(&g, span).is_ok() {
+        let body = e.instantiate(g0.term);
+        if !e.has_unassigned(body) {
+            return Ok(e.k.store.mk_lambda_fvars(&intro_vars, body));
+        }
+    }
+    e.meta.rollback(snap_ring);
     let view = e.view_goal(&g);
     Err(view.render())
 }
@@ -810,10 +819,25 @@ fn auto_prove_spec(
         }
     }
     let g0 = e.new_goal(sc, holds_expr);
-    let g = match e.unfold_in_goal(g0.clone(), fn_kname, span) {
+    let mut g = match e.unfold_in_goal(g0.clone(), fn_kname, span) {
         Ok(g2) => g2,
         Err(_) => g0.clone(),
     };
+    let mut inv_names = Vec::new();
+    let gt = e.instantiate(g.target);
+    e.k.store.find_expr(gt, &mut |s, x| {
+        if let Some(n) = s.const_name(x) {
+            if s.render_name(n).ends_with(".inv") && !inv_names.contains(&n) {
+                inv_names.push(n);
+            }
+        }
+        false
+    });
+    for inv_n in inv_names {
+        if let Ok(g2) = e.unfold_in_goal(g.clone(), inv_n, span) {
+            g = g2;
+        }
+    }
 
     let finish = |e: &mut Engine, g0: &Goal| -> Option<ExprId> {
         let mut body = e.instantiate(g0.term);
@@ -835,6 +859,14 @@ fn auto_prove_spec(
         }
     }
     e.meta.rollback(snap);
+
+    let snap_ring = e.meta.snapshot();
+    if e.tac_ring(&g, span).is_ok() {
+        if let Some(pr) = finish(e, &g0) {
+            return Ok(pr);
+        }
+    }
+    e.meta.rollback(snap_ring);
 
     let snap2 = e.meta.snapshot();
     let mut st = TacState {

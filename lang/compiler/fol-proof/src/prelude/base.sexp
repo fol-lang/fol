@@ -380,7 +380,8 @@
                  (refl (pi ((a T)) (le a a)))
                  (antisymm (pi ((a T) (b T)) (-> (le a b) (le b a) (Eq.{u+1} T a b))))
                  (trans (pi ((a T) (b T) (c T)) (-> (le a b) (le b c) (le a c))))
-                 (total (pi ((a T) (b T)) (Or (le a b) (le b a)))))
+                 (total (pi ((a T) (b T)) (Or (le a b) (le b a))))
+                 (dec_le (pi ((a T) (b T)) (Decidable (le a b)))))
       (ord.{u} T)))))
 
 (def ord.le (u) (pi ((T (Type u) :i) (self (ord.{u} T) :c)) (-> T T Prop))
@@ -408,6 +409,16 @@
   (pi ((T (Type u) :i) (self (ord.{u} T) :c) (a T) (b T))
     (Or (ord.le.{u} T self a b) (ord.le.{u} T self b a)))
   (fun ((T (Type u)) (self (ord.{u} T))) (proj ord 4 self)))
+
+(def ord.dec_le (u)
+  (pi ((T (Type u) :i) (self (ord.{u} T) :c) (a T) (b T))
+    (Decidable (ord.le.{u} T self a b)))
+  (fun ((T (Type u)) (self (ord.{u} T))) (proj ord 5 self)))
+
+(def ord.leb (u)
+  (pi ((T (Type u) :i) (self (ord.{u} T) :c) (a T) (b T)) Bool)
+  (fun ((T (Type u)) (self (ord.{u} T)) (a T) (b T))
+    (Decidable.decide (ord.le.{u} T self a b) (ord.dec_le.{u} T self a b))))
 
 (inductive (u) 1
   (eqs (-> (Type u) (Type u))

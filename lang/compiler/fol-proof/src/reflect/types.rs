@@ -98,6 +98,18 @@ pub(crate) fn kernel_type(
                 })?;
             kernel_type(e, ws, st, routine, decl.runtime_type)?
         }
+        LoweredType::Routine(sig) if sig.error_type.is_none() => {
+            let mut acc = match sig.return_type {
+                Some(rt) => kernel_type(e, ws, st, routine, rt)?,
+                None => named(e, "unt"),
+            };
+            for &pt in sig.params.iter().rev() {
+                let kpt = kernel_type(e, ws, st, routine, pt)?;
+                let x = e.mk_local("_", kpt, BinderInfo::Default);
+                acc = e.k.store.mk_pi_fvars(&[x], acc);
+            }
+            acc
+        }
         other => return Err(unsupported(shape_name(&other).to_string())),
     };
     st.types.insert(t, k);

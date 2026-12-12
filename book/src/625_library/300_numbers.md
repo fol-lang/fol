@@ -119,3 +119,43 @@ matters.
 
 Any 64-bit seed works, negatives included. Only zero is special: it is a fixed
 point that would emit zeros forever, so it is replaced.
+
+## `std::math` — verified systems math
+
+Integer alignment, exact rationals, and discrete 2D geometry with machine-checked
+contracts and type invariants.
+
+<!-- fol: fragment -->
+```fol
+fun[exp] is_pow2(x: int): bol
+fun[exp] align_down(x: int, align: int): int
+fun[exp] align_up(x: int, align: int): int
+fun[exp] div_ceil(a: int, b: int): int
+fun[exp] ilog2(x: int): int
+fun[exp] next_pow2(x: int): int
+fun[exp] isqrt(n: int): int
+
+typ[exp, inv = self.den > 0] Rat: rec = { var num: int; var den: int; };
+fun[exp] rat_new(numerator: int, denominator: int): Rat
+fun[exp] rat_from_int(n: int): Rat
+fun[exp] rat_neg(r: Rat): Rat
+fun[exp] rat_add(a: Rat, b: Rat): Rat
+fun[exp] rat_sub(a: Rat, b: Rat): Rat
+fun[exp] rat_mul(a: Rat, b: Rat): Rat
+fun[exp] rat_eq(a: Rat, b: Rat): bol
+fun[exp] rat_le(a: Rat, b: Rat): bol
+
+typ[exp, inv = self.lo <= self.hi] Range: rec = { var lo: int; var hi: int; };
+fun[exp] range_new(lo: int, hi: int): Range
+fun[exp] range_len(r: Range): int
+fun[exp] range_contains(r: Range, x: int): bol
+fun[exp] range_clamp(r: Range, x: int): int
+fun[exp] range_intersect(a: Range, b: Range): opt[Range]
+
+typ[exp, inv = self.w >= 0 and self.h >= 0] Rect: rec = { var x: int; var y: int; var w: int; var h: int; };
+fun[exp] rect_new(x: int, y: int, w: int, h: int): Rect
+fun[exp] rect_area(r: Rect): int
+fun[exp] rect_contains(r: Rect, px: int, py: int): bol
+fun[exp] rect_intersect(a: Rect, b: Rect): opt[Rect]
+fun[exp] rect_inset(r: Rect, dx: int, dy: int): Rect
+```

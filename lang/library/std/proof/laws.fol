@@ -1,0 +1,30 @@
+// Reusable lawful standards for domain types.
+
+std[exp] monoid(T): pro = {
+    fun empty(): T;
+    fun combine(other: T): T;
+    thm left_id: self.empty().combine(self) == self;
+    thm right_id: self.combine(self.empty()) == self;
+    thm assoc(b, c: T): self.combine(b).combine(c) == self.combine(b.combine(c));
+};
+
+std[exp] commutative(T): pro = {
+    fun merge(other: T): T;
+    thm comm(b: T): self.merge(b) == b.merge(self);
+};
+
+std[exp] involutive(T): pro = {
+    fun invert(): T;
+    thm invert_twice: self.invert().invert() == self;
+};
+
+std[exp] idempotent(T): pro = {
+    fun normalize(): T;
+    thm normalize_twice: self.normalize().normalize() == self.normalize();
+};
+
+std[exp] preorder(T): pro = {
+    fun pre_le(other: T): bol;
+    thm refl: self.pre_le(self);
+    thm trans(b, c: T): self.pre_le(b) -> b.pre_le(c) -> self.pre_le(c);
+};

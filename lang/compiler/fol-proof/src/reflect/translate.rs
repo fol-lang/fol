@@ -45,6 +45,7 @@ pub fn model_constants() -> &'static [String] {
             "List.insert_opt",
             "List.remove_opt",
             "List.swap_opt",
+            "ord.leb",
         ]
         .iter()
         .map(|s| s.to_string())
@@ -112,10 +113,123 @@ struct Tx<'a> {
     mut_borrow_params: Vec<(usize, LoweredLocalId, ExprId)>,
     /// Well-founded self-recursion context when reflecting `fun[dec = m]`.
     self_rec: Option<SelfRec>,
+    /// `ord` dictionary parameters bound for compared generic parameters (`T -> (T_fvar, inst_fvar)`).
+    ord_insts: BTreeMap<String, (ExprId, ExprId)>,
 }
 
 /// `String.utf8_len`: the UTF-8 byte length of a string, `.len` on `str`.
 const UTF8_LEN: &str = "String.utf8_len";
+
+fn peel_generic_name(ws: &LoweredWorkspace, mut t: LoweredTypeId) -> Option<String> {
+    for _ in 0..8 {
+        match ws.type_table().get(t) {
+            Some(LoweredType::Owned { inner }) | Some(LoweredType::Borrowed { inner, .. }) => {
+                t = *inner
+            }
+            Some(LoweredType::Named {
+                package, symbol, ..
+            }) => {
+                let d = ws.package(package)?.type_decls.get(symbol)?;
+                if d.runtime_type == t {
+                    return None;
+                }
+                t = d.runtime_type;
+            }
+            Some(LoweredType::GenericParameter { name }) => return Some(name.clone()),
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Generic parameters of `routine` that need an `ord` dictionary for comparisons
+/// in its body or in a generic callee it invokes.
+fn routine_ord_generics(
+    ws: &LoweredWorkspace,
+    e: &mut Engine,
+    st: &ReflectState,
+    routine: &LoweredRoutine,
+    generics: &[String],
+) -> BTreeSet<String> {
+    let mut needed = BTreeSet::new();
+    if generics.is_empty() {
+        return needed;
+    }
+    let ord_name = e.k.store.name("ord");
+    for ins in routine.instructions.iter() {
+        match &ins.kind {
+            LoweredInstrKind::BinaryOp {
+                op:
+                    LoweredBinaryOp::Lt
+                    | LoweredBinaryOp::Le
+                    | LoweredBinaryOp::Gt
+                    | LoweredBinaryOp::Ge
+                    | LoweredBinaryOp::Eq
+                    | LoweredBinaryOp::Ne,
+                left,
+                ..
+            } => {
+                if let Some(lt) = routine.locals.get(*left).and_then(|l| l.type_id) {
+                    if let Some(g) = peel_generic_name(ws, lt) {
+                        needed.insert(g);
+                    }
+                }
+            }
+            LoweredInstrKind::IntrinsicCall { intrinsic, args } => {
+                let name = intrinsic_by_id(*intrinsic).map(|x| x.name).unwrap_or("");
+                if matches!(name, "eq" | "nq" | "lt" | "le" | "gt" | "ge") {
+                    if let Some(a0) = args.first() {
+                        if let Some(lt) = routine.locals.get(*a0).and_then(|l| l.type_id) {
+                            if let Some(g) = peel_generic_name(ws, lt) {
+                                needed.insert(g);
+                            }
+                        }
+                    }
+                }
+            }
+            LoweredInstrKind::Call { callee, args, .. } => {
+                if let Some(f) = st
+                    .fns
+                    .values()
+                    .find(|f| f.routine == *callee && f.supplied_for.is_none())
+                {
+                    if let Some(decl) = e.find(f.kernel) {
+                        let mut ty = decl.ty;
+                        let mut has_ord = false;
+                        while let ExprKind::Pi(_, bi, dom, body) = e.k.store.kind(ty) {
+                            if bi == BinderInfo::InstImplicit {
+                                let (hd, _) = e.k.store.app_args(dom);
+                                if e.k.store.const_name(hd) == Some(ord_name) {
+                                    has_ord = true;
+                                }
+                            }
+                            ty = body;
+                        }
+                        if has_ord {
+                            for &a in args {
+                                if let Some(lt) = routine.locals.get(a).and_then(|l| l.type_id) {
+                                    let mut seen = BTreeSet::new();
+                                    let mut found = Vec::new();
+                                    collect_type_generics(
+                                        ws.type_table(),
+                                        lt,
+                                        &mut seen,
+                                        &mut found,
+                                    );
+                                    for g in found {
+                                        needed.insert(g);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    needed
+}
 
 fn collect_type_generics(
     table: &fol_lower::LoweredTypeTable,
@@ -331,7 +445,9 @@ fn translate_over(
         borrows: BTreeMap::new(),
         mut_borrow_params,
         self_rec: None,
+        ord_insts: BTreeMap::new(),
     };
+    let ord_needed = routine_ord_generics(tx.ws, tx.e, tx.st, tx.routine, generics);
     let mut env = Env::new();
     let mut params = Vec::new();
     let mut fvars = Vec::new();
@@ -344,6 +460,21 @@ fn translate_over(
             kind: LocalKind::Generic,
         });
         fvars.push(x);
+    }
+    for (name, &x) in generics.iter().zip(vars) {
+        if ord_needed.contains(name) {
+            let ord_c = tx.cl("ord", &[0]);
+            let ord_ty = tx.app(ord_c, &[x]);
+            let inst_name = format!("inst_ord_{name}");
+            let inst = tx.e.mk_local(&inst_name, ord_ty, BinderInfo::InstImplicit);
+            tx.ctx.push(CtxEntry {
+                fvar: inst,
+                name: inst_name,
+                kind: LocalKind::Inst,
+            });
+            tx.ord_insts.insert(name.clone(), (x, inst));
+            fvars.push(inst);
+        }
     }
     if let Some(t) = supplied_for {
         let ty = tx.kty(t)?;
@@ -713,55 +844,56 @@ impl Tx<'_> {
         Some(self.decide(p, inst))
     }
 
-    /// `String.utf8_len`, declared the first time a routine measures a `str`.
+    /// `String.utf8_len` from `prelude/str_ops.sexp`.
     fn utf8_len(&mut self) -> R<ExprId> {
-        let n = self.e.k.store.name(UTF8_LEN);
-        if !self.e.k.env.contains(n) {
-            let nat = self.c("Nat");
-            let chr = self.c("Char");
-            let string = self.c("String");
-            let boolean = self.c("Bool");
-            let c = self.e.mk_local("c", chr, BinderInfo::Default);
-            let v = self.code_point(c);
-            let bmotive = {
-                let w = self.e.mk_local("_", boolean, BinderInfo::Default);
-                self.e.k.store.mk_lambda_fvars(&[w], nat)
-            };
-            let mut width = self.nat_lit(4);
-            for (bound, below) in [(65536u128, 3u128), (2048, 2), (128, 1)] {
-                let lim = self.nat_lit(bound);
-                let at_least = self.capp("Nat.ble", &[lim, v]);
-                let small = self.nat_lit(below);
-                let rec = self.cl("Bool.rec", &[1]);
-                width = self.app(rec, &[bmotive, small, width, at_least]);
+        Ok(self.c(UTF8_LEN))
+    }
+
+    fn is_str(&self, t: LoweredTypeId) -> bool {
+        let t = self.peel_shell(t);
+        matches!(
+            self.ws.type_table().get(t),
+            Some(LoweredType::Builtin(fol_lower::LoweredBuiltinType::Str))
+        )
+    }
+
+    fn generic_ord_cmp(
+        &mut self,
+        lt: LoweredTypeId,
+        op: LoweredBinaryOp,
+        a: ExprId,
+        b: ExprId,
+    ) -> Option<ExprId> {
+        let g = peel_generic_name(self.ws, lt)?;
+        let &(tvar, inst) = self.ord_insts.get(&g)?;
+        let leb = |me: &mut Self, x: ExprId, y: ExprId| -> ExprId {
+            let f = me.cl("ord.leb", &[0]);
+            me.app(f, &[tvar, inst, x, y])
+        };
+        match op {
+            LoweredBinaryOp::Le => Some(leb(self, a, b)),
+            LoweredBinaryOp::Ge => Some(leb(self, b, a)),
+            LoweredBinaryOp::Lt => {
+                let ge = leb(self, b, a);
+                Some(self.capp("Bool.not", &[ge]))
             }
-            let list = {
-                let l = self.cl("List", &[0]);
-                self.app(l, &[chr])
-            };
-            let lmotive = {
-                let w = self.e.mk_local("_", list, BinderInfo::Default);
-                self.e.k.store.mk_lambda_fvars(&[w], nat)
-            };
-            let t = self.e.mk_local("t", list, BinderInfo::Default);
-            let ih = self.e.mk_local("ih", nat, BinderInfo::Default);
-            let step = {
-                let sum = self.capp("Nat.add", &[width, ih]);
-                self.e.k.store.mk_lambda_fvars(&[c, t, ih], sum)
-            };
-            let s = self.e.mk_local("s", string, BinderInfo::Default);
-            let data = {
-                let sn = self.e.k.store.name("String");
-                self.e.k.store.mk_proj(sn, 0, s)
-            };
-            let zero = self.nat_lit(0);
-            let rec = self.cl("List.rec", &[1, 0]);
-            let body = self.app(rec, &[chr, lmotive, zero, step, data]);
-            let value = self.e.k.store.mk_lambda_fvars(&[s], body);
-            let ty = self.e.k.store.mk_pi_fvars(&[s], nat);
-            self.define(n, ty, value)?;
+            LoweredBinaryOp::Gt => {
+                let le = leb(self, a, b);
+                Some(self.capp("Bool.not", &[le]))
+            }
+            LoweredBinaryOp::Eq => {
+                let ab = leb(self, a, b);
+                let ba = leb(self, b, a);
+                Some(self.capp("Bool.and", &[ab, ba]))
+            }
+            LoweredBinaryOp::Ne => {
+                let ab = leb(self, a, b);
+                let ba = leb(self, b, a);
+                let eq = self.capp("Bool.and", &[ab, ba]);
+                Some(self.capp("Bool.not", &[eq]))
+            }
+            _ => None,
         }
-        Ok(self.e.cnst(n, &[]))
     }
 
     fn is_bool(&self, t: LoweredTypeId) -> bool {
@@ -1088,6 +1220,10 @@ impl Tx<'_> {
                                 }
                             },
                         }
+                    } else if self.is_str(lt) && *op == LoweredBinaryOp::Add {
+                        Some(self.capp("String.append", &[a, bv]))
+                    } else if let Some(v) = self.generic_ord_cmp(lt, *op, a, bv) {
+                        Some(v)
                     } else if let (Some(ty), LoweredBinaryOp::Eq | LoweredBinaryOp::Ne) =
                         (self.eq_only(lt), op)
                     {
@@ -1177,6 +1313,12 @@ impl Tx<'_> {
                         {
                             let ty = t0.and_then(|t| self.eq_only(t)).unwrap_or("Char");
                             Some(self.eq_decide(ty, *a, *c, op == LoweredBinaryOp::Ne))
+                        }
+                        (_, Some(op), [a, c])
+                            if t0.and_then(|t| peel_generic_name(self.ws, t)).is_some() =>
+                        {
+                            let t = t0.unwrap();
+                            self.generic_ord_cmp(t, op, *a, *c)
                         }
                         _ => {
                             return Err(
@@ -1287,6 +1429,42 @@ impl Tx<'_> {
                                 .unwrap_or(w);
                             return self.shift(&w, &sw, name, *a, *s, result, b, i, env, depth);
                         }
+                        ("str_byte", [s, idx], _) => {
+                            let iw = self.local_width(args[1])?;
+                            let vi = self.val(&iw, *idx);
+                            let v = self.capp("String.byte_at", &[*s, vi]);
+                            let rw = self.result_width(result)?;
+                            return self.chk(&rw, v, result, b, i, env, depth);
+                        }
+                        ("byte_to_str", [v], Some(w)) => {
+                            let vv = self.val(&w, *v);
+                            Some(self.capp("String.of_byte", &[vv]))
+                        }
+                        ("str_sub", [s, start, len], _) => {
+                            let sw = self.local_width(args[1])?;
+                            let lw = self.local_width(args[2])?;
+                            let vs = self.val(&sw, *start);
+                            let vl = self.val(&lw, *len);
+                            Some(self.capp("String.sub", &[*s, vs, vl]))
+                        }
+                        ("str_find", [hay, needle], _) => {
+                            let v = self.capp("String.find", &[*hay, *needle]);
+                            let rw = self.result_width(result)?;
+                            return self.chk(&rw, v, result, b, i, env, depth);
+                        }
+                        ("str_find_from", [hay, needle, start], _) => {
+                            let sw = self.local_width(args[2])?;
+                            let vs = self.val(&sw, *start);
+                            let v = self.capp("String.find_from", &[*hay, *needle, vs]);
+                            let rw = self.result_width(result)?;
+                            return self.chk(&rw, v, result, b, i, env, depth);
+                        }
+                        ("str_byte_len", [s], _) => {
+                            let n = self.capp("String.utf8_len", &[*s]);
+                            let v = self.capp("Int.ofNat", &[n]);
+                            let rw = self.result_width(result)?;
+                            return self.chk(&rw, v, result, b, i, env, depth);
+                        }
                         ("assert", [c, ..], _) => {
                             let c = *c;
                             return self.assert(c, b, i, env, depth);
@@ -1322,6 +1500,16 @@ impl Tx<'_> {
                         env,
                         depth,
                     );
+                }
+                K::CallIndirect {
+                    callee,
+                    args,
+                    error_type: None,
+                } => {
+                    let f = self.get(env, *callee)?;
+                    let vals: Vec<ExprId> =
+                        args.iter().map(|a| self.get(env, *a)).collect::<R<_>>()?;
+                    Some(self.app(f, &vals))
                 }
                 K::CheckRecoverable { operand } => {
                     let r = self.get(env, *operand)?;
@@ -2323,11 +2511,82 @@ impl Tx<'_> {
     /// A call of `callee`. An instance the kernel has linked to its generic
     /// routine is called as that routine at the instance's type arguments; a
     /// generic routine takes its type arguments from its receiver's type.
+    fn instantiate_generic_call(&mut self, kernel: NameId, args: &[ExprId]) -> R<ExprId> {
+        let sc = self.scope();
+        let fvars = sc.fvars();
+        let (mut fc, mut fty) = self
+            .e
+            .const_with_fresh_levels(kernel)
+            .map_err(|e| self.err("call", format!("{e:?}")))?;
+        let mut inst_mvars: Vec<(ExprId, ExprId)> = Vec::new();
+        let snap = self.e.meta.snapshot();
+        while let Ok(t) = self.e.whnf_pi(fty) {
+            match self.e.k.store.kind(t) {
+                ExprKind::Pi(
+                    _,
+                    bi @ (BinderInfo::Implicit | BinderInfo::InstImplicit),
+                    dom,
+                    body,
+                ) => {
+                    let dom = self.e.instantiate(dom);
+                    let (m, _) = self
+                        .e
+                        .fresh_mvar(&fvars, dom, crate::meta::MVarKind::Natural);
+                    if bi == BinderInfo::InstImplicit {
+                        inst_mvars.push((m, dom));
+                    }
+                    fc = self.app(fc, &[m]);
+                    fty = self.e.k.store.instantiate1(body, m);
+                }
+                _ => break,
+            }
+        }
+        let mut cur_ty = fty;
+        for &arg in args {
+            let t = self
+                .e
+                .whnf_pi(cur_ty)
+                .map_err(|e| self.err("call", format!("{e:?}")))?;
+            let ExprKind::Pi(_, _, dom, body) = self.e.k.store.kind(t) else {
+                self.e.meta.rollback(snap);
+                return Err(self.err("call", "too many arguments to generic callee"));
+            };
+            let arg_ty = self.infer(arg)?;
+            let ok = self
+                .e
+                .unify(dom, arg_ty)
+                .map_err(|e| self.err("call", format!("{e:?}")))?;
+            if !ok {
+                self.e.meta.rollback(snap);
+                return Err(self.err("call", "argument type did not match generic callee"));
+            }
+            cur_ty = self.e.k.store.instantiate1(body, arg);
+        }
+        for (m, dom) in inst_mvars {
+            let dom = self.e.instantiate(dom);
+            let Some(inst) = self
+                .e
+                .synth_instance(&sc, dom)
+                .map_err(|e| self.err("call", format!("{e:?}")))?
+            else {
+                self.e.meta.rollback(snap);
+                return Err(self.err("call", "no typeclass instance for generic callee"));
+            };
+            let _ = self
+                .e
+                .unify(m, inst)
+                .map_err(|e| self.err("call", format!("{e:?}")))?;
+        }
+        let result = self.e.instantiate(fc);
+        self.e.meta.rollback(snap);
+        Ok(result)
+    }
+
     #[allow(clippy::too_many_arguments)]
     fn call(
         &mut self,
         callee: fol_lower::LoweredRoutineId,
-        receiver: Option<LoweredTypeId>,
+        _receiver: Option<LoweredTypeId>,
         arg_locals: &[LoweredLocalId],
         args: &[ExprId],
         recoverable: bool,
@@ -2370,14 +2629,7 @@ impl Tx<'_> {
                 let c = self.e.cnst(*g, &[]);
                 self.app(c, targs)
             }
-            None if !f.type_params.is_empty() => {
-                let r = receiver.ok_or_else(|| {
-                    self.err("call", "a generic routine is called with no receiver")
-                })?;
-                let targs = super::types::instance_args(self.e, self.ws, self.st, &self.path, r)?;
-                let c = self.e.cnst(f.kernel, &[]);
-                self.app(c, &targs)
-            }
+            None if !f.type_params.is_empty() => self.instantiate_generic_call(f.kernel, args)?,
             None => self.e.cnst(f.kernel, &[]),
         };
         let o = self.app(fc, args);

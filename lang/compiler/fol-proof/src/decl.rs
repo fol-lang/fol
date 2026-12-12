@@ -74,12 +74,22 @@ impl Engine {
         generics: &[Generic],
         params: &[Param],
     ) -> ER<Header> {
+        self.elab_header_for(ns, generics, params, None)
+    }
+
+    pub fn elab_header_for(
+        &mut self,
+        ns: &[String],
+        generics: &[Generic],
+        params: &[Param],
+        body: Option<&Term>,
+    ) -> ER<Header> {
         let mut scope = Scope::new(ns);
         let mut binders = Vec::new();
         let mut gens = Vec::new();
         let mut values = Vec::new();
         let mut level_params = Vec::new();
-        let mono = self.monomorphic_generics(&scope, generics, params);
+        let mono = self.monomorphic_generics(&scope, generics, params, body);
         for (i, g) in generics.iter().enumerate() {
             let mut bounds = Vec::new();
             for b in &g.bounds {
@@ -179,16 +189,23 @@ impl Engine {
     }
 
     /// The generics the parameter types pass to a type constructor without
-    /// universe parameters, `T` in `Box[T]`: they are types in `Type`.
+    /// universe parameters (`T` in `Box[T]`), or any generic in a theorem whose
+    /// statement references a reflected exec routine (all exec types live in `Type`).
     fn monomorphic_generics(
         &mut self,
         sc: &Scope,
         generics: &[Generic],
         params: &[Param],
+        body: Option<&Term>,
     ) -> std::collections::BTreeSet<String> {
         let names: std::collections::BTreeSet<String> =
             generics.iter().map(|g| g.name.text.clone()).collect();
         let mut out = std::collections::BTreeSet::new();
+        if let Some(term) = body {
+            if !names.is_empty() && self.mentions_exec_routine(sc, term) {
+                return names;
+            }
+        }
         let mut stack: Vec<&Term> = params.iter().map(|p| &p.ty).collect();
         while let Some(t) = stack.pop() {
             let TermKind::Inst { func, args } = &t.kind else {
@@ -205,15 +222,59 @@ impl Engine {
             if !monomorphic {
                 continue;
             }
-            for a in args {
-                if let TermKind::Name(q) = &a.kind {
-                    if q.is_single() && names.contains(q.last()) {
+            let mut sub: Vec<&Term> = args.iter().collect();
+            while let Some(a) = sub.pop() {
+                match &a.kind {
+                    TermKind::Name(q) if q.is_single() && names.contains(q.last()) => {
                         out.insert(q.last().to_string());
                     }
+                    TermKind::Inst { args: iargs, .. } => sub.extend(iargs.iter()),
+                    _ => {}
                 }
             }
         }
         out
+    }
+
+    /// True when `term` mentions a reflected exec routine (a monomorphic global
+    /// whose return type is `out _ _`).
+    fn mentions_exec_routine(&mut self, sc: &Scope, term: &Term) -> bool {
+        let mut paths = Vec::new();
+        crate::cache::collect_paths(term, &mut paths);
+        let out_name = self.k.store.name("out");
+        let one = self.k.store.wk.one;
+        let sort1 = self.k.store.mk_sort(one);
+        for raw in paths {
+            let segs: Vec<String> = raw.split("::").map(str::to_string).collect();
+            let path = Path {
+                segments: segs,
+                span: Span::default(),
+            };
+            let Some(n) = self.resolve_global(sc, &path) else {
+                continue;
+            };
+            let Some(c) = self.find(n) else {
+                continue;
+            };
+            if !c.level_params.is_empty() {
+                continue;
+            }
+            if matches!(
+                self.k.store.kind(c.ty),
+                ExprKind::Pi(_, BinderInfo::Implicit, dom, _) if dom == sort1
+            ) {
+                return true;
+            }
+            let mut ty = c.ty;
+            while let ExprKind::Pi(_, _, _, body) = self.k.store.kind(ty) {
+                ty = body;
+            }
+            let (hd, _) = self.k.store.app_args(ty);
+            if self.k.store.const_name(hd) == Some(out_name) {
+                return true;
+            }
+        }
+        false
     }
 
     pub(crate) fn kernel_err(&self, decl: &str, span: Span, e: KernelError) -> ProofError {
@@ -1170,7 +1231,7 @@ impl Engine {
         let dname = d.name.text.clone();
         let fuel = d.opts.lim.unwrap_or(DEFAULT_FUEL);
         self.fuel = crate::engine::Fuel::new(fuel);
-        let mut header = match self.elab_header(ns, &d.generics, &d.params) {
+        let mut header = match self.elab_header_for(ns, &d.generics, &d.params, Some(&d.prop)) {
             Ok(h) => h,
             Err(l) => return Err(self.elab_err(&dname, l)),
         };
