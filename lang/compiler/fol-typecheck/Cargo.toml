@@ -9,7 +9,7 @@ name = "fol_typecheck"
 path = "src/lib.rs"
 
 [dependencies]
-asma = { package = "follang-asma", version = "=0.1.0", git = "https://github.com/fol-lang/asma", rev = "d53a8e4b964c0e3b850548f68382b89d9f9a6acf" }
+asma = { package = "follang-asma", version = "=0.1.0", git = "https://github.com/fol-lang/asma", rev = "349520255865b713cf256d4f9742639492945b02" }
 fol-abi = { path = "../fol-abi" }
 fol-diagnostics = { path = "../fol-diagnostics" }
 fol-intrinsics = { path = "../fol-intrinsics" }

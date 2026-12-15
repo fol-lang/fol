@@ -407,7 +407,7 @@ checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
 [[package]]
 name = "follang-asma"
 version = "0.1.0"
-source = "git+https://github.com/fol-lang/asma?rev=d53a8e4b964c0e3b850548f68382b89d9f9a6acf#d53a8e4b964c0e3b850548f68382b89d9f9a6acf"
+source = "git+https://github.com/fol-lang/asma?rev=349520255865b713cf256d4f9742639492945b02#349520255865b713cf256d4f9742639492945b02"
 dependencies = [
  "blake3",
  "object",
