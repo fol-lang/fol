@@ -4,6 +4,7 @@
 //! This crate owns semantic types, capability-model legality, ownership and
 //! processor checks, typed results, and compiler diagnostics.
 
+pub mod asm_check;
 pub mod builtins;
 mod c_import;
 mod channel_analysis;

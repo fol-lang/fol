@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.5.0] - 2026-12-15
+
+### <!-- 0 -->⛰️  Features
+
+- Add native multi-isa asm and asma
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.5.0
+
+## [0.4.0] - 2026-12-13
+
+### <!-- 0 -->⛰️  Features
+
+- Add proof-native test and diff suite
+- Add std/proof, std/math, std proofs
+- Implement BETTER_PROOF milestones
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.4.0
+
 ## [0.3.15] - 2026-12-09
 
 ### <!-- 3 -->📚 Documentation

@@ -97,6 +97,70 @@ fun[exp] is_space_byte(value: int): bol = {
     return value == 32 or value == 9 or value == 10 or value == 13;
 };
 
+thm[exp] is_empty_iff_len_zero(s: str):
+    str::utf8_len(s) <= 9223372036854775807 -> (is_empty(s) <-> str::utf8_len(s) == 0) = prf {
+    fix hl;
+    unf is_empty;
+    lia;
+};
+
+thm[exp] is_space_byte_iff(b: int):
+    is_space_byte(b) <-> b == 32 or b == 9 or b == 10 or b == 13 = prf {
+    unf is_space_byte;
+    lia;
+};
+
+thm[exp] is_space_byte_returns(b: int): .ret(is_space_byte(b)) = prf {
+    unf is_space_byte;
+    lia;
+};
+
+thm[exp] find_bounds(text, needle: str):
+    str::utf8_len(text) <= 1000000 ->
+    -1 <= find(text, needle) and find(text, needle) <= big::ofNat(str::utf8_len(text)) = prf {
+    fix h;
+    unf find;
+    hav h1: -1 <= str::find(text, needle) = str::find_ge_neg_one(text, needle);
+    hav h2: str::find(text, needle) <= big::ofNat(str::utf8_len(text)) = str::find_le_len(text, needle);
+    lia;
+};
+
+thm[exp] find_from_bounds(text, needle: str, start: int):
+    str::utf8_len(text) <= 1000000 ->
+    -1 <= find_from(text, needle, start) and find_from(text, needle, start) <= big::ofNat(str::utf8_len(text)) = prf {
+    fix h;
+    unf find_from;
+    hav h1: -1 <= str::find_from(text, needle, start) = str::find_from_ge_neg_one(text, needle, start);
+    hav h2: str::find_from(text, needle, start) <= big::ofNat(str::utf8_len(text)) = str::find_from_le_len(text, needle, start);
+    lia;
+};
+
+thm[exp] contains_iff_find_nonneg(text, needle: str):
+    str::utf8_len(text) <= 1000000 ->
+    (contains(text, needle) <-> 0 <= find(text, needle)) = prf {
+    fix h;
+    unf contains, find;
+    hav h1: -1 <= str::find(text, needle) = str::find_ge_neg_one(text, needle);
+    hav h2: str::find(text, needle) <= big::ofNat(str::utf8_len(text)) = str::find_le_len(text, needle);
+    lia;
+};
+
+thm[exp] starts_with_longer_false(text, prefix: str):
+    str::utf8_len(text) < str::utf8_len(prefix) and str::utf8_len(prefix) <= 1000000 ->
+    starts_with(text, prefix) == false = prf {
+    fix h;
+    unf starts_with;
+    lia;
+};
+
+thm[exp] ends_with_longer_false(text, suffix: str):
+    str::utf8_len(text) < str::utf8_len(suffix) and str::utf8_len(suffix) <= 1000000 ->
+    ends_with(text, suffix) == false = prf {
+    fix h;
+    unf ends_with;
+    lia;
+};
+
 fun[exp] trim_start(text: str): str = {
     var source: vec[chr] = .str_chars(text);
     var total: int = .len(source);
@@ -163,7 +227,7 @@ fun[exp] pad_right(text: str, width: int, fill: str): str = {
 fun[exp] last_index_of(text: str, needle: str): int = {
     var n: int = .len(needle);
     var[mut] i: int = .len(text) - n;
-    loop (i >= 0) {
+    loop[dec = big::nat_abs(i + 1)](i >= 0) {
         if (.str_sub(text, i, n) == needle) {
             return i;
         } else {
@@ -171,6 +235,14 @@ fun[exp] last_index_of(text: str, needle: str): int = {
         i = i - 1;
     };
     return 0 - 1;
+};
+
+thm[exp] last_index_of_longer_neg_one(text, needle: str):
+    str::utf8_len(text) < str::utf8_len(needle) and str::utf8_len(needle) <= 1000000 ->
+    last_index_of(text, needle) == -1 = prf {
+    fix h;
+    unf last_index_of;
+    lia;
 };
 
 fun[exp] strip_prefix(text: str, prefix: str): str = {
@@ -188,6 +260,22 @@ fun[exp] strip_suffix(text: str, suffix: str): str = {
     } else {
     };
     return text;
+};
+
+thm[exp] strip_prefix_longer_id(text, prefix: str):
+    str::utf8_len(text) < str::utf8_len(prefix) and str::utf8_len(prefix) <= 1000000 ->
+    strip_prefix(text, prefix) == text = prf {
+    fix h;
+    unf strip_prefix, starts_with;
+    lia;
+};
+
+thm[exp] strip_suffix_longer_id(text, suffix: str):
+    str::utf8_len(text) < str::utf8_len(suffix) and str::utf8_len(suffix) <= 1000000 ->
+    strip_suffix(text, suffix) == text = prf {
+    fix h;
+    unf strip_suffix, ends_with;
+    lia;
 };
 
 // Reverses CHARACTERS. The byte-wise version this replaces dropped every

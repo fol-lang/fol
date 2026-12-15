@@ -674,6 +674,27 @@ impl LoweredBlock {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoweredAsmArm {
+    pub arch: String,
+    pub body: String,
+    pub body_line: usize,
+    pub body_col: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LoweredAsmSpec {
+    pub link_symbol: String,
+    pub abi: Option<String>,
+    pub allow_unsaved: bool,
+    pub inline_hint: bool,
+    pub param_names: Vec<String>,
+    pub arms: Vec<LoweredAsmArm>,
+    pub layout_consts: BTreeMap<String, i64>,
+    pub has_fallback: bool,
+    pub external_file: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LoweredRoutine {
     pub id: LoweredRoutineId,
     pub name: String,
@@ -696,6 +717,10 @@ pub struct LoweredRoutine {
     /// equivalent become emitted trait bounds; the rest stay FOL-side
     /// obligations checked at the call site.
     pub generic_bounds: BTreeMap<String, BTreeSet<String>>,
+    /// Arithmetic instructions proved non-overflowing by an axiom-free kernel proof (`--proof-opt`).
+    pub proven_safe_instrs: BTreeSet<LoweredInstrId>,
+    /// Native assembly specification when this routine is declared with `asm`; bypasses Rust codegen.
+    pub asm_spec: Option<LoweredAsmSpec>,
     recoverable_locals: RecoverableLocals,
 }
 
@@ -738,6 +763,8 @@ impl LoweredRoutine {
             body_result: None,
             loop_headers: Vec::new(),
             generic_bounds: BTreeMap::new(),
+            proven_safe_instrs: BTreeSet::new(),
+            asm_spec: None,
             recoverable_locals: RecoverableLocals::default(),
         }
     }

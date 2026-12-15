@@ -1,0 +1,207 @@
+// Exact rational arithmetic with a type-enforced positive denominator.
+
+typ[exp, inv = self.den > 0] Rat: rec = {
+    var num: int;
+    var den: int;
+};
+
+thm mul_bound(x, y: int):
+    -1000000000 <= x and x <= 1000000000 and -1000000000 <= y and y <= 1000000000 ->
+    -1000000000000000000 <= x * y and x * y <= 1000000000000000000 = prf {
+    fix h;
+    ring;
+};
+
+thm pos_mul_pos(x, y: int):
+    0 < x and 0 < y -> 0 < x * y = prf {
+    fix h;
+    ring;
+};
+
+fun[exp, req = denominator > 0, ens = res.num == numerator and res.den == denominator]
+rat_new(numerator: int, denominator: int): Rat = {
+    return { num = numerator, den = denominator };
+};
+
+fun[exp, ens = res.num == n and res.den == 1]
+rat_from_int(n: int): Rat = {
+    return { num = n, den = 1 };
+};
+
+fun[exp, req = r.num != -9223372036854775808, ens = res.num == 0 - r.num and res.den == r.den]
+rat_neg(r: Rat): Rat = {
+    return { num = 0 - r.num, den = r.den };
+};
+
+fun[exp] rat_add(a: Rat, b: Rat): Rat = {
+    return { num = a.num * b.den + b.num * a.den, den = a.den * b.den };
+};
+
+fun[exp] rat_sub(a: Rat, b: Rat): Rat = {
+    return { num = a.num * b.den - b.num * a.den, den = a.den * b.den };
+};
+
+fun[exp] rat_mul(a: Rat, b: Rat): Rat = {
+    return { num = a.num * b.num, den = a.den * b.den };
+};
+
+fun[exp] rat_eq(a: Rat, b: Rat): bol = {
+    return a.num * b.den == b.num * a.den;
+};
+
+fun[exp] rat_le(a: Rat, b: Rat): bol = {
+    return a.num * b.den <= b.num * a.den;
+};
+
+fun[exp, gho] rat_small(r: Rat): prp =
+    -1000000000 <= r.num and r.num <= 1000000000 and 0 < r.den and r.den <= 1000000000;
+
+thm[exp] rat_add_spec(a, b: Rat):
+    rat_small(a) and rat_small(b) ->
+    0 < rat_add(a, b).den
+    and (rat_add(a, b).num == a.num * b.den + b.num * a.den
+         and rat_add(a, b).den == a.den * b.den) = prf {
+    unf rat_small;
+    fix h;
+    hav hb1: -1000000000 <= a.num and a.num <= 1000000000 and -1000000000 <= b.den and b.den <= 1000000000;
+    lia;
+    hav hb2: -1000000000 <= b.num and b.num <= 1000000000 and -1000000000 <= a.den and a.den <= 1000000000;
+    lia;
+    hav hb3: -1000000000 <= a.den and a.den <= 1000000000 and -1000000000 <= b.den and b.den <= 1000000000;
+    lia;
+    hav hp: 0 < a.den and 0 < b.den;
+    lia;
+    hav hm1 = mul_bound(a.num, b.den, hb1);
+    hav hm2 = mul_bound(b.num, a.den, hb2);
+    hav hm3 = mul_bound(a.den, b.den, hb3);
+    hav hpos = pos_mul_pos(a.den, b.den, hp);
+    unf rat_add;
+    lia;
+};
+
+thm[exp] rat_sub_spec(a, b: Rat):
+    rat_small(a) and rat_small(b) ->
+    0 < rat_sub(a, b).den
+    and (rat_sub(a, b).num == a.num * b.den - b.num * a.den
+         and rat_sub(a, b).den == a.den * b.den) = prf {
+    unf rat_small;
+    fix h;
+    hav hb1: -1000000000 <= a.num and a.num <= 1000000000 and -1000000000 <= b.den and b.den <= 1000000000;
+    lia;
+    hav hb2: -1000000000 <= b.num and b.num <= 1000000000 and -1000000000 <= a.den and a.den <= 1000000000;
+    lia;
+    hav hb3: -1000000000 <= a.den and a.den <= 1000000000 and -1000000000 <= b.den and b.den <= 1000000000;
+    lia;
+    hav hp: 0 < a.den and 0 < b.den;
+    lia;
+    hav hm1 = mul_bound(a.num, b.den, hb1);
+    hav hm2 = mul_bound(b.num, a.den, hb2);
+    hav hm3 = mul_bound(a.den, b.den, hb3);
+    hav hpos = pos_mul_pos(a.den, b.den, hp);
+    unf rat_sub;
+    lia;
+};
+
+thm[exp] rat_mul_spec(a, b: Rat):
+    rat_small(a) and rat_small(b) ->
+    0 < rat_mul(a, b).den
+    and (rat_mul(a, b).num == a.num * b.num
+         and rat_mul(a, b).den == a.den * b.den) = prf {
+    unf rat_small;
+    fix h;
+    hav hb1: -1000000000 <= a.num and a.num <= 1000000000 and -1000000000 <= b.num and b.num <= 1000000000;
+    lia;
+    hav hb3: -1000000000 <= a.den and a.den <= 1000000000 and -1000000000 <= b.den and b.den <= 1000000000;
+    lia;
+    hav hp: 0 < a.den and 0 < b.den;
+    lia;
+    hav hm1 = mul_bound(a.num, b.num, hb1);
+    hav hm3 = mul_bound(a.den, b.den, hb3);
+    hav hpos = pos_mul_pos(a.den, b.den, hp);
+    unf rat_mul;
+    lia;
+};
+
+thm[exp] rat_eq_refl(a: Rat):
+    rat_small(a) -> rat_eq(a, a) == true = prf {
+    unf rat_small;
+    fix h;
+    hav hb: -1000000000 <= a.num and a.num <= 1000000000 and -1000000000 <= a.den and a.den <= 1000000000;
+    lia;
+    hav hm = mul_bound(a.num, a.den, hb);
+    unf rat_eq;
+    lia;
+};
+
+thm[exp] rat_eq_symm(a, b: Rat):
+    rat_small(a) and rat_small(b) ->
+    (rat_eq(a, b) <-> rat_eq(b, a)) = prf {
+    unf rat_small;
+    fix h;
+    hav hb1: -1000000000 <= a.num and a.num <= 1000000000 and -1000000000 <= b.den and b.den <= 1000000000;
+    lia;
+    hav hb2: -1000000000 <= b.num and b.num <= 1000000000 and -1000000000 <= a.den and a.den <= 1000000000;
+    lia;
+    hav hm1 = mul_bound(a.num, b.den, hb1);
+    hav hm2 = mul_bound(b.num, a.den, hb2);
+    unf rat_eq;
+    lia;
+};
+
+thm[exp] rat_le_refl(a: Rat):
+    rat_small(a) -> rat_le(a, a) == true = prf {
+    unf rat_small;
+    fix h;
+    hav hb: -1000000000 <= a.num and a.num <= 1000000000 and -1000000000 <= a.den and a.den <= 1000000000;
+    lia;
+    hav hm = mul_bound(a.num, a.den, hb);
+    unf rat_le;
+    lia;
+};
+
+thm[exp] rat_add_comm(a, b: Rat):
+    rat_small(a) and rat_small(b) ->
+    rat_add(a, b).num == rat_add(b, a).num and rat_add(a, b).den == rat_add(b, a).den = prf {
+    unf rat_small;
+    fix h;
+    hav hb1: -1000000000 <= a.num and a.num <= 1000000000 and -1000000000 <= b.den and b.den <= 1000000000;
+    lia;
+    hav hb2: -1000000000 <= b.num and b.num <= 1000000000 and -1000000000 <= a.den and a.den <= 1000000000;
+    lia;
+    hav hb3: -1000000000 <= a.den and a.den <= 1000000000 and -1000000000 <= b.den and b.den <= 1000000000;
+    lia;
+    hav hm1 = mul_bound(a.num, b.den, hb1);
+    hav hm2 = mul_bound(b.num, a.den, hb2);
+    hav hm3 = mul_bound(a.den, b.den, hb3);
+    hav hcomm: a.den * b.den == b.den * a.den;
+    ring;
+    unf rat_add;
+    lia;
+};
+
+thm[exp] rat_mul_comm(a, b: Rat):
+    rat_small(a) and rat_small(b) ->
+    rat_mul(a, b).num == rat_mul(b, a).num and rat_mul(a, b).den == rat_mul(b, a).den = prf {
+    unf rat_small;
+    fix h;
+    hav hb1: -1000000000 <= a.num and a.num <= 1000000000 and -1000000000 <= b.num and b.num <= 1000000000;
+    lia;
+    hav hb3: -1000000000 <= a.den and a.den <= 1000000000 and -1000000000 <= b.den and b.den <= 1000000000;
+    lia;
+    hav hm1 = mul_bound(a.num, b.num, hb1);
+    hav hm3 = mul_bound(a.den, b.den, hb3);
+    hav hcn: a.num * b.num == b.num * a.num;
+    ring;
+    hav hcd: a.den * b.den == b.den * a.den;
+    ring;
+    unf rat_mul;
+    lia;
+};
+
+thm[exp] rat_neg_involutive(r: Rat):
+    r.num != -9223372036854775808 and 0 < r.den ->
+    rat_neg(rat_neg(r)).num == r.num and rat_neg(rat_neg(r)).den == r.den = prf {
+    fix h;
+    unf rat_neg;
+    lia;
+};

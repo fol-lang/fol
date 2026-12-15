@@ -169,6 +169,7 @@ pub struct BuildArtifactNativeAttachmentSet {
     pub include_paths: Vec<crate::native::NativeIncludePath>,
     pub library_paths: Vec<crate::native::NativeLibraryPath>,
     pub link_inputs: Vec<crate::native::NativeLinkDirective>,
+    pub asm_sources: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -286,6 +287,7 @@ mod tests {
                 optimize: BuildOptimizeMode::ReleaseSafe,
             },
             native_attachments: BuildArtifactNativeAttachmentSet {
+                asm_sources: Vec::new(),
                 include_paths: vec![NativeIncludePath {
                     origin: NativeSearchPathOrigin::PackageRoot,
                     relative_path: "include".to_string(),

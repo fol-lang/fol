@@ -10,6 +10,7 @@ name = "fol_backend"
 path = "src/lib.rs"
 
 [dependencies]
+asma = { package = "follang-asma", version = "=0.1.0", git = "https://github.com/fol-lang/asma", rev = "d53a8e4b964c0e3b850548f68382b89d9f9a6acf" }
 fol-intrinsics = { path = "../../compiler/fol-intrinsics" }
 fol-logic = { path = "../../compiler/fol-logic" }
 fol-lower = { path = "../../compiler/fol-lower" }

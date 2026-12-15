@@ -878,6 +878,25 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
     selections: &[FrontendArtifactExecutionSelection],
     install_source_directories: bool,
 ) -> FrontendResult<FrontendCommandResult> {
+    build_selected_artifacts_inner(
+        workspace,
+        config,
+        profile,
+        selections,
+        install_source_directories,
+        false,
+    )
+    .map(|(result, _, _)| result)
+}
+
+fn build_selected_artifacts_inner(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    profile: FrontendProfile,
+    selections: &[FrontendArtifactExecutionSelection],
+    install_source_directories: bool,
+    allow_proof_only: bool,
+) -> FrontendResult<(FrontendCommandResult, crate::proof::ProofSummary, usize)> {
     let profile = effective_output_profile(profile, selections)?;
     if config.locked_fetch {
         crate::fetch_workspace_with_config(workspace, config)?;
@@ -889,6 +908,8 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
         Vec::new()
     };
     let mut result = FrontendCommandResult::new("build", "built 0 workspace package(s)");
+    let mut proofs = crate::proof::ProofSummary::default();
+    let mut proof_only_count = 0usize;
     let output_root = profile_build_root(workspace, profile);
     result.artifacts.push(FrontendArtifactSummary::new(
         FrontendArtifactKind::BuildRoot,
@@ -910,7 +931,23 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
 
     crate::progress::with_active_progress(progress.handle(), || -> FrontendResult<()> {
         for selection in selections {
-            let lowered = compile_member_workspace_targeted(workspace, config, selection)?;
+            let (lowered, summary) = compile_member_workspace_targeted_with_proofs(
+                workspace,
+                config,
+                selection,
+                allow_proof_only,
+            )?;
+            let selection_has_proofs = summary.has_proofs;
+            proofs.absorb(summary);
+            if allow_proof_only
+                && (config.proof_only
+                    || (lowered.entry_candidates().is_empty()
+                        && selection.requires_entry_point()
+                        && selection_has_proofs))
+            {
+                proof_only_count += 1;
+                continue;
+            }
             if lowered.entry_candidates().is_empty() && selection.requires_entry_point() {
                 continue;
             }
@@ -1286,7 +1323,7 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
     let timing = progress.finish();
     result = result.with_timing(timing);
 
-    if result.artifacts.is_empty() {
+    if result.artifacts.is_empty() && proof_only_count == 0 {
         return Err(FrontendError::new(
             FrontendErrorKind::InvalidInput,
             "build command did not find any runnable workspace packages",
@@ -1311,7 +1348,7 @@ pub(crate) fn build_selected_artifacts_for_profile_with_config(
         summarize_bundled_std_presence(selections),
         workspace.install_prefix.display()
     );
-    Ok(result)
+    Ok((result, proofs, proof_only_count))
 }
 
 pub fn build_workspace(workspace: &FrontendWorkspace) -> FrontendResult<FrontendCommandResult> {
@@ -1488,12 +1525,13 @@ pub(crate) fn test_selected_artifacts_with_config(
     profile: FrontendProfile,
     selections: &[FrontendArtifactExecutionSelection],
 ) -> FrontendResult<FrontendCommandResult> {
-    for selection in selections {
-        ensure_resolved_target_runs_on_host(&selection.target, "test")?;
+    if !config.proof_only {
+        for selection in selections {
+            ensure_resolved_target_runs_on_host(&selection.target, "test")?;
+        }
     }
-    let built = build_selected_artifacts_for_profile_with_config(
-        workspace, config, profile, selections, false,
-    )?;
+    let (built, proofs, proof_only_count) =
+        build_selected_artifacts_inner(workspace, config, profile, selections, false, true)?;
     let binaries = built
         .artifacts
         .iter()
@@ -1505,52 +1543,59 @@ pub(crate) fn test_selected_artifacts_with_config(
         .filter(|artifact| artifact.kind == FrontendArtifactKind::InteropEvidence)
         .cloned()
         .collect::<Vec<_>>();
-    if binaries.is_empty() {
+    let tested_count = binaries.len() + proof_only_count;
+    if tested_count == 0 {
         return Err(FrontendError::new(
             FrontendErrorKind::InvalidInput,
             "test command did not find any runnable selected artifacts",
         ));
     }
 
-    let test_progress =
-        crate::progress::BuildProgress::start(config.output.mode, binaries.len(), "tests");
-    for binary in &binaries {
-        let path = binary.path.as_ref().ok_or_else(|| {
-            FrontendError::new(
-                FrontendErrorKind::Internal,
-                "build result is missing a binary path",
-            )
-        })?;
-        test_progress.set_stage(
-            crate::progress::StageKind::Test,
-            binary.label.clone(),
-            None,
-            true,
-        );
-        let status = std::process::Command::new(path).status().map_err(|error| {
-            FrontendError::new(FrontendErrorKind::CommandFailed, error.to_string())
-        })?;
-        if !status.success() {
-            let _ = test_progress.finish();
-            return Err(crate::process::artifact_status_error("test", path, status));
+    let test_timing = if binaries.is_empty() {
+        built.timing
+    } else {
+        let test_progress =
+            crate::progress::BuildProgress::start(config.output.mode, binaries.len(), "tests");
+        for binary in &binaries {
+            let path = binary.path.as_ref().ok_or_else(|| {
+                FrontendError::new(
+                    FrontendErrorKind::Internal,
+                    "build result is missing a binary path",
+                )
+            })?;
+            test_progress.set_stage(
+                crate::progress::StageKind::Test,
+                binary.label.clone(),
+                None,
+                true,
+            );
+            let status = std::process::Command::new(path).status().map_err(|error| {
+                FrontendError::new(FrontendErrorKind::CommandFailed, error.to_string())
+            })?;
+            if !status.success() {
+                let _ = test_progress.finish();
+                return Err(crate::process::artifact_status_error("test", path, status));
+            }
         }
-    }
-    let test_timing = test_progress.finish();
+        Some(test_progress.finish())
+    };
 
     let mut result = FrontendCommandResult::new(
         "test",
         format!(
-            "tested {} workspace artifact(s) ({}, {})",
-            binaries.len(),
+            "tested {tested_count} workspace artifact(s) ({}, {}){}",
             summarize_capability_modes(
                 selections
                     .iter()
                     .map(|selection| selection.capability_model)
             ),
-            summarize_bundled_std_presence(selections)
+            summarize_bundled_std_presence(selections),
+            proofs.render()
         ),
-    )
-    .with_timing(test_timing);
+    );
+    if let Some(timing) = test_timing {
+        result = result.with_timing(timing);
+    }
     for binary in binaries {
         result.artifacts.push(FrontendArtifactSummary::new(
             FrontendArtifactKind::Binary,
@@ -1934,7 +1979,7 @@ pub(crate) fn compile_member_source_scope_with_proofs(
     target: Option<&fol_types::ResolvedTarget>,
     artifact_c_imports: Option<&[fol_package::BuildCImportAttachment]>,
 ) -> FrontendResult<(fol_lower::LoweredWorkspace, crate::proof::ProofSummary)> {
-    let (input, lowered) = front_end_member(
+    let (input, mut lowered) = front_end_member(
         workspace,
         config,
         package_root,
@@ -1951,7 +1996,8 @@ pub(crate) fn compile_member_source_scope_with_proofs(
         .and_then(|name| name.to_str())
         .unwrap_or("package");
     crate::progress::report_stage(crate::progress::StageKind::Prove, pkg_label, None, true);
-    let summary = crate::proof::run_proof_pass(workspace, config, package_root, &input, &lowered)?;
+    let summary =
+        crate::proof::run_proof_pass(workspace, config, package_root, &input, &mut lowered)?;
     Ok((lowered, summary))
 }
 
@@ -2758,10 +2804,34 @@ fn compile_member_workspace_targeted(
     config: &FrontendConfig,
     selection: &FrontendArtifactExecutionSelection,
 ) -> FrontendResult<fol_lower::LoweredWorkspace> {
+    compile_member_workspace_targeted_with_proofs(workspace, config, selection, false)
+        .map(|(lowered, _)| lowered)
+}
+
+fn compile_member_workspace_targeted_with_proofs(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    selection: &FrontendArtifactExecutionSelection,
+    allow_proof_only: bool,
+) -> FrontendResult<(fol_lower::LoweredWorkspace, crate::proof::ProofSummary)> {
     let package_root = &selection.package_root;
     let fol_model = selection.fol_model;
     let Some(root_module) = selection.root_module.as_deref() else {
-        return compile_member_workspace_for_model(workspace, config, package_root, fol_model);
+        let target = config.backend_machine_target().map_err(|error| {
+            FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
+        })?;
+        return compile_member_source_scope_with_proofs(
+            workspace,
+            config,
+            package_root,
+            package_root,
+            fol_model,
+            None,
+            false,
+            target.pointer_width(),
+            Some(&target),
+            None,
+        );
     };
     let (source_scope, canonical_root) = isolated_artifact_source_scope(
         package_root,
@@ -2777,7 +2847,7 @@ fn compile_member_workspace_targeted(
     let browser_wasm = target_artifact.is_some_and(|artifact| {
         artifact.target.execution() == fol_types::TargetExecution::BrowserWasm
     });
-    let (lowered, _) = compile_member_source_scope_with_proofs(
+    let (lowered, summary) = compile_member_source_scope_with_proofs(
         workspace,
         config,
         package_root,
@@ -2798,7 +2868,10 @@ fn compile_member_workspace_targeted(
         })
         .cloned()
         .collect::<Vec<_>>();
-    if matching_candidates.is_empty() && selection.requires_entry_point() {
+    if matching_candidates.is_empty()
+        && selection.requires_entry_point()
+        && !(allow_proof_only && summary.has_proofs)
+    {
         return Err(FrontendError::new(
             FrontendErrorKind::InvalidInput,
             format!(
@@ -2808,9 +2881,7 @@ fn compile_member_workspace_targeted(
             ),
         ));
     }
-    // A library legitimately has no entry routine, so an empty candidate set is
-    // the correct answer rather than a failure.
-    Ok(lowered.with_entry_candidates(matching_candidates))
+    Ok((lowered.with_entry_candidates(matching_candidates), summary))
 }
 
 fn entry_candidate_matches_root_module(
@@ -2998,16 +3069,19 @@ fn test_workspace_selected_with_config(
     config: &FrontendConfig,
     selected_package: Option<&str>,
 ) -> FrontendResult<FrontendCommandResult> {
-    ensure_host_runnable_target(config, "test")?;
+    if !config.proof_only {
+        ensure_host_runnable_target(config, "test")?;
+    }
     let selected_members = selected_workspace_members(workspace, selected_package)?;
     let runtime_contracts = selected_members
         .iter()
         .map(|member| package_wide_runtime_contract_for_package(&member.root, "test", config))
         .collect::<FrontendResult<Vec<_>>>()?;
     let mut result = FrontendCommandResult::new("test", "tested 0 workspace package(s)");
+    let mut proofs = crate::proof::ProofSummary::default();
     let mut tested_count = 0usize;
 
-    for member in selected_members {
+    for (member, contract) in selected_members.iter().zip(runtime_contracts.iter()) {
         let member_workspace = FrontendWorkspace {
             root: workspace.root.clone(),
             members: vec![member.clone()],
@@ -3018,13 +3092,34 @@ fn test_workspace_selected_with_config(
             git_cache_root: workspace.git_cache_root.clone(),
             install_prefix: workspace.install_prefix.clone(),
         };
+        let target = config.backend_machine_target().map_err(|error| {
+            FrontendError::new(FrontendErrorKind::InvalidInput, error.to_string())
+        })?;
+        let (lowered, summary) = compile_member_source_scope_with_proofs(
+            &member_workspace,
+            config,
+            &member.root,
+            &member.root,
+            contract.fol_model,
+            None,
+            false,
+            target.pointer_width(),
+            Some(&target),
+            None,
+        )?;
+        let member_has_proofs = summary.has_proofs;
+        proofs.absorb(summary);
+        if config.proof_only || (lowered.entry_candidates().is_empty() && member_has_proofs) {
+            tested_count += 1;
+            continue;
+        }
         let member_result = run_workspace_with_config(&member_workspace, config)?;
         result.artifacts.extend(member_result.artifacts);
         tested_count += 1;
     }
 
     result.summary = format!(
-        "tested {tested_count} workspace package(s) ({}, bundled_std={}/{})",
+        "tested {tested_count} workspace package(s) ({}, bundled_std={}/{}){}",
         summarize_capability_modes(
             runtime_contracts
                 .iter()
@@ -3034,7 +3129,8 @@ fn test_workspace_selected_with_config(
             .iter()
             .filter(|contract| contract.has_bundled_std)
             .count(),
-        runtime_contracts.len()
+        runtime_contracts.len(),
+        proofs.render()
     );
     Ok(result)
 }

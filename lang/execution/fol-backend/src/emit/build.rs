@@ -1035,6 +1035,39 @@ fn build_generated_crate_with_rustc_impl(
             )
         })?;
     }
+    let fast_linker = preferred_fast_linker_args(
+        machine_target,
+        product_kind,
+        native_link_args,
+        additional_rustc_args,
+    );
+    let mut effective_link_args = native_link_args.to_vec();
+    effective_link_args.extend(fast_linker);
+
+    if auxiliary_plan.is_none()
+        && additional_rustc_args.is_empty()
+        && matches!(
+            product_kind,
+            crate::model::BackendProductKind::Executable
+                | crate::model::BackendProductKind::TestExecutable
+        )
+        && has_asma_object_arg(&effective_link_args)
+    {
+        if let Some(cached_bin) = try_fast_asm_relink_or_cache(
+            crate_root,
+            &main_rs,
+            &runtime_rlib,
+            &binary_path,
+            machine_target,
+            profile,
+            panic_strategy,
+            strip_symbols,
+            &effective_link_args,
+        )? {
+            return Ok(cached_bin);
+        }
+    }
+
     let auxiliary_entry = built_auxiliary.as_ref().map(|auxiliary| {
         (
             auxiliary.entry_crate_name.as_str(),
@@ -1054,7 +1087,7 @@ fn build_generated_crate_with_rustc_impl(
         auxiliary_entry,
         additional_rustc_args,
         product_kind,
-        native_link_args,
+        &effective_link_args,
     )?;
     if auxiliary_plan.is_some_and(BackendAuxiliaryRustPlan::has_late_native_objects) {
         command.args(late_musl_libc_args(machine_target, product_kind)?);
@@ -1099,6 +1132,328 @@ fn build_generated_crate_with_rustc_impl(
         ));
     }
     Ok(binary_path)
+}
+
+fn has_asma_object_arg(args: &[OsString]) -> bool {
+    args.iter()
+        .any(|a| a.to_string_lossy().contains("fol_asm_"))
+}
+
+fn archive_asm_objects_into_staticlib(
+    archive_path: &Path,
+    asm_objects: &[PathBuf],
+) -> BackendResult<()> {
+    let ar_bin = std::env::var("AR")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| {
+            if program_on_path("ar") {
+                "ar".to_string()
+            } else {
+                "llvm-ar".to_string()
+            }
+        });
+    let mut cmd = Command::new(&ar_bin);
+    cmd.arg("rcs").arg(archive_path);
+    for obj in asm_objects {
+        cmd.arg(obj);
+    }
+    let output = cmd.output().map_err(|error| {
+        BackendError::new(
+            BackendErrorKind::BuildFailure,
+            format!(
+                "failed to launch '{ar_bin}' to archive asma objects into '{}': {error}",
+                archive_path.display()
+            ),
+        )
+    })?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(BackendError::new(
+            BackendErrorKind::BuildFailure,
+            format!(
+                "'{ar_bin} rcs' failed archiving asma objects into '{}': {stderr}",
+                archive_path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+fn program_on_path(name: &str) -> bool {
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| dir.join(name).is_file())
+}
+
+fn preferred_fast_linker_args(
+    machine_target: &ResolvedTarget,
+    product_kind: crate::model::BackendProductKind,
+    native_link_args: &[OsString],
+    additional_rustc_args: &[OsString],
+) -> Vec<OsString> {
+    if machine_target.object_format() != fol_types::ObjectFormat::Elf
+        || !machine_target.runs_on_host().unwrap_or(false)
+        || matches!(
+            product_kind,
+            crate::model::BackendProductKind::StaticLibrary
+                | crate::model::BackendProductKind::Object
+        )
+    {
+        return Vec::new();
+    }
+    let already_has_linker = native_link_args
+        .iter()
+        .chain(additional_rustc_args.iter())
+        .any(|a| {
+            let s = a.to_string_lossy();
+            s.contains("fuse-ld=") || s.contains("linker=")
+        });
+    if already_has_linker {
+        return Vec::new();
+    }
+    if let Ok(explicit) = std::env::var("FOL_LINKER") {
+        let trimmed = explicit.trim();
+        if trimmed.is_empty() || trimmed == "default" {
+            return Vec::new();
+        }
+        return vec![
+            OsString::from("-C"),
+            OsString::from(format!("link-arg=-fuse-ld={trimmed}")),
+        ];
+    }
+    if program_on_path("mold") {
+        return vec![
+            OsString::from("-C"),
+            OsString::from("link-arg=-fuse-ld=mold"),
+        ];
+    }
+    if program_on_path("ld.lld") {
+        return vec![
+            OsString::from("-C"),
+            OsString::from("link-arg=-fuse-ld=lld"),
+        ];
+    }
+    Vec::new()
+}
+
+fn collect_rs_files_sorted(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    paths.sort();
+    for p in paths {
+        if p.is_dir() {
+            collect_rs_files_sorted(&p, out);
+        } else if p.extension().and_then(|s| s.to_str()) == Some("rs") {
+            out.push(p);
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn try_fast_asm_relink_or_cache(
+    crate_root: &Path,
+    main_rs: &Path,
+    runtime_rlib: &Path,
+    binary_path: &Path,
+    machine_target: &ResolvedTarget,
+    profile: BackendBuildProfile,
+    panic_strategy: crate::config::BackendPanicStrategy,
+    strip_symbols: bool,
+    effective_link_args: &[OsString],
+) -> BackendResult<Option<PathBuf>> {
+    let Ok(main_src) = fs::read_to_string(main_rs) else {
+        return Ok(None);
+    };
+    if !main_src.contains("mod packages;") || !main_src.contains("\nfn main() {") {
+        return Ok(None);
+    }
+
+    let mut rs_files = Vec::new();
+    collect_rs_files_sorted(&crate_root.join("src"), &mut rs_files);
+    let mut rs_buf = Vec::new();
+    rs_buf.extend_from_slice(machine_target.rust_target_triple().as_bytes());
+    rs_buf
+        .extend_from_slice(format!("|{profile:?}|{panic_strategy:?}|{strip_symbols}|").as_bytes());
+    rs_buf.extend_from_slice(runtime_rlib.to_string_lossy().as_bytes());
+    for f in &rs_files {
+        rs_buf.extend_from_slice(b"\0FILE:");
+        rs_buf.extend_from_slice(f.to_string_lossy().as_bytes());
+        rs_buf.push(0);
+        if let Ok(bytes) = fs::read(f) {
+            rs_buf.extend_from_slice(&bytes);
+        }
+    }
+    let rs_digest = asma::content_digest_hex(&rs_buf);
+
+    let mut full_buf = rs_digest.as_bytes().to_vec();
+    for arg in effective_link_args {
+        full_buf.push(0);
+        let arg_str = arg.to_string_lossy();
+        full_buf.extend_from_slice(arg_str.as_bytes());
+        if let Some(path_str) = arg_str.strip_prefix("link-arg=") {
+            let p = Path::new(path_str);
+            if p.is_file() {
+                if let Ok(bytes) = fs::read(p) {
+                    full_buf.push(0);
+                    full_buf.extend_from_slice(&bytes);
+                }
+            }
+        }
+    }
+    let full_digest = asma::content_digest_hex(&full_buf);
+
+    let cache_root = crate_root
+        .parent()
+        .unwrap_or(crate_root)
+        .join(".fol_rlib_cache");
+    let cache_dir = cache_root.join(&rs_digest[..16]);
+    fs::create_dir_all(&cache_dir).map_err(|e| {
+        BackendError::new(
+            BackendErrorKind::BuildFailure,
+            format!(
+                "failed to create rlib cache dir '{}': {e}",
+                cache_dir.display()
+            ),
+        )
+    })?;
+    let cached_bin = cache_dir.join(format!("bin_{}", &full_digest[..16]));
+    if cached_bin.is_file() {
+        fs::copy(&cached_bin, binary_path).map_err(|e| {
+            BackendError::new(
+                BackendErrorKind::BuildFailure,
+                format!(
+                    "failed to restore cached binary '{}': {e}",
+                    binary_path.display()
+                ),
+            )
+        })?;
+        return Ok(Some(binary_path.to_path_buf()));
+    }
+    let cached_rlib = cache_dir.join("libfol_app.rlib");
+    let runtime_dir = runtime_rlib.parent().unwrap_or_else(|| Path::new("."));
+
+    if !cached_rlib.is_file() {
+        let packages_mod = crate_root.join("src").join("packages").join("mod.rs");
+        let lib_src = main_src
+            .replacen(
+                "mod packages;",
+                &format!("#[path = {:?}]\nmod packages;", packages_mod),
+                1,
+            )
+            .replacen("\nfn main() {", "\npub fn __fol_cached_main() {", 1);
+        let lib_rs = cache_dir.join("lib.rs");
+        fs::write(&lib_rs, lib_src).map_err(|e| {
+            BackendError::new(
+                BackendErrorKind::BuildFailure,
+                format!(
+                    "failed to write cached rlib root '{}': {e}",
+                    lib_rs.display()
+                ),
+            )
+        })?;
+        let mut rlib_cmd = Command::new("rustc");
+        rlib_cmd
+            .current_dir(crate_root)
+            .arg("--crate-name")
+            .arg("fol_app")
+            .arg("--edition=2021")
+            .arg("--cap-lints")
+            .arg("allow")
+            .arg("--target")
+            .arg(machine_target.rust_target_triple())
+            .arg("--crate-type")
+            .arg("rlib")
+            .arg(&lib_rs)
+            .arg("--extern")
+            .arg(format!("fol_runtime={}", runtime_rlib.display()))
+            .arg("-L")
+            .arg(format!("dependency={}", runtime_dir.display()))
+            .arg("-o")
+            .arg(&cached_rlib);
+        apply_rustc_profile_args(&mut rlib_cmd, profile, panic_strategy);
+        let out = rlib_cmd.output().map_err(|e| {
+            BackendError::new(
+                BackendErrorKind::BuildFailure,
+                format!("failed to launch rustc for cached rlib: {e}"),
+            )
+        })?;
+        if !out.status.success() {
+            return Ok(None);
+        }
+    }
+
+    let stub_rs = cache_dir.join("relink_main.rs");
+    if !stub_rs.is_file() {
+        let _ = fs::write(
+            &stub_rs,
+            "extern crate fol_app;\nfn main() { fol_app::__fol_cached_main(); }\n",
+        );
+    }
+    crate::progress::notify(crate::BackendProgressEvent::CompileAndLink {
+        product: "executable",
+        target: machine_target.rust_target_triple().to_string(),
+    });
+    let mut link_cmd = Command::new("rustc");
+    link_cmd
+        .current_dir(crate_root)
+        .arg("--crate-name")
+        .arg(rustc_crate_name_for_generated_crate(crate_root)?)
+        .arg("--edition=2021")
+        .arg("--cap-lints")
+        .arg("allow")
+        .arg("--target")
+        .arg(machine_target.rust_target_triple())
+        .arg("--crate-type")
+        .arg("bin")
+        .arg("-C")
+        .arg("opt-level=0")
+        .arg(&stub_rs)
+        .arg("--extern")
+        .arg(format!("fol_app={}", cached_rlib.display()))
+        .arg("--extern")
+        .arg(format!("fol_runtime={}", runtime_rlib.display()))
+        .arg("-L")
+        .arg(format!("dependency={}", cache_dir.display()))
+        .arg("-L")
+        .arg(format!("dependency={}", runtime_dir.display()))
+        .arg("-o")
+        .arg(binary_path);
+    if panic_strategy == crate::config::BackendPanicStrategy::Abort {
+        link_cmd.arg("-C").arg("panic=abort");
+    }
+    if strip_symbols && profile == BackendBuildProfile::Release {
+        link_cmd.arg("-C").arg("strip=symbols");
+    }
+    link_cmd.args(effective_link_args);
+    let out = link_cmd.output().map_err(|e| {
+        BackendError::new(
+            BackendErrorKind::BuildFailure,
+            format!("failed to launch rustc fast relink: {e}"),
+        )
+    })?;
+    if !out.status.success() {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        return Err(BackendError::new(
+            BackendErrorKind::BuildFailure,
+            summarize_rustc_failure(&stub_rs, &stdout, &stderr),
+        ));
+    }
+    if wait_for_emitted_path(binary_path).is_none() {
+        return Err(BackendError::new(
+            BackendErrorKind::BuildFailure,
+            format!(
+                "fast relink reported success but '{}' did not appear",
+                binary_path.display()
+            ),
+        ));
+    }
+    let _ = fs::copy(binary_path, &cached_bin);
+    Ok(Some(binary_path.to_path_buf()))
 }
 
 pub fn emit_backend_artifact(
@@ -1184,6 +1539,15 @@ pub fn emit_backend_artifact(
         .as_ref()
         .map(|plan| plan.to_rustc_args())
         .unwrap_or_default();
+    let asm_objects = super::asm_object::emit_workspace_asm_objects(session, config, &build_root)?;
+    if config.product_kind() != crate::model::BackendProductKind::StaticLibrary {
+        for asm_obj in &asm_objects {
+            native_link_args.push(OsString::from("-C"));
+            let mut arg = OsString::from("link-arg=");
+            arg.push(asm_obj.as_os_str());
+            native_link_args.push(arg);
+        }
+    }
     native_link_args.extend(sanitizer_link_args(config)?);
     let panic_strategy = select_panic_strategy(session, config);
     let strip_symbols = config.sanitizers.is_empty();
@@ -1216,6 +1580,11 @@ pub fn emit_backend_artifact(
             )?,
         },
     };
+    if config.product_kind() == crate::model::BackendProductKind::StaticLibrary
+        && !asm_objects.is_empty()
+    {
+        archive_asm_objects_into_staticlib(&built_binary, &asm_objects)?;
+    }
     let final_binary_dir = PathBuf::from(&paths.bin_root);
     let target_dir = config.machine_target.rust_target_directory_name();
     let final_binary_dir = final_binary_dir.join(target_dir);

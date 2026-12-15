@@ -39,6 +39,15 @@ pub struct Converter<'a> {
 
 type R<T> = Result<T, ConvertError>;
 
+fn is_loop_receiver_type(r: &FolType) -> bool {
+    match r {
+        FolType::QualifiedNamed { path } => path.segments.last().is_some_and(|s| {
+            s.starts_with("loop") && s.len() > 4 && s[4..].bytes().all(|b| b.is_ascii_digit())
+        }),
+        _ => false,
+    }
+}
+
 fn cerr<T>(span: Span, message: impl Into<String>) -> R<T> {
     Err(ConvertError {
         span,
@@ -106,6 +115,7 @@ impl<'a> Converter<'a> {
                 syntax_id,
                 options,
                 receiver_type,
+                standard,
                 generics,
                 name,
                 params,
@@ -138,10 +148,14 @@ impl<'a> Converter<'a> {
                 }
                 let mut ps = Vec::new();
                 if let Some(r) = receiver_type {
-                    ps.push(Param {
-                        name: Ident::new("self", nspan),
-                        ty: self.ty(r, nspan)?,
-                    });
+                    let is_contract_override = standard.is_none()
+                        && (name == "spec" || (name == "inv" && is_loop_receiver_type(r)));
+                    if !is_contract_override {
+                        ps.push(Param {
+                            name: Ident::new("self", nspan),
+                            ty: self.ty(r, nspan)?,
+                        });
+                    }
                 }
                 ps.extend(self.params(params, nspan)?);
                 Decl {

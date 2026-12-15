@@ -21,6 +21,7 @@
 //! - ownership/borrowing analysis
 //! - runtime lowering or code generation
 
+pub mod asm_import;
 pub mod c_import;
 pub mod collect;
 pub mod errors;

@@ -16,3 +16,23 @@
     (is (negSucc m) rgt ctr
       (qed (negSucc_lt_zero m))
       (app tmod_nonpos) (qed (neg_of_nat_nonpos (nat::succ m))))))
+
+(thm nonneg_of_pos () ((a big)) (-> (< 0 a) (<= 0 a))
+  (fix h) lia)
+
+(thm pos_of_one_le () ((a big)) (-> (<= 1 a) (< 0 a))
+  (fix h) lia)
+
+(thm tmod_lt_of_nonneg_pos () ((a big) (b big))
+  (-> (<= 0 a) (< 0 b) (< (tmod a b) b))
+  (cas a
+    (is (ofNat m)
+      (cas b
+        (is (ofNat n)
+          (fix _ hb)
+          (rew tmod_o nat_abs_o)
+          (hav (:= hn (< 0 n))) lia
+          (hav (:= hlt (< (% m n) n) (nat::mod_lt m n hn)))
+          lia)
+        (is (negSucc n) (fix _ hb) exf lia)))
+    (is (negSucc m) (fix ha _) exf (app (not_nonneg_negSucc m)) (qed ha))))

@@ -957,6 +957,100 @@ fn type_node_with_expectation_inner(
             }
             Ok(body_type)
         }
+        AstNode::AsmDecl {
+            syntax_id,
+            options,
+            name,
+            params,
+            return_type,
+            arms,
+            fallback,
+            external_file,
+            ..
+        } => {
+            let routine_scope = syntax_id
+                .and_then(|syntax_id| resolved.scope_for_syntax(syntax_id))
+                .ok_or_else(|| {
+                    TypecheckError::new(
+                        TypecheckErrorKind::ScopeResolutionFailed,
+                        format!("asm routine '{name}' has no scope mapping in the resolved program"),
+                    )
+                })?;
+            let mut param_names = Vec::with_capacity(params.len());
+            let mut param_types = Vec::with_capacity(params.len());
+            for param in params {
+                param_names.push(param.name.clone());
+                let mut ty = decls::lower_type(
+                    typed,
+                    resolved,
+                    routine_scope,
+                    &param.param_type,
+                )?;
+                if param.is_borrowable {
+                    ty = typed.type_table_mut().intern(CheckedType::Borrowed {
+                        inner: ty,
+                        mutable: param.is_mutable_borrow,
+                    });
+                }
+                param_types.push(ty);
+            }
+            let expected_return_type = match return_type.as_ref() {
+                None | Some(FolType::None) => None,
+                Some(ty) => Some(decls::lower_type(typed, resolved, routine_scope, ty)?),
+            };
+            let routine_origin = syntax_id.and_then(|id| origin_for(resolved, id));
+            if let Some(ext_path) = external_file {
+                crate::asm_check::verify_external_asm_file(ext_path, routine_origin.clone())?;
+            } else {
+                crate::asm_check::verify_asm_decl(
+                    typed,
+                    resolved,
+                    name,
+                    options,
+                    &param_names,
+                    &param_types,
+                    expected_return_type,
+                    arms,
+                    fallback.is_some(),
+                    routine_origin.clone(),
+                )?;
+            }
+            if let Some(fb_body) = fallback {
+                let routine_context = TypeContext {
+                    source_unit_id: context.source_unit_id,
+                    scope_id: routine_scope,
+                    routine_return_type: expected_return_type,
+                    routine_error_type: None,
+                    error_call_mode: ErrorCallMode::Propagate,
+                    processor_task_call: None,
+                    allow_mutex_handle: false,
+                    repeating_loop_scope: None,
+                    inside_deferred_block: false,
+                    inside_error_deferred_block: false,
+                    field_projection_root: false,
+                    direct_spawn_anonymous: false,
+                    direct_binding_anonymous: false,
+                };
+                let body_type = type_body(typed, resolved, routine_context, fb_body)?;
+                if expected_return_type.is_some() && !body_type.is_never(typed) {
+                    let err = TypecheckError::new(
+                        TypecheckErrorKind::InvalidInput,
+                        format!("fallback of asm routine '{name}' declares a return type but not all code paths use 'return'"),
+                    );
+                    return Err(match routine_origin {
+                        Some(o) => err.with_fallback_origin(o),
+                        None => err,
+                    });
+                }
+            }
+            if let (Some(syntax_id), Some(type_id)) = (syntax_id, expected_return_type) {
+                typed.record_node_type(*syntax_id, context.source_unit_id, type_id)?;
+            }
+            Ok(match expected_return_type {
+                Some(ty) => TypedExpr::value(ty),
+                None => TypedExpr::none(),
+            })
+        }
         AstNode::LogDecl { .. } => logic::type_log_decl(typed, resolved, context, node),
         AstNode::ThmDecl { .. } => Err(internal_error(
             "a theorem reached exec typechecking; proof declarations are erased before it",
@@ -1539,6 +1633,7 @@ fn type_node_with_expectation_inner(
             body,
             // The measure is proof-only and erased here.
             decreases: _,
+            invariants: _,
         } => controlflow::type_loop(typed, resolved, context, *syntax_id, condition, body),
         AstNode::Assignment { target, value } => {
             ensure_assignable_target(
@@ -2196,6 +2291,7 @@ fn reject_immutable_capture_mutations(
         match helpers::strip_comments(node) {
             AstNode::FunDecl { .. }
             | AstNode::ProDecl { .. }
+            | AstNode::AsmDecl { .. }
             | AstNode::LogDecl { .. }
             | AstNode::AnonymousFun { .. }
             | AstNode::AnonymousPro { .. }
@@ -2302,6 +2398,7 @@ fn node_contains_panic(node: &AstNode) -> bool {
         AstNode::FunctionCall { name, .. } if name == "panic" => true,
         AstNode::FunDecl { .. }
         | AstNode::ProDecl { .. }
+        | AstNode::AsmDecl { .. }
         | AstNode::LogDecl { .. }
         | AstNode::AnonymousFun { .. }
         | AstNode::AnonymousPro { .. }
@@ -2344,6 +2441,7 @@ fn node_contains_break(node: &AstNode) -> bool {
         AstNode::Break => true,
         AstNode::FunDecl { .. }
         | AstNode::ProDecl { .. }
+        | AstNode::AsmDecl { .. }
         | AstNode::LogDecl { .. }
         | AstNode::AnonymousFun { .. }
         | AstNode::AnonymousPro { .. }
@@ -2360,6 +2458,7 @@ fn node_contains_return(node: &AstNode) -> bool {
         AstNode::Return { .. } => true,
         AstNode::FunDecl { .. }
         | AstNode::ProDecl { .. }
+        | AstNode::AsmDecl { .. }
         | AstNode::LogDecl { .. }
         | AstNode::AnonymousFun { .. }
         | AstNode::AnonymousPro { .. }
@@ -2381,6 +2480,7 @@ fn node_contains_report(node: &AstNode) -> bool {
         AstNode::FunctionCall { name, .. } if name == "report" => true,
         AstNode::FunDecl { .. }
         | AstNode::ProDecl { .. }
+        | AstNode::AsmDecl { .. }
         | AstNode::LogDecl { .. }
         | AstNode::AnonymousFun { .. }
         | AstNode::AnonymousPro { .. }

@@ -5,7 +5,8 @@ use super::super::references::record_contract_reference;
 use super::super::references::record_named_type_reference;
 
 /// Built-in type names that exist only in ghost and proof declarations.
-pub const GHOST_BUILTIN_TYPE_NAMES: &[&str] = &["nat", "big", "prp"];
+pub const GHOST_BUILTIN_TYPE_NAMES: &[&str] =
+    &["nat", "big", "prp", "out", "nvr", "unt", "par", "lst"];
 use super::super::references::record_qualified_type_reference;
 
 pub fn resolve_type_reference(
@@ -18,7 +19,11 @@ pub fn resolve_type_reference(
     match typ {
         typ if typ.is_builtin_str() => {}
         FolType::Named { name, .. }
-            if session.ghost_depth > 0 && GHOST_BUILTIN_TYPE_NAMES.contains(&name.as_str()) => {}
+            if session.ghost_depth > 0
+                && (GHOST_BUILTIN_TYPE_NAMES.contains(&name.as_str())
+                    || name.starts_with("out[")
+                    || name.starts_with("par[")
+                    || name.starts_with("lst[")) => {}
         FolType::Named { name, .. } if name == "evt" || name.starts_with("evt[") => {
             // `evt[T]` is a deliberately non-nameable V3 internal type. Leave
             // the precise diagnostic to typecheck instead of reporting it as

@@ -729,6 +729,8 @@ fn build_commands_parse_build_option_overrides() {
                 locked: false,
                 keep_build_dir: false,
                 recheck: false,
+                deny_admit: false,
+                proof_opt: false,
                 frozen_abi: false,
             }),
         }))
@@ -999,6 +1001,8 @@ fn build_command_owns_direct_compile_flags() {
                 locked: false,
                 keep_build_dir: true,
                 recheck: false,
+                deny_admit: false,
+                proof_opt: false,
                 frozen_abi: false,
             }),
         }))
@@ -1041,6 +1045,8 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
                 locked: true,
                 keep_build_dir: false,
                 recheck: false,
+                deny_admit: false,
+                proof_opt: false,
                 frozen_abi: false,
             }),
         }))
@@ -1076,6 +1082,10 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
                 step: BuildStepArgs::default(),
                 path: None,
                 locked: true,
+                recheck: false,
+                deny_admit: false,
+                proof_only: false,
+                fuzz: None,
                 frozen_abi: false,
             }),
         }))
@@ -1094,6 +1104,7 @@ fn fetch_and_locked_workflow_flags_parse_on_commands() {
                 step: BuildStepArgs::default(),
                 locked: true,
                 recheck: false,
+                deny_admit: false,
                 frozen_abi: false,
             }),
         }))
@@ -1338,6 +1349,35 @@ fn recheck_flag_reaches_check_and_build() {
 }
 
 #[test]
+fn deny_admit_and_proof_opt_flags_parse_on_code_commands() {
+    for command in ["check", "build"] {
+        let cli = parse_clean(&["fol", "code", command, "--deny-admit"]);
+        let deny_admit = match cli.command {
+            Some(FrontendCommand::Code(CodeCommand {
+                command: CodeSubcommand::Check(c),
+                ..
+            })) => c.deny_admit,
+            Some(FrontendCommand::Code(CodeCommand {
+                command: CodeSubcommand::Build(c),
+                ..
+            })) => c.deny_admit,
+            other => panic!("unexpected parse: {other:?}"),
+        };
+        assert!(deny_admit, "`code {command} --deny-admit` sets deny_admit");
+    }
+
+    let cli = parse_clean(&["fol", "code", "build", "--proof-opt"]);
+    let proof_opt = match cli.command {
+        Some(FrontendCommand::Code(CodeCommand {
+            command: CodeSubcommand::Build(c),
+            ..
+        })) => c.proof_opt,
+        other => panic!("unexpected parse: {other:?}"),
+    };
+    assert!(proof_opt, "`code build --proof-opt` sets proof_opt");
+}
+
+#[test]
 fn proof_tool_parses_axioms_show_and_goals() {
     let parse = |args: &[&str]| match parse_clean(args).command {
         Some(FrontendCommand::Tool(ToolCommand {
@@ -1366,4 +1406,36 @@ fn proof_tool_parses_axioms_show_and_goals() {
             column: 5
         }
     );
+    assert_eq!(
+        parse(&["fol", "tool", "proof", "fuzz"]),
+        ProofSubcommand::Fuzz {
+            samples: fol_proof::fuzz::DEFAULT_FUZZ_SAMPLES,
+        }
+    );
+    assert_eq!(
+        parse(&["fol", "tool", "proof", "fuzz", "128"]),
+        ProofSubcommand::Fuzz { samples: 128 }
+    );
+
+    let cli = parse_clean(&[
+        "fol",
+        "code",
+        "test",
+        "--recheck",
+        "--deny-admit",
+        "--proof-only",
+        "--fuzz=32",
+    ]);
+    match cli.command {
+        Some(FrontendCommand::Code(CodeCommand {
+            command: CodeSubcommand::Test(t),
+            ..
+        })) => {
+            assert!(t.recheck);
+            assert!(t.deny_admit);
+            assert!(t.proof_only);
+            assert_eq!(t.fuzz, Some(32));
+        }
+        other => panic!("unexpected parse: {other:?}"),
+    }
 }

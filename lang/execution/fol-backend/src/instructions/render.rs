@@ -285,7 +285,7 @@ fn render_call_arguments(
                     Ok(format!("rt::FolMutex::from_value({value})"))
                 }
             } else {
-                render_transfer_expr_with_moves(
+                let value = render_transfer_expr_with_moves(
                     workspace,
                     type_table,
                     package_identity,
@@ -293,7 +293,45 @@ fn render_call_arguments(
                     *local_id,
                     move_hints,
                     execution,
-                )
+                )?;
+                let callee_param_ty = callee.signature.and_then(|sig_id| match type_table.get(sig_id) {
+                    Some(LoweredType::Routine(sig)) => sig.params.get(index).copied(),
+                    _ => None,
+                });
+                if matches!(
+                    callee_param_ty.and_then(|t| type_table.get(t)),
+                    Some(LoweredType::Pointer { raw: true, .. })
+                ) {
+                    let actual_ty = caller
+                        .locals
+                        .get(*local_id)
+                        .and_then(|l| l.type_id)
+                        .and_then(|t| type_table.get(t));
+                    return match actual_ty {
+                        Some(LoweredType::Borrowed { inner, mutable }) => match type_table.get(*inner) {
+                            Some(LoweredType::Vector { .. }) => Ok(if *mutable {
+                                format!("({value}).as_mut_slice().as_mut_ptr() as *mut core::ffi::c_void")
+                            } else {
+                                format!("({value}).as_slice().as_ptr() as *mut core::ffi::c_void")
+                            }),
+                            Some(LoweredType::Array { .. }) => Ok(if *mutable {
+                                format!("({value}).as_mut_ptr() as *mut core::ffi::c_void")
+                            } else {
+                                format!("({value}).as_ptr() as *mut core::ffi::c_void")
+                            }),
+                            _ => Ok(if *mutable {
+                                format!("(({value}) as *mut _) as *mut core::ffi::c_void")
+                            } else {
+                                format!("(({value}) as *const _) as *mut core::ffi::c_void")
+                            }),
+                        },
+                        Some(LoweredType::Builtin(fol_lower::LoweredBuiltinType::Int(_))) => {
+                            Ok(format!("({value} as usize) as *mut core::ffi::c_void"))
+                        }
+                        _ => Ok(value),
+                    };
+                }
+                Ok(value)
             }
         })
         .collect::<BackendResult<Vec<_>>>()
@@ -3309,7 +3347,19 @@ pub(crate) fn render_core_instruction_for_execution_with_moves(
                     )?,
                 )
             };
+            let safe_int_arith = routine.proven_safe_instrs.contains(&instruction.id)
+                && !rhs_is_str_concat
+                && !operand_is_float(type_table, routine, left_id);
             let expression = match op {
+                LoweredBinaryOp::Add if safe_int_arith => {
+                    format!("({left}).wrapping_add({right})")
+                }
+                LoweredBinaryOp::Sub if safe_int_arith => {
+                    format!("({left}).wrapping_sub({right})")
+                }
+                LoweredBinaryOp::Mul if safe_int_arith => {
+                    format!("({left}).wrapping_mul({right})")
+                }
                 LoweredBinaryOp::Add => format!("{left} + {right}"),
                 LoweredBinaryOp::Sub => format!("{left} - {right}"),
                 LoweredBinaryOp::Mul => format!("{left} * {right}"),

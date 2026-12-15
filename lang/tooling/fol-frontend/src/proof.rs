@@ -16,12 +16,16 @@ pub struct ProofSummary {
     pub theorems: usize,
     pub cached: usize,
     pub axioms: Vec<String>,
+    pub has_proofs: bool,
+    pub fuzz_samples: usize,
 }
 
 impl ProofSummary {
     pub fn absorb(&mut self, other: ProofSummary) {
         self.theorems += other.theorems;
         self.cached += other.cached;
+        self.has_proofs |= other.has_proofs;
+        self.fuzz_samples += other.fuzz_samples;
         for a in other.axioms {
             if !self.axioms.contains(&a) {
                 self.axioms.push(a);
@@ -29,14 +33,20 @@ impl ProofSummary {
         }
     }
 
-    /// The summary suffix: theorem counts, then one line per axiom use.
+    /// The summary suffix: theorem counts, optional fuzz count, then one line per axiom use.
     pub fn render(&self) -> String {
-        if self.theorems == 0 && self.axioms.is_empty() {
+        if self.theorems == 0 && self.axioms.is_empty() && self.fuzz_samples == 0 {
             return String::new();
         }
-        let mut out = format!("; {} theorem(s) proved", self.theorems);
-        if self.cached > 0 {
-            out.push_str(&format!(" ({} from the verdict cache)", self.cached));
+        let mut out = String::new();
+        if self.theorems > 0 || !self.axioms.is_empty() {
+            out.push_str(&format!("; {} theorem(s) proved", self.theorems));
+            if self.cached > 0 {
+                out.push_str(&format!(" ({} from the verdict cache)", self.cached));
+            }
+        }
+        if self.fuzz_samples > 0 {
+            out.push_str(&format!("; fuzz checked {} sample(s)", self.fuzz_samples));
         }
         for a in &self.axioms {
             out.push_str(&format!("\naxiom: {a}"));
@@ -77,6 +87,7 @@ fn options(
         cache_path: Some(cache_path_for(workspace, root, pointer_width)),
         recheck: config.proof_recheck,
         pointer_width: Some(pointer_width),
+        deny_admit: config.proof_deny_admit,
     }
 }
 
@@ -86,10 +97,23 @@ pub fn run_proof_pass(
     config: &FrontendConfig,
     package_root: &Path,
     input: &ProofInput,
-    lowered: &fol_lower::LoweredWorkspace,
+    lowered: &mut fol_lower::LoweredWorkspace,
 ) -> FrontendResult<ProofSummary> {
     if input.is_empty() {
         return Ok(ProofSummary::default());
+    }
+    let mut fuzz_samples = 0usize;
+    if let Some(samples) = config.proof_fuzz_samples {
+        let report = fol_proof::fuzz::fuzz_workspace(input, lowered, samples);
+        if !report.is_ok() {
+            let diags = report
+                .failures
+                .iter()
+                .map(|f| f.to_diagnostic(input))
+                .collect();
+            return Err(FrontendError::from_errors(diags));
+        }
+        fuzz_samples = report.samples_tested;
     }
     let outcome = fol_proof::front::check(
         input,
@@ -99,7 +123,13 @@ pub fn run_proof_pass(
     if !outcome.is_ok() {
         return Err(FrontendError::from_errors(outcome.diagnostics));
     }
-    Ok(summary_of(&outcome))
+    if config.proof_opt {
+        lowered.mark_proven_safe_routines(&outcome.verified_total_routines);
+    }
+    let mut summary = summary_of(&outcome);
+    summary.has_proofs = true;
+    summary.fuzz_samples = fuzz_samples;
+    Ok(summary)
 }
 
 fn summary_of(outcome: &ProofOutcome) -> ProofSummary {
@@ -113,6 +143,8 @@ fn summary_of(outcome: &ProofOutcome) -> ProofSummary {
             .filter(|v| v.cached && !v.assumed)
             .count(),
         axioms: outcome.axiom_lines(),
+        has_proofs: !outcome.verdicts.is_empty(),
+        fuzz_samples: 0,
     }
 }
 
@@ -164,7 +196,50 @@ pub fn proof_tool_command(
         ProofSubcommand::Goals { file, line, column } => {
             goals(workspace, config, file, *line, *column)
         }
+        ProofSubcommand::Fuzz { samples } => fuzz(workspace, config, *samples),
     }
+}
+
+fn fuzz(
+    workspace: &FrontendWorkspace,
+    config: &FrontendConfig,
+    samples: usize,
+) -> FrontendResult<FrontendCommandResult> {
+    let mut targets = 0usize;
+    let mut tested = 0usize;
+    for member in &workspace.members {
+        let (fol_model, scopes) =
+            crate::compile::member_check_scopes(Some(workspace), &member.root, config)?;
+        for scope in scopes {
+            let (input, lowered) = crate::compile::front_end_member(
+                workspace,
+                config,
+                &member.root,
+                &scope.root,
+                fol_model,
+                scope.board,
+                scope.browser_wasm,
+                scope.pointer_width,
+                Some(&scope.target),
+                Some(&scope.c_imports),
+            )?;
+            let report = fol_proof::fuzz::fuzz_workspace(&input, &lowered, samples);
+            if !report.is_ok() {
+                let diags = report
+                    .failures
+                    .iter()
+                    .map(|f| f.to_diagnostic(&input))
+                    .collect();
+                return Err(FrontendError::from_errors(diags));
+            }
+            targets += report.targets_checked;
+            tested += report.samples_tested;
+        }
+    }
+    Ok(FrontendCommandResult::new(
+        "proof fuzz",
+        format!("fuzz checked {tested} sample(s) across {targets} target(s)"),
+    ))
 }
 
 fn axioms(
@@ -175,6 +250,17 @@ fn axioms(
     let mut lines = Vec::new();
     let mut found = 0;
     for (_, outcome) in outcomes(workspace, config, false)? {
+        for c in &outcome.trusted_asm_contracts {
+            if names(&c.routine, query) {
+                found += 1;
+                lines.push(format!(
+                    "{}: trusted asm contract ({} req, {} ens)",
+                    c.routine,
+                    c.requires.len(),
+                    c.ensures.len()
+                ));
+            }
+        }
         let Some(session) = &outcome.session else {
             continue;
         };

@@ -16,6 +16,7 @@ pub fn insert_local_named_symbol(
     let name = match semantic_node(node) {
         AstNode::FunDecl { name, .. }
         | AstNode::ProDecl { name, .. }
+        | AstNode::AsmDecl { name, .. }
         | AstNode::LogDecl { name, .. } => name.as_str(),
         _ => {
             return Err(ResolverError::new(

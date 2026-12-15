@@ -108,6 +108,10 @@ pub struct BuildCommand {
     pub keep_build_dir: bool,
     /// `--recheck`: ignore cached proof verdicts.
     pub recheck: bool,
+    /// `--deny-admit`: fail if any accepted theorem depends on `Proof.admit`.
+    pub deny_admit: bool,
+    /// `--proof-opt`: elide checked arithmetic overflow guards in axiom-free proven-total routines.
+    pub proof_opt: bool,
     /// `--frozen-abi`: fail if `.fol/abi/` is missing or stale.
     pub frozen_abi: bool,
 }
@@ -134,6 +138,14 @@ pub struct TestCommand {
     pub step: BuildStepArgs,
     pub path: Option<String>,
     pub locked: bool,
+    /// `--recheck`: ignore cached proof verdicts.
+    pub recheck: bool,
+    /// `--deny-admit`: fail if any accepted theorem depends on `Proof.admit`.
+    pub deny_admit: bool,
+    /// `--proof-only`: verify proofs across test targets without running binaries.
+    pub proof_only: bool,
+    /// `--fuzz [N]`: fuzz contracts and executable theorems with `N` samples.
+    pub fuzz: Option<usize>,
     pub frozen_abi: bool,
 }
 
@@ -148,6 +160,8 @@ pub struct CheckCommand {
     pub locked: bool,
     /// `--recheck`: ignore cached proof verdicts.
     pub recheck: bool,
+    /// `--deny-admit`: fail if any accepted theorem depends on `Proof.admit`.
+    pub deny_admit: bool,
     /// `--frozen-abi`: fail if `.fol/abi/` is missing or stale.
     pub frozen_abi: bool,
 }
@@ -283,6 +297,36 @@ pub enum ToolSubcommand {
     Bind(Box<BindCommand>),
     Abi(AbiCommand),
     Proof(ProofCommand),
+    Asm(AsmToolCommand),
+}
+
+/// `fol tool asm disasm|inspect|check|asm`: multi-ISA read/write assembly tooling backed by `asma`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsmToolCommand {
+    pub output: FrontendOutputArgs,
+    pub command: AsmToolSubcommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AsmToolSubcommand {
+    Disasm {
+        path: String,
+        symbol: Option<String>,
+        arch: Option<String>,
+        annotated: bool,
+    },
+    Inspect {
+        path: String,
+        symbol: Option<String>,
+    },
+    Check {
+        path: String,
+    },
+    Assemble {
+        path: String,
+        output_path: String,
+        target: Option<String>,
+    },
 }
 
 /// `fol tool proof axioms|show|goals`: queries over the checked proofs of the
@@ -305,6 +349,8 @@ pub enum ProofSubcommand {
         line: usize,
         column: usize,
     },
+    /// Fuzz contracts and executable theorems in the workspace.
+    Fuzz { samples: usize },
 }
 
 /// `fol tool bind c` and any future language lane.

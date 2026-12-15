@@ -201,6 +201,10 @@ pub enum BuildEvaluationOperationKind {
         artifact: String,
         module_name: String,
     },
+    ArtifactAddAsm {
+        artifact: String,
+        relative_path: String,
+    },
     ArtifactAddGenerated {
         artifact: String,
         generated_name: String,

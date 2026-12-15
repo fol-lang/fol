@@ -15,6 +15,7 @@ pub enum Value {
     Str(String),
     Unit,
     Record(Vec<Value>),
+    Entry(String, Option<Box<Value>>),
     List(Vec<Value>),
     Opt(Option<Box<Value>>),
 }
@@ -31,6 +32,8 @@ impl std::fmt::Display for Value {
                 let parts: Vec<String> = vs.iter().map(|v| v.to_string()).collect();
                 write!(f, "{{{}}}", parts.join(", "))
             }
+            Value::Entry(v, None) => write!(f, "{v}"),
+            Value::Entry(v, Some(p)) => write!(f, "{v}({p})"),
             Value::Opt(None) => write!(f, "nil"),
             Value::Opt(Some(v)) => write!(f, "{v}"),
         }
@@ -90,7 +93,7 @@ impl Engine {
         }
     }
 
-    fn eval_nat_value(&mut self, e: ExprId) -> Result<u128, String> {
+    pub(crate) fn eval_nat_value(&mut self, e: ExprId) -> Result<u128, String> {
         let w = self.whnf(e).map_err(|f| f.text())?;
         match self.k.store.kind(w) {
             ExprKind::NatLit(n) => self
@@ -111,7 +114,7 @@ impl Engine {
         }
     }
 
-    fn int_value(&mut self, e: ExprId) -> Result<i128, String> {
+    pub(crate) fn int_value(&mut self, e: ExprId) -> Result<i128, String> {
         let w = self.whnf(e).map_err(|f| f.text())?;
         let (f, args) = self.k.store.app_args(w);
         if self.k.store.is_const_named(f, self.n.int_of_nat) && args.len() == 1 {
@@ -187,10 +190,23 @@ impl Engine {
         }
         if let Some(c) = self.k.store.const_name(f) {
             if let Some(info) = self.find(c).and_then(|i| i.as_constructor()) {
+                let is_struct = matches!(
+                    self.globals.info.get(&info.induct),
+                    Some(crate::engine::GlobalKind::Type {
+                        structure: true,
+                        ..
+                    })
+                );
                 let np = info.num_params as usize;
                 let mut vs = Vec::new();
                 for &a in &args[np.min(args.len())..] {
                     vs.push(self.read_value(a)?);
+                }
+                if !is_struct {
+                    let full = self.k.store.render_name(c);
+                    let variant = full.rsplit('.').next().unwrap_or(&full).to_string();
+                    let payload = vs.into_iter().next().map(Box::new);
+                    return Ok(Value::Entry(variant, payload));
                 }
                 return Ok(Value::Record(vs));
             }
@@ -247,6 +263,29 @@ impl Engine {
                     Some(k) if self.n.width(k).is_some() => self
                         .width_literal(k, *i < 0, i.unsigned_abs())
                         .ok_or_else(|| format!("{i} does not fit `{}`", self.show(w))),
+                    Some(k) if k == self.n.int => {
+                        if *i >= 0 {
+                            let nat = Nat::parse_decimal(&(*i as u128).to_string())
+                                .unwrap_or_else(Nat::zero);
+                            let n = self.k.store.mk_nat_lit(nat);
+                            let of_nat = self.cnst(self.n.int_of_nat, &[]);
+                            Ok(self.app(of_nat, &[n]))
+                        } else {
+                            let nat = Nat::parse_decimal(&((-1 - *i) as u128).to_string())
+                                .unwrap_or_else(Nat::zero);
+                            let n = self.k.store.mk_nat_lit(nat);
+                            let neg_succ = self.cnst(self.n.int_neg_succ, &[]);
+                            Ok(self.app(neg_succ, &[n]))
+                        }
+                    }
+                    Some(k) if k == self.n.nat => {
+                        if *i < 0 {
+                            return Err(format!("{i} does not fit `Nat`"));
+                        }
+                        let nat =
+                            Nat::parse_decimal(&(*i as u128).to_string()).unwrap_or_else(Nat::zero);
+                        Ok(self.k.store.mk_nat_lit(nat))
+                    }
                     _ => self.value_term(v),
                 };
             }
@@ -304,7 +343,7 @@ impl Engine {
         r
     }
 
-    fn read_outcome(&mut self, call: ExprId) -> Result<Outcome, String> {
+    pub(crate) fn read_outcome(&mut self, call: ExprId) -> Result<Outcome, String> {
         let w = self.whnf(call).map_err(|f| f.text())?;
         let (f, args) = self.k.store.app_args(w);
         if self.name_is(f, "out.ret") && args.len() == 3 {

@@ -127,6 +127,7 @@ pub fn dispatch_cli(
                 let workspace = crate::load_frontend_workspace(&discovered, config)?;
                 crate::proof::proof_tool_command(command, &workspace, config)
             }
+            ToolSubcommand::Asm(command) => crate::asm_tool::run_asm_tool(command, config),
             ToolSubcommand::Clean(_) => {
                 let discovered = discovered_root_for_command(cmd, &config.working_directory)?;
                 let workspace = crate::load_frontend_workspace(&discovered, config)?;
@@ -312,7 +313,8 @@ pub fn dispatch_workspace_command(
             | ToolSubcommand::Tree(_)
             | ToolSubcommand::Bind(_)
             | ToolSubcommand::Abi(_)
-            | ToolSubcommand::Proof(_) => Err(FrontendError::new(
+            | ToolSubcommand::Proof(_)
+            | ToolSubcommand::Asm(_) => Err(FrontendError::new(
                 FrontendErrorKind::Internal,
                 "unexpected editor command reached workspace dispatcher",
             )),

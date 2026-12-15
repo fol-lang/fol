@@ -716,6 +716,21 @@ pub fn evaluate_build_plan(
                 };
                 api.artifact_import(artifact_id, module_id);
             }
+            BuildEvaluationOperationKind::ArtifactAddAsm {
+                artifact,
+                relative_path,
+            } => {
+                let artifact_id = artifact_names
+                    .get(artifact)
+                    .map(|h: &crate::api::BuildArtifactHandle| h.artifact_id)
+                    .ok_or_else(|| {
+                        BuildEvaluationError::new(
+                            crate::eval::BuildEvaluationErrorKind::InvalidInput,
+                            format!("unknown artifact '{artifact}' in artifact.add_asm"),
+                        )
+                    })?;
+                api.artifact_add_asm(artifact_id, relative_path.clone());
+            }
             BuildEvaluationOperationKind::ArtifactAddGenerated {
                 artifact,
                 generated_name,

@@ -554,3 +554,689 @@ fn reflection_agrees_with_the_compiled_binary() {
     assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
     assert!(rpts > 0 && brks > 0, "the inputs cover reports and breaks");
 }
+
+#[derive(Clone, Copy, Debug)]
+enum M2Shape {
+    Int,
+    Bool,
+    Chr,
+    Str,
+    List,
+    Pair,
+    OptPair,
+    Quad,
+    OptQuad,
+}
+
+struct M2Call {
+    sel: i32,
+    path: &'static str,
+    shape: M2Shape,
+    ints: [i128; 8],
+    s1: String,
+    s2: String,
+    vals: Vec<Value>,
+}
+
+fn parse_m2(shape: M2Shape, raw_stdout: &str) -> Result<Value, String> {
+    let s = raw_stdout
+        .strip_suffix('\n')
+        .unwrap_or(raw_stdout)
+        .strip_suffix('\r')
+        .unwrap_or_else(|| raw_stdout.strip_suffix('\n').unwrap_or(raw_stdout));
+    let bad = || format!("unreadable {shape:?} output {raw_stdout:?}");
+    let int = |l: &str| l.trim().parse::<i128>().map(Value::Int).map_err(|_| bad());
+    match shape {
+        M2Shape::Int => int(s),
+        M2Shape::Bool => match s.trim() {
+            "true" => Ok(Value::Bool(true)),
+            "false" => Ok(Value::Bool(false)),
+            _ => Err(bad()),
+        },
+        M2Shape::Chr => {
+            let mut cs = s.chars();
+            match (cs.next(), cs.next()) {
+                (Some(c), None) => Ok(Value::Chr(c)),
+                _ => Err(bad()),
+            }
+        }
+        M2Shape::Str => Ok(Value::Str(s.to_string())),
+        M2Shape::List => {
+            let mut lines = s.lines();
+            let n: usize = lines
+                .next()
+                .and_then(|l| l.trim().parse().ok())
+                .ok_or_else(bad)?;
+            let items = lines.map(int).collect::<Result<Vec<_>, _>>()?;
+            if items.len() != n {
+                return Err(bad());
+            }
+            Ok(Value::List(items))
+        }
+        M2Shape::Pair => {
+            let items = s.lines().map(int).collect::<Result<Vec<_>, _>>()?;
+            if items.len() != 2 {
+                return Err(bad());
+            }
+            Ok(Value::Record(items))
+        }
+        M2Shape::OptPair => {
+            if s.trim() == "nil" {
+                Ok(Value::Opt(None))
+            } else {
+                let items = s.lines().map(int).collect::<Result<Vec<_>, _>>()?;
+                if items.len() != 2 {
+                    return Err(bad());
+                }
+                Ok(Value::Opt(Some(Box::new(Value::Record(items)))))
+            }
+        }
+        M2Shape::Quad => {
+            let items = s.lines().map(int).collect::<Result<Vec<_>, _>>()?;
+            if items.len() != 4 {
+                return Err(bad());
+            }
+            Ok(Value::Record(items))
+        }
+        M2Shape::OptQuad => {
+            if s.trim() == "nil" {
+                Ok(Value::Opt(None))
+            } else {
+                let items = s.lines().map(int).collect::<Result<Vec<_>, _>>()?;
+                if items.len() != 4 {
+                    return Err(bad());
+                }
+                Ok(Value::Opt(Some(Box::new(Value::Record(items)))))
+            }
+        }
+    }
+}
+
+fn run_m2(binary: &Path, c: &M2Call) -> Result<Outcome, String> {
+    let mut cmd = Command::new(binary);
+    cmd.arg(c.sel.to_string());
+    for v in c.ints {
+        cmd.arg(v.to_string());
+    }
+    cmd.arg(&c.s1);
+    cmd.arg(&c.s2);
+    let out = cmd.output().map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    match out.status.code() {
+        Some(101) | None if stderr.contains("panicked") || stderr.contains("fault") => {
+            Ok(Outcome::Brk)
+        }
+        Some(0) => parse_m2(c.shape, &stdout).map(Outcome::Ret),
+        code => Err(format!("exit {code:?}, stderr {stderr}")),
+    }
+}
+
+fn m2_cases() -> Vec<M2Call> {
+    let mut rng = Rng(0x5eed_f01d_0002_beef);
+    let mut out = Vec::new();
+    let mut push = |sel: i32,
+                    path: &'static str,
+                    shape: M2Shape,
+                    ints: [i128; 8],
+                    s1: &str,
+                    s2: &str,
+                    vals: Vec<Value>| {
+        out.push(M2Call {
+            sel,
+            path,
+            shape,
+            ints,
+            s1: s1.to_string(),
+            s2: s2.to_string(),
+            vals,
+        });
+    };
+
+    let utf8_samples = ["", "hello", "café", "日本語", "🦀🚀", "aé日🦀z"];
+    let needles = ["", "h", "lo", "é", "本", "🦀", "🚀", "z", "nope"];
+
+    // 1. UTF-8 string intrinsics
+    for &s in &utf8_samples {
+        for idx in [-2, -1, 0, 1, 2, 3, 4, 5, 8, 20] {
+            push(
+                0,
+                "diff_m2::s_byte",
+                M2Shape::Int,
+                [idx, 0, 0, 0, 0, 0, 0, 0],
+                s,
+                "",
+                vec![Value::Str(s.to_string()), Value::Int(idx)],
+            );
+        }
+        for start in [-1, 0, 1, 2, 3, 4, 5, 7, 15] {
+            for count in [-1, 0, 1, 2, 3, 4, 8, 20] {
+                push(
+                    2,
+                    "diff_m2::s_sub",
+                    M2Shape::Str,
+                    [start, count, 0, 0, 0, 0, 0, 0],
+                    s,
+                    "",
+                    vec![
+                        Value::Str(s.to_string()),
+                        Value::Int(start),
+                        Value::Int(count),
+                    ],
+                );
+            }
+        }
+        for &n in &needles {
+            push(
+                3,
+                "diff_m2::s_find",
+                M2Shape::Int,
+                [0; 8],
+                s,
+                n,
+                vec![Value::Str(s.to_string()), Value::Str(n.to_string())],
+            );
+            for start in [-1, 0, 1, 2, 3, 4, 6, 12] {
+                push(
+                    4,
+                    "diff_m2::s_find_from",
+                    M2Shape::Int,
+                    [start, 0, 0, 0, 0, 0, 0, 0],
+                    s,
+                    n,
+                    vec![
+                        Value::Str(s.to_string()),
+                        Value::Str(n.to_string()),
+                        Value::Int(start),
+                    ],
+                );
+            }
+        }
+    }
+    for b in [-1, 0, 32, 65, 97, 127, 128, 255, 256] {
+        push(
+            1,
+            "diff_m2::s_from_byte",
+            M2Shape::Str,
+            [b, 0, 0, 0, 0, 0, 0, 0],
+            "",
+            "",
+            vec![Value::Int(b)],
+        );
+    }
+    for &a in &utf8_samples {
+        for &b in &utf8_samples {
+            push(
+                5,
+                "diff_m2::s_concat_len",
+                M2Shape::Int,
+                [0; 8],
+                a,
+                b,
+                vec![Value::Str(a.to_string()), Value::Str(b.to_string())],
+            );
+            push(
+                6,
+                "diff_m2::s_concat",
+                M2Shape::Str,
+                [0; 8],
+                a,
+                b,
+                vec![Value::Str(a.to_string()), Value::Str(b.to_string())],
+            );
+        }
+    }
+
+    // 2. Generic T: ord routines
+    for &a in SMALL_EDGES {
+        for &b in SMALL_EDGES {
+            push(
+                10,
+                "diff_m2::ord_min_int",
+                M2Shape::Int,
+                [a, b, 0, 0, 0, 0, 0, 0],
+                "",
+                "",
+                vec![Value::Int(a), Value::Int(b)],
+            );
+        }
+    }
+    for a in [0, 1, 127, 128, 255] {
+        for b in [0, 1, 127, 128, 255] {
+            push(
+                11,
+                "diff_m2::ord_max_u8",
+                M2Shape::Int,
+                [a, b, 0, 0, 0, 0, 0, 0],
+                "",
+                "",
+                vec![Value::Int(a), Value::Int(b)],
+            );
+        }
+    }
+    for &a in &utf8_samples {
+        for &b in &utf8_samples {
+            push(
+                12,
+                "diff_m2::ord_min_str",
+                M2Shape::Str,
+                [0; 8],
+                a,
+                b,
+                vec![Value::Str(a.to_string()), Value::Str(b.to_string())],
+            );
+        }
+    }
+    let chrs = [32i128, 48, 65, 97, 233, 0x65e5, 0x1_f980];
+    for &a in &chrs {
+        for &b in &chrs {
+            let ca = char::from_u32(a as u32).unwrap();
+            let cb = char::from_u32(b as u32).unwrap();
+            push(
+                13,
+                "diff_m2::ord_max_chr",
+                M2Shape::Chr,
+                [a, b, 0, 0, 0, 0, 0, 0],
+                "",
+                "",
+                vec![Value::Chr(ca), Value::Chr(cb)],
+            );
+        }
+    }
+    let vec_triples = [
+        [1, 2, 3],
+        [3, 2, 1],
+        [1, 1, 2],
+        [-5, 0, 5],
+        [0, -1, 0],
+        [MIN, 0, MAX],
+    ];
+    for [a, b, c] in vec_triples {
+        let xs = Value::List(vec![Value::Int(a), Value::Int(b), Value::Int(c)]);
+        push(
+            14,
+            "diff_m2::ord_is_sorted_int",
+            M2Shape::Bool,
+            [a, b, c, 0, 0, 0, 0, 0],
+            "",
+            "",
+            vec![xs.clone()],
+        );
+    }
+    for [a, b, c] in [[1, 3, 5], [-10, 0, 10], [2, 2, 2]] {
+        let xs = Value::List(vec![Value::Int(a), Value::Int(b), Value::Int(c)]);
+        for target in [a - 1, a, b, c, c + 1] {
+            push(
+                15,
+                "diff_m2::ord_bsearch_int",
+                M2Shape::Int,
+                [a, b, c, target, 0, 0, 0, 0],
+                "",
+                "",
+                vec![xs.clone(), Value::Int(target)],
+            );
+        }
+    }
+
+    // 3. Pure CallIndirect HOFs
+    for &a in &[MIN, -5, 0, 1, 41, MAX - 1, MAX] {
+        push(
+            20,
+            "diff_m2::hof_twice_inc",
+            M2Shape::Int,
+            [a, 0, 0, 0, 0, 0, 0, 0],
+            "",
+            "",
+            vec![Value::Int(a)],
+        );
+    }
+    let hof_vecs = [
+        [-2, 0, 3],
+        [1, 2, 3],
+        [-5, -1, 0],
+        [0, MAX - 1, 5],
+        [10, MAX, 1],
+    ];
+    for [a, b, c] in hof_vecs {
+        let xs = Value::List(vec![Value::Int(a), Value::Int(b), Value::Int(c)]);
+        push(
+            21,
+            "diff_m2::hof_map_inc",
+            M2Shape::List,
+            [a, b, c, 0, 0, 0, 0, 0],
+            "",
+            "",
+            vec![xs.clone()],
+        );
+        push(
+            22,
+            "diff_m2::hof_filter_pos",
+            M2Shape::List,
+            [a, b, c, 0, 0, 0, 0, 0],
+            "",
+            "",
+            vec![xs.clone()],
+        );
+        push(
+            23,
+            "diff_m2::hof_count_pos",
+            M2Shape::Int,
+            [a, b, c, 0, 0, 0, 0, 0],
+            "",
+            "",
+            vec![xs.clone()],
+        );
+        for init in [0, -10, 100, MAX] {
+            push(
+                24,
+                "diff_m2::hof_fold_sum",
+                M2Shape::Int,
+                [a, b, c, init, 0, 0, 0, 0],
+                "",
+                "",
+                vec![xs.clone(), Value::Int(init)],
+            );
+        }
+    }
+
+    // 4. std::math::bits
+    for a in [-4, -1, 0, 1, 2, 3, 4, 7, 8, 16, 17, 1024, 1 << 30, MAX] {
+        push(
+            30,
+            "std::math::is_pow2",
+            M2Shape::Bool,
+            [a, 0, 0, 0, 0, 0, 0, 0],
+            "",
+            "",
+            vec![Value::Int(a)],
+        );
+    }
+    for a in [-8, 0, 1, 7, 8, 9, 15, 16, 100, MAX - 7, MAX] {
+        for b in [-4, 0, 1, 4, 8, 16] {
+            push(
+                31,
+                "std::math::align_down",
+                M2Shape::Int,
+                [a, b, 0, 0, 0, 0, 0, 0],
+                "",
+                "",
+                vec![Value::Int(a), Value::Int(b)],
+            );
+            push(
+                32,
+                "std::math::align_up",
+                M2Shape::Int,
+                [a, b, 0, 0, 0, 0, 0, 0],
+                "",
+                "",
+                vec![Value::Int(a), Value::Int(b)],
+            );
+            push(
+                33,
+                "std::math::div_ceil",
+                M2Shape::Int,
+                [a, b, 0, 0, 0, 0, 0, 0],
+                "",
+                "",
+                vec![Value::Int(a), Value::Int(b)],
+            );
+        }
+    }
+    for a in [1, 2, 3, 4, 7, 8, 9, 15, 16, 100, 1024, 65535, 65536] {
+        push(
+            34,
+            "std::math::ilog2",
+            M2Shape::Int,
+            [a, 0, 0, 0, 0, 0, 0, 0],
+            "",
+            "",
+            vec![Value::Int(a)],
+        );
+        push(
+            35,
+            "std::math::next_pow2",
+            M2Shape::Int,
+            [a, 0, 0, 0, 0, 0, 0, 0],
+            "",
+            "",
+            vec![Value::Int(a)],
+        );
+    }
+    for a in [0, 1, 2, 3, 4, 8, 9, 15, 16, 99, 100, 101, 10000, 1_000_000] {
+        push(
+            36,
+            "std::math::isqrt",
+            M2Shape::Int,
+            [a, 0, 0, 0, 0, 0, 0, 0],
+            "",
+            "",
+            vec![Value::Int(a)],
+        );
+    }
+
+    // 5. std::math::rat
+    let rats = [(0, 1), (1, 2), (-3, 4), (5, 6), (2, 4), (MAX / 2, 3)];
+    for &(n1, d1) in &rats {
+        for &(n2, d2) in &rats {
+            let ra = Value::Record(vec![Value::Int(n1), Value::Int(d1)]);
+            let rb = Value::Record(vec![Value::Int(n2), Value::Int(d2)]);
+            for (sel, path, shape) in [
+                (40, "diff_m2::m_rat_add", M2Shape::Pair),
+                (41, "diff_m2::m_rat_sub", M2Shape::Pair),
+                (42, "diff_m2::m_rat_mul", M2Shape::Pair),
+                (43, "diff_m2::m_rat_eq", M2Shape::Bool),
+                (44, "diff_m2::m_rat_le", M2Shape::Bool),
+            ] {
+                push(
+                    sel,
+                    path,
+                    shape,
+                    [n1, d1, n2, d2, 0, 0, 0, 0],
+                    "",
+                    "",
+                    vec![ra.clone(), rb.clone()],
+                );
+            }
+        }
+    }
+
+    // 6. std::math::geom
+    for &(lo, hi) in &[(-10, 10), (0, 0), (5, 20)] {
+        let r = Value::Record(vec![Value::Int(lo), Value::Int(hi)]);
+        for x in [-100, lo - 1, lo, (lo + hi) / 2, hi, hi + 1, 100] {
+            push(
+                50,
+                "diff_m2::m_range_clamp",
+                M2Shape::Int,
+                [lo, hi, x, 0, 0, 0, 0, 0],
+                "",
+                "",
+                vec![r.clone(), Value::Int(x)],
+            );
+        }
+        for &(lo2, hi2) in &[(-5, 5), (10, 30), (25, 40)] {
+            let r2 = Value::Record(vec![Value::Int(lo2), Value::Int(hi2)]);
+            push(
+                51,
+                "diff_m2::m_range_intersect",
+                M2Shape::OptPair,
+                [lo, hi, lo2, hi2, 0, 0, 0, 0],
+                "",
+                "",
+                vec![r.clone(), r2],
+            );
+        }
+    }
+    let rects = [
+        (0, 0, 10, 20),
+        (5, 5, 10, 10),
+        (100, 100, 5, 5),
+        (-10, -10, 25, 30),
+        (0, 0, 4_000_000_000, 4_000_000_000),
+    ];
+    for &(x, y, w, h) in &rects {
+        let r = Value::Record(vec![
+            Value::Int(x),
+            Value::Int(y),
+            Value::Int(w),
+            Value::Int(h),
+        ]);
+        push(
+            52,
+            "diff_m2::m_rect_area",
+            M2Shape::Int,
+            [x, y, w, h, 0, 0, 0, 0],
+            "",
+            "",
+            vec![r.clone()],
+        );
+        if w < 1000 {
+            for (dx, dy) in [(0, 0), (2, 3), (20, 20)] {
+                push(
+                    53,
+                    "diff_m2::m_rect_inset",
+                    M2Shape::Quad,
+                    [x, y, w, h, dx, dy, 0, 0],
+                    "",
+                    "",
+                    vec![r.clone(), Value::Int(dx), Value::Int(dy)],
+                );
+            }
+            for &(x2, y2, w2, h2) in &rects[..4] {
+                let r2 = Value::Record(vec![
+                    Value::Int(x2),
+                    Value::Int(y2),
+                    Value::Int(w2),
+                    Value::Int(h2),
+                ]);
+                push(
+                    54,
+                    "diff_m2::m_rect_intersect",
+                    M2Shape::OptQuad,
+                    [x, y, w, h, x2, y2, w2, h2],
+                    "",
+                    "",
+                    vec![r.clone(), r2],
+                );
+            }
+        }
+    }
+
+    // Randomized extra std::math::bits + rat checks
+    for _ in 0..20 {
+        let a = rng.range(0, 5000);
+        let b = rng.range(1, 64);
+        push(
+            31,
+            "std::math::align_down",
+            M2Shape::Int,
+            [a, b, 0, 0, 0, 0, 0, 0],
+            "",
+            "",
+            vec![Value::Int(a), Value::Int(b)],
+        );
+        push(
+            32,
+            "std::math::align_up",
+            M2Shape::Int,
+            [a, b, 0, 0, 0, 0, 0, 0],
+            "",
+            "",
+            vec![Value::Int(a), Value::Int(b)],
+        );
+        push(
+            33,
+            "std::math::div_ceil",
+            M2Shape::Int,
+            [a, b, 0, 0, 0, 0, 0, 0],
+            "",
+            "",
+            vec![Value::Int(a), Value::Int(b)],
+        );
+        push(
+            36,
+            "std::math::isqrt",
+            M2Shape::Int,
+            [a, 0, 0, 0, 0, 0, 0, 0],
+            "",
+            "",
+            vec![Value::Int(a)],
+        );
+    }
+
+    out
+}
+
+#[test]
+fn reflection_m2_and_std_math_agree_with_compiled_binary() {
+    let dir = rsupport::repo_root().join("lang/compiler/fol-proof/tests/reflect_fixtures/diff_m2");
+    let (input, lowered) = rsupport::front_path(&dir).expect("diff_m2 front_path");
+    let ws = lowered.expect("diff_m2 lowers");
+    let opts = fol_proof::front::run::measures(&input, &ws);
+    let mut s = fol_proof::Session::new().expect("prelude");
+    let mut r = Reflector::new(&ws, opts);
+
+    let calls = m2_cases();
+    let mut want: Vec<(usize, Outcome)> = Vec::with_capacity(calls.len());
+    for (idx, c) in calls.iter().enumerate() {
+        let f = r
+            .reflect(&mut s, c.path)
+            .unwrap_or_else(|e| panic!("{}: {e}", c.path));
+        let o = eval(&mut s.engine, &f, &c.vals)
+            .unwrap_or_else(|e| panic!("{}({:?}): kernel evaluation failed: {e}", c.path, c.vals));
+        want.push((idx, o));
+    }
+    s.recheck_fresh()
+        .expect("every reflected M2 / std::math definition re-checks");
+
+    let out = fol_testkit::TempFixture::new("reflect_diff_m2");
+    let bin = build(
+        rsupport::lower_path(&dir).expect("diff_m2 lowers"),
+        &out.path().join("diff_m2"),
+    );
+
+    let chunks: Vec<&[(usize, Outcome)]> = want.chunks(want.len().div_ceil(8)).collect();
+    let mismatches: Vec<String> = std::thread::scope(|sc| {
+        let handles: Vec<_> = chunks
+            .iter()
+            .map(|chunk| {
+                sc.spawn(|| {
+                    let mut bad = Vec::new();
+                    for (idx, w) in chunk.iter() {
+                        let c = &calls[*idx];
+                        match run_m2(&bin, c) {
+                            Ok(got) if *w == got => {}
+                            Ok(got) => bad
+                                .push(format!("{} {:?}: kernel {w}, binary {got}", c.path, c.vals)),
+                            Err(e) => bad.push(format!("{} {:?}: {e}", c.path, c.vals)),
+                        }
+                    }
+                    bad
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|h| h.join().unwrap_or_default())
+            .collect()
+    });
+
+    let (mut rets, mut brks) = (0, 0);
+    for (_, o) in &want {
+        match o {
+            Outcome::Ret(_) => rets += 1,
+            Outcome::Brk => brks += 1,
+            Outcome::Rpt(_) => {}
+        }
+    }
+    println!(
+        "differential M2 + std::math: {} calls ({rets} returns, {brks} breaks), {} mismatches",
+        want.len(),
+        mismatches.len()
+    );
+    assert!(mismatches.is_empty(), "{}", mismatches.join("\n"));
+    assert!(
+        brks > 0,
+        "expected M2 differential inputs to exercise breaks"
+    );
+}

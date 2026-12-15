@@ -90,6 +90,7 @@ fn traverse_node_inner(
     match semantic_node(node) {
         AstNode::FunDecl {
             syntax_id,
+            options,
             generics,
             receiver_type,
             captures,
@@ -102,6 +103,7 @@ fn traverse_node_inner(
         }
         | AstNode::ProDecl {
             syntax_id,
+            options,
             generics,
             receiver_type,
             captures,
@@ -121,6 +123,17 @@ fn traverse_node_inner(
                     SymbolKind::Routine,
                 )?;
             }
+            for opt in options {
+                if let fol_parser::ast::FunOption::Decreases(expr)
+                | fol_parser::ast::FunOption::Requires(expr)
+                | fol_parser::ast::FunOption::Ensures(expr) = opt
+                {
+                    with_ghost_depth(session, true, |session| {
+                        proofs::best_effort(session, program, source_unit_id, scope_id, expr);
+                        Ok::<(), ResolverError>(())
+                    })?;
+                }
+            }
             with_ghost_depth(session, node.is_erased_declaration(), |session| {
                 routines::traverse_named_routine(
                     session,
@@ -138,6 +151,44 @@ fn traverse_node_inner(
                     inquiries,
                 )
             })?;
+        }
+        AstNode::AsmDecl {
+            syntax_id,
+            options,
+            params,
+            return_type,
+            fallback,
+            ..
+        } => {
+            for opt in options {
+                if let fol_parser::ast::AsmOption::Requires(expr)
+                | fol_parser::ast::AsmOption::Ensures(expr) = opt
+                {
+                    with_ghost_depth(session, true, |session| {
+                        proofs::best_effort(session, program, source_unit_id, scope_id, expr);
+                        Ok::<(), ResolverError>(())
+                    })?;
+                }
+            }
+            let empty_generics: Vec<fol_parser::ast::Generic> = Vec::new();
+            let empty_captures: Vec<fol_parser::ast::RoutineCapture> = Vec::new();
+            let empty_inquiries: Vec<AstNode> = Vec::new();
+            let empty_body: Vec<AstNode> = Vec::new();
+            routines::traverse_named_routine(
+                session,
+                program,
+                source_unit_id,
+                scope_id,
+                syntax_id,
+                &empty_generics,
+                &None,
+                &empty_captures,
+                params,
+                return_type,
+                &None,
+                fallback.as_deref().unwrap_or(&empty_body),
+                &empty_inquiries,
+            )?;
         }
         AstNode::LogDecl {
             syntax_id,
@@ -936,10 +987,17 @@ fn traverse_node_inner(
             condition,
             body,
             decreases,
+            invariants,
         } => {
             if let Some(measure) = decreases {
                 with_ghost_depth(session, true, |session| {
                     proofs::best_effort(session, program, source_unit_id, scope_id, measure);
+                    Ok::<(), ResolverError>(())
+                })?;
+            }
+            for inv in invariants {
+                with_ghost_depth(session, true, |session| {
+                    proofs::best_effort(session, program, source_unit_id, scope_id, inv);
                     Ok::<(), ResolverError>(())
                 })?;
             }
@@ -1065,6 +1123,7 @@ fn traverse_node_inner(
             }
         }
         AstNode::TypeDecl {
+            options,
             generics,
             explicit_contracts,
             type_def,
@@ -1073,6 +1132,14 @@ fn traverse_node_inner(
             let type_scope =
                 program.add_scope(ScopeKind::TypeDeclaration, scope_id, source_unit_id);
             insert_generic_symbols(program, source_unit_id, type_scope, generics)?;
+            for opt in options {
+                if let fol_parser::ast::TypeOption::Invariant(expr) = opt {
+                    with_ghost_depth(session, true, |session| {
+                        proofs::best_effort(session, program, source_unit_id, type_scope, expr);
+                        Ok::<(), ResolverError>(())
+                    })?;
+                }
+            }
             with_ghost_depth(session, node.is_erased_declaration(), |session| {
                 for generic in generics {
                     for constraint in &generic.constraints {

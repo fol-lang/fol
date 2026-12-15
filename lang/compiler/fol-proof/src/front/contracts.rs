@@ -1,0 +1,1071 @@
+//! First-class proof contracts (`fun[req = P, ens = Q]`, `loop[dec = m, inv = P]`,
+//! and `typ[inv = P]`): every contract synthesizes a kernel-checked theorem
+//! (`f::spec`, `f::loop<k>::inv`, `T::inv`) and registers proved routine specs
+//! in `Globals::specs` for modular call-site verification without unfolding.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use fol_kernel::{BinderInfo, Declaration, ExprId, ExprKind, Hints, NameId};
+use fol_lower::LoweredWorkspace;
+
+use super::collect::{FunContract, ProofInput, TypeInvariant};
+use super::run::{locate, ProofOutcome, Verdict};
+use crate::engine::{kernel_limits, Engine, DEFAULT_FUEL};
+use crate::error::{LawFault, LawUnproven, ProofError, ProofErrorKind};
+use crate::pre::{Ident, Span, Tactic, Term};
+use crate::reflect::{ReflectedFn, Reflector};
+use crate::scope::{LocalKind, Scope};
+use crate::session::Session;
+use crate::tactic::{Goal, TacState};
+
+/// Declares `T::inv(self: T): prp` for every `typ[inv = P]`.
+pub(crate) fn declare_type_invariants(
+    session: &mut Session,
+    reflector: Option<&mut Reflector<'_>>,
+    input: &ProofInput,
+    out: &mut ProofOutcome,
+) {
+    let Some(r) = reflector else {
+        return;
+    };
+    for ti in &input.type_invariants {
+        if let Err(e) = r.reflect_type(session, &ti.ty) {
+            let mut err = e.to_proof_error();
+            err.decl = ti.ty.clone();
+            err.span = ti.span;
+            out.diagnostics.push(locate(input, &ti.file, err));
+            continue;
+        }
+        if let Err(msg) = declare_one_type_inv(session, ti) {
+            out.diagnostics.push(locate(
+                input,
+                &ti.file,
+                ProofError {
+                    decl: format!("{}::inv", ti.ty),
+                    span: ti.span,
+                    kind: ProofErrorKind::Elaboration { message: msg },
+                },
+            ));
+        }
+    }
+}
+
+fn declare_one_type_inv(session: &mut Session, ti: &TypeInvariant) -> Result<(), String> {
+    let e = &mut session.engine;
+    let ty_segs: Vec<String> = ti.ty.split("::").map(str::to_string).collect();
+    let ty_name = e.k.store.name(&crate::names::kernel_path(&ty_segs));
+    let inv_name = e.k.store.name_append(ty_name, "inv");
+    if e.k.env.contains(inv_name) {
+        return Ok(());
+    }
+    let ty_expr = e.k.store.mk_const(ty_name, &[]);
+    let self_var = e.mk_local("self", ty_expr, BinderInfo::Default);
+    let mut sc = Scope::new(&ti.namespace);
+    sc.push(self_var, "self", ty_expr, LocalKind::Param);
+    let prop = e.prop();
+    let body = elab_conjunction(e, &mut sc, &ti.invariants, prop)?;
+    let def_ty = e.k.store.mk_pi_fvars(&[self_var], prop);
+    let def_val = e.k.store.mk_lambda_fvars(&[self_var], body);
+    let height = crate::raw::definition_height(&e.k.store, def_val, &|n| {
+        e.heights.get(&n).copied().unwrap_or(0)
+    });
+    let decl = Declaration::Definition {
+        name: inv_name,
+        level_params: Vec::new(),
+        ty: def_ty,
+        value: def_val,
+        hints: Hints::Regular(height),
+    };
+    e.add_decl(decl, kernel_limits(DEFAULT_FUEL))
+        .map_err(|k| format!("type invariant rejected by kernel: {k}"))?;
+    e.globals.type_invariants.insert(ty_name, inv_name);
+    Ok(())
+}
+
+/// Contracts and standalone loop invariants waiting for user-written
+/// `thm (f)spec` or `thm (f::loop<k>)inv` declarations to be checked first.
+#[derive(Default)]
+pub(super) struct PendingContracts {
+    loop_invs: BTreeMap<String, BTreeMap<usize, Vec<Term>>>,
+    contracts: Vec<(usize, Vec<String>)>,
+    standalone_loops: Vec<(String, usize, Vec<String>)>,
+}
+
+fn user_proof_paths(input: &ProofInput) -> BTreeSet<String> {
+    input
+        .decls
+        .iter()
+        .filter(|d| {
+            matches!(
+                d.module.decls.first().map(|x| &x.kind),
+                Some(crate::pre::DeclKind::Thm(_))
+            )
+        })
+        .map(|d| d.path.clone())
+        .collect()
+}
+
+fn awaited_proofs_for_contract(
+    routine: &str,
+    loop_invs: &BTreeMap<String, BTreeMap<usize, Vec<Term>>>,
+    user_thms: &BTreeSet<String>,
+) -> Vec<String> {
+    let mut awaited = Vec::new();
+    let spec_path = format!("{routine}::spec");
+    if user_thms.contains(&spec_path) {
+        awaited.push(spec_path);
+    }
+    if let Some(by_ord) = loop_invs.get(routine) {
+        for ord in by_ord.keys() {
+            let lp_path = format!("{routine}::loop{ord}::inv");
+            if user_thms.contains(&lp_path) {
+                awaited.push(lp_path);
+            }
+        }
+    }
+    awaited
+}
+
+fn kernel_name_of_fol_path(e: &mut Engine, path: &str) -> NameId {
+    let segs: Vec<String> = path.split("::").map(str::to_string).collect();
+    e.k.store.name(&crate::names::kernel_path(&segs))
+}
+
+fn all_present(session: &mut Session, paths: &[String]) -> bool {
+    paths.iter().all(|p| {
+        let kn = kernel_name_of_fol_path(&mut session.engine, p);
+        session.engine.find(kn).is_some()
+    })
+}
+
+/// Checks every `fun[req = ..., ens = ...]` contract and standalone `loop[inv = ...]`.
+/// Contracts with an explicit user `thm (f)spec` or `thm (f::loop<k>)inv` are deferred
+/// until those theorems are checked, then finalized by [`flush_contracts`].
+pub(super) fn check_contracts(
+    session: &mut Session,
+    reflector: Option<&mut Reflector<'_>>,
+    ws: Option<&LoweredWorkspace>,
+    input: &ProofInput,
+    out: &mut ProofOutcome,
+) -> PendingContracts {
+    let mut pending = PendingContracts::default();
+    let (Some(r), Some(ws)) = (reflector, ws) else {
+        return pending;
+    };
+    let loop_invs_by_routine = map_loop_invariants(input, ws);
+    let user_thms = user_proof_paths(input);
+    let mut contracted_routines = BTreeSet::new();
+    for (idx, c) in input.contracts.iter().enumerate() {
+        contracted_routines.insert(c.routine.clone());
+        let awaited = awaited_proofs_for_contract(&c.routine, &loop_invs_by_routine, &user_thms);
+        if !awaited.is_empty() && !all_present(session, &awaited) {
+            pending.contracts.push((idx, awaited));
+            continue;
+        }
+        // If any earlier contract is deferred (waiting for a user `thm (f)spec`),
+        // defer later contracts too so callers see `f::spec` in `globals.specs`.
+        if !pending.contracts.is_empty() {
+            pending.contracts.push((idx, Vec::new()));
+            continue;
+        }
+        check_one_contract(session, r, input, c, &loop_invs_by_routine, out);
+    }
+    for (routine, by_ord) in &loop_invs_by_routine {
+        if contracted_routines.contains(routine) {
+            continue;
+        }
+        for &ord in by_ord.keys() {
+            let lp_path = format!("{routine}::loop{ord}::inv");
+            if user_thms.contains(&lp_path) && !all_present(session, std::slice::from_ref(&lp_path))
+            {
+                pending
+                    .standalone_loops
+                    .push((routine.clone(), ord, vec![lp_path]));
+                continue;
+            }
+            check_standalone_loop_inv(session, r, input, routine, ord, &by_ord[&ord], out);
+        }
+    }
+    pending.loop_invs = loop_invs_by_routine;
+    pending
+}
+
+/// Finalizes deferred contracts whose user-written `thm (f)spec` / `thm (f::loop<k>)inv`
+/// proofs are now in the kernel environment (or all remaining ones when `force` is true).
+pub(super) fn flush_contracts(
+    pending: &mut PendingContracts,
+    session: &mut Session,
+    reflector: Option<&mut Reflector<'_>>,
+    input: &ProofInput,
+    out: &mut ProofOutcome,
+    force: bool,
+) {
+    let Some(r) = reflector else {
+        return;
+    };
+    let mut remaining_contracts = Vec::new();
+    let mut blocked = false;
+    for (idx, awaited) in std::mem::take(&mut pending.contracts) {
+        if !force && (blocked || !all_present(session, &awaited)) {
+            if !awaited.is_empty() {
+                blocked = true;
+            }
+            remaining_contracts.push((idx, awaited));
+            continue;
+        }
+        let c = &input.contracts[idx];
+        check_one_contract(session, r, input, c, &pending.loop_invs, out);
+    }
+    pending.contracts = remaining_contracts;
+
+    let mut remaining_loops = Vec::new();
+    for (routine, ord, awaited) in std::mem::take(&mut pending.standalone_loops) {
+        if !force && !all_present(session, &awaited) {
+            remaining_loops.push((routine, ord, awaited));
+            continue;
+        }
+        if let Some(inv_terms) = pending.loop_invs.get(&routine).and_then(|m| m.get(&ord)) {
+            check_standalone_loop_inv(session, r, input, &routine, ord, inv_terms, out);
+        }
+    }
+    pending.standalone_loops = remaining_loops;
+}
+
+fn check_standalone_loop_inv(
+    session: &mut Session,
+    r: &mut Reflector<'_>,
+    input: &ProofInput,
+    routine: &str,
+    ord: usize,
+    inv_terms: &[Term],
+    out: &mut ProofOutcome,
+) {
+    let Some(first) = input
+        .loop_invariants
+        .iter()
+        .find(|li| li.routine == routine)
+    else {
+        return;
+    };
+    if let Err(e) = r.reflect(session, routine) {
+        let mut err = e.to_proof_error();
+        err.decl = routine.to_string();
+        err.span = first.span;
+        out.diagnostics.push(locate(input, &first.file, err));
+        return;
+    }
+    let Some(rfn) = r.reflected(routine).cloned() else {
+        return;
+    };
+    let true_post = {
+        let e = &mut session.engine;
+        let r_ty = kernel_return_ty(e, &rfn);
+        let x = e.mk_local("_", r_ty, BinderInfo::Default);
+        let t = e.cnst(e.n.true_, &[]);
+        e.k.store.mk_lambda_fvars(&[x], t)
+    };
+    let Some(lp) = rfn.loops.iter().find(|l| l.ordinal == ord).cloned() else {
+        return;
+    };
+    let Some(measure) = r
+        .opts
+        .measures
+        .get(routine)
+        .and_then(|m| m.get(&ord))
+        .cloned()
+    else {
+        return;
+    };
+    let inv_path = format!("{}::inv", lp.fol_name);
+    match prove_loop_invariant(
+        session,
+        &rfn,
+        &lp,
+        &measure,
+        inv_terms,
+        &[],
+        true_post,
+        &first.namespace,
+        first.span,
+    ) {
+        Ok(_) => {
+            if !out.verdicts.iter().any(|v| v.path == inv_path) {
+                out.verdicts.push(Verdict {
+                    path: inv_path,
+                    package: first.package.clone(),
+                    theorem: true,
+                    accepted: true,
+                    cached: false,
+                    assumed: false,
+                    axioms: Vec::new(),
+                });
+            }
+        }
+        Err(err) => {
+            out.diagnostics.push(locate(input, &first.file, err));
+        }
+    }
+}
+
+fn map_loop_invariants(
+    input: &ProofInput,
+    ws: &LoweredWorkspace,
+) -> BTreeMap<String, BTreeMap<usize, Vec<Term>>> {
+    let r = Reflector::new(ws, crate::reflect::ReflectOptions::default());
+    let mut out: BTreeMap<String, BTreeMap<usize, Vec<Term>>> = BTreeMap::new();
+    for li in &input.loop_invariants {
+        let Some((_, routine)) = r.find(&li.routine) else {
+            continue;
+        };
+        let Some(&(_, header)) = routine
+            .loop_headers
+            .iter()
+            .find(|(id, _)| *id == li.loop_syntax)
+        else {
+            continue;
+        };
+        let cfg = crate::reflect::cfg::analyse(routine);
+        if let Some(lp) = cfg.loop_at(header) {
+            out.entry(li.routine.clone())
+                .or_default()
+                .entry(lp.ordinal)
+                .or_default()
+                .push(li.term.clone());
+        }
+    }
+    out
+}
+
+pub(crate) fn kernel_return_ty(e: &mut Engine, rfn: &ReflectedFn) -> ExprId {
+    let unt = e.k.store.name("unt");
+    let Some(mut ty) = e.find(rfn.kernel).map(|i| i.ty) else {
+        return e.cnst(unt, &[]);
+    };
+    while let ExprKind::Pi(_, _, _, b) = e.k.store.kind(ty) {
+        ty = b;
+    }
+    if let Some((r, _)) = e.peel_out(ty) {
+        return r;
+    }
+    e.cnst(unt, &[])
+}
+
+fn check_one_contract(
+    session: &mut Session,
+    r: &mut Reflector<'_>,
+    input: &ProofInput,
+    c: &FunContract,
+    loop_invs: &BTreeMap<String, BTreeMap<usize, Vec<Term>>>,
+    out: &mut ProofOutcome,
+) {
+    let spec_path = format!("{}::spec", c.routine);
+    let mut verdict = Verdict {
+        path: spec_path.clone(),
+        package: c.package.clone(),
+        theorem: true,
+        accepted: false,
+        cached: false,
+        assumed: false,
+        axioms: Vec::new(),
+    };
+    if let Err(e) = r.reflect(session, &c.routine) {
+        let mut err = e.to_proof_error();
+        err.decl = spec_path.clone();
+        err.span = c.span;
+        out.diagnostics.push(locate(input, &c.file, err));
+        if !out.verdicts.iter().any(|v| v.path == spec_path) {
+            out.verdicts.push(verdict);
+        }
+        return;
+    }
+    if !out.reflected.contains(&c.routine) {
+        out.reflected.push(c.routine.clone());
+    }
+    let Some(rfn) = r.reflected(&c.routine).cloned() else {
+        if !out.verdicts.iter().any(|v| v.path == spec_path) {
+            out.verdicts.push(verdict);
+        }
+        return;
+    };
+    let (param_fvars, req_exprs, post_lam, holds_expr, spec_ty) =
+        match build_contract_statement(&mut session.engine, &rfn, c) {
+            Ok(x) => x,
+            Err(msg) => {
+                out.diagnostics.push(locate(
+                    input,
+                    &c.file,
+                    ProofError {
+                        decl: spec_path,
+                        span: c.span,
+                        kind: ProofErrorKind::Elaboration { message: msg },
+                    },
+                ));
+                out.verdicts.push(verdict);
+                return;
+            }
+        };
+    let spec_kname = session.engine.k.store.name_append(rfn.kernel, "spec");
+
+    // If the user already proved an explicit `thm f::spec`, verify it agrees.
+    if let Some(existing_ty) = session.engine.find(spec_kname).map(|i| i.ty) {
+        let ok = session
+            .engine
+            .with_tc(|tc| tc.is_def_eq(existing_ty, spec_ty))
+            .unwrap_or(false);
+        if ok {
+            session.engine.globals.specs.insert(rfn.kernel, spec_kname);
+            verdict.accepted = true;
+            verdict.axioms = session.axioms_of(&spec_path).unwrap_or_default();
+        } else {
+            let expected = session.engine.show(spec_ty);
+            let actual = session.engine.show(existing_ty);
+            out.diagnostics.push(locate(
+                input,
+                &c.file,
+                ProofError {
+                    decl: spec_path.clone(),
+                    span: c.span,
+                    kind: ProofErrorKind::LawUnproven(Box::new(LawUnproven {
+                        standard: "contract".to_string(),
+                        law: "spec".to_string(),
+                        ty: c.routine.clone(),
+                        generics: Vec::new(),
+                        fault: LawFault::Mismatch {
+                            written: format!("{}::spec", c.routine),
+                            law_statement: expected,
+                            proof_statement: actual,
+                        },
+                    })),
+                },
+            ));
+        }
+        if !out.verdicts.iter().any(|v| v.path == spec_path) {
+            out.verdicts.push(verdict);
+        }
+        return;
+    }
+
+    // Prove any inline `loop[inv = ...]` lemmas inside `f` against `post_lam`.
+    let mut loop_lemmas: Vec<NameId> = Vec::new();
+    if let Some(by_ord) = loop_invs.get(&c.routine) {
+        for (ord, inv_terms) in by_ord {
+            let Some(lp) = rfn.loops.iter().find(|l| l.ordinal == *ord).cloned() else {
+                continue;
+            };
+            let Some(measure) = r
+                .opts
+                .measures
+                .get(&c.routine)
+                .and_then(|m| m.get(ord))
+                .cloned()
+            else {
+                continue;
+            };
+            match prove_loop_invariant(
+                session,
+                &rfn,
+                &lp,
+                &measure,
+                inv_terms,
+                &param_fvars,
+                post_lam,
+                &c.namespace,
+                c.span,
+            ) {
+                Ok(lemma_name) => loop_lemmas.push(lemma_name),
+                Err(err) => {
+                    out.diagnostics.push(locate(input, &c.file, err));
+                    out.verdicts.push(verdict);
+                    return;
+                }
+            }
+        }
+    }
+
+    // Auto-prove `f::spec`.
+    match auto_prove_spec(
+        &mut session.engine,
+        rfn.kernel,
+        &param_fvars,
+        &req_exprs,
+        holds_expr,
+        &loop_lemmas,
+        &c.namespace,
+        c.span,
+    ) {
+        Ok(proof) => {
+            let decl = Declaration::Theorem {
+                name: spec_kname,
+                level_params: Vec::new(),
+                ty: spec_ty,
+                value: proof,
+            };
+            match session.engine.add_decl(decl, kernel_limits(DEFAULT_FUEL)) {
+                Ok(()) => {
+                    session.engine.globals.specs.insert(rfn.kernel, spec_kname);
+                    verdict.accepted = true;
+                    verdict.axioms = session.axioms_of(&spec_path).unwrap_or_default();
+                }
+                Err(k) => {
+                    out.diagnostics.push(locate(
+                        input,
+                        &c.file,
+                        ProofError {
+                            decl: spec_path,
+                            span: c.span,
+                            kind: ProofErrorKind::KernelRejected {
+                                message: format!("contract proof rejected by kernel: {k}"),
+                            },
+                        },
+                    ));
+                }
+            }
+        }
+        Err(goal_text) => {
+            out.diagnostics.push(locate(
+                input,
+                &c.file,
+                ProofError {
+                    decl: spec_path.clone(),
+                    span: c.span,
+                    kind: ProofErrorKind::LawUnproven(Box::new(LawUnproven {
+                        standard: "contract".to_string(),
+                        law: "spec".to_string(),
+                        ty: c.routine.clone(),
+                        generics: Vec::new(),
+                        fault: LawFault::Missing {
+                            law_text: goal_text,
+                            generics: Vec::new(),
+                            tried: vec!["unf + lia".to_string(), "unf + smp".to_string()],
+                        },
+                    })),
+                },
+            ));
+        }
+    }
+    out.verdicts.push(verdict);
+}
+
+#[allow(clippy::type_complexity)]
+pub(crate) fn build_contract_statement(
+    e: &mut Engine,
+    rfn: &ReflectedFn,
+    c: &FunContract,
+) -> Result<(Vec<ExprId>, Vec<ExprId>, ExprId, ExprId, ExprId), String> {
+    e.fuel = crate::engine::Fuel::new(DEFAULT_FUEL);
+    let Some(mut fty) = e.find(rfn.kernel).map(|i| i.ty) else {
+        return Err(format!("reflected routine `{}` is missing", c.routine));
+    };
+    let mut sc = Scope::new(&c.namespace);
+    let mut param_fvars = Vec::new();
+    let mut param_invs = Vec::new();
+    let mut p_idx = 0;
+    while let ExprKind::Pi(n, bi, d, b) = e.k.store.kind(fty) {
+        let name = if bi == BinderInfo::Default {
+            let nm = rfn
+                .params
+                .get(p_idx)
+                .map(|(s, _)| s.clone())
+                .unwrap_or_else(|| e.k.store.render_name(n));
+            p_idx += 1;
+            nm
+        } else {
+            e.k.store.render_name(n)
+        };
+        let x = e.mk_local(&name, d, bi);
+        let kind = if bi == BinderInfo::Default {
+            LocalKind::Param
+        } else {
+            LocalKind::Generic
+        };
+        sc.push(x, &name, d, kind);
+        param_fvars.push(x);
+        if bi == BinderInfo::Default {
+            if let Some(inv_fn) = type_inv_for(e, d) {
+                let c_inv = e.k.store.mk_const(inv_fn, &[]);
+                param_invs.push(e.app(c_inv, &[x]));
+            }
+        }
+        fty = e.k.store.instantiate1(b, x);
+    }
+    let Some((r_ty, e_ty)) = e.peel_out(fty) else {
+        return Err(format!("`{}` does not return an outcome type", c.routine));
+    };
+    let prop = e.prop();
+    let mut req_exprs = param_invs;
+    for req in &c.requires {
+        let r_expr = e
+            .elab_against(&mut sc, req, prop)
+            .map_err(|l| l.fail.text())?;
+        req_exprs.push(e.instantiate(r_expr));
+    }
+    let res_var = e.mk_local("res", r_ty, BinderInfo::Default);
+    let mut post_sc = sc.clone();
+    post_sc.push(res_var, "res", r_ty, LocalKind::Param);
+    let mut ens_exprs = Vec::new();
+    if let Some(inv_fn) = type_inv_for(e, r_ty) {
+        let c_inv = e.k.store.mk_const(inv_fn, &[]);
+        ens_exprs.push(e.app(c_inv, &[res_var]));
+    }
+    for ens in &c.ensures {
+        let e_expr = e
+            .elab_against(&mut post_sc, ens, prop)
+            .map_err(|l| l.fail.text())?;
+        ens_exprs.push(e.instantiate(e_expr));
+    }
+    let ens_body = conjoin_exprs(e, &ens_exprs);
+    let post_lam = e.k.store.mk_lambda_fvars(&[res_var], ens_body);
+    let f_const = e.k.store.mk_const(rfn.kernel, &[]);
+    let f_call = e.app(f_const, &param_fvars);
+    let holds_const = {
+        let n = e.k.store.name("out.holds");
+        e.k.store.mk_const(n, &[])
+    };
+    let holds_expr = e.app(holds_const, &[r_ty, e_ty, f_call, post_lam]);
+    let mut body_ty = holds_expr;
+    for &rq in req_exprs.iter().rev() {
+        let anon = e.k.store.anonymous();
+        body_ty = e.k.store.mk_pi(anon, BinderInfo::Default, rq, body_ty);
+    }
+    let spec_ty = e.k.store.mk_pi_fvars(&param_fvars, body_ty);
+    Ok((param_fvars, req_exprs, post_lam, holds_expr, spec_ty))
+}
+
+fn type_inv_for(e: &Engine, ty: ExprId) -> Option<NameId> {
+    let head = e.k.store.app_fn(ty);
+    let name = e.k.store.const_name(head)?;
+    e.globals.type_invariants.get(&name).copied()
+}
+
+fn elab_conjunction(
+    e: &mut Engine,
+    sc: &mut Scope,
+    terms: &[Term],
+    prop: ExprId,
+) -> Result<ExprId, String> {
+    let mut exprs = Vec::with_capacity(terms.len());
+    for t in terms {
+        let x = e.elab_against(sc, t, prop).map_err(|l| l.fail.text())?;
+        exprs.push(e.instantiate(x));
+    }
+    Ok(conjoin_exprs(e, &exprs))
+}
+
+fn conjoin_exprs(e: &mut Engine, exprs: &[ExprId]) -> ExprId {
+    if exprs.is_empty() {
+        return e.cnst(e.n.true_, &[]);
+    }
+    let mut acc = *exprs.last().unwrap();
+    for &p in exprs[..exprs.len() - 1].iter().rev() {
+        let and = e.cnst(e.n.and, &[]);
+        acc = e.app(and, &[p, acc]);
+    }
+    acc
+}
+
+/// Proves a loop invariant via strong induction on the loop's `nat` measure:
+/// `all (n: Nat) (params..), m <= n -> inv -> out.holds (loop params..) post`,
+/// then emits `loop::inv : all (params..), inv -> out.holds (loop params..) post`.
+#[allow(clippy::too_many_arguments)]
+fn prove_loop_invariant(
+    session: &mut Session,
+    _rfn: &ReflectedFn,
+    lp: &crate::reflect::ReflectedLoop,
+    measure: &Term,
+    inv_terms: &[Term],
+    outer_params: &[ExprId],
+    post_lam: ExprId,
+    namespace: &[String],
+    span: Span,
+) -> Result<NameId, ProofError> {
+    let e = &mut session.engine;
+    e.fuel = crate::engine::Fuel::new(DEFAULT_FUEL);
+    let inv_kname = e.k.store.name_append(lp.kernel, "inv");
+    let Some(mut lty) = e.find(lp.kernel).map(|i| i.ty) else {
+        return Err(ProofError {
+            decl: format!("{}::inv", lp.fol_name),
+            span,
+            kind: ProofErrorKind::Elaboration {
+                message: "reflected loop is missing".to_string(),
+            },
+        });
+    };
+    let mut sc = Scope::new(namespace);
+    let mut l_fvars = Vec::new();
+    let mut l_names = Vec::new();
+    let mut idx = 0;
+    while let ExprKind::Pi(n, bi, d, b) = e.k.store.kind(lty) {
+        let name = lp
+            .params
+            .get(idx)
+            .cloned()
+            .unwrap_or_else(|| e.k.store.render_name(n));
+        idx += 1;
+        let x = e.mk_local(&name, d, bi);
+        let kind = if bi == BinderInfo::Default {
+            LocalKind::Param
+        } else {
+            LocalKind::Generic
+        };
+        sc.push(x, &name, d, kind);
+        l_fvars.push(x);
+        l_names.push(name);
+        lty = e.k.store.instantiate1(b, x);
+    }
+    let mut post_lam = post_lam;
+    for &op in outer_params {
+        let oname = e.local_name(op);
+        if let Some(pos) = l_names.iter().position(|n| n == &oname) {
+            post_lam = e.replace_local_with(post_lam, op, l_fvars[pos]);
+        }
+    }
+    let Some((r_ty, e_ty)) = e.peel_out(lty) else {
+        return Err(ProofError {
+            decl: format!("{}::inv", lp.fol_name),
+            span,
+            kind: ProofErrorKind::Elaboration {
+                message: "reflected loop does not return an outcome".to_string(),
+            },
+        });
+    };
+    let nat = e.nat_ty();
+    let prop = e.prop();
+    let m_expr = e
+        .elab_against(&mut sc, measure, nat)
+        .map_err(|l| ProofError {
+            decl: format!("{}::inv", lp.fol_name),
+            span,
+            kind: ProofErrorKind::Elaboration {
+                message: l.fail.text(),
+            },
+        })?;
+    let m_expr = e.instantiate(m_expr);
+    let inv_expr = elab_conjunction(e, &mut sc, inv_terms, prop).map_err(|message| ProofError {
+        decl: format!("{}::inv", lp.fol_name),
+        span,
+        kind: ProofErrorKind::Elaboration { message },
+    })?;
+
+    let l_const = e.k.store.mk_const(lp.kernel, &[]);
+    let l_call = e.app(l_const, &l_fvars);
+    let holds_c = {
+        let n = e.k.store.name("out.holds");
+        e.k.store.mk_const(n, &[])
+    };
+    let holds = e.app(holds_c, &[r_ty, e_ty, l_call, post_lam]);
+    let anon = e.k.store.anonymous();
+
+    // If the user already proved `thm (f::loop<k>)inv`, verify its statement matches.
+    let expected_inv_ty = {
+        let inv_holds = e.k.store.mk_pi(anon, BinderInfo::Default, inv_expr, holds);
+        e.k.store.mk_pi_fvars(&l_fvars, inv_holds)
+    };
+    if let Some(existing_ty) = e.find(inv_kname).map(|i| i.ty) {
+        let ok = e
+            .with_tc(|tc| tc.is_def_eq(existing_ty, expected_inv_ty))
+            .unwrap_or(false);
+        if ok {
+            return Ok(inv_kname);
+        }
+        let expected = e.show(expected_inv_ty);
+        let actual = e.show(existing_ty);
+        return Err(ProofError {
+            decl: format!("{}::inv", lp.fol_name),
+            span,
+            kind: ProofErrorKind::LawUnproven(Box::new(LawUnproven {
+                standard: "loop".to_string(),
+                law: "inv".to_string(),
+                ty: lp.fol_name.clone(),
+                generics: Vec::new(),
+                fault: LawFault::Mismatch {
+                    written: format!("{}::inv", lp.fol_name),
+                    law_statement: expected,
+                    proof_statement: actual,
+                },
+            })),
+        });
+    }
+
+    // Inner inductive statement: `P(n) := all l_fvars, Nat.le m n -> inv -> holds`
+    let n_var = e.mk_local("n", nat, BinderInfo::Default);
+    let le_c = {
+        let n = e.k.store.name("Nat.le");
+        e.k.store.mk_const(n, &[])
+    };
+    let m_le_n = e.app(le_c, &[m_expr, n_var]);
+    let inv_holds = e.k.store.mk_pi(anon, BinderInfo::Default, inv_expr, holds);
+    let inner_body =
+        e.k.store
+            .mk_pi(anon, BinderInfo::Default, m_le_n, inv_holds);
+    let p_of_n = e.k.store.mk_pi_fvars(&l_fvars, inner_body);
+    let motive = e.k.store.mk_lambda_fvars(&[n_var], p_of_n);
+
+    // Base case: `n = Nat.zero`
+    let zero = e.cnst(e.n.nat_zero, &[]);
+    let base_app = e.app(motive, &[zero]);
+    let base_ty = e.head_beta(base_app);
+    let base_proof =
+        prove_loop_step(e, lp.kernel, base_ty, None, namespace, span).map_err(|goal_text| {
+            ProofError {
+                decl: format!("{}::inv", lp.fol_name),
+                span,
+                kind: ProofErrorKind::LawUnproven(Box::new(LawUnproven {
+                    standard: "loop".to_string(),
+                    law: "inv (base)".to_string(),
+                    ty: lp.fol_name.clone(),
+                    generics: Vec::new(),
+                    fault: LawFault::Missing {
+                        law_text: goal_text,
+                        generics: Vec::new(),
+                        tried: vec!["unf + lia".to_string()],
+                    },
+                })),
+            }
+        })?;
+
+    // Step case: `n = Nat.succ k`, with `ih : motive k`
+    let k_var = e.mk_local("k", nat, BinderInfo::Default);
+    let ih_app = e.app(motive, &[k_var]);
+    let ih_ty = e.head_beta(ih_app);
+    let ih_var = e.mk_local("ih", ih_ty, BinderInfo::Default);
+    let succ_c = e.cnst(e.n.nat_succ, &[]);
+    let succ_k = e.app(succ_c, &[k_var]);
+    let step_app = e.app(motive, &[succ_k]);
+    let step_ty = e.head_beta(step_app);
+    let step_body = prove_loop_step(
+        e,
+        lp.kernel,
+        step_ty,
+        Some((k_var, ih_var, ih_ty)),
+        namespace,
+        span,
+    )
+    .map_err(|goal_text| ProofError {
+        decl: format!("{}::inv", lp.fol_name),
+        span,
+        kind: ProofErrorKind::LawUnproven(Box::new(LawUnproven {
+            standard: "loop".to_string(),
+            law: "inv (step)".to_string(),
+            ty: lp.fol_name.clone(),
+            generics: Vec::new(),
+            fault: LawFault::Missing {
+                law_text: goal_text,
+                generics: Vec::new(),
+                tried: vec!["unf + lia".to_string()],
+            },
+        })),
+    })?;
+    let step_proof = e.k.store.mk_lambda_fvars(&[k_var, ih_var], step_body);
+
+    // Build `Nat.rec.{0} motive base_proof step_proof m_expr l_fvars.. (Nat.le.refl m_expr) h_inv`
+    let nat_rec = {
+        let n = e.k.store.name("Nat.rec");
+        let z = e.k.store.level_zero();
+        e.k.store.mk_const(n, &[z])
+    };
+    let le_refl = {
+        let n = e.k.store.name("Nat.le.refl");
+        e.k.store.mk_const(n, &[])
+    };
+    let h_inv = e.mk_local("h_inv", inv_expr, BinderInfo::Default);
+    let rec_at_m = e.app(nat_rec, &[motive, base_proof, step_proof, m_expr]);
+    let mut applied = e.app(rec_at_m, &l_fvars);
+    let refl_m = e.app(le_refl, &[m_expr]);
+    applied = e.app(applied, &[refl_m, h_inv]);
+
+    let mut all_binders = l_fvars;
+    all_binders.push(h_inv);
+    let lemma_ty = e.k.store.mk_pi_fvars(&all_binders, holds);
+    let lemma_val = e.k.store.mk_lambda_fvars(&all_binders, applied);
+    let decl = Declaration::Theorem {
+        name: inv_kname,
+        level_params: Vec::new(),
+        ty: lemma_ty,
+        value: lemma_val,
+    };
+    e.add_decl(decl, kernel_limits(DEFAULT_FUEL))
+        .map_err(|k| ProofError {
+            decl: format!("{}::inv", lp.fol_name),
+            span,
+            kind: ProofErrorKind::KernelRejected {
+                message: format!("loop invariant proof rejected by kernel: {k}"),
+            },
+        })?;
+    Ok(inv_kname)
+}
+
+fn prove_loop_step(
+    e: &mut Engine,
+    loop_kname: NameId,
+    step_ty: ExprId,
+    ih: Option<(ExprId, ExprId, ExprId)>,
+    namespace: &[String],
+    span: Span,
+) -> Result<ExprId, String> {
+    e.fuel = crate::engine::Fuel::new(DEFAULT_FUEL);
+    let mut sc = Scope::new(namespace);
+    if let Some((k_var, ih_var, ih_ty)) = ih {
+        let nat = e.nat_ty();
+        sc.push(k_var, "k", nat, LocalKind::Param);
+        sc.push(ih_var, "ih", ih_ty, LocalKind::Hyp);
+    }
+    let mut intro_vars = Vec::new();
+    let mut cur = step_ty;
+    while let ExprKind::Pi(n, bi, d, b) = e.k.store.kind(cur) {
+        let name = e.k.store.render_name(n);
+        let name = if name.is_empty() || name == "_" {
+            format!("h{}", intro_vars.len())
+        } else {
+            name
+        };
+        let x = e.mk_local(&name, d, bi);
+        let kind = if e.is_prop(d).unwrap_or(false) {
+            LocalKind::Hyp
+        } else {
+            LocalKind::Param
+        };
+        sc.push(x, &name, d, kind);
+        intro_vars.push(x);
+        cur = e.k.store.instantiate1(b, x);
+    }
+    let g0 = e.new_goal(sc, cur);
+    let g = match e.unfold_in_goal(g0.clone(), loop_kname, span) {
+        Ok(g2) => g2,
+        Err(_) => g0.clone(),
+    };
+    let snap = e.meta.snapshot();
+    if e.tac_lia(&g, span).is_ok() {
+        let body = e.instantiate(g0.term);
+        if !e.has_unassigned(body) {
+            return Ok(e.k.store.mk_lambda_fvars(&intro_vars, body));
+        }
+    }
+    e.meta.rollback(snap);
+
+    let snap_ring = e.meta.snapshot();
+    if e.tac_ring(&g, span).is_ok() {
+        let body = e.instantiate(g0.term);
+        if !e.has_unassigned(body) {
+            return Ok(e.k.store.mk_lambda_fvars(&intro_vars, body));
+        }
+    }
+    e.meta.rollback(snap_ring);
+    let view = e.view_goal(&g);
+    Err(view.render())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn auto_prove_spec(
+    e: &mut Engine,
+    fn_kname: NameId,
+    param_fvars: &[ExprId],
+    req_exprs: &[ExprId],
+    holds_expr: ExprId,
+    loop_lemmas: &[NameId],
+    namespace: &[String],
+    span: Span,
+) -> Result<ExprId, String> {
+    e.fuel = crate::engine::Fuel::new(DEFAULT_FUEL);
+    let mut sc = Scope::new(namespace);
+    for &p in param_fvars {
+        let ty = e.infer(p).map_err(|f| f.text())?;
+        let name = e.local_name(p);
+        sc.push(p, &name, ty, LocalKind::Param);
+    }
+    let mut req_vars = Vec::new();
+    for (idx, &rq) in req_exprs.iter().enumerate() {
+        let name = format!("h_req{idx}");
+        let h = e.mk_local(&name, rq, BinderInfo::Default);
+        sc.push(h, &name, rq, LocalKind::Hyp);
+        req_vars.push(h);
+    }
+    // Mount any proved `loop::inv` lemmas into the local context via let-bound hyps
+    // so `zl_chain` applies them automatically after unfolding `f`.
+    let mut let_hyps = Vec::new();
+    for (idx, &lname) in loop_lemmas.iter().enumerate() {
+        if let Some(lty) = e.find(lname).map(|i| i.ty) {
+            let h = e.mk_local(&format!("h_loop{idx}"), lty, BinderInfo::Default);
+            sc.push(h, &format!("h_loop{idx}"), lty, LocalKind::Hyp);
+            let_hyps.push((h, e.k.store.mk_const(lname, &[])));
+        }
+    }
+    let g0 = e.new_goal(sc, holds_expr);
+    let mut g = match e.unfold_in_goal(g0.clone(), fn_kname, span) {
+        Ok(g2) => g2,
+        Err(_) => g0.clone(),
+    };
+    let mut inv_names = Vec::new();
+    let gt = e.instantiate(g.target);
+    e.k.store.find_expr(gt, &mut |s, x| {
+        if let Some(n) = s.const_name(x) {
+            if s.render_name(n).ends_with(".inv") && !inv_names.contains(&n) {
+                inv_names.push(n);
+            }
+        }
+        false
+    });
+    for inv_n in inv_names {
+        if let Ok(g2) = e.unfold_in_goal(g.clone(), inv_n, span) {
+            g = g2;
+        }
+    }
+
+    let finish = |e: &mut Engine, g0: &Goal| -> Option<ExprId> {
+        let mut body = e.instantiate(g0.term);
+        if e.has_unassigned(body) {
+            return None;
+        }
+        for &(h, c) in &let_hyps {
+            body = e.replace_local_with(body, h, c);
+        }
+        let mut binders = param_fvars.to_vec();
+        binders.extend(req_vars.iter().copied());
+        Some(e.k.store.mk_lambda_fvars(&binders, body))
+    };
+
+    let snap = e.meta.snapshot();
+    if e.tac_lia(&g, span).is_ok() {
+        if let Some(pr) = finish(e, &g0) {
+            return Ok(pr);
+        }
+    }
+    e.meta.rollback(snap);
+
+    let snap_ring = e.meta.snapshot();
+    if e.tac_ring(&g, span).is_ok() {
+        if let Some(pr) = finish(e, &g0) {
+            return Ok(pr);
+        }
+    }
+    e.meta.rollback(snap_ring);
+
+    let snap2 = e.meta.snapshot();
+    let mut st = TacState {
+        goals: vec![g.clone()],
+    };
+    let smp_tac = Tactic {
+        span,
+        name: Ident::new("smp", span),
+        options: Vec::new(),
+        args: Vec::new(),
+        arms: Vec::new(),
+    };
+    if e.tac_smp(&mut st, &smp_tac).is_ok() {
+        let solved = if st.goals.is_empty() {
+            true
+        } else {
+            st.goals
+                .iter()
+                .all(|sg| e.tac_lia(sg, span).is_ok() || e.tac_rfl(sg, span).is_ok())
+        };
+        if solved {
+            if let Some(pr) = finish(e, &g0) {
+                return Ok(pr);
+            }
+        }
+    }
+    e.meta.rollback(snap2);
+
+    let view = e.view_goal(&g);
+    Err(view.render())
+}

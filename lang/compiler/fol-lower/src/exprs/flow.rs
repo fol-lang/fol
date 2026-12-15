@@ -116,6 +116,7 @@ fn node_is_nonterminating_statement(
         | AstNode::DestructureDecl { .. }
         | AstNode::FunDecl { .. }
         | AstNode::ProDecl { .. }
+        | AstNode::AsmDecl { .. }
         | AstNode::LogDecl { .. }
         | AstNode::TypeDecl { .. }
         | AstNode::UseDecl { .. }

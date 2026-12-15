@@ -8,6 +8,8 @@
 // Generic over the element type. The heap needs `ord` because it compares;
 // the stack and queue only need `clone`.
 
+use proof: loc = {"../proof"};
+
 fun[exp] stack_push(T: clone)(values: vec[T], value: T): vec[T] = {
     var[mut] out: vec[T] = [mov]values;
     out.push([cln]value);
@@ -40,13 +42,52 @@ fun[exp] queue_front(T: clone)(values: vec[T], fallback: T): T = {
     return [cln]values[0];
 };
 
+thm[exp] queue_front_empty(T)(fallback: T):
+    queue_front(lst::nil, fallback) == fallback = prf {
+    unf queue_front;
+    lia;
+};
+
+thm[exp] stack_push_len(T)(values: vec[T], value: T):
+    lst::len(stack_push(values, value)) == lst::len(values) + 1 = prf {
+    unf stack_push;
+    qed proof::len_push(values, value);
+};
+
+thm[exp] queue_push_len(T)(values: vec[T], value: T):
+    lst::len(queue_push(values, value)) == lst::len(values) + 1 = prf {
+    unf queue_push;
+    qed proof::len_push(values, value);
+};
+
+thm[exp] queue_pop_empty(T)(xs: vec[T]):
+    xs == lst::nil -> queue_pop(xs) == lst::nil = prf {
+    fix h;
+    rew h;
+    unf queue_pop;
+    lia;
+};
+
+thm[exp] queue_pop_cons(T)(h: T, tail: vec[T]):
+    lst::len(tail) <= 1000000 ->
+    queue_pop(lst::cons(h, tail)) == tail = prf {
+    fix hlen;
+    unf queue_pop;
+    hav hrem: lst::remove_opt(lst::cons(h, tail), big::nat_abs(0)) == opt::som(par::mk(h, tail));
+    rfl;
+    rew hrem;
+    hav hc: lst::len(lst::cons(h, tail)) == lst::len(tail) + 1 = lst::len_cons(h, tail);
+    rew hc;
+    lia;
+};
+
 // Sifts the new element up by swapping, which keeps the element moves inside
 // the container rather than routing values back through FOL.
 fun[exp] heap_push(T: ord + clone)(values: vec[T], value: T): vec[T] = {
     var[mut] out: vec[T] = [mov]values;
     out.push([cln]value);
     var[mut] child: int = .len(out) - 1;
-    loop (child > 0) {
+    loop[dec = big::nat_abs(child)](child > 0) {
         var parent: int = (child - 1) / 2;
         if (out[parent] <= out[child]) {
             return out;
@@ -67,24 +108,28 @@ fun[exp] heap_peek(T: ord + clone)(values: vec[T], fallback: T): T = {
     return [cln]values[0];
 };
 
-// Drop the smallest element: move the last element to the root and sift it down.
-fun[exp] heap_pop(T: ord + clone)(values: vec[T]): vec[T] = {
+thm[exp] heap_peek_empty(T: ord)(fallback: T):
+    heap_peek(lst::nil, fallback) == fallback = prf {
+    unf heap_peek;
+    lia;
+};
+
+thm[exp] heap_push_empty(T: ord)(value: T):
+    heap_push(lst::nil, value) == lst::cons(value, lst::nil) = prf {
+    unf heap_push;
+    hav hp: lst::push(lst::nil, value) == lst::cons(value, lst::nil);
+    rfl;
+    rew hp;
+    hav h1: lst::len(lst::cons(value, lst::nil)) == 1;
+    rfl;
+    rew h1;
+    lia;
+};
+
+fun heap_sift_down(T: ord + clone)(values: vec[T], size: int): vec[T] = {
     var[mut] out: vec[T] = [mov]values;
-    var total: int = .len(out);
-    if (total == 0) {
-        return out;
-    } else {
-    };
-    if (total == 1) {
-        out.remove_at(0);
-        return out;
-    } else {
-    };
-    out.swap(0, total - 1);
-    out.remove_at(total - 1);
-    var size: int = .len(out);
     var[mut] parent: int = 0;
-    loop (true) {
+    loop[dec = big::nat_abs(size - parent)](true) {
         var left: int = parent * 2 + 1;
         var right: int = left + 1;
         var[mut] smallest: int = parent;
@@ -104,6 +149,576 @@ fun[exp] heap_pop(T: ord + clone)(values: vec[T]): vec[T] = {
         parent = smallest;
     };
     return out;
+};
+
+// Drop the smallest element: move the last element to the root and sift it down.
+fun[exp] heap_pop(T: ord + clone)(values: vec[T]): vec[T] = {
+    var[mut] out: vec[T] = [mov]values;
+    var total: int = .len(out);
+    if (total == 0) {
+        return out;
+    } else {
+    };
+    if (total == 1) {
+        out.remove_at(0);
+        return out;
+    } else {
+    };
+    out.swap(0, total - 1);
+    out.remove_at(total - 1);
+    var size: int = .len(out);
+    return heap_sift_down([mov]out, size);
+};
+
+thm[exp] heap_pop_empty(T: ord)(xs: vec[T]):
+    xs == lst::nil -> heap_pop(xs) == lst::nil = prf {
+    fix h;
+    rew h;
+    unf heap_pop;
+    lia;
+};
+
+thm[exp] heap_pop_singleton(T: ord)(x: T):
+    heap_pop(lst::cons(x, lst::nil)) == lst::nil = prf {
+    unf heap_pop;
+    hav hrem: lst::remove_opt(lst::cons(x, lst::nil), big::nat_abs(0)) == opt::som(par::mk(x, lst::nil));
+    rfl;
+    rew hrem;
+    hav h1: lst::len(lst::cons(x, lst::nil)) == 1;
+    rfl;
+    rew h1;
+    lia;
+};
+
+thm heap_sift_down_loop_len(T: ord)(k: nat):
+    all size, idx: int, all out: vec[T],
+        big::nat_abs(size - idx) < k ->
+        0 <= idx -> idx < size ->
+        size == big::ofNat(lst::len(out)) -> lst::len(out) <= 1000000 ->
+        lst::len(heap_sift_down::loop0(size, out, idx)) == lst::len(out) = prf {
+    ind k {
+        is zero -> { fix size, idx, out, hk, hp0, hlt, hsz, hmax; exf; lia; };
+        is succ(m, ih) -> {
+            fix size, idx, out, hk, hp0, hlt, hsz, hmax;
+            unf heap_sift_down::loop0;
+            unf int::chk;
+            cas big::decLe(-9223372036854775808, idx * 2) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(hlo1) -> {
+                    cas big::decLe(idx * 2, 9223372036854775807) {
+                        is isFalse(hbad) -> { exf; lia; };
+                        is isTrue(hhi1) -> {
+                            unf int::chk;
+                            cas big::decLe(-9223372036854775808, idx * 2 + 1) {
+                                is isFalse(hbad) -> { exf; lia; };
+                                is isTrue(hlo2) -> {
+                                    cas big::decLe(idx * 2 + 1, 9223372036854775807) {
+                                        is isFalse(hbad) -> { exf; lia; };
+                                        is isTrue(hhi2) -> {
+                                            unf int::chk;
+                                            cas big::decLe(-9223372036854775808, idx * 2 + 1 + 1) {
+                                                is isFalse(hbad) -> { exf; lia; };
+                                                is isTrue(hlo3) -> {
+                                                    cas big::decLe(idx * 2 + 1 + 1, 9223372036854775807) {
+                                                        is isFalse(hbad) -> { exf; lia; };
+                                                        is isTrue(hhi3) -> {
+                                                            cas big::decLt(idx * 2 + 1, size) {
+                                                                is isFalse(hno_l) -> {
+                                                                    cas big::decLt(idx * 2 + 1 + 1, size) {
+                                                                        is isTrue(hbad) -> { exf; lia; };
+                                                                        is isFalse(hno_r) -> {
+                                                                            cas big::decEq(idx, idx) {
+                                                                                is isTrue(heq) -> rfl;
+                                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                            };
+                                                                        };
+                                                                    };
+                                                                };
+                                                                is isTrue(hl_lt) -> {
+                                                                    cas big::decLe(0, idx * 2 + 1) {
+                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                        is isTrue(hl_nn) -> {
+                                                                            hav hln: big::nat_abs(idx * 2 + 1) < lst::len(out);
+                                                                            lia;
+                                                                            hav hgl = proof::get_opt_some_of_lt(out, big::nat_abs(idx * 2 + 1), hln);
+                                                                            cas hgl {
+                                                                                is intro(vl, hvl) -> {
+                                                                                    rew hvl;
+                                                                                    unf opt::bind;
+                                                                                    cas big::decLe(0, idx) {
+                                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                                        is isTrue(hp_nn) -> {
+                                                                                            hav hpn: big::nat_abs(idx) < lst::len(out);
+                                                                                            lia;
+                                                                                            hav hgp = proof::get_opt_some_of_lt(out, big::nat_abs(idx), hpn);
+                                                                                            cas hgp {
+                                                                                                is intro(vp, hvp) -> {
+                                                                                                    rew hvp;
+                                                                                                    unf opt::bind;
+                                                                                                    cas not ord::leb(vp, vl) {
+                                                                                                        is false -> {
+                                                                                                            cas big::decLt(idx * 2 + 1 + 1, size) {
+                                                                                                                is isFalse(hno_r) -> {
+                                                                                                                    cas big::decEq(idx, idx) {
+                                                                                                                        is isTrue(heq) -> rfl;
+                                                                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                                                                    };
+                                                                                                                };
+                                                                                                                is isTrue(hr_lt) -> {
+                                                                                                                    cas big::decLe(0, idx * 2 + 1 + 1) {
+                                                                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                                                                        is isTrue(hr_nn) -> {
+                                                                                                                            hav hrn: big::nat_abs(idx * 2 + 1 + 1) < lst::len(out);
+                                                                                                                            lia;
+                                                                                                                            hav hgr = proof::get_opt_some_of_lt(out, big::nat_abs(idx * 2 + 1 + 1), hrn);
+                                                                                                                            cas hgr {
+                                                                                                                                is intro(vr, hvr) -> {
+                                                                                                                                    rew hvr;
+                                                                                                                                    unf opt::bind;
+                                                                                                                                    unf opt::bind;
+                                                                                                                                    cas not ord::leb(vp, vr) {
+                                                                                                                                        is false -> {
+                                                                                                                                            cas big::decEq(idx, idx) {
+                                                                                                                                                is isTrue(heq) -> rfl;
+                                                                                                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                                                                                            };
+                                                                                                                                        };
+                                                                                                                                        is true -> {
+                                                                                                                                            cas big::decEq(idx * 2 + 1 + 1, idx) {
+                                                                                                                                                is isTrue(hbad) -> { exf; lia; };
+                                                                                                                                                is isFalse(hne) -> {
+                                                                                                                                                    hav hsw = proof::swap_opt_some_of_lt(out, big::nat_abs(idx), big::nat_abs(idx * 2 + 1 + 1), hpn, hrn);
+                                                                                                                                                    cas hsw {
+                                                                                                                                                        is intro(out2, hpair) -> {
+                                                                                                                                                            cas hpair {
+                                                                                                                                                                is intro(hs_eq, hs_len) -> {
+                                                                                                                                                                    rew hs_eq;
+                                                                                                                                                                    unf opt::bind;
+                                                                                                                                                                    app out::holds_mono;
+                                                                                                                                                                    app ih;
+                                                                                                                                                                    lia;
+                                                                                                                                                                    lia;
+                                                                                                                                                                    lia;
+                                                                                                                                                                    rew hs_len;
+                                                                                                                                                                    qed hsz;
+                                                                                                                                                                    rew hs_len;
+                                                                                                                                                                    qed hmax;
+                                                                                                                                                                    fix res, hres;
+                                                                                                                                                                    rew hres, hs_len;
+                                                                                                                                                                };
+                                                                                                                                                            };
+                                                                                                                                                        };
+                                                                                                                                                    };
+                                                                                                                                                };
+                                                                                                                                            };
+                                                                                                                                        };
+                                                                                                                                    };
+                                                                                                                                };
+                                                                                                                            };
+                                                                                                                        };
+                                                                                                                    };
+                                                                                                                };
+                                                                                                            };
+                                                                                                        };
+                                                                                                        is true -> {
+                                                                                                            cas big::decLt(idx * 2 + 1 + 1, size) {
+                                                                                                                is isFalse(hno_r) -> {
+                                                                                                                    cas big::decEq(idx * 2 + 1, idx) {
+                                                                                                                        is isTrue(hbad) -> { exf; lia; };
+                                                                                                                        is isFalse(hne) -> {
+                                                                                                                            hav hsw = proof::swap_opt_some_of_lt(out, big::nat_abs(idx), big::nat_abs(idx * 2 + 1), hpn, hln);
+                                                                                                                            cas hsw {
+                                                                                                                                is intro(out2, hpair) -> {
+                                                                                                                                    cas hpair {
+                                                                                                                                        is intro(hs_eq, hs_len) -> {
+                                                                                                                                            rew hs_eq;
+                                                                                                                                            unf opt::bind;
+                                                                                                                                            app out::holds_mono;
+                                                                                                                                            app ih;
+                                                                                                                                            lia;
+                                                                                                                                            lia;
+                                                                                                                                            lia;
+                                                                                                                                            rew hs_len;
+                                                                                                                                            qed hsz;
+                                                                                                                                            rew hs_len;
+                                                                                                                                            qed hmax;
+                                                                                                                                            fix res, hres;
+                                                                                                                                            rew hres, hs_len;
+                                                                                                                                        };
+                                                                                                                                    };
+                                                                                                                                };
+                                                                                                                            };
+                                                                                                                        };
+                                                                                                                    };
+                                                                                                                };
+                                                                                                                is isTrue(hr_lt) -> {
+                                                                                                                    cas big::decLe(0, idx * 2 + 1 + 1) {
+                                                                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                                                                        is isTrue(hr_nn) -> {
+                                                                                                                            hav hrn: big::nat_abs(idx * 2 + 1 + 1) < lst::len(out);
+                                                                                                                            lia;
+                                                                                                                            hav hgr = proof::get_opt_some_of_lt(out, big::nat_abs(idx * 2 + 1 + 1), hrn);
+                                                                                                                            cas hgr {
+                                                                                                                                is intro(vr, hvr) -> {
+                                                                                                                                    rew hvr;
+                                                                                                                                    unf opt::bind;
+                                                                                                                                    unf opt::bind;
+                                                                                                                                    cas not ord::leb(vl, vr) {
+                                                                                                                                        is false -> {
+                                                                                                                                            cas big::decEq(idx * 2 + 1, idx) {
+                                                                                                                                                is isTrue(hbad) -> { exf; lia; };
+                                                                                                                                                is isFalse(hne) -> {
+                                                                                                                                                    hav hsw = proof::swap_opt_some_of_lt(out, big::nat_abs(idx), big::nat_abs(idx * 2 + 1), hpn, hln);
+                                                                                                                                                    cas hsw {
+                                                                                                                                                        is intro(out2, hpair) -> {
+                                                                                                                                                            cas hpair {
+                                                                                                                                                                is intro(hs_eq, hs_len) -> {
+                                                                                                                                                                    rew hs_eq;
+                                                                                                                                                                    unf opt::bind;
+                                                                                                                                                                    app out::holds_mono;
+                                                                                                                                                                    app ih;
+                                                                                                                                                                    lia;
+                                                                                                                                                                    lia;
+                                                                                                                                                                    lia;
+                                                                                                                                                                    rew hs_len;
+                                                                                                                                                                    qed hsz;
+                                                                                                                                                                    rew hs_len;
+                                                                                                                                                                    qed hmax;
+                                                                                                                                                                    fix res, hres;
+                                                                                                                                                                    rew hres, hs_len;
+                                                                                                                                                                };
+                                                                                                                                                            };
+                                                                                                                                                        };
+                                                                                                                                                    };
+                                                                                                                                                };
+                                                                                                                                            };
+                                                                                                                                        };
+                                                                                                                                        is true -> {
+                                                                                                                                            cas big::decEq(idx * 2 + 1 + 1, idx) {
+                                                                                                                                                is isTrue(hbad) -> { exf; lia; };
+                                                                                                                                                is isFalse(hne) -> {
+                                                                                                                                                    hav hsw = proof::swap_opt_some_of_lt(out, big::nat_abs(idx), big::nat_abs(idx * 2 + 1 + 1), hpn, hrn);
+                                                                                                                                                    cas hsw {
+                                                                                                                                                        is intro(out2, hpair) -> {
+                                                                                                                                                            cas hpair {
+                                                                                                                                                                is intro(hs_eq, hs_len) -> {
+                                                                                                                                                                    rew hs_eq;
+                                                                                                                                                                    unf opt::bind;
+                                                                                                                                                                    app out::holds_mono;
+                                                                                                                                                                    app ih;
+                                                                                                                                                                    lia;
+                                                                                                                                                                    lia;
+                                                                                                                                                                    lia;
+                                                                                                                                                                    rew hs_len;
+                                                                                                                                                                    qed hsz;
+                                                                                                                                                                    rew hs_len;
+                                                                                                                                                                    qed hmax;
+                                                                                                                                                                    fix res, hres;
+                                                                                                                                                                    rew hres, hs_len;
+                                                                                                                                                                };
+                                                                                                                                                            };
+                                                                                                                                                        };
+                                                                                                                                                    };
+                                                                                                                                                };
+                                                                                                                                            };
+                                                                                                                                        };
+                                                                                                                                    };
+                                                                                                                                };
+                                                                                                                            };
+                                                                                                                        };
+                                                                                                                    };
+                                                                                                                };
+                                                                                                            };
+                                                                                                        };
+                                                                                                    };
+                                                                                                };
+                                                                                            };
+                                                                                        };
+                                                                                    };
+                                                                                };
+                                                                            };
+                                                                        };
+                                                                    };
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+thm[exp] heap_pop_len(T: ord)(xs: vec[T]):
+    0 < lst::len(xs) and lst::len(xs) <= 1000000 ->
+    lst::len(heap_pop(xs)) + 1 == lst::len(xs) = prf {
+    fix h;
+    unf heap_pop;
+    unf int::chk;
+    cas big::decLe(-9223372036854775808, big::ofNat(lst::len(xs))) {
+        is isFalse(hbad) -> { exf; lia; };
+        is isTrue(hlo0) -> {
+            cas big::decLe(big::ofNat(lst::len(xs)), 9223372036854775807) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(hhi0) -> {
+                    cas big::decEq(big::ofNat(lst::len(xs)), 0) {
+                        is isTrue(hbad) -> { exf; lia; };
+                        is isFalse(hnz) -> {
+                            cas big::decEq(big::ofNat(lst::len(xs)), 1) {
+                                is isTrue(h1) -> {
+                                    hav h0lt: 0 < lst::len(xs);
+                                    lia;
+                                    hav hrem = proof::remove_opt_some_of_lt(xs, 0, h0lt);
+                                    cas hrem {
+                                        is intro(v, hex) -> {
+                                            cas hex {
+                                                is intro(ys, hp) -> {
+                                                    cas hp {
+                                                        is intro(hr_eq, hr_len) -> {
+                                                            hav hzero: big::nat_abs(0) == 0;
+                                                            rfl;
+                                                            rew hzero, hr_eq;
+                                                            unf opt::bind;
+                                                            qed hr_len;
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                                is isFalse(hne1) -> {
+                                    unf int::chk;
+                                    cas big::decLe(-9223372036854775808, big::ofNat(lst::len(xs)) - 1) {
+                                        is isFalse(hbad) -> { exf; lia; };
+                                        is isTrue(hlo1) -> {
+                                            cas big::decLe(big::ofNat(lst::len(xs)) - 1, 9223372036854775807) {
+                                                is isFalse(hbad) -> { exf; lia; };
+                                                is isTrue(hhi1) -> {
+                                                    cas big::decLe(0, big::ofNat(lst::len(xs)) - 1) {
+                                                        is isFalse(hbad) -> { exf; lia; };
+                                                        is isTrue(hnn1) -> {
+                                                            hav h0lt: big::nat_abs(0) < lst::len(xs);
+                                                            lia;
+                                                            hav hlast: big::nat_abs(big::ofNat(lst::len(xs)) - 1) < lst::len(xs);
+                                                            lia;
+                                                            hav hsw = proof::swap_opt_some_of_lt(xs, big::nat_abs(0), big::nat_abs(big::ofNat(lst::len(xs)) - 1), h0lt, hlast);
+                                                            cas hsw {
+                                                                is intro(sw, hswp) -> {
+                                                                    cas hswp {
+                                                                        is intro(hsw_eq, hsw_len) -> {
+                                                                            rew hsw_eq;
+                                                                            unf opt::bind, int::chk;
+                                                                            hav hlast2: big::nat_abs(big::ofNat(lst::len(xs)) - 1) < lst::len(sw);
+                                                                            rew hsw_len;
+                                                                            qed hlast;
+                                                                            hav hrem = proof::remove_opt_some_of_lt(sw, big::nat_abs(big::ofNat(lst::len(xs)) - 1), hlast2);
+                                                                            cas hrem {
+                                                                                is intro(v, hex) -> {
+                                                                                    cas hex {
+                                                                                        is intro(ys, hp) -> {
+                                                                                            cas hp {
+                                                                                                is intro(hr_eq, hr_len) -> {
+                                                                                                    rew hr_eq;
+                                                                                                    unf opt::bind, int::chk;
+                                                                                                    cas big::decLe(-9223372036854775808, big::ofNat(lst::len(xs)) - 1) {
+                                                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                                                        is isTrue(hlo1b) -> {
+                                                                                                            cas big::decLe(big::ofNat(lst::len(xs)) - 1, 9223372036854775807) {
+                                                                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                                                                is isTrue(hhi1b) -> {
+                                                                                                                    cas big::decLe(-9223372036854775808, big::ofNat(lst::len(par::mk(v, ys).snd))) {
+                                                                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                                                                        is isTrue(hlo2) -> {
+                                                                                                                            cas big::decLe(big::ofNat(lst::len(par::mk(v, ys).snd)), 9223372036854775807) {
+                                                                                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                                                                                is isTrue(hhi2) -> {
+                                                                                                                                    unf heap_sift_down;
+                                                                                                                                    hav hsd: out::holds(heap_sift_down::loop0(int::mk(big::ofNat(lst::len(ys)), big::le_of_ble_eq_true(-9223372036854775808, big::ofNat(lst::len(ys)), eq::refl(true)), hhi2), ys, 0), fun(r3: vec[T]) => lst::len(r3) == lst::len(ys));
+                                                                                                                                    app heap_sift_down_loop_len(lst::len(ys) + 1);
+                                                                                                                                    lia;
+                                                                                                                                    lia;
+                                                                                                                                    lia;
+                                                                                                                                    rfl;
+                                                                                                                                    lia;
+                                                                                                                                    app out::holds_then;
+                                                                                                                                    qed hsd;
+                                                                                                                                    fix res, hres;
+                                                                                                                                    unf out::holds;
+                                                                                                                                    rew hres, hr_len, hsw_len;
+                                                                                                                                };
+                                                                                                                            };
+                                                                                                                        };
+                                                                                                                    };
+                                                                                                                };
+                                                                                                            };
+                                                                                                        };
+                                                                                                    };
+                                                                                                };
+                                                                                            };
+                                                                                        };
+                                                                                    };
+                                                                                };
+                                                                            };
+                                                                        };
+                                                                    };
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+thm heap_push_loop_len(T: ord)(k: nat):
+    all out: vec[T], all child: int,
+        big::nat_abs(child) < k ->
+        0 <= child -> child < big::ofNat(lst::len(out)) -> lst::len(out) <= 1000001 ->
+        lst::len(heap_push::loop0(out, child)) == lst::len(out) = prf {
+    ind k {
+        is zero -> { fix out, child, hk, hc0, hlt, hmax; exf; lia; };
+        is succ(m, ih) -> {
+            fix out, child, hk, hc0, hlt, hmax;
+            unf heap_push::loop0;
+            cas big::decLt(0, child) {
+                is isFalse(hdone) -> rfl;
+                is isTrue(hpos) -> {
+                    unf int::chk, int::nz;
+                    cas big::decLe(-9223372036854775808, child - 1) {
+                        is isFalse(hbad) -> { exf; lia; };
+                        is isTrue(hlo1) -> {
+                            cas big::decLe(child - 1, 9223372036854775807) {
+                                is isFalse(hbad) -> { exf; lia; };
+                                is isTrue(hhi1) -> {
+                                    unf int::chk;
+                                    cas big::decLe(-9223372036854775808, big::tdiv(child - 1, 2)) {
+                                        is isFalse(hbad) -> { exf; lia; };
+                                        is isTrue(hlo2) -> {
+                                            cas big::decLe(big::tdiv(child - 1, 2), 9223372036854775807) {
+                                                is isFalse(hbad) -> { exf; lia; };
+                                                is isTrue(hhi2) -> {
+                                                    cas big::decLe(0, big::tdiv(child - 1, 2)) {
+                                                        is isFalse(hbad) -> { exf; lia; };
+                                                        is isTrue(hp_nn) -> {
+                                                            hav hplt: big::nat_abs(big::tdiv(child - 1, 2)) < lst::len(out);
+                                                            lia;
+                                                            hav hgp = proof::get_opt_some_of_lt(out, big::nat_abs(big::tdiv(child - 1, 2)), hplt);
+                                                            cas hgp {
+                                                                is intro(vp, hvp) -> {
+                                                                    rew hvp;
+                                                                    unf opt::bind;
+                                                                    cas big::decLe(0, child) {
+                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                        is isTrue(hc_nn) -> {
+                                                                            hav hclt: big::nat_abs(child) < lst::len(out);
+                                                                            lia;
+                                                                            hav hgc = proof::get_opt_some_of_lt(out, big::nat_abs(child), hclt);
+                                                                            cas hgc {
+                                                                                is intro(vc, hvc) -> {
+                                                                                    rew hvc;
+                                                                                    unf opt::bind;
+                                                                                    cas ord::leb(vp, vc) {
+                                                                                        is true -> rfl;
+                                                                                        is false -> {
+                                                                                            hav hsw = proof::swap_opt_some_of_lt(out, big::nat_abs(big::tdiv(child - 1, 2)), big::nat_abs(child), hplt, hclt);
+                                                                                            cas hsw {
+                                                                                                is intro(out2, hpair) -> {
+                                                                                                    cas hpair {
+                                                                                                        is intro(hs_eq, hs_len) -> {
+                                                                                                            rew hs_eq;
+                                                                                                            unf opt::bind;
+                                                                                                            app out::holds_mono;
+                                                                                                            app ih;
+                                                                                                            lia;
+                                                                                                            lia;
+                                                                                                            rew hs_len;
+                                                                                                            lia;
+                                                                                                            rew hs_len;
+                                                                                                            lia;
+                                                                                                            fix res, hres;
+                                                                                                            rew hres, hs_len;
+                                                                                                        };
+                                                                                                    };
+                                                                                                };
+                                                                                            };
+                                                                                        };
+                                                                                    };
+                                                                                };
+                                                                            };
+                                                                        };
+                                                                    };
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+thm[exp] heap_push_len(T: ord)(xs: vec[T], x: T):
+    lst::len(xs) <= 1000000 ->
+    lst::len(heap_push(xs, x)) == lst::len(xs) + 1 = prf {
+    fix hmax;
+    unf heap_push;
+    hav hp: lst::len(lst::push(xs, x)) == lst::len(xs) + 1 = proof::len_push(xs, x);
+    unf int::chk;
+    cas big::decLe(-9223372036854775808, big::ofNat(lst::len(lst::push(xs, x)))) {
+        is isFalse(hbad) -> { exf; lia; };
+        is isTrue(hlo0) -> {
+            cas big::decLe(big::ofNat(lst::len(lst::push(xs, x))), 9223372036854775807) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(hhi0) -> {
+                    unf int::chk;
+                    cas big::decLe(-9223372036854775808, big::ofNat(lst::len(lst::push(xs, x))) - 1) {
+                        is isFalse(hbad) -> { exf; lia; };
+                        is isTrue(hlo1) -> {
+                            cas big::decLe(big::ofNat(lst::len(lst::push(xs, x))) - 1, 9223372036854775807) {
+                                is isFalse(hbad) -> { exf; lia; };
+                                is isTrue(hhi1) -> {
+                                    app out::holds_mono;
+                                    app heap_push_loop_len(lst::len(xs) + 1);
+                                    lia;
+                                    lia;
+                                    lia;
+                                    lia;
+                                    fix res, hres;
+                                    rew hres, hp;
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
 };
 
 // Everything in ascending order, which is what makes the heap a sort.

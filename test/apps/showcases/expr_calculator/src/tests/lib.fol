@@ -91,3 +91,26 @@ pro complain(number: int, text: str, got: str): non = {
     std::io::write("\n");
     return;
 };
+
+// Universal and ground specifications checked alongside the runtime test bundle.
+thm additive_multiplicative_disjoint(kind: int):
+    not (token::is_additive(kind) and token::is_multiplicative(kind)) = prf {
+    unf token::is_additive, token::is_multiplicative,
+        token::plus, token::minus, token::star, token::slash, token::percent;
+    lia;
+};
+
+thm blank_digit_disjoint(code: int):
+    not (lexer::is_blank(code) and lexer::is_digit(code)) = prf {
+    unf lexer::is_blank, lexer::is_digit;
+    lia;
+};
+
+thm scanner_reads_number_and_plus:
+    lexer::next_token("  42 +", 0).kind == token::number()
+    and lexer::next_token("  42 +", 0).value == 42
+    and lexer::next_token("  42 +", 0).begin == 2
+    and lexer::next_token("  42 +", 0).stop == 4
+    and lexer::next_token("  42 +", 4).kind == token::plus() = prf {
+    evl;
+};

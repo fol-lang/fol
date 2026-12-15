@@ -149,16 +149,23 @@ fn book_code_names_only_std_routines_that_exist() {
                     .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "fol"))
                     .any(|entry| {
                         let source = std::fs::read_to_string(entry.path()).unwrap_or_default();
-                        source.lines().any(|declaration| {
+                        let lines: Vec<&str> = source.lines().collect();
+                        lines.iter().enumerate().any(|(i, declaration)| {
                             let declaration = declaration.trim_start();
-                            ["fun", "pro", "log", "con", "typ", "ali"]
-                                .iter()
-                                .any(|kind| {
-                                    declaration.starts_with(kind)
-                                        && declaration.contains(&format!(" {routine}("))
-                                        || declaration.starts_with(kind)
-                                            && declaration.contains(&format!(" {routine}:"))
-                                })
+                            let kinds = ["fun", "pro", "log", "con", "typ", "ali", "thm"];
+                            if kinds.iter().any(|kind| {
+                                declaration.starts_with(kind)
+                                    && (declaration.contains(&format!(" {routine}("))
+                                        || declaration.contains(&format!(" {routine}:")))
+                            }) {
+                                return true;
+                            }
+                            (declaration.starts_with(&format!("{routine}("))
+                                || declaration.starts_with(&format!("{routine}:")))
+                                && i > 0
+                                && kinds
+                                    .iter()
+                                    .any(|kind| lines[i - 1].trim_start().starts_with(kind))
                         })
                     });
                 if !declared {

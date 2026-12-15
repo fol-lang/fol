@@ -232,8 +232,72 @@ pub enum FunOption {
     Mutable,  // mut
     Iterator, // itr
     Ghost,    // gho: proof-only, erased before lowering
-    /// `dec = measure`: termination measure of a `fun[gho]`.
+    /// `dec = measure`: termination measure of a `fun`.
     Decreases(Box<super::node::AstNode>),
+    /// `req = prop`: proof-only precondition contract on a `fun`.
+    Requires(Box<super::node::AstNode>),
+    /// `ens = prop`: proof-only postcondition contract on a `fun`.
+    Ensures(Box<super::node::AstNode>),
+}
+
+/// One target-specific raw assembly arm inside an `asm` declaration.
+#[derive(Debug, Clone, PartialEq)]
+pub struct AsmTargetArm {
+    pub arch: String,
+    pub body: String,
+    pub body_line: usize,
+    pub body_col: usize,
+}
+
+/// Options accepted in `asm[...]`.
+#[derive(Debug, Clone, PartialEq)]
+pub enum AsmOption {
+    Export,
+    Hidden,
+    Abi(String),
+    SingleArch(String),
+    AllowUnsaved,
+    Inline,
+    Requires(Box<super::node::AstNode>),
+    Ensures(Box<super::node::AstNode>),
+}
+
+pub fn asm_decl_visibility(options: &[AsmOption]) -> ParsedDeclVisibility {
+    if options
+        .iter()
+        .any(|option| matches!(option, AsmOption::Hidden))
+    {
+        ParsedDeclVisibility::Hidden
+    } else if options
+        .iter()
+        .any(|option| matches!(option, AsmOption::Export))
+    {
+        ParsedDeclVisibility::Exported
+    } else {
+        ParsedDeclVisibility::Normal
+    }
+}
+
+pub fn asm_options_abi(options: &[AsmOption]) -> Option<&str> {
+    options.iter().find_map(|o| match o {
+        AsmOption::Abi(s) => Some(s.as_str()),
+        _ => None,
+    })
+}
+
+pub fn asm_options_single_arch(options: &[AsmOption]) -> Option<&str> {
+    options.iter().find_map(|o| match o {
+        AsmOption::SingleArch(s) => Some(s.as_str()),
+        _ => None,
+    })
+}
+
+pub fn asm_options_allow_unsaved(options: &[AsmOption]) -> bool {
+    options.iter().any(|o| matches!(o, AsmOption::AllowUnsaved))
+}
+
+pub fn asm_options_inline(options: &[AsmOption]) -> bool {
+    options.iter().any(|o| matches!(o, AsmOption::Inline))
 }
 
 /// Whether routine options mark a ghost (`[gho]`) declaration.
@@ -254,6 +318,8 @@ pub enum TypeOption {
     Extension, // ext
     Alias,     // ali — the book's typ[ali] aliasing marker
     Ghost,     // gho — proof-only type, erased before lowering
+    /// `inv = prop`: proof-only invariant predicate on a `typ`.
+    Invariant(Box<super::node::AstNode>),
 }
 
 /// Use declaration options

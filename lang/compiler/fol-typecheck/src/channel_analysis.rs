@@ -1183,6 +1183,7 @@ fn is_routine_node(node: &AstNode) -> bool {
         node,
         AstNode::FunDecl { .. }
             | AstNode::ProDecl { .. }
+            | AstNode::AsmDecl { .. }
             | AstNode::LogDecl { .. }
             | AstNode::ThmDecl { .. }
             | AstNode::AnonymousFun { .. }

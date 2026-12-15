@@ -84,7 +84,7 @@ fun[exp] pow_int(base: int, exponent: int): int = {
     };
     var[mut] out: int = 1;
     var[mut] left: int = exponent;
-    loop (left > 0) {
+    loop[dec = big::nat_abs(left)] (left > 0) {
         out = out * base;
         left = left - 1;
     };
@@ -122,4 +122,156 @@ fun[exp] degrees_to_radians(value: flt): flt = {
 
 fun[exp] radians_to_degrees(value: flt): flt = {
     return value * 180.0 / PI;
+};
+
+thm[exp] clamp_int_returns(v, lo, hi: int): .ret(clamp_int(v, lo, hi)) = prf {
+    unf clamp_int;
+};
+
+thm[exp] clamp_int_in_range(v, lo, hi: int):
+    lo <= hi -> lo <= clamp_int(v, lo, hi) and clamp_int(v, lo, hi) <= hi = prf {
+    fix h;
+    unf clamp_int;
+    lia;
+};
+
+thm[exp] clamp_int_id(v, lo, hi: int):
+    lo <= v and v <= hi -> clamp_int(v, lo, hi) == v = prf {
+    fix h;
+    unf clamp_int;
+    lia;
+};
+
+thm[exp] clamp_int_swap(v, lo, hi: int):
+    clamp_int(v, lo, hi) == clamp_int(v, hi, lo) = prf {
+    unf clamp_int;
+    lia;
+};
+
+thm[exp] sign_int_pos(v: int): v > 0 -> sign_int(v) == 1 = prf {
+    fix h;
+    unf sign_int;
+    lia;
+};
+
+thm[exp] sign_int_neg(v: int): v < 0 -> sign_int(v) == -1 = prf {
+    fix h;
+    unf sign_int;
+    lia;
+};
+
+thm[exp] sign_int_zero: sign_int(0) == 0 = prf {
+    evl;
+};
+
+thm[exp] sign_int_range(v: int): -1 <= sign_int(v) and sign_int(v) <= 1 = prf {
+    unf sign_int;
+    lia;
+};
+
+thm[exp] even_odd_complement(v: int): is_even(v) <-> not is_odd(v) = prf {
+    unf is_even;
+    unf is_odd;
+    cas big::decEq(big::tmod(v, 2), 0) {
+        is isTrue(hz) -> {
+            ctr;
+            fix h1, h2;
+            rvt h2;
+            unf int::nz, int::nov, int::chk, out::holds;
+            cas big::decLe(-9223372036854775808, big::tmod(v, 2)) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(hlo) -> {
+                    cas big::decLe(big::tmod(v, 2), 9223372036854775807) {
+                        is isFalse(hbad2) -> { exf; lia; };
+                        is isTrue(hhi) -> {
+                            cas big::decEq(v, -9223372036854775808) {
+                                is isFalse(_) -> { fix hdec; cas hdec; };
+                                is isTrue(_) -> { fix hdec; cas hdec; };
+                            };
+                        };
+                    };
+                };
+            };
+            fix h1;
+            lia;
+        };
+        is isFalse(hnz) -> {
+            ctr;
+            fix h1, h2;
+            rvt h1;
+            unf int::nz, int::nov, int::chk, out::holds;
+            cas big::decLe(-9223372036854775808, big::tmod(v, 2)) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(hlo) -> {
+                    cas big::decLe(big::tmod(v, 2), 9223372036854775807) {
+                        is isFalse(hbad2) -> { exf; lia; };
+                        is isTrue(hhi) -> {
+                            cas big::decEq(v, -9223372036854775808) {
+                                is isFalse(_) -> { fix hdec; cas hdec; };
+                                is isTrue(_) -> { fix hdec; cas hdec; };
+                            };
+                        };
+                    };
+                };
+            };
+            fix h1;
+            exf;
+            app h1;
+            lia;
+        };
+    };
+};
+
+thm gcd_loop_nonneg(n: nat):
+    all a, b: int, big::nat_abs(b) < n -> 0 <= a -> 0 <= b -> 0 <= gcd::loop0(a, b) = prf {
+    ind n {
+        is zero -> { fix a, b, h1, h2, h3; exf; lia; };
+        is succ(k, ih) -> { fix a, b, h1, h2, h3; unf gcd::loop0; lia; };
+    };
+};
+
+thm[exp] gcd_loop_nonneg_all(a, b: int): 0 <= a -> 0 <= b -> 0 <= gcd::loop0(a, b) = prf {
+    fix h2, h3;
+    hav l = gcd_loop_nonneg(nat::succ(big::nat_abs(b)));
+    lia;
+};
+
+thm[exp] gcd_nonneg(x, y: int):
+    x != -9223372036854775808 -> y != -9223372036854775808 -> 0 <= gcd(x, y) = prf {
+    fix h1, h2;
+    hav l = gcd_loop_nonneg_all;
+    unf gcd;
+    lia;
+};
+
+thm[exp] lcm_zero_left(y: int): lcm(0, y) == 0 = prf {
+    unf lcm;
+    lia;
+};
+
+thm[exp] lcm_zero_right(x: int): lcm(x, 0) == 0 = prf {
+    unf lcm;
+    lia;
+};
+
+thm[exp] pow_int_neg_exp(b, e: int): e < 0 -> pow_int(b, e) == 0 = prf {
+    fix h;
+    unf pow_int;
+    lia;
+};
+
+thm[exp] pow_int_zero(b: int): pow_int(b, 0) == 1 = prf {
+    unf pow_int;
+    unf pow_int::loop0;
+    lia;
+};
+
+thm[exp] overflowing_add_returns(a, b: int): .ret(overflowing_add(a, b)) = prf {
+    unf overflowing_add;
+    bv;
+};
+
+thm[exp] overflowing_sub_returns(a, b: int): .ret(overflowing_sub(a, b)) = prf {
+    unf overflowing_sub;
+    bv;
 };

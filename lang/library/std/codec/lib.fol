@@ -6,22 +6,26 @@
 // implementations.
 
 use strn: loc = {"../strn"};
+use proof: loc = {"../proof"};
 
 con MASK32: int = 4294967295;
 con HEX: str = "0123456789abcdef";
 con B64: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 con PAD: str = "=";
 
-fun[exp] hex_encode(text: str): str = {
+fun hex_encode_inner(text: str, total: int): str = {
     var[mut] out: str = "";
     var[mut] i: int = 0;
-    var total: int = .len(text);
-    loop (i < total) {
+    loop[dec = big::nat_abs(total - i)](i < total) {
         var byte: int = .str_byte(text, i);
         out = out + .str_sub(HEX, .shr(byte, 4), 1) + .str_sub(HEX, .bit_and(byte, 15), 1);
         i = i + 1;
     };
     return out;
+};
+
+fun[exp] hex_encode(text: str): str = {
+    return hex_encode_inner(text, .len(text));
 };
 
 // An odd-length or non-hex input yields the empty string rather than a partial
@@ -34,7 +38,7 @@ fun[exp] hex_decode(text: str): str = {
     };
     var[mut] out: str = "";
     var[mut] i: int = 0;
-    loop (i < total) {
+    loop[dec = big::nat_abs(total + 1 - i)](i < total) {
         var high: int = .str_find(HEX, .str_sub(text, i, 1));
         var low: int = .str_find(HEX, .str_sub(text, i + 1, 1));
         if (high < 0 or low < 0) {
@@ -119,35 +123,689 @@ fun[exp] base64_decode(text: str): str = {
     return out;
 };
 
-// CRC-32 as used by zip and png: the reflected polynomial, no lookup table.
-fun[exp] crc32(text: str): int = {
+fun crc32_byte(crc_in: int, byte: int): int = {
+    var[mut] crc: int = .bit_xor(crc_in, byte);
+    var[mut] bit: int = 0;
+    loop[dec = big::nat_abs(8 - bit)](bit < 8) {
+        if (.bit_and(crc, 1) == 1) {
+            crc = .bit_xor(.shr(crc, 1), 3988292384);
+        } else {
+            crc = .shr(crc, 1);
+        };
+        crc = .bit_and(crc, MASK32);
+        bit = bit + 1;
+    };
+    return crc;
+};
+
+fun crc32_inner(text: str, total: int): int = {
     var[mut] crc: int = MASK32;
     var[mut] i: int = 0;
-    var total: int = .len(text);
-    loop (i < total) {
-        crc = .bit_xor(crc, .str_byte(text, i));
-        var[mut] bit: int = 0;
-        loop (bit < 8) {
-            if (.bit_and(crc, 1) == 1) {
-                crc = .bit_xor(.shr(crc, 1), 3988292384);
-            } else {
-                crc = .shr(crc, 1);
-            };
-            crc = .bit_and(crc, MASK32);
-            bit = bit + 1;
-        };
+    loop[dec = big::nat_abs(total - i)](i < total) {
+        crc = crc32_byte(crc, .str_byte(text, i));
         i = i + 1;
     };
     return .bit_and(.bit_xor(crc, MASK32), MASK32);
+};
+
+// CRC-32 as used by zip and png: the reflected polynomial, no lookup table.
+fun[exp] crc32(text: str): int = {
+    return crc32_inner(text, .len(text));
 };
 
 fun[exp] crc32_hex(text: str): str = {
     var value: int = crc32(text);
     var[mut] out: str = "";
     var[mut] shift: int = 28;
-    loop (shift >= 0) {
+    loop[dec = big::nat_abs(shift + 4)](shift >= 0) {
         out = out + .str_sub(HEX, .bit_and(.shr(value, shift), 15), 1);
         shift = shift - 4;
     };
     return out;
+};
+
+thm[exp] hex_encode_empty: hex_encode("") == "" = prf {
+    evl;
+};
+
+thm[exp] hex_encode_hi: hex_encode("Hi") == "4869" = prf {
+    evl;
+};
+
+thm[exp] hex_decode_odd_empty(text: str):
+    str::utf8_len(text) <= 1000000 and str::utf8_len(text) % 2 != 0 ->
+    hex_decode(text) == "" = prf {
+    fix h;
+    unf hex_decode;
+    unf big::tmod;
+    hav h2: big::nat_abs(2) == 2;
+    rfl;
+    rew h2;
+    hav h2pos: 0 < 2;
+    evl;
+    hav hlt: str::utf8_len(text) % 2 < 2 = nat::mod_lt(str::utf8_len(text), 2, h2pos);
+    hav h1: str::utf8_len(text) % 2 == 1;
+    lia;
+    rew h1;
+    lia;
+};
+
+thm[exp] hex_decode_hi: hex_decode("4869") == "Hi" = prf {
+    evl;
+};
+
+thm[exp] crc32_empty_zero: crc32("") == 0 = prf {
+    evl;
+};
+
+thm[exp] crc32_hex_empty: crc32_hex("") == "00000000" = prf {
+    evl;
+};
+
+thm hex_sub_len(k: big):
+    0 <= k -> k <= 15 -> str::utf8_len(str::sub("0123456789abcdef", k, 1)) == 1 = prf {
+    fix h0, h15;
+    cas big::decLe(k, 0) {
+        is isTrue(h) -> { hav heq: k == 0; lia; rew heq; };
+        is isFalse(h0n) -> {
+            cas big::decLe(k, 1) {
+                is isTrue(h) -> { hav heq: k == 1; lia; rew heq; };
+                is isFalse(h1n) -> {
+                    cas big::decLe(k, 2) {
+                        is isTrue(h) -> { hav heq: k == 2; lia; rew heq; };
+                        is isFalse(h2n) -> {
+                            cas big::decLe(k, 3) {
+                                is isTrue(h) -> { hav heq: k == 3; lia; rew heq; };
+                                is isFalse(h3n) -> {
+                                    cas big::decLe(k, 4) {
+                                        is isTrue(h) -> { hav heq: k == 4; lia; rew heq; };
+                                        is isFalse(h4n) -> {
+                                            cas big::decLe(k, 5) {
+                                                is isTrue(h) -> { hav heq: k == 5; lia; rew heq; };
+                                                is isFalse(h5n) -> {
+                                                    cas big::decLe(k, 6) {
+                                                        is isTrue(h) -> { hav heq: k == 6; lia; rew heq; };
+                                                        is isFalse(h6n) -> {
+                                                            cas big::decLe(k, 7) {
+                                                                is isTrue(h) -> { hav heq: k == 7; lia; rew heq; };
+                                                                is isFalse(h7n) -> {
+                                                                    cas big::decLe(k, 8) {
+                                                                        is isTrue(h) -> { hav heq: k == 8; lia; rew heq; };
+                                                                        is isFalse(h8n) -> {
+                                                                            cas big::decLe(k, 9) {
+                                                                                is isTrue(h) -> { hav heq: k == 9; lia; rew heq; };
+                                                                                is isFalse(h9n) -> {
+                                                                                    cas big::decLe(k, 10) {
+                                                                                        is isTrue(h) -> { hav heq: k == 10; lia; rew heq; };
+                                                                                        is isFalse(h10n) -> {
+                                                                                            cas big::decLe(k, 11) {
+                                                                                                is isTrue(h) -> { hav heq: k == 11; lia; rew heq; };
+                                                                                                is isFalse(h11n) -> {
+                                                                                                    cas big::decLe(k, 12) {
+                                                                                                        is isTrue(h) -> { hav heq: k == 12; lia; rew heq; };
+                                                                                                        is isFalse(h12n) -> {
+                                                                                                            cas big::decLe(k, 13) {
+                                                                                                                is isTrue(h) -> { hav heq: k == 13; lia; rew heq; };
+                                                                                                                is isFalse(h13n) -> {
+                                                                                                                    cas big::decLe(k, 14) {
+                                                                                                                        is isTrue(h) -> { hav heq: k == 14; lia; rew heq; };
+                                                                                                                        is isFalse(h14n) -> {
+                                                                                                                            hav heq: k == 15;
+                                                                                                                            lia;
+                                                                                                                            rew heq;
+                                                                                                                        };
+                                                                                                                    };
+                                                                                                                };
+                                                                                                            };
+                                                                                                        };
+                                                                                                    };
+                                                                                                };
+                                                                                            };
+                                                                                        };
+                                                                                    };
+                                                                                };
+                                                                            };
+                                                                        };
+                                                                    };
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+thm hex_encode_loop_len(k: nat):
+    all text: str, all total: int, all out: str, all i: int,
+        big::nat_abs(total - i) < k ->
+        0 <= i -> i <= total ->
+        total == big::ofNat(str::utf8_len(text)) ->
+        str::utf8_len(text) <= 1000000 ->
+        str::utf8_len(hex_encode_inner::loop0(text, total, out, i)) == str::utf8_len(out) + 2 * big::nat_abs(total - i) = prf {
+    ind k {
+        is zero -> { fix text, total, out, i, hk, hi0, hile, htot, hmax; exf; lia; };
+        is succ(m, ih) -> {
+            fix text, total, out, i, hk, hi0, hile, htot, hmax;
+            unf hex_encode_inner::loop0;
+            cas big::decLt(i, total) {
+                is isFalse(hdone) -> {
+                    hav hz: big::nat_abs(total - i) == 0;
+                    lia;
+                    rew hz;
+                    lia;
+                };
+                is isTrue(hlt) -> {
+                    unf int::chk;
+                    hav hbi: i < big::ofNat(str::utf8_len(text));
+                    lia;
+                    hav hbb = proof::str_byte_bounds(text, i, hi0, hbi);
+                    cas big::decLe(-9223372036854775808, str::byte_at(text, i)) {
+                        is isFalse(hbad) -> { exf; lia; };
+                        is isTrue(hblo) -> {
+                            cas big::decLe(str::byte_at(text, i), 9223372036854775807) {
+                                is isFalse(hbad) -> { exf; lia; };
+                                is isTrue(hbhi) -> {
+                                    cas big::decLe(0, 4) {
+                                        is isFalse(hbad) -> { exf; lia; };
+                                        is isTrue(hs4lo) -> {
+                                            cas big::decLt(4, 64) {
+                                                is isFalse(hbad) -> { exf; lia; };
+                                                is isTrue(hs4hi) -> {
+                                                    hav hb0: 0 <= int::mk(str::byte_at(text, i), hblo, hbhi);
+                                                    lia;
+                                                    hav hb255: int::mk(str::byte_at(text, i), hblo, hbhi) <= 255;
+                                                    lia;
+                                                    hav hshr = proof::int_shr4_byte_bounds(int::mk(str::byte_at(text, i), hblo, hbhi), hb0, hb255);
+                                                    unf int::chk;
+                                                    cas big::decLe(-9223372036854775808, int::shr_int(int::mk(str::byte_at(text, i), hblo, hbhi), big::nat_abs(4))) {
+                                                        is isFalse(hbad) -> { exf; lia; };
+                                                        is isTrue(hslo) -> {
+                                                            cas big::decLe(int::shr_int(int::mk(str::byte_at(text, i), hblo, hbhi), big::nat_abs(4)), 9223372036854775807) {
+                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                is isTrue(hshi) -> {
+                                                                    hav h15: 0 <= big::ofNat(15);
+                                                                    lia;
+                                                                    hav hand = proof::int_bit_and_bounds(int::mk(str::byte_at(text, i), hblo, hbhi), 15, h15);
+                                                                    unf int::chk;
+                                                                    cas big::decLe(-9223372036854775808, int::bit_and_int(int::mk(str::byte_at(text, i), hblo, hbhi), 15)) {
+                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                        is isTrue(halo) -> {
+                                                                            cas big::decLe(int::bit_and_int(int::mk(str::byte_at(text, i), hblo, hbhi), 15), 9223372036854775807) {
+                                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                                is isTrue(hahi) -> {
+                                                                                    unf int::chk;
+                                                                                    cas big::decLe(-9223372036854775808, i + 1) {
+                                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                                        is isTrue(hilo) -> {
+                                                                                            cas big::decLe(i + 1, 9223372036854775807) {
+                                                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                                                is isTrue(hihi) -> {
+                                                                                                    app out::holds_mono;
+                                                                                                    app ih;
+                                                                                                    lia;
+                                                                                                    lia;
+                                                                                                    lia;
+                                                                                                    qed htot;
+                                                                                                    qed hmax;
+                                                                                                    fix res, hres;
+                                                                                                    rew hres;
+                                                                                                    rew proof::utf8_len_append;
+                                                                                                    rew proof::utf8_len_append;
+                                                                                                    hav hlen1: str::utf8_len(str::sub("0123456789abcdef", int::shr_int(int::mk(str::byte_at(text, i), hblo, hbhi), big::nat_abs(4)), 1)) == 1;
+                                                                                                    app hex_sub_len;
+                                                                                                    lia;
+                                                                                                    lia;
+                                                                                                    hav hlen2: str::utf8_len(str::sub("0123456789abcdef", int::bit_and_int(int::mk(str::byte_at(text, i), hblo, hbhi), 15), 1)) == 1;
+                                                                                                    app hex_sub_len;
+                                                                                                    lia;
+                                                                                                    lia;
+                                                                                                    rew hlen1, hlen2;
+                                                                                                    lia;
+                                                                                                };
+                                                                                            };
+                                                                                        };
+                                                                                    };
+                                                                                };
+                                                                            };
+                                                                        };
+                                                                    };
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+thm[exp] hex_encode_len(text: str):
+    str::utf8_len(text) <= 1000000 ->
+    str::utf8_len(hex_encode(text)) == 2 * str::utf8_len(text) = prf {
+    fix hmax;
+    unf hex_encode, hex_encode_inner, int::chk;
+    cas big::decLe(-9223372036854775808, big::ofNat(str::utf8_len(text))) {
+        is isFalse(hbad) -> { exf; lia; };
+        is isTrue(hlo) -> {
+            cas big::decLe(big::ofNat(str::utf8_len(text)), 9223372036854775807) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(hhi) -> {
+                    app out::holds_then;
+                    app hex_encode_loop_len(str::utf8_len(text) + 1);
+                    lia;
+                    lia;
+                    lia;
+                    rfl;
+                    qed hmax;
+                    fix res, hres;
+                    unf out::holds;
+                    rew hres;
+                    hav hempty: str::utf8_len("") == 0;
+                    evl;
+                    rew hempty;
+                    lia;
+                };
+            };
+        };
+    };
+};
+
+thm crc32_byte_loop_range(k: nat):
+    all crc, bit: int,
+        big::nat_abs(8 - bit) < k ->
+        0 <= bit -> bit <= 8 ->
+        (0 < bit -> 0 <= crc and crc <= 4294967295) ->
+        out::holds(crc32_byte::loop0(crc, bit), fun(r: int) => 0 <= r and r <= 4294967295) = prf {
+    ind k {
+        is zero -> { fix crc, bit, hk, hb0, hb8, hinv; exf; lia; };
+        is succ(m, ih) -> {
+            fix crc, bit, hk, hb0, hb8, hinv;
+            unf crc32_byte::loop0;
+            cas big::decLt(bit, 8) {
+                is isFalse(hdone) -> {
+                    unf out::holds;
+                    app hinv;
+                    lia;
+                };
+                is isTrue(hlt) -> {
+                    unf int::chk;
+                    hav h1: 0 <= big::ofNat(1);
+                    lia;
+                    hav hmask: 0 <= big::ofNat(4294967295);
+                    lia;
+                    hav ha1 = proof::int_bit_and_bounds(crc, 1, h1);
+                    cas big::decLe(-9223372036854775808, int::bit_and_int(crc, 1)) {
+                        is isFalse(hbad) -> { exf; lia; };
+                        is isTrue(ha1lo) -> {
+                            cas big::decLe(int::bit_and_int(crc, 1), 9223372036854775807) {
+                                is isFalse(hbad) -> { exf; lia; };
+                                is isTrue(ha1hi) -> {
+                                    cas big::decEq(int::bit_and_int(crc, 1), 1) {
+                                        is isTrue(heq1) -> {
+                                            hav hsh = proof::int_shr_i64_bounds(crc, big::nat_abs(1));
+                                            unf int::chk;
+                                            cas big::decLe(-9223372036854775808, int::shr_int(crc, big::nat_abs(1))) {
+                                                is isFalse(hbad) -> { exf; lia; };
+                                                is isTrue(hslo) -> {
+                                                    cas big::decLe(int::shr_int(crc, big::nat_abs(1)), 9223372036854775807) {
+                                                        is isFalse(hbad) -> { exf; lia; };
+                                                        is isTrue(hshi) -> {
+                                                            hav hxr = proof::int_bit_xor_bounds(int::mk(int::shr_int(crc, big::nat_abs(1)), hslo, hshi), 3988292384);
+                                                            unf int::chk;
+                                                            cas big::decLe(-9223372036854775808, int::bit_xor_int(int::mk(int::shr_int(crc, big::nat_abs(1)), hslo, hshi), 3988292384)) {
+                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                is isTrue(hxlo) -> {
+                                                                    cas big::decLe(int::bit_xor_int(int::mk(int::shr_int(crc, big::nat_abs(1)), hslo, hshi), 3988292384), 9223372036854775807) {
+                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                        is isTrue(hxhi) -> {
+                                                                            hav ham = proof::int_bit_and_bounds(int::mk(int::bit_xor_int(int::mk(int::shr_int(crc, big::nat_abs(1)), hslo, hshi), 3988292384), hxlo, hxhi), 4294967295, hmask);
+                                                                            unf int::chk;
+                                                                            cas big::decLe(-9223372036854775808, int::bit_and_int(int::mk(int::bit_xor_int(int::mk(int::shr_int(crc, big::nat_abs(1)), hslo, hshi), 3988292384), hxlo, hxhi), 4294967295)) {
+                                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                                is isTrue(hmlo) -> {
+                                                                                    cas big::decLe(int::bit_and_int(int::mk(int::bit_xor_int(int::mk(int::shr_int(crc, big::nat_abs(1)), hslo, hshi), 3988292384), hxlo, hxhi), 4294967295), 9223372036854775807) {
+                                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                                        is isTrue(hmhi) -> {
+                                                                                            unf int::chk;
+                                                                                            cas big::decLe(-9223372036854775808, bit + 1) {
+                                                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                                                is isTrue(hblo) -> {
+                                                                                                    cas big::decLe(bit + 1, 9223372036854775807) {
+                                                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                                                        is isTrue(hbhi) -> {
+                                                                                                            app ih;
+                                                                                                            lia;
+                                                                                                            lia;
+                                                                                                            lia;
+                                                                                                            fix _;
+                                                                                                            lia;
+                                                                                                        };
+                                                                                                    };
+                                                                                                };
+                                                                                            };
+                                                                                        };
+                                                                                    };
+                                                                                };
+                                                                            };
+                                                                        };
+                                                                    };
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                        is isFalse(hne1) -> {
+                                            hav hsh = proof::int_shr_i64_bounds(crc, big::nat_abs(1));
+                                            unf int::chk;
+                                            cas big::decLe(-9223372036854775808, int::shr_int(crc, big::nat_abs(1))) {
+                                                is isFalse(hbad) -> { exf; lia; };
+                                                is isTrue(hslo) -> {
+                                                    cas big::decLe(int::shr_int(crc, big::nat_abs(1)), 9223372036854775807) {
+                                                        is isFalse(hbad) -> { exf; lia; };
+                                                        is isTrue(hshi) -> {
+                                                            hav ham = proof::int_bit_and_bounds(int::mk(int::shr_int(crc, big::nat_abs(1)), hslo, hshi), 4294967295, hmask);
+                                                            unf int::chk;
+                                                            cas big::decLe(-9223372036854775808, int::bit_and_int(int::mk(int::shr_int(crc, big::nat_abs(1)), hslo, hshi), 4294967295)) {
+                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                is isTrue(hmlo) -> {
+                                                                    cas big::decLe(int::bit_and_int(int::mk(int::shr_int(crc, big::nat_abs(1)), hslo, hshi), 4294967295), 9223372036854775807) {
+                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                        is isTrue(hmhi) -> {
+                                                                            unf int::chk;
+                                                                            cas big::decLe(-9223372036854775808, bit + 1) {
+                                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                                is isTrue(hblo) -> {
+                                                                                    cas big::decLe(bit + 1, 9223372036854775807) {
+                                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                                        is isTrue(hbhi) -> {
+                                                                                            app ih;
+                                                                                            lia;
+                                                                                            lia;
+                                                                                            lia;
+                                                                                            fix _;
+                                                                                            lia;
+                                                                                        };
+                                                                                    };
+                                                                                };
+                                                                            };
+                                                                        };
+                                                                    };
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+thm crc32_byte_range(crc_in, byte: int):
+    out::holds(crc32_byte(crc_in, byte), fun(r: int) => 0 <= r and r <= 4294967295) = prf {
+    unf crc32_byte, int::chk;
+    hav hxr = proof::int_bit_xor_bounds(crc_in, byte);
+    cas big::decLe(-9223372036854775808, int::bit_xor_int(crc_in, byte)) {
+        is isFalse(hbad) -> { exf; lia; };
+        is isTrue(hxlo) -> {
+            cas big::decLe(int::bit_xor_int(crc_in, byte), 9223372036854775807) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(hxhi) -> {
+                    app crc32_byte_loop_range(9);
+                    lia;
+                    lia;
+                    lia;
+                    fix hbad;
+                    exf;
+                    lia;
+                };
+            };
+        };
+    };
+};
+
+thm crc32_loop_range(k: nat):
+    all text: str, all total, crc, i: int,
+        big::nat_abs(total - i) < k ->
+        0 <= i -> i <= total ->
+        total == big::ofNat(str::utf8_len(text)) ->
+        str::utf8_len(text) <= 1000000 ->
+        0 <= crc and crc <= 4294967295 ->
+        out::holds(crc32_inner::loop0(text, total, crc, i), fun(r: int) => 0 <= r and r <= 4294967295) = prf {
+    ind k {
+        is zero -> { fix text, total, crc, i, hk, hi0, hile, htot, hmax, hcrc; exf; lia; };
+        is succ(m, ih) -> {
+            fix text, total, crc, i, hk, hi0, hile, htot, hmax, hcrc;
+            unf crc32_inner::loop0;
+            cas big::decLt(i, total) {
+                is isFalse(hdone) -> {
+                    unf int::chk;
+                    hav hxr = proof::int_bit_xor_bounds(crc, 4294967295);
+                    cas big::decLe(-9223372036854775808, int::bit_xor_int(crc, 4294967295)) {
+                        is isFalse(hbad) -> { exf; lia; };
+                        is isTrue(hxlo) -> {
+                            cas big::decLe(int::bit_xor_int(crc, 4294967295), 9223372036854775807) {
+                                is isFalse(hbad) -> { exf; lia; };
+                                is isTrue(hxhi) -> {
+                                    hav hmask: 0 <= big::ofNat(4294967295);
+                                    lia;
+                                    hav ham = proof::int_bit_and_bounds(int::mk(int::bit_xor_int(crc, 4294967295), hxlo, hxhi), 4294967295, hmask);
+                                    unf int::chk;
+                                    cas big::decLe(-9223372036854775808, int::bit_and_int(int::mk(int::bit_xor_int(crc, 4294967295), hxlo, hxhi), 4294967295)) {
+                                        is isFalse(hbad) -> { exf; lia; };
+                                        is isTrue(hmlo) -> {
+                                            cas big::decLe(int::bit_and_int(int::mk(int::bit_xor_int(crc, 4294967295), hxlo, hxhi), 4294967295), 9223372036854775807) {
+                                                is isFalse(hbad) -> { exf; lia; };
+                                                is isTrue(hmhi) -> { unf out::holds; lia; };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+                is isTrue(hlt) -> {
+                    unf int::chk;
+                    hav hbi: i < big::ofNat(str::utf8_len(text));
+                    lia;
+                    hav hbb = proof::str_byte_bounds(text, i, hi0, hbi);
+                    cas big::decLe(-9223372036854775808, str::byte_at(text, i)) {
+                        is isFalse(hbad) -> { exf; lia; };
+                        is isTrue(hblo) -> {
+                            cas big::decLe(str::byte_at(text, i), 9223372036854775807) {
+                                is isFalse(hbad) -> { exf; lia; };
+                                is isTrue(hbhi) -> {
+                                    app out::holds_then;
+                                    qed crc32_byte_range(crc, int::mk(str::byte_at(text, i), hblo, hbhi));
+                                    fix crc2, hcrc2;
+                                    unf int::chk;
+                                    cas big::decLe(-9223372036854775808, i + 1) {
+                                        is isFalse(hbad) -> { exf; lia; };
+                                        is isTrue(hilo) -> {
+                                            cas big::decLe(i + 1, 9223372036854775807) {
+                                                is isFalse(hbad) -> { exf; lia; };
+                                                is isTrue(hihi) -> {
+                                                    app ih;
+                                                    lia;
+                                                    lia;
+                                                    lia;
+                                                    qed htot;
+                                                    qed hmax;
+                                                    qed hcrc2;
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+thm crc32_inner_range(text: str, total: int):
+    total == big::ofNat(str::utf8_len(text)) ->
+    str::utf8_len(text) <= 1000000 ->
+    out::holds(crc32_inner(text, total), fun(r: int) => 0 <= r and r <= 4294967295) = prf {
+    fix htot, hmax;
+    unf crc32_inner;
+    app crc32_loop_range(str::utf8_len(text) + 1);
+    lia;
+    lia;
+    lia;
+    qed htot;
+    qed hmax;
+    lia;
+};
+
+thm[exp] crc32_u32_range(text: str):
+    str::utf8_len(text) <= 1000000 ->
+    out::holds(crc32(text), fun(r: int) => 0 <= r and r <= 4294967295) = prf {
+    fix hmax;
+    unf crc32, int::chk;
+    cas big::decLe(-9223372036854775808, big::ofNat(str::utf8_len(text))) {
+        is isFalse(hbad) -> { exf; lia; };
+        is isTrue(hlo) -> {
+            cas big::decLe(big::ofNat(str::utf8_len(text)), 9223372036854775807) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(hhi) -> {
+                    app out::holds_then;
+                    app crc32_inner_range;
+                    rfl;
+                    qed hmax;
+                    fix r, hr;
+                    unf out::holds;
+                    qed hr;
+                };
+            };
+        };
+    };
+};
+
+thm crc32_hex_loop_len(n: nat):
+    all value: int, all out: str, all shift: int,
+        shift == big::ofNat(4 * n) - 4 ->
+        n <= 8 ->
+        str::utf8_len(crc32_hex::loop0(value, out, shift)) == str::utf8_len(out) + n = prf {
+    ind n {
+        is zero -> {
+            fix value, out, shift, hs, hn;
+            unf crc32_hex::loop0;
+            cas big::decLe(0, shift) {
+                is isTrue(hbad) -> { exf; lia; };
+                is isFalse(hdone) -> lia;
+            };
+        };
+        is succ(m, ih) -> {
+            fix value, out, shift, hs, hn;
+            unf crc32_hex::loop0;
+            cas big::decLe(0, shift) {
+                is isFalse(hbad) -> { exf; lia; };
+                is isTrue(hge0) -> {
+                    unf int::chk;
+                    cas big::decLt(shift, 64) {
+                        is isFalse(hbad) -> { exf; lia; };
+                        is isTrue(hlt64) -> {
+                            hav hsh = proof::int_shr_i64_bounds(value, big::nat_abs(shift));
+                            cas big::decLe(-9223372036854775808, int::shr_int(value, big::nat_abs(shift))) {
+                                is isFalse(hbad) -> { exf; lia; };
+                                is isTrue(hslo) -> {
+                                    cas big::decLe(int::shr_int(value, big::nat_abs(shift)), 9223372036854775807) {
+                                        is isFalse(hbad) -> { exf; lia; };
+                                        is isTrue(hshi) -> {
+                                            hav h15: 0 <= big::ofNat(15);
+                                            lia;
+                                            hav hand = proof::int_bit_and_bounds(int::mk(int::shr_int(value, big::nat_abs(shift)), hslo, hshi), 15, h15);
+                                            unf int::chk;
+                                            cas big::decLe(-9223372036854775808, int::bit_and_int(int::mk(int::shr_int(value, big::nat_abs(shift)), hslo, hshi), 15)) {
+                                                is isFalse(hbad) -> { exf; lia; };
+                                                is isTrue(halo) -> {
+                                                    cas big::decLe(int::bit_and_int(int::mk(int::shr_int(value, big::nat_abs(shift)), hslo, hshi), 15), 9223372036854775807) {
+                                                        is isFalse(hbad) -> { exf; lia; };
+                                                        is isTrue(hahi) -> {
+                                                            unf int::chk;
+                                                            cas big::decLe(-9223372036854775808, shift - 4) {
+                                                                is isFalse(hbad) -> { exf; lia; };
+                                                                is isTrue(hnslo) -> {
+                                                                    cas big::decLe(shift - 4, 9223372036854775807) {
+                                                                        is isFalse(hbad) -> { exf; lia; };
+                                                                        is isTrue(hnshi) -> {
+                                                                            app out::holds_mono;
+                                                                            app ih;
+                                                                            lia;
+                                                                            lia;
+                                                                            fix res, hres;
+                                                                            rew hres;
+                                                                            rew proof::utf8_len_append;
+                                                                            hav hlen1: str::utf8_len(str::sub("0123456789abcdef", int::bit_and_int(int::mk(int::shr_int(value, big::nat_abs(shift)), hslo, hshi), 15), 1)) == 1;
+                                                                            app hex_sub_len;
+                                                                            lia;
+                                                                            lia;
+                                                                            rew hlen1;
+                                                                            lia;
+                                                                        };
+                                                                    };
+                                                                };
+                                                            };
+                                                        };
+                                                    };
+                                                };
+                                            };
+                                        };
+                                    };
+                                };
+                            };
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+thm[exp] crc32_hex_len(text: str):
+    str::utf8_len(text) <= 1000000 ->
+    str::utf8_len(crc32_hex(text)) == 8 = prf {
+    fix hmax;
+    unf crc32_hex;
+    app out::holds_then;
+    qed crc32_u32_range(text, hmax);
+    fix value, hval;
+    app out::holds_mono;
+    app crc32_hex_loop_len(8);
+    lia;
+    lia;
+    fix res, hres;
+    rew hres;
 };

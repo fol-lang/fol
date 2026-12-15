@@ -39,8 +39,11 @@ pub const REGISTRY: &[(&str, Tier)] = &[
     ("gen", Tier::Core),
     ("rvt", Tier::Core),
     ("spl", Tier::Core),
+    ("admit", Tier::Core),
     ("smp", Tier::Automation),
     ("lia", Tier::Automation),
+    ("ring", Tier::Automation),
+    ("bv", Tier::Automation),
     ("evl", Tier::Automation),
     ("clc", Tier::Automation),
 ];
@@ -134,10 +137,19 @@ impl Engine {
             "gen" => self.tac_gen(st, t),
             "rvt" => self.tac_rvt(st, t),
             "spl" => self.tac_spl(st, t),
+            "admit" => self.tac_admit(st, t),
             "smp" => self.tac_smp(st, t),
             "lia" => {
                 let g = st.goals.remove(0);
                 self.tac_lia(&g, t.span)
+            }
+            "ring" => {
+                let g = st.goals.remove(0);
+                self.tac_ring(&g, t.span)
+            }
+            "bv" => {
+                let g = st.goals.remove(0);
+                self.tac_bv(&g, t.span)
             }
             "evl" => {
                 let g = st.goals.remove(0);
@@ -756,5 +768,19 @@ impl Engine {
         let proof = self.app(g2.term, &moved);
         self.close(&g, proof).at_t(span)?;
         Ok(g2)
+    }
+
+    /// Closes the current goal with the tracked `Proof.admit` axiom.
+    pub fn tac_admit(&mut self, st: &mut TacState, t: &Tactic) -> TF<()> {
+        if !t.args.is_empty() {
+            return tfail(t.span, "`admit` takes no arguments");
+        }
+        let g = st.goals.remove(0);
+        let target = self.instantiate(g.target);
+        let u = self.sort_level(target).at_t(t.span)?;
+        let admit_name = self.k.store.name("Proof.admit");
+        let c = self.k.store.mk_const(admit_name, &[u]);
+        let proof = self.app(c, &[target]);
+        self.close(&g, proof).at_t(t.span)
     }
 }

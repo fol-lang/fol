@@ -48,6 +48,7 @@ pub use translate::model_constants;
 #[derive(Clone, Debug, Default)]
 pub struct ReflectOptions {
     pub measures: BTreeMap<String, BTreeMap<usize, Term>>,
+    pub fn_measures: BTreeMap<String, Term>,
 }
 
 impl ReflectOptions {
@@ -56,6 +57,11 @@ impl ReflectOptions {
             .entry(routine.to_string())
             .or_default()
             .insert(ordinal, term);
+        self
+    }
+
+    pub fn fn_measure(mut self, routine: &str, term: Term) -> ReflectOptions {
+        self.fn_measures.insert(routine.to_string(), term);
         self
     }
 
@@ -115,6 +121,9 @@ pub struct ReflectedFn {
     /// its type arguments, once the kernel has checked that the instance is
     /// that routine at those arguments.
     pub instance_of: Option<(NameId, Vec<fol_kernel::ExprId>)>,
+    /// Parameter indices whose lowered type is `[bor, mut]T`; their final
+    /// values are packed alongside the return value in `Prod`.
+    pub mut_borrow_params: Vec<usize>,
 }
 
 /// V1003: the routine cannot be reflected; `construct` is the first offender.
@@ -167,7 +176,7 @@ pub struct GenericInstance {
     pub routines: BTreeMap<String, NameId>,
 }
 
-/// A record or entry type's kernel model; `params` are the type arguments of
+/// A record type's kernel model; `params` are the type arguments of
 /// a generic record's instance.
 #[derive(Clone, Debug)]
 pub(crate) struct RecordModel {
@@ -177,12 +186,21 @@ pub(crate) struct RecordModel {
     pub params: Vec<fol_kernel::ExprId>,
 }
 
+/// An entry (tagged union) type's kernel model.
+#[derive(Clone, Debug)]
+pub(crate) struct EntryModel {
+    pub ind: NameId,
+    pub variants: Vec<(String, NameId, Option<LoweredTypeId>)>,
+    pub params: Vec<fol_kernel::ExprId>,
+}
+
 /// State shared by every routine reflected from one workspace.
 #[derive(Default)]
 pub(crate) struct ReflectState {
     pub fns: BTreeMap<String, ReflectedFn>,
     pub types: BTreeMap<LoweredTypeId, fol_kernel::ExprId>,
     pub records: BTreeMap<LoweredTypeId, RecordModel>,
+    pub entries: BTreeMap<LoweredTypeId, EntryModel>,
     /// The generic parameters in scope, innermost last, with their kernel
     /// type variables.
     pub generic_env: Vec<(String, fol_kernel::ExprId)>,
@@ -200,6 +218,7 @@ impl ReflectState {
     pub(crate) fn forget_generic(&mut self, table: &fol_lower::LoweredTypeTable) {
         self.types.retain(|t, _| !types::has_generic(table, *t));
         self.records.retain(|t, _| !types::has_generic(table, *t));
+        self.entries.retain(|t, _| !types::has_generic(table, *t));
     }
 }
 
@@ -223,7 +242,7 @@ impl<'w> Reflector<'w> {
     pub fn routines(&self) -> Vec<(String, LoweredRoutineId)> {
         let mut out = Vec::new();
         for p in self.ws.packages() {
-            for (id, r) in p.routine_decls.iter().chain(p.generic_routines.iter()) {
+            for (id, r) in p.generic_routines.iter().chain(p.routine_decls.iter()) {
                 if let Some(path) = full_routine_path(self.ws, p, r) {
                     out.push((path, *id));
                 }
@@ -236,7 +255,7 @@ impl<'w> Reflector<'w> {
     /// `Box[int]::m`, or a generic routine `Box::m`.
     pub fn find(&self, path: &str) -> Option<(&'w fol_lower::LoweredPackage, &'w LoweredRoutine)> {
         for p in self.ws.packages() {
-            for r in p.routine_decls.values().chain(p.generic_routines.values()) {
+            for r in p.generic_routines.values().chain(p.routine_decls.values()) {
                 if full_routine_path(self.ws, p, r).as_deref() == Some(path) {
                     return Some((p, r));
                 }
@@ -626,6 +645,8 @@ pub fn type_path(ws: &LoweredWorkspace, t: LoweredTypeId) -> Option<String> {
         };
     }
     let (root, target) = match ws.type_table().get(t)? {
+        fol_lower::LoweredType::Owned { inner }
+        | fol_lower::LoweredType::Borrowed { inner, .. } => return type_path(ws, *inner),
         fol_lower::LoweredType::Named {
             package, symbol, ..
         } => {
@@ -635,6 +656,7 @@ pub fn type_path(ws: &LoweredWorkspace, t: LoweredTypeId) -> Option<String> {
         fol_lower::LoweredType::Record {
             nominal: Some(n), ..
         } => (n.rsplit_once("::").map(|(r, _)| r.to_string()), t),
+        fol_lower::LoweredType::Entry { .. } => (None, t),
         _ => return None,
     };
     let mut fallback = None;
@@ -674,10 +696,19 @@ fn reflect_routine(
         ));
     }
     let mut callees = Vec::new();
+    let self_measured = opts.fn_measures.contains_key(path);
     for ins in routine.instructions.iter() {
-        if let LoweredInstrKind::Call { callee, .. } = &ins.kind {
-            if !callees.contains(callee) {
-                callees.push(*callee);
+        let maybe_callee = match &ins.kind {
+            LoweredInstrKind::Call { callee, .. } => Some(*callee),
+            LoweredInstrKind::RoutineRef { routine: callee } => Some(*callee),
+            _ => None,
+        };
+        if let Some(callee) = maybe_callee {
+            if callee == routine.id && self_measured {
+                continue;
+            }
+            if !callees.contains(&callee) {
+                callees.push(callee);
             }
         }
     }

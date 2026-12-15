@@ -1627,6 +1627,27 @@ impl BuildBodyExecutor {
                 Ok(Some(receiver))
             }
 
+            ExecValue::Artifact(artifact) if method == "add_asm" => {
+                let artifact_name = artifact.name.clone();
+                let [arg] = args else {
+                    return Err(self.invalid_config(
+                        method,
+                        "artifact.add_asm expects a single .asm path string",
+                    ));
+                };
+                let relative_path = self.resolve_string(arg).ok_or_else(|| {
+                    self.invalid_config(method, "artifact.add_asm expects a string path")
+                })?;
+                self.output.operations.push(BuildEvaluationOperation {
+                    origin: None,
+                    kind: BuildEvaluationOperationKind::ArtifactAddAsm {
+                        artifact: artifact_name,
+                        relative_path,
+                    },
+                });
+                Ok(Some(receiver))
+            }
+
             ExecValue::Artifact(artifact) if method == "add_generated" => {
                 let artifact_name = artifact.name.clone();
                 let [arg] = args else {

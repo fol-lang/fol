@@ -22,7 +22,7 @@ fun[exp] is_digit(code: int): bol = {
 
 fun[exp] skip_blank(text: str, from: int): int = {
     var cursor = from;
-    loop((cursor < .len(text)) and is_blank(std::strn::byte_at(text, cursor))) {
+    loop[dec = big::nat_abs(big::ofNat(str::utf8_len(text)) - cursor)]((cursor < .len(text)) and is_blank(std::strn::byte_at(text, cursor))) {
         cursor = cursor + 1;
     };
     return cursor;
@@ -58,7 +58,7 @@ fun[exp] next_token(text: str, from: int): token::Token = {
 fun lex_number(text: str, head: int): token::Token = {
     var cursor = head;
     var total = 0;
-    loop((cursor < .len(text)) and is_digit(std::strn::byte_at(text, cursor))) {
+    loop[dec = big::nat_abs(big::ofNat(str::utf8_len(text)) - cursor)]((cursor < .len(text)) and is_digit(std::strn::byte_at(text, cursor))) {
         total = (total * 10) + (std::strn::byte_at(text, cursor) - 48);
         cursor = cursor + 1;
     };

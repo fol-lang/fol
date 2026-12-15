@@ -6,6 +6,7 @@
 mod abi_package;
 mod abi_tool;
 pub(crate) mod ansi;
+mod asm_tool;
 mod bind;
 mod build_route;
 mod clean;
@@ -230,6 +231,9 @@ pub(crate) fn frontend_config_from_cli(
             CodeSubcommand::Build(command) => {
                 config.locked_fetch = command.locked;
                 config.proof_recheck = command.recheck;
+                config.proof_deny_admit = command.deny_admit
+                    || matches!(config.profile_override, Some(FrontendProfile::Release));
+                config.proof_opt = command.proof_opt;
                 config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
@@ -242,6 +246,11 @@ pub(crate) fn frontend_config_from_cli(
             }
             CodeSubcommand::Test(command) => {
                 config.locked_fetch = command.locked;
+                config.proof_recheck = command.recheck;
+                config.proof_deny_admit = command.deny_admit
+                    || matches!(config.profile_override, Some(FrontendProfile::Release));
+                config.proof_only = command.proof_only;
+                config.proof_fuzz_samples = command.fuzz;
                 config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);
@@ -249,6 +258,7 @@ pub(crate) fn frontend_config_from_cli(
             CodeSubcommand::Check(command) => {
                 config.locked_fetch = command.locked;
                 config.proof_recheck = command.recheck;
+                config.proof_deny_admit = command.deny_admit;
                 config.frozen_abi |= command.frozen_abi;
                 apply_build_step_args(&mut config, &command.step);
                 apply_build_option_args(&mut config, &command.options);

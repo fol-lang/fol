@@ -327,6 +327,13 @@ impl ResolverSession {
         }
     }
 
+    pub(crate) fn load_prepared_package_pub(
+        &mut self,
+        prepared: fol_package::PreparedPackage,
+    ) -> Result<LoadedPackage, ResolverError> {
+        self.load_prepared_package(prepared)
+    }
+
     fn load_prepared_package(
         &mut self,
         prepared: fol_package::PreparedPackage,

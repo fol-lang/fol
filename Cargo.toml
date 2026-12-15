@@ -52,7 +52,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.3.15"
+version = "0.5.0"
 
 [package]
 name = "fol"
@@ -215,6 +215,10 @@ path = "test/v4_c_release.rs"
 name = "v5_logic"
 path = "test/v5_logic.rs"
 test = false
+
+[[test]]
+name = "v6_asm"
+path = "test/v6_asm.rs"
 
 [dev-dependencies]
 fol-types = { path = "lang/compiler/fol-types" }

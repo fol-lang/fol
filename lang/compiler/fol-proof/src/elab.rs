@@ -402,8 +402,10 @@ impl Engine {
     ) -> ER<(ExprId, ExprId)> {
         let ctx = sc.fvars();
         let mut f = f;
+        let f_orig = f;
         let mut fty = fty;
         let mut slots: Vec<(ExprId, usize, BinderInfo)> = Vec::new();
+        let mut slot_vals: Vec<ExprId> = Vec::new();
         let mut consumed = 0;
         loop {
             let t = if matches!(self.k.store.kind(fty), ExprKind::Pi(..)) {
@@ -440,6 +442,7 @@ impl Engine {
             f = self.app(f, &[m]);
             fty = self.k.store.instantiate1(b, m);
             slots.push((m, mid, bi));
+            slot_vals.push(m);
             if explicit {
                 consumed += 1;
             }
@@ -450,15 +453,25 @@ impl Engine {
             }
         }
         let mut ai = 0;
-        for &(m, _, bi) in &slots {
+        let mut replaced = false;
+        for (si, &(m, _, bi)) in slots.iter().enumerate() {
             if bi != BinderInfo::Default {
                 continue;
             }
             let mty = self.infer(m).at(span)?;
+            let pending_before = self.pending_calls.len();
             let a = self.elab_against(sc, &args[ai], mty)?;
             if !self.unify(m, a).at(args[ai].span)? {
-                let shown = self.show(a);
-                return fail_at(args[ai].span, format!("argument `{shown}` does not fit"));
+                let aty = self.infer(a).at(args[ai].span)?;
+                if self.pending_calls.len() > pending_before
+                    && self.unify(mty, aty).at(args[ai].span)?
+                {
+                    slot_vals[si] = a;
+                    replaced = true;
+                } else {
+                    let shown = self.show(a);
+                    return fail_at(args[ai].span, format!("argument `{shown}` does not fit"));
+                }
             }
             ai += 1;
         }
@@ -478,7 +491,13 @@ impl Engine {
                 }
             }
         }
-        let f = self.instantiate(f);
+        let f = if replaced {
+            let vals: Vec<ExprId> = slot_vals.into_iter().map(|v| self.instantiate(v)).collect();
+            let head = self.instantiate(f_orig);
+            self.app(head, &vals)
+        } else {
+            self.instantiate(f)
+        };
         let fty = self.instantiate(fty);
         Ok((f, fty))
     }
@@ -1017,7 +1036,11 @@ impl Engine {
         field: &Ident,
         span: Span,
     ) -> ER<(ExprId, ExprId)> {
-        let (b, bty) = self.elab(sc, base, None)?;
+        let (mut b, mut bty) = self.elab(sc, base, None)?;
+        if let Some((t, _)) = self.peel_out(bty) {
+            b = self.pend_call(b, t);
+            bty = t;
+        }
         for i in (0..sc.methods.len()).rev() {
             if sc.methods[i].name != field.text {
                 continue;

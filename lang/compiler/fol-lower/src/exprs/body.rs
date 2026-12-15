@@ -66,6 +66,13 @@ pub(crate) fn lower_routine_bodies(
                         body,
                         ..
                     } => (name.as_str(), *syntax_id, body.as_slice()),
+                    AstNode::AsmDecl {
+                        name,
+                        syntax_id,
+                        fallback: Some(body),
+                        ..
+                    } => (name.as_str(), *syntax_id, body.as_slice()),
+                    AstNode::AsmDecl { fallback: None, .. } => continue,
                     AstNode::Commented { node, .. } => match node.as_ref() {
                         AstNode::FunDecl {
                             name,
@@ -1186,6 +1193,7 @@ pub(crate) fn lower_body_node(
             body,
             // The measure is proof-only and erased here.
             decreases: _,
+            invariants: _,
         } => {
             lower_loop_statement(
                 typed_package,

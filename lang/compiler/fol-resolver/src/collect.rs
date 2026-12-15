@@ -125,6 +125,7 @@ fn collect_symbols_from_top_level(
         }
         AstNode::FunDecl { name, .. }
         | AstNode::ProDecl { name, .. }
+        | AstNode::AsmDecl { name, .. }
         | AstNode::LogDecl { name, .. } => {
             insert_symbol(
                 program,
@@ -401,7 +402,7 @@ fn reserved_declaration_name(name: &str, node: &AstNode) -> Option<&'static str>
         AstNode::FunDecl { receiver_type, .. } | AstNode::ProDecl { receiver_type, .. } => {
             receiver_type.as_ref()
         }
-        AstNode::LogDecl { .. } => None,
+        AstNode::LogDecl { .. } | AstNode::AsmDecl { .. } => None,
         _ => return None,
     };
     if receiver.is_some() {
@@ -448,7 +449,7 @@ pub(crate) fn top_level_duplicate_key(node: &AstNode, canonical_name: &str) -> S
                 .join(",");
             format!("routine#{}#{}#{}", canonical_name, receiver, params)
         }
-        AstNode::LogDecl { params, .. } => {
+        AstNode::LogDecl { params, .. } | AstNode::AsmDecl { params, .. } => {
             let params = params
                 .iter()
                 .map(|param| fol_type_key(&param.param_type))

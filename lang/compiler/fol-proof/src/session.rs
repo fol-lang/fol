@@ -288,23 +288,39 @@ impl Session {
 
     /// The goals before the tactic at byte `offset` inside `theorem`'s proof.
     pub fn goals_at(&self, theorem: &str, offset: u32) -> Option<Vec<GoalView>> {
+        self.goals_before_and_after(theorem, offset).map(|(b, _)| b)
+    }
+
+    /// The goals before and immediately after the tactic at byte `offset`.
+    pub fn goals_before_and_after(
+        &self,
+        theorem: &str,
+        offset: u32,
+    ) -> Option<(Vec<GoalView>, Vec<GoalView>)> {
         let r = self.records.get(theorem)?;
-        let mut best: Option<&TraceEntry> = None;
-        for e in &r.trace {
+        let mut best: Option<usize> = None;
+        for (idx, e) in r.trace.iter().enumerate() {
             if e.span.contains(offset) {
                 match best {
-                    Some(b) if b.span.len() <= e.span.len() => {}
-                    _ => best = Some(e),
+                    Some(b) if r.trace[b].span.len() <= e.span.len() => {}
+                    _ => best = Some(idx),
                 }
             }
         }
         if best.is_none() {
-            best = r.trace.iter().find(|e| e.span.start >= offset);
+            best = r.trace.iter().position(|e| e.span.start >= offset);
         }
-        if best.is_none() {
-            best = r.trace.last();
+        if best.is_none() && !r.trace.is_empty() {
+            best = Some(r.trace.len() - 1);
         }
-        best.map(|e| e.goals.clone())
+        let idx = best?;
+        let before = r.trace[idx].goals.clone();
+        let after = r
+            .trace
+            .get(idx + 1)
+            .map(|e| e.goals.clone())
+            .unwrap_or_default();
+        Some((before, after))
     }
 
     /// Every axiom `theorem` depends on, transitively, by kernel name.

@@ -1,0 +1,496 @@
+// Verified integer and bit-level systems math for allocation, alignment, and
+// indexing. Every routine carries a machine-checked contract or theorem.
+
+use proof: loc = {"../proof"};
+
+thm tdiv_nonneg_big(a, b: big): 0 <= a and 0 < b -> 0 <= big::tdiv(a, b) = prf {
+    fix h;
+    cas a {
+        is ofNat(m) -> {
+            cas b {
+                is ofNat(n) -> { rew big::tdiv_oo; app big::nonneg_of_nat; };
+                is negSucc(n) -> { exf; lia; };
+            };
+        };
+        is negSucc(m) -> { exf; lia; };
+    };
+};
+
+thm tmod_mul_zero_big(b, q: big): 0 < b and 0 <= q -> big::tmod(b * q, b) == 0 = prf {
+    fix h;
+    cas b {
+        is ofNat(n) -> {
+            cas q {
+                is ofNat(m) -> {
+                    hav hn: n > 0;
+                    lia;
+                    hav hm: (n * m) % n == 0 = proof::mul_mod_left(n, m, hn);
+                    hav hmul: big::ofNat(n) * big::ofNat(m) == big::ofNat(n * m);
+                    rfl;
+                    rew hmul;
+                    rew big::tmod_o;
+                    rew big::nat_abs_o;
+                    rew hm;
+                };
+                is negSucc(m) -> { exf; lia; };
+            };
+        };
+        is negSucc(n) -> { exf; lia; };
+    };
+};
+
+fun[exp] is_pow2(x: int): bol = {
+    if (x <= 0) {
+        return false;
+    } else {
+    };
+    return .bit_and(x, x - 1) == 0;
+};
+
+thm[exp] is_pow2_pos(x: int): is_pow2(x) -> x > 0 = prf {
+    unf is_pow2;
+    fix h;
+    cas big::decLe(x, 0) {
+        is isFalse(hn) -> { lia; };
+        is isTrue(hp) -> { exf; rvt h; lia; };
+    };
+};
+
+thm[exp] is_pow2_one: is_pow2(1) == true = prf {
+    evl;
+};
+
+thm[exp] is_pow2_two: is_pow2(2) == true = prf {
+    evl;
+};
+
+thm[exp] is_pow2_zero: is_pow2(0) == false = prf {
+    evl;
+};
+
+thm[exp] is_pow2_three: is_pow2(3) == false = prf {
+    evl;
+};
+
+// Largest multiple of `align` not exceeding `x`.
+fun[exp, req = 0 <= x and align > 0, ens = res <= x and x - res < align]
+align_down(x: int, align: int): int = {
+    return x - x % align;
+};
+
+thm[exp] align_down_nonneg(x, align: int):
+    0 <= x and align > 0 -> 0 <= align_down(x, align) = prf {
+    fix h;
+    hav hq = tdiv_nonneg_big(x, align, h);
+    hav hd = big::tmod_def(x, align);
+    unf align_down;
+    ring;
+};
+
+thm align_down_tmod_zero(x, align: big):
+    0 <= x and 0 < align -> big::tmod(x - big::tmod(x, align), align) == 0 = prf {
+    fix h;
+    hav hq = tdiv_nonneg_big(x, align, h);
+    hav hd = big::tmod_def(x, align);
+    hav hpair: 0 < align and 0 <= big::tdiv(x, align);
+    lia;
+    hav hm = tmod_mul_zero_big(align, big::tdiv(x, align), hpair);
+    hav heq: x - big::tmod(x, align) == align * big::tdiv(x, align);
+    lia;
+    rew heq;
+    qed hm;
+};
+
+thm[exp] align_down_eq(x, align: int):
+    0 <= x and align > 0 -> align_down(x, align) == x - big::tmod(x, align) = prf {
+    fix h;
+    unf align_down;
+    lia;
+};
+
+thm tmod_eq_zero_of_eq(u, w, a: big):
+    u == w -> big::tmod(w, a) == 0 -> big::tmod(u, a) == 0 = prf {
+    fix h1, h2;
+    cas h1 {
+        is refl -> { qed h2; };
+    };
+};
+
+thm[exp] align_down_multiple(x, align: int):
+    0 <= x and align > 0 -> align_down(x, align) % align == 0 = prf {
+    fix h;
+    hav heq = align_down_eq(x, align, h);
+    hav h0 = align_down_tmod_zero(x, align, h);
+    app out::holds_mono;
+    qed heq;
+    fix v, hv;
+    qed tmod_eq_zero_of_eq(v, x - big::tmod(x, align), align, hv, h0);
+};
+
+// Smallest multiple of `align` at least `x`.
+fun[exp, req = 0 <= x and align > 0 and x <= 9223372036854775807 - align, ens = x <= res and res - x < align]
+align_up(x: int, align: int): int = {
+    var rem: int = x % align;
+    if (rem == 0) {
+        return x;
+    } else {
+    };
+    return x + (align - rem);
+};
+
+thm align_up_tmod_zero(x, align: big):
+    0 <= x and 0 < align -> big::tmod(x + (align - big::tmod(x, align)), align) == 0 = prf {
+    fix h;
+    hav hq = tdiv_nonneg_big(x, align, h);
+    hav hd = big::tmod_def(x, align);
+    hav hpair: 0 < align and 0 <= big::tdiv(x, align) + 1;
+    lia;
+    hav hm = tmod_mul_zero_big(align, big::tdiv(x, align) + 1, hpair);
+    hav hd_mul: align * (big::tdiv(x, align) + 1) == align * big::tdiv(x, align) + align;
+    ring;
+    hav heq: x + (align - big::tmod(x, align)) == align * (big::tdiv(x, align) + 1);
+    lia;
+    rew heq;
+    qed hm;
+};
+
+thm[exp] align_up_eq(x, align: int):
+    0 <= x and align > 0 and x <= 9223372036854775807 - align ->
+    (big::tmod(x, align) == 0 -> align_up(x, align) == x)
+    and (big::tmod(x, align) != 0 -> align_up(x, align) == x + (align - big::tmod(x, align))) = prf {
+    fix h;
+    unf align_up;
+    ctr;
+    fix hz;
+    lia;
+    fix hno;
+    lia;
+};
+
+thm[exp] align_up_multiple(x, align: int):
+    0 <= x and align > 0 and x <= 9223372036854775807 - align ->
+    align_up(x, align) % align == 0 = prf {
+    fix h;
+    hav hx: 0 <= x and 0 < align;
+    lia;
+    hav heqs = align_up_eq(x, align, h);
+    cas heqs {
+        is intro(h_z, h_nz) -> {
+            cas big::decEq(big::tmod(x, align), 0) {
+                is isTrue(hz) -> {
+                    hav heq = h_z(hz);
+                    app out::holds_mono;
+                    qed heq;
+                    fix v, hv;
+                    qed tmod_eq_zero_of_eq(v, x, align, hv, hz);
+                };
+                is isFalse(hno) -> {
+                    hav heq = h_nz(hno);
+                    hav h0 = align_up_tmod_zero(x, align, hx);
+                    app out::holds_mono;
+                    qed heq;
+                    fix v, hv;
+                    qed tmod_eq_zero_of_eq(v, x + (align - big::tmod(x, align)), align, hv, h0);
+                };
+            };
+        };
+    };
+};
+
+thm tdiv_le_self_big(a, b: big):
+    0 <= a and 0 < b -> big::tdiv(a, b) <= a = prf {
+    fix h;
+    hav hq = tdiv_nonneg_big(a, b, h);
+    hav h0: 0 <= a;
+    lia;
+    hav hr = big::tmod_nonneg(a, b, h0);
+    hav hd = big::tmod_def(a, b);
+    ring;
+};
+
+thm div_ceil_arith_big(a, b, q, r: big):
+    0 <= a and 0 < b and 0 <= q and 0 <= r and r < b and r == a - b * q ->
+    (r == 0 -> (q - 1) * b < a and a <= q * b)
+    and (r != 0 -> ((q + 1) - 1) * b < a and a <= (q + 1) * b) = prf {
+    fix h;
+    hav hmul1: (q - 1) * b == b * q - b;
+    ring;
+    hav hmul2: q * b == b * q;
+    ring;
+    hav hmul3: (q + 1) - 1 == q;
+    lia;
+    hav hmul3b: ((q + 1) - 1) * b == b * q;
+    rew hmul3;
+    qed hmul2;
+    hav hmul4: (q + 1) * b == b * q + b;
+    ring;
+    lia;
+};
+
+// Ceiling division `ceil(a / b)` for non-negative `a` and positive `b`.
+fun[exp] div_ceil(a: int, b: int): int = {
+    var q: int = a / b;
+    if (a % b == 0) {
+        return q;
+    } else {
+    };
+    return q + 1;
+};
+
+thm[exp] div_ceil_nonneg(a, b: int):
+    0 <= a and b > 0 and a <= 9223372036854775807 - b ->
+    0 <= div_ceil(a, b) = prf {
+    fix h;
+    hav hab: 0 <= a and 0 < b;
+    lia;
+    hav hq = tdiv_nonneg_big(a, b, hab);
+    hav hle = tdiv_le_self_big(a, b, hab);
+    unf div_ceil;
+    lia;
+};
+
+fun[exp, gho] div_ceil_ok(a, b, q: int): prp =
+    0 <= q and (q - 1) * b < a and a <= q * b;
+
+thm[exp] div_ceil_eq(a, b: int):
+    0 <= a and b > 0 and a <= 9223372036854775807 - b ->
+    (big::tmod(a, b) == 0 -> div_ceil(a, b) == big::tdiv(a, b))
+    and (big::tmod(a, b) != 0 -> div_ceil(a, b) == big::tdiv(a, b) + 1) = prf {
+    fix h;
+    hav hab: 0 <= a and 0 < b;
+    lia;
+    hav hq = tdiv_nonneg_big(a, b, hab);
+    hav hle = tdiv_le_self_big(a, b, hab);
+    unf div_ceil;
+    ctr;
+    fix hz;
+    lia;
+    fix hno;
+    lia;
+};
+
+thm div_ceil_ok_of_eq(a, b, u, w: big):
+    u == w ->
+    0 <= w and (w - 1) * b < a and a <= w * b ->
+    0 <= u and (u - 1) * b < a and a <= u * b = prf {
+    fix h1, h2;
+    cas h1 {
+        is refl -> { qed h2; };
+    };
+};
+
+thm[exp] div_ceil_bounds(a, b: int):
+    0 <= a and b > 0 and a <= 9223372036854775807 - b ->
+    div_ceil_ok(a, b, div_ceil(a, b)) = prf {
+    fix h;
+    hav hab: 0 <= a and 0 < b;
+    lia;
+    hav h0: 0 <= a;
+    lia;
+    hav hq = tdiv_nonneg_big(a, b, hab);
+    hav hr = big::tmod_nonneg(a, b, h0);
+    hav hd = big::tmod_def(a, b);
+    hav hnz: b != 0;
+    lia;
+    hav hlt_abs = big::tmod_lt(a, b, hnz);
+    hav hprem: 0 <= a and 0 < b and 0 <= big::tdiv(a, b) and 0 <= big::tmod(a, b) and big::tmod(a, b) < b and big::tmod(a, b) == a - b * big::tdiv(a, b);
+    lia;
+    hav har = div_ceil_arith_big(a, b, big::tdiv(a, b), big::tmod(a, b), hprem);
+    hav heqs = div_ceil_eq(a, b, h);
+    cas heqs {
+        is intro(he_z, he_nz) -> {
+            cas har {
+                is intro(h_z, h_nz) -> {
+                    cas big::decEq(big::tmod(a, b), 0) {
+                        is isTrue(hz) -> {
+                            hav heq = he_z(hz);
+                            hav h1 = h_z(hz);
+                            hav hw: 0 <= big::tdiv(a, b) and (big::tdiv(a, b) - 1) * b < a and a <= big::tdiv(a, b) * b;
+                            lia;
+                            app out::holds_mono;
+                            qed heq;
+                            fix v, hv;
+                            unf div_ceil_ok;
+                            qed div_ceil_ok_of_eq(a, b, v, big::tdiv(a, b), hv, hw);
+                        };
+                        is isFalse(hno) -> {
+                            hav heq = he_nz(hno);
+                            hav h2 = h_nz(hno);
+                            hav hw: 0 <= big::tdiv(a, b) + 1 and ((big::tdiv(a, b) + 1) - 1) * b < a and a <= (big::tdiv(a, b) + 1) * b;
+                            lia;
+                            app out::holds_mono;
+                            qed heq;
+                            fix v, hv;
+                            unf div_ceil_ok;
+                            qed div_ceil_ok_of_eq(a, b, v, big::tdiv(a, b) + 1, hv, hw);
+                        };
+                    };
+                };
+            };
+        };
+    };
+};
+
+// Floor base-2 logarithm for positive integers.
+fun[exp, req = 1 <= x, ens = 0 <= res]
+ilog2(x: int): int = {
+    var[mut] v: int = x;
+    var[mut] acc: int = 0;
+    loop[dec = big::nat_abs(v), inv = 1 <= v and 0 <= acc and acc + v <= 9223372036854775807](v > 1) {
+        v = v / 2;
+        acc = acc + 1;
+    };
+    return acc;
+};
+
+thm[exp] ilog2_one: ilog2(1) == 0 = prf {
+    evl;
+};
+
+thm[exp] ilog2_two: ilog2(2) == 1 = prf {
+    evl;
+};
+
+thm[exp] ilog2_eight: ilog2(8) == 3 = prf {
+    evl;
+};
+
+// Smallest power of two at least `x`, for `1 <= x <= 2^62`.
+fun[exp, req = 1 <= x and x <= 4611686018427387904, ens = x <= res and 1 <= res]
+next_pow2(x: int): int = {
+    var[mut] p: int = 1;
+    loop[dec = big::nat_abs(x - p), inv = 1 <= p and p <= 4611686018427387904 and x <= 4611686018427387904](0 < p and p < x) {
+        if (p * 2 >= x) {
+            return p * 2;
+        } else {
+        };
+        p = p * 2;
+    };
+    return p;
+};
+
+thm[exp] next_pow2_one: next_pow2(1) == 1 = prf {
+    evl;
+};
+
+thm[exp] next_pow2_five: next_pow2(5) == 8 = prf {
+    evl;
+};
+
+// Exact integer square root `floor(sqrt(n))` via binary search.
+fun[exp] isqrt(n: int): int = {
+    if (n <= 1) {
+        return n;
+    } else {
+    };
+    var[mut] lo: int = 1;
+    var[mut] hi: int = n;
+    if (hi > 2147483648) {
+        hi = 2147483648;
+    } else {
+    };
+    loop[dec = big::nat_abs(hi - lo)](lo + 1 < hi) {
+        var mid: int = lo + (hi - lo) / 2;
+        if (mid * mid <= n) {
+            lo = mid;
+        } else {
+            hi = mid;
+        };
+    };
+    return lo;
+};
+
+thm isqrt_small_ok(n: big):
+    0 <= n and n <= 1 ->
+    0 <= n and n * n <= n and n < (n + 1) * (n + 1) = prf {
+    fix h;
+    ring;
+};
+
+thm lt_sq_of_ge2(n: big): 2 <= n -> n < n * n = prf {
+    fix h;
+    ring;
+};
+
+thm sq_le_bound(x: big):
+    0 <= x and x <= 2147483648 ->
+    0 <= x * x and x * x <= 4611686018427387904 = prf {
+    fix h;
+    ring;
+};
+
+fun[exp, gho] isqrt_ok(n, r: int): prp =
+    0 <= r and r * r <= n and n < (r + 1) * (r + 1);
+
+thm isqrt_loop_spec(k: nat):
+    all n, lo, hi: int,
+        hi - lo < big::ofNat(k) ->
+        0 <= n -> n <= 4611686018427387903 ->
+        1 <= lo -> lo < hi -> hi <= 2147483648 ->
+        lo * lo <= n -> n < hi * hi ->
+        isqrt_ok(n, isqrt::loop0(n, lo, hi)) = prf {
+    ind k {
+        is zero -> { fix n, lo, hi, hk, hn0, hn1, hlo, hlt0, hhi, hsq0, hsq1; exf; lia; };
+        is succ(j, ih) -> {
+            fix n, lo, hi, hk, hn0, hn1, hlo, hlt0, hhi, hsq0, hsq1;
+            unf isqrt::loop0;
+            cas big::decLt(lo + 1, hi) {
+                is isFalse(hdone) -> {
+                    unf isqrt_ok;
+                    hav heq: hi == lo + 1;
+                    lia;
+                    hav hlt_next: n < (lo + 1) * (lo + 1);
+                    rew[rev] heq;
+                    qed hsq1;
+                    lia;
+                };
+                is isTrue(hlt) -> {
+                    hav hmid_bounds: 0 <= lo + big::tdiv(hi - lo, 2) and lo + big::tdiv(hi - lo, 2) <= 2147483648;
+                    lia;
+                    hav hmid_sq = sq_le_bound(lo + big::tdiv(hi - lo, 2), hmid_bounds);
+                    lia;
+                };
+            };
+        };
+    };
+};
+
+thm isqrt_loop_spec_all(n, lo, hi: int):
+    0 <= n -> n <= 4611686018427387903 ->
+    1 <= lo -> lo < hi -> hi <= 2147483648 ->
+    lo * lo <= n -> n < hi * hi ->
+    isqrt_ok(n, isqrt::loop0(n, lo, hi)) = prf {
+    fix hn0, hn1, hlo, hlt0, hhi, hsq0, hsq1;
+    hav hl = isqrt_loop_spec(nat::succ(big::nat_abs(hi - lo)));
+    lia;
+};
+
+thm[exp] isqrt_spec(n: int):
+    0 <= n and n <= 4611686018427387903 ->
+    isqrt_ok(n, isqrt(n)) = prf {
+    fix hn;
+    hav hl = isqrt_loop_spec_all;
+    unf isqrt;
+    cas big::decLe(n, 1) {
+        is isTrue(h01) -> {
+            unf isqrt_ok;
+            hav h01_p: 0 <= n and n <= 1;
+            lia;
+            hav hsm_ok = isqrt_small_ok(n, h01_p);
+            lia;
+        };
+        is isFalse(hgt1) -> {
+            cas big::decLt(2147483648, n) {
+                is isTrue(hbig) -> {
+                    lia;
+                };
+                is isFalse(hsm) -> {
+                    hav h2: 2 <= n;
+                    lia;
+                    hav hsq = lt_sq_of_ge2(n, h2);
+                    lia;
+                };
+            };
+        };
+    };
+};

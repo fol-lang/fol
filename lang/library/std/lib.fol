@@ -21,3 +21,5 @@ use rand: loc = {"rand"};
 use sync: loc = {"sync"};
 use term: loc = {"term"};
 use unix: loc = {"unix"};
+use proof: loc = {"proof"};
+use math: loc = {"math"};

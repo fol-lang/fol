@@ -107,6 +107,7 @@ impl Walker<'_> {
                 Some(("this anonymous 'fun'".to_string(), PureKind::Fun)),
             ),
             AstNode::ProDecl { .. } | AstNode::AnonymousPro { .. } => self.scan_routine(node, None),
+            AstNode::AsmDecl { .. } => {}
             AstNode::Spawn { .. } => {
                 self.note(frame, node, "spawns a task".to_string());
                 self.scan_children(node, frame);

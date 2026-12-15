@@ -677,6 +677,15 @@ impl<'a> BuildApi<'a> {
             .add_artifact_module_import(artifact_id, module_id);
     }
 
+    pub fn artifact_add_asm(
+        &mut self,
+        artifact_id: crate::graph::BuildArtifactId,
+        relative_path: String,
+    ) {
+        self.graph
+            .add_artifact_asm_source(artifact_id, relative_path);
+    }
+
     pub fn artifact_add_generated(
         &mut self,
         artifact_id: crate::graph::BuildArtifactId,

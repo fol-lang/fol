@@ -71,7 +71,7 @@ fn without_spans(text: &str) -> String {
     out
 }
 
-fn collect_paths(t: &Term, out: &mut Vec<String>) {
+pub(crate) fn collect_paths(t: &Term, out: &mut Vec<String>) {
     let mut rec = |x: &Term| collect_paths(x, out);
     match &t.kind {
         TermKind::Name(p) => out.push(p.joined()),

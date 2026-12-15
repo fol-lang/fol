@@ -322,6 +322,88 @@ impl TypecheckSession {
             typed.mark_erased_symbol(local_symbol_id);
             return Ok(());
         }
+        if let Some(foreign_std) = foreign_package
+            .program
+            .typed_standard(provenance.foreign_symbol)
+            .cloned()
+        {
+            let mut required_routines = Vec::with_capacity(foreign_std.required_routines.len());
+            for routine in &foreign_std.required_routines {
+                let params = routine
+                    .params
+                    .iter()
+                    .map(|p| {
+                        self.import_type_id(
+                            typed,
+                            &foreign_package.identity,
+                            &foreign_package.program,
+                            *p,
+                            mounted_symbol_map,
+                            imported_cache,
+                        )
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                let return_type = routine
+                    .return_type
+                    .map(|r| {
+                        self.import_type_id(
+                            typed,
+                            &foreign_package.identity,
+                            &foreign_package.program,
+                            r,
+                            mounted_symbol_map,
+                            imported_cache,
+                        )
+                    })
+                    .transpose()?;
+                let error_type = routine
+                    .error_type
+                    .map(|e| {
+                        self.import_type_id(
+                            typed,
+                            &foreign_package.identity,
+                            &foreign_package.program,
+                            e,
+                            mounted_symbol_map,
+                            imported_cache,
+                        )
+                    })
+                    .transpose()?;
+                required_routines.push(crate::TypedStandardRoutine {
+                    symbol_id: routine.symbol_id,
+                    name: routine.name.clone(),
+                    params,
+                    return_type,
+                    error_type,
+                    has_default_body: routine.has_default_body,
+                });
+            }
+            let mut required_fields = Vec::with_capacity(foreign_std.required_fields.len());
+            for field in &foreign_std.required_fields {
+                let field_type = self.import_type_id(
+                    typed,
+                    &foreign_package.identity,
+                    &foreign_package.program,
+                    field.field_type,
+                    mounted_symbol_map,
+                    imported_cache,
+                )?;
+                required_fields.push(crate::TypedStandardField {
+                    symbol_id: field.symbol_id,
+                    name: field.name.clone(),
+                    field_type,
+                });
+            }
+            typed.record_typed_standard(crate::TypedStandard {
+                symbol_id: local_symbol_id,
+                scope_id: foreign_std.scope_id,
+                kind: foreign_std.kind,
+                generic_params: foreign_std.generic_params.clone(),
+                required_routines,
+                required_fields,
+            });
+            return Ok(());
+        }
         let foreign_type = foreign_package
             .program
             .typed_symbol(provenance.foreign_symbol)
@@ -826,7 +908,8 @@ impl TypecheckSession {
                 shared,
                 weak,
                 sync,
-                ..
+                raw,
+                mutable,
             } => {
                 let target = self.import_type_id(
                     target_program,
@@ -843,8 +926,8 @@ impl TypecheckSession {
                         shared,
                         weak,
                         sync,
-                        raw: false,
-                        mutable: false,
+                        raw,
+                        mutable,
                     })
             }
             CheckedType::Error { inner } => {

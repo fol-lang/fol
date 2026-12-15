@@ -456,6 +456,8 @@ pub fn canonical_handle_method_signatures() -> Vec<BuildSemanticMethodSignature>
                 "dep_module",
                 BuildSemanticTypeFamily::ModuleHandle,
             )),
+        BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::ArtifactHandle, "add_asm")
+            .with_param(BuildSemanticMethodParameter::scalar("path")),
         BuildSemanticMethodSignature::new(BuildSemanticTypeFamily::ArtifactHandle, "add_generated")
             .with_param(BuildSemanticMethodParameter::handle(
                 "gen_file",

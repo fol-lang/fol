@@ -38,6 +38,9 @@ pub const SOURCES: &[(&str, &str)] = &[
     ("big_lin.sexp", include_str!("prelude/big_lin.sexp")),
     ("big_lia.sexp", include_str!("prelude/big_lia.sexp")),
     ("exec.sexp", include_str!("prelude/exec.sexp")),
+    ("str_ops.sexp", include_str!("prelude/str_ops.sexp")),
+    ("str_lemmas.sexp", include_str!("prelude/str_lemmas.sexp")),
+    ("bit.sexp", include_str!("prelude/bit.sexp")),
     ("wf.sexp", include_str!("prelude/wf.sexp")),
     ("wf_nat.sexp", include_str!("prelude/wf_nat.sexp")),
     ("laws_bol.sexp", include_str!("prelude/laws_bol.sexp")),
@@ -65,7 +68,7 @@ fn stage_of(name: &str) -> Stage {
     match name {
         "base.sexp" | "decide.sexp" | "decide_int.sexp" | "std.sexp" | "str.sexp"
         | "decide_str.sexp" => Stage::Raw,
-        "exec.sexp" | "wf.sexp" | "inst.sexp" | WIDTH_TEMPLATE => Stage::Raw,
+        "exec.sexp" | "str_ops.sexp" | "wf.sexp" | "inst.sexp" | WIDTH_TEMPLATE => Stage::Raw,
         _ => Stage::Pre,
     }
 }

@@ -531,6 +531,15 @@ impl AstParser {
             let _ = tokens.bump();
             return Ok(Pattern::Number { value, syntax_id });
         }
+        if matches!(
+            token.key(),
+            KEYWORD::Keyword(BUILDIN::True) | KEYWORD::Keyword(BUILDIN::False)
+        ) {
+            let syntax_id = self.record_syntax_origin(&token);
+            let name = token.con().trim().to_string();
+            let _ = tokens.bump();
+            return Ok(Pattern::Name { name, syntax_id });
+        }
         if !token.key().is_ident() {
             return Err(ParseError::from_token(
                 &token,

@@ -96,6 +96,10 @@ pub struct Globals {
     pub decidable: Vec<(NameId, NameId)>,
     /// Theorems declared with `[axm]`.
     pub user_axioms: FxSet<NameId>,
+    /// Proved contract specs: routine kernel name -> `f::spec` theorem name.
+    pub specs: FxMap<NameId, NameId>,
+    /// Type invariant predicates: type kernel name -> `T::inv` definition name.
+    pub type_invariants: FxMap<NameId, NameId>,
     /// Declarations in the order they were emitted to the kernel.
     pub order: Vec<NameId>,
     /// Fingerprints of declared names.
@@ -136,6 +140,8 @@ pub struct Engine {
     pub pending_calls: Vec<(ExprId, ExprId)>,
     /// Decrease obligations of the `[dec = m]` definition being elaborated.
     pub wf_obligations: Vec<crate::tactic::Goal>,
+    /// Counterexample witness captured when `lia` fails on a feasible negation.
+    pub last_lia_cex: Option<String>,
     tc_cache: TypeCheckerCache,
 }
 
@@ -170,6 +176,7 @@ impl Engine {
             logic: crate::logic::Bridge::default(),
             pending_calls: Vec::new(),
             wf_obligations: Vec::new(),
+            last_lia_cex: None,
             tc_cache: TypeCheckerCache::default(),
         }
     }

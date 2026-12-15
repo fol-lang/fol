@@ -1,0 +1,431 @@
+use crate::{
+    BuiltinType, CheckedType, CheckedTypeId, TypecheckError, TypecheckErrorKind, TypedProgram,
+};
+use asma::ir::{AbiParam, AbiSignature, AbiType};
+use asma::syntax::BodyParseContext;
+use asma::target::{Arch, CallingConv};
+use fol_parser::ast::{
+    asm_options_abi, asm_options_allow_unsaved, AsmOption, AsmTargetArm, SyntaxOrigin,
+};
+use fol_types::{FloatWidth, IntWidth};
+use std::collections::{BTreeMap, HashSet};
+
+const _: () = assert!(
+    asma::contract::ASMA_SCHEMA_VERSION == 1,
+    "fol-typecheck expects asma contract schema version 1"
+);
+
+/// Maps a FOL checked parameter type to an `asma` ABI scalar or pointer type.
+pub fn checked_param_to_asma_abi(typed: &TypedProgram, id: CheckedTypeId) -> Option<AbiType> {
+    if let Some(CheckedType::Borrowed { inner, .. }) = typed.type_table().get(id) {
+        return checked_borrowed_pointee_is_abi_safe(typed, *inner).then_some(AbiType::Ptr);
+    }
+    checked_type_to_asma_abi(typed, id)
+}
+
+pub(crate) fn checked_borrowed_pointee_is_abi_safe(
+    typed: &TypedProgram,
+    id: CheckedTypeId,
+) -> bool {
+    checked_borrowed_pointee_is_abi_safe_inner(typed, id, &mut HashSet::new())
+}
+
+fn checked_borrowed_pointee_is_abi_safe_inner(
+    typed: &TypedProgram,
+    id: CheckedTypeId,
+    visiting: &mut HashSet<CheckedTypeId>,
+) -> bool {
+    if !visiting.insert(id) {
+        return false;
+    }
+    let ok = match typed.type_table().get(id) {
+        Some(CheckedType::Vector { element_type })
+        | Some(CheckedType::Array { element_type, .. }) => {
+            checked_type_to_asma_abi(typed, *element_type).is_some()
+                || checked_record_is_abi_safe(typed, *element_type, visiting)
+        }
+        Some(CheckedType::Record { .. }) => checked_record_is_abi_safe(typed, id, visiting),
+        Some(CheckedType::Declared { symbol, .. }) => {
+            let Some(target) = typed.typed_symbol(*symbol).and_then(|s| s.declared_type) else {
+                visiting.remove(&id);
+                return false;
+            };
+            target != id && checked_borrowed_pointee_is_abi_safe_inner(typed, target, visiting)
+        }
+        _ => checked_type_to_asma_abi(typed, id).is_some(),
+    };
+    visiting.remove(&id);
+    ok
+}
+
+fn checked_record_is_abi_safe(
+    typed: &TypedProgram,
+    id: CheckedTypeId,
+    visiting: &mut HashSet<CheckedTypeId>,
+) -> bool {
+    match typed.type_table().get(id) {
+        Some(CheckedType::Record { fields }) => fields.values().all(|ft| {
+            checked_type_to_asma_abi(typed, *ft).is_some()
+                || (visiting.insert(*ft) && {
+                    let res = checked_record_is_abi_safe(typed, *ft, visiting);
+                    visiting.remove(ft);
+                    res
+                })
+        }),
+        Some(CheckedType::Declared { symbol, .. }) => {
+            let Some(target) = typed.typed_symbol(*symbol).and_then(|s| s.declared_type) else {
+                return false;
+            };
+            target != id && checked_record_is_abi_safe(typed, target, visiting)
+        }
+        _ => false,
+    }
+}
+
+/// Maps a FOL checked type to an `asma` ABI scalar/pointer type.
+pub fn checked_type_to_asma_abi(typed: &TypedProgram, id: CheckedTypeId) -> Option<AbiType> {
+    match typed.type_table().get(id)? {
+        CheckedType::Builtin(BuiltinType::Bool) => Some(AbiType::Bool),
+        CheckedType::Builtin(BuiltinType::Int(w)) => Some(match w {
+            IntWidth::I8 => AbiType::I8,
+            IntWidth::I16 => AbiType::I16,
+            IntWidth::I32 => AbiType::I32,
+            IntWidth::I64 | IntWidth::Arch => AbiType::I64,
+            IntWidth::U8 => AbiType::U8,
+            IntWidth::U16 => AbiType::U16,
+            IntWidth::U32 => AbiType::U32,
+            IntWidth::U64 | IntWidth::UArch => AbiType::U64,
+            IntWidth::I128 | IntWidth::U128 => return None,
+        }),
+        CheckedType::Builtin(BuiltinType::Float(w)) => Some(match w {
+            FloatWidth::F32 => AbiType::F32,
+            FloatWidth::F64 | FloatWidth::Arch => AbiType::F64,
+        }),
+        CheckedType::Pointer { .. } | CheckedType::ForeignHandle { .. } => Some(AbiType::Ptr),
+        CheckedType::Declared { symbol, .. } => {
+            let sym = typed.typed_symbol(*symbol)?;
+            let target = sym.declared_type?;
+            if target == id {
+                return None;
+            }
+            checked_type_to_asma_abi(typed, target)
+        }
+        _ => None,
+    }
+}
+
+/// Computes C-ABI aligned `.sizeof(T)`, `.alignof(T)`, and `.offsetof(T, field)` constants
+/// for every record type declared in `typed`.
+pub fn collect_layout_constants(
+    typed: &TypedProgram,
+    resolved: &fol_resolver::ResolvedProgram,
+) -> BTreeMap<String, i64> {
+    let mut consts = BTreeMap::new();
+    for sym in typed.all_typed_symbols() {
+        let Some(decl_ty) = sym.declared_type else {
+            continue;
+        };
+        let Some(CheckedType::Record { fields }) = typed.type_table().get(decl_ty) else {
+            continue;
+        };
+        let Some(res_sym) = resolved.symbol(sym.symbol_id) else {
+            continue;
+        };
+        let ordered_fields: Vec<(String, CheckedTypeId)> = typed
+            .record_layout(decl_ty)
+            .map(|layout| {
+                layout
+                    .iter()
+                    .map(|field| (field.name.clone(), field.type_id))
+                    .collect()
+            })
+            .unwrap_or_else(|| fields.iter().map(|(k, v)| (k.clone(), *v)).collect());
+        let mut offset = 0u64;
+        let mut max_align = 1u64;
+        let mut valid = true;
+        let mut field_offsets = Vec::with_capacity(ordered_fields.len());
+        for (fname, ftype) in &ordered_fields {
+            let Some((fsize, falign)) = type_size_align(typed, *ftype, &mut HashSet::new()) else {
+                valid = false;
+                break;
+            };
+            max_align = max_align.max(falign);
+            let rem = offset % falign;
+            if rem != 0 {
+                offset += falign - rem;
+            }
+            field_offsets.push((fname.clone(), offset));
+            offset += fsize;
+        }
+        if !valid {
+            continue;
+        }
+        let rem = offset % max_align;
+        if rem != 0 {
+            offset += max_align - rem;
+        }
+        consts.insert(format!(".sizeof({})", res_sym.name), offset as i64);
+        consts.insert(format!(".alignof({})", res_sym.name), max_align as i64);
+        for (fname, foff) in field_offsets {
+            consts.insert(
+                format!(".offsetof({},{})", res_sym.name, fname),
+                foff as i64,
+            );
+        }
+    }
+    consts
+}
+
+fn type_size_align(
+    typed: &TypedProgram,
+    id: CheckedTypeId,
+    visiting: &mut HashSet<CheckedTypeId>,
+) -> Option<(u64, u64)> {
+    if let Some(abi) = checked_type_to_asma_abi(typed, id) {
+        return match abi {
+            AbiType::Void => None,
+            AbiType::Bool | AbiType::I8 | AbiType::U8 => Some((1, 1)),
+            AbiType::I16 | AbiType::U16 => Some((2, 2)),
+            AbiType::I32 | AbiType::U32 | AbiType::F32 => Some((4, 4)),
+            AbiType::I64 | AbiType::U64 | AbiType::F64 | AbiType::Ptr => Some((8, 8)),
+        };
+    }
+    if !visiting.insert(id) {
+        return None;
+    }
+    let res = match typed.type_table().get(id)? {
+        CheckedType::Declared { symbol, .. } => {
+            let target = typed.typed_symbol(*symbol)?.declared_type?;
+            type_size_align(typed, target, visiting)
+        }
+        CheckedType::Record { fields } => {
+            let ordered: Vec<CheckedTypeId> = typed
+                .record_layout(id)
+                .map(|l| l.iter().map(|f| f.type_id).collect())
+                .unwrap_or_else(|| fields.values().copied().collect());
+            let mut offset = 0u64;
+            let mut max_align = 1u64;
+            for ft in ordered {
+                let (sz, al) = type_size_align(typed, ft, visiting)?;
+                max_align = max_align.max(al);
+                let rem = offset % al;
+                if rem != 0 {
+                    offset += al - rem;
+                }
+                offset += sz;
+            }
+            let rem = offset % max_align;
+            if rem != 0 {
+                offset += max_align - rem;
+            }
+            Some((offset, max_align))
+        }
+        CheckedType::Array {
+            element_type,
+            size: Some(len),
+        } => {
+            let (sz, al) = type_size_align(typed, *element_type, visiting)?;
+            Some((sz.checked_mul(*len as u64)?, al))
+        }
+        _ => None,
+    };
+    visiting.remove(&id);
+    res
+}
+
+/// Statically validates a standalone `.asm` module file during `folc check`.
+pub fn verify_external_asm_file(
+    path: &str,
+    origin: Option<SyntaxOrigin>,
+) -> Result<(), TypecheckError> {
+    let src = std::fs::read_to_string(path).map_err(|e| {
+        make_err(
+            "M3001",
+            format!("failed to read .asm file '{path}': {e}"),
+            origin.clone(),
+        )
+    })?;
+    let module = asma::syntax::parse_module(&src).map_err(|e| {
+        if let Some(d) = e.diagnostics().first() {
+            make_err(&d.code, format!("[{path}] {}", d.message), origin.clone())
+        } else {
+            make_err("M1001", format!("[{path}] {e}"), origin.clone())
+        }
+    })?;
+    let report = asma::analyze::analyze_module(&module);
+    if let Some(first_err) = report
+        .diagnostics
+        .iter()
+        .find(|d| d.severity == asma::diag::DiagSeverity::Error)
+    {
+        return Err(make_err(
+            &first_err.code,
+            format!("[{path}] {}", first_err.message),
+            origin,
+        ));
+    }
+    asma::assemble_module(&module).map_err(|e| {
+        if let Some(d) = e.diagnostics().first() {
+            make_err(&d.code, format!("[{path}] {}", d.message), origin.clone())
+        } else {
+            make_err("M1001", format!("[{path}] {e}"), origin)
+        }
+    })?;
+    Ok(())
+}
+
+/// Validates an `asm` declaration's ABI signature and statically verifies every target arm
+/// via `asma` (syntax, encoding, CFG, callee-saved clobbers, stack alignment, and return init).
+#[allow(clippy::too_many_arguments)]
+pub fn verify_asm_decl(
+    typed: &TypedProgram,
+    resolved: &fol_resolver::ResolvedProgram,
+    name: &str,
+    options: &[AsmOption],
+    param_names: &[String],
+    param_types: &[CheckedTypeId],
+    return_type: Option<CheckedTypeId>,
+    arms: &[AsmTargetArm],
+    has_fallback: bool,
+    origin: Option<SyntaxOrigin>,
+) -> Result<(), TypecheckError> {
+    if arms.is_empty() && !has_fallback {
+        return Err(make_err(
+            "M3001",
+            format!("asm routine '{name}' must declare at least one architecture arm or a 'fallback' block"),
+            origin,
+        ));
+    }
+
+    let mut abi_params = Vec::with_capacity(param_types.len());
+    for (pname, pty) in param_names.iter().zip(param_types.iter()) {
+        let abi_ty = checked_param_to_asma_abi(typed, *pty).ok_or_else(|| {
+            make_err(
+                "M2001",
+                format!(
+                    "parameter '{pname}' of asm routine '{name}' has a non-ABI-safe type; use fixed-width scalars, pointers, or borrowed buffers/records"
+                ),
+                origin.clone(),
+            )
+        })?;
+        abi_params.push(AbiParam {
+            name: pname.clone(),
+            ty: abi_ty,
+        });
+    }
+
+    let abi_ret = match return_type {
+        None => AbiType::Void,
+        Some(rty) => checked_type_to_asma_abi(typed, rty).ok_or_else(|| {
+            make_err(
+                "M2001",
+                format!(
+                    "return type of asm routine '{name}' is not ABI-safe; use fixed-width scalars, pointers, or 'non'"
+                ),
+                origin.clone(),
+            )
+        })?,
+    };
+
+    let layout_consts = collect_layout_constants(typed, resolved);
+    let parse_ctx = BodyParseContext {
+        consts: layout_consts,
+    };
+    let allow_unsaved = asm_options_allow_unsaved(options);
+    let explicit_abi = asm_options_abi(options);
+
+    let mut seen_arches = HashSet::new();
+    for arm in arms {
+        let arch = Arch::parse(&arm.arch).ok_or_else(|| {
+            make_err(
+                "M3001",
+                format!(
+                    "unknown architecture '{}' in asm routine '{name}'",
+                    arm.arch
+                ),
+                origin.clone(),
+            )
+        })?;
+        if !seen_arches.insert(arch) {
+            return Err(make_err(
+                "M3001",
+                format!("duplicate '{}' arm in asm routine '{name}'", arm.arch),
+                origin.clone(),
+            ));
+        }
+        let cc = match explicit_abi {
+            Some(raw) => CallingConv::parse_for_arch(raw, arch)
+                .filter(|cc| cc.is_compatible_with(arch))
+                .ok_or_else(|| {
+                    make_err(
+                        "M2001",
+                        format!("calling convention '{raw}' is not valid for arch '{arch}'"),
+                        origin.clone(),
+                    )
+                })?,
+            None => arch.default_calling_conv(),
+        };
+        let sig = AbiSignature::new(abi_params.clone(), abi_ret, cc);
+        let mut func = asma::syntax::parse_function_body(name, arch, sig, &arm.body, &parse_ctx)
+            .map_err(|e| map_asma_error(&e, arm, origin.as_ref()))?;
+        func.allow_unsaved = allow_unsaved;
+
+        let analysis = asma::analyze::analyze_function(&func);
+        if let Some(first_err) = analysis
+            .diagnostics
+            .iter()
+            .find(|d| d.severity == asma::diag::DiagSeverity::Error)
+        {
+            return Err(map_asma_diag(first_err, arm, origin.as_ref()));
+        }
+
+        // Verify instruction encoding for every declared target arm at check time
+        asma::arch::assemble_function(&func)
+            .map_err(|e| map_asma_error(&e, arm, origin.as_ref()))?;
+    }
+
+    Ok(())
+}
+
+fn map_asma_error(
+    err: &asma::diag::AsmaError,
+    arm: &AsmTargetArm,
+    base_origin: Option<&SyntaxOrigin>,
+) -> TypecheckError {
+    if let Some(diag) = err.diagnostics().first() {
+        map_asma_diag(diag, arm, base_origin)
+    } else {
+        make_err("M1001", err.to_string(), base_origin.cloned())
+    }
+}
+
+fn map_asma_diag(
+    diag: &asma::diag::AsmaDiag,
+    arm: &AsmTargetArm,
+    base_origin: Option<&SyntaxOrigin>,
+) -> TypecheckError {
+    let mut loc = base_origin.cloned().unwrap_or(SyntaxOrigin {
+        file: None,
+        line: arm.body_line,
+        column: arm.body_col,
+        length: 1,
+    });
+    if let Some(span) = diag.span {
+        loc.line = arm.body_line + (span.line as usize).saturating_sub(1);
+        loc.column = span.column as usize;
+        loc.length = span.len.max(1);
+    }
+    let mut msg = format!("[{}] {}", arm.arch, diag.message);
+    if let Some(hint) = &diag.hint {
+        msg.push_str(&format!(" ({hint})"));
+    }
+    make_err(&diag.code, msg, Some(loc))
+}
+
+fn make_err(code: &str, message: String, origin: Option<SyntaxOrigin>) -> TypecheckError {
+    let err = match origin {
+        Some(o) => TypecheckError::with_origin(TypecheckErrorKind::AsmDiagnostic, message, o),
+        None => TypecheckError::new(TypecheckErrorKind::AsmDiagnostic, message),
+    };
+    err.with_code(code)
+}
