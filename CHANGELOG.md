@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.2] - 2026-12-15
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Register forwarded asma M-codes
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.5.2
+
 ## [0.5.1] - 2026-12-15
 
 ### <!-- 0 -->⛰️  Features
