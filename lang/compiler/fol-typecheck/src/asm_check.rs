@@ -422,10 +422,27 @@ fn map_asma_diag(
     make_err(&diag.code, msg, Some(loc))
 }
 
+fn canonical_asma_code(code: &str) -> &str {
+    match code {
+        "M1001" => "M1001",
+        "M1009" => "M1009",
+        "M1014" => "M1014",
+        "M1015" => "M1015",
+        "M2001" => "M2001",
+        "M2005" => "M2005",
+        "M2006" => "M2006",
+        "M2007" => "M2007",
+        "M2008" => "M2008",
+        "M2010" => "M2010",
+        "M3001" => "M3001",
+        other => other,
+    }
+}
+
 fn make_err(code: &str, message: String, origin: Option<SyntaxOrigin>) -> TypecheckError {
     let err = match origin {
         Some(o) => TypecheckError::with_origin(TypecheckErrorKind::AsmDiagnostic, message, o),
         None => TypecheckError::new(TypecheckErrorKind::AsmDiagnostic, message),
     };
-    err.with_code(code)
+    err.with_code(canonical_asma_code(code))
 }
