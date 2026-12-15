@@ -1,5 +1,15 @@
 # Changelog
 
+## [0.5.1] - 2026-12-15
+
+### <!-- 0 -->⛰️  Features
+
+- Add 3-isa byte/word simd via asma
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.5.1
+
 ## [0.5.0] - 2026-12-15
 
 ### <!-- 0 -->⛰️  Features
