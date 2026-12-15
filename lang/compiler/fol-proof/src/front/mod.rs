@@ -13,7 +13,7 @@ pub mod source;
 
 pub use collect::{
     collect, collect_with_reader, FunContract, LoopInvariant, LoopMeasure, ProofDecl, ProofInput,
-    TypeInvariant,
+    TrustedAsmContract, TypeInvariant,
 };
 pub use convert::{ConvertError, Converter};
 pub use run::{check, goals_at, ProofDiagnostic, ProofOptions, ProofOutcome, Verdict};

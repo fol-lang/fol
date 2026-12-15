@@ -1395,6 +1395,7 @@ fn parse_tool_command(cursor: &mut ArgCursor) -> Result<FrontendCommand, ParseEr
         "bind" => ToolSubcommand::Bind(Box::new(parse_bind_command(cursor, output.clone())?)),
         "abi" => ToolSubcommand::Abi(parse_abi_command(cursor, output.clone())?),
         "proof" => ToolSubcommand::Proof(parse_proof_command(cursor, output.clone())?),
+        "asm" => ToolSubcommand::Asm(parse_asm_tool_command(cursor, output.clone())?),
         "clean" | "cl" | "purge" => ToolSubcommand::Clean(UnitCommand),
         "completion" | "completions" | "comp" => {
             ToolSubcommand::Completion(parse_completion_command(cursor)?)
@@ -1622,6 +1623,93 @@ fn proof_usage() -> String {
      \x20      fol tool proof goals <FILE>:<LINE>:<COLUMN>\n\
      \x20      fol tool proof fuzz [SAMPLES]"
         .to_string()
+}
+
+fn parse_asm_tool_command(
+    cursor: &mut ArgCursor,
+    mut output: FrontendOutputArgs,
+) -> Result<AsmToolCommand, ParseError> {
+    let sub = cursor
+        .advance()
+        .ok_or_else(|| ParseError::missing("Usage: fol tool asm disasm|inspect|check|asm <PATH>"))?
+        .to_string();
+    let mut path: Option<String> = None;
+    let mut symbol: Option<String> = None;
+    let mut arch: Option<String> = None;
+    let mut annotated = false;
+    let mut output_path: Option<String> = None;
+    let mut target: Option<String> = None;
+
+    while let Some(tok) = cursor.advance() {
+        match tok {
+            "--symbol" | "-s" => {
+                symbol = Some(
+                    cursor
+                        .advance()
+                        .ok_or_else(|| ParseError::missing("--symbol requires a name"))?
+                        .to_string(),
+                );
+            }
+            "--arch" | "-a" => {
+                arch = Some(
+                    cursor
+                        .advance()
+                        .ok_or_else(|| ParseError::missing("--arch requires an architecture"))?
+                        .to_string(),
+                );
+            }
+            "--annotated" => annotated = true,
+            "-o" | "--output" => {
+                output_path = Some(
+                    cursor
+                        .advance()
+                        .ok_or_else(|| ParseError::missing("-o requires an output path"))?
+                        .to_string(),
+                );
+            }
+            "--target" => {
+                target = Some(
+                    cursor
+                        .advance()
+                        .ok_or_else(|| ParseError::missing("--target requires a target triple"))?
+                        .to_string(),
+                );
+            }
+            "--json" => output.output = Some(OutputMode::Json),
+            val if !val.starts_with('-') && path.is_none() => path = Some(val.to_string()),
+            other => {
+                return Err(ParseError::invalid(format!(
+                    "unexpected argument for `fol tool asm {sub}`: {other}"
+                )));
+            }
+        }
+    }
+
+    let path = path.ok_or_else(|| {
+        ParseError::missing(format!("`fol tool asm {sub}` requires an input file path"))
+    })?;
+    let command = match sub.as_str() {
+        "disasm" => AsmToolSubcommand::Disasm {
+            path,
+            symbol,
+            arch,
+            annotated,
+        },
+        "inspect" => AsmToolSubcommand::Inspect { path, symbol },
+        "check" => AsmToolSubcommand::Check { path },
+        "asm" | "assemble" => AsmToolSubcommand::Assemble {
+            path,
+            output_path: output_path
+                .ok_or_else(|| ParseError::missing("`fol tool asm asm` requires -o <OUTPUT.o>"))?,
+            target,
+        },
+        _ => {
+            return Err(ParseError::invalid_subcommand(format!(
+                "unknown asm subcommand '{sub}' (expected disasm, inspect, check, or asm)"
+            )));
+        }
+    };
+    Ok(AsmToolCommand { output, command })
 }
 
 fn abi_usage() -> String {

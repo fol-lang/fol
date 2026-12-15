@@ -138,6 +138,7 @@ fn fuzz_workspace_inner(
         diagnostics: Vec::new(),
         reflected: Vec::new(),
         verified_total_routines: Default::default(),
+        trusted_asm_contracts: Vec::new(),
     };
     declare_type_invariants(&mut session, Some(&mut reflector), input, &mut dummy_out);
 

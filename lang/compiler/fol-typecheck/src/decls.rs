@@ -484,6 +484,29 @@ fn lower_top_level_declaration(
                 inquiries,
             )?;
         }
+        AstNode::AsmDecl {
+            syntax_id,
+            name,
+            params,
+            return_type,
+            ..
+        } => {
+            let empty_generics: Vec<fol_parser::ast::Generic> = Vec::new();
+            let has_mut_borrow = params.iter().any(|p| p.is_mutable_borrow);
+            let _ = lower_named_routine_signature(
+                typed,
+                resolved,
+                source_unit_id,
+                name,
+                *syntax_id,
+                &empty_generics,
+                None,
+                params,
+                return_type.as_ref(),
+                None,
+                has_mut_borrow,
+            )?;
+        }
         AstNode::LogDecl {
             syntax_id,
             name,
@@ -3658,7 +3681,14 @@ fn lower_type_inner(
             // one. Writing `ptr[raw, ...]` in ordinary FOL source stays
             // rejected: section 4.8 permits a raw address token only inside a
             // foreign declaration, and no foreign surface exists until M6.
-            if matches!(qualifier, PointerQualifier::Raw | PointerQualifier::RawMut) {
+            let in_asm_module = resolved
+                .scope(scope_id)
+                .and_then(|s| s.source_unit)
+                .and_then(|id| resolved.source_unit(id))
+                .is_some_and(|u| u.path.ends_with(".asm"));
+            if matches!(qualifier, PointerQualifier::Raw | PointerQualifier::RawMut)
+                && !in_asm_module
+            {
                 let message = "raw pointers are a V4 interop surface";
                 return Err(match type_origin(resolved, typ) {
                     Some(origin) => TypecheckError::with_origin(

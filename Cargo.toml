@@ -216,6 +216,10 @@ name = "v5_logic"
 path = "test/v5_logic.rs"
 test = false
 
+[[test]]
+name = "v6_asm"
+path = "test/v6_asm.rs"
+
 [dev-dependencies]
 fol-types = { path = "lang/compiler/fol-types" }
 fol-stream = { path = "lang/compiler/fol-stream" }

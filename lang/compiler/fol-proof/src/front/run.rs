@@ -62,6 +62,8 @@ pub struct ProofOutcome {
     /// Reflected routines proved unconditionally total (no `out.brk` on any input)
     /// by an accepted, axiom-free, admit-free theorem (eligible for `--proof-opt`).
     pub verified_total_routines: BTreeSet<String>,
+    /// Explicitly trusted `asm[req = ..., ens = ...]` contracts surfaced during proof audit.
+    pub trusted_asm_contracts: Vec<super::TrustedAsmContract>,
 }
 
 impl ProofOutcome {
@@ -83,6 +85,14 @@ impl ProofOutcome {
                 out.push(format!("{}: uses {}", v.path, v.axioms.join(", ")));
             }
         }
+        for c in &self.trusted_asm_contracts {
+            out.push(format!(
+                "{}: trusted asm contract ({} req, {} ens)",
+                c.routine,
+                c.requires.len(),
+                c.ensures.len()
+            ));
+        }
         out
     }
 }
@@ -100,6 +110,7 @@ pub fn check(
         diagnostics: Vec::new(),
         reflected: Vec::new(),
         verified_total_routines: BTreeSet::new(),
+        trusted_asm_contracts: input.trusted_asm_contracts.clone(),
     };
     for (_, file, e) in &input.errors {
         let err = ProofError {

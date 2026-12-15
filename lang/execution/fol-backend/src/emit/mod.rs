@@ -1,3 +1,4 @@
+pub(crate) mod asm_object;
 mod build;
 mod c_archive;
 mod freestanding;

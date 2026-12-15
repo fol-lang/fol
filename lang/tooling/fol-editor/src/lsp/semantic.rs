@@ -4171,6 +4171,9 @@ fn syntax_document_symbol_for_node(
         | AstNode::ProDecl {
             name, syntax_id, ..
         }
+        | AstNode::AsmDecl {
+            name, syntax_id, ..
+        }
         | AstNode::LogDecl {
             name, syntax_id, ..
         }

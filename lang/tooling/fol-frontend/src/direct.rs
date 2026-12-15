@@ -107,13 +107,15 @@ pub fn run_direct_compile(
         stem.clone(),
     );
     let mut diagnostics = DiagnosticReport::new();
+    let mut axiom_lines = Vec::new();
     let lowered = crate::progress::with_active_progress(progress.handle(), || {
-        compile_file(
+        compile_file_with_axioms(
             &config.input,
             &crate::roots::direct_resolver_config(frontend_config, Path::new(&config.input)),
             fol_model,
             machine_target.pointer_width(),
             &mut diagnostics,
+            &mut axiom_lines,
         )
     });
     let lowered = match lowered {
@@ -250,6 +252,9 @@ pub fn run_direct_compile(
                     .with_timing(timing);
             if lowered.entry_candidates().is_empty() {
                 result.summary = format!("checked {} without runnable entrypoint", config.input);
+            }
+            for line in &axiom_lines {
+                result.summary.push_str(&format!("\naxiom: {line}"));
             }
             Ok(result)
         }
@@ -666,12 +671,32 @@ pub fn run_direct_compile_with_io(
     }
 }
 
+#[allow(dead_code)]
 fn compile_file(
     file_path: &str,
     resolver_config: &ResolverConfig,
     fol_model: fol_backend::BackendFolModel,
     pointer_width: u16,
     diagnostics: &mut DiagnosticReport,
+) -> Result<LoweredWorkspace, ()> {
+    let mut ignored_axioms = Vec::new();
+    compile_file_with_axioms(
+        file_path,
+        resolver_config,
+        fol_model,
+        pointer_width,
+        diagnostics,
+        &mut ignored_axioms,
+    )
+}
+
+fn compile_file_with_axioms(
+    file_path: &str,
+    resolver_config: &ResolverConfig,
+    fol_model: fol_backend::BackendFolModel,
+    pointer_width: u16,
+    diagnostics: &mut DiagnosticReport,
+    axiom_lines: &mut Vec<String>,
 ) -> Result<LoweredWorkspace, ()> {
     let path = Path::new(file_path);
     if !path.exists() {
@@ -773,6 +798,7 @@ fn compile_file(
                                         &fol_proof::front::ProofOptions::default(),
                                     );
                                     if outcome.is_ok() {
+                                        axiom_lines.extend(outcome.axiom_lines());
                                         Ok(lowered)
                                     } else {
                                         for d in &outcome.diagnostics {

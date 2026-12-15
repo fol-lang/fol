@@ -84,6 +84,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "crc32fast"
+version = "1.5.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fd9ae8fcb3ea71b0b26338b4ffb13006bb175de8fd07921089a906ce7e5e6945"
+dependencies = [
+ "cfg-if",
+]
+
+[[package]]
 name = "equivalent"
 version = "1.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -157,6 +166,7 @@ dependencies = [
  "fol-testkit",
  "fol-typecheck",
  "fol-types",
+ "follang-asma",
 ]
 
 [[package]]
@@ -224,6 +234,7 @@ dependencies = [
  "fol-testkit",
  "fol-typecheck",
  "fol-types",
+ "follang-asma",
  "serde_json",
 ]
 
@@ -336,6 +347,7 @@ dependencies = [
  "fol-stream",
  "fol-testkit",
  "fol-types",
+ "follang-asma",
  "stacker",
 ]
 
@@ -378,12 +390,31 @@ dependencies = [
  "fol-stream",
  "fol-testkit",
  "fol-types",
+ "follang-asma",
  "stacker",
 ]
 
 [[package]]
 name = "fol-types"
 version = "0.4.0"
+
+[[package]]
+name = "foldhash"
+version = "0.1.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d9c4f5dac5e15c24eb999c26181a6ca40b39fe946cbe4c263c7209467bc83af2"
+
+[[package]]
+name = "follang-asma"
+version = "0.1.0"
+source = "git+https://github.com/fol-lang/asma?rev=d53a8e4b964c0e3b850548f68382b89d9f9a6acf#d53a8e4b964c0e3b850548f68382b89d9f9a6acf"
+dependencies = [
+ "blake3",
+ "object",
+ "serde",
+ "serde_json",
+ "thiserror",
+]
 
 [[package]]
 name = "follang-gerc"
@@ -436,6 +467,15 @@ dependencies = [
 
 [[package]]
 name = "hashbrown"
+version = "0.15.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9229cfe53dfd69f0609a49f65461bd93001ea1ef889cd5529dd176593f5338a1"
+dependencies = [
+ "foldhash",
+]
+
+[[package]]
+name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
@@ -447,7 +487,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d466e9454f08e4a911e14806c24e16fba1b4c121d1ea474396f396069cf949d9"
 dependencies = [
  "equivalent",
- "hashbrown",
+ "hashbrown 0.17.1",
 ]
 
 [[package]]
@@ -480,6 +520,9 @@ version = "0.37.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ff76201f031d8863c38aa7f905eca4f53abbfa15f609db4277d44cd8938f33fe"
 dependencies = [
+ "crc32fast",
+ "hashbrown 0.15.5",
+ "indexmap",
  "memchr",
 ]
 

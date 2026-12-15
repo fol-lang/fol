@@ -6,7 +6,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use fol_parser::ast::{
-    AstNode, FolType, FunOption, ParsedSourceUnitKind, SyntaxNodeId, TypeOption, WhenCase,
+    AsmOption, AstNode, FolType, FunOption, ParsedSourceUnitKind, SyntaxNodeId, TypeOption,
+    WhenCase,
 };
 use fol_resolver::{ResolvedProgram, ResolvedWorkspace, SymbolKind};
 
@@ -47,6 +48,17 @@ pub struct FunContract {
     pub ensures: Vec<Term>,
 }
 
+/// An explicit trusted contract attached to an `asm` routine via `req` / `ens`.
+#[derive(Clone, Debug)]
+pub struct TrustedAsmContract {
+    pub package: String,
+    pub file: String,
+    pub routine: String,
+    pub span: Span,
+    pub requires: Vec<Term>,
+    pub ensures: Vec<Term>,
+}
+
 /// A `typ[inv = P]` invariant on an exec type.
 #[derive(Clone, Debug)]
 pub struct TypeInvariant {
@@ -77,6 +89,7 @@ pub struct ProofInput {
     pub fn_measures: BTreeMap<String, Term>,
     pub loop_invariants: Vec<LoopInvariant>,
     pub contracts: Vec<FunContract>,
+    pub trusted_asm_contracts: Vec<TrustedAsmContract>,
     pub type_invariants: Vec<TypeInvariant>,
     /// Full paths of exec `log` declarations and `con` relations.
     pub exec_logic: BTreeSet<String>,
@@ -94,6 +107,7 @@ impl ProofInput {
             && self.errors.is_empty()
             && self.conformances.is_empty()
             && self.contracts.is_empty()
+            && self.trusted_asm_contracts.is_empty()
             && self.type_invariants.is_empty()
             && self.loop_invariants.is_empty()
     }
@@ -215,6 +229,7 @@ pub fn collect_with_reader(
             let wants = unit.items.iter().any(|i| {
                 i.node.is_erased_declaration()
                     || node_has_measure(&i.node)
+                    || node_has_contract_or_inv(&i.node)
                     || is_exec_logic(&i.node)
                     || super::laws::wants(&i.node, &lawful)
             });
@@ -270,6 +285,41 @@ pub fn collect_with_reader(
                     &lawful,
                 );
                 match node {
+                    AstNode::AsmDecl {
+                        syntax_id,
+                        options,
+                        name,
+                        ..
+                    } => {
+                        let owner = super::laws::owner_namespace(&conv, node, &ns);
+                        let routine = full_path(&owner, name);
+                        let span = conv.span_of(*syntax_id).unwrap_or_default();
+                        let mut requires = Vec::new();
+                        let mut ensures = Vec::new();
+                        for opt in options {
+                            match opt {
+                                AsmOption::Requires(r) => match conv.term(r, span) {
+                                    Ok(term) => requires.push(term),
+                                    Err(e) => conv.errors.push(e),
+                                },
+                                AsmOption::Ensures(e_node) => match conv.term(e_node, span) {
+                                    Ok(term) => ensures.push(term),
+                                    Err(e) => conv.errors.push(e),
+                                },
+                                _ => {}
+                            }
+                        }
+                        if !requires.is_empty() || !ensures.is_empty() {
+                            input.trusted_asm_contracts.push(TrustedAsmContract {
+                                package: pkg.identity.display_name.clone(),
+                                file: unit.path.clone(),
+                                routine,
+                                span,
+                                requires,
+                                ensures,
+                            });
+                        }
+                    }
                     AstNode::FunDecl {
                         syntax_id,
                         options,
@@ -400,6 +450,9 @@ fn node_has_contract_or_inv(node: &AstNode) -> bool {
                 .any(|o| matches!(o, FunOption::Requires(_) | FunOption::Ensures(_)))
                 || body.iter().any(node_contains_loop_inv)
         }
+        AstNode::AsmDecl { options, .. } => options
+            .iter()
+            .any(|o| matches!(o, AsmOption::Requires(_) | AsmOption::Ensures(_))),
         AstNode::TypeDecl { options, .. } => options
             .iter()
             .any(|o| matches!(o, TypeOption::Invariant(_))),
@@ -619,6 +672,9 @@ fn node_has_measure(node: &AstNode) -> bool {
                 )
             }) || body.iter().any(node_contains_loop_measure)
         }
+        AstNode::AsmDecl { options, .. } => options
+            .iter()
+            .any(|o| matches!(o, AsmOption::Requires(_) | AsmOption::Ensures(_))),
         AstNode::TypeDecl { options, .. } => options
             .iter()
             .any(|o| matches!(o, TypeOption::Invariant(_))),

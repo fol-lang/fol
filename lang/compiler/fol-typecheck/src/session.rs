@@ -908,7 +908,8 @@ impl TypecheckSession {
                 shared,
                 weak,
                 sync,
-                ..
+                raw,
+                mutable,
             } => {
                 let target = self.import_type_id(
                     target_program,
@@ -925,8 +926,8 @@ impl TypecheckSession {
                         shared,
                         weak,
                         sync,
-                        raw: false,
-                        mutable: false,
+                        raw,
+                        mutable,
                     })
             }
             CheckedType::Error { inner } => {

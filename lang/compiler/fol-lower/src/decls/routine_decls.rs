@@ -130,7 +130,7 @@ pub fn lower_routine_declarations(
             .iter()
             .filter(|item| !item.node.is_erased_declaration())
         {
-            let (name, syntax_id, params) = match &item.node {
+            let (name, syntax_id, params, asm_info) = match &item.node {
                 AstNode::FunDecl {
                     name,
                     syntax_id,
@@ -142,7 +142,29 @@ pub fn lower_routine_declarations(
                     syntax_id,
                     params,
                     ..
-                } => (name.as_str(), *syntax_id, params.as_slice()),
+                } => (name.as_str(), *syntax_id, params.as_slice(), None),
+                AstNode::AsmDecl {
+                    options,
+                    name,
+                    syntax_id,
+                    params,
+                    arms,
+                    fallback,
+                    external_file,
+                    external_symbol,
+                    ..
+                } => (
+                    name.as_str(),
+                    *syntax_id,
+                    params.as_slice(),
+                    Some((
+                        options.as_slice(),
+                        arms.as_slice(),
+                        fallback.is_some(),
+                        external_file.as_deref(),
+                        external_symbol.as_deref(),
+                    )),
+                ),
                 AstNode::LogDecl { .. } => continue,
                 AstNode::StdDecl { body, .. } => {
                     // Standard default bodies: walk the inner routines and
@@ -222,7 +244,47 @@ pub fn lower_routine_declarations(
                     params,
                     next_routine_index,
                 ) {
-                    Ok(routine) => {
+                    Ok(mut routine) => {
+                        if let Some((options, arms, has_fallback, external_file, external_symbol)) =
+                            asm_info
+                        {
+                            let pkg_sanitized: String = lowered_package
+                                .identity
+                                .display_name
+                                .chars()
+                                .map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })
+                                .collect();
+                            let link_symbol =
+                                external_symbol.map(str::to_string).unwrap_or_else(|| {
+                                    format!(
+                                        "__fol_asm_{}_{}_{}",
+                                        pkg_sanitized, routine.name, routine.id.0
+                                    )
+                                });
+                            let layout_consts = fol_typecheck::asm_check::collect_layout_constants(
+                                &typed_package.program,
+                                typed_package.program.resolved(),
+                            );
+                            routine.asm_spec = Some(crate::LoweredAsmSpec {
+                                link_symbol,
+                                abi: fol_parser::ast::asm_options_abi(options).map(str::to_string),
+                                allow_unsaved: fol_parser::ast::asm_options_allow_unsaved(options),
+                                inline_hint: fol_parser::ast::asm_options_inline(options),
+                                param_names: params.iter().map(|p| p.name.clone()).collect(),
+                                arms: arms
+                                    .iter()
+                                    .map(|a| crate::LoweredAsmArm {
+                                        arch: a.arch.clone(),
+                                        body: a.body.clone(),
+                                        body_line: a.body_line,
+                                        body_col: a.body_col,
+                                    })
+                                    .collect(),
+                                layout_consts,
+                                has_fallback,
+                                external_file: external_file.map(str::to_string),
+                            });
+                        }
                         lowered_package.routines.push(routine.id);
                         lowered_package.routine_decls.insert(routine.id, routine);
                     }
@@ -414,7 +476,9 @@ pub fn lower_routine_decl(
 
 fn routine_name(node: &AstNode) -> Option<&str> {
     match node {
-        AstNode::FunDecl { name, .. } | AstNode::ProDecl { name, .. } => Some(name.as_str()),
+        AstNode::FunDecl { name, .. }
+        | AstNode::ProDecl { name, .. }
+        | AstNode::AsmDecl { name, .. } => Some(name.as_str()),
         _ => None,
     }
 }

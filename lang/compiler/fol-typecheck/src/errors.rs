@@ -37,6 +37,8 @@ pub enum TypecheckErrorKind {
     LogicOutsideDatalog,
     /// Exec code names a ghost or proof declaration.
     GhostInExec,
+    /// Assembly syntax, encoding, or ABI diagnostic from `asma`.
+    AsmDiagnostic,
 }
 
 impl TypecheckErrorKind {
@@ -59,6 +61,7 @@ impl TypecheckErrorKind {
             Self::LogicUnorderedColumn => DiagnosticCode::new("Q1006"),
             Self::LogicOutsideDatalog => DiagnosticCode::new("Q1007"),
             Self::GhostInExec => DiagnosticCode::new("V1001"),
+            Self::AsmDiagnostic => DiagnosticCode::new("M1001"),
             Self::Ownership => DiagnosticCode::new("O1001"),
             Self::OwnerBorrowed => DiagnosticCode::new("O2001"),
             Self::BorrowConflict => DiagnosticCode::new("O2002"),
@@ -72,6 +75,7 @@ impl TypecheckErrorKind {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TypecheckError {
     kind: TypecheckErrorKind,
+    custom_code: [u8; 7],
     message: String,
     origin: Option<SyntaxOrigin>,
     related_origins: Vec<(SyntaxOrigin, String)>,
@@ -81,6 +85,7 @@ impl TypecheckError {
     pub fn new(kind: TypecheckErrorKind, message: impl Into<String>) -> Self {
         Self {
             kind,
+            custom_code: [0; 7],
             message: message.into(),
             origin: None,
             related_origins: Vec::new(),
@@ -94,9 +99,31 @@ impl TypecheckError {
     ) -> Self {
         Self {
             kind,
+            custom_code: [0; 7],
             message: message.into(),
             origin: Some(origin),
             related_origins: Vec::new(),
+        }
+    }
+
+    pub fn with_code(mut self, code: impl AsRef<str>) -> Self {
+        let bytes = code.as_ref().as_bytes();
+        let len = bytes.len().min(self.custom_code.len());
+        self.custom_code = [0; 7];
+        self.custom_code[..len].copy_from_slice(&bytes[..len]);
+        self
+    }
+
+    fn custom_code_str(&self) -> Option<&str> {
+        let len = self
+            .custom_code
+            .iter()
+            .position(|&b| b == 0)
+            .unwrap_or(self.custom_code.len());
+        if len == 0 {
+            None
+        } else {
+            std::str::from_utf8(&self.custom_code[..len]).ok()
         }
     }
 
@@ -164,7 +191,11 @@ impl ToDiagnosticLocation for TypecheckError {
 
 impl ToDiagnostic for TypecheckError {
     fn to_diagnostic(&self) -> Diagnostic {
-        let mut diagnostic = Diagnostic::error(self.kind.diagnostic_code(), self.to_string());
+        let code = self
+            .custom_code_str()
+            .map(DiagnosticCode::new)
+            .unwrap_or_else(|| self.kind.diagnostic_code());
+        let mut diagnostic = Diagnostic::error(code, self.to_string());
         if let Some(location) = self.diagnostic_location() {
             diagnostic = diagnostic.with_primary_label(location);
         }

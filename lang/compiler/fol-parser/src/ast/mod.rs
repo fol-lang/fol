@@ -9,10 +9,12 @@ pub mod visitor;
 
 pub use node::AstNode;
 pub use options::{
-    binding_is_mutable, decl_visibility, declared_standard_parts_of_bound, fun_decl_visibility,
-    fun_options_are_ghost, is_capability_standard, is_compiler_owned_generic_constraint,
-    type_decl_visibility, use_decl_visibility, var_decl_visibility, BinaryOperator, CallSurface,
-    CharEncoding, CommentKind, ContainerType, DeclOption, FloatSize, FunOption, IntSize, Literal,
+    asm_decl_visibility, asm_options_abi, asm_options_allow_unsaved, asm_options_inline,
+    asm_options_single_arch, binding_is_mutable, decl_visibility, declared_standard_parts_of_bound,
+    fun_decl_visibility, fun_options_are_ghost, is_capability_standard,
+    is_compiler_owned_generic_constraint, type_decl_visibility, use_decl_visibility,
+    var_decl_visibility, AsmOption, AsmTargetArm, BinaryOperator, CallSurface, CharEncoding,
+    CommentKind, ContainerType, DeclOption, FloatSize, FunOption, IntSize, Literal,
     OwnershipOption, StandardKind, TypeOption, UnaryOperator, UseOption, UsePathSegment,
     UsePathSeparator, VarOption, CAPABILITY_STANDARDS,
 };

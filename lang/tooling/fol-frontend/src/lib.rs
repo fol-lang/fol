@@ -6,6 +6,7 @@
 mod abi_package;
 mod abi_tool;
 pub(crate) mod ansi;
+mod asm_tool;
 mod bind;
 mod build_route;
 mod clean;

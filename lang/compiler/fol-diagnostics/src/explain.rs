@@ -88,6 +88,10 @@ pub fn family_for_code(code: &str) -> (&'static str, &'static str) {
             "PROOF",
             "a proof problem — a theorem or ghost declaration did not check",
         ),
+        Some(b'M') => (
+            "ASM",
+            "an assembly problem — an `asm` routine failed syntax, encoding, or ABI verification",
+        ),
         _ => ("ERROR", "a problem the compiler could not accept"),
     }
 }
@@ -1076,6 +1080,138 @@ static REGISTRY: &[Explanation] = &[
          \x20   a different tactic script usually avoids the faulty path\n\n\
          How to fix:\n\
          - report it with the theorem and its proof"
+    ),
+    explanation!(
+        "M1001",
+        "invalid assembly syntax",
+        "An `asm` body or `.asm` module contains syntax that `asma` could not lex or\n\
+         parse as a valid instruction, label, operand, or directive.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(): int[64] = { mov rax, ; ret; };\n\n\
+         Fixed:\n\
+         \x20   asm[x86_64] good(): int[64] = { mov rax, 0; ret; };\n\n\
+         How to fix:\n\
+         - check operand punctuation, brackets, and immediate prefixes for the target ISA"
+    ),
+    explanation!(
+        "M1009",
+        "unsupported or unknown instruction mnemonic",
+        "The assembly routine names an instruction mnemonic that does not exist on the\n\
+         selected architecture or is outside the supported ISA subset.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(): non = { bogus rax; ret; };\n\n\
+         Fixed:\n\
+         \x20   asm[x86_64] good(): non = { nop; ret; };\n\n\
+         How to fix:\n\
+         - verify the mnemonic spelling against the target ISA manual"
+    ),
+    explanation!(
+        "M1014",
+        "assembly operand width or class mismatch",
+        "An instruction received operands whose bit widths or register classes cannot\n\
+         be encoded together on the target architecture.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(a: int[32]): int[64] = { mov rax, $a; ret; };\n\n\
+         Fixed:\n\
+         \x20   asm[x86_64] good(a: int[32]): int[64] = { movsxd rax, $a; ret; };\n\n\
+         How to fix:\n\
+         - match register widths or use an explicit sign/zero-extending move"
+    ),
+    explanation!(
+        "M1015",
+        "undefined local assembly label",
+        "A branch or jump targets a local `.label` that was never defined inside the\n\
+         same `asm` routine.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(): non = { jmp .missing; };\n\n\
+         Fixed:\n\
+         \x20   asm[x86_64] good(): non = { jmp .done; .done: ret; };\n\n\
+         How to fix:\n\
+         - define `.label:` inside the routine or use `@symbol` for an external symbol"
+    ),
+    explanation!(
+        "M2001",
+        "invalid assembly calling convention or ABI type",
+        "An `asm` routine declared an unsupported calling convention or used a parameter\n\
+         or return type that cannot cross the raw native ABI boundary directly.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(s: str): int[64] = { mov rax, 0; ret; };\n\n\
+         Fixed:\n\
+         \x20   asm[x86_64] good(x: int[64]): int[64] = { mov rax, $x; ret; };\n\n\
+         How to fix:\n\
+         - use fixed-width scalars, raw pointers, or `non` across an `asm` signature"
+    ),
+    explanation!(
+        "M2005",
+        "callee-saved register clobbered without save and restore",
+        "The assembly routine writes to a callee-saved hardware register (such as `rbx`,\n\
+         `x19`, or `s0`) without saving and restoring it on the stack.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(a: int[64]): int[64] = { mov rbx, $a; mov rax, rbx; ret; };\n\n\
+         Fixed:\n\
+         \x20   asm[x86_64] good(a: int[64]): int[64] = { push rbx; mov rbx, $a; mov rax, rbx; pop rbx; ret; };\n\n\
+         How to fix:\n\
+         - use a caller-saved scratch register, save/restore the register, or mark `allow_unsaved`"
+    ),
+    explanation!(
+        "M2006",
+        "stack pointer misaligned at call site",
+        "The target ABI requires 16-byte stack alignment before executing a `call` or\n\
+         `bl` instruction, and static stack tracking found a misaligned offset.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(): non = { call @helper; ret; };\n\n\
+         Fixed:\n\
+         \x20   asm[x86_64] good(): non = { sub rsp, 8; call @helper; add rsp, 8; ret; };\n\n\
+         How to fix:\n\
+         - adjust the stack pointer to a 16-byte boundary before calling another routine"
+    ),
+    explanation!(
+        "M2007",
+        "unbalanced stack frame at return",
+        "The routine executes `ret` with a non-zero net stack pointer delta relative to\n\
+         function entry, which corrupts the caller's stack frame.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(): non = { sub rsp, 16; ret; };\n\n\
+         Fixed:\n\
+         \x20   asm[x86_64] good(): non = { sub rsp, 16; add rsp, 16; ret; };\n\n\
+         How to fix:\n\
+         - restore the stack pointer to its entry value before every `ret`"
+    ),
+    explanation!(
+        "M2008",
+        "non-void assembly routine never writes its return register",
+        "The `asm` signature declares a non-void return type, but static register-effect\n\
+         analysis found no write to the ABI return register (`rax`/`xmm0`, `x0`, or `a0`).\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(a: int[64]): int[64] = { mov rcx, $a; ret; };\n\n\
+         Fixed:\n\
+         \x20   asm[x86_64] good(a: int[64]): int[64] = { mov $ret, $a; ret; };\n\n\
+         How to fix:\n\
+         - write the result into `$ret` (or the ABI return register) before returning"
+    ),
+    explanation!(
+        "M2010",
+        "assembly routine can fall off the end without returning",
+        "Control flow reaches the end of a non-naked `asm` routine without executing a\n\
+         `ret` instruction, which would execute whatever bytes follow in `.text`.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] bad(a: int[64]): int[64] = { mov $ret, $a; };\n\n\
+         Fixed:\n\
+         \x20   asm[x86_64] good(a: int[64]): int[64] = { mov $ret, $a; ret; };\n\n\
+         How to fix:\n\
+         - end every reachable exit path with `ret` or mark the routine `abi = \"naked\"`"
+    ),
+    explanation!(
+        "M3001",
+        "no assembly implementation available for target architecture",
+        "The active build target does not match any architecture arm in the `asm`\n\
+         declaration and no `fallback` FOL body was provided.\n\n\
+         Failing:\n\
+         \x20   asm[x86_64] only_x86(): int[64] = { mov rax, 1; ret; };\n\n\
+         Fixed:\n\
+         \x20   asm only_x86(): int[64] = { x86_64 = { mov rax, 1; ret; }; fallback = { return 1; }; };\n\n\
+         How to fix:\n\
+         - add an arm for the active target architecture or provide a `fallback` block"
     ),
 ];
 

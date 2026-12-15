@@ -503,10 +503,24 @@ fn lower_direct_borrow_reference(
     let Some(expected_type) = expected_type else {
         return Ok(None);
     };
-    let Some(crate::LoweredType::Borrowed { mutable, .. }) = type_table.get(expected_type) else {
-        return Ok(None);
+    let mut unwrapped = node;
+    while let AstNode::Commented { node: inner, .. } = unwrapped {
+        unwrapped = inner;
+    }
+    let (borrow_type, mutable, explicit_borrow) = match type_table.get(expected_type) {
+        Some(crate::LoweredType::Borrowed { mutable, .. }) => (expected_type, *mutable, false),
+        Some(crate::LoweredType::Pointer { raw: true, .. }) => match unwrapped {
+            AstNode::OwnershipOp { options, .. }
+                if options.contains(&fol_parser::ast::OwnershipOption::Borrow) =>
+            {
+                let mutable = options.contains(&fol_parser::ast::OwnershipOption::Mutable);
+                (expected_type, mutable, true)
+            }
+            _ => return Ok(None),
+        },
+        _ => return Ok(None),
     };
-    let Some((owner, path, _)) = lower_local_place_path(
+    let Some((owner, path, place_type)) = lower_local_place_path(
         typed_package,
         type_table,
         checked_type_map,
@@ -515,24 +529,41 @@ fn lower_direct_borrow_reference(
         cursor,
         source_unit_id,
         scope_id,
-        borrow_operand(node),
+        borrow_operand(unwrapped),
     )?
     else {
         return Ok(None);
     };
-    let result_local = cursor.allocate_local(expected_type, None);
+    let final_borrow_type = if explicit_borrow {
+        if matches!(
+            type_table.get(place_type),
+            Some(crate::LoweredType::Borrowed { .. })
+        ) {
+            place_type
+        } else if let Some(ty) = type_table.find(&crate::LoweredType::Borrowed {
+            inner: place_type,
+            mutable,
+        }) {
+            ty
+        } else {
+            return Ok(None);
+        }
+    } else {
+        borrow_type
+    };
+    let result_local = cursor.allocate_local(final_borrow_type, None);
     cursor.push_instr(
         Some(result_local),
         LoweredInstrKind::ConstructBorrow {
-            type_id: expected_type,
+            type_id: final_borrow_type,
             owner,
             path,
-            mutable: *mutable,
+            mutable,
         },
     )?;
     Ok(Some(LoweredValue {
         local_id: result_local,
-        type_id: expected_type,
+        type_id: final_borrow_type,
         recoverable_error_type: None,
     }))
 }
@@ -2117,6 +2148,7 @@ fn lower_expression_observed_inner(
         | AstNode::DestructureDecl { .. }
         | AstNode::FunDecl { .. }
         | AstNode::ProDecl { .. }
+        | AstNode::AsmDecl { .. }
         | AstNode::LogDecl { .. }
         | AstNode::ThmDecl { .. }
         | AstNode::TypeDecl { .. }

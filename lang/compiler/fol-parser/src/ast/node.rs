@@ -1,8 +1,8 @@
 use super::options::{
-    decl_visibility, fun_decl_visibility, fun_options_are_ghost, type_decl_visibility,
-    use_decl_visibility, var_decl_visibility, BinaryOperator, CallSurface, CharEncoding,
-    CommentKind, ContainerType, DeclOption, FunOption, Literal, StandardKind, TypeOption,
-    UnaryOperator, VarOption,
+    asm_decl_visibility, decl_visibility, fun_decl_visibility, fun_options_are_ghost,
+    type_decl_visibility, use_decl_visibility, var_decl_visibility, AsmOption, AsmTargetArm,
+    BinaryOperator, CallSurface, CharEncoding, CommentKind, ContainerType, DeclOption, FunOption,
+    Literal, StandardKind, TypeOption, UnaryOperator, VarOption,
 };
 use super::syntax::{ParsedDeclScope, ParsedDeclVisibility, SyntaxNodeId};
 use super::types::{
@@ -63,6 +63,19 @@ pub enum AstNode {
         error_type: Option<FolType>,
         body: Vec<AstNode>,
         inquiries: Vec<AstNode>,
+    },
+
+    /// Assembly routine declaration: asm[options] name(params): return_type = { arch arms / fallback }
+    AsmDecl {
+        syntax_id: Option<SyntaxNodeId>,
+        options: Vec<AsmOption>,
+        name: String,
+        params: Vec<Parameter>,
+        return_type: Option<FolType>,
+        arms: Vec<AsmTargetArm>,
+        fallback: Option<Vec<AstNode>>,
+        external_file: Option<String>,
+        external_symbol: Option<String>,
     },
 
     /// Logical declaration: log[options] name(params) = { clause; ... }
@@ -495,6 +508,7 @@ impl AstNode {
             AstNode::FunDecl { options, .. }
             | AstNode::ProDecl { options, .. }
             | AstNode::LogDecl { options, .. } => Some(fun_decl_visibility(options)),
+            AstNode::AsmDecl { options, .. } => Some(asm_decl_visibility(options)),
             AstNode::TypeDecl { options, .. } => Some(type_decl_visibility(options)),
             AstNode::UseDecl { options, .. } => Some(use_decl_visibility(options)),
             AstNode::DefDecl { options, .. }
@@ -541,6 +555,7 @@ impl AstNode {
             | AstNode::LabDecl { syntax_id, .. }
             | AstNode::FunDecl { syntax_id, .. }
             | AstNode::ProDecl { syntax_id, .. }
+            | AstNode::AsmDecl { syntax_id, .. }
             | AstNode::LogDecl { syntax_id, .. }
             | AstNode::UseDecl { syntax_id, .. }
             | AstNode::Identifier { syntax_id, .. }
@@ -602,6 +617,7 @@ impl AstNode {
             | AstNode::DestructureDecl { type_hint, .. } => type_hint.clone(),
             AstNode::FunDecl { return_type, .. } => return_type.clone(),
             AstNode::ProDecl { return_type, .. } => return_type.clone(),
+            AstNode::AsmDecl { return_type, .. } => return_type.clone(),
             AstNode::LogDecl { .. } | AstNode::ThmDecl { .. } => None,
             AstNode::DefDecl { def_type, .. } => Some(def_type.clone()),
             AstNode::SegDecl { seg_type, .. } => Some(seg_type.clone()),
@@ -758,6 +774,10 @@ impl AstNode {
                 children
             }
             AstNode::LogDecl { clauses, .. } => clauses.iter().map(|clause| &clause.body).collect(),
+            AstNode::AsmDecl { fallback, .. } => fallback
+                .as_ref()
+                .map(|b| b.iter().collect())
+                .unwrap_or_default(),
             AstNode::ThmDecl {
                 statement, proof, ..
             } => {
@@ -1007,6 +1027,13 @@ impl AstNode {
             AstNode::LogDecl { clauses, .. } => {
                 for clause in clauses {
                     f(&clause.body);
+                }
+            }
+            AstNode::AsmDecl { fallback, .. } => {
+                if let Some(body) = fallback {
+                    for node in body {
+                        f(node);
+                    }
                 }
             }
             AstNode::ThmDecl {

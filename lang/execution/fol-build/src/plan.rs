@@ -793,6 +793,7 @@ pub fn resolve_graph_artifacts(
                     include_paths: Vec::new(),
                     library_paths: artifact.library_paths.clone(),
                     link_inputs: artifact.link_inputs.clone(),
+                    asm_sources: artifact.asm_sources.clone(),
                 },
                 outputs: Vec::new(),
                 installs: Vec::new(),

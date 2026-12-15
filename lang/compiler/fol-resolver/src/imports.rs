@@ -83,6 +83,24 @@ pub(crate) fn resolve_import_target_with_session(
     }
 
     match &import.path_type {
+        FolType::Named { name, .. } if name == "asm" => {
+            let target_scope =
+                crate::asm_import::resolve_asm_import_from_disk(session, program, &import)
+                    .map_err(|error| import_error_from(program, import.alias_symbol, error))?;
+            if let Some(import_slot) = program.imports.get_mut(import_id) {
+                import_slot.target_scope = Some(target_scope);
+            }
+            Ok(())
+        }
+        FolType::Location { .. } if import.import_target.ends_with(".asm") => {
+            let target_scope =
+                crate::asm_import::resolve_asm_import_from_disk(session, program, &import)
+                    .map_err(|error| import_error_from(program, import.alias_symbol, error))?;
+            if let Some(import_slot) = program.imports.get_mut(import_id) {
+                import_slot.target_scope = Some(target_scope);
+            }
+            Ok(())
+        }
         FolType::Location { .. } => {
             let target_scope = resolve_location_target_from_disk(session, program, &import)
                 .map_err(|error| import_error_from(program, import.alias_symbol, error))?;

@@ -849,11 +849,95 @@ pub fn render_record_definition(
             };
             (repr, assertion)
         }
+        _ if workspace_uses_record_in_asm(workspace, type_decl) => {
+            ("#[repr(C)]\n".to_string(), String::new())
+        }
         _ => (String::new(), String::new()),
     };
     Ok(format!(
         "{derives}\n{layout}pub struct {type_name} {{\n{rendered_fields}\n}}\n{default_impl}{layout_assertion}"
     ))
+}
+
+fn lowered_type_mentions_target(
+    type_table: &LoweredTypeTable,
+    id: LoweredTypeId,
+    target: LoweredTypeId,
+) -> bool {
+    if id == target {
+        return true;
+    }
+    match type_table.get(id) {
+        Some(LoweredType::Borrowed { inner, .. })
+        | Some(LoweredType::Owned { inner })
+        | Some(LoweredType::Vector {
+            element_type: inner,
+        })
+        | Some(LoweredType::Array {
+            element_type: inner,
+            ..
+        }) => lowered_type_mentions_target(type_table, *inner, target),
+        Some(LoweredType::Record { fields, .. }) => fields
+            .values()
+            .any(|&fid| lowered_type_mentions_target(type_table, fid, target)),
+        _ => false,
+    }
+}
+
+fn workspace_uses_record_in_asm(workspace: &LoweredWorkspace, type_decl: &LoweredTypeDecl) -> bool {
+    let type_table = workspace.type_table();
+    let mut asm_routine_ids = std::collections::HashSet::new();
+    for pkg in workspace.packages() {
+        for routine in pkg.routine_decls.values() {
+            let Some(spec) = &routine.asm_spec else {
+                continue;
+            };
+            asm_routine_ids.insert(routine.id);
+            if spec
+                .arms
+                .iter()
+                .any(|arm| arm.body.contains(&type_decl.name))
+            {
+                return true;
+            }
+            if let Some(sig_id) = routine.signature {
+                if let Some(LoweredType::Routine(sig)) = type_table.get(sig_id) {
+                    for &pid in &sig.params {
+                        if lowered_type_mentions_target(type_table, pid, type_decl.runtime_type) {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if asm_routine_ids.is_empty() {
+        return false;
+    }
+    for pkg in workspace.packages() {
+        for routine in pkg.routine_decls.values() {
+            for instr in routine.instructions.iter() {
+                if let fol_lower::LoweredInstrKind::Call { callee, args, .. } = &instr.kind {
+                    if asm_routine_ids.contains(callee) {
+                        for &arg_local in args {
+                            if let Some(local) = routine.locals.get(arg_local) {
+                                if let Some(lty) = local.type_id {
+                                    if lowered_type_mentions_target(
+                                        type_table,
+                                        lty,
+                                        type_decl.runtime_type,
+                                    ) {
+                                        return true;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 pub fn render_record_trait_impl(

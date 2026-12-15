@@ -297,6 +297,36 @@ pub enum ToolSubcommand {
     Bind(Box<BindCommand>),
     Abi(AbiCommand),
     Proof(ProofCommand),
+    Asm(AsmToolCommand),
+}
+
+/// `fol tool asm disasm|inspect|check|asm`: multi-ISA read/write assembly tooling backed by `asma`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AsmToolCommand {
+    pub output: FrontendOutputArgs,
+    pub command: AsmToolSubcommand,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AsmToolSubcommand {
+    Disasm {
+        path: String,
+        symbol: Option<String>,
+        arch: Option<String>,
+        annotated: bool,
+    },
+    Inspect {
+        path: String,
+        symbol: Option<String>,
+    },
+    Check {
+        path: String,
+    },
+    Assemble {
+        path: String,
+        output_path: String,
+        target: Option<String>,
+    },
 }
 
 /// `fol tool proof axioms|show|goals`: queries over the checked proofs of the

@@ -307,7 +307,9 @@ pub fn emit_namespace_module_shells_for_config(
     let runtime_tier = config.runtime_tier();
     for namespace_plan in plan_namespace_layouts(session) {
         let execution = config.machine_target.execution();
-        let emitted_items = render_namespace_items(session, &namespace_plan, execution)?;
+        let target_arch = config.machine_target.arch();
+        let emitted_items =
+            render_namespace_items(session, &namespace_plan, execution, target_arch)?;
         let mut contents = if execution.is_portable() {
             "use fol_runtime::core as rt;\nuse fol_runtime::core as rt_model;\n".to_string()
         } else {
@@ -817,6 +819,7 @@ fn render_namespace_items(
     session: &BackendSession,
     namespace_plan: &crate::NamespaceLayoutPlan,
     execution: TargetExecution,
+    target_arch: fol_types::TargetArch,
 ) -> BackendResult<String> {
     let Some(package) = session
         .workspace()
@@ -934,6 +937,16 @@ fn render_namespace_items(
     routines.sort_by_key(|routine| routine.id.0);
 
     for routine in &routines {
+        if let Some(asm_stub) = super::asm_object::render_asm_routine_if_active(
+            session.workspace(),
+            &namespace_plan.package_identity,
+            routine,
+            session.workspace().type_table(),
+            target_arch,
+        )? {
+            items.push(asm_stub);
+            continue;
+        }
         let rendered = crate::signatures::render_routine_definition_for_execution(
             session.workspace(),
             &namespace_plan.package_identity,

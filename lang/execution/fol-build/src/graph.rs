@@ -198,6 +198,7 @@ pub struct BuildArtifact {
     pub board: Option<fol_types::TargetBoard>,
     pub library_paths: Vec<NativeLibraryPath>,
     pub link_inputs: Vec<NativeLinkDirective>,
+    pub asm_sources: Vec<String>,
     /// The declared ABI major/minor, when the artifact declares one.
     pub abi_version: Option<(u32, u32)>,
     /// The export allowlist, in declaration order.
@@ -615,6 +616,7 @@ impl BuildGraph {
             board: None,
             library_paths: Vec::new(),
             link_inputs: Vec::new(),
+            asm_sources: Vec::new(),
             abi_version: None,
             abi_exports: Vec::new(),
         });
@@ -751,6 +753,12 @@ impl BuildGraph {
             artifact,
             input: BuildArtifactInput::Module(module),
         });
+    }
+
+    pub fn add_artifact_asm_source(&mut self, artifact_id: BuildArtifactId, relative_path: String) {
+        if let Some(artifact) = self.artifacts.get_mut(artifact_id.0) {
+            artifact.asm_sources.push(relative_path);
+        }
     }
 
     pub fn add_artifact_generated_file_input(

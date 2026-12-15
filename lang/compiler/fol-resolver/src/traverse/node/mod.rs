@@ -152,6 +152,44 @@ fn traverse_node_inner(
                 )
             })?;
         }
+        AstNode::AsmDecl {
+            syntax_id,
+            options,
+            params,
+            return_type,
+            fallback,
+            ..
+        } => {
+            for opt in options {
+                if let fol_parser::ast::AsmOption::Requires(expr)
+                | fol_parser::ast::AsmOption::Ensures(expr) = opt
+                {
+                    with_ghost_depth(session, true, |session| {
+                        proofs::best_effort(session, program, source_unit_id, scope_id, expr);
+                        Ok::<(), ResolverError>(())
+                    })?;
+                }
+            }
+            let empty_generics: Vec<fol_parser::ast::Generic> = Vec::new();
+            let empty_captures: Vec<fol_parser::ast::RoutineCapture> = Vec::new();
+            let empty_inquiries: Vec<AstNode> = Vec::new();
+            let empty_body: Vec<AstNode> = Vec::new();
+            routines::traverse_named_routine(
+                session,
+                program,
+                source_unit_id,
+                scope_id,
+                syntax_id,
+                &empty_generics,
+                &None,
+                &empty_captures,
+                params,
+                return_type,
+                &None,
+                fallback.as_deref().unwrap_or(&empty_body),
+                &empty_inquiries,
+            )?;
+        }
         AstNode::LogDecl {
             syntax_id,
             generics,

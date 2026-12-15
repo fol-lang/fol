@@ -1284,6 +1284,33 @@ pub(crate) fn is_v1_assignable(
             }) if actual_element == expected_element
         ),
         Some(CheckedType::Owned { inner }) if *inner == actual_apparent => true,
+        Some(CheckedType::Pointer {
+            target: expected_target,
+            raw: true,
+            ..
+        }) if matches!(
+            typed.type_table().get(*expected_target),
+            Some(CheckedType::Builtin(crate::BuiltinType::Never))
+        ) =>
+        {
+            match typed.type_table().get(actual) {
+                Some(CheckedType::Borrowed { inner, .. }) => {
+                    crate::asm_check::checked_borrowed_pointee_is_abi_safe(typed, *inner)
+                }
+                _ => matches!(
+                    typed.type_table().get(actual_apparent),
+                    Some(
+                        CheckedType::Pointer { .. }
+                            | CheckedType::Builtin(crate::BuiltinType::Int(
+                                fol_types::IntWidth::U64
+                                    | fol_types::IntWidth::I64
+                                    | fol_types::IntWidth::UArch
+                                    | fol_types::IntWidth::Arch,
+                            ))
+                    )
+                ),
+            }
+        }
         Some(CheckedType::Borrowed {
             inner: expected_inner,
             mutable: false,

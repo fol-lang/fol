@@ -250,6 +250,17 @@ fn axioms(
     let mut lines = Vec::new();
     let mut found = 0;
     for (_, outcome) in outcomes(workspace, config, false)? {
+        for c in &outcome.trusted_asm_contracts {
+            if names(&c.routine, query) {
+                found += 1;
+                lines.push(format!(
+                    "{}: trusted asm contract ({} req, {} ens)",
+                    c.routine,
+                    c.requires.len(),
+                    c.ensures.len()
+                ));
+            }
+        }
         let Some(session) = &outcome.session else {
             continue;
         };
