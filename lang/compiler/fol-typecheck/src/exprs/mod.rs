@@ -650,7 +650,7 @@ pub(crate) fn type_node_with_expectation(
     // Every error leaving this node without a syntax origin is located at the
     // node itself, so diagnostics about origin-less operands (bare literals,
     // ranges, container literals) still carry a file, line and column.
-    let result = stacker::maybe_grow(256 * 1024, 4 * 1024 * 1024, || {
+    let result = fol_stack::maybe_grow(256 * 1024, 4 * 1024 * 1024, || {
         type_node_with_expectation_inner(typed, resolved, context, node, expected_type)
     })
     .map_err(|error| locate_error_at_node(resolved, node, error))?;

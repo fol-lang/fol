@@ -10,7 +10,7 @@ impl AstParser {
         // segments (rustc's ensure_sufficient_stack pattern) so legal
         // nesting never overflows small worker-thread stacks. The nesting
         // guard above still bounds pathological depth semantically.
-        stacker::maybe_grow(256 * 1024, 4 * 1024 * 1024, || {
+        fol_stack::maybe_grow(256 * 1024, 4 * 1024 * 1024, || {
             self.parse_pipe_expression(tokens)
         })
     }

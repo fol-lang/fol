@@ -1,0 +1,8 @@
+[package]
+name = "fol-stack"
+version.workspace = true
+authors = ["Trim Bresilla <trim.bresilla@gmail.com>"]
+edition = "2021"
+description = "On-demand stack growth for the FOL compiler's recursive passes"
+
+[dependencies]

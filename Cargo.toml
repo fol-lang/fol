@@ -4,6 +4,7 @@
 default-members = [
     ".",
     "lang/compiler/fol-types",
+    "lang/compiler/fol-stack",
     "lang/compiler/fol-abi",
     "lang/compiler/fol-stream",
     "lang/compiler/fol-lexer",
@@ -28,6 +29,7 @@ default-members = [
 ]
 members = [
     "lang/compiler/fol-types",
+    "lang/compiler/fol-stack",
     "lang/compiler/fol-abi",
     "lang/compiler/fol-stream",
     "lang/compiler/fol-lexer",

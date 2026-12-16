@@ -12,15 +12,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "ar_archive_writer"
-version = "0.5.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4087686b4b0a3427190bae57a1d9a478dbb2d40c5dc1bd6e2b6d797913bdd348"
-dependencies = [
- "object",
-]
-
-[[package]]
 name = "arrayref"
 version = "0.3.9"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -284,11 +275,11 @@ dependencies = [
  "fol-package",
  "fol-parser",
  "fol-resolver",
+ "fol-stack",
  "fol-stream",
  "fol-testkit",
  "fol-typecheck",
  "fol-types",
- "stacker",
 ]
 
 [[package]]
@@ -309,10 +300,10 @@ version = "0.5.2"
 dependencies = [
  "fol-diagnostics",
  "fol-lexer",
+ "fol-stack",
  "fol-stream",
  "fol-testkit",
  "fol-types",
- "stacker",
 ]
 
 [[package]]
@@ -345,11 +336,11 @@ dependencies = [
  "fol-lexer",
  "fol-package",
  "fol-parser",
+ "fol-stack",
  "fol-stream",
  "fol-testkit",
  "fol-types",
  "follang-asma",
- "stacker",
 ]
 
 [[package]]
@@ -365,6 +356,10 @@ version = "0.5.2"
 dependencies = [
  "fol-testkit",
 ]
+
+[[package]]
+name = "fol-stack"
+version = "0.5.2"
 
 [[package]]
 name = "fol-stream"
@@ -388,11 +383,11 @@ dependencies = [
  "fol-logic",
  "fol-parser",
  "fol-resolver",
+ "fol-stack",
  "fol-stream",
  "fol-testkit",
  "fol-types",
  "follang-asma",
- "stacker",
 ]
 
 [[package]]
@@ -543,16 +538,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "psm"
-version = "0.1.31"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "645dbe486e346d9b5de3ef16ede18c26e6c70ad97418f4874b8b1889d6e761ea"
-dependencies = [
- "ar_archive_writer",
- "cc",
-]
-
-[[package]]
 name = "quote"
 version = "1.0.40"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -664,19 +649,6 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
-
-[[package]]
-name = "stacker"
-version = "0.1.24"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "640c8cdd92b6b12f5bcb1803ca3bbf5ab96e5e6b6b96b9ab77dabe9e880b3190"
-dependencies = [
- "cc",
- "cfg-if",
- "libc",
- "psm",
- "windows-sys",
-]
 
 [[package]]
 name = "streaming-iterator"

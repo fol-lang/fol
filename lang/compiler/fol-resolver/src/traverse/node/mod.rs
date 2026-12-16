@@ -65,7 +65,7 @@ pub fn traverse_node(
 ) -> Result<(), ResolverError> {
     // Traversal recurses with the AST; grow the stack in segments so deep
     // (but legal) nesting cannot overflow small worker-thread stacks.
-    stacker::maybe_grow(256 * 1024, 4 * 1024 * 1024, || {
+    fol_stack::maybe_grow(256 * 1024, 4 * 1024 * 1024, || {
         traverse_node_inner(
             session,
             program,

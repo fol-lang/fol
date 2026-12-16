@@ -63,6 +63,7 @@ appropriate external runner. Adding bundled `std` does not affect that check.
 lang/
   compiler/       front-end: source --> typed IR
     fol-types         shared type definitions and traits
+    fol-stack         on-demand stack growth for the recursive front-end passes
     fol-abi           the canonical C ABI model: type table, foreign interfaces,
                       manifests, and fingerprints. Depends only on fol-types,
                       because the compiler and the interop stack both consume it
