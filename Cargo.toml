@@ -69,6 +69,9 @@ path = "lang/tooling/fol-frontend/src/main.rs"
 [dependencies]
 fol-frontend = { path = "lang/tooling/fol-frontend" }
 
+[features]
+tree-sitter = ["fol-frontend/tree-sitter"]
+
 # Run by `make test` and `make test-integration`, not by `cargo test -p fol`.
 [[test]]
 name = "integration"
@@ -232,7 +235,7 @@ fol-diagnostics = { path = "lang/compiler/fol-diagnostics" }
 fol-resolver = { path = "lang/compiler/fol-resolver" }
 fol-typecheck = { path = "lang/compiler/fol-typecheck" }
 fol-intrinsics = { path = "lang/compiler/fol-intrinsics" }
-fol-editor = { path = "lang/tooling/fol-editor" }
+fol-editor = { path = "lang/tooling/fol-editor", features = ["tree-sitter"] }
 fol-runtime = { path = "lang/execution/fol-runtime" }
 fol-logic = { path = "lang/compiler/fol-logic" }
 fol-testkit = { path = "lang/tooling/fol-testkit" }

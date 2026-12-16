@@ -167,9 +167,24 @@ mod tests {
         let format_path = format_root.join("sample.fol");
         std::fs::write(&format_path, "fun[] main(): int = {\nreturn 0;\n};\n").unwrap();
         assert_eq!(editor_format_file(&format_path).unwrap().command, "format");
-        assert_eq!(editor_parse_file(&path).unwrap().command, "parse");
-        assert_eq!(editor_highlight_file(&path).unwrap().command, "highlight");
-        assert_eq!(editor_symbols_file(&path).unwrap().command, "symbols");
+        #[cfg(feature = "tree-sitter")]
+        {
+            assert_eq!(editor_parse_file(&path).unwrap().command, "parse");
+            assert_eq!(editor_highlight_file(&path).unwrap().command, "highlight");
+            assert_eq!(editor_symbols_file(&path).unwrap().command, "symbols");
+        }
+        #[cfg(not(feature = "tree-sitter"))]
+        for error in [
+            editor_parse_file(&path).unwrap_err(),
+            editor_highlight_file(&path).unwrap_err(),
+            editor_symbols_file(&path).unwrap_err(),
+        ] {
+            assert!(error.message.contains("without the tree-sitter runtime"));
+            assert!(error
+                .notes
+                .iter()
+                .any(|note| note.contains("--features tree-sitter")));
+        }
         assert_eq!(
             editor_references_file(
                 &path,

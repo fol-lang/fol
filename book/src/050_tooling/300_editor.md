@@ -162,3 +162,7 @@ not prevent inspection of the recovered tree, so dead syntax examples can be
 used to verify that a removed form still produces an `ERROR` node. The normal
 inspection path does not shell out to the Tree-sitter CLI; only bundle
 generation does.
+
+These three commands need a `folc` built with the `tree-sitter` cargo feature
+(`cargo build --release --bin folc --features tree-sitter`). A default build
+reports that the runtime is missing instead of parsing.

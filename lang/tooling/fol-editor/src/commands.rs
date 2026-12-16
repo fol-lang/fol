@@ -1,17 +1,20 @@
+use crate::tree_sitter::fol_tree_sitter_showcase_fixture;
+#[cfg(feature = "tree-sitter")]
 use crate::tree_sitter::{
-    execute_fol_tree_sitter_parse, execute_fol_tree_sitter_query, fol_tree_sitter_showcase_fixture,
-    TreeSitterParseResult, TreeSitterQueryCapture, TreeSitterSyntaxIssue,
+    execute_fol_tree_sitter_parse, execute_fol_tree_sitter_query, TreeSitterParseResult,
+    TreeSitterQueryCapture, TreeSitterSyntaxIssue,
 };
 use crate::{
     fol_tree_sitter_config, fol_tree_sitter_corpus, fol_tree_sitter_grammar,
-    fol_tree_sitter_highlights_query, fol_tree_sitter_query_snapshots,
-    fol_tree_sitter_symbols_query, format_document_in_place, EditorConfig, EditorDocumentUri,
+    fol_tree_sitter_query_snapshots, format_document_in_place, EditorConfig, EditorDocumentUri,
     EditorError, EditorErrorKind, EditorLspServer, EditorResult, JsonRpcId, JsonRpcNotification,
     JsonRpcRequest, LspCompletionList, LspCompletionParams, LspDidOpenTextDocumentParams,
     LspLocation, LspPosition, LspReferenceContext, LspReferenceParams, LspRenameParams,
     LspSemanticTokens, LspSemanticTokensParams, LspTextDocumentIdentifier, LspTextDocumentItem,
     LspWorkspaceEdit,
 };
+#[cfg(feature = "tree-sitter")]
+use crate::{fol_tree_sitter_highlights_query, fol_tree_sitter_symbols_query};
 use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
@@ -52,10 +55,12 @@ fn source_line_count(source: &str) -> usize {
     source.lines().count()
 }
 
+#[cfg(feature = "tree-sitter")]
 fn compiler_import_kinds_csv() -> String {
     fol_typecheck::editor_source_kind_names().join(",")
 }
 
+#[cfg(feature = "tree-sitter")]
 fn compiler_dot_intrinsic_names_csv() -> String {
     let mut names = fol_typecheck::editor_implemented_intrinsics()
         .into_iter()
@@ -70,6 +75,7 @@ fn semantic_token_legend_csv() -> String {
     crate::lsp::semantic_token_type_names().join(",")
 }
 
+#[cfg(feature = "tree-sitter")]
 fn read_editor_tool_source(path: &Path) -> EditorResult<String> {
     std::fs::read_to_string(path).map_err(|error| {
         EditorError::new(
@@ -122,6 +128,7 @@ fn open_semantic_tool_document(
     ))
 }
 
+#[cfg(feature = "tree-sitter")]
 fn tree_sitter_command_error(operation: &str, error: String) -> EditorError {
     EditorError::new(
         EditorErrorKind::Internal,
@@ -129,6 +136,7 @@ fn tree_sitter_command_error(operation: &str, error: String) -> EditorError {
     )
 }
 
+#[cfg(feature = "tree-sitter")]
 fn escaped_tool_text(text: &str) -> String {
     text.replace('\\', "\\\\")
         .replace('\r', "\\r")
@@ -136,6 +144,7 @@ fn escaped_tool_text(text: &str) -> String {
         .replace('\t', "\\t")
 }
 
+#[cfg(feature = "tree-sitter")]
 fn syntax_issue_detail(label: &str, issue: &TreeSitterSyntaxIssue) -> String {
     format!(
         "{label}={}@{}:{}-{}:{}:{}",
@@ -148,6 +157,7 @@ fn syntax_issue_detail(label: &str, issue: &TreeSitterSyntaxIssue) -> String {
     )
 }
 
+#[cfg(feature = "tree-sitter")]
 fn capture_detail(label: &str, capture: &TreeSitterQueryCapture) -> String {
     format!(
         "{label}={}@{}:{}-{}:{}:{}",
@@ -160,6 +170,7 @@ fn capture_detail(label: &str, capture: &TreeSitterQueryCapture) -> String {
     )
 }
 
+#[cfg(feature = "tree-sitter")]
 fn with_tree_sitter_parse_details(
     mut summary: EditorCommandSummary,
     parse: &TreeSitterParseResult,
@@ -183,6 +194,7 @@ fn with_tree_sitter_parse_details(
     summary
 }
 
+#[cfg(feature = "tree-sitter")]
 pub fn editor_parse_file(path: &Path) -> EditorResult<EditorCommandSummary> {
     let source = read_editor_tool_source(path)?;
     let parse = execute_fol_tree_sitter_parse(&source)
@@ -220,6 +232,7 @@ pub fn editor_format_file(path: &Path) -> EditorResult<EditorCommandSummary> {
     .with_detail("style=hybrid-line"))
 }
 
+#[cfg(feature = "tree-sitter")]
 pub fn editor_highlight_file(path: &Path) -> EditorResult<EditorCommandSummary> {
     let source = read_editor_tool_source(path)?;
     let query = fol_tree_sitter_highlights_query();
@@ -257,6 +270,7 @@ pub fn editor_highlight_file(path: &Path) -> EditorResult<EditorCommandSummary> 
     Ok(summary)
 }
 
+#[cfg(feature = "tree-sitter")]
 pub fn editor_symbols_file(path: &Path) -> EditorResult<EditorCommandSummary> {
     let source = read_editor_tool_source(path)?;
     let query = fol_tree_sitter_symbols_query();
@@ -297,6 +311,33 @@ pub fn editor_symbols_file(path: &Path) -> EditorResult<EditorCommandSummary> {
         summary = summary.with_detail(capture_detail("symbol", symbol));
     }
     Ok(summary)
+}
+
+#[cfg(not(feature = "tree-sitter"))]
+fn tree_sitter_runtime_missing(command: &str) -> EditorError {
+    EditorError::new(
+        EditorErrorKind::Internal,
+        format!(
+            "this folc was built without the tree-sitter runtime, so `fol tool {command}` cannot run"
+        ),
+    )
+    .with_note("rebuild folc with it: cargo build --release --bin folc --features tree-sitter")
+    .with_note("`fol tool tree generate`, `fol tool format`, and `fol tool lsp` work without it")
+}
+
+#[cfg(not(feature = "tree-sitter"))]
+pub fn editor_parse_file(_path: &Path) -> EditorResult<EditorCommandSummary> {
+    Err(tree_sitter_runtime_missing("parse"))
+}
+
+#[cfg(not(feature = "tree-sitter"))]
+pub fn editor_highlight_file(_path: &Path) -> EditorResult<EditorCommandSummary> {
+    Err(tree_sitter_runtime_missing("highlight"))
+}
+
+#[cfg(not(feature = "tree-sitter"))]
+pub fn editor_symbols_file(_path: &Path) -> EditorResult<EditorCommandSummary> {
+    Err(tree_sitter_runtime_missing("symbols"))
 }
 
 pub fn editor_semantic_tokens_file(path: &Path) -> EditorResult<EditorCommandSummary> {
@@ -636,7 +677,11 @@ where
     summary = summary
         .with_detail("parser_generated=true")
         .with_detail(format!("parser={}", path.join("src/parser.c").display()))
-        .with_detail("tree_sitter_runtime=native")
+        .with_detail(if cfg!(feature = "tree-sitter") {
+            "tree_sitter_runtime=native"
+        } else {
+            "tree_sitter_runtime=none"
+        })
         .with_detail(format!("generated_files={}", generated_files.len()))
         .with_detail(format!(
             "manifest={}",
@@ -1540,21 +1585,28 @@ fn write_staged_bundle_file(path: &Path, contents: &str) -> EditorResult<()> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "tree-sitter")]
     use super::{
         compiler_dot_intrinsic_names_csv, compiler_import_kinds_csv, editor_format_file,
-        editor_highlight_file, editor_lsp_entrypoint, editor_parse_file, editor_references_file,
-        editor_rename_file, editor_semantic_tokens_file, editor_symbols_file,
-        editor_tree_generate_bundle, editor_tree_generate_bundle_with, fol_tree_sitter_corpus,
-        fol_tree_sitter_showcase_fixture, generated_tree_bundle_files, semantic_token_legend_csv,
-        TREE_SITTER_BUNDLE_MANIFEST, TREE_SITTER_CLI_GENERATED_FILES, TREE_SITTER_GRAMMAR_FILE,
+        editor_highlight_file, editor_parse_file, editor_symbols_file,
+        TREE_SITTER_CLI_GENERATED_FILES,
     };
+    use super::{
+        editor_lsp_entrypoint, editor_references_file, editor_rename_file,
+        editor_semantic_tokens_file, editor_tree_generate_bundle, editor_tree_generate_bundle_with,
+        fol_tree_sitter_corpus, fol_tree_sitter_showcase_fixture, generated_tree_bundle_files,
+        semantic_token_legend_csv, TREE_SITTER_BUNDLE_MANIFEST, TREE_SITTER_GRAMMAR_FILE,
+    };
+    #[cfg(feature = "tree-sitter")]
+    use crate::EditorResult;
     use crate::{
         fol_tree_sitter_grammar, fol_tree_sitter_query_snapshots, EditorError, EditorErrorKind,
-        EditorResult, LspPosition,
+        LspPosition,
     };
     use std::collections::BTreeSet;
     use std::path::{Path, PathBuf};
 
+    #[cfg(feature = "tree-sitter")]
     mod v3_example_inventory {
         include!(concat!(
             env!("CARGO_MANIFEST_DIR"),
@@ -1575,6 +1627,7 @@ mod tests {
 
     /// The generated parser is not checked in, so seed from what the build
     /// script produced.
+    #[cfg(feature = "tree-sitter")]
     fn seed_staged_parser_assets(staging: &Path) -> EditorResult<()> {
         let checked_in = PathBuf::from(env!("OUT_DIR"));
         for relative in TREE_SITTER_CLI_GENERATED_FILES {
@@ -1626,6 +1679,7 @@ mod tests {
             .unwrap_or_else(|error| panic!("invalid numeric command detail '{key}': {error}"))
     }
 
+    #[cfg(feature = "tree-sitter")]
     fn has_capture_text(summary: &super::EditorCommandSummary, text: &str) -> bool {
         let suffix = format!(":{text}");
         summary
@@ -1657,6 +1711,7 @@ mod tests {
                 == "features=diagnostics,hover,definition,typeDefinition,implementation,documentHighlight,formatting,codeAction,signatureHelp,references,prepareRename,rename,semanticTokens,documentSymbols,workspaceSymbols,completion,inlayHint,foldingRange,selectionRange"));
     }
 
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn file_backed_editor_commands_report_path_and_shape() {
         let path = repo_root().join("test/apps/fixtures/record_flow/main.fol");
@@ -1792,6 +1847,7 @@ mod tests {
         std::fs::remove_dir_all(path.parent().and_then(Path::parent).unwrap()).ok();
     }
 
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn real_fixtures_keep_editor_command_summaries_stable() {
         let showcase = repo_root().join("test/apps/showcases/full_v1_showcase/app/main.fol");
@@ -1959,6 +2015,7 @@ mod tests {
         std::fs::remove_dir_all(format_root).ok();
     }
 
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn v3_tool_commands_execute_every_canonical_positive_example() {
         let root = repo_root();
@@ -2019,6 +2076,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn public_tree_commands_accept_compiler_comment_and_raw_quote_boundaries() {
         let root = fol_testkit::TempFixture::new("fol_editor_tree_lexical_boundaries");
@@ -2080,19 +2138,22 @@ mod tests {
 
     #[test]
     fn command_summary_metadata_helpers_stay_in_sync_with_compiler_facts() {
-        let expected_import_kinds = fol_typecheck::editor_source_kind_names().join(",");
-        assert_eq!(compiler_import_kinds_csv(), expected_import_kinds);
+        #[cfg(feature = "tree-sitter")]
+        {
+            let expected_import_kinds = fol_typecheck::editor_source_kind_names().join(",");
+            assert_eq!(compiler_import_kinds_csv(), expected_import_kinds);
 
-        let mut expected_intrinsics = fol_typecheck::editor_implemented_intrinsics()
-            .into_iter()
-            .filter(|entry| entry.surface == fol_intrinsics::IntrinsicSurface::DotRootCall)
-            .map(|entry| entry.name.to_string())
-            .collect::<Vec<_>>();
-        expected_intrinsics.sort();
-        assert_eq!(
-            compiler_dot_intrinsic_names_csv(),
-            expected_intrinsics.join(",")
-        );
+            let mut expected_intrinsics = fol_typecheck::editor_implemented_intrinsics()
+                .into_iter()
+                .filter(|entry| entry.surface == fol_intrinsics::IntrinsicSurface::DotRootCall)
+                .map(|entry| entry.name.to_string())
+                .collect::<Vec<_>>();
+            expected_intrinsics.sort();
+            assert_eq!(
+                compiler_dot_intrinsic_names_csv(),
+                expected_intrinsics.join(",")
+            );
+        }
 
         assert_eq!(
             semantic_token_legend_csv(),
@@ -2209,10 +2270,12 @@ mod tests {
             .details
             .iter()
             .any(|detail| detail == "parser_generated=true"));
-        assert!(summary
-            .details
-            .iter()
-            .any(|detail| detail == "tree_sitter_runtime=native"));
+        let runtime = if cfg!(feature = "tree-sitter") {
+            "tree_sitter_runtime=native"
+        } else {
+            "tree_sitter_runtime=none"
+        };
+        assert!(summary.details.iter().any(|detail| detail == runtime));
 
         let config = std::fs::read_to_string(root.join("tree-sitter.json")).unwrap();
         assert!(config.contains("\"highlights\": \"queries/fol/highlights.scm\""));
@@ -2372,6 +2435,7 @@ mod tests {
         std::fs::remove_dir_all(root).ok();
     }
 
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn tree_generate_bundle_commit_failure_rolls_back_every_managed_asset() {
         let root = tree_bundle_test_root("failed_commit");

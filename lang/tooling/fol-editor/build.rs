@@ -1,20 +1,28 @@
-//! Generates `grammar.json` and `parser.c` from `src/grammar.rs` and compiles the tree-sitter parser.
+//! Generates `grammar.json` and `parser.c` from `src/grammar.rs` and compiles the tree-sitter parser
+//! when the `tree-sitter` feature is enabled; without it the script does nothing.
 
+#[cfg(feature = "tree-sitter")]
 #[allow(dead_code)]
 #[path = "src/grammar.rs"]
 mod grammar;
 
+#[cfg(feature = "tree-sitter")]
 use std::path::{Path, PathBuf};
+#[cfg(feature = "tree-sitter")]
 use std::process::Command;
 
+#[cfg(feature = "tree-sitter")]
 const REQUIRED_TREE_SITTER_VERSION: &str = "0.26";
+#[cfg(feature = "tree-sitter")]
 const CONFIG: &str = "tree-sitter.json";
 
+#[cfg(feature = "tree-sitter")]
 fn fail(message: &str) -> ! {
     println!("cargo:warning={message}");
     panic!("{message}");
 }
 
+#[cfg(feature = "tree-sitter")]
 fn cli_version() -> Option<String> {
     let output = Command::new("tree-sitter").arg("--version").output().ok()?;
     if !output.status.success() {
@@ -26,6 +34,7 @@ fn cli_version() -> Option<String> {
         .map(str::to_string)
 }
 
+#[cfg(feature = "tree-sitter")]
 fn stage(from: &Path, to: &Path) {
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)
@@ -35,6 +44,7 @@ fn stage(from: &Path, to: &Path) {
         .unwrap_or_else(|error| fail(&format!("cannot stage {}: {error}", from.display())));
 }
 
+#[cfg(feature = "tree-sitter")]
 fn generate(root: &Path) {
     match cli_version() {
         Some(version) if version.starts_with(REQUIRED_TREE_SITTER_VERSION) => {}
@@ -63,6 +73,7 @@ fn generate(root: &Path) {
     }
 }
 
+#[cfg(feature = "tree-sitter")]
 fn write_generated(to: &Path, content: &str) {
     if let Some(parent) = to.parent() {
         std::fs::create_dir_all(parent)
@@ -73,6 +84,16 @@ fn write_generated(to: &Path, content: &str) {
 }
 
 fn main() {
+    if std::env::var_os("CARGO_FEATURE_TREE_SITTER").is_some() {
+        #[cfg(feature = "tree-sitter")]
+        build_parser();
+    } else {
+        println!("cargo:rerun-if-changed=build.rs");
+    }
+}
+
+#[cfg(feature = "tree-sitter")]
+fn build_parser() {
     let out = PathBuf::from(
         std::env::var_os("OUT_DIR").unwrap_or_else(|| fail("cargo did not provide OUT_DIR")),
     );

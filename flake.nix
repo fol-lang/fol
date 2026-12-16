@@ -119,8 +119,8 @@
         ];
 
         # Release binaries link against musl so one artifact runs on any Linux.
-        # fol-editor's build script compiles the generated `parser.c`, so this
-        # needs a musl C toolchain and not only the Rust target.
+        # Build scripts compile C, so this needs a musl C toolchain and not only
+        # the Rust target.
         muslTarget = {
           x86_64-linux = "x86_64-unknown-linux-musl";
           aarch64-linux = "aarch64-unknown-linux-musl";
@@ -164,8 +164,7 @@
               ./Cargo.toml
               ./Cargo.lock
               # Everything the workspace compiles, including the standard
-              # library and the tree-sitter grammar the editor's build script
-              # regenerates from.
+              # library.
               ./lang
               # `fol-editor` embeds this showcase with `include_str!`, so it is
               # a compile-time input rather than a test fixture.
@@ -194,9 +193,7 @@
           # not the place for it.
           doCheck = false;
 
-          # `fol-editor`'s build script regenerates the grammar, so the pinned
-          # tree-sitter CLI is a build dependency rather than a dev convenience.
-          nativeBuildInputs = [ pkgs.makeWrapper treeSitterCli ];
+          nativeBuildInputs = [ pkgs.makeWrapper ];
 
           postInstall = ''
             # The standard library, as the compiler's bundled-std lookup wants

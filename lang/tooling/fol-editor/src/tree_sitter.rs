@@ -1,4 +1,5 @@
 use std::sync::OnceLock;
+#[cfg(feature = "tree-sitter")]
 use tree_sitter::{Language, Parser, Query, QueryCursor, StreamingIterator, Tree};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -43,6 +44,7 @@ pub struct TreeSitterQuerySnapshot {
     pub query: &'static str,
 }
 
+#[cfg(feature = "tree-sitter")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TreeSitterSyntaxIssue {
     pub kind: String,
@@ -53,6 +55,7 @@ pub(crate) struct TreeSitterSyntaxIssue {
     pub text: String,
 }
 
+#[cfg(feature = "tree-sitter")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TreeSitterParseResult {
     pub root_kind: String,
@@ -63,12 +66,14 @@ pub(crate) struct TreeSitterParseResult {
     pub missing: Vec<TreeSitterSyntaxIssue>,
 }
 
+#[cfg(feature = "tree-sitter")]
 impl TreeSitterParseResult {
     pub fn has_error(&self) -> bool {
         !self.errors.is_empty() || !self.missing.is_empty()
     }
 }
 
+#[cfg(feature = "tree-sitter")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TreeSitterQueryCapture {
     pub name: String,
@@ -79,12 +84,14 @@ pub(crate) struct TreeSitterQueryCapture {
     pub text: String,
 }
 
+#[cfg(feature = "tree-sitter")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TreeSitterQueryResult {
     pub parse: TreeSitterParseResult,
     pub captures: Vec<TreeSitterQueryCapture>,
 }
 
+#[cfg(feature = "tree-sitter")]
 unsafe extern "C" {
     fn tree_sitter_fol() -> *const tree_sitter::ffi::TSLanguage;
 }
@@ -296,12 +303,14 @@ fn render_shell_type_lines() -> String {
         .join("\n")
 }
 
+#[cfg(feature = "tree-sitter")]
 pub(crate) fn execute_fol_tree_sitter_parse(source: &str) -> Result<TreeSitterParseResult, String> {
     let language = fol_tree_sitter_language()?;
     let tree = parse_fol_source(source, &language)?;
     Ok(inspect_tree(&tree, source))
 }
 
+#[cfg(feature = "tree-sitter")]
 pub(crate) fn execute_fol_tree_sitter_query(
     source: &str,
     query_source: &str,
@@ -337,6 +346,7 @@ pub(crate) fn execute_fol_tree_sitter_query(
     Ok(TreeSitterQueryResult { parse, captures })
 }
 
+#[cfg(feature = "tree-sitter")]
 fn fol_tree_sitter_language() -> Result<Language, String> {
     let pointer = unsafe { tree_sitter_fol() };
     if pointer.is_null() {
@@ -345,6 +355,7 @@ fn fol_tree_sitter_language() -> Result<Language, String> {
     Ok(unsafe { Language::from_raw(pointer) })
 }
 
+#[cfg(feature = "tree-sitter")]
 fn parse_fol_source(source: &str, language: &Language) -> Result<Tree, String> {
     let mut parser = Parser::new();
     parser
@@ -355,6 +366,7 @@ fn parse_fol_source(source: &str, language: &Language) -> Result<Tree, String> {
         .ok_or_else(|| "FOL tree-sitter parse was cancelled".to_string())
 }
 
+#[cfg(feature = "tree-sitter")]
 fn inspect_tree(tree: &Tree, source: &str) -> TreeSitterParseResult {
     let root = tree.root_node();
     let mut stack = vec![root];
@@ -392,6 +404,7 @@ fn inspect_tree(tree: &Tree, source: &str) -> TreeSitterParseResult {
     }
 }
 
+#[cfg(feature = "tree-sitter")]
 fn syntax_issue(node: tree_sitter::Node<'_>, source: &str, kind: &str) -> TreeSitterSyntaxIssue {
     let start = node.start_position();
     let end = node.end_position();
@@ -410,12 +423,13 @@ fn syntax_issue(node: tree_sitter::Node<'_>, source: &str, kind: &str) -> TreeSi
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "tree-sitter")]
+    use super::{execute_fol_tree_sitter_parse, execute_fol_tree_sitter_query};
     use super::{
-        execute_fol_tree_sitter_parse, execute_fol_tree_sitter_query, fol_tree_sitter_config,
-        fol_tree_sitter_corpus, fol_tree_sitter_grammar, fol_tree_sitter_highlights_query,
-        fol_tree_sitter_locals_query, fol_tree_sitter_query_snapshots,
-        fol_tree_sitter_symbols_query, CHECKED_IN_GRAMMAR_SOURCE, CHECKED_IN_HIGHLIGHTS_QUERY,
-        HIGHLIGHTS_QUERY_BASE,
+        fol_tree_sitter_config, fol_tree_sitter_corpus, fol_tree_sitter_grammar,
+        fol_tree_sitter_highlights_query, fol_tree_sitter_locals_query,
+        fol_tree_sitter_query_snapshots, fol_tree_sitter_symbols_query, CHECKED_IN_GRAMMAR_SOURCE,
+        CHECKED_IN_HIGHLIGHTS_QUERY, HIGHLIGHTS_QUERY_BASE,
     };
     use fol_lexer::token::buildin::{
         CONTROL_KEYWORDS, DECLARATION_KEYWORDS, DIAGNOSTIC_KEYWORDS, LITERAL_KEYWORDS,
@@ -516,6 +530,7 @@ mod tests {
         root
     }
 
+    #[cfg(feature = "tree-sitter")]
     fn assert_quoted_import_targets(label: &str, source: &str) {
         let result = execute_fol_tree_sitter_query(source, "(use_decl target: (_) @import_target)")
             .unwrap_or_else(|error| {
@@ -1332,6 +1347,7 @@ mod tests {
         assert_eq!(snapshots[2].name, "symbols");
     }
 
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn native_parser_and_highlights_match_compiler_lexical_boundaries() {
         let source = concat!(
@@ -1402,6 +1418,7 @@ mod tests {
     /// resolver reject the unknown ones, so the grammar matches that shape. The
     /// removed `std` kind is guarded where it is actually rejected, by
     /// `test_cli_rejects_removed_std_import_source_kind`.
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn native_parser_accepts_every_import_source_kind_surface() {
         for source in [
@@ -1524,6 +1541,7 @@ mod tests {
     }
 
     /// Each program in a corpus file, in order.
+    #[cfg(feature = "tree-sitter")]
     fn corpus_programs(source: &str) -> Vec<String> {
         let is_delimiter = |line: &str| line.len() >= 3 && line.bytes().all(|byte| byte == b'=');
         let mut programs = Vec::new();
@@ -1544,6 +1562,7 @@ mod tests {
         programs
     }
 
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn dedicated_v4_corpus_cases_parse_without_error_nodes() {
         for (name, cases) in [("v4_linear", 2), ("v4_c_import", 3), ("v4_c_build", 3)] {
@@ -1564,6 +1583,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn pipe_stages_route_into_report_return_and_panic() {
         let source = concat!(
@@ -1668,6 +1688,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn corpus_and_editor_fixtures_keep_quoted_import_targets_only() {
         let corpus = fol_tree_sitter_corpus();
@@ -2844,6 +2865,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn dedicated_v5_corpus_cases_parse_without_error_nodes() {
         for (name, cases) in [("v5_logic_proof", 9), ("v5_lawful", 3)] {
@@ -2864,6 +2886,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn v5_proof_book_snippets_and_acceptance_sources_parse_without_error_nodes() {
         let repo = repo_root();
@@ -2922,6 +2945,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn v5_highlights_cover_proof_types_outcomes_variants_and_lawful_theorems() {
         let source = concat!(
