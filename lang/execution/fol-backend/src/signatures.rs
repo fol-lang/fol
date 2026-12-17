@@ -223,6 +223,9 @@ fn render_generic_clause(
     has_borrow: bool,
 ) -> String {
     let mut params = Vec::new();
+    if let Some(receiver_type) = routine.receiver_type {
+        collect_generic_params_from_type(type_table, receiver_type, &mut params);
+    }
     for param in &signature.params {
         collect_generic_params_from_type(type_table, *param, &mut params);
     }
@@ -248,7 +251,7 @@ fn render_generic_clause(
         }
         format!(
             "{}: {}",
-            crate::sanitize_backend_ident(name),
+            crate::mangle::sanitize_generic_param_name(name),
             traits.join(" + ")
         )
     }));
@@ -330,11 +333,12 @@ fn render_routine_signature_for_execution(
                 ),
             )
         })?;
-        let receiver_mutability = if type_table.moves_on_transfer(receiver_type) {
-            "mut "
-        } else {
-            ""
-        };
+        let receiver_mutability =
+            if param_needs_mut_binding(routine, type_table, receiver_local_id, receiver_type) {
+                "mut "
+            } else {
+                ""
+            };
         params.push(format!(
             "{receiver_mutability}{}: {}",
             mangle_local_name(
@@ -676,9 +680,7 @@ fn render_param_list(
             } else {
                 render_rust_type_in_workspace(Some(workspace), type_table, type_id)?
             };
-            let mutability = if !routine.mutex_params.contains(local_id)
-                && type_table.moves_on_transfer(type_id)
-            {
+            let mutability = if param_needs_mut_binding(routine, type_table, *local_id, type_id) {
                 "mut "
             } else {
                 ""
@@ -695,6 +697,32 @@ fn render_param_list(
             ))
         })
         .collect()
+}
+
+pub(crate) fn param_needs_mut_binding(
+    routine: &LoweredRoutine,
+    type_table: &LoweredTypeTable,
+    local_id: fol_lower::LoweredLocalId,
+    type_id: LoweredTypeId,
+) -> bool {
+    if routine.mutex_params.contains(&local_id) {
+        return false;
+    }
+    if type_table.moves_on_transfer(type_id) {
+        return true;
+    }
+    routine.instructions.iter().any(|instr| match &instr.kind {
+        fol_lower::LoweredInstrKind::StoreLocal { local, .. } => *local == local_id,
+        fol_lower::LoweredInstrKind::StoreIndex { base, .. }
+        | fol_lower::LoweredInstrKind::StoreField { base, .. }
+        | fol_lower::LoweredInstrKind::ContainerMutate { base, .. } => *base == local_id,
+        fol_lower::LoweredInstrKind::ConstructBorrow {
+            owner,
+            mutable: true,
+            ..
+        } => *owner == local_id,
+        _ => false,
+    })
 }
 
 fn render_local_declaration(
@@ -1395,5 +1423,78 @@ mod tests {
             "let __fol_uninit_value: std::rc::Rc<dyn Fn(rt::FolInt) -> rt::FolInt> = std::rc::Rc::new(|_p0: rt::FolInt|"
         ));
         assert!(!rendered.contains("fn __fol_uninit("));
+    }
+
+    #[test]
+    fn receiver_only_generic_parameter_is_declared_in_routine_signature() {
+        let mut table = LoweredTypeTable::new();
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
+        let gen_t = table.intern(LoweredType::GenericParameter {
+            name: "T".to_string(),
+        });
+        let sig_id = table.intern(LoweredType::Routine(LoweredRoutineType {
+            params: vec![],
+            return_type: Some(int_id),
+            error_type: None,
+        }));
+        let package_identity = package_identity("app", PackageSourceKind::Entry, "/workspace/app");
+        let workspace = sample_lowered_workspace();
+        let mut routine = LoweredRoutine::new(LoweredRoutineId(12), "measure", LoweredBlockId(0));
+        routine.receiver_type = Some(gen_t);
+        routine.signature = Some(sig_id);
+        routine.params.push(LoweredLocalId(0));
+        routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(0),
+            type_id: Some(gen_t),
+            name: Some("self".to_string()),
+        });
+
+        let rendered = render_routine_signature(&workspace, &package_identity, &routine, &table)
+            .expect("receiver-only generic signature");
+        assert!(
+            rendered.contains("<T: Clone + Default>"),
+            "missing receiver-only generic parameter in:\n{rendered}"
+        );
+        assert!(rendered.contains(": T) -> rt::FolInt"));
+    }
+
+    #[test]
+    fn generic_parameters_folding_to_same_lowercase_remain_distinct() {
+        let mut table = LoweredTypeTable::new();
+        let int_id = table.intern_builtin(LoweredBuiltinType::Int(fol_types::IntWidth::DEFAULT));
+        let g1 = table.intern(LoweredType::GenericParameter {
+            name: "A_B".to_string(),
+        });
+        let g2 = table.intern(LoweredType::GenericParameter {
+            name: "a__b".to_string(),
+        });
+        let sig_id = table.intern(LoweredType::Routine(LoweredRoutineType {
+            params: vec![g1, g2],
+            return_type: Some(int_id),
+            error_type: None,
+        }));
+        let package_identity = package_identity("app", PackageSourceKind::Entry, "/workspace/app");
+        let workspace = sample_lowered_workspace();
+        let mut routine = LoweredRoutine::new(LoweredRoutineId(13), "pair", LoweredBlockId(0));
+        routine.signature = Some(sig_id);
+        routine.params.push(LoweredLocalId(0));
+        routine.params.push(LoweredLocalId(1));
+        routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(0),
+            type_id: Some(g1),
+            name: Some("x".to_string()),
+        });
+        routine.locals.push(LoweredLocal {
+            id: LoweredLocalId(1),
+            type_id: Some(g2),
+            name: Some("y".to_string()),
+        });
+
+        let rendered = render_routine_signature(&workspace, &package_identity, &routine, &table)
+            .expect("disambiguated generic signature");
+        assert!(rendered.contains("A_B: Clone + Default"));
+        assert!(rendered.contains("a__b: Clone + Default"));
+        assert!(rendered.contains(": A_B,"));
+        assert!(rendered.contains(": a__b)"));
     }
 }
