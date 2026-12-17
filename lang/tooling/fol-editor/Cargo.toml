@@ -10,7 +10,7 @@ name = "fol_editor"
 path = "src/lib.rs"
 
 [features]
-tree-sitter = ["dep:tree-sitter", "dep:cc"]
+tree-sitter = []
 
 [dependencies]
 asma = { package = "follang-asma", version = "=0.1.0", git = "https://github.com/fol-lang/asma", rev = "2afdbdcc7e184aaa27b223aad99d224d7a7d4b4c" }
@@ -27,10 +27,6 @@ fol-resolver = { path = "../../compiler/fol-resolver" }
 fol-stream = { path = "../../compiler/fol-stream" }
 fol-typecheck = { path = "../../compiler/fol-typecheck" }
 fol-types = { path = "../../compiler/fol-types" }
-tree-sitter = { version = "0.26", optional = true }
-
-[build-dependencies]
-cc = { version = "1", optional = true }
 
 [dev-dependencies]
 fol-interop = { path = "../fol-interop" }

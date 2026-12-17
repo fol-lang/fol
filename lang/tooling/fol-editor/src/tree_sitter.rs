@@ -1,6 +1,12 @@
 use std::sync::OnceLock;
+
 #[cfg(feature = "tree-sitter")]
-use tree_sitter::{Language, Parser, Query, QueryCursor, StreamingIterator, Tree};
+mod regex;
+#[cfg(feature = "tree-sitter")]
+mod runtime;
+
+#[cfg(feature = "tree-sitter")]
+use runtime::{Language, Node, Parser, Query, QueryCursor, Tree};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TreeSitterCorpusCase {
@@ -93,7 +99,7 @@ pub(crate) struct TreeSitterQueryResult {
 
 #[cfg(feature = "tree-sitter")]
 unsafe extern "C" {
-    fn tree_sitter_fol() -> *const tree_sitter::ffi::TSLanguage;
+    fn tree_sitter_fol() -> *const runtime::TSLanguage;
 }
 
 #[cfg(test)]
@@ -322,11 +328,10 @@ pub(crate) fn execute_fol_tree_sitter_query(
         .map_err(|error| format!("failed to compile FOL tree-sitter query: {error}"))?;
     let capture_names = query.capture_names();
     let mut cursor = QueryCursor::new();
-    let mut query_captures = cursor.captures(&query, tree.root_node(), source.as_bytes());
+    let query_captures = cursor.captures(&query, tree.root_node(), source.as_bytes());
     let mut captures = Vec::new();
 
-    while let Some((query_match, capture_index)) = query_captures.next() {
-        let capture = query_match.captures[*capture_index];
+    for capture in query_captures {
         let node = capture.node;
         let start = node.start_position();
         let end = node.end_position();
@@ -362,7 +367,7 @@ fn parse_fol_source(source: &str, language: &Language) -> Result<Tree, String> {
         .set_language(language)
         .map_err(|error| format!("failed to load generated FOL tree-sitter parser: {error}"))?;
     parser
-        .parse(source, None)
+        .parse(source)
         .ok_or_else(|| "FOL tree-sitter parse was cancelled".to_string())
 }
 
@@ -405,7 +410,7 @@ fn inspect_tree(tree: &Tree, source: &str) -> TreeSitterParseResult {
 }
 
 #[cfg(feature = "tree-sitter")]
-fn syntax_issue(node: tree_sitter::Node<'_>, source: &str, kind: &str) -> TreeSitterSyntaxIssue {
+fn syntax_issue(node: Node<'_>, source: &str, kind: &str) -> TreeSitterSyntaxIssue {
     let start = node.start_position();
     let end = node.end_position();
     TreeSitterSyntaxIssue {
