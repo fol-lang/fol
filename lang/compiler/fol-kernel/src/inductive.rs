@@ -6,6 +6,8 @@
 //! is checked, and its constants are translated back, with the auxiliary
 //! recursors renamed `I.rec_1`, `I.rec_2`, and so on.
 
+use std::collections::HashMap;
+
 use crate::env::{
     ConstantInfo, ConstantKind, ConstructorInfo, Environment, InductiveDecl, InductiveInfo,
     InductiveType, RecursorInfo, RecursorRule,
@@ -143,23 +145,166 @@ fn add_inductive_core(
                     });
                 }
             }
+            let restored_names: Vec<NameId> = restored.iter().map(|info| info.name).collect();
             for info in restored {
                 env.insert(info);
             }
-            let fuel = add.fuel;
-            let mut tc = TypeChecker::new(store, env, Limits { fuel, ..limits })
-                .with_level_params(&decl.level_params);
-            for t in &decl.types {
-                for &(c, _) in &t.ctors {
-                    let ty = tc.env().find(c).map(|i| i.ty);
-                    if let Some(ty) = ty {
-                        tc.check(ty)?;
-                    }
-                }
-            }
+            check_restored_nested(store, env, &restored_names, add.fuel, limits)?;
             Ok(())
         }
     }
+}
+
+fn check_restored_nested(
+    store: &mut Store,
+    env: &Environment,
+    names: &[NameId],
+    mut fuel: u64,
+    limits: Limits,
+) -> Result<()> {
+    for &name in names {
+        let Some(info) = env.find(name).cloned() else {
+            return Err(KernelError::NestedIllFormed {
+                ind: store.render_name(name),
+            });
+        };
+        match &info.kind {
+            ConstantKind::Constructor(_) => {
+                let mut tc = TypeChecker::new(store, env, Limits { fuel, ..limits })
+                    .with_level_params(&info.level_params);
+                let sort = tc.check(info.ty)?;
+                tc.ensure_sort(sort)?;
+                fuel = tc.fuel_left();
+            }
+            ConstantKind::Recursor(rv) => {
+                let mut tc = TypeChecker::new(store, env, Limits { fuel, ..limits })
+                    .with_level_params(&info.level_params);
+                let sort = tc.check(info.ty)?;
+                tc.ensure_sort(sort)?;
+                for rule in &rv.rules {
+                    check_recursor_rule(&mut tc, &info, rv, rule)?;
+                }
+                fuel = tc.fuel_left();
+            }
+            _ => {}
+        }
+    }
+    Ok(())
+}
+
+fn check_recursor_rule(
+    tc: &mut TypeChecker,
+    rec_info: &ConstantInfo,
+    rv: &RecursorInfo,
+    rule: &RecursorRule,
+) -> Result<()> {
+    let ill_formed = |s: &Store| KernelError::NestedIllFormed {
+        ind: s.render_name(rec_info.name),
+    };
+    let Some(ctor_const) = tc.env().find(rule.ctor).cloned() else {
+        return Err(ill_formed(tc.store));
+    };
+    let Some(ctor_info) = ctor_const.as_constructor() else {
+        return Err(ill_formed(tc.store));
+    };
+    if ctor_info.induct != rv.major_induct || ctor_info.num_fields != rule.num_fields {
+        return Err(ill_formed(tc.store));
+    }
+    tc.check(rule.rhs)?;
+
+    let pmm = (rv.num_params + rv.num_motives + rv.num_minors) as usize;
+    let mut t = rec_info.ty;
+    let mut pmm_locals = Vec::with_capacity(pmm);
+    for _ in 0..pmm {
+        t = tc.whnf(t)?;
+        match tc.store.kind(t) {
+            ExprKind::Pi(n, bi, d, b) => {
+                let local = tc.store.mk_local(n, d, bi);
+                pmm_locals.push(local);
+                t = tc.store.instantiate1(b, local);
+            }
+            _ => return Err(ill_formed(tc.store)),
+        }
+    }
+
+    let mut major_scan = t;
+    for _ in 0..rv.num_indices {
+        major_scan = tc.whnf(major_scan)?;
+        match tc.store.kind(major_scan) {
+            ExprKind::Pi(n, bi, d, b) => {
+                let idx_local = tc.store.mk_local(n, d, bi);
+                major_scan = tc.store.instantiate1(b, idx_local);
+            }
+            _ => return Err(ill_formed(tc.store)),
+        }
+    }
+    major_scan = tc.whnf(major_scan)?;
+    let major_ty = match tc.store.kind(major_scan) {
+        ExprKind::Pi(_, _, d, _) => tc.whnf(d)?,
+        _ => return Err(ill_formed(tc.store)),
+    };
+    let (mhead, margs) = tc.store.app_args(major_ty);
+    let j_levels = match tc.store.kind(mhead) {
+        ExprKind::Const(n, ls) if n == rv.major_induct => tc.store.levels(ls).to_vec(),
+        _ => return Err(ill_formed(tc.store)),
+    };
+    let j_np = ctor_info.num_params as usize;
+    if margs.len() < j_np {
+        return Err(ill_formed(tc.store));
+    }
+    let j_params = &margs[..j_np];
+
+    let mut ctor_ty =
+        tc.store
+            .instantiate_level_params(ctor_const.ty, &ctor_const.level_params, &j_levels);
+    for &p in j_params {
+        ctor_ty = tc.whnf(ctor_ty)?;
+        match tc.store.kind(ctor_ty) {
+            ExprKind::Pi(_, _, _, b) => ctor_ty = tc.store.instantiate1(b, p),
+            _ => return Err(ill_formed(tc.store)),
+        }
+    }
+    let mut field_locals = Vec::with_capacity(rule.num_fields as usize);
+    for _ in 0..rule.num_fields {
+        ctor_ty = tc.whnf(ctor_ty)?;
+        match tc.store.kind(ctor_ty) {
+            ExprKind::Pi(n, bi, d, b) => {
+                let field = tc.store.mk_local(n, d, bi);
+                field_locals.push(field);
+                ctor_ty = tc.store.instantiate1(b, field);
+            }
+            _ => return Err(ill_formed(tc.store)),
+        }
+    }
+    let ctor_ret = tc.whnf(ctor_ty)?;
+    let (_, ctor_ret_args) = tc.store.app_args(ctor_ret);
+    if ctor_ret_args.len() != j_np + rv.num_indices as usize {
+        return Err(ill_formed(tc.store));
+    }
+    let ctor_indices = &ctor_ret_args[j_np..];
+
+    let rec_levels: Vec<LevelId> = rec_info
+        .level_params
+        .iter()
+        .map(|&p| tc.store.level_param(p))
+        .collect();
+    let rec_c = tc.store.mk_const(rec_info.name, &rec_levels);
+    let ctor_c = tc.store.mk_const(rule.ctor, &j_levels);
+    let ctor_app = tc.store.mk_apps(ctor_c, j_params);
+    let ctor_app = tc.store.mk_apps(ctor_app, &field_locals);
+    let lhs = tc.store.mk_apps(rec_c, &pmm_locals);
+    let lhs = tc.store.mk_apps(lhs, ctor_indices);
+    let lhs = tc.store.mk_app(lhs, ctor_app);
+
+    let rhs_app = tc.store.mk_apps(rule.rhs, &pmm_locals);
+    let rhs_app = tc.store.mk_apps(rhs_app, &field_locals);
+
+    let lhs_ty = tc.check(lhs)?;
+    let rhs_ty = tc.check(rhs_app)?;
+    if !tc.is_def_eq(lhs_ty, rhs_ty)? {
+        return Err(ill_formed(tc.store));
+    }
+    Ok(())
 }
 
 struct RecInfo {
@@ -827,6 +972,8 @@ struct Nested {
     decl: InductiveDecl,
     /// Auxiliary type name to the nested application it stands for, over `params`.
     aux2nested: Vec<(NameId, ExprId)>,
+    /// Auxiliary constructor name to the original constructor name.
+    aux_ctors: HashMap<NameId, NameId>,
     params: Vec<ExprId>,
 }
 
@@ -837,6 +984,7 @@ struct ElimNested<'e> {
     params: Vec<ExprId>,
     new_types: Vec<InductiveType>,
     nested_aux: Vec<(ExprId, NameId)>,
+    aux_ctors: HashMap<NameId, NameId>,
     first_name: NameId,
 }
 
@@ -858,6 +1006,7 @@ impl<'e> ElimNested<'e> {
             params: Vec::new(),
             new_types: decl.types.clone(),
             nested_aux: Vec::new(),
+            aux_ctors: HashMap::new(),
             first_name: first,
         };
         let mut t = decl.types[0].ty;
@@ -919,6 +1068,7 @@ impl<'e> ElimNested<'e> {
                 types: me.new_types,
             },
             aux2nested,
+            aux_ctors: me.aux_ctors,
             params: me.params,
         }))
     }
@@ -1048,7 +1198,7 @@ impl<'e> ElimNested<'e> {
                 None => Vec::new(),
             };
             let mut aux_ctors = Vec::new();
-            for jc_name in jctors {
+            for (cidx, jc_name) in jctors.into_iter().enumerate() {
                 let jc_info = match env.find(jc_name) {
                     Some(info) => info,
                     None => {
@@ -1057,7 +1207,8 @@ impl<'e> ElimNested<'e> {
                         })
                     }
                 };
-                let aux_c_name = store.name_replace_prefix(jc_name, jname, aux_name);
+                let aux_c_name = store.name_str(aux_name, &format!("_ctor_{cidx}"));
+                self.aux_ctors.insert(aux_c_name, jc_name);
                 let t = store.instantiate_level_params(jc_info.ty, &jc_info.level_params, &ilevels);
                 let t = self.instantiate_pi_params(store, t, &args[..inp], jname)?;
                 let t = store.mk_pi_fvars(a_s, t);
@@ -1155,30 +1306,25 @@ impl Nested {
         let (head, args) = store.app_args(e);
         let fname = store.const_name(head)?;
         let np = self.params.len();
-        if let Some(nested) = self.nested_of(fname) {
-            if args.len() < np {
-                return None;
-            }
-            let abs = store.abstract_fvars(nested, &self.params);
-            let r = store.instantiate_rev(abs, a_s);
-            return Some(store.mk_apps(r, &args[np..]));
-        }
-        let ctor = env.find(fname).and_then(ConstantInfo::as_constructor)?;
-        let nested = self.nested_of(ctor.induct)?;
-        if args.len() < np {
+        if args.len() != np {
             return None;
         }
+        if let Some(nested) = self.nested_of(fname) {
+            let abs = store.abstract_fvars(nested, &self.params);
+            return Some(store.instantiate_rev(abs, a_s));
+        }
+        let &cname = self.aux_ctors.get(&fname)?;
+        let ctor = env.find(fname).and_then(ConstantInfo::as_constructor)?;
+        let nested = self.nested_of(ctor.induct)?;
         let abs = store.abstract_fvars(nested, &self.params);
         let i_as = store.instantiate_rev(abs, a_s);
         let (i_head, i_args) = store.app_args(i_as);
-        let (i_name, i_levels) = match store.kind(i_head) {
-            ExprKind::Const(n, ls) => (n, ls),
+        let i_levels = match store.kind(i_head) {
+            ExprKind::Const(_, ls) => ls,
             _ => return None,
         };
-        let cname = store.name_replace_prefix(fname, ctor.induct, i_name);
         let c = store.intern_expr(ExprKind::Const(cname, i_levels));
-        let r = store.mk_apps(c, &i_args);
-        Some(store.mk_apps(r, &args[np..]))
+        Some(store.mk_apps(c, &i_args))
     }
 
     /// The restored constants for the user's block, computed in the auxiliary environment.
@@ -1277,17 +1423,7 @@ impl Nested {
         let mut rules = Vec::new();
         for rule in &rv.rules {
             let rhs = self.restore(store, aux_env, rule.rhs, rec_map);
-            let mut ctor = rule.ctor;
-            if let Some(cinfo) = aux_env
-                .find(rule.ctor)
-                .and_then(ConstantInfo::as_constructor)
-            {
-                if let Some(nested) = self.nested_of(cinfo.induct) {
-                    if let Some(i_name) = store.const_name(store.app_fn(nested)) {
-                        ctor = store.name_replace_prefix(rule.ctor, cinfo.induct, i_name);
-                    }
-                }
-            }
+            let ctor = self.aux_ctors.get(&rule.ctor).copied().unwrap_or(rule.ctor);
             rules.push(RecursorRule {
                 ctor,
                 num_fields: rule.num_fields,
@@ -1311,5 +1447,196 @@ impl Nested {
                 ..rv
             }),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn nested_inductive_with_non_prefixed_ctors_restores_and_reduces() {
+        let mut store = Store::new();
+        let mut env = Environment::new();
+        let u = store.name("u");
+        let lu = store.level_param(u);
+        let succ_lu = store.level_succ(lu);
+        let type_u = store.mk_sort(succ_lu);
+        let one = store.level_of_u64(1);
+        let zero = store.level_zero();
+        let type0 = store.mk_sort(one);
+
+        let bool_ty = store.name("Bool");
+        let bool_false = store.name("Bool.false");
+        let bool_true = store.name("Bool.true");
+        let bool_c = store.mk_const(bool_ty, &[]);
+        add_inductive(
+            &mut store,
+            &mut env,
+            &InductiveDecl {
+                level_params: vec![],
+                num_params: 0,
+                types: vec![InductiveType {
+                    name: bool_ty,
+                    ty: type0,
+                    ctors: vec![(bool_false, bool_c), (bool_true, bool_c)],
+                }],
+            },
+            Limits::default(),
+        )
+        .expect("Bool accepted");
+
+        // Container inductive whose constructors do not share the inductive's prefix.
+        let box_list = store.name("BoxList");
+        let empty_box = store.name("empty_box");
+        let cons_box = store.name("Alt.cons_box");
+        let alpha_name = store.name("a");
+        let alpha = store.mk_local(alpha_name, type_u, BinderInfo::Default);
+        let box_ty = store.mk_pi_fvars(&[alpha], type_u);
+        let box_c = store.mk_const(box_list, &[lu]);
+        let box_a = store.mk_app(box_c, alpha);
+        let empty_ty = store.mk_pi_fvars(&[alpha], box_a);
+        let head_name = store.name("h");
+        let tail_name = store.name("t");
+        let head = store.mk_local(head_name, alpha, BinderInfo::Default);
+        let tail = store.mk_local(tail_name, box_a, BinderInfo::Default);
+        let cons_ty = store.mk_pi_fvars(&[alpha, head, tail], box_a);
+        add_inductive(
+            &mut store,
+            &mut env,
+            &InductiveDecl {
+                level_params: vec![u],
+                num_params: 1,
+                types: vec![InductiveType {
+                    name: box_list,
+                    ty: box_ty,
+                    ctors: vec![(empty_box, empty_ty), (cons_box, cons_ty)],
+                }],
+            },
+            Limits::default(),
+        )
+        .expect("BoxList accepted");
+
+        // Parameterized nested inductive referencing BoxList (Tree p).
+        let tree = store.name("Tree");
+        let tree_node = store.name("Tree.node");
+        let p_name = store.name("p");
+        let p = store.mk_local(p_name, type_u, BinderInfo::Default);
+        let tree_ty = store.mk_pi_fvars(&[p], type_u);
+        let tree_c = store.mk_const(tree, &[lu]);
+        let tree_p = store.mk_app(tree_c, p);
+        let box_tree_p = store.mk_app(box_c, tree_p);
+        let val_name = store.name("v");
+        let children_name = store.name("cs");
+        let val = store.mk_local(val_name, p, BinderInfo::Default);
+        let children = store.mk_local(children_name, box_tree_p, BinderInfo::Default);
+        let node_ty = store.mk_pi_fvars(&[p, val, children], tree_p);
+        add_inductive(
+            &mut store,
+            &mut env,
+            &InductiveDecl {
+                level_params: vec![u],
+                num_params: 1,
+                types: vec![InductiveType {
+                    name: tree,
+                    ty: tree_ty,
+                    ctors: vec![(tree_node, node_ty)],
+                }],
+            },
+            Limits::default(),
+        )
+        .expect("nested Tree accepted");
+
+        let rec1_name = store.name("Tree.rec_1");
+        let rec1 = env.find(rec1_name).expect("Tree.rec_1 declared");
+        let rv = rec1.as_recursor().expect("Tree.rec_1 is a recursor");
+        assert_eq!(rv.major_induct, box_list);
+        let rule_ctors: Vec<NameId> = rv.rules.iter().map(|r| r.ctor).collect();
+        assert_eq!(rule_ctors, vec![empty_box, cons_box]);
+
+        // Verify Tree.rec_1 reduces on both empty_box and cons_box.
+        let b_false = store.mk_const(bool_false, &[]);
+        let b_true = store.mk_const(bool_true, &[]);
+        let rec1_inst = store.mk_const(rec1_name, &[one, zero]);
+        let tree_c0 = store.mk_const(tree, &[zero]);
+        let tree_bool = store.mk_app(tree_c0, bool_c);
+        let box_c0 = store.mk_const(box_list, &[zero]);
+        let box_tree = store.mk_app(box_c0, tree_bool);
+        let anon = store.anonymous();
+        let m1 = store.mk_lambda(anon, BinderInfo::Default, tree_bool, bool_c);
+        let m2 = store.mk_lambda(anon, BinderInfo::Default, box_tree, bool_c);
+        let min_node = {
+            let v = store.mk_local(anon, bool_c, BinderInfo::Default);
+            let cs = store.mk_local(anon, box_tree, BinderInfo::Default);
+            let ih = store.mk_local(anon, bool_c, BinderInfo::Default);
+            store.mk_lambda_fvars(&[v, cs, ih], v)
+        };
+        let min_empty = b_false;
+        let min_cons = {
+            let h = store.mk_local(anon, tree_bool, BinderInfo::Default);
+            let t = store.mk_local(anon, box_tree, BinderInfo::Default);
+            let ih1 = store.mk_local(anon, bool_c, BinderInfo::Default);
+            let ih2 = store.mk_local(anon, bool_c, BinderInfo::Default);
+            store.mk_lambda_fvars(&[h, t, ih1, ih2], ih1)
+        };
+        let empty_c0 = store.mk_const(empty_box, &[zero]);
+        let empty_val = store.mk_app(empty_c0, tree_bool);
+        let app_empty = store.mk_apps(
+            rec1_inst,
+            &[bool_c, m1, m2, min_node, min_empty, min_cons, empty_val],
+        );
+        let node_c0 = store.mk_const(tree_node, &[zero]);
+        let leaf = store.mk_apps(node_c0, &[bool_c, b_true, empty_val]);
+        let cons_c0 = store.mk_const(cons_box, &[zero]);
+        let cons_val = store.mk_apps(cons_c0, &[tree_bool, leaf, empty_val]);
+        let app_cons = store.mk_apps(
+            rec1_inst,
+            &[bool_c, m1, m2, min_node, min_empty, min_cons, cons_val],
+        );
+        let mut tc = TypeChecker::new(&mut store, &env, Limits::default());
+        let empty_ty = tc.check(app_empty).expect("app_empty well-typed");
+        assert!(tc.is_def_eq(empty_ty, bool_c).expect("empty type is Bool"));
+        assert!(tc.is_def_eq(app_empty, b_false).expect("reduces to false"));
+        let cons_ty = tc.check(app_cons).expect("app_cons well-typed");
+        assert!(tc.is_def_eq(cons_ty, bool_c).expect("cons type is Bool"));
+        assert!(tc.is_def_eq(app_cons, b_true).expect("reduces to true"));
+    }
+
+    #[test]
+    fn check_restored_nested_rejects_ill_typed_recursor_rule() {
+        let mut store = Store::new();
+        let mut env = Environment::new();
+        let one = store.level_of_u64(1);
+        let type0 = store.mk_sort(one);
+        let unit = store.name("Unit");
+        let unit_mk = store.name("Unit.mk");
+        let unit_c = store.mk_const(unit, &[]);
+        add_inductive(
+            &mut store,
+            &mut env,
+            &InductiveDecl {
+                level_params: vec![],
+                num_params: 0,
+                types: vec![InductiveType {
+                    name: unit,
+                    ty: type0,
+                    ctors: vec![(unit_mk, unit_c)],
+                }],
+            },
+            Limits::default(),
+        )
+        .expect("Unit accepted");
+
+        let rec_name = store.name("Unit.rec");
+        let mut bad_rec = env.find(rec_name).expect("Unit.rec exists").clone();
+        if let ConstantKind::Recursor(ref mut rv) = bad_rec.kind {
+            rv.rules[0].rhs = type0;
+        }
+        let bad_name = store.name("Unit.bad_rec");
+        bad_rec.name = bad_name;
+        env.insert(bad_rec);
+
+        let err = check_restored_nested(&mut store, &env, &[bad_name], 10_000, Limits::default());
+        assert!(err.is_err());
     }
 }
