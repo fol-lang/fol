@@ -89,6 +89,10 @@ impl Engine {
                 Ok(self.app(mk, &[n]))
             }
             Value::Str(s) => Ok(self.k.store.mk_str_lit(s)),
+            Value::Unit => {
+                let mk = self.k.store.name("unt.mk");
+                Ok(self.k.store.mk_const(mk, &[]))
+            }
             other => Err(format!("inputs of the shape {other} are not supported")),
         }
     }
@@ -107,7 +111,10 @@ impl Engine {
             _ => {
                 let (f, args) = self.k.store.app_args(w);
                 if self.k.store.is_const_named(f, self.n.nat_succ) && args.len() == 1 {
-                    return Ok(self.eval_nat_value(args[0])? + 1);
+                    return self
+                        .eval_nat_value(args[0])?
+                        .checked_add(1)
+                        .ok_or_else(|| "a natural does not fit 128 bits".to_string());
                 }
                 Err(format!("`{}` is not a numeral", self.show(w)))
             }
@@ -118,10 +125,18 @@ impl Engine {
         let w = self.whnf(e).map_err(|f| f.text())?;
         let (f, args) = self.k.store.app_args(w);
         if self.k.store.is_const_named(f, self.n.int_of_nat) && args.len() == 1 {
-            return Ok(self.eval_nat_value(args[0])? as i128);
+            let n = self.eval_nat_value(args[0])?;
+            return i128::try_from(n)
+                .map_err(|_| "an integer does not fit signed 128 bits".to_string());
         }
         if self.k.store.is_const_named(f, self.n.int_neg_succ) && args.len() == 1 {
-            return Ok(-(self.eval_nat_value(args[0])? as i128) - 1);
+            let n = self.eval_nat_value(args[0])?;
+            let signed = i128::try_from(n)
+                .map_err(|_| "an integer does not fit signed 128 bits".to_string())?;
+            return signed
+                .checked_neg()
+                .and_then(|v| v.checked_sub(1))
+                .ok_or_else(|| "an integer does not fit signed 128 bits".to_string());
         }
         Err(format!("`{}` is not an integer", self.show(w)))
     }
@@ -145,7 +160,9 @@ impl Engine {
         }
         if self.name_is(f, "Char.mk") && args.len() == 1 {
             let n = self.eval_nat_value(args[0])?;
-            return char::from_u32(n as u32)
+            return u32::try_from(n)
+                .ok()
+                .and_then(char::from_u32)
                 .map(Value::Chr)
                 .ok_or_else(|| "not a character".to_string());
         }
@@ -167,7 +184,7 @@ impl Engine {
         if self.k.store.is_const_named(w, self.n.bool_false) {
             return Ok(Value::Bool(false));
         }
-        if self.name_is(w, "unt.mk") {
+        if self.name_is(w, "unt.mk") || self.name_is(w, "rel.Unit.unit") {
             return Ok(Value::Unit);
         }
         if self.name_is(f, "opt.non") {
@@ -289,6 +306,14 @@ impl Engine {
                     _ => self.value_term(v),
                 };
             }
+            Value::Unit => {
+                let w = self.whnf(ty).map_err(|f| f.text())?;
+                if self.name_is(w, "rel.Unit") {
+                    let mk = self.k.store.name("rel.Unit.unit");
+                    return Ok(self.k.store.mk_const(mk, &[]));
+                }
+                return self.value_term(v);
+            }
             _ => return self.value_term(v),
         };
         let w = self.whnf(ty).map_err(|f| f.text())?;
@@ -365,4 +390,43 @@ impl Engine {
 /// [`Engine::eval_reflected`] on a big stack.
 pub fn eval(e: &mut Engine, f: &ReflectedFn, inputs: &[Value]) -> Result<Outcome, String> {
     with_big_stack(|| e.eval_reflected(f, inputs))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::Session;
+
+    #[test]
+    fn eval_nat_and_int_reject_128bit_overflows() {
+        let mut session = Session::new().expect("session");
+        let e = &mut session.engine;
+
+        let u128_max_expr =
+            e.k.store
+                .mk_nat_lit(Nat::parse_decimal(&u128::MAX.to_string()).unwrap());
+        assert_eq!(e.eval_nat_value(u128_max_expr).unwrap(), u128::MAX);
+
+        let succ = e.cnst(e.n.nat_succ, &[]);
+        let u128_overflow = e.app(succ, &[u128_max_expr]);
+        assert!(e.eval_nat_value(u128_overflow).is_err());
+
+        let two_127 = (i128::MAX as u128) + 1;
+        let two_127_expr =
+            e.k.store
+                .mk_nat_lit(Nat::parse_decimal(&two_127.to_string()).unwrap());
+        let of_nat = e.cnst(e.n.int_of_nat, &[]);
+        let pos_overflow = e.app(of_nat, &[two_127_expr]);
+        assert!(e.int_value(pos_overflow).is_err());
+
+        let neg_succ = e.cnst(e.n.int_neg_succ, &[]);
+        let neg_overflow = e.app(neg_succ, &[two_127_expr]);
+        assert!(e.int_value(neg_overflow).is_err());
+
+        let i128_max_nat =
+            e.k.store
+                .mk_nat_lit(Nat::parse_decimal(&(i128::MAX as u128).to_string()).unwrap());
+        let i128_min_expr = e.app(neg_succ, &[i128_max_nat]);
+        assert_eq!(e.int_value(i128_min_expr).unwrap(), i128::MIN);
+    }
 }

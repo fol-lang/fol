@@ -119,3 +119,136 @@ fun[] main(): int = {
         "thm[axm] must revert to checked `+`:\n{rust_axm}"
     );
 }
+
+#[test]
+fn p0_03_asm_fallback_refused_by_reflection() {
+    let src = r#"
+asm safe_asm(x: int[64]): int[64] = {
+    x86_64 = {
+        mov $ret, $x;
+        ret;
+    };
+    fallback = {
+        if (x < 100 and x > -100) {
+            return x + 1;
+        } else {
+            return 0;
+        };
+    };
+};
+
+thm safe_asm_total(x: int): .ret(safe_asm(x)) = prf {
+    unf safe_asm;
+    lia;
+};
+
+fun[] main(): int = {
+    return safe_asm(5);
+};
+"#;
+    let temp = fol_testkit::TempFixture::new("p0_03_asm_fallback");
+    std::fs::create_dir_all(temp.path()).expect("scratch");
+    let file = temp.join("main.fol");
+    std::fs::write(&file, src).expect("write");
+    let (input, lowered) = rsupport::front_path(&file).expect("front");
+    let lowered = lowered.expect("lower");
+    let outcome = check(&input, Some(&lowered), &ProofOptions::default());
+    assert!(
+        !outcome.is_ok(),
+        "expected asm fallback reflection to be rejected"
+    );
+    assert!(
+        outcome.diagnostics.iter().any(|d| d
+            .error
+            .to_string()
+            .contains("assembly routines cannot be reflected from fallback bodies")),
+        "expected asm refusal diagnostic, got: {:?}",
+        outcome.diagnostics
+    );
+    assert!(
+        outcome.verified_total_routines.is_empty(),
+        "asm routine must never enter verified_total_routines"
+    );
+}
+
+#[test]
+fn p0_03_proof_opt_qualifies_receiver_methods() {
+    let src = r#"
+typ[exp] Box: rec = { val: int };
+
+fun[exp] add(x: int): int = {
+    if (x < 100 and x > -100) {
+        return x + 1;
+    } else {
+        return 0;
+    };
+};
+
+fun[exp] (Box)add(x: int): int = {
+    return self.val + x;
+};
+
+fun[exp] (Box)safe_add(x: int): int = {
+    if (self.val < 100 and self.val > -100 and x < 100 and x > -100) {
+        return self.val + x;
+    } else {
+        return 0;
+    };
+};
+
+thm add_total(x: int): .ret(add(x)) = prf {
+    unf add;
+    lia;
+};
+
+thm box_safe_add_total(b: Box, x: int): .ret(Box::safe_add(b, x)) = prf {
+    unf Box::safe_add;
+    lia;
+};
+
+fun[] main(): int = {
+    var b: Box = { val = 1 };
+    return b.add(2) + b.safe_add(3);
+};
+"#;
+    let temp = fol_testkit::TempFixture::new("p0_03_receiver_qual");
+    std::fs::create_dir_all(temp.path()).expect("scratch");
+    let file = temp.join("main.fol");
+    std::fs::write(&file, src).expect("write");
+    let (input, lowered) = rsupport::front_path(&file).expect("front");
+    let mut lowered = lowered.expect("lower");
+    let outcome = check(&input, Some(&lowered), &ProofOptions::default());
+    assert!(outcome.is_ok(), "{:?}", outcome.diagnostics);
+
+    lowered.mark_proven_safe_routines(&outcome.verified_total_routines);
+
+    let pkg = lowered.entry_package();
+    let free_add = pkg
+        .routine_decls
+        .values()
+        .find(|r| r.name == "add" && r.receiver_type.is_none())
+        .expect("free add");
+    let method_add = pkg
+        .routine_decls
+        .values()
+        .find(|r| r.name == "add" && r.receiver_type.is_some())
+        .expect("method (Box)add");
+    let method_safe_add = pkg
+        .routine_decls
+        .values()
+        .find(|r| r.name == "safe_add" && r.receiver_type.is_some())
+        .expect("method (Box)safe_add");
+
+    assert!(
+        !free_add.proven_safe_instrs.is_empty(),
+        "proved free add should be marked proven_safe"
+    );
+    assert!(
+        method_add.proven_safe_instrs.is_empty(),
+        "unproved (Box)add must NOT be marked proven_safe"
+    );
+    assert!(
+        !method_safe_add.proven_safe_instrs.is_empty(),
+        "proved (Box)safe_add should be marked proven_safe"
+    );
+}

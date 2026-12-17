@@ -287,6 +287,7 @@ pub fn check(
     }
     collect_verified_total_routines(
         &mut session,
+        reflector.as_ref(),
         &out.verdicts,
         &mut out.verified_total_routines,
     );
@@ -298,6 +299,7 @@ pub fn check(
 /// zero axioms, zero `Proof.admit`) so `--proof-opt` may elide overflow checks.
 fn collect_verified_total_routines(
     session: &mut Session,
+    reflector: Option<&Reflector<'_>>,
     verdicts: &[Verdict],
     out: &mut BTreeSet<String>,
 ) {
@@ -347,10 +349,18 @@ fn collect_verified_total_routines(
         let Some(fn_kname) = e.k.store.const_name(head) else {
             continue;
         };
-        // Every parameter of `f` must be an unconstrained universally quantified binder.
         if call_args.len() == binders.len() && call_args == binders {
             let rendered = e.render_name(fn_kname);
-            out.insert(crate::names::fol_path(&rendered));
+            let fol_path = crate::names::fol_path(&rendered);
+            let is_asm = reflector.is_some_and(|r| {
+                r.find(&fol_path)
+                    .is_some_and(|(_, routine)| routine.asm_spec.is_some())
+                    || r.supplied(&fol_path)
+                        .is_some_and(|(_, _, routine)| routine.asm_spec.is_some())
+            });
+            if !is_asm {
+                out.insert(fol_path);
+            }
         }
     }
 }

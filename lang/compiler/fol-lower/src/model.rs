@@ -521,38 +521,227 @@ impl LoweredWorkspace {
         if verified_total.is_empty() {
             return;
         }
-        for pkg in self.packages.values_mut() {
-            let units = pkg.source_units.clone();
-            for routine in pkg.routine_decls.values_mut() {
-                let Some(su) = routine.source_unit_id else {
-                    continue;
-                };
-                let Some(unit) = units.iter().find(|u| u.source_unit_id == su) else {
-                    continue;
-                };
-                let path = if unit.namespace.is_empty() {
-                    routine.name.clone()
-                } else {
-                    format!("{}::{}", unit.namespace, routine.name)
-                };
-                if !verified_total.contains(&path) {
+        let mut matched: Vec<(PackageIdentity, LoweredRoutineId)> = Vec::new();
+        for (pkg_id, pkg) in &self.packages {
+            for (&routine_id, routine) in &pkg.routine_decls {
+                if routine.asm_spec.is_some() {
                     continue;
                 }
-                for instr in routine.instructions.iter() {
-                    if matches!(
-                        instr.kind,
-                        crate::control::LoweredInstrKind::BinaryOp {
-                            op: crate::control::LoweredBinaryOp::Add
-                                | crate::control::LoweredBinaryOp::Sub
-                                | crate::control::LoweredBinaryOp::Mul,
-                            ..
-                        }
-                    ) {
-                        routine.proven_safe_instrs.insert(instr.id);
-                    }
+                let Some(path) = self.routine_fol_path(pkg, routine) else {
+                    continue;
+                };
+                if verified_total.contains(&path) {
+                    matched.push((pkg_id.clone(), routine_id));
                 }
             }
         }
+        for (pkg_id, routine_id) in matched {
+            let Some(routine) = self
+                .packages
+                .get_mut(&pkg_id)
+                .and_then(|pkg| pkg.routine_decls.get_mut(&routine_id))
+            else {
+                continue;
+            };
+            for instr in routine.instructions.iter() {
+                if matches!(
+                    instr.kind,
+                    crate::control::LoweredInstrKind::BinaryOp {
+                        op: crate::control::LoweredBinaryOp::Add
+                            | crate::control::LoweredBinaryOp::Sub
+                            | crate::control::LoweredBinaryOp::Mul,
+                        ..
+                    }
+                ) {
+                    routine.proven_safe_instrs.insert(instr.id);
+                }
+            }
+        }
+    }
+
+    fn routine_fol_path(
+        &self,
+        pkg: &LoweredPackage,
+        routine: &crate::LoweredRoutine,
+    ) -> Option<String> {
+        match routine.receiver_type {
+            Some(ty) => Some(format!("{}::{}", self.type_fol_path(ty)?, routine.name)),
+            None => {
+                if let Some(sym) = routine.symbol_id {
+                    if let Some(std_decl) = pkg
+                        .standards
+                        .values()
+                        .find(|s| s.required_routines.iter().any(|q| q.symbol_id == sym))
+                    {
+                        let unit = pkg
+                            .source_units
+                            .iter()
+                            .find(|u| u.source_unit_id == std_decl.source_unit_id)?;
+                        let mut segs: Vec<&str> = unit
+                            .namespace
+                            .split("::")
+                            .filter(|x| !x.is_empty())
+                            .collect();
+                        segs.extend([std_decl.name.as_str(), "default", routine.name.as_str()]);
+                        return Some(segs.join("::"));
+                    }
+                }
+                let su = routine.source_unit_id?;
+                let unit = pkg.source_units.iter().find(|u| u.source_unit_id == su)?;
+                if unit.namespace.is_empty() {
+                    Some(routine.name.clone())
+                } else {
+                    Some(format!("{}::{}", unit.namespace, routine.name))
+                }
+            }
+        }
+    }
+
+    fn decl_fol_path(pkg: &LoweredPackage, decl: &crate::LoweredTypeDecl) -> Option<String> {
+        let unit = pkg
+            .source_units
+            .iter()
+            .find(|u| u.source_unit_id == decl.source_unit_id)?;
+        if unit.namespace.is_empty() {
+            Some(decl.name.clone())
+        } else {
+            Some(format!("{}::{}", unit.namespace, decl.name))
+        }
+    }
+
+    fn generic_record_decl(
+        &self,
+        ty: LoweredTypeId,
+    ) -> Option<(&LoweredPackage, &crate::LoweredGenericType)> {
+        let own: Vec<_> = self
+            .packages()
+            .flat_map(|p| {
+                p.generic_types
+                    .values()
+                    .filter(|g| g.decl.runtime_type == ty)
+                    .map(move |g| (p, g))
+            })
+            .collect();
+        if let [one] = own.as_slice() {
+            return Some(*one);
+        }
+        let crate::types::LoweredType::Record {
+            nominal: Some(n),
+            fields,
+            ..
+        } = self.type_table.get(ty)?
+        else {
+            return None;
+        };
+        let (root, short) = n.rsplit_once("::")?;
+        let p = self
+            .packages()
+            .find(|p| p.identity.canonical_root.as_str() == root)?;
+        let g = p.generic_types.values().find(|g| {
+            g.decl.name == short
+                && match &g.decl.kind {
+                    crate::LoweredTypeDeclKind::Record { fields: fs } => {
+                        fs.len() == fields.len() && fs.iter().all(|f| fields.contains_key(&f.name))
+                    }
+                    _ => false,
+                }
+        })?;
+        Some((p, g))
+    }
+
+    fn type_has_generic(table: &LoweredTypeTable, ty: LoweredTypeId) -> bool {
+        fn walk(
+            table: &LoweredTypeTable,
+            ty: LoweredTypeId,
+            seen: &mut std::collections::BTreeSet<LoweredTypeId>,
+        ) -> bool {
+            if !seen.insert(ty) {
+                return false;
+            }
+            let Some(kind) = table.get(ty).cloned() else {
+                return false;
+            };
+            match kind {
+                crate::types::LoweredType::GenericParameter { .. } => true,
+                crate::types::LoweredType::Optional { inner }
+                | crate::types::LoweredType::Owned { inner }
+                | crate::types::LoweredType::Borrowed { inner, .. } => walk(table, inner, seen),
+                crate::types::LoweredType::Vector { element_type }
+                | crate::types::LoweredType::Sequence { element_type }
+                | crate::types::LoweredType::Array { element_type, .. } => {
+                    walk(table, element_type, seen)
+                }
+                crate::types::LoweredType::Error { inner } => {
+                    inner.is_some_and(|i| walk(table, i, seen))
+                }
+                crate::types::LoweredType::Record { fields, .. } => {
+                    let args = table.record_instance_args(ty).unwrap_or(&[]).to_vec();
+                    fields
+                        .values()
+                        .chain(args.iter())
+                        .any(|&f| walk(table, f, seen))
+                }
+                crate::types::LoweredType::Entry { variants } => {
+                    variants.values().flatten().any(|&v| walk(table, v, seen))
+                }
+                crate::types::LoweredType::Routine(r) => r
+                    .params
+                    .iter()
+                    .copied()
+                    .chain(r.return_type)
+                    .chain(r.error_type)
+                    .any(|x| walk(table, x, seen)),
+                _ => false,
+            }
+        }
+        walk(table, ty, &mut std::collections::BTreeSet::new())
+    }
+
+    fn type_fol_path(&self, ty: LoweredTypeId) -> Option<String> {
+        if let Some((p, g)) = self.generic_record_decl(ty) {
+            let base = Self::decl_fol_path(p, &g.decl)?;
+            return match self.type_table.record_instance_args(ty) {
+                Some(args)
+                    if !args
+                        .iter()
+                        .any(|a| Self::type_has_generic(&self.type_table, *a)) =>
+                {
+                    let shown: Vec<String> = args
+                        .iter()
+                        .map(|a| self.type_table.render_type(*a))
+                        .collect();
+                    Some(format!("{base}[{}]", shown.join(", ")))
+                }
+                _ => Some(base),
+            };
+        }
+        let (root, target) = match self.type_table.get(ty)? {
+            crate::types::LoweredType::Owned { inner }
+            | crate::types::LoweredType::Borrowed { inner, .. } => {
+                return self.type_fol_path(*inner)
+            }
+            crate::types::LoweredType::Named {
+                package, symbol, ..
+            } => {
+                let p = self.package(package)?;
+                return Self::decl_fol_path(p, p.type_decls.get(symbol)?);
+            }
+            crate::types::LoweredType::Record {
+                nominal: Some(n), ..
+            } => (n.rsplit_once("::").map(|(r, _)| r.to_string()), ty),
+            crate::types::LoweredType::Entry { .. } => (None, ty),
+            _ => return None,
+        };
+        let mut fallback = None;
+        for p in self.packages() {
+            for d in p.type_decls.values().filter(|d| d.runtime_type == target) {
+                if root.as_deref() == Some(p.identity.canonical_root.as_str()) {
+                    return Self::decl_fol_path(p, d);
+                }
+                fallback = fallback.or_else(|| Self::decl_fol_path(p, d));
+            }
+        }
+        fallback
     }
 }
 

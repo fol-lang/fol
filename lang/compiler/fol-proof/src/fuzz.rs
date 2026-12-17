@@ -402,6 +402,7 @@ fn is_fuzzable_type(e: &mut Engine, ty: ExprId, depth: usize) -> bool {
         || e.k.store.render_name(c) == "Char"
         || e.k.store.render_name(c) == "String"
         || e.k.store.render_name(c) == "unt"
+        || e.k.store.render_name(c) == "rel.Unit"
     {
         return true;
     }
@@ -579,7 +580,7 @@ fn sample_value(
         };
         return Some(Value::Str(s));
     }
-    if name == "unt" {
+    if name == "unt" || name == "rel.Unit" {
         return Some(Value::Unit);
     }
     if c == e.n.list && args.len() == 1 {

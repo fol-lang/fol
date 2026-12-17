@@ -65,8 +65,7 @@ const MAX_ROWS: usize = 4000;
 const MAX_SPLITS: usize = 4;
 const MAX_CUTS: usize = 64;
 
-fn gcd(a: i128, b: i128) -> i128 {
-    let (mut a, mut b) = (a.abs(), b.abs());
+fn gcd_u128(mut a: u128, mut b: u128) -> u128 {
     while b != 0 {
         let t = a % b;
         a = b;
@@ -76,16 +75,21 @@ fn gcd(a: i128, b: i128) -> i128 {
 }
 
 fn normalize(r: &mut Row) {
-    let mut g = 0;
+    let mut g = 0u128;
     for &x in r.c.iter().chain(r.m.iter()) {
-        g = gcd(g, x);
-    }
-    g = gcd(g, r.k);
-    if g > 1 {
-        for x in r.c.iter_mut().chain(r.m.iter_mut()) {
-            *x /= g;
+        g = gcd_u128(g, x.unsigned_abs());
+        if g == 1 {
+            return;
         }
-        r.k /= g;
+    }
+    g = gcd_u128(g, r.k.unsigned_abs());
+    if let Ok(g) = i128::try_from(g) {
+        if g > 1 {
+            for x in r.c.iter_mut().chain(r.m.iter_mut()) {
+                *x /= g;
+            }
+            r.k /= g;
+        }
     }
 }
 
@@ -94,7 +98,7 @@ fn at(v: &[i128], i: usize) -> i128 {
 }
 
 fn combine(p: &Row, n: &Row, j: usize) -> Option<Row> {
-    let a = -n.c[j];
+    let a = n.c[j].checked_neg()?;
     let b = p.c[j];
     let mut c = Vec::with_capacity(p.c.len());
     for (x, y) in p.c.iter().zip(n.c.iter()) {
@@ -118,12 +122,19 @@ fn combine(p: &Row, n: &Row, j: usize) -> Option<Row> {
 /// Replaces `r` by its cut when the gcd of its coefficients does not divide
 /// its constant, recording the cut as a new fact.
 fn tighten(r: Row, nf: usize, cuts: &mut Vec<Cut>) -> Row {
-    let g = r.c.iter().fold(0, |g, &x| gcd(g, x));
+    let g_u =
+        r.c.iter()
+            .fold(0u128, |a, &x| gcd_u128(a, x.unsigned_abs()));
+    let Ok(g) = i128::try_from(g_u) else {
+        return r;
+    };
     if g <= 1 || r.k.rem_euclid(g) == 0 || cuts.len() >= MAX_CUTS {
         return r;
     }
+    let Some(k) = r.k.div_euclid(g).checked_add(1) else {
+        return r;
+    };
     let c: Vec<i128> = r.c.iter().map(|&x| x / g).collect();
-    let k = r.k.div_euclid(g) + 1;
     let idx = nf + cuts.len();
     let mut m = vec![0; idx + 1];
     m[idx] = 1;
@@ -180,10 +191,15 @@ fn cut_order(m: &[i128], nf: usize, t: usize) -> Vec<i128> {
 }
 
 /// The sides of the cut `c.x + k <= 0`.
-fn cut_sides(cut: &Cut) -> Sides {
+fn cut_sides(cut: &Cut) -> Option<Sides> {
     let pos = cut.c.iter().map(|&x| x.max(0)).collect();
-    let neg = cut.c.iter().map(|&x| (-x).max(0)).collect();
-    (pos, cut.k.max(0), neg, (-cut.k).max(0))
+    let neg = cut
+        .c
+        .iter()
+        .map(|&x| x.checked_neg().map(|n| n.max(0)))
+        .collect::<Option<Vec<_>>>()?;
+    let neg_k = cut.k.checked_neg()?.max(0);
+    Some((pos, cut.k.max(0), neg, neg_k))
 }
 
 /// `m` applied to `facts`, as `lin::suml` and `lin::sumr` build it.
@@ -218,7 +234,7 @@ fn cert_holds(sides: &[Linear], natoms: usize, cert: &Cert) -> Option<()> {
         .collect();
     for cut in &cert.cuts {
         let (a, ak, b, bk) = comb(&facts, &cut.m, natoms)?;
-        let d = cut_sides(cut);
+        let d = cut_sides(cut)?;
         for j in 0..natoms {
             let lhs = b[j].checked_add(cut.g.checked_mul(at(&d.0, j))?)?;
             let rhs = a[j].checked_add(cut.g.checked_mul(at(&d.2, j))?)?;
@@ -248,13 +264,18 @@ fn fourier_motzkin(sides: &[Linear], natoms: usize, fuel: &mut u64, cut: bool) -
         let (l, r) = (&sides[2 * i], &sides[2 * i + 1]);
         let mut c = vec![0i128; natoms];
         for (j, slot) in c.iter_mut().enumerate() {
-            *slot = l.coeffs.get(j).copied().unwrap_or(0) - r.coeffs.get(j).copied().unwrap_or(0);
+            *slot = l
+                .coeffs
+                .get(j)
+                .copied()
+                .unwrap_or(0)
+                .checked_sub(r.coeffs.get(j).copied().unwrap_or(0))?;
         }
         let mut m = vec![0i128; nf];
         m[i] = 1;
         let row = Row {
             c,
-            k: l.constant - r.constant,
+            k: l.constant.checked_sub(r.constant)?,
             m,
         };
         rows.push(if cut {
@@ -334,9 +355,14 @@ fn find_counterexample(sides: &[Linear], natoms: usize) -> Option<Vec<i128>> {
         let (l, r) = (&sides[2 * i], &sides[2 * i + 1]);
         let mut c = vec![0i128; natoms];
         for (j, slot) in c.iter_mut().enumerate() {
-            *slot = l.coeffs.get(j).copied().unwrap_or(0) - r.coeffs.get(j).copied().unwrap_or(0);
+            *slot = l
+                .coeffs
+                .get(j)
+                .copied()
+                .unwrap_or(0)
+                .checked_sub(r.coeffs.get(j).copied().unwrap_or(0))?;
         }
-        orig.push((c, l.constant - r.constant));
+        orig.push((c, l.constant.checked_sub(r.constant)?));
     }
     for j in 0..natoms {
         let mut c = vec![0i128; natoms];
@@ -386,22 +412,26 @@ fn find_counterexample(sides: &[Linear], natoms: usize) -> Option<Vec<i128>> {
         let neg: Vec<&(Vec<i128>, i128)> = rows.iter().filter(|r| r.0[j] < 0).collect();
         for p in &pos {
             for n in &neg {
-                let a = -n.0[j];
+                let a = n.0[j].checked_neg()?;
                 let b = p.0[j];
                 let mut c = Vec::with_capacity(natoms);
                 for k in 0..natoms {
                     c.push(p.0[k].checked_mul(a)?.checked_add(n.0[k].checked_mul(b)?)?);
                 }
                 let kv = p.1.checked_mul(a)?.checked_add(n.1.checked_mul(b)?)?;
-                let mut g = kv.abs();
+                let mut g = kv.unsigned_abs();
                 for &x in &c {
-                    g = gcd(g, x);
+                    g = gcd_u128(g, x.unsigned_abs());
                 }
-                if g > 1 {
-                    for x in &mut c {
-                        *x /= g;
+                if let Ok(g) = i128::try_from(g) {
+                    if g > 1 {
+                        for x in &mut c {
+                            *x /= g;
+                        }
+                        next.push((c, kv / g));
+                    } else {
+                        next.push((c, kv));
                     }
-                    next.push((c, kv / g));
                 } else {
                     next.push((c, kv));
                 }
@@ -427,16 +457,18 @@ fn find_counterexample(sides: &[Linear], natoms: usize) -> Option<Vec<i128>> {
                 }
             }
             if c[j] > 0 {
-                // c[j] * x_j + rest <= 0  ==>  x_j <= floor(-rest / c[j])
-                let bound = (-rest).div_euclid(c[j]);
+                let bound = rest.checked_neg()?.div_euclid(c[j]);
                 hi = Some(match hi {
                     Some(cur) => cur.min(bound),
                     None => bound,
                 });
             } else {
-                // c[j] * x_j + rest <= 0  ==>  (-c[j]) * x_j >= rest  ==>  x_j >= ceil(rest / (-c[j]))
-                let d = -c[j];
-                let bound = if rest <= 0 { 0 } else { (rest + d - 1) / d };
+                let d = c[j].checked_neg()?;
+                let bound = if rest <= 0 {
+                    0
+                } else {
+                    rest.checked_add(d)?.checked_sub(1)? / d
+                };
                 lo = lo.max(bound);
             }
         }
@@ -498,51 +530,71 @@ impl Engine {
         let (f, args) = self.k.store.app_args(t);
         let head = self.k.store.const_name(f);
         if head == Some(self.n.nat_add) && args.len() == 2 {
+            let mark = atoms.len();
             let (a, la) = self.reify(args[0], atoms);
             let (b, lb) = self.reify(args[1], atoms);
-            let c = self.lin_const("Lin.expr.add");
             let n = la.coeffs.len().max(lb.coeffs.len());
             let coeffs = (0..n)
                 .map(|j| {
-                    la.coeffs.get(j).copied().unwrap_or(0) + lb.coeffs.get(j).copied().unwrap_or(0)
+                    la.coeffs
+                        .get(j)
+                        .copied()
+                        .unwrap_or(0)
+                        .checked_add(lb.coeffs.get(j).copied().unwrap_or(0))
                 })
-                .collect();
-            return (
-                self.app(c, &[a, b]),
-                Linear {
-                    coeffs,
-                    constant: la.constant + lb.constant,
-                },
-            );
+                .collect::<Option<Vec<_>>>();
+            let constant = la.constant.checked_add(lb.constant);
+            if let (Some(coeffs), Some(constant)) = (coeffs, constant) {
+                let c = self.lin_const("Lin.expr.add");
+                return (self.app(c, &[a, b]), Linear { coeffs, constant });
+            }
+            atoms.truncate(mark);
         }
         if head == Some(self.n.nat_mul) && args.len() == 2 {
-            let scaled = |l: Linear, k: i128| Linear {
-                coeffs: l.coeffs.iter().map(|x| x.saturating_mul(k)).collect(),
-                constant: l.constant.saturating_mul(k),
+            let try_scaled = |l: &Linear, k: i128| -> Option<Linear> {
+                let coeffs = l
+                    .coeffs
+                    .iter()
+                    .map(|x| x.checked_mul(k))
+                    .collect::<Option<Vec<_>>>()?;
+                let constant = l.constant.checked_mul(k)?;
+                Some(Linear { coeffs, constant })
             };
             if let Some(k) = self.lit_value(args[0]) {
+                let mark = atoms.len();
                 let (b, lb) = self.reify(args[1], atoms);
-                let c = self.lin_const("Lin.expr.mul");
-                let kl = self.big_nat_lit(k);
-                return (self.app(c, &[kl, b]), scaled(lb, k));
+                if let Some(lin) = try_scaled(&lb, k) {
+                    let c = self.lin_const("Lin.expr.mul");
+                    let kl = self.big_nat_lit(k);
+                    return (self.app(c, &[kl, b]), lin);
+                }
+                atoms.truncate(mark);
             }
             if let Some(k) = self.lit_value(args[1]) {
+                let mark = atoms.len();
                 let (a, la) = self.reify(args[0], atoms);
-                let c = self.lin_const("Lin.expr.mulr");
-                let kl = self.big_nat_lit(k);
-                return (self.app(c, &[a, kl]), scaled(la, k));
+                if let Some(lin) = try_scaled(&la, k) {
+                    let c = self.lin_const("Lin.expr.mulr");
+                    let kl = self.big_nat_lit(k);
+                    return (self.app(c, &[a, kl]), lin);
+                }
+                atoms.truncate(mark);
             }
         }
         if head == Some(self.n.nat_succ) && args.len() == 1 {
+            let mark = atoms.len();
             let (a, la) = self.reify(args[0], atoms);
-            let c = self.lin_const("Lin.expr.suc");
-            return (
-                self.app(c, &[a]),
-                Linear {
-                    coeffs: la.coeffs,
-                    constant: la.constant + 1,
-                },
-            );
+            if let Some(constant) = la.constant.checked_add(1) {
+                let c = self.lin_const("Lin.expr.suc");
+                return (
+                    self.app(c, &[a]),
+                    Linear {
+                        coeffs: la.coeffs,
+                        constant,
+                    },
+                );
+            }
+            atoms.truncate(mark);
         }
         let i = match atoms.iter().position(|&a| a == t) {
             Some(i) => i,
@@ -782,7 +834,9 @@ impl Engine {
         for (t, cut) in cert.cuts.iter().enumerate().rev() {
             let ks = self.nat_list(&cut_order(&cut.m, nf, t));
             let g = self.big_nat_lit(cut.g);
-            let c = self.cut_cnstr(cut);
+            let Some(c) = self.cut_cnstr(cut) else {
+                return Ok(None);
+            };
             let s = self.app(step_cut, &[ks, g, c]);
             st = self.app(cons, &[step_ty, s, st]);
         }
@@ -805,8 +859,8 @@ impl Engine {
     }
 
     /// The cut as `lin::cnstr`: `le (add (lit a) (vec p)) (add (lit b) (vec q))`.
-    fn cut_cnstr(&mut self, cut: &Cut) -> ExprId {
-        let (p, a, q, b) = cut_sides(cut);
+    fn cut_cnstr(&mut self, cut: &Cut) -> Option<ExprId> {
+        let (p, a, q, b) = cut_sides(cut)?;
         let lit = self.lin_const("Lin.expr.lit");
         let vec = self.lin_const("Lin.expr.vec");
         let add = self.lin_const("Lin.expr.add");
@@ -820,7 +874,7 @@ impl Engine {
         let lhs = side(self, a, &p);
         let rhs = side(self, b, &q);
         let le = self.lin_const("Lin.cnstr.le");
-        self.app(le, &[lhs, rhs])
+        Some(self.app(le, &[lhs, rhs]))
     }
 
     /// Proves `a <= b` by refuting `b < a`.
@@ -1023,5 +1077,76 @@ impl Engine {
         } else {
             Some(parts.join(", "))
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::session::Session;
+
+    #[test]
+    fn reify_overflow_falls_back_to_opaque_atom_without_desync() {
+        let mut session = Session::new().expect("session");
+        let e = &mut session.engine;
+        let max_nat =
+            e.k.store
+                .mk_nat_lit(Nat::parse_decimal(&i128::MAX.to_string()).unwrap());
+        let two = e.k.store.mk_nat_lit(Nat::from_u64(2));
+        let mul_c = e.cnst(e.n.nat_mul, &[]);
+        let add_c = e.cnst(e.n.nat_add, &[]);
+        let succ_c = e.cnst(e.n.nat_succ, &[]);
+
+        let big_mul = e.app(mul_c, &[two, max_nat]);
+        let mut atoms = Vec::new();
+        let (reified, lin) = e.reify(big_mul, &mut atoms);
+        let (head, _) = e.k.store.app_args(reified);
+        assert_eq!(
+            e.k.store.const_name(head),
+            Some(e.k.store.name("Lin.expr.var"))
+        );
+        assert_eq!(atoms, vec![big_mul]);
+        assert_eq!(lin.constant, 0);
+        assert_eq!(lin.coeffs, vec![1]);
+
+        let big_add = e.app(add_c, &[max_nat, max_nat]);
+        let mut atoms = Vec::new();
+        let (reified, lin) = e.reify(big_add, &mut atoms);
+        let (head, _) = e.k.store.app_args(reified);
+        assert_eq!(
+            e.k.store.const_name(head),
+            Some(e.k.store.name("Lin.expr.var"))
+        );
+        assert_eq!(atoms, vec![big_add]);
+        assert_eq!(lin.constant, 0);
+
+        let big_succ = e.app(succ_c, &[max_nat]);
+        let mut atoms = Vec::new();
+        let (reified, lin) = e.reify(big_succ, &mut atoms);
+        let (head, _) = e.k.store.app_args(reified);
+        assert_eq!(
+            e.k.store.const_name(head),
+            Some(e.k.store.name("Lin.expr.var"))
+        );
+        assert_eq!(atoms, vec![big_succ]);
+        assert_eq!(lin.constant, 0);
+    }
+
+    #[test]
+    fn fourier_motzkin_handles_extreme_i128_coefficients_without_overflow() {
+        let sides = vec![
+            Linear {
+                coeffs: vec![i128::MAX],
+                constant: i128::MAX,
+            },
+            Linear {
+                coeffs: vec![-i128::MAX],
+                constant: -i128::MAX,
+            },
+        ];
+        let mut fuel = 1000;
+        assert!(fourier_motzkin(&sides, 1, &mut fuel, false).is_none());
+        assert!(fourier_motzkin(&sides, 1, &mut fuel, true).is_none());
+        assert!(find_counterexample(&sides, 1).is_none());
     }
 }

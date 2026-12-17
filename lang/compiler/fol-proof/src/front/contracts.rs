@@ -264,9 +264,6 @@ fn check_standalone_loop_inv(
         let t = e.cnst(e.n.true_, &[]);
         e.k.store.mk_lambda_fvars(&[x], t)
     };
-    let Some(lp) = rfn.loops.iter().find(|l| l.ordinal == ord).cloned() else {
-        return;
-    };
     let Some(measure) = r
         .opts
         .measures
@@ -274,6 +271,22 @@ fn check_standalone_loop_inv(
         .and_then(|m| m.get(&ord))
         .cloned()
     else {
+        out.diagnostics.push(locate(
+            input,
+            &first.file,
+            ProofError {
+                decl: format!("{routine}::loop{ord}::inv"),
+                span: first.span,
+                kind: ProofErrorKind::NotReflectable {
+                    construct: format!("loop {ord}"),
+                    message: "a `loop[inv = ...]` requires a `[dec = m]` termination measure"
+                        .to_string(),
+                },
+            },
+        ));
+        return;
+    };
+    let Some(lp) = rfn.loops.iter().find(|l| l.ordinal == ord).cloned() else {
         return;
     };
     let inv_path = format!("{}::inv", lp.fol_name);
@@ -449,9 +462,6 @@ fn check_one_contract(
     let mut loop_lemmas: Vec<NameId> = Vec::new();
     if let Some(by_ord) = loop_invs.get(&c.routine) {
         for (ord, inv_terms) in by_ord {
-            let Some(lp) = rfn.loops.iter().find(|l| l.ordinal == *ord).cloned() else {
-                continue;
-            };
             let Some(measure) = r
                 .opts
                 .measures
@@ -459,6 +469,30 @@ fn check_one_contract(
                 .and_then(|m| m.get(ord))
                 .cloned()
             else {
+                let lspan = input
+                    .loop_invariants
+                    .iter()
+                    .find(|li| li.routine == c.routine)
+                    .map(|li| li.span)
+                    .unwrap_or(c.span);
+                out.diagnostics.push(locate(
+                    input,
+                    &c.file,
+                    ProofError {
+                        decl: format!("{}::loop{ord}::inv", c.routine),
+                        span: lspan,
+                        kind: ProofErrorKind::NotReflectable {
+                            construct: format!("loop {ord}"),
+                            message:
+                                "a `loop[inv = ...]` requires a `[dec = m]` termination measure"
+                                    .to_string(),
+                        },
+                    },
+                ));
+                out.verdicts.push(verdict);
+                return;
+            };
+            let Some(lp) = rfn.loops.iter().find(|l| l.ordinal == *ord).cloned() else {
                 continue;
             };
             match prove_loop_invariant(
