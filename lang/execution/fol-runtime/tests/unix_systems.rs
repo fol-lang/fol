@@ -467,12 +467,12 @@ fn m6_m7_process_job_control_sockopt_and_sysinfo() {
         FolStr::new("/bin/sh"),
         FolVec::from_items(vec![
             FolStr::new("-c"),
-            FolStr::new("pwd; echo $CUSTOM_VAR"),
+            FolStr::new("pwd; echo $CUSTOM_VAR; echo HOME=${HOME:-UNSET}"),
         ]),
         FolStr::new(dir.to_string_lossy().into_owned()),
         FolVec::from_items(vec![FolStr::new("CUSTOM_VAR=ok42")]),
         FolVec::from_items(vec![-1, pw, -1]),
-        1,
+        4,
     );
     assert!(child > 0);
     assert_eq!(fd_close(pw), 0);
@@ -481,6 +481,10 @@ fn m6_m7_process_job_control_sockopt_and_sysinfo() {
     let out_bytes = fd_read(pr, 4096);
     let out = String::from_utf8_lossy(out_bytes.as_slice()).into_owned();
     assert!(out.contains("ok42"));
+    assert!(
+        out.contains("HOME=UNSET"),
+        "expected cleared env, got {out:?}"
+    );
     assert_eq!(fd_close(pr), 0);
 
     // New process group killed by -pgid -> child_wait_info reports [2, 15].
@@ -490,7 +494,7 @@ fn m6_m7_process_job_control_sockopt_and_sysinfo() {
         FolStr::new(""),
         FolVec::from_items(Vec::new()),
         FolVec::from_items(vec![-1, -1, -1]),
-        2,
+        1,
     );
     assert!(sleeper > 0);
     let pid = child_pid(sleeper);
@@ -505,7 +509,17 @@ fn m6_m7_process_job_control_sockopt_and_sysinfo() {
     assert!(listener >= 100);
     assert_eq!(sock_set_opt(listener, 1, 1), 0);
     assert!(sock_get_opt(listener, 1) != 0);
-    assert_eq!(sock_get_opt(listener, 7), 0);
+    assert_eq!(sock_set_opt(listener, 4, 1), 0);
+    assert!(sock_get_opt(listener, 4) != 0);
+    assert_eq!(sock_set_opt(listener, 5, 32768), 0);
+    assert!(sock_get_opt(listener, 5) > 0);
+    assert_eq!(sock_set_opt(listener, 6, 32768), 0);
+    assert!(sock_get_opt(listener, 6) > 0);
+    assert_eq!(sock_set_opt(listener, 7, 250), 0);
+    assert!(sock_get_opt(listener, 7) >= 200);
+    assert_eq!(sock_set_opt(listener, 8, 250), 0);
+    assert!(sock_get_opt(listener, 8) >= 200);
+    assert_eq!(sock_get_opt(listener, 11), 0);
     assert_eq!(tcp_close(listener), 0);
 
     let uname = sys_uname();

@@ -553,69 +553,74 @@ mod exported_handle_tests {
     }
 }
 
-/// Closures a provider keeps, owned by the handle that keeps them.
-///
-/// A kept callback outlives the call that installed it, so it cannot live on
-/// that call's stack. It is boxed under the keeper's address, and the box's
-/// own address is what the provider is handed as the context: stable for as
-/// long as the entry exists, which is until the keeper is released.
-///
-/// Thread-local on purpose. The trampoline reads the closure through the
-/// context, so this table is consulted only to release; per-thread means a
-/// handle released on another thread leaks its closures rather than freeing
-/// them under a callback still running here.
+/// Process-wide registry of closures and tables retained under a keeper address.
 mod kept_callbacks {
-    use std::cell::RefCell;
-    use std::collections::HashMap;
+    use std::any::Any;
+    use std::collections::BTreeMap;
+    use std::sync::{Mutex, OnceLock};
 
-    thread_local! {
-        static KEPT: RefCell<HashMap<(usize, usize), Box<dyn std::any::Any>>> =
-            RefCell::new(HashMap::new());
-        static ALIASES: RefCell<HashMap<usize, Vec<usize>>> = RefCell::new(HashMap::new());
+    struct KeptEntry(Box<dyn Any>);
+
+    unsafe impl Send for KeptEntry {}
+
+    #[derive(Default)]
+    struct Registry {
+        kept: BTreeMap<(usize, usize), KeptEntry>,
+        aliases: BTreeMap<usize, Vec<usize>>,
     }
 
-    pub(super) fn keep(keeper: usize, site: usize, closure: Box<dyn std::any::Any>) {
-        KEPT.with(|kept| kept.borrow_mut().insert((keeper, site), closure));
+    fn registry() -> &'static Mutex<Registry> {
+        static REGISTRY: OnceLock<Mutex<Registry>> = OnceLock::new();
+        REGISTRY.get_or_init(|| Mutex::new(Registry::default()))
+    }
+
+    pub(super) fn keep(keeper: usize, site: usize, closure: Box<dyn Any>) {
+        let replaced = registry()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .kept
+            .insert((keeper, site), KeptEntry(closure));
+        drop(replaced);
     }
 
     pub(super) fn bind_alias(keeper: usize, context_key: usize) {
-        ALIASES.with(|aliases| {
-            aliases
-                .borrow_mut()
-                .entry(keeper)
-                .or_default()
-                .push(context_key);
-        });
+        registry()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .aliases
+            .entry(keeper)
+            .or_default()
+            .push(context_key);
     }
 
     pub(super) fn find<F: Clone + 'static>(keeper: usize, site: usize) -> Option<F> {
-        KEPT.with(|kept| {
-            kept.borrow()
-                .get(&(keeper, site))
-                .and_then(|closure| closure.downcast_ref::<F>())
-                .cloned()
-        })
+        registry()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .kept
+            .get(&(keeper, site))
+            .and_then(|entry| entry.0.downcast_ref::<F>())
+            .cloned()
     }
 
     pub(super) fn release(keeper: usize) {
-        let mut keys = vec![keeper];
-        ALIASES.with(|aliases| {
-            if let Some(extra) = aliases.borrow_mut().remove(&keeper) {
+        let dropped: Vec<KeptEntry> = {
+            let mut state = registry().lock().unwrap_or_else(|e| e.into_inner());
+            let mut keys = vec![keeper];
+            if let Some(extra) = state.aliases.remove(&keeper) {
                 keys.extend(extra);
             }
-        });
-        let dropped: Vec<_> = KEPT.with(|kept| {
-            let mut kept = kept.borrow_mut();
-            let sites: Vec<_> = kept
+            let sites: Vec<_> = state
+                .kept
                 .keys()
                 .filter(|(k, _)| keys.contains(k))
                 .copied()
                 .collect();
             sites
                 .into_iter()
-                .filter_map(|key| kept.remove(&key))
+                .filter_map(|key| state.kept.remove(&key))
                 .collect()
-        });
+        };
         drop(dropped);
     }
 }
@@ -754,5 +759,50 @@ pub unsafe fn callback_text_list(
         items.push(unsafe { callback_text(element, symbol) });
         // SAFETY: still within the array, since the terminator was not seen.
         cursor = unsafe { cursor.add(1) };
+    }
+}
+
+#[cfg(test)]
+mod kept_callback_tests {
+    use super::*;
+    use std::sync::{
+        atomic::{AtomicUsize, Ordering},
+        Arc,
+    };
+
+    #[derive(Clone)]
+    struct DropCounter(Arc<AtomicUsize>);
+
+    impl Drop for DropCounter {
+        fn drop(&mut self) {
+            self.0.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    #[test]
+    fn kept_callbacks_release_cleanly_from_another_thread() {
+        let drops = Arc::new(AtomicUsize::new(0));
+        let keeper_token = callback_alloc_context();
+        let handle_addr = core::ptr::without_provenance_mut::<core::ffi::c_void>(0xABCD_1234);
+        callback_bind_alias(handle_addr, keeper_token);
+        callback_keep_at(keeper_token, 42, DropCounter(Arc::clone(&drops)));
+
+        let table_drops = Box::into_raw(Box::new(Arc::clone(&drops))) as *mut core::ffi::c_void;
+        unsafe fn drop_table(ptr: *mut core::ffi::c_void) {
+            let counter = unsafe { Box::from_raw(ptr as *mut Arc<AtomicUsize>) };
+            counter.fetch_add(10, Ordering::SeqCst);
+        }
+        callback_keep_table(keeper_token, table_drops, drop_table);
+
+        assert!(callback_kept_at::<DropCounter>(keeper_token, 42).is_some());
+        let addr_raw = handle_addr as usize;
+        std::thread::spawn(move || {
+            callback_release_kept(addr_raw as *mut core::ffi::c_void);
+        })
+        .join()
+        .unwrap();
+
+        assert!(callback_kept_at::<DropCounter>(keeper_token, 42).is_none());
+        assert_eq!(drops.load(Ordering::SeqCst), 12);
     }
 }

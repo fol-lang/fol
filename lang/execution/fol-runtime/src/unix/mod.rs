@@ -7,13 +7,53 @@ pub(crate) mod shm;
 pub(crate) mod socket;
 pub(crate) mod sys;
 
-use std::ffi::CString;
+use std::ffi::{c_ulong, CString};
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::OnceLock;
 
 use crate::std::{clear_os_error, note_os_error};
 use crate::value::FolInt;
+
+pub(crate) const MAX_IO_CHUNK: usize = 16 * 1024 * 1024;
+
+pub(crate) fn alloc_io_buffer(len: usize) -> io::Result<Vec<u8>> {
+    let mut buf = Vec::new();
+    buf.try_reserve_exact(len)
+        .map_err(|_| io::Error::new(io::ErrorKind::OutOfMemory, "unable to allocate I/O buffer"))?;
+    buf.resize(len, 0);
+    Ok(buf)
+}
+
+#[cfg(target_env = "musl")]
+extern "C" {
+    fn ioctl(fd: i32, request: i32, ...) -> i32;
+}
+
+#[cfg(not(target_env = "musl"))]
+extern "C" {
+    fn ioctl(fd: i32, request: c_ulong, ...) -> i32;
+}
+
+#[cfg(target_env = "musl")]
+pub(crate) unsafe fn ioctl_ptr<T>(fd: i32, req: u32, ptr: *mut T) -> i32 {
+    ioctl(fd, req as i32, ptr)
+}
+
+#[cfg(not(target_env = "musl"))]
+pub(crate) unsafe fn ioctl_ptr<T>(fd: i32, req: u32, ptr: *mut T) -> i32 {
+    ioctl(fd, req as c_ulong, ptr)
+}
+
+#[cfg(target_env = "musl")]
+pub(crate) unsafe fn ioctl_int(fd: i32, req: u32, val: i32) -> i32 {
+    ioctl(fd, req as i32, val)
+}
+
+#[cfg(not(target_env = "musl"))]
+pub(crate) unsafe fn ioctl_int(fd: i32, req: u32, val: i32) -> i32 {
+    ioctl(fd, req as c_ulong, val)
+}
 
 pub(crate) fn cstring(text: &str) -> io::Result<CString> {
     CString::new(text)
@@ -57,16 +97,19 @@ pub(crate) fn report_i64(result: io::Result<FolInt>) -> FolInt {
 
 const MAX_SIGNAL: usize = 64;
 const SA_RESTART: usize = 0x1000_0000;
+const SIGSET_WORDS: usize = 128 / std::mem::size_of::<c_ulong>();
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub(crate) struct SigSet {
-    pub(crate) val: [u64; 16],
+    pub(crate) val: [c_ulong; SIGSET_WORDS],
 }
 
 impl SigSet {
     pub(crate) fn empty() -> Self {
-        Self { val: [0; 16] }
+        Self {
+            val: [0; SIGSET_WORDS],
+        }
     }
 
     pub(crate) fn add(&mut self, signum: i32) -> io::Result<()> {
@@ -76,9 +119,10 @@ impl SigSet {
                 "invalid signal number",
             ));
         }
-        let idx = (signum as usize - 1) / 64;
-        let bit = (signum as usize - 1) % 64;
-        self.val[idx] |= 1u64 << bit;
+        let word_bits = std::mem::size_of::<c_ulong>() * 8;
+        let idx = (signum as usize - 1) / word_bits;
+        let bit = (signum as usize - 1) % word_bits;
+        self.val[idx] |= (1 as c_ulong) << bit;
         Ok(())
     }
 }
@@ -88,7 +132,6 @@ struct SigAction {
     sa_handler: usize,
     sa_mask: SigSet,
     sa_flags: i32,
-    _pad: i32,
     sa_restorer: usize,
 }
 
@@ -97,7 +140,6 @@ fn make_sigaction(handler: usize, flags: i32) -> SigAction {
         sa_handler: handler,
         sa_mask: SigSet::empty(),
         sa_flags: flags,
-        _pad: 0,
         sa_restorer: 0,
     }
 }
@@ -160,3 +202,56 @@ pub use pty::*;
 pub use shm::*;
 pub use socket::*;
 pub use sys::*;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::std::os_error_kind;
+
+    #[test]
+    fn cstring_rejects_interior_nul_and_accepts_plain_text() {
+        assert!(cstring("hello").is_ok());
+        assert!(cstring("bad\0text").is_err());
+    }
+
+    #[test]
+    fn sigset_add_validates_bounds_and_sets_expected_bit() {
+        let mut set = SigSet::empty();
+        assert!(set.add(0).is_err());
+        assert!(set.add(-1).is_err());
+        assert!(set.add(1025).is_err());
+        assert!(set.add(10).is_ok());
+        assert_eq!(set.val[0] & (1 << 9), 1 << 9);
+        assert_eq!(std::mem::size_of::<SigSet>(), 128);
+    }
+
+    #[test]
+    fn signal_trap_rejects_out_of_range_signals() {
+        assert_eq!(signal_trap(0), -1);
+        assert_eq!(os_error_kind(), 13);
+        assert_eq!(signal_trap(999), -1);
+        assert_eq!(os_error_kind(), 13);
+    }
+
+    #[test]
+    fn eintr_retry_returns_success_after_interrupts() {
+        let mut attempts = 0;
+        let res = eintr_retry(|| {
+            attempts += 1;
+            if attempts < 3 {
+                #[cfg(target_os = "linux")]
+                unsafe {
+                    extern "C" {
+                        fn __errno_location() -> *mut i32;
+                    }
+                    *__errno_location() = 4; // EINTR
+                }
+                -1
+            } else {
+                42
+            }
+        });
+        assert_eq!(res.unwrap(), 42);
+        assert_eq!(attempts, 3);
+    }
+}

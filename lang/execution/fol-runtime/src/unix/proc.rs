@@ -10,9 +10,9 @@ use crate::unix::fd::fd_table;
 use crate::unix::{cstring, report_i64};
 use crate::value::{FolBool, FolInt};
 
-const SPAWN_CLEAR_ENV: FolInt = 1;
-const SPAWN_NEW_PGROUP: FolInt = 2;
-const SPAWN_NEW_SESSION: FolInt = 4;
+const SPAWN_NEW_PGROUP: FolInt = 1;
+const SPAWN_NEW_SESSION: FolInt = 2;
+const SPAWN_CLEAR_ENV: FolInt = 4;
 
 const PR_SET_PDEATHSIG: i32 = 1;
 const PR_SET_NAME: i32 = 15;
@@ -203,17 +203,19 @@ pub fn child_wait_info(handle: FolInt, block: FolBool) -> FolVec<FolInt> {
 
 pub fn process_set_name(name: FolStr) -> FolInt {
     report_i64((|| {
-        let mut buf = [0u8; 16];
-        let bytes = name.as_str().as_bytes();
-        let copy_len = bytes.len().min(15);
-        if bytes[..copy_len].contains(&0) {
+        let text = name.as_str();
+        let mut end = text.len().min(15);
+        while end > 0 && !text.is_char_boundary(end) {
+            end -= 1;
+        }
+        let prefix = &text[..end];
+        if prefix.as_bytes().contains(&0) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "process name contains NUL",
             ));
         }
-        buf[..copy_len].copy_from_slice(&bytes[..copy_len]);
-        let cname = cstring(std::str::from_utf8(&buf[..copy_len]).unwrap_or(""))?;
+        let cname = cstring(prefix)?;
         if unsafe { prctl(PR_SET_NAME, cname.as_ptr() as usize, 0, 0, 0) } < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -230,4 +232,62 @@ pub fn process_set_pdeathsig(signum: FolInt) -> FolInt {
         }
         Ok(0)
     })())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::std::{os_error_kind, pipe_open};
+    use crate::unix::{fd_close, fd_read};
+
+    #[test]
+    fn process_set_name_preserves_utf8_prefix_at_15_byte_limit() {
+        const PR_GET_NAME: i32 = 16;
+        let mut prev_buf = [0u8; 16];
+        assert_eq!(
+            unsafe { prctl(PR_GET_NAME, prev_buf.as_mut_ptr() as usize, 0, 0, 0) },
+            0
+        );
+        let prev_len = prev_buf.iter().position(|&b| b == 0).unwrap_or(16);
+        let prev_name = String::from_utf8_lossy(&prev_buf[..prev_len]).into_owned();
+
+        assert_eq!(process_set_name(FolStr::new("aaaaaaaaaaaaaaé")), 0);
+        let mut cur_buf = [0u8; 16];
+        assert_eq!(
+            unsafe { prctl(PR_GET_NAME, cur_buf.as_mut_ptr() as usize, 0, 0, 0) },
+            0
+        );
+        let cur_len = cur_buf.iter().position(|&b| b == 0).unwrap_or(16);
+        assert_eq!(&cur_buf[..cur_len], b"aaaaaaaaaaaaaa");
+
+        assert_eq!(process_set_name(FolStr::new(prev_name)), 0);
+    }
+
+    #[test]
+    fn spawn_ex_clear_env_and_pgroup_match_std_os_flags() {
+        let pipe = pipe_open();
+        let (pr, pw) = (pipe.as_slice()[0], pipe.as_slice()[1]);
+        let child = child_spawn_ex(
+            FolStr::new("/bin/sh"),
+            FolVec::from_items(vec![
+                FolStr::new("-c"),
+                FolStr::new("echo HOME=${HOME:-CLEARED}; echo ONLY=$ONLY_THIS"),
+            ]),
+            FolStr::new(""),
+            FolVec::from_items(vec![FolStr::new("ONLY_THIS=yes")]),
+            FolVec::from_items(vec![-1, pw, -1]),
+            SPAWN_CLEAR_ENV,
+        );
+        assert!(child > 0);
+        assert_eq!(fd_close(pw), 0);
+        let info = child_wait_info(child, true);
+        assert_eq!(info.as_slice(), &[1, 0]);
+        let out = String::from_utf8_lossy(fd_read(pr, 256).as_slice()).into_owned();
+        assert!(out.contains("HOME=CLEARED"), "output: {out:?}");
+        assert!(out.contains("ONLY=yes"), "output: {out:?}");
+        assert_eq!(fd_close(pr), 0);
+
+        assert_eq!(process_getpgid(-1), -1);
+        assert_eq!(os_error_kind(), 13);
+    }
 }

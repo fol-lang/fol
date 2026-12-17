@@ -183,6 +183,8 @@ con[exp] OPT_SNDBUF: int = 6;
 con[exp] OPT_RCVTIMEO_MS: int = 7;
 con[exp] OPT_SNDTIMEO_MS: int = 8;
 con[exp] OPT_PASSCRED: int = 9;
+con[exp] OPT_IPV6_V6ONLY: int = 10;
+con[exp] OPT_ERROR: int = 11;
 
 con[exp] RLIMIT_NOFILE: int = 1;
 con[exp] RLIMIT_AS: int = 2;

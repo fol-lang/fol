@@ -59,7 +59,29 @@ impl<K: Ord, V> FolLength for FolMap<K, V> {
 
 #[inline]
 pub fn pow(base: FolInt, exponent: FolInt) -> FolInt {
-    base.pow(exponent as u32)
+    if exponent < 0 {
+        panic!("fol runtime fault: negative integer exponent: {exponent}");
+    }
+    if exponent == 0 {
+        return 1;
+    }
+    if let Ok(exp) = u32::try_from(exponent) {
+        return base
+            .checked_pow(exp)
+            .unwrap_or_else(|| panic!("fol runtime fault: integer exponentiation overflowed"));
+    }
+    match base {
+        0 => 0,
+        1 => 1,
+        -1 => {
+            if exponent & 1 == 0 {
+                1
+            } else {
+                -1
+            }
+        }
+        _ => panic!("fol runtime fault: integer exponentiation overflowed"),
+    }
 }
 
 #[inline]
@@ -506,5 +528,27 @@ mod tests {
     #[should_panic(expected = "fol runtime fault: shift out of range")]
     fn ushr_faults_at_bit_width() {
         super::ushr(1, 64);
+    }
+
+    #[test]
+    fn pow_handles_valid_and_unit_bases_across_large_exponents() {
+        assert_eq!(super::pow(2, 10), 1024);
+        assert_eq!(super::pow(0, 0), 1);
+        assert_eq!(super::pow(0, 1i64 << 33), 0);
+        assert_eq!(super::pow(1, 1i64 << 33), 1);
+        assert_eq!(super::pow(-1, 1i64 << 33), 1);
+        assert_eq!(super::pow(-1, (1i64 << 33) + 1), -1);
+    }
+
+    #[test]
+    #[should_panic(expected = "fol runtime fault: negative integer exponent")]
+    fn pow_faults_on_negative_exponent() {
+        super::pow(2, -1);
+    }
+
+    #[test]
+    #[should_panic(expected = "fol runtime fault: integer exponentiation overflowed")]
+    fn pow_faults_on_large_exponent_overflow() {
+        super::pow(2, 1i64 << 33);
     }
 }

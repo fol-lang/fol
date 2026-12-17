@@ -1,4 +1,4 @@
-use std::ffi::{c_char, CStr};
+use std::ffi::{c_char, c_long, c_ulong, CStr};
 use std::io;
 use std::mem::zeroed;
 
@@ -12,7 +12,7 @@ const RLIMIT_CORE: i32 = 4;
 const RLIMIT_NPROC: i32 = 6;
 const RLIMIT_NOFILE: i32 = 7;
 const RLIMIT_AS: i32 = 9;
-const RLIM_INFINITY: u64 = u64::MAX;
+const RLIM_INFINITY: c_ulong = c_ulong::MAX;
 
 const RUSAGE_SELF: i32 = 0;
 const RUSAGE_CHILDREN: i32 = -1;
@@ -35,36 +35,36 @@ struct UtsName {
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct RLimit {
-    rlim_cur: u64,
-    rlim_max: u64,
+    rlim_cur: c_ulong,
+    rlim_max: c_ulong,
 }
 
 #[repr(C)]
 #[derive(Clone, Copy)]
 struct Timeval {
-    tv_sec: i64,
-    tv_usec: i64,
+    tv_sec: c_long,
+    tv_usec: c_long,
 }
 
 #[repr(C)]
 struct RUsage {
     ru_utime: Timeval,
     ru_stime: Timeval,
-    ru_maxrss: i64,
-    ru_ixrss: i64,
-    ru_idrss: i64,
-    ru_isrss: i64,
-    ru_minflt: i64,
-    ru_majflt: i64,
-    ru_nswap: i64,
-    ru_inblock: i64,
-    ru_oublock: i64,
-    ru_msgsnd: i64,
-    ru_msgrcv: i64,
-    ru_nsignals: i64,
-    ru_nvcsw: i64,
-    ru_nivcsw: i64,
-    _musl_reserved: [i64; 16],
+    ru_maxrss: c_long,
+    ru_ixrss: c_long,
+    ru_idrss: c_long,
+    ru_isrss: c_long,
+    ru_minflt: c_long,
+    ru_majflt: c_long,
+    ru_nswap: c_long,
+    ru_inblock: c_long,
+    ru_oublock: c_long,
+    ru_msgsnd: c_long,
+    ru_msgrcv: c_long,
+    ru_nsignals: c_long,
+    ru_nvcsw: c_long,
+    ru_nivcsw: c_long,
+    _musl_reserved: [c_long; 16],
 }
 
 extern "C" {
@@ -73,7 +73,9 @@ extern "C" {
     fn getrlimit(resource: i32, rlim: *mut RLimit) -> i32;
     fn setrlimit(resource: i32, rlim: *const RLimit) -> i32;
     fn getrusage(who: i32, usage: *mut RUsage) -> i32;
-    fn sysconf(name: i32) -> i64;
+    fn sysconf(name: i32) -> c_long;
+    #[cfg(target_os = "linux")]
+    fn __errno_location() -> *mut i32;
 }
 
 fn cbuf_to_string(buf: &[c_char]) -> String {
@@ -123,19 +125,21 @@ fn map_rlimit_resource(resource: FolInt) -> io::Result<i32> {
     }
 }
 
-fn from_rlim(val: u64) -> FolInt {
+fn from_rlim(val: c_ulong) -> FolInt {
     if val == RLIM_INFINITY {
         -1
     } else {
-        val.min(i64::MAX as u64) as FolInt
+        #[allow(clippy::unnecessary_cast)]
+        let wide = val as u64;
+        wide.min(i64::MAX as u64) as FolInt
     }
 }
 
-fn to_rlim(val: FolInt) -> io::Result<u64> {
+fn to_rlim(val: FolInt) -> io::Result<c_ulong> {
     if val == -1 {
         Ok(RLIM_INFINITY)
     } else {
-        u64::try_from(val)
+        c_ulong::try_from(val)
             .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid rlimit value"))
     }
 }
@@ -190,22 +194,18 @@ pub fn sys_getrusage(children: FolBool) -> FolVec<FolInt> {
         return FolVec::from_items(Vec::new());
     }
     clear_os_error();
-    let user_us = usage
-        .ru_utime
-        .tv_sec
+    let user_us = (usage.ru_utime.tv_sec as i64)
         .saturating_mul(1_000_000)
-        .saturating_add(usage.ru_utime.tv_usec);
-    let sys_us = usage
-        .ru_stime
-        .tv_sec
+        .saturating_add(usage.ru_utime.tv_usec as i64);
+    let sys_us = (usage.ru_stime.tv_sec as i64)
         .saturating_mul(1_000_000)
-        .saturating_add(usage.ru_stime.tv_usec);
+        .saturating_add(usage.ru_stime.tv_usec as i64);
     FolVec::from_items(vec![
         user_us,
         sys_us,
-        usage.ru_maxrss,
-        usage.ru_minflt,
-        usage.ru_majflt,
+        usage.ru_maxrss as FolInt,
+        usage.ru_minflt as FolInt,
+        usage.ru_majflt as FolInt,
     ])
 }
 
@@ -223,9 +223,17 @@ pub fn sys_conf(name: FolInt) -> FolInt {
                 ))
             }
         };
+        #[cfg(target_os = "linux")]
+        unsafe {
+            *__errno_location() = 0;
+        }
         let val = unsafe { sysconf(key) };
         if val < 0 {
-            return Err(io::Error::last_os_error());
+            let err = io::Error::last_os_error();
+            if err.raw_os_error().unwrap_or(0) != 0 {
+                return Err(err);
+            }
+            return Ok(-1);
         }
         Ok(val as FolInt)
     })())
@@ -233,12 +241,35 @@ pub fn sys_conf(name: FolInt) -> FolInt {
 
 #[cfg(test)]
 mod tests {
-    use super::{RUsage, UtsName};
+    use super::*;
+    use crate::std::os_error_kind;
     use std::mem::size_of;
 
     #[test]
     fn sys_abi_struct_sizes_match_linux_abi() {
         assert_eq!(size_of::<UtsName>(), 390);
         assert_eq!(size_of::<RUsage>(), 272);
+    }
+
+    #[test]
+    fn sys_queries_and_sys_conf_clear_stale_errno() {
+        let info = sys_uname();
+        assert_eq!(info.as_slice().len(), 5);
+        assert_eq!(info.as_slice()[0].as_str(), "Linux");
+        assert!(!sys_hostname().as_str().is_empty());
+        assert_eq!(sys_getrlimit(1).as_slice().len(), 2);
+        assert_eq!(sys_getrusage(false).as_slice().len(), 5);
+
+        // Seed thread-local errno with EINVAL before calling sys_conf.
+        #[cfg(target_os = "linux")]
+        unsafe {
+            *__errno_location() = 22; // EINVAL
+        }
+        let pagesize = sys_conf(1);
+        assert!(pagesize >= 4096);
+        assert_eq!(os_error_kind(), 0);
+
+        assert_eq!(sys_conf(99), -1);
+        assert_eq!(os_error_kind(), 13);
     }
 }

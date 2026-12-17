@@ -178,13 +178,19 @@ pub fn pop_vec<T>(values: &mut FolVec<T>) -> FolOption<T> {
 /// `len`, correctly, for reads and replacements.
 pub fn insert_vec<T>(values: &mut FolVec<T>, index: FolInt, value: T) -> Result<(), RuntimeError> {
     let len = values.len();
-    if index < 0 || index as usize > len {
+    let Ok(idx) = usize::try_from(index) else {
+        return Err(RuntimeError::new(
+            RuntimeErrorKind::InvalidInput,
+            format!("insert index out of bounds: the len is {len} but the index is {index}"),
+        ));
+    };
+    if idx > len {
         return Err(RuntimeError::new(
             RuntimeErrorKind::InvalidInput,
             format!("insert index out of bounds: the len is {len} but the index is {index}"),
         ));
     }
-    values.insert_at(index as usize, value);
+    values.insert_at(idx, value);
     Ok(())
 }
 
@@ -210,7 +216,9 @@ pub fn truncate_vec<T>(values: &mut FolVec<T>, count: FolInt) -> Result<(), Runt
             format!("truncate count cannot be negative: {count}"),
         ));
     }
-    values.truncate(count as usize);
+    if let Ok(count) = usize::try_from(count) {
+        values.truncate(count);
+    }
     Ok(())
 }
 
@@ -243,8 +251,10 @@ pub fn swap_vec<T>(
 /// semantically required.
 #[inline]
 pub fn reserve_vec<T>(values: &mut FolVec<T>, additional: FolInt) {
-    if additional > 0 {
-        values.reserve(additional as usize);
+    if let Ok(additional) = usize::try_from(additional) {
+        if additional > 0 {
+            values.reserve(additional);
+        }
     }
 }
 
@@ -675,5 +685,20 @@ mod tests {
 
         // negative bounds count from end (Python-style clamping)
         assert_eq!(slice_vec(&vector, -3, 5).unwrap().as_slice(), &[30, 40, 50]);
+    }
+
+    #[test]
+    fn insert_and_truncate_validate_bounds_with_try_from() {
+        let mut vector = FolVec::from_items(vec![10, 20, 30]);
+        assert!(super::insert_vec(&mut vector, -1, 99).is_err());
+        assert!(super::insert_vec(&mut vector, i64::MAX, 99).is_err());
+        assert!(super::insert_vec(&mut vector, 3, 40).is_ok());
+        assert_eq!(vector.as_slice(), &[10, 20, 30, 40]);
+
+        assert!(super::truncate_vec(&mut vector, -1).is_err());
+        assert!(super::truncate_vec(&mut vector, i64::MAX).is_ok());
+        assert_eq!(vector.as_slice(), &[10, 20, 30, 40]);
+        assert!(super::truncate_vec(&mut vector, 2).is_ok());
+        assert_eq!(vector.as_slice(), &[10, 20]);
     }
 }

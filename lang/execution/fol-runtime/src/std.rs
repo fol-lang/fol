@@ -289,7 +289,13 @@ impl<T> FolChannel<T> {
             self.receiver_closed.store(true, Ordering::Release);
             return None.into();
         };
-        receiver.recv().ok().into()
+        match receiver.recv() {
+            Ok(value) => Some(value).into(),
+            Err(_) => {
+                self.receiver_closed.store(true, Ordering::Release);
+                None.into()
+            }
+        }
     }
 
     pub fn try_receive(&self) -> FolOption<T> {
@@ -467,12 +473,19 @@ pub fn echo<T: FolEchoFormat>(value: T) -> T {
     value
 }
 
+fn handle_stdout_error(error: std::io::Error) {
+    if error.kind() == std::io::ErrorKind::BrokenPipe {
+        std::process::exit(0);
+    }
+    note_os_error(&error);
+}
+
 pub fn echo_ref<T: FolEchoFormat>(value: &T) {
     use std::io::Write as _;
     let rendered = value.fol_echo_format();
     let mut out = std::io::stdout().lock();
-    if writeln!(out, "{rendered}").is_err() {
-        std::process::exit(0);
+    if let Err(error) = writeln!(out, "{rendered}") {
+        handle_stdout_error(error);
     }
 }
 
@@ -486,62 +499,56 @@ pub fn write(value: FolStr) -> FolStr {
 pub fn write_ref(value: &FolStr) {
     use std::io::Write as _;
     let mut out = std::io::stdout().lock();
-    if write!(out, "{}", value.as_str()).is_err() || out.flush().is_err() {
-        std::process::exit(0);
+    if let Err(error) = write!(out, "{}", value.as_str()).and_then(|()| out.flush()) {
+        handle_stdout_error(error);
     }
 }
 
-/// The shared stdin byte feed: one reader thread owns stdin so blocking and
-/// timed reads can coexist without competing for the handle.
-/// One shared reader thread serves both key primitives, because a timed-out
-/// read must not lose the byte that arrives late — it has to be buffered for
-/// the next call.
-///
-/// The thread reads **only when a byte has been requested**. An eager reader
-/// would sit in a blocking `read` forever and steal input from any child
-/// process that inherits stdin, which is exactly what `shell()` — the TUI
-/// suspend/exec primitive — hands its editor or pager.
+struct KeyFeedState {
+    buffered: std::collections::VecDeque<crate::value::FolInt>,
+    closed: bool,
+}
+
 struct KeyFeed {
     requests: std::sync::mpsc::Sender<()>,
-    bytes: std::sync::Mutex<std::sync::mpsc::Receiver<crate::value::FolInt>>,
-    /// Requested reads that have not been consumed yet. While this is zero the
-    /// thread is parked and stdin belongs to whoever else wants it.
+    shared: Arc<(Mutex<KeyFeedState>, std::sync::Condvar)>,
     outstanding: std::sync::atomic::AtomicUsize,
 }
 
-fn key_feed() -> &'static KeyFeed {
-    static FEED: std::sync::OnceLock<KeyFeed> = std::sync::OnceLock::new();
-    FEED.get_or_init(|| {
+impl KeyFeed {
+    fn spawn_with<F>(mut read_one: F) -> Self
+    where
+        F: FnMut() -> crate::value::FolInt + Send + 'static,
+    {
         let (request_sender, request_receiver) = std::sync::mpsc::channel::<()>();
-        let (byte_sender, byte_receiver) = std::sync::mpsc::channel();
+        let shared = Arc::new((
+            Mutex::new(KeyFeedState {
+                buffered: std::collections::VecDeque::new(),
+                closed: false,
+            }),
+            std::sync::Condvar::new(),
+        ));
+        let worker_shared = Arc::clone(&shared);
         std::thread::spawn(move || {
-            use std::io::Read as _;
-            let mut stdin = std::io::stdin();
-            let mut buffer = [0u8; 1];
-            // Park until a read is actually asked for.
+            let (lock, ready) = &*worker_shared;
             while request_receiver.recv().is_ok() {
-                let value = match stdin.read(&mut buffer) {
-                    Ok(1) => crate::value::FolInt::from(buffer[0]),
-                    _ => -1,
-                };
-                if byte_sender.send(value).is_err() {
-                    break;
+                let value = read_one();
+                let mut state = lock.lock().unwrap_or_else(|e| e.into_inner());
+                state.buffered.push_back(value);
+                if value == -1 {
+                    state.closed = true;
                 }
+                ready.notify_one();
             }
         });
         KeyFeed {
             requests: request_sender,
-            bytes: std::sync::Mutex::new(byte_receiver),
+            shared,
             outstanding: std::sync::atomic::AtomicUsize::new(0),
         }
-    })
-}
+    }
 
-impl KeyFeed {
-    /// Ask for a byte unless a previous request is still pending (a timed-out
-    /// `read_key_ms` leaves one behind, and its byte lands in the channel).
     fn request(&self) {
-        use std::sync::atomic::Ordering;
         if self.outstanding.load(Ordering::Acquire) == 0 {
             self.outstanding.fetch_add(1, Ordering::AcqRel);
             let _ = self.requests.send(());
@@ -549,7 +556,6 @@ impl KeyFeed {
     }
 
     fn consumed(&self) {
-        use std::sync::atomic::Ordering;
         let _ = self
             .outstanding
             .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
@@ -558,54 +564,89 @@ impl KeyFeed {
     }
 
     fn idle(&self) -> bool {
-        self.outstanding.load(std::sync::atomic::Ordering::Acquire) == 0
+        self.outstanding.load(Ordering::Acquire) == 0
     }
+
+    fn read_blocking(&self) -> crate::value::FolInt {
+        let (lock, ready) = &*self.shared;
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            if let Some(byte) = state.buffered.pop_front() {
+                self.consumed();
+                return byte;
+            }
+            if state.closed {
+                self.consumed();
+                return -1;
+            }
+            self.request();
+            state = ready
+                .wait(state)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+        }
+    }
+
+    fn read_timeout(&self, timeout_ms: crate::value::FolInt) -> crate::value::FolInt {
+        let (lock, ready) = &*self.shared;
+        let timeout = std::time::Duration::from_millis(timeout_ms.max(0) as u64);
+        let deadline = std::time::Instant::now().checked_add(timeout);
+        let mut state = lock.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        loop {
+            if let Some(byte) = state.buffered.pop_front() {
+                self.consumed();
+                return byte;
+            }
+            if state.closed {
+                self.consumed();
+                return -1;
+            }
+            self.request();
+            let Some(end) = deadline else {
+                state = ready
+                    .wait(state)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                continue;
+            };
+            let remaining = end.saturating_duration_since(std::time::Instant::now());
+            if remaining.is_zero() {
+                return -2;
+            }
+            let (next, wait_result) = ready
+                .wait_timeout(state, remaining)
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            state = next;
+            if wait_result.timed_out() && state.buffered.is_empty() && !state.closed {
+                return -2;
+            }
+        }
+    }
+}
+
+fn key_feed() -> &'static KeyFeed {
+    static FEED: std::sync::OnceLock<KeyFeed> = std::sync::OnceLock::new();
+    FEED.get_or_init(|| {
+        KeyFeed::spawn_with(|| {
+            use std::io::Read as _;
+            let mut stdin = std::io::stdin();
+            let mut buffer = [0u8; 1];
+            match stdin.read(&mut buffer) {
+                Ok(1) => crate::value::FolInt::from(buffer[0]),
+                _ => -1,
+            }
+        })
+    })
 }
 
 /// Block for one byte of standard input. Yields -1 at end of input so callers
 /// can end their read loop without a recoverable shell.
 pub fn read_key() -> crate::value::FolInt {
-    let feed = key_feed();
-    let bytes = feed
-        .bytes
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    feed.request();
-    match bytes.recv() {
-        Ok(byte) => {
-            feed.consumed();
-            byte
-        }
-        Err(_) => {
-            feed.consumed();
-            -1
-        }
-    }
+    key_feed().read_blocking()
 }
 
 /// One byte of standard input within a timeout: the byte value, -2 when the
-/// timeout elapses first, or -1 at end of input. The escape-sequence
-/// disambiguator for key decoders.
+/// timeout elapses first, or -1 at end of input.
 pub fn read_key_ms(timeout_ms: crate::value::FolInt) -> crate::value::FolInt {
-    let feed = key_feed();
-    let bytes = feed
-        .bytes
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    feed.request();
-    match bytes.recv_timeout(std::time::Duration::from_millis(timeout_ms.max(0) as u64)) {
-        Ok(byte) => {
-            feed.consumed();
-            byte
-        }
-        // The request stays outstanding: its byte will arrive later and the
-        // next call picks it up instead of asking for another one.
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout) => -2,
-        Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
-            feed.consumed();
-            -1
-        }
-    }
+    key_feed().read_timeout(timeout_ms)
 }
 
 /// Whether the shared reader is parked, i.e. nothing is competing for stdin.
@@ -1082,11 +1123,7 @@ pub fn os_error_kind() -> crate::value::FolInt {
 // Takes the instant because the offset is not a constant — the same zone is
 // +3600 in January and +7200 in July.
 extern "C" {
-    fn localtime_r(time: *const i64, result: *mut CTm) -> *mut CTm;
-    // `localtime_r` deliberately does NOT load the zone, unlike `localtime` —
-    // glibc leaves that to the caller. Without this the zone is never read and
-    // every offset comes back 0, which looks exactly like a correct answer on a
-    // UTC machine. Called every time because TZ can change under the process.
+    fn localtime_r(time: *const core::ffi::c_long, result: *mut CTm) -> *mut CTm;
     fn tzset();
 }
 
@@ -1102,32 +1139,28 @@ struct CTm {
     wday: i32,
     yday: i32,
     isdst: i32,
-    gmtoff: i64,
+    gmtoff: core::ffi::c_long,
     zone: *const std::ffi::c_char,
 }
 
 pub fn tz_offset_sec(epoch_secs: crate::value::FolInt) -> crate::value::FolInt {
-    let when: i64 = epoch_secs;
-    // Both calls below read `TZ` from `environ`; holding the lock shared keeps
-    // a concurrent `set_env_var` from rewriting it mid-read.
+    #[allow(irrefutable_let_patterns)]
+    let Ok(when) = core::ffi::c_long::try_from(epoch_secs) else {
+        return 0;
+    };
     let _shared = ENV_LOCK
         .read()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    // SAFETY: loads the zone from TZ or /etc/localtime; safe to call repeatedly,
-    // and no FOL thread can change the environment while the lock is held.
     unsafe { tzset() };
     let mut parts = CTm {
         zone: std::ptr::null(),
         ..Default::default()
     };
-    // SAFETY: `localtime_r` writes into the caller's struct and takes no
-    // ownership; the `_r` form is the reentrant one, so no shared static is
-    // touched and concurrent calls are safe.
-    let filled = unsafe { localtime_r(&when as *const i64, &mut parts as *mut CTm) };
+    let filled = unsafe { localtime_r(&when as *const core::ffi::c_long, &mut parts as *mut CTm) };
     if filled.is_null() {
         return 0;
     }
-    parts.gmtoff
+    parts.gmtoff as crate::value::FolInt
 }
 
 /// The absolute path with symlinks and `..` resolved on disk.
@@ -1227,6 +1260,10 @@ pub fn file_lock(
     const LOCK_EX: i32 = 2;
     const LOCK_NB: i32 = 4;
     let Some(fd) = flock_fd(handle) else {
+        note_os_error(&std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "unknown file handle",
+        ));
         return -1;
     };
     let mut operation = if exclusive { LOCK_EX } else { LOCK_SH };
@@ -1247,6 +1284,10 @@ pub fn file_lock(
 pub fn file_unlock(handle: crate::value::FolInt) -> crate::value::FolInt {
     const LOCK_UN: i32 = 8;
     let Some(fd) = flock_fd(handle) else {
+        note_os_error(&std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "unknown file handle",
+        ));
         return -1;
     };
     // SAFETY: as `file_lock`.
@@ -1378,22 +1419,29 @@ pub(crate) fn child_wait_detail(
     #[cfg(unix)]
     {
         use std::os::unix::process::ExitStatusExt;
+        const P_PID: i32 = 1;
+        const WNOHANG: i32 = 1;
+        const WEXITED: i32 = 4;
+        #[cfg(target_os = "linux")]
+        const WNOWAIT: i32 = 0x0100_0000;
+        #[cfg(not(target_os = "linux"))]
+        const WNOWAIT: i32 = 0x0000_0020;
+
+        #[repr(C)]
+        struct SigInfoRaw {
+            _words: [u64; 16],
+        }
+
         extern "C" {
+            fn waitid(idtype: i32, id: u32, infop: *mut SigInfoRaw, options: i32) -> i32;
             fn waitpid(pid: i32, status: *mut i32, options: i32) -> i32;
         }
-        let mut raw_status: i32 = 0;
+        // Wait unlocked with WNOWAIT while keeping the child unreaped.
+        let mut info = SigInfoRaw { _words: [0; 16] };
         loop {
-            let rc = unsafe { waitpid(pid, &mut raw_status, 0) };
-            if rc == pid {
-                let detail =
-                    ChildSlot::status_detail(std::process::ExitStatus::from_raw(raw_status));
-                let mut guard = slot.lock().unwrap_or_else(|error| error.into_inner());
-                guard.state = ChildState::Done(detail);
-                children()
-                    .lock()
-                    .unwrap_or_else(|error| error.into_inner())
-                    .remove(&handle);
-                return Ok(detail);
+            let rc = unsafe { waitid(P_PID, pid as u32, &mut info, WEXITED | WNOWAIT) };
+            if rc == 0 {
+                break;
             }
             let err = std::io::Error::last_os_error();
             if err.kind() == std::io::ErrorKind::Interrupted {
@@ -1403,6 +1451,48 @@ pub(crate) fn child_wait_detail(
             guard.waiting = false;
             return Err(err);
         }
+        // Reap the exited child while holding the slot lock.
+        let mut guard = slot.lock().unwrap_or_else(|error| error.into_inner());
+        if let ChildState::Done(detail) = guard.state {
+            children()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&handle);
+            return Ok(detail);
+        }
+        let mut raw_status: i32 = 0;
+        let reap_rc = loop {
+            let rc = unsafe { waitpid(pid, &mut raw_status, WNOHANG) };
+            if rc < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted {
+                continue;
+            }
+            break rc;
+        };
+        let final_rc = if reap_rc == 0 {
+            loop {
+                let rc = unsafe { waitpid(pid, &mut raw_status, 0) };
+                if rc < 0
+                    && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+                {
+                    continue;
+                }
+                break rc;
+            }
+        } else {
+            reap_rc
+        };
+        if final_rc == pid {
+            let detail = ChildSlot::status_detail(std::process::ExitStatus::from_raw(raw_status));
+            guard.state = ChildState::Done(detail);
+            children()
+                .lock()
+                .unwrap_or_else(|error| error.into_inner())
+                .remove(&handle);
+            return Ok(detail);
+        }
+        let err = std::io::Error::last_os_error();
+        guard.waiting = false;
+        Err(err)
     }
     #[cfg(not(unix))]
     {
@@ -1856,9 +1946,29 @@ pub fn file_read(handle: crate::value::FolInt, count: crate::value::FolInt) -> F
     let Some(mut file) = open_file_slot(handle) else {
         return FolVec::from_items(Vec::new());
     };
-    let mut buffer = vec![0u8; count as usize];
-    match file.read(&mut buffer) {
+    if count == 0 {
+        clear_os_error();
+        return FolVec::from_items(Vec::new());
+    }
+    let read_len = usize::try_from(count)
+        .unwrap_or(crate::unix::MAX_IO_CHUNK)
+        .min(crate::unix::MAX_IO_CHUNK);
+    let mut buffer = match crate::unix::alloc_io_buffer(read_len) {
+        Ok(buf) => buf,
+        Err(error) => {
+            note_os_error(&error);
+            return FolVec::from_items(Vec::new());
+        }
+    };
+    let result = loop {
+        match file.read(&mut buffer) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            other => break other,
+        }
+    };
+    match result {
         Ok(read) => {
+            clear_os_error();
             buffer.truncate(read);
             FolVec::from_items(buffer)
         }
@@ -1985,8 +2095,17 @@ pub fn file_write(handle: crate::value::FolInt, bytes: FolVec<u8>) -> crate::val
     let Some(mut file) = open_file_slot(handle) else {
         return -1;
     };
-    match file.write(bytes.as_slice()) {
-        Ok(written) => written as crate::value::FolInt,
+    let result = loop {
+        match file.write(bytes.as_slice()) {
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            other => break other,
+        }
+    };
+    match result {
+        Ok(written) => {
+            clear_os_error();
+            written as crate::value::FolInt
+        }
         Err(error) => {
             note_os_error(&error);
             -1
@@ -2003,16 +2122,34 @@ pub fn file_seek(
 ) -> crate::value::FolInt {
     use std::io::Seek;
     let target = match whence {
-        0 => std::io::SeekFrom::Start(offset.max(0) as u64),
+        0 => {
+            let Ok(pos) = u64::try_from(offset) else {
+                note_os_error(&std::io::Error::new(
+                    std::io::ErrorKind::InvalidInput,
+                    "negative seek offset",
+                ));
+                return -1;
+            };
+            std::io::SeekFrom::Start(pos)
+        }
         1 => std::io::SeekFrom::Current(offset),
         2 => std::io::SeekFrom::End(offset),
-        _ => return -1,
+        _ => {
+            note_os_error(&std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "invalid seek whence",
+            ));
+            return -1;
+        }
     };
     let Some(mut file) = open_file_slot(handle) else {
         return -1;
     };
     match file.seek(target) {
-        Ok(position) => position as crate::value::FolInt,
+        Ok(position) => {
+            clear_os_error();
+            position as crate::value::FolInt
+        }
         Err(error) => {
             note_os_error(&error);
             -1
@@ -2026,7 +2163,10 @@ pub fn file_flush(handle: crate::value::FolInt) -> crate::value::FolInt {
         return -1;
     };
     match file.flush() {
-        Ok(()) => 0,
+        Ok(()) => {
+            clear_os_error();
+            0
+        }
         Err(error) => {
             note_os_error(&error);
             -1
@@ -2320,7 +2460,16 @@ pub fn str_bytes(text: FolStr) -> FolVec<u8> {
 }
 
 pub fn read_bytes(path: FolStr) -> FolVec<u8> {
-    FolVec::from_items(std::fs::read(path.as_str()).unwrap_or_default())
+    match std::fs::read(path.as_str()) {
+        Ok(bytes) => {
+            clear_os_error();
+            FolVec::from_items(bytes)
+        }
+        Err(error) => {
+            note_os_error(&error);
+            FolVec::from_items(Vec::new())
+        }
+    }
 }
 
 pub fn write_bytes(path: FolStr, bytes: FolVec<u8>) -> crate::value::FolInt {
@@ -2330,16 +2479,19 @@ pub fn write_bytes(path: FolStr, bytes: FolVec<u8>) -> crate::value::FolInt {
 /// One entry name per element. This replaces `dir_list`, which packs everything
 /// into a single delimited `str` — a workaround from before `vec[str]` existed.
 pub fn dir_entries(path: FolStr) -> FolVec<FolStr> {
-    let Ok(entries) = std::fs::read_dir(path.as_str()) else {
-        return FolVec::from_items(Vec::new());
+    let entries = match std::fs::read_dir(path.as_str()) {
+        Ok(entries) => entries,
+        Err(error) => {
+            note_os_error(&error);
+            return FolVec::from_items(Vec::new());
+        }
     };
     let mut names: Vec<FolStr> = entries
         .filter_map(|entry| entry.ok())
         .map(|entry| FolStr::new(entry.file_name().to_string_lossy().into_owned()))
         .collect();
-    // Directory order is filesystem-defined and therefore not reproducible;
-    // sorting makes a listing stable across runs and machines.
     names.sort();
+    clear_os_error();
     FolVec::from_items(names)
 }
 
@@ -2356,24 +2508,42 @@ pub fn file_is_link(path: FolStr) -> crate::value::FolBool {
 }
 
 pub fn read_link(path: FolStr) -> FolStr {
-    std::fs::read_link(path.as_str()).map_or_else(
-        |_| FolStr::new(String::new()),
-        |target| FolStr::new(target.display().to_string()),
-    )
+    match std::fs::read_link(path.as_str()) {
+        Ok(target) => {
+            clear_os_error();
+            FolStr::new(target.display().to_string())
+        }
+        Err(error) => {
+            note_os_error(&error);
+            FolStr::new(String::new())
+        }
+    }
 }
 
 /// Unix mode bits, or -1 when unreadable. FOL is Linux-only, so these are the
 /// real permissions rather than a portable approximation.
 pub fn permissions(path: FolStr) -> crate::value::FolInt {
     use std::os::unix::fs::PermissionsExt;
-    std::fs::metadata(path.as_str())
-        .map_or(-1, |meta| meta.permissions().mode() as crate::value::FolInt)
+    match std::fs::metadata(path.as_str()) {
+        Ok(meta) => {
+            clear_os_error();
+            meta.permissions().mode() as crate::value::FolInt
+        }
+        Err(error) => {
+            note_os_error(&error);
+            -1
+        }
+    }
 }
 
 pub fn set_permissions(path: FolStr, mode: crate::value::FolInt) -> crate::value::FolInt {
     use std::os::unix::fs::PermissionsExt;
     let Ok(mode) = u32::try_from(mode) else {
-        return 1;
+        note_os_error(&std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "invalid permissions mode",
+        ));
+        return -1;
     };
     report_unit(std::fs::set_permissions(
         path.as_str(),
@@ -2502,20 +2672,32 @@ pub fn mono_ns() -> crate::value::FolInt {
 }
 
 pub fn clock_monotonic_ns() -> u64 {
-    #[cfg(unix)]
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd"
+    ))]
     {
         #[repr(C)]
         struct Timespec {
-            tv_sec: i64,
-            tv_nsec: i64,
+            tv_sec: core::ffi::c_long,
+            tv_nsec: core::ffi::c_long,
         }
         extern "C" {
             fn clock_gettime(clk_id: i32, tp: *mut Timespec) -> i32;
         }
-        #[cfg(target_os = "linux")]
+        #[cfg(any(target_os = "linux", target_os = "android"))]
         const CLOCK_MONOTONIC: i32 = 1;
-        #[cfg(not(target_os = "linux"))]
+        #[cfg(any(target_os = "macos", target_os = "ios"))]
         const CLOCK_MONOTONIC: i32 = 6;
+        #[cfg(target_os = "freebsd")]
+        const CLOCK_MONOTONIC: i32 = 4;
+        #[cfg(any(target_os = "openbsd", target_os = "netbsd"))]
+        const CLOCK_MONOTONIC: i32 = 3;
         let mut ts = Timespec {
             tv_sec: 0,
             tv_nsec: 0,
@@ -2539,12 +2721,8 @@ pub fn sleep_ns(nanos: crate::value::FolInt) -> crate::value::FolInt {
     0
 }
 
-/// Days since the Unix epoch to a civil (year, month, day), and back. This is
-/// Howard Hinnant's algorithm: exact for the whole proleptic Gregorian calendar,
-/// no lookup tables, no leap-year special cases beyond the arithmetic itself.
-/// Rust's std has no calendar conversion at all, so it lives here.
 fn civil_from_days(days: i64) -> (i64, i64, i64) {
-    let z = days + 719_468;
+    let z = i128::from(days) + 719_468;
     let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
     let doe = z - era * 146_097;
     let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
@@ -2553,31 +2731,29 @@ fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let mp = (5 * doy + 2) / 153;
     let d = doy - (153 * mp + 2) / 5 + 1;
     let m = mp + if mp < 10 { 3 } else { -9 };
-    (y + i64::from(m <= 2), m, d)
+    let year = (y + i128::from(m <= 2)).clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
+    (year, m as i64, d as i64)
 }
 
-fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
-    let y = year - i64::from(month <= 2);
+fn days_from_civil_i128(year: i64, month: i64, day: i64) -> i128 {
+    let y = i128::from(year) - i128::from(month <= 2);
     let era = if y >= 0 { y } else { y - 399 } / 400;
     let yoe = y - era * 400;
-    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let m = i128::from(month);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i128::from(day) - 1;
     let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
     era * 146_097 + doe - 719_468
 }
 
 /// Split epoch milliseconds into civil parts, in UTC:
 /// `[year, month, day, hour, minute, second, milli, weekday, yearday]`.
-/// Weekday is 0 = Sunday; yearday is 1-based. Milliseconds are included so the
-/// value round-trips exactly through `time_from_parts`.
-///
-/// UTC only. Local time needs the OS timezone database, which is a TZif parse
-/// this runtime has no dependency for.
 pub fn time_parts(millis: crate::value::FolInt) -> FolVec<crate::value::FolInt> {
     let days = millis.div_euclid(86_400_000);
     let rest = millis.rem_euclid(86_400_000);
     let (year, month, day) = civil_from_days(days);
-    let weekday = (days + 4).rem_euclid(7);
-    let yearday = days - days_from_civil(year, 1, 1) + 1;
+    let weekday = (i128::from(days) + 4).rem_euclid(7) as i64;
+    let yearday = (i128::from(days) - days_from_civil_i128(year, 1, 1) + 1)
+        .clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64;
     FolVec::from_items(vec![
         year,
         month,
@@ -2591,28 +2767,22 @@ pub fn time_parts(millis: crate::value::FolInt) -> FolVec<crate::value::FolInt> 
     ])
 }
 
-/// The inverse. Reads `[year, month, day, hour, minute, second, milli]`;
-/// trailing entries (weekday, yearday) are ignored so a `time_parts` result can
-/// be handed straight back. Missing entries default to the start of the period,
-/// so `[2026, 8, 11]` is midnight on that date.
+/// The inverse. Reads `[year, month, day, hour, minute, second, milli]`.
 pub fn time_from_parts(parts: FolVec<crate::value::FolInt>) -> crate::value::FolInt {
     let field = |index: usize, fallback: i64| -> i64 {
         parts.as_slice().get(index).copied().unwrap_or(fallback)
     };
-    let days = days_from_civil(field(0, 1970), field(1, 1), field(2, 1));
-    days * 86_400_000
-        + field(3, 0) * 3_600_000
-        + field(4, 0) * 60_000
-        + field(5, 0) * 1_000
-        + field(6, 0)
+    let days = days_from_civil_i128(field(0, 1970), field(1, 1), field(2, 1));
+    let total = days
+        .saturating_mul(86_400_000)
+        .saturating_add(i128::from(field(3, 0)).saturating_mul(3_600_000))
+        .saturating_add(i128::from(field(4, 0)).saturating_mul(60_000))
+        .saturating_add(i128::from(field(5, 0)).saturating_mul(1_000))
+        .saturating_add(i128::from(field(6, 0)));
+    total.clamp(i128::from(i64::MIN), i128::from(i64::MAX)) as i64
 }
 
-/// OS entropy, read from `/dev/urandom`. FOL is Linux-only, so this is the
-/// source rather than a portability shim, and it is what makes a seeded PRNG in
-/// FOL possible at all — nothing in the language can invent unpredictability.
-///
-/// The handle is opened once and reused: opening per call would dominate the
-/// cost of drawing a few bytes.
+/// OS entropy, read from `/dev/urandom`.
 fn entropy_source() -> &'static Mutex<Option<std::fs::File>> {
     static SOURCE: OnceLock<Mutex<Option<std::fs::File>>> = OnceLock::new();
     SOURCE.get_or_init(|| Mutex::new(std::fs::File::open("/dev/urandom").ok()))
@@ -2632,12 +2802,34 @@ fn fill_entropy(buffer: &mut [u8]) -> bool {
 /// Random bytes from OS entropy as `vec[u8]`.
 pub fn random_bytes(count: crate::value::FolInt) -> FolVec<u8> {
     if count <= 0 {
+        clear_os_error();
         return FolVec::from_items(Vec::new());
     }
-    let mut buffer = vec![0u8; count as usize];
+    let Ok(len) = usize::try_from(count) else {
+        note_os_error(&std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "random_bytes count overflow",
+        ));
+        return FolVec::from_items(Vec::new());
+    };
+    if len > crate::unix::MAX_IO_CHUNK {
+        note_os_error(&std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "random_bytes count exceeds maximum chunk size",
+        ));
+        return FolVec::from_items(Vec::new());
+    }
+    let mut buffer = match crate::unix::alloc_io_buffer(len) {
+        Ok(buf) => buf,
+        Err(error) => {
+            note_os_error(&error);
+            return FolVec::from_items(Vec::new());
+        }
+    };
     if !fill_entropy(&mut buffer) {
         panic!("fol runtime fault: no entropy source available");
     }
+    clear_os_error();
     FolVec::from_items(buffer)
 }
 
@@ -2956,10 +3148,7 @@ fn probe_term_size() -> (crate::value::FolInt, crate::value::FolInt) {
             ws_xpixel: u16,
             ws_ypixel: u16,
         }
-        extern "C" {
-            fn ioctl(fd: i32, request: usize, ...) -> i32;
-        }
-        const TIOCGWINSZ: usize = 0x5413;
+        const TIOCGWINSZ: u32 = 0x5413;
         for fd in [0, 1, 2] {
             let mut ws = WinSize {
                 ws_row: 0,
@@ -2967,7 +3156,10 @@ fn probe_term_size() -> (crate::value::FolInt, crate::value::FolInt) {
                 ws_xpixel: 0,
                 ws_ypixel: 0,
             };
-            if unsafe { ioctl(fd, TIOCGWINSZ, &mut ws) } == 0 && ws.ws_row > 0 && ws.ws_col > 0 {
+            if unsafe { crate::unix::ioctl_ptr(fd, TIOCGWINSZ, &mut ws) } == 0
+                && ws.ws_row > 0
+                && ws.ws_col > 0
+            {
                 return (
                     ws.ws_row as crate::value::FolInt,
                     ws.ws_col as crate::value::FolInt,
@@ -3072,21 +3264,25 @@ pub fn shell(command: FolStr) -> crate::value::FolInt {
 /// Sorted directory entries joined by newlines, directories suffixed with a
 /// slash; empty when the path cannot be read.
 pub fn dir_list(path: FolStr) -> FolStr {
-    let mut entries: Vec<String> = std::fs::read_dir(path.as_str())
-        .map(|reader| {
-            reader
-                .filter_map(|entry| entry.ok())
-                .map(|entry| {
-                    let mut name = entry.file_name().to_string_lossy().to_string();
-                    if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
-                        name.push('/');
-                    }
-                    name
-                })
-                .collect()
+    let reader = match std::fs::read_dir(path.as_str()) {
+        Ok(reader) => reader,
+        Err(error) => {
+            note_os_error(&error);
+            return FolStr::new("");
+        }
+    };
+    let mut entries: Vec<String> = reader
+        .filter_map(|entry| entry.ok())
+        .map(|entry| {
+            let mut name = entry.file_name().to_string_lossy().to_string();
+            if entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+                name.push('/');
+            }
+            name
         })
-        .unwrap_or_default();
+        .collect();
     entries.sort();
+    clear_os_error();
     FolStr::new(entries.join("\n"))
 }
 
@@ -3106,13 +3302,7 @@ pub fn read_file(path: FolStr) -> FolStr {
 
 /// Writes text to a path: 0 on success, -1 when the write fails.
 pub fn write_file(path: FolStr, contents: FolStr) -> crate::value::FolInt {
-    match std::fs::write(path.as_str(), contents.as_str()) {
-        Ok(()) => 0,
-        Err(error) => {
-            note_os_error(&error);
-            -1
-        }
-    }
+    report_unit(std::fs::write(path.as_str(), contents.as_str()))
 }
 
 pub fn create_file_new(path: FolStr, contents: FolStr) -> crate::value::FolInt {
@@ -3220,7 +3410,10 @@ fn register_socket(slot: SocketSlot) -> crate::value::FolInt {
         SocketSlot::Datagram(u) => crate::unix::fd::FdResource::UdpSocket(u),
     };
     match crate::unix::fd::fd_table().insert(resource) {
-        Ok(id) => id,
+        Ok(id) => {
+            clear_os_error();
+            id
+        }
         Err(error) => {
             note_os_error(&error);
             -1
@@ -3238,31 +3431,39 @@ pub fn tcp_listen(address: FolStr) -> crate::value::FolInt {
     }
 }
 
-fn clone_listener(handle: crate::value::FolInt) -> Option<std::net::TcpListener> {
+fn unknown_socket_error() -> std::io::Error {
+    std::io::Error::new(std::io::ErrorKind::InvalidInput, "unknown socket handle")
+}
+
+fn clone_listener(handle: crate::value::FolInt) -> std::io::Result<std::net::TcpListener> {
     match crate::unix::fd::fd_table().get(handle) {
         Some(entry) => match &entry.resource {
-            crate::unix::fd::FdResource::TcpListener(listener) => listener.try_clone().ok(),
-            _ => None,
+            crate::unix::fd::FdResource::TcpListener(listener) => listener.try_clone(),
+            _ => Err(unknown_socket_error()),
         },
-        None => None,
+        None => Err(unknown_socket_error()),
     }
 }
 
-fn clone_stream(handle: crate::value::FolInt) -> Option<std::net::TcpStream> {
+fn clone_stream(handle: crate::value::FolInt) -> std::io::Result<std::net::TcpStream> {
     match crate::unix::fd::fd_table().get(handle) {
         Some(entry) => match &entry.resource {
-            crate::unix::fd::FdResource::TcpStream(stream) => stream.try_clone().ok(),
-            _ => None,
+            crate::unix::fd::FdResource::TcpStream(stream) => stream.try_clone(),
+            _ => Err(unknown_socket_error()),
         },
-        None => None,
+        None => Err(unknown_socket_error()),
     }
 }
 
 /// Blocks until a peer connects. The accepted stream gets its own handle; the
 /// listener stays open for the next call.
 pub fn tcp_accept(handle: crate::value::FolInt) -> crate::value::FolInt {
-    let Some(listener) = clone_listener(handle) else {
-        return -1;
+    let listener = match clone_listener(handle) {
+        Ok(listener) => listener,
+        Err(error) => {
+            note_os_error(&error);
+            return -1;
+        }
     };
     match listener.accept() {
         Ok((stream, _)) => register_socket(SocketSlot::Stream(stream)),
@@ -3296,10 +3497,7 @@ pub fn tcp_connect_timeout(address: FolStr, millis: FolInt) -> FolInt {
         std::net::TcpStream::connect_timeout(&endpoint, std::time::Duration::from_millis(millis))
     })();
     match result {
-        Ok(stream) => {
-            clear_os_error();
-            register_socket(SocketSlot::Stream(stream))
-        }
+        Ok(stream) => register_socket(SocketSlot::Stream(stream)),
         Err(error) => {
             note_os_error(&error);
             -1
@@ -3308,29 +3506,47 @@ pub fn tcp_connect_timeout(address: FolStr, millis: FolInt) -> FolInt {
 }
 
 /// Up to 64 KiB of whatever has arrived. An empty string means the peer closed
-/// or the handle is not a stream, which is the same terminating condition a
-/// read loop already tests for.
+/// or the handle is not a stream.
 pub fn tcp_read(handle: crate::value::FolInt) -> FolStr {
     use std::io::Read;
-    let Some(mut stream) = clone_stream(handle) else {
-        return FolStr::new(String::new());
+    let mut stream = match clone_stream(handle) {
+        Ok(stream) => stream,
+        Err(error) => {
+            note_os_error(&error);
+            return FolStr::new(String::new());
+        }
     };
     let mut buffer = vec![0u8; 65536];
     match stream.read(&mut buffer) {
-        Ok(0) | Err(_) => FolStr::new(String::new()),
-        Ok(read) => FolStr::new(String::from_utf8_lossy(&buffer[..read]).into_owned()),
+        Ok(0) => {
+            clear_os_error();
+            FolStr::new(String::new())
+        }
+        Ok(read) => {
+            clear_os_error();
+            FolStr::new(String::from_utf8_lossy(&buffer[..read]).into_owned())
+        }
+        Err(error) => {
+            note_os_error(&error);
+            FolStr::new(String::new())
+        }
     }
 }
 
 pub fn tcp_write(handle: crate::value::FolInt, payload: FolStr) -> crate::value::FolInt {
     use std::io::Write;
-    let Some(mut stream) = clone_stream(handle) else {
-        return -1;
+    let mut stream = match clone_stream(handle) {
+        Ok(stream) => stream,
+        Err(error) => {
+            note_os_error(&error);
+            return -1;
+        }
     };
-    stream
-        .write_all(payload.as_str().as_bytes())
-        .and_then(|()| stream.flush())
-        .map_or(-1, |()| 0)
+    report_unit(
+        stream
+            .write_all(payload.as_str().as_bytes())
+            .and_then(|()| stream.flush()),
+    )
 }
 
 pub fn tcp_close(handle: crate::value::FolInt) -> crate::value::FolInt {
@@ -3343,25 +3559,25 @@ pub fn tcp_close(handle: crate::value::FolInt) -> crate::value::FolInt {
         )
     });
     if removed.is_some() {
+        clear_os_error();
         0
     } else {
+        note_os_error(&unknown_socket_error());
         -1
     }
 }
 
-fn clone_datagram(handle: crate::value::FolInt) -> Option<std::net::UdpSocket> {
+fn clone_datagram(handle: crate::value::FolInt) -> std::io::Result<std::net::UdpSocket> {
     match crate::unix::fd::fd_table().get(handle) {
         Some(entry) => match &entry.resource {
-            crate::unix::fd::FdResource::UdpSocket(socket) => socket.try_clone().ok(),
-            _ => None,
+            crate::unix::fd::FdResource::UdpSocket(socket) => socket.try_clone(),
+            _ => Err(unknown_socket_error()),
         },
-        None => None,
+        None => Err(unknown_socket_error()),
     }
 }
 
-/// Read and write timeouts, in milliseconds. **Without this a blocked
-/// `tcp_read` waits forever**, which is how a server ends up with threads
-/// pinned to peers that went away. A value of 0 or less clears the timeout.
+/// Read and write timeouts, in milliseconds. A value of 0 or less clears the timeout.
 pub fn tcp_set_timeout(
     handle: crate::value::FolInt,
     millis: crate::value::FolInt,
@@ -3371,23 +3587,32 @@ pub fn tcp_set_timeout(
     } else {
         None
     };
-    let Some(stream) = clone_stream(handle) else {
-        return -1;
+    let stream = match clone_stream(handle) {
+        Ok(stream) => stream,
+        Err(error) => {
+            note_os_error(&error);
+            return -1;
+        }
     };
-    if stream.set_read_timeout(timeout).is_err() || stream.set_write_timeout(timeout).is_err() {
-        return -1;
-    }
-    0
+    report_unit(
+        stream
+            .set_read_timeout(timeout)
+            .and_then(|()| stream.set_write_timeout(timeout)),
+    )
 }
 
 pub fn tcp_set_nodelay(
     handle: crate::value::FolInt,
     enabled: crate::value::FolBool,
 ) -> crate::value::FolInt {
-    let Some(stream) = clone_stream(handle) else {
-        return -1;
+    let stream = match clone_stream(handle) {
+        Ok(stream) => stream,
+        Err(error) => {
+            note_os_error(&error);
+            return -1;
+        }
     };
-    stream.set_nodelay(enabled).map_or(-1, |()| 0)
+    report_unit(stream.set_nodelay(enabled))
 }
 
 /// A non-blocking read: empty when nothing has arrived YET, which is not the
@@ -3585,17 +3810,19 @@ pub fn udp_send_bytes(handle: FolInt, address: FolStr, bytes: FolVec<u8>) -> Fol
 }
 
 pub fn tcp_peer_addr(handle: crate::value::FolInt) -> FolStr {
-    clone_stream(handle)
-        .and_then(|stream| stream.peer_addr().ok())
-        .map_or_else(
-            || FolStr::new(String::new()),
-            |addr| FolStr::new(addr.to_string()),
-        )
+    match clone_stream(handle).and_then(|stream| stream.peer_addr()) {
+        Ok(addr) => {
+            clear_os_error();
+            FolStr::new(addr.to_string())
+        }
+        Err(error) => {
+            note_os_error(&error);
+            FolStr::new(String::new())
+        }
+    }
 }
 
-/// Half-close: 0 stops reading, 1 stops writing, 2 both. Distinct from
-/// `tcp_close`, which releases the handle — shutting down the write side is how
-/// a peer is told "no more data" while the read side stays open for its reply.
+/// Half-close: 0 stops reading, 1 stops writing, 2 both.
 pub fn tcp_shutdown(
     handle: crate::value::FolInt,
     how: crate::value::FolInt,
@@ -3605,7 +3832,14 @@ pub fn tcp_shutdown(
         1 => std::net::Shutdown::Write,
         _ => std::net::Shutdown::Both,
     };
-    clone_stream(handle).map_or(-1, |stream| stream.shutdown(direction).map_or(-1, |()| 0))
+    let stream = match clone_stream(handle) {
+        Ok(stream) => stream,
+        Err(error) => {
+            note_os_error(&error);
+            return -1;
+        }
+    };
+    report_unit(stream.shutdown(direction))
 }
 
 pub fn udp_bind(address: FolStr) -> crate::value::FolInt {
@@ -3623,42 +3857,66 @@ pub fn udp_send_to(
     address: FolStr,
     payload: FolStr,
 ) -> crate::value::FolInt {
-    let Some(socket) = clone_datagram(handle) else {
-        return -1;
+    let socket = match clone_datagram(handle) {
+        Ok(socket) => socket,
+        Err(error) => {
+            note_os_error(&error);
+            return -1;
+        }
     };
-    socket
-        .send_to(payload.as_str().as_bytes(), address.as_str())
-        .map_or(-1, |sent| sent as crate::value::FolInt)
+    socket_send_result(socket.send_to(payload.as_str().as_bytes(), address.as_str()))
 }
 
-/// Blocks for one datagram, returning `[payload, sender]`. Datagrams arrive
-/// whole or not at all, so unlike a stream there is no partial-read case.
+/// Blocks for one datagram, returning `[payload, sender]`.
 pub fn udp_recv_from(handle: crate::value::FolInt) -> FolVec<FolStr> {
     let empty = || FolVec::from_items(vec![FolStr::new(String::new()); 2]);
-    let Some(socket) = clone_datagram(handle) else {
-        return empty();
+    let socket = match clone_datagram(handle) {
+        Ok(socket) => socket,
+        Err(error) => {
+            note_os_error(&error);
+            return empty();
+        }
     };
     let mut buffer = vec![0u8; 65536];
     match socket.recv_from(&mut buffer) {
-        Ok((count, from)) => FolVec::from_items(vec![
-            FolStr::new(String::from_utf8_lossy(&buffer[..count]).into_owned()),
-            FolStr::new(from.to_string()),
-        ]),
-        Err(_) => empty(),
+        Ok((count, from)) => {
+            clear_os_error();
+            FolVec::from_items(vec![
+                FolStr::new(String::from_utf8_lossy(&buffer[..count]).into_owned()),
+                FolStr::new(from.to_string()),
+            ])
+        }
+        Err(error) => {
+            note_os_error(&error);
+            empty()
+        }
     }
 }
 
-/// Every address a host name resolves to. The port is stripped: callers want
-/// addresses, and `to_socket_addrs` requires one to be present.
+/// Every address a host name resolves to.
 pub fn dns_resolve(host: FolStr) -> FolVec<FolStr> {
-    use std::net::ToSocketAddrs;
-    let query = format!("{}:0", host.as_str());
+    use std::net::{IpAddr, ToSocketAddrs};
+    let raw = host.as_str();
+    if let Ok(ip) = raw.parse::<IpAddr>() {
+        clear_os_error();
+        return FolVec::from_items(vec![FolStr::new(ip.to_string())]);
+    }
+    let query = if raw.starts_with('[') && raw.ends_with(']') {
+        format!("{raw}:0")
+    } else if raw.contains(':') {
+        format!("[{raw}]:0")
+    } else {
+        format!("{raw}:0")
+    };
     match query.to_socket_addrs() {
-        Ok(addresses) => FolVec::from_items(
-            addresses
-                .map(|addr| FolStr::new(addr.ip().to_string()))
-                .collect(),
-        ),
+        Ok(addresses) => {
+            clear_os_error();
+            FolVec::from_items(
+                addresses
+                    .map(|addr| FolStr::new(addr.ip().to_string()))
+                    .collect(),
+            )
+        }
         Err(error) => {
             note_os_error(&error);
             FolVec::from_items(Vec::new())
@@ -3669,35 +3927,45 @@ pub fn dns_resolve(host: FolStr) -> FolVec<FolStr> {
 /// The address a listener actually bound, which is how a caller learns the port
 /// after binding to `:0`.
 pub fn tcp_local_addr(handle: crate::value::FolInt) -> FolStr {
-    let rendered = match crate::unix::fd::fd_table().get(handle) {
+    let result = match crate::unix::fd::fd_table().get(handle) {
         Some(entry) => match &entry.resource {
-            crate::unix::fd::FdResource::TcpListener(listener) => {
-                listener.local_addr().ok().map(|a| a.to_string())
-            }
-            crate::unix::fd::FdResource::TcpStream(stream) => {
-                stream.local_addr().ok().map(|a| a.to_string())
-            }
-            crate::unix::fd::FdResource::UdpSocket(socket) => {
-                socket.local_addr().ok().map(|a| a.to_string())
-            }
-            _ => None,
+            crate::unix::fd::FdResource::TcpListener(listener) => listener.local_addr(),
+            crate::unix::fd::FdResource::TcpStream(stream) => stream.local_addr(),
+            crate::unix::fd::FdResource::UdpSocket(socket) => socket.local_addr(),
+            _ => Err(unknown_socket_error()),
         },
-        None => None,
+        None => Err(unknown_socket_error()),
     };
-    FolStr::new(rendered.unwrap_or_default())
+    match result {
+        Ok(addr) => {
+            clear_os_error();
+            FolStr::new(addr.to_string())
+        }
+        Err(error) => {
+            note_os_error(&error);
+            FolStr::new(String::new())
+        }
+    }
 }
 
-/// One line of standard input, newline stripped. End of input is an empty
-/// string rather than a fault, so a read loop terminates on emptiness.
+/// One line of standard input, newline stripped.
 pub fn read_line() -> FolStr {
     let mut line = String::new();
     match std::io::BufRead::read_line(&mut std::io::stdin().lock(), &mut line) {
-        Ok(0) | Err(_) => FolStr::new(String::new()),
+        Ok(0) => {
+            clear_os_error();
+            FolStr::new(String::new())
+        }
         Ok(_) => {
+            clear_os_error();
             while line.ends_with('\n') || line.ends_with('\r') {
                 line.pop();
             }
             FolStr::new(line)
+        }
+        Err(error) => {
+            note_os_error(&error);
+            FolStr::new(String::new())
         }
     }
 }
@@ -3705,7 +3973,10 @@ pub fn read_line() -> FolStr {
 pub fn read_all() -> FolStr {
     let mut buffer = String::new();
     match std::io::Read::read_to_string(&mut std::io::stdin().lock(), &mut buffer) {
-        Ok(_) => FolStr::new(buffer),
+        Ok(_) => {
+            clear_os_error();
+            FolStr::new(buffer)
+        }
         Err(error) => {
             note_os_error(&error);
             FolStr::new(String::new())
@@ -4399,5 +4670,166 @@ mod stream_and_text_tests {
         assert_eq!(file_open(path_str, 9), -1, "unknown mode is refused");
         assert_eq!(file_read(999_999, 4).as_slice().len(), 0);
         std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn fol_channel_receive_optional_sets_closed_on_disconnect() {
+        let channel = FolChannel::<i64>::default();
+        let sender = channel.acquire_sender().unwrap();
+        assert!(sender.send(7).is_ok());
+        drop(sender);
+        assert_eq!(channel.receive_optional(), FolOption::Some(7));
+        assert!(!channel.is_closed());
+        assert_eq!(channel.receive_optional(), FolOption::Nil);
+        assert!(channel.is_closed());
+    }
+
+    #[test]
+    fn stdout_non_broken_pipe_error_does_not_exit() {
+        clear_os_error();
+        handle_stdout_error(std::io::Error::new(
+            std::io::ErrorKind::PermissionDenied,
+            "simulated write failure",
+        ));
+        assert_eq!(os_error_kind(), 2);
+        clear_os_error();
+    }
+
+    #[test]
+    fn key_feed_blocking_read_releases_lock_for_timed_read() {
+        let (tx, rx) = std::sync::mpsc::channel::<crate::value::FolInt>();
+        let feed = std::sync::Arc::new(KeyFeed::spawn_with(move || rx.recv().unwrap_or(-1)));
+        let blocker_feed = std::sync::Arc::clone(&feed);
+        let blocker = std::thread::spawn(move || blocker_feed.read_blocking());
+        std::thread::sleep(std::time::Duration::from_millis(10));
+        let start = std::time::Instant::now();
+        assert_eq!(feed.read_timeout(20), -2);
+        assert!(start.elapsed() < std::time::Duration::from_millis(500));
+        assert!(tx.send(65).is_ok());
+        assert_eq!(blocker.join().unwrap(), 65);
+    }
+
+    #[test]
+    fn os_error_clears_across_file_dir_socket_and_seek_validates_inputs() {
+        let mut dir = std::env::temp_dir();
+        dir.push(format!("fol_os_err_hygiene_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file_path = dir.join("sample.txt");
+        let file_str = FolStr::new(file_path.to_string_lossy().into_owned());
+        let dir_str = FolStr::new(dir.to_string_lossy().into_owned());
+
+        let poison = || {
+            let _ = read_file(FolStr::new("/nonexistent/fol/os_error_probe"));
+            assert_eq!(os_error_kind(), 1);
+        };
+
+        poison();
+        assert_eq!(write_file(file_str.clone(), FolStr::new("abc")), 0);
+        assert_eq!(os_error_kind(), 0);
+
+        poison();
+        assert_eq!(read_bytes(file_str.clone()).as_slice(), b"abc");
+        assert_eq!(os_error_kind(), 0);
+
+        poison();
+        assert!(!dir_entries(dir_str.clone()).as_slice().is_empty());
+        assert_eq!(os_error_kind(), 0);
+
+        poison();
+        assert!(!dir_list(dir_str.clone()).as_str().is_empty());
+        assert_eq!(os_error_kind(), 0);
+
+        poison();
+        assert!(permissions(file_str.clone()) >= 0);
+        assert_eq!(os_error_kind(), 0);
+
+        assert_eq!(set_permissions(file_str.clone(), -1), -1);
+        assert_eq!(os_error_kind(), 13);
+
+        let h = file_open(file_str.clone(), 3);
+        assert!(h > 0);
+        assert_eq!(file_seek(h, -1, 0), -1);
+        assert_eq!(os_error_kind(), 13);
+        assert_eq!(file_seek(h, 0, 99), -1);
+        assert_eq!(os_error_kind(), 13);
+
+        poison();
+        assert_eq!(file_seek(h, 0, 0), 0);
+        assert_eq!(os_error_kind(), 0);
+
+        poison();
+        assert_eq!(file_read(h, 3).as_slice(), b"abc");
+        assert_eq!(os_error_kind(), 0);
+
+        poison();
+        assert_eq!(file_write(h, FolVec::from_items(vec![b'!'])), 1);
+        assert_eq!(os_error_kind(), 0);
+
+        poison();
+        assert_eq!(file_flush(h), 0);
+        assert_eq!(os_error_kind(), 0);
+
+        // Large file_read count is capped safely without aborting.
+        assert_eq!(file_seek(h, 0, 0), 0);
+        assert_eq!(file_read(h, i64::MAX).as_slice(), b"abc!");
+        assert_eq!(os_error_kind(), 0);
+        assert_eq!(file_close(h), 0);
+
+        poison();
+        let listener = tcp_listen(FolStr::new("127.0.0.1:0"));
+        assert!(listener > 0);
+        assert_eq!(os_error_kind(), 0);
+        poison();
+        assert!(!tcp_local_addr(listener).as_str().is_empty());
+        assert_eq!(os_error_kind(), 0);
+        poison();
+        assert_eq!(tcp_close(listener), 0);
+        assert_eq!(os_error_kind(), 0);
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn random_bytes_caps_extreme_counts_and_dns_resolve_handles_ipv6() {
+        let huge = random_bytes(i64::MAX);
+        assert!(huge.as_slice().is_empty());
+        assert_eq!(os_error_kind(), 13);
+
+        let resolved = dns_resolve(FolStr::new("::1"));
+        assert_eq!(resolved.as_slice(), &[FolStr::new("::1")]);
+        assert_eq!(os_error_kind(), 0);
+    }
+
+    #[test]
+    fn child_wait_and_kill_race_without_pid_reuse_window() {
+        for _ in 0..8 {
+            let handle = child_spawn(
+                FolStr::new("/bin/sh"),
+                FolVec::from_items(vec![FolStr::new("-c"), FolStr::new("sleep 0.02")]),
+            );
+            assert!(handle > 0);
+            let killer = std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                let _ = child_kill(handle, 15);
+            });
+            let code = child_wait(handle);
+            killer.join().unwrap();
+            assert!(code == 0 || code == -1);
+            assert_eq!(child_kill(handle, 15), -1);
+        }
+    }
+
+    #[test]
+    fn time_parts_and_from_parts_handle_extremes_without_overflow() {
+        let max_parts = time_parts(i64::MAX);
+        assert_eq!(max_parts.as_slice().len(), 9);
+        let min_parts = time_parts(i64::MIN);
+        assert_eq!(min_parts.as_slice().len(), 9);
+
+        let sat_high = time_from_parts(FolVec::from_items(vec![1_000_000_000, 1, 1]));
+        assert_eq!(sat_high, i64::MAX);
+        let sat_low = time_from_parts(FolVec::from_items(vec![-1_000_000_000, 1, 1]));
+        assert_eq!(sat_low, i64::MIN);
     }
 }
