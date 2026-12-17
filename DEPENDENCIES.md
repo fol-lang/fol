@@ -15,10 +15,10 @@
 
 | Crate | Repository | Pinned Revision |
 |---|---|---|
-| `follang-asma` | `https://github.com/fol-lang/asma` | `2afdbdcc7e184aaa27b223aad99d224d7a7d4b4c` |
-| `follang-gerc` | `https://github.com/fol-lang/gerc` | `17a97d1e013d5d651ec3b0c67c4d5b4c8509e2d8` |
-| `follang-linc` | `https://github.com/fol-lang/linc` | `90c7823330c71f1e0869f6389a7a3ede59bcabe7` |
-| `follang-parc` | `https://github.com/fol-lang/parc` | `dc0a82562dcf0894793fb30d410ae9cc3377af4b` |
+| `follang-asma` | `https://github.com/fol-lang/asma` | `83372eab67e5e7b30d0fd5bbb804e7f9e55c3932` |
+| `follang-gerc` | `https://github.com/fol-lang/gerc` | `0d3849e98ef92e6a000824a835f687ceb9f05da0` |
+| `follang-linc` | `https://github.com/fol-lang/linc` | `73456a7720e18c6a0085be9a9f86087607836eaf` |
+| `follang-parc` | `https://github.com/fol-lang/parc` | `ce40ee7020b1cf130ccc3c67a29581ca6aeb5c92` |
 
 All four revisions live on each repository's `nodeps` branch.
 
@@ -34,7 +34,7 @@ All four revisions live on each repository's `nodeps` branch.
 | `tempfile` | asma (dev), linc | A std temp-dir helper with RAII cleanup (`linc/src/native/tempdir.rs`). |
 | `unicode-normalization` | parc | In-tree NFC tables and composition (`parc/src/unicode/`). |
 | `stacker` (+ `psm`, `libc`, `cc`) | fol-parser, fol-resolver, fol-typecheck, fol-lower | `fol-stack`: in-tree on-demand stack growth with the same `maybe_grow(red_zone, stack_size, f)` contract, switching stacks with `asm!` on x86_64/aarch64 Linux and macOS. Other targets run the closure on the current stack, without growth. |
-| `blake3` (+ `cc` SIMD build) | asma, gerc, linc, parc | Pure-std BLAKE3 with portable, SSE4.1, AVX2 and NEON backends and runtime detection, as `parc::blake3` (used by linc and gerc) and a copy in asma. Digests are bit-identical to the crate. |
+| `blake3` (+ `cc` SIMD build) | asma, gerc, linc, parc | A std-only BLAKE3 module, shipped as `parc::blake3` (used by linc and gerc) and a copy in asma. On x86_64 Linux it runs the crate's own SSE2, SSE4.1 and AVX2 assembly through naked functions with crate-local symbols and tables; the object code is byte-identical to the crate's `.S` files. Other x86 targets use std intrinsics (SSE4.1, AVX2), aarch64 uses NEON, and the rest use portable code, all with runtime detection. AVX-512 hosts use AVX2. Digests are bit-identical to the crate. |
 | `syn` | gerc | `gerc/src/rust_syntax.rs`: a std validator for the generated Rust. |
 | `serde`, `serde_json` | fol-diagnostics, fol-editor, fol-frontend, fol (dev), asma, linc, parc | One shared pure-std JSON module, a port of serde_json 1.0.145 with byte-identical output: `ToJson`/`FromJson`, `Value`, `RawValue`, `json!`, and `json_struct!`/`json_enum!` in place of the derives. It ships as the `fol-json` crate, `parc::json` (used by linc) and `asma::json`. |
 | `object` | asma, linc | In-house ELF64, Mach-O 64, COFF and `ar` readers and writers. |
@@ -57,7 +57,7 @@ Every step compared old and new byte for byte on generated corpora, not only thr
 - **linc:** 60 cases (22 real-library certifications, 31 native inspections), 1.13 GB: 0 differing.
 - **asma:** 25,249 CLI cases: 0 mismatches (key order of one `HashMap`, which already varied run to run, excepted).
 - **fol:** 908 golden cases across `--output json`, every `--json` command, `tool asm`, and LSP sessions: 0 mismatches apart from the pinned revisions recorded in C-import provenance.
-- **BLAKE3:** 650k-input differential against the crate plus the official vectors, on x86_64 and aarch64.
+- **BLAKE3:** 850k-input differential against the crate (portable, SSE2, SSE4.1, AVX2, auto-detected) plus the official vectors and 40,920 kernel-level comparisons on x86_64; the intrinsics configuration and NEON (under qemu-aarch64) separately. Dispatch checked under qemu-x86_64 Haswell, Nehalem and Core 2 CPU models.
 - **tree-sitter:** 22,518 CLI cases (every tracked `.fol` file and error paths, `tool parse|highlight|symbols` × `human|plain|json`): 0 differing; `tool tree generate` bundles identical. In-process dumps of parse results and every capture for 2,478 sources under the shipped queries plus 48 predicate-heavy ones (229 MB, 1.69 M captures) and 33 query-compile errors: byte-identical. The regex engine against `regex` 1.13.0: 6.09 M comparisons on the shipped patterns and 2.4 M on 60,000 random patterns, 0 mismatches. The vendored runtime compiles to the same instructions as the crate's build.
 - **Test suites:** unchanged pass/fail sets against the pre-change baseline; the failures that remain predate this work.
 
@@ -87,7 +87,7 @@ The `tree-sitter` feature before and after, in-process (minimum of 60 runs over 
 
 Through the CLI (`folc --output json tool parse|highlight|symbols`, nine interleaved rounds) wall time is equal within measurement noise and peak RSS is 0.4–0.7 MB lower on the single files and 145.7 → 141.4 MB for `tool highlight` on the 2.37 MB file. Each shipped `#match?` pattern runs in 2.4–10.7 ns per identifier against 7.5–12.5 ns for `regex`; ad-hoc patterns outside the shipped queries can be up to about 2.5× slower than `regex` per call.
 
-Inside the siblings, JSON encoding is faster than before (serialization about 2× serde_json; linc encode 8–10% and decode 4–6% faster), and parc's encode path uses 0.45× the instructions it did. BLAKE3 matches the crate's hand-written assembly at small inputs and is within 0.88–0.93× of it at 64 KiB and above, at or above the crate's own pure-Rust path everywhere.
+Inside the siblings, JSON encoding is faster than before (serialization about 2× serde_json; linc encode 8–10% and decode 4–6% faster), and parc's encode path uses 0.45× the instructions it did. BLAKE3 runs the crate's own assembly: under callgrind it executes 0.9995–0.9996× the crate's instructions at 64 KiB, 1 MiB and 64 MiB on AVX2, SSE4.1 and SSE2, and pinned timing medians are 0.989–1.016× the crate's speed from 32 B to 64 MiB. `Hasher` is 1,912 bytes against 1,920. On AVX-512 hosts the crate would switch to its AVX-512 assembly; that backend is not enabled here because no available emulator could run it.
 
 ## Verification Gates
 

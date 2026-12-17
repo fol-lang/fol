@@ -177,10 +177,10 @@
             # The interop stack is pinned by git revision rather than published
             # to crates.io, so each git source needs its own fixed-output hash.
             outputHashes = {
-              "follang-asma-0.1.0" = "sha256-zKoTs6QpWfTCD75y3lQCWdIohpJK23+S5jxirDUn9ZY=";
-              "follang-gerc-0.1.0" = "sha256-s0z4zjy+1cpRs4aRDLZiLZIvHzQelukleGbywSkVMZM=";
-              "follang-linc-0.1.0" = "sha256-4bQM12Pi1PJC3bNAhfQpn0HRqF4jqyCE/hW5N0ZFt2A=";
-              "follang-parc-0.16.0" = "sha256-Bvx6s3t6f/mkqoWZYGTJueH5kQkbjB2PpeCNSG4Y63E=";
+              "follang-asma-0.1.0" = "sha256-woFvyDC3NgvmU6jvDAYouj/DZXX31LpsgAOqJDK/D8Q=";
+              "follang-gerc-0.1.0" = "sha256-Q9Aw70ikTUUwIi8e3B0PGAcSXLPWgR1FESmY1szBmEI=";
+              "follang-linc-0.1.0" = "sha256-wQTPAkRCKsphkeWLtfu2EvxtZuiLmSDCVqsiiy8mS4I=";
+              "follang-parc-0.16.0" = "sha256-U5sfItQbEyXQt8Jdlx72sFMA6U7FKTFDqgX/TamJmOY=";
             };
           };
 
