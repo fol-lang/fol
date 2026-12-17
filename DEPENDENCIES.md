@@ -15,10 +15,10 @@
 
 | Crate | Repository | Pinned Revision |
 |---|---|---|
-| `follang-asma` | `https://github.com/fol-lang/asma` | `83372eab67e5e7b30d0fd5bbb804e7f9e55c3932` |
-| `follang-gerc` | `https://github.com/fol-lang/gerc` | `0d3849e98ef92e6a000824a835f687ceb9f05da0` |
-| `follang-linc` | `https://github.com/fol-lang/linc` | `73456a7720e18c6a0085be9a9f86087607836eaf` |
-| `follang-parc` | `https://github.com/fol-lang/parc` | `ce40ee7020b1cf130ccc3c67a29581ca6aeb5c92` |
+| `follang-asma` | `https://github.com/fol-lang/asma` | `08c293272049a7d0834b9d1b8691c431a1958615` |
+| `follang-gerc` | `https://github.com/fol-lang/gerc` | `30254e3e846ee859a5618aa75e7ca72d8bd2cd0b` |
+| `follang-linc` | `https://github.com/fol-lang/linc` | `b257f30559b5f339d23733ed0b5a05b266a9660c` |
+| `follang-parc` | `https://github.com/fol-lang/parc` | `5ff60ac3540d1e53cbd85522ce4201427803f7fe` |
 
 All four revisions live on each repository's `nodeps` branch.
 
@@ -34,7 +34,7 @@ All four revisions live on each repository's `nodeps` branch.
 | `tempfile` | asma (dev), linc | A std temp-dir helper with RAII cleanup (`linc/src/native/tempdir.rs`). |
 | `unicode-normalization` | parc | In-tree NFC tables and composition (`parc/src/unicode/`). |
 | `stacker` (+ `psm`, `libc`, `cc`) | fol-parser, fol-resolver, fol-typecheck, fol-lower | `fol-stack`: in-tree on-demand stack growth with the same `maybe_grow(red_zone, stack_size, f)` contract, switching stacks with `asm!` on x86_64/aarch64 Linux and macOS. Other targets run the closure on the current stack, without growth. |
-| `blake3` (+ `cc` SIMD build) | asma, gerc, linc, parc | A std-only BLAKE3 module, shipped as `parc::blake3` (used by linc and gerc) and a copy in asma. On x86_64 Linux it runs the crate's own SSE2, SSE4.1 and AVX2 assembly through naked functions with crate-local symbols and tables; the object code is byte-identical to the crate's `.S` files. Other x86 targets use std intrinsics (SSE4.1, AVX2), aarch64 uses NEON, and the rest use portable code, all with runtime detection. AVX-512 hosts use AVX2. Digests are bit-identical to the crate. |
+| `blake3` (+ `cc` SIMD build) | asma, gerc, linc, parc | A std-only BLAKE3 module, shipped as `parc::blake3` (used by linc and gerc) and a copy in asma. On x86_64 Linux it runs the crate's own SSE2, SSE4.1, AVX2 and AVX-512 assembly through naked functions with crate-local symbols and tables, dispatched as the crate does; the object code is byte-identical to the crate's `.S` files. Other x86 targets use std intrinsics (SSE4.1, AVX2), aarch64 uses NEON, and the rest use portable code, all with runtime detection. Digests are bit-identical to the crate. |
 | `syn` | gerc | `gerc/src/rust_syntax.rs`: a std validator for the generated Rust. |
 | `serde`, `serde_json` | fol-diagnostics, fol-editor, fol-frontend, fol (dev), asma, linc, parc | One shared pure-std JSON module, a port of serde_json 1.0.145 with byte-identical output: `ToJson`/`FromJson`, `Value`, `RawValue`, `json!`, and `json_struct!`/`json_enum!` in place of the derives. It ships as the `fol-json` crate, `parc::json` (used by linc) and `asma::json`. |
 | `object` | asma, linc | In-house ELF64, Mach-O 64, COFF and `ar` readers and writers. |
@@ -57,13 +57,18 @@ Every step compared old and new byte for byte on generated corpora, not only thr
 - **linc:** 60 cases (22 real-library certifications, 31 native inspections), 1.13 GB: 0 differing.
 - **asma:** 25,249 CLI cases: 0 mismatches (key order of one `HashMap`, which already varied run to run, excepted).
 - **fol:** 908 golden cases across `--output json`, every `--json` command, `tool asm`, and LSP sessions: 0 mismatches apart from the pinned revisions recorded in C-import provenance.
-- **BLAKE3:** 850k-input differential against the crate (portable, SSE2, SSE4.1, AVX2, auto-detected) plus the official vectors and 40,920 kernel-level comparisons on x86_64; the intrinsics configuration and NEON (under qemu-aarch64) separately. Dispatch checked under qemu-x86_64 Haswell, Nehalem and Core 2 CPU models.
+- **BLAKE3:**
+  - On x86_64: an 850k-input differential against the crate (portable, SSE2, SSE4.1, AVX2 and auto-detected), the official vectors, and 40,920 kernel-level comparisons.
+  - The intrinsics configuration and NEON (under qemu-aarch64) were tested separately.
+  - Dispatch was checked under the qemu-x86_64 Haswell, Nehalem and Core 2 CPU models.
+  - AVX-512 ran under the Bochs 3.0 emulator (Tiger Lake model), after a control run in which the crate's own AVX-512 path passed: 25,000 fuzz inputs, 51,150 kernel and 3,675 official-vector comparisons, and a negative control that was caught.
+  - valgrind memcheck reports no errors.
 - **tree-sitter:** 22,518 CLI cases (every tracked `.fol` file and error paths, `tool parse|highlight|symbols` × `human|plain|json`): 0 differing; `tool tree generate` bundles identical. In-process dumps of parse results and every capture for 2,478 sources under the shipped queries plus 48 predicate-heavy ones (229 MB, 1.69 M captures) and 33 query-compile errors: byte-identical. The regex engine against `regex` 1.13.0: 6.09 M comparisons on the shipped patterns and 2.4 M on 60,000 random patterns, 0 mismatches. The vendored runtime compiles to the same instructions as the crate's build.
 - **Test suites:** unchanged pass/fail sets against the pre-change baseline; the failures that remain predate this work.
 
 ### Performance and memory
 
-Release `folc` before and after, five interleaved rounds per workload (minimum wall time, peak RSS):
+Release `folc` before and after, five interleaved rounds per workload (minimum wall time, peak RSS). These timings come from the build just before the BLAKE3 assembly change; the instruction counts further down were measured on the final build.
 
 | Workload | Before | After | Peak RSS before → after |
 |---|---|---|---|
@@ -87,7 +92,38 @@ The `tree-sitter` feature before and after, in-process (minimum of 60 runs over 
 
 Through the CLI (`folc --output json tool parse|highlight|symbols`, nine interleaved rounds) wall time is equal within measurement noise and peak RSS is 0.4–0.7 MB lower on the single files and 145.7 → 141.4 MB for `tool highlight` on the 2.37 MB file. Each shipped `#match?` pattern runs in 2.4–10.7 ns per identifier against 7.5–12.5 ns for `regex`; ad-hoc patterns outside the shipped queries can be up to about 2.5× slower than `regex` per call.
 
-Inside the siblings, JSON encoding is faster than before (serialization about 2× serde_json; linc encode 8–10% and decode 4–6% faster), and parc's encode path uses 0.45× the instructions it did. BLAKE3 runs the crate's own assembly: under callgrind it executes 0.9995–0.9996× the crate's instructions at 64 KiB, 1 MiB and 64 MiB on AVX2, SSE4.1 and SSE2, and pinned timing medians are 0.989–1.016× the crate's speed from 32 B to 64 MiB. `Hasher` is 1,912 bytes against 1,920. On AVX-512 hosts the crate would switch to its AVX-512 assembly; that backend is not enabled here because no available emulator could run it.
+Inside the siblings, JSON encoding is faster than before (serialization about 2× serde_json; linc encode 8–10% and decode 4–6% faster), and parc's encode path uses 0.45× the instructions it did. BLAKE3 runs the crate's own assembly.
+- **Instructions (callgrind):** a one-shot `hash` executes 0.988–0.9995× the crate's instructions at every size from 0 B to 64 MiB on AVX2, SSE4.1 and SSE2, and 37-byte incremental updates execute about 0.95×.
+- **Wall clock:** pinned timing medians are 0.997–1.021× the crate's speed.
+- **Memory:** `Hasher` is 1,912 bytes against the crate's 1,920.
+- **AVX-512:** correctness is verified in emulation only; its speed has not been measured on hardware.
+
+#### Instruction counts
+
+Measured with callgrind, which is deterministic and unaffected by machine load. The original `folc` and the final `folc` ran each workload; a ratio below 1 means the final build does less work or uses less memory. Running the same binary repeatedly varies by about 0.1% (buzz: ±0.11%), because hash seeds change between runs.
+
+| Workload | Instructions before | After | Ratio | Peak RSS ratio |
+|---|---|---|---|---|
+| `code check` icetea | 569,596,458,285 | 569,560,952,227 | 0.99994 | 0.992 (132.4 → 131.4 MB, mean of 5) |
+| LSP session replay | 45,081,020,806 | 45,077,694,947 | 0.99993 | 0.999 |
+| `code check` luna (plain / json) | 30,289,945,026 / 30,296,345,022 | 30,287,267,111 / 30,288,584,711 | 0.99991 / 0.99974 | 1.000 / 0.997 |
+| `code check` buzz | 3,490,480,423 | 3,492,253,750 | 1.0005 (noise: one binary spans 3,490.5–3,494.3 M over 4 runs) | 0.973 |
+| `code check` failing json / deep nesting | 27.1 M / 36.3 M | 26.9 M / 36.1 M | 0.993 / 0.995 | 0.956 / 0.965 |
+| `tool bind c` lua / sqlite / zlib | 1,198 M / 894 M / 314 M | 1,031 M / 809 M / 295 M | 0.861 / 0.905 / 0.940 | 0.996 / 0.972 / 0.995 |
+| `tool asm` asm / check / disasm / inspect | 929 M / 604 M / 161 M / 389 M | 921 M / 602 M / 159 M / 334 M | 0.992 / 0.996 / 0.993 / 0.858 | 0.98–0.99 |
+
+#### fol_examples
+
+`fol_examples` covers 20 stress suites and 9 benchmarks with `asm`, `.asm` modules, proofs, static and shared libraries, and cross-ISA tooling.
+
+- **Instructions:** `code check` executes 0.9966–0.9991× the original's instructions on every one of the 29 projects (0.9977× in total).
+- **Memory:** `code check` peak RSS is 0.938–0.971× the original's.
+- **Behaviour:** 175 cases ran with both binaries: check, build, debug run and release run of each project, `code test`, 17 negative diagnostics, the proof audit, and `tool asm check|asm` on 20 `.asm` files. All produce the same exit codes and output, after masking durations, paths and path-derived build hashes. Two runs of the same binary differ on exactly the same lines: the benchmarks' own timing output.
+- **Artifacts:**
+  - The 116 generated sources and manifests are identical.
+  - The objects from `tool asm` are byte-identical.
+  - The built programs have byte-identical loaded sections.
+  - A debug program's size depends on where its `folc` was built: `folc` bakes in the fol-runtime path, which ends up in panic locations.
 
 ## Verification Gates
 

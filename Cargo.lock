@@ -288,12 +288,12 @@ version = "0.5.2"
 [[package]]
 name = "follang-asma"
 version = "0.1.0"
-source = "git+https://github.com/fol-lang/asma?rev=83372eab67e5e7b30d0fd5bbb804e7f9e55c3932#83372eab67e5e7b30d0fd5bbb804e7f9e55c3932"
+source = "git+https://github.com/fol-lang/asma?rev=08c293272049a7d0834b9d1b8691c431a1958615#08c293272049a7d0834b9d1b8691c431a1958615"
 
 [[package]]
 name = "follang-gerc"
 version = "0.1.0"
-source = "git+https://github.com/fol-lang/gerc?rev=0d3849e98ef92e6a000824a835f687ceb9f05da0#0d3849e98ef92e6a000824a835f687ceb9f05da0"
+source = "git+https://github.com/fol-lang/gerc?rev=30254e3e846ee859a5618aa75e7ca72d8bd2cd0b#30254e3e846ee859a5618aa75e7ca72d8bd2cd0b"
 dependencies = [
  "follang-linc",
  "follang-parc",
@@ -302,7 +302,7 @@ dependencies = [
 [[package]]
 name = "follang-linc"
 version = "0.1.0"
-source = "git+https://github.com/fol-lang/linc?rev=73456a7720e18c6a0085be9a9f86087607836eaf#73456a7720e18c6a0085be9a9f86087607836eaf"
+source = "git+https://github.com/fol-lang/linc?rev=b257f30559b5f339d23733ed0b5a05b266a9660c#b257f30559b5f339d23733ed0b5a05b266a9660c"
 dependencies = [
  "follang-parc",
 ]
@@ -310,4 +310,4 @@ dependencies = [
 [[package]]
 name = "follang-parc"
 version = "0.16.0"
-source = "git+https://github.com/fol-lang/parc?rev=ce40ee7020b1cf130ccc3c67a29581ca6aeb5c92#ce40ee7020b1cf130ccc3c67a29581ca6aeb5c92"
+source = "git+https://github.com/fol-lang/parc?rev=5ff60ac3540d1e53cbd85522ce4201427803f7fe#5ff60ac3540d1e53cbd85522ce4201427803f7fe"
