@@ -66,7 +66,7 @@ fn request_definition(
             id: JsonRpcId::Number(id),
             method: "textDocument/definition".to_string(),
             params: Some(
-                serde_json::to_value(LspDefinitionParams {
+                fol_json::to_value(LspDefinitionParams {
                     text_document: LspTextDocumentIdentifier {
                         uri: uri.to_string(),
                     },
@@ -77,7 +77,7 @@ fn request_definition(
         })
         .unwrap()
         .unwrap();
-    serde_json::from_value(response.result.unwrap()).unwrap()
+    fol_json::from_value(response.result.unwrap()).unwrap()
 }
 
 fn request_hover(
@@ -92,7 +92,7 @@ fn request_hover(
             id: JsonRpcId::Number(id),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier {
                         uri: uri.to_string(),
                     },
@@ -103,7 +103,7 @@ fn request_hover(
         })
         .unwrap()
         .unwrap();
-    serde_json::from_value(response.result.unwrap()).unwrap()
+    fol_json::from_value(response.result.unwrap()).unwrap()
 }
 
 #[test]
@@ -271,7 +271,7 @@ fn lsp_server_surfaces_v3_processor_m1_spawn_state_and_failures() {
             id: JsonRpcId::Number(1630),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: spawn,
                 })
@@ -280,7 +280,7 @@ fn lsp_server_surfaces_v3_processor_m1_spawn_state_and_failures() {
         })
         .unwrap()
         .unwrap();
-    let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
     assert!(hover
         .expect("spawn marker should have hover")
         .contents
@@ -330,7 +330,7 @@ fn lsp_server_surfaces_v3_processor_m2_channel_state_and_failures() {
                 id: JsonRpcId::Number(id),
                 method: "textDocument/hover".to_string(),
                 params: Some(
-                    serde_json::to_value(LspHoverParams {
+                    fol_json::to_value(LspHoverParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                         position,
                     })
@@ -339,7 +339,7 @@ fn lsp_server_surfaces_v3_processor_m2_channel_state_and_failures() {
             })
             .unwrap()
             .unwrap();
-        let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+        let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
         assert!(hover
             .expect("channel endpoint should have hover")
             .contents
@@ -397,7 +397,7 @@ fn lsp_server_does_not_treat_ordinary_or_incomplete_endpoint_words_as_v3_roles()
                 id: JsonRpcId::Number(id),
                 method: "textDocument/hover".to_string(),
                 params: Some(
-                    serde_json::to_value(LspHoverParams {
+                    fol_json::to_value(LspHoverParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                         position: find_nth_position(text, needle, 1),
                     })
@@ -406,7 +406,7 @@ fn lsp_server_does_not_treat_ordinary_or_incomplete_endpoint_words_as_v3_roles()
             })
             .unwrap()
             .unwrap();
-        let hover: Option<LspHover> = serde_json::from_value(response.result.unwrap()).unwrap();
+        let hover: Option<LspHover> = fol_json::from_value(response.result.unwrap()).unwrap();
         assert!(
             hover
                 .as_ref()
@@ -439,7 +439,7 @@ fn lsp_server_does_not_treat_ordinary_or_incomplete_endpoint_words_as_v3_roles()
                 id: JsonRpcId::Number(id),
                 method: "textDocument/hover".to_string(),
                 params: Some(
-                    serde_json::to_value(LspHoverParams {
+                    fol_json::to_value(LspHoverParams {
                         text_document: LspTextDocumentIdentifier { uri },
                         position: find_nth_position(text, needle, 1),
                     })
@@ -448,7 +448,7 @@ fn lsp_server_does_not_treat_ordinary_or_incomplete_endpoint_words_as_v3_roles()
             })
             .unwrap()
             .unwrap();
-        let hover: Option<LspHover> = serde_json::from_value(response.result.unwrap()).unwrap();
+        let hover: Option<LspHover> = fol_json::from_value(response.result.unwrap()).unwrap();
         assert!(hover.is_none(), "invalid '{needle}' role received hover: {hover:?}");
         fs::remove_dir_all(root).ok();
     }
@@ -577,7 +577,7 @@ fn lsp_server_renames_supported_v3_processor_symbols() {
                 id: JsonRpcId::Number(id),
                 method: "textDocument/rename".to_string(),
                 params: Some(
-                    serde_json::to_value(LspRenameParams {
+                    fol_json::to_value(LspRenameParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                         position: find_nth_position(&text, needle, ordinal),
                         new_name: "renamed".to_string(),
@@ -587,7 +587,7 @@ fn lsp_server_renames_supported_v3_processor_symbols() {
             })
             .unwrap()
             .unwrap();
-        let edit: crate::LspWorkspaceEdit = serde_json::from_value(rename.result.unwrap()).unwrap();
+        let edit: crate::LspWorkspaceEdit = fol_json::from_value(rename.result.unwrap()).unwrap();
         let edits = edit
             .changes
             .get(&uri)
@@ -618,7 +618,7 @@ fn lsp_server_surfaces_v3_processor_m3_select_and_mutex_state() {
             id: JsonRpcId::Number(1650),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position,
                 })
@@ -627,7 +627,7 @@ fn lsp_server_surfaces_v3_processor_m3_select_and_mutex_state() {
         })
         .unwrap()
         .unwrap();
-    let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
     assert!(hover
         .expect("mux option should have hover")
         .contents
@@ -676,7 +676,7 @@ fn lsp_server_surfaces_v3_processor_m4_eventual_state_and_failures() {
                 id: JsonRpcId::Number(id),
                 method: "textDocument/hover".to_string(),
                 params: Some(
-                    serde_json::to_value(LspHoverParams {
+                    fol_json::to_value(LspHoverParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                         position,
                     })
@@ -685,7 +685,7 @@ fn lsp_server_surfaces_v3_processor_m4_eventual_state_and_failures() {
             })
             .unwrap()
             .unwrap();
-        let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+        let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
         assert!(hover
             .expect("eventual pipe stage should have hover")
             .contents
@@ -710,7 +710,7 @@ fn lsp_server_surfaces_v3_processor_m4_eventual_state_and_failures() {
             id: JsonRpcId::Number(1662),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri },
                     position,
                 })
@@ -719,7 +719,7 @@ fn lsp_server_surfaces_v3_processor_m4_eventual_state_and_failures() {
         })
         .unwrap()
         .unwrap();
-    let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
     let contents = hover.expect("recoverable await should have hover").contents;
     assert!(contents.contains("blocks for `int`"));
     assert!(contents.contains("recoverable error `int`"));
@@ -766,7 +766,7 @@ fn lsp_server_navigates_every_positive_v3_processor_example() {
                 id: JsonRpcId::Number(1668),
                 method: "textDocument/definition".to_string(),
                 params: Some(
-                    serde_json::to_value(LspDefinitionParams {
+                    fol_json::to_value(LspDefinitionParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                         position,
                     })
@@ -776,7 +776,7 @@ fn lsp_server_navigates_every_positive_v3_processor_example() {
             .unwrap()
             .unwrap();
         let definition: Option<LspLocation> =
-            serde_json::from_value(response.result.unwrap()).unwrap();
+            fol_json::from_value(response.result.unwrap()).unwrap();
         let definition = definition.unwrap_or_else(|| {
             panic!("positive processor example '{example}' should navigate '{needle}'")
         });
@@ -921,7 +921,7 @@ fn lsp_server_reports_select_arm_binding_type_and_definition() {
             id: JsonRpcId::Number(1669),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position,
                 })
@@ -930,7 +930,7 @@ fn lsp_server_reports_select_arm_binding_type_and_definition() {
         })
         .unwrap()
         .unwrap();
-    let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
     assert!(hover
         .expect("select arm use should have hover")
         .contents
@@ -942,7 +942,7 @@ fn lsp_server_reports_select_arm_binding_type_and_definition() {
             id: JsonRpcId::Number(1670),
             method: "textDocument/definition".to_string(),
             params: Some(
-                serde_json::to_value(LspDefinitionParams {
+                fol_json::to_value(LspDefinitionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position,
                 })
@@ -951,8 +951,7 @@ fn lsp_server_reports_select_arm_binding_type_and_definition() {
         })
         .unwrap()
         .unwrap();
-    let definition: Option<LspLocation> =
-        serde_json::from_value(definition.result.unwrap()).unwrap();
+    let definition: Option<LspLocation> = fol_json::from_value(definition.result.unwrap()).unwrap();
     let definition = definition.expect("select arm use should navigate to its as-binding");
     assert_eq!(definition.uri, uri);
     assert_eq!(
@@ -981,7 +980,7 @@ fn lsp_server_surfaces_v3_memory_m1_navigation_and_state() {
             id: JsonRpcId::Number(1600),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: owned_node,
                 })
@@ -990,7 +989,7 @@ fn lsp_server_surfaces_v3_memory_m1_navigation_and_state() {
         })
         .unwrap()
         .unwrap();
-    let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
     assert!(hover
         .expect("@Node should have compiler-backed hover")
         .contents
@@ -1001,7 +1000,7 @@ fn lsp_server_surfaces_v3_memory_m1_navigation_and_state() {
             id: JsonRpcId::Number(1601),
             method: "textDocument/definition".to_string(),
             params: Some(
-                serde_json::to_value(LspDefinitionParams {
+                fol_json::to_value(LspDefinitionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: owned_node,
                 })
@@ -1010,8 +1009,7 @@ fn lsp_server_surfaces_v3_memory_m1_navigation_and_state() {
         })
         .unwrap()
         .unwrap();
-    let definition: Option<LspLocation> =
-        serde_json::from_value(definition.result.unwrap()).unwrap();
+    let definition: Option<LspLocation> = fol_json::from_value(definition.result.unwrap()).unwrap();
     let definition = definition.expect("@Node should navigate to Node");
     assert_eq!(definition.uri, uri);
     assert_eq!(definition.range.start.line, 0);
@@ -1030,7 +1028,7 @@ fn lsp_server_surfaces_v3_memory_m1_navigation_and_state() {
             id: JsonRpcId::Number(1602),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri },
                     position: moved_owner,
                 })
@@ -1039,7 +1037,7 @@ fn lsp_server_surfaces_v3_memory_m1_navigation_and_state() {
         })
         .unwrap()
         .unwrap();
-    let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
     assert!(hover
         .expect("moved owner should retain compiler-backed hover")
         .contents
@@ -1091,7 +1089,7 @@ fn lsp_server_surfaces_v3_memory_m2_borrow_and_edf_state() {
             id: JsonRpcId::Number(1610),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: borrow,
                 })
@@ -1100,7 +1098,7 @@ fn lsp_server_surfaces_v3_memory_m2_borrow_and_edf_state() {
         })
         .unwrap()
         .unwrap();
-    let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
     assert!(hover
         .expect("borrow binding should retain compiler-backed hover")
         .contents
@@ -1120,7 +1118,7 @@ fn lsp_server_surfaces_v3_memory_m2_borrow_and_edf_state() {
             id: JsonRpcId::Number(1611),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri },
                     position: edf,
                 })
@@ -1129,7 +1127,7 @@ fn lsp_server_surfaces_v3_memory_m2_borrow_and_edf_state() {
         })
         .unwrap()
         .unwrap();
-    let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
     assert!(hover
         .expect("edf keyword should have hover")
         .contents
@@ -1292,7 +1290,7 @@ fn lsp_server_surfaces_v3_memory_m3_pointer_state_and_failures() {
             id: JsonRpcId::Number(1620),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: pointer,
                 })
@@ -1301,7 +1299,7 @@ fn lsp_server_surfaces_v3_memory_m3_pointer_state_and_failures() {
         })
         .unwrap()
         .unwrap();
-    let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
     let contents = hover.expect("shared pointer should have hover").contents;
     assert!(contents.contains("shared refcount pointer"));
     assert!(contents.contains("read-only dereference clones int"));
@@ -1320,7 +1318,7 @@ fn lsp_server_surfaces_v3_memory_m3_pointer_state_and_failures() {
             id: JsonRpcId::Number(1621),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri },
                     position: pointer,
                 })
@@ -1329,7 +1327,7 @@ fn lsp_server_surfaces_v3_memory_m3_pointer_state_and_failures() {
         })
         .unwrap()
         .unwrap();
-    let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
     assert!(hover
         .expect("dereference sigil should have compiler-backed hover")
         .contents
@@ -1397,7 +1395,7 @@ fn lsp_server_returns_document_symbols_for_real_example_roots() {
                 id: JsonRpcId::Number(981),
                 method: "textDocument/documentSymbol".to_string(),
                 params: Some(
-                    serde_json::to_value(LspDocumentSymbolParams {
+                    fol_json::to_value(LspDocumentSymbolParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     })
                     .unwrap(),
@@ -1406,7 +1404,7 @@ fn lsp_server_returns_document_symbols_for_real_example_roots() {
             .unwrap()
             .unwrap();
         let symbols: Vec<crate::LspDocumentSymbol> =
-            serde_json::from_value(response.result.unwrap()).unwrap();
+            fol_json::from_value(response.result.unwrap()).unwrap();
 
         assert!(
             symbols.iter().any(|symbol| symbol.name == "main"),
@@ -1443,7 +1441,7 @@ fn lsp_server_returns_workspace_symbols_for_open_real_examples() {
             id: JsonRpcId::Number(982),
             method: "workspace/symbol".to_string(),
             params: Some(
-                serde_json::to_value(LspWorkspaceSymbolParams {
+                fol_json::to_value(LspWorkspaceSymbolParams {
                     query: "".to_string(),
                 })
                 .unwrap(),
@@ -1452,7 +1450,7 @@ fn lsp_server_returns_workspace_symbols_for_open_real_examples() {
         .unwrap()
         .unwrap();
     let symbols: Vec<crate::LspWorkspaceSymbol> =
-        serde_json::from_value(response.result.unwrap()).unwrap();
+        fol_json::from_value(response.result.unwrap()).unwrap();
     assert!(
         symbols
             .iter()
@@ -1679,7 +1677,7 @@ fn lsp_server_returns_semantic_tokens_for_real_model_examples() {
                 id: JsonRpcId::Number(980),
                 method: "textDocument/semanticTokens/full".to_string(),
                 params: Some(
-                    serde_json::to_value(LspSemanticTokensParams {
+                    fol_json::to_value(LspSemanticTokensParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     })
                     .unwrap(),
@@ -1687,7 +1685,7 @@ fn lsp_server_returns_semantic_tokens_for_real_model_examples() {
             })
             .unwrap()
             .unwrap();
-        let tokens: LspSemanticTokens = serde_json::from_value(response.result.unwrap()).unwrap();
+        let tokens: LspSemanticTokens = fol_json::from_value(response.result.unwrap()).unwrap();
         let decoded = decode_semantic_tokens(&tokens.data);
         let kinds = decoded.iter().map(|token| token.3).collect::<Vec<_>>();
 
@@ -1823,7 +1821,7 @@ fn lsp_server_respects_model_completion_when_opened_at_real_example_roots() {
                 id: JsonRpcId::Number(981),
                 method: "textDocument/completion".to_string(),
                 params: Some(
-                    serde_json::to_value(LspCompletionParams {
+                    fol_json::to_value(LspCompletionParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                         position,
                         context,
@@ -1833,7 +1831,7 @@ fn lsp_server_respects_model_completion_when_opened_at_real_example_roots() {
             })
             .unwrap()
             .unwrap();
-        let labels = serde_json::from_value::<LspCompletionList>(completion.result.unwrap())
+        let labels = fol_json::from_value::<LspCompletionList>(completion.result.unwrap())
             .unwrap()
             .items
             .into_iter()
@@ -1876,7 +1874,7 @@ fn lsp_server_returns_hover_for_v2_generic_examples() {
                 id: JsonRpcId::Number(1401),
                 method: "textDocument/hover".to_string(),
                 params: Some(
-                    serde_json::to_value(LspHoverParams {
+                    fol_json::to_value(LspHoverParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                         position: find_nth_position(&text, needle, ordinal),
                     })
@@ -1885,7 +1883,7 @@ fn lsp_server_returns_hover_for_v2_generic_examples() {
             })
             .unwrap()
             .unwrap();
-        let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+        let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
         let hover = hover.expect("generic call-site hover should resolve");
 
         assert!(
@@ -1921,7 +1919,7 @@ fn lsp_server_returns_definitions_for_v2_generic_call_sites() {
                 id: JsonRpcId::Number(1402),
                 method: "textDocument/definition".to_string(),
                 params: Some(
-                    serde_json::to_value(LspDefinitionParams {
+                    fol_json::to_value(LspDefinitionParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                         position: find_nth_position(&text, needle, ordinal),
                     })
@@ -1931,7 +1929,7 @@ fn lsp_server_returns_definitions_for_v2_generic_call_sites() {
             .unwrap()
             .unwrap();
         let definition: Option<LspLocation> =
-            serde_json::from_value(definition.result.unwrap()).unwrap();
+            fol_json::from_value(definition.result.unwrap()).unwrap();
         let definition = definition.expect("generic call-site definition should resolve");
 
         // Cross-file examples resolve into a sibling source unit; only
@@ -1963,7 +1961,7 @@ fn lsp_server_returns_hover_and_definition_for_generic_receiver_examples() {
                 id: JsonRpcId::Number(1411),
                 method: "textDocument/hover".to_string(),
                 params: Some(
-                    serde_json::to_value(LspHoverParams {
+                    fol_json::to_value(LspHoverParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                         position: find_nth_position(&text, needle, ordinal),
                     })
@@ -1972,7 +1970,7 @@ fn lsp_server_returns_hover_and_definition_for_generic_receiver_examples() {
             })
             .unwrap()
             .unwrap();
-        let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+        let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
         let hover = hover.expect("generic receiver call-site hover should resolve");
         assert!(
             hover.contents.contains(expected),
@@ -1997,7 +1995,7 @@ fn lsp_server_returns_hover_and_definition_for_generic_receiver_examples() {
                 id: JsonRpcId::Number(1412),
                 method: "textDocument/definition".to_string(),
                 params: Some(
-                    serde_json::to_value(LspDefinitionParams {
+                    fol_json::to_value(LspDefinitionParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                         position: find_nth_position(&text, "get(", 2),
                     })
@@ -2007,7 +2005,7 @@ fn lsp_server_returns_hover_and_definition_for_generic_receiver_examples() {
             .unwrap()
             .unwrap();
         let definition: Option<LspLocation> =
-            serde_json::from_value(definition.result.unwrap()).unwrap();
+            fol_json::from_value(definition.result.unwrap()).unwrap();
         let definition = definition.expect("generic receiver call-site definition should resolve");
         assert!(definition.uri.starts_with("file://"));
         assert_eq!(
@@ -2032,7 +2030,7 @@ fn lsp_server_returns_hover_and_definition_for_generic_receiver_examples() {
                 id: JsonRpcId::Number(1413),
                 method: "textDocument/definition".to_string(),
                 params: Some(
-                    serde_json::to_value(LspDefinitionParams {
+                    fol_json::to_value(LspDefinitionParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                         position: find_nth_position(&text, "get(", 1),
                     })
@@ -2042,7 +2040,7 @@ fn lsp_server_returns_hover_and_definition_for_generic_receiver_examples() {
             .unwrap()
             .unwrap();
         let definition: Option<LspLocation> =
-            serde_json::from_value(definition.result.unwrap()).unwrap();
+            fol_json::from_value(definition.result.unwrap()).unwrap();
         let definition = definition.expect("cross-file generic receiver definition should resolve");
         assert!(
             definition.uri.ends_with("shared.fol"),
@@ -2069,7 +2067,7 @@ fn lsp_server_returns_hover_and_definition_for_positive_generic_type_example() {
             id: JsonRpcId::Number(1409),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: type_use_position,
                 })
@@ -2078,7 +2076,7 @@ fn lsp_server_returns_hover_and_definition_for_positive_generic_type_example() {
         })
         .unwrap()
         .unwrap();
-    let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
     let hover = hover.expect("generic-type hover should resolve");
     assert!(
         hover.contents.contains("Box"),
@@ -2091,7 +2089,7 @@ fn lsp_server_returns_hover_and_definition_for_positive_generic_type_example() {
             id: JsonRpcId::Number(1410),
             method: "textDocument/definition".to_string(),
             params: Some(
-                serde_json::to_value(LspDefinitionParams {
+                fol_json::to_value(LspDefinitionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: type_use_position,
                 })
@@ -2100,8 +2098,7 @@ fn lsp_server_returns_hover_and_definition_for_positive_generic_type_example() {
         })
         .unwrap()
         .unwrap();
-    let definition: Option<LspLocation> =
-        serde_json::from_value(definition.result.unwrap()).unwrap();
+    let definition: Option<LspLocation> = fol_json::from_value(definition.result.unwrap()).unwrap();
     let definition = definition.expect("generic-type definition should resolve");
     assert_eq!(definition.uri, uri);
     assert_eq!(definition.range.start.line, 2);
@@ -2122,7 +2119,7 @@ fn lsp_server_returns_hover_and_definition_for_positive_constrained_generic_exam
             id: JsonRpcId::Number(1411),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: find_nth_position(&text, "pick(", 2),
                 })
@@ -2131,7 +2128,7 @@ fn lsp_server_returns_hover_and_definition_for_positive_constrained_generic_exam
         })
         .unwrap()
         .unwrap();
-    let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
     let hover = hover.expect("constrained generic call-site hover should resolve");
     assert!(
         hover.contents.contains("pick"),
@@ -2147,7 +2144,7 @@ fn lsp_server_returns_hover_and_definition_for_positive_constrained_generic_exam
             id: JsonRpcId::Number(1412),
             method: "textDocument/definition".to_string(),
             params: Some(
-                serde_json::to_value(LspDefinitionParams {
+                fol_json::to_value(LspDefinitionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: find_nth_position(&text, "pick(", 2),
                 })
@@ -2156,8 +2153,7 @@ fn lsp_server_returns_hover_and_definition_for_positive_constrained_generic_exam
         })
         .unwrap()
         .unwrap();
-    let definition: Option<LspLocation> =
-        serde_json::from_value(definition.result.unwrap()).unwrap();
+    let definition: Option<LspLocation> = fol_json::from_value(definition.result.unwrap()).unwrap();
     let definition = definition.expect("constrained-generic call-site definition should resolve");
     assert_eq!(definition.uri, uri);
     // The constrained-generic definition lands in the same file; the
@@ -2198,7 +2194,7 @@ fn lsp_server_returns_hover_and_definition_for_v2_standards_examples() {
                 id: JsonRpcId::Number(1403),
                 method: "textDocument/hover".to_string(),
                 params: Some(
-                    serde_json::to_value(LspHoverParams {
+                    fol_json::to_value(LspHoverParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                         position: contract_position,
                     })
@@ -2207,7 +2203,7 @@ fn lsp_server_returns_hover_and_definition_for_v2_standards_examples() {
             })
             .unwrap()
             .unwrap();
-        let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+        let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
         let hover = hover.expect("standard contract-header hover should resolve");
         assert!(
             hover.contents.contains(expected_standard),
@@ -2220,7 +2216,7 @@ fn lsp_server_returns_hover_and_definition_for_v2_standards_examples() {
                 id: JsonRpcId::Number(1404),
                 method: "textDocument/definition".to_string(),
                 params: Some(
-                    serde_json::to_value(LspDefinitionParams {
+                    fol_json::to_value(LspDefinitionParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                         position: contract_position,
                     })
@@ -2230,7 +2226,7 @@ fn lsp_server_returns_hover_and_definition_for_v2_standards_examples() {
             .unwrap()
             .unwrap();
         let definition: Option<LspLocation> =
-            serde_json::from_value(definition.result.unwrap()).unwrap();
+            fol_json::from_value(definition.result.unwrap()).unwrap();
         let definition = definition.expect("standard contract-header definition should resolve");
         assert_eq!(definition.uri, uri);
         assert_eq!(definition.range.start.line, 0);
@@ -2241,7 +2237,7 @@ fn lsp_server_returns_hover_and_definition_for_v2_standards_examples() {
                 id: JsonRpcId::Number(1405),
                 method: "textDocument/hover".to_string(),
                 params: Some(
-                    serde_json::to_value(LspHoverParams {
+                    fol_json::to_value(LspHoverParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                         position: find_nth_position(&text, &format!("{requirement_name}("), 1),
                     })
@@ -2251,7 +2247,7 @@ fn lsp_server_returns_hover_and_definition_for_v2_standards_examples() {
             .unwrap()
             .unwrap();
         let requirement_hover: Option<LspHover> =
-            serde_json::from_value(requirement_hover.result.unwrap()).unwrap();
+            fol_json::from_value(requirement_hover.result.unwrap()).unwrap();
         assert!(
             requirement_hover.is_none(),
             "required standard routine hover should stay absent until dedicated V2 declaration navigation exists, got: {requirement_hover:?} for '{example}' on '{requirement_name}'"
@@ -2282,7 +2278,7 @@ fn lsp_server_returns_hover_and_definition_for_v2_multi_standard_examples() {
             id: JsonRpcId::Number(1407),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier {
                         uri: rect_uri.clone(),
                     },
@@ -2293,7 +2289,7 @@ fn lsp_server_returns_hover_and_definition_for_v2_multi_standard_examples() {
         })
         .unwrap()
         .unwrap();
-    let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
     let hover = hover.expect("multi-standard contract hover should resolve");
     assert!(
         hover.contents.contains("geo"),
@@ -2306,7 +2302,7 @@ fn lsp_server_returns_hover_and_definition_for_v2_multi_standard_examples() {
             id: JsonRpcId::Number(1408),
             method: "textDocument/definition".to_string(),
             params: Some(
-                serde_json::to_value(LspDefinitionParams {
+                fol_json::to_value(LspDefinitionParams {
                     text_document: LspTextDocumentIdentifier {
                         uri: rect_uri.clone(),
                     },
@@ -2317,8 +2313,7 @@ fn lsp_server_returns_hover_and_definition_for_v2_multi_standard_examples() {
         })
         .unwrap()
         .unwrap();
-    let definition: Option<LspLocation> =
-        serde_json::from_value(definition.result.unwrap()).unwrap();
+    let definition: Option<LspLocation> = fol_json::from_value(definition.result.unwrap()).unwrap();
     let definition = definition.expect("multi-standard contract definition should resolve");
     assert_eq!(definition.uri, contracts_uri);
     assert_eq!(definition.range.start.line, 0);
@@ -2375,7 +2370,7 @@ fn lsp_server_keeps_completion_available_in_v2_safe_contexts() {
                 id: JsonRpcId::Number(1406),
                 method: "textDocument/completion".to_string(),
                 params: Some(
-                    serde_json::to_value(LspCompletionParams {
+                    fol_json::to_value(LspCompletionParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                         position,
                         context,
@@ -2385,7 +2380,7 @@ fn lsp_server_keeps_completion_available_in_v2_safe_contexts() {
             })
             .unwrap()
             .unwrap();
-        let labels = serde_json::from_value::<LspCompletionList>(completion.result.unwrap())
+        let labels = fol_json::from_value::<LspCompletionList>(completion.result.unwrap())
             .unwrap()
             .items
             .into_iter()
@@ -2510,7 +2505,7 @@ fn lsp_server_reports_transitive_model_boundaries_for_real_workspaces() {
                 jsonrpc: "2.0".to_string(),
                 method: "textDocument/didChange".to_string(),
                 params: Some(
-                    serde_json::to_value(LspDidChangeTextDocumentParams {
+                    fol_json::to_value(LspDidChangeTextDocumentParams {
                         text_document: LspVersionedTextDocumentIdentifier { uri, version: 2 },
                         content_changes: vec![LspTextDocumentContentChangeEvent {
                             range: None,

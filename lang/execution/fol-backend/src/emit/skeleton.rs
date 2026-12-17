@@ -937,15 +937,40 @@ fn render_namespace_items(
     routines.sort_by_key(|routine| routine.id.0);
 
     for routine in &routines {
-        if let Some(asm_stub) = super::asm_object::render_asm_routine_if_active(
+        match super::asm_object::render_asm_routine_if_active(
             session.workspace(),
             &namespace_plan.package_identity,
             routine,
             session.workspace().type_table(),
             target_arch,
+            execution,
         )? {
-            items.push(asm_stub);
-            continue;
+            super::asm_object::AsmRenderOutcome::EmitOnly(asm_stub) => {
+                items.push(asm_stub);
+                continue;
+            }
+            super::asm_object::AsmRenderOutcome::EmitWithFallback {
+                dispatch,
+                rust_fn_name,
+                fallback_name,
+            } => {
+                let rendered = crate::signatures::render_routine_definition_for_execution(
+                    session.workspace(),
+                    &namespace_plan.package_identity,
+                    routine,
+                    session.workspace().type_table(),
+                    execution,
+                )?;
+                let renamed = rendered.replacen(
+                    &format!("pub fn {rust_fn_name}("),
+                    &format!("fn {fallback_name}("),
+                    1,
+                );
+                items.push(renamed);
+                items.push(dispatch);
+                continue;
+            }
+            super::asm_object::AsmRenderOutcome::UseFallback => {}
         }
         let rendered = crate::signatures::render_routine_definition_for_execution(
             session.workspace(),

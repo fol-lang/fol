@@ -101,6 +101,10 @@ pub(super) fn analyze_document_semantics<'a>(
     #[cfg(test)]
     ANALYZE_DOCUMENT_SEMANTICS_CALLS.with(|cell| cell.set(cell.get() + 1));
 
+    if super::asm::is_asm_path(&mapping.document_path) {
+        return Ok(super::asm::analyze_asm_document(document, mapping));
+    }
+
     let is_build_document = mapping
         .document_path
         .file_name()

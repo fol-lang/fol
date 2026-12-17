@@ -6,6 +6,7 @@
 (anonymous_fun_expr) @local.scope
 (anonymous_pro_expr) @local.scope
 (thm_decl) @local.scope
+(asm_decl) @local.scope
 (tactic_arm) @local.scope
 (tactic_block) @local.scope
 (quantified_expr) @local.scope
@@ -21,6 +22,7 @@
 (pro_decl declaration: (method_decl name: (identifier) @local.definition.method))
 (log_decl declaration: (plain_log_decl name: (identifier) @local.definition.function))
 (thm_decl name: (identifier) @local.definition.function)
+(asm_decl name: (identifier) @local.definition.function)
 (binder_group name: (identifier) @local.definition)
 (typ_decl name: (identifier) @local.definition.type)
 (ali_decl name: (identifier) @local.definition.type)

@@ -1,5 +1,12 @@
 use std::sync::OnceLock;
-use tree_sitter::{Language, Parser, Query, QueryCursor, StreamingIterator, Tree};
+
+#[cfg(feature = "tree-sitter")]
+mod regex;
+#[cfg(feature = "tree-sitter")]
+mod runtime;
+
+#[cfg(feature = "tree-sitter")]
+use runtime::{Language, Node, Parser, Query, QueryCursor, Tree};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TreeSitterCorpusCase {
@@ -43,6 +50,7 @@ pub struct TreeSitterQuerySnapshot {
     pub query: &'static str,
 }
 
+#[cfg(feature = "tree-sitter")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TreeSitterSyntaxIssue {
     pub kind: String,
@@ -53,6 +61,7 @@ pub(crate) struct TreeSitterSyntaxIssue {
     pub text: String,
 }
 
+#[cfg(feature = "tree-sitter")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TreeSitterParseResult {
     pub root_kind: String,
@@ -63,12 +72,14 @@ pub(crate) struct TreeSitterParseResult {
     pub missing: Vec<TreeSitterSyntaxIssue>,
 }
 
+#[cfg(feature = "tree-sitter")]
 impl TreeSitterParseResult {
     pub fn has_error(&self) -> bool {
         !self.errors.is_empty() || !self.missing.is_empty()
     }
 }
 
+#[cfg(feature = "tree-sitter")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TreeSitterQueryCapture {
     pub name: String,
@@ -79,14 +90,16 @@ pub(crate) struct TreeSitterQueryCapture {
     pub text: String,
 }
 
+#[cfg(feature = "tree-sitter")]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TreeSitterQueryResult {
     pub parse: TreeSitterParseResult,
     pub captures: Vec<TreeSitterQueryCapture>,
 }
 
+#[cfg(feature = "tree-sitter")]
 unsafe extern "C" {
-    fn tree_sitter_fol() -> *const tree_sitter::ffi::TSLanguage;
+    fn tree_sitter_fol() -> *const runtime::TSLanguage;
 }
 
 #[cfg(test)]
@@ -115,6 +128,7 @@ const CORPUS_V4_C_IMPORT: &str = include_str!("../tree-sitter/test/corpus/v4_c_i
 const CORPUS_V4_C_BUILD: &str = include_str!("../tree-sitter/test/corpus/v4_c_build.txt");
 const CORPUS_V5_LOGIC_PROOF: &str = include_str!("../tree-sitter/test/corpus/v5_logic_proof.txt");
 const CORPUS_V5_LAWFUL: &str = include_str!("../tree-sitter/test/corpus/v5_lawful.txt");
+const CORPUS_V6_ASM: &str = include_str!("../tree-sitter/test/corpus/v6_asm.txt");
 const SHOWCASE_FIXTURE: &str =
     include_str!("../../../../test/apps/showcases/full_v1_showcase/app/main.fol");
 static GENERATED_GRAMMAR_SOURCE: OnceLock<String> = OnceLock::new();
@@ -215,6 +229,10 @@ pub fn fol_tree_sitter_corpus() -> &'static [TreeSitterCorpusCase] {
             name: "v5_lawful",
             source: CORPUS_V5_LAWFUL,
         },
+        TreeSitterCorpusCase {
+            name: "v6_asm",
+            source: CORPUS_V6_ASM,
+        },
     ]
 }
 
@@ -291,12 +309,14 @@ fn render_shell_type_lines() -> String {
         .join("\n")
 }
 
+#[cfg(feature = "tree-sitter")]
 pub(crate) fn execute_fol_tree_sitter_parse(source: &str) -> Result<TreeSitterParseResult, String> {
     let language = fol_tree_sitter_language()?;
     let tree = parse_fol_source(source, &language)?;
     Ok(inspect_tree(&tree, source))
 }
 
+#[cfg(feature = "tree-sitter")]
 pub(crate) fn execute_fol_tree_sitter_query(
     source: &str,
     query_source: &str,
@@ -308,11 +328,10 @@ pub(crate) fn execute_fol_tree_sitter_query(
         .map_err(|error| format!("failed to compile FOL tree-sitter query: {error}"))?;
     let capture_names = query.capture_names();
     let mut cursor = QueryCursor::new();
-    let mut query_captures = cursor.captures(&query, tree.root_node(), source.as_bytes());
+    let query_captures = cursor.captures(&query, tree.root_node(), source.as_bytes());
     let mut captures = Vec::new();
 
-    while let Some((query_match, capture_index)) = query_captures.next() {
-        let capture = query_match.captures[*capture_index];
+    for capture in query_captures {
         let node = capture.node;
         let start = node.start_position();
         let end = node.end_position();
@@ -332,6 +351,7 @@ pub(crate) fn execute_fol_tree_sitter_query(
     Ok(TreeSitterQueryResult { parse, captures })
 }
 
+#[cfg(feature = "tree-sitter")]
 fn fol_tree_sitter_language() -> Result<Language, String> {
     let pointer = unsafe { tree_sitter_fol() };
     if pointer.is_null() {
@@ -340,16 +360,18 @@ fn fol_tree_sitter_language() -> Result<Language, String> {
     Ok(unsafe { Language::from_raw(pointer) })
 }
 
+#[cfg(feature = "tree-sitter")]
 fn parse_fol_source(source: &str, language: &Language) -> Result<Tree, String> {
     let mut parser = Parser::new();
     parser
         .set_language(language)
         .map_err(|error| format!("failed to load generated FOL tree-sitter parser: {error}"))?;
     parser
-        .parse(source, None)
+        .parse(source)
         .ok_or_else(|| "FOL tree-sitter parse was cancelled".to_string())
 }
 
+#[cfg(feature = "tree-sitter")]
 fn inspect_tree(tree: &Tree, source: &str) -> TreeSitterParseResult {
     let root = tree.root_node();
     let mut stack = vec![root];
@@ -387,7 +409,8 @@ fn inspect_tree(tree: &Tree, source: &str) -> TreeSitterParseResult {
     }
 }
 
-fn syntax_issue(node: tree_sitter::Node<'_>, source: &str, kind: &str) -> TreeSitterSyntaxIssue {
+#[cfg(feature = "tree-sitter")]
+fn syntax_issue(node: Node<'_>, source: &str, kind: &str) -> TreeSitterSyntaxIssue {
     let start = node.start_position();
     let end = node.end_position();
     TreeSitterSyntaxIssue {
@@ -405,12 +428,13 @@ fn syntax_issue(node: tree_sitter::Node<'_>, source: &str, kind: &str) -> TreeSi
 
 #[cfg(test)]
 mod tests {
+    #[cfg(feature = "tree-sitter")]
+    use super::{execute_fol_tree_sitter_parse, execute_fol_tree_sitter_query};
     use super::{
-        execute_fol_tree_sitter_parse, execute_fol_tree_sitter_query, fol_tree_sitter_config,
-        fol_tree_sitter_corpus, fol_tree_sitter_grammar, fol_tree_sitter_highlights_query,
-        fol_tree_sitter_locals_query, fol_tree_sitter_query_snapshots,
-        fol_tree_sitter_symbols_query, CHECKED_IN_GRAMMAR_SOURCE, CHECKED_IN_HIGHLIGHTS_QUERY,
-        HIGHLIGHTS_QUERY_BASE,
+        fol_tree_sitter_config, fol_tree_sitter_corpus, fol_tree_sitter_grammar,
+        fol_tree_sitter_highlights_query, fol_tree_sitter_locals_query,
+        fol_tree_sitter_query_snapshots, fol_tree_sitter_symbols_query, CHECKED_IN_GRAMMAR_SOURCE,
+        CHECKED_IN_HIGHLIGHTS_QUERY, HIGHLIGHTS_QUERY_BASE,
     };
     use fol_lexer::token::buildin::{
         CONTROL_KEYWORDS, DECLARATION_KEYWORDS, DIAGNOSTIC_KEYWORDS, LITERAL_KEYWORDS,
@@ -511,6 +535,7 @@ mod tests {
         root
     }
 
+    #[cfg(feature = "tree-sitter")]
     fn assert_quoted_import_targets(label: &str, source: &str) {
         let result = execute_fol_tree_sitter_query(source, "(use_decl target: (_) @import_target)")
             .unwrap_or_else(|error| {
@@ -616,12 +641,12 @@ mod tests {
     /// The grammar is JSON, so these assertions read its structure instead of
     /// matching source text: a rule is present because the rule table has that
     /// key, not because a substring appears somewhere in the file.
-    fn grammar_json() -> serde_json::Value {
-        serde_json::from_str(fol_tree_sitter_grammar())
+    fn grammar_json() -> fol_json::Value {
+        fol_json::from_str(fol_tree_sitter_grammar())
             .expect("the tree-sitter grammar should be valid JSON")
     }
 
-    fn grammar_rules(grammar: &serde_json::Value) -> &serde_json::Map<String, serde_json::Value> {
+    fn grammar_rules(grammar: &fol_json::Value) -> &fol_json::Map<String, fol_json::Value> {
         grammar["rules"]
             .as_object()
             .expect("a tree-sitter grammar has a rule table")
@@ -630,7 +655,7 @@ mod tests {
     /// Every payload of the given node `kind` reachable from a rule definition,
     /// read out of `key` — `("SYMBOL", "name")` for referenced rules,
     /// `("STRING", "value")` for literal tokens, `("FIELD", "name")` for fields.
-    fn payloads(node: &serde_json::Value, kind: &str, key: &str) -> BTreeSet<String> {
+    fn payloads(node: &fol_json::Value, kind: &str, key: &str) -> BTreeSet<String> {
         let mut found = BTreeSet::new();
         collect_payloads(node, kind, key, &mut found);
         found
@@ -639,8 +664,8 @@ mod tests {
     /// Rules whose names start with `_` are inlined by tree-sitter, so a query
     /// still sees through them. Follow them when asking what a rule offers.
     fn visible_symbols(
-        rules: &serde_json::Map<String, serde_json::Value>,
-        start: &serde_json::Value,
+        rules: &fol_json::Map<String, fol_json::Value>,
+        start: &fol_json::Value,
     ) -> BTreeSet<String> {
         let mut found = BTreeSet::new();
         let mut pending = vec![payloads(start, "SYMBOL", "name")];
@@ -660,15 +685,15 @@ mod tests {
     }
 
     fn collect_payloads(
-        node: &serde_json::Value,
+        node: &fol_json::Value,
         kind: &str,
         key: &str,
         found: &mut BTreeSet<String>,
     ) {
         match node {
-            serde_json::Value::Object(map) => {
-                if map.get("type").and_then(serde_json::Value::as_str) == Some(kind) {
-                    if let Some(value) = map.get(key).and_then(serde_json::Value::as_str) {
+            fol_json::Value::Object(map) => {
+                if map.get("type").and_then(fol_json::Value::as_str) == Some(kind) {
+                    if let Some(value) = map.get(key).and_then(fol_json::Value::as_str) {
                         found.insert(value.to_string());
                     }
                 }
@@ -676,7 +701,7 @@ mod tests {
                     collect_payloads(value, kind, key, found);
                 }
             }
-            serde_json::Value::Array(items) => {
+            fol_json::Value::Array(items) => {
                 for value in items {
                     collect_payloads(value, kind, key, found);
                 }
@@ -1327,6 +1352,7 @@ mod tests {
         assert_eq!(snapshots[2].name, "symbols");
     }
 
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn native_parser_and_highlights_match_compiler_lexical_boundaries() {
         let source = concat!(
@@ -1397,6 +1423,7 @@ mod tests {
     /// resolver reject the unknown ones, so the grammar matches that shape. The
     /// removed `std` kind is guarded where it is actually rejected, by
     /// `test_cli_rejects_removed_std_import_source_kind`.
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn native_parser_accepts_every_import_source_kind_surface() {
         for source in [
@@ -1418,7 +1445,7 @@ mod tests {
     #[test]
     fn corpus_smoke_cases_cover_real_language_surfaces() {
         let corpus = fol_tree_sitter_corpus();
-        assert_eq!(corpus.len(), 16);
+        assert_eq!(corpus.len(), 17);
         for case in corpus {
             assert!(
                 case.source.contains("\n---\n"),
@@ -1519,6 +1546,7 @@ mod tests {
     }
 
     /// Each program in a corpus file, in order.
+    #[cfg(feature = "tree-sitter")]
     fn corpus_programs(source: &str) -> Vec<String> {
         let is_delimiter = |line: &str| line.len() >= 3 && line.bytes().all(|byte| byte == b'=');
         let mut programs = Vec::new();
@@ -1539,6 +1567,7 @@ mod tests {
         programs
     }
 
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn dedicated_v4_corpus_cases_parse_without_error_nodes() {
         for (name, cases) in [("v4_linear", 2), ("v4_c_import", 3), ("v4_c_build", 3)] {
@@ -1559,6 +1588,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn pipe_stages_route_into_report_return_and_panic() {
         let source = concat!(
@@ -1663,6 +1693,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn corpus_and_editor_fixtures_keep_quoted_import_targets_only() {
         let corpus = fol_tree_sitter_corpus();
@@ -2839,6 +2870,7 @@ mod tests {
         );
     }
 
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn dedicated_v5_corpus_cases_parse_without_error_nodes() {
         for (name, cases) in [("v5_logic_proof", 9), ("v5_lawful", 3)] {
@@ -2859,6 +2891,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn v5_proof_book_snippets_and_acceptance_sources_parse_without_error_nodes() {
         let repo = repo_root();
@@ -2917,6 +2950,7 @@ mod tests {
         }
     }
 
+    #[cfg(feature = "tree-sitter")]
     #[test]
     fn v5_highlights_cover_proof_types_outcomes_variants_and_lawful_theorems() {
         let source = concat!(

@@ -1,4 +1,5 @@
 pub(crate) mod analysis;
+mod asm;
 pub(crate) mod completion_helpers;
 mod foreign;
 mod proofs;
@@ -36,8 +37,8 @@ use crate::{
     EditorWorkspaceRoots, LspLocation, LspPosition, LspRange,
 };
 
-fn serialize_result(value: &impl serde::Serialize) -> EditorResult<serde_json::Value> {
-    serde_json::to_value(value).map_err(|e| {
+fn serialize_result(value: &impl fol_json::ToJson) -> EditorResult<fol_json::Value> {
+    fol_json::to_value(value).map_err(|e| {
         EditorError::new(
             EditorErrorKind::Internal,
             format!("LSP response serialization failed: {e}"),
@@ -360,7 +361,7 @@ impl EditorLspServer {
                 jsonrpc: "2.0".to_string(),
                 id: request.id,
                 result: Some(
-                    serde_json::to_value(LspInitializeResult {
+                    fol_json::to_value(LspInitializeResult {
                         capabilities: LspServerCapabilities {
                             position_encoding: "utf-16".to_string(),
                             text_document_sync: LspTextDocumentSyncOptions {
@@ -423,7 +424,7 @@ impl EditorLspServer {
                 Ok(Some(JsonRpcResponse {
                     jsonrpc: "2.0".to_string(),
                     id: request.id,
-                    result: Some(serde_json::Value::Null),
+                    result: Some(fol_json::Value::Null),
                     error: None,
                 }))
             }
@@ -949,6 +950,17 @@ impl EditorLspServer {
     ) -> EditorResult<Option<LspHover>> {
         let document = self.open_document(uri)?.clone();
         let position = scalar_position_for_document(&document, position)?;
+        if asm::is_asm_path(document.path.as_path()) {
+            let mut hit = asm::hover_asm_document(&document, position);
+            if let Some(range) = hit.as_mut().and_then(|hover| hover.range.as_mut()) {
+                if let Some(converted) =
+                    crate::positions::scalar_range_to_utf16(&document.text, *range)
+                {
+                    *range = converted;
+                }
+            }
+            return Ok(hit);
+        }
         let snapshot = self.semantic_snapshot(uri, &document)?;
         let mut hit = snapshot
             .reference_at(position)
@@ -1206,6 +1218,13 @@ impl EditorLspServer {
         uri: &EditorDocumentUri,
     ) -> EditorResult<Vec<LspDocumentSymbol>> {
         let document = self.open_document(uri)?.clone();
+        if asm::is_asm_path(document.path.as_path()) {
+            let mut symbols = asm::document_symbols_asm_document(&document);
+            for symbol in &mut symbols {
+                document_symbol_to_utf16(&document.text, symbol);
+            }
+            return Ok(symbols);
+        }
         let snapshot = self.semantic_snapshot(uri, &document)?;
         let mut symbols = snapshot.document_symbols_for_current_path();
         for symbol in &mut symbols {

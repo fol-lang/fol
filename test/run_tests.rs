@@ -57,12 +57,12 @@ mod integration_tests {
         LspCompletionList, LspCompletionParams, LspDidOpenTextDocumentParams, LspDocumentSymbol,
         LspDocumentSymbolParams, LspPosition, LspTextDocumentIdentifier, LspTextDocumentItem,
     };
+    use fol_json::Value;
     use fol_package::{
         evaluate_build_source, infer_package_root, parse_directory_package_syntax,
         parse_package_build, BuildEvaluationInputs, BuildEvaluationRequest, BuildOptimizeMode,
         PackageBuildMode, PackageSourceKind,
     };
-    use serde_json::Value;
     use std::path::{Path, PathBuf};
     use std::process::Command;
 
@@ -241,7 +241,7 @@ mod integration_tests {
         let json_start = stdout
             .find('{')
             .expect("CLI JSON output should contain a JSON object");
-        serde_json::from_str(&stdout[json_start..]).expect("CLI JSON output should stay valid")
+        fol_json::from_str(&stdout[json_start..]).expect("CLI JSON output should stay valid")
     }
 
     fn open_lsp_document(server: &mut EditorLspServer, uri: String, text: &str) {
@@ -259,7 +259,7 @@ mod integration_tests {
                 jsonrpc: "2.0".to_string(),
                 method: "textDocument/didOpen".to_string(),
                 params: Some(
-                    serde_json::to_value(LspDidOpenTextDocumentParams {
+                    fol_json::to_value(LspDidOpenTextDocumentParams {
                         text_document: LspTextDocumentItem {
                             uri,
                             language_id: "fol".to_string(),

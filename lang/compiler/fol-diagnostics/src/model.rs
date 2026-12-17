@@ -1,44 +1,75 @@
-use serde::ser::SerializeStruct;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use fol_json::{FromJson, Reader, ToJson, Writer};
 
 use crate::DiagnosticCode;
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticLocation {
     pub file: Option<String>,
     pub line: usize,
     pub column: usize,
     pub length: Option<usize>,
 }
+fol_json::json_struct! {
+    DiagnosticLocation {
+        file: "file",
+        line: "line",
+        column: "column",
+        length: "length",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Severity {
     Error,
     Warning,
     Info,
 }
+fol_json::json_enum! {
+    Severity {
+        Error: "Error",
+        Warning: "Warning",
+        Info: "Info",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum DiagnosticLabelKind {
     Primary,
     Secondary,
 }
+fol_json::json_enum! {
+    DiagnosticLabelKind {
+        Primary: "Primary",
+        Secondary: "Secondary",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticLabel {
     pub kind: DiagnosticLabelKind,
     pub location: DiagnosticLocation,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub message: Option<String>,
 }
+fol_json::json_struct! {
+    DiagnosticLabel {
+        kind: "kind",
+        location: "location",
+        message: "message" [default, skip_if = Option::is_none],
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticSuggestion {
     pub message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub replacement: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub location: Option<DiagnosticLocation>,
+}
+fol_json::json_struct! {
+    DiagnosticSuggestion {
+        message: "message",
+        replacement: "replacement" [default, skip_if = Option::is_none],
+        location: "location" [default, skip_if = Option::is_none],
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,23 +83,30 @@ pub struct Diagnostic {
     pub suggestions: Vec<DiagnosticSuggestion>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct DiagnosticWire {
     severity: Severity,
     code: DiagnosticCode,
     message: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     location: Option<DiagnosticLocation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     help: Option<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     labels: Vec<DiagnosticLabel>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     notes: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     helps: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     suggestions: Vec<DiagnosticSuggestion>,
+}
+fol_json::json_struct! {
+    DiagnosticWire {
+        severity: "severity",
+        code: "code",
+        message: "message",
+        location: "location" [default, skip_if = Option::is_none],
+        help: "help" [default, skip_if = Option::is_none],
+        labels: "labels" [default, skip_if = Vec::is_empty],
+        notes: "notes" [default, skip_if = Vec::is_empty],
+        helps: "helps" [default, skip_if = Vec::is_empty],
+        suggestions: "suggestions" [default, skip_if = Vec::is_empty],
+    }
 }
 
 impl Diagnostic {
@@ -220,31 +258,25 @@ impl Diagnostic {
     }
 }
 
-impl Serialize for Diagnostic {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        let mut state = serializer.serialize_struct("Diagnostic", 9)?;
-        state.serialize_field("severity", &self.severity)?;
-        state.serialize_field("code", &self.code)?;
-        state.serialize_field("message", &self.message)?;
-        state.serialize_field("location", &self.primary_location())?;
-        state.serialize_field("help", &self.first_help())?;
-        state.serialize_field("labels", &self.labels)?;
-        state.serialize_field("notes", &self.notes)?;
-        state.serialize_field("helps", &self.helps)?;
-        state.serialize_field("suggestions", &self.suggestions)?;
-        state.end()
+impl ToJson for Diagnostic {
+    fn to_json(&self, out: &mut Writer) {
+        let mut state = out.begin_object();
+        out.field(&mut state, "severity", &self.severity);
+        out.field(&mut state, "code", &self.code);
+        out.field(&mut state, "message", &self.message);
+        out.field(&mut state, "location", &self.primary_location());
+        out.field(&mut state, "help", &self.first_help());
+        out.field(&mut state, "labels", &self.labels);
+        out.field(&mut state, "notes", &self.notes);
+        out.field(&mut state, "helps", &self.helps);
+        out.field(&mut state, "suggestions", &self.suggestions);
+        out.end_object(state);
     }
 }
 
-impl<'de> Deserialize<'de> for Diagnostic {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        let wire = DiagnosticWire::deserialize(deserializer)?;
+impl FromJson for Diagnostic {
+    fn from_json(input: &mut Reader<'_>) -> fol_json::Result<Self> {
+        let wire = DiagnosticWire::from_json(input)?;
         let mut diagnostic = Diagnostic::new(wire.severity, wire.code, wire.message);
         diagnostic.labels = wire.labels;
         if diagnostic.labels.is_empty() {
@@ -268,9 +300,16 @@ impl<'de> Deserialize<'de> for Diagnostic {
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiagnosticReport {
     pub diagnostics: Vec<Diagnostic>,
     pub error_count: usize,
     pub warning_count: usize,
+}
+fol_json::json_struct! {
+    DiagnosticReport {
+        diagnostics: "diagnostics",
+        error_count: "error_count",
+        warning_count: "warning_count",
+    }
 }

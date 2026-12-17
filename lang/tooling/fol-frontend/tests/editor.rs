@@ -91,7 +91,7 @@ fn lsp_format_text(path: &std::path::Path, text: &str) -> String {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didOpen".to_string(),
             params: Some(
-                serde_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
+                fol_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
                     text_document: fol_editor::LspTextDocumentItem {
                         uri: uri.as_str().to_string(),
                         language_id: "fol".to_string(),
@@ -109,7 +109,7 @@ fn lsp_format_text(path: &std::path::Path, text: &str) -> String {
             id: fol_editor::JsonRpcId::Number(1),
             method: "textDocument/formatting".to_string(),
             params: Some(
-                serde_json::to_value(fol_editor::LspDocumentFormattingParams {
+                fol_json::to_value(fol_editor::LspDocumentFormattingParams {
                     text_document: fol_editor::LspTextDocumentIdentifier {
                         uri: uri.as_str().to_string(),
                     },
@@ -120,7 +120,7 @@ fn lsp_format_text(path: &std::path::Path, text: &str) -> String {
         .expect("formatting request should succeed")
         .expect("formatting request should produce a response");
     let edits: Vec<fol_editor::LspTextEdit> =
-        serde_json::from_value(response.result.expect("formatting result should exist"))
+        fol_json::from_value(response.result.expect("formatting result should exist"))
             .expect("formatting edits should deserialize");
     edits
         .into_iter()
@@ -540,7 +540,7 @@ fn editor_build_file_commands_dispatch_through_public_cli() {
     })
     .render_error(&error)
     .expect("json render should succeed");
-    let parsed: serde_json::Value = serde_json::from_str(&rendered).expect("stderr should be json");
+    let parsed: fol_json::Value = fol_json::from_str(&rendered).expect("stderr should be json");
 
     let diagnostic = &parsed["diagnostics"][0];
     assert_eq!(diagnostic["code"], "F1004");
@@ -603,8 +603,7 @@ fn editor_rename_command_surfaces_safe_boundary_failures() {
     .render_error(&error)
     .expect("json render should succeed");
 
-    let parsed: serde_json::Value =
-        serde_json::from_str(&json).expect("rendered error should be json");
+    let parsed: fol_json::Value = fol_json::from_str(&json).expect("rendered error should be json");
     assert_eq!(parsed["diagnostics"][0]["code"], "F1004");
     assert!(json.contains("same-file symbols only"));
 
@@ -654,8 +653,7 @@ fn editor_rename_command_refuses_same_package_namespaced_symbols() {
     .render_error(&error)
     .expect("json render should succeed");
 
-    let parsed: serde_json::Value =
-        serde_json::from_str(&json).expect("rendered error should be json");
+    let parsed: fol_json::Value = fol_json::from_str(&json).expect("rendered error should be json");
     assert_eq!(parsed["diagnostics"][0]["code"], "F1004");
     assert!(json.contains("same-file symbols only"));
 
@@ -846,7 +844,7 @@ fn editor_command_json_errors_keep_stable_shapes() {
     })
     .render_error(&error)
     .expect("json render should succeed");
-    let parsed: serde_json::Value = serde_json::from_str(&rendered).expect("stderr should be json");
+    let parsed: fol_json::Value = fol_json::from_str(&rendered).expect("stderr should be json");
     let diagnostic = &parsed["diagnostics"][0];
     assert_eq!(diagnostic["code"], "F1004");
     assert!(diagnostic["message"]
@@ -867,7 +865,7 @@ fn editor_lsp_reports_workspace_guidance_when_no_root_is_present() {
     })
     .render_error(&error)
     .expect("json render should succeed");
-    let parsed: serde_json::Value = serde_json::from_str(&rendered).expect("stderr should be json");
+    let parsed: fol_json::Value = fol_json::from_str(&rendered).expect("stderr should be json");
 
     let diagnostic = &parsed["diagnostics"][0];
     assert_eq!(diagnostic["code"], "F1002");
@@ -908,7 +906,7 @@ fn editor_rename_json_error_stays_snapshot_stable() {
     })
     .render_error(&error)
     .expect("json render should succeed");
-    let parsed: serde_json::Value = serde_json::from_str(&rendered).expect("stderr should be json");
+    let parsed: fol_json::Value = fol_json::from_str(&rendered).expect("stderr should be json");
 
     let diagnostic = &parsed["diagnostics"][0];
     assert_eq!(diagnostic["code"], "F1004");

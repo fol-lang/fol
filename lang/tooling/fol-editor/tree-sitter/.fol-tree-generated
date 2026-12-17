@@ -23,5 +23,6 @@ test/corpus/v4_c_import.txt
 test/corpus/v4_linear.txt
 test/corpus/v5_lawful.txt
 test/corpus/v5_logic_proof.txt
+test/corpus/v6_asm.txt
 test/fixtures/showcase.fol
 tree-sitter.json

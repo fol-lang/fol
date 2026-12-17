@@ -128,7 +128,7 @@ pub(super) fn open_document(
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didOpen".to_string(),
             params: Some(
-                serde_json::to_value(LspDidOpenTextDocumentParams {
+                fol_json::to_value(LspDidOpenTextDocumentParams {
                     text_document: LspTextDocumentItem {
                         uri,
                         language_id: "fol".to_string(),

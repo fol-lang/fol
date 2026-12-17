@@ -6,7 +6,7 @@ edition = "2021"
 description = "Whole-program name resolution for FOL language"
 
 [dependencies]
-asma = { package = "follang-asma", version = "=0.1.0", git = "https://github.com/fol-lang/asma", rev = "349520255865b713cf256d4f9742639492945b02" }
+asma = { package = "follang-asma", version = "=0.1.0", git = "https://github.com/fol-lang/asma", rev = "08c293272049a7d0834b9d1b8691c431a1958615" }
 fol-abi = { path = "../fol-abi" }
 fol-types = { path = "../fol-types" }
 fol-build = { path = "../../execution/fol-build" }
@@ -15,7 +15,7 @@ fol-parser = { path = "../fol-parser" }
 fol-diagnostics = { path = "../fol-diagnostics" }
 fol-lexer = { path = "../fol-lexer" }
 fol-stream = { path = "../fol-stream" }
-stacker = "0.1.24"
+fol-stack = { path = "../fol-stack" }
 
 [dev-dependencies]
 fol-testkit = { path = "../../tooling/fol-testkit" }

@@ -17,6 +17,14 @@ const _: () = assert!(
     "fol-frontend expects asma contract schema version 1"
 );
 
+/// Pretty JSON of an asma module or analysis report.
+macro_rules! asma_json {
+    ($value:expr) => {
+        asma::json::to_string_pretty($value)
+            .map_err(|e| FrontendError::new(FrontendErrorKind::Internal, e.to_string()))
+    };
+}
+
 fn resolve_path(config: &FrontendConfig, raw: &str) -> std::path::PathBuf {
     let p = Path::new(raw);
     if p.is_absolute() {
@@ -74,8 +82,7 @@ pub fn run_asm_tool(
                 })?
             };
             let payload = if json {
-                serde_json::to_string_pretty(&module)
-                    .map_err(|e| FrontendError::new(FrontendErrorKind::Internal, e.to_string()))?
+                asma_json!(&module)?
             } else if *annotated {
                 let mut out = format!(".arch {}\n.abi {}\n\n", module.arch, module.calling_conv);
                 for func in module.functions() {
@@ -109,8 +116,7 @@ pub fn run_asm_tool(
                 .map_err(|e| FrontendError::new(FrontendErrorKind::CommandFailed, e.to_string()))?;
             let report = analyze_module(&module);
             let payload = if json {
-                serde_json::to_string_pretty(&report)
-                    .map_err(|e| FrontendError::new(FrontendErrorKind::Internal, e.to_string()))?
+                asma_json!(&report)?
             } else {
                 render_analysis_human(&report)
             };
@@ -148,8 +154,7 @@ pub fn run_asm_tool(
             assemble_module(&module)
                 .map_err(|e| FrontendError::new(FrontendErrorKind::CommandFailed, e.to_string()))?;
             let payload = if json {
-                serde_json::to_string_pretty(&report)
-                    .map_err(|e| FrontendError::new(FrontendErrorKind::Internal, e.to_string()))?
+                asma_json!(&report)?
             } else {
                 render_analysis_human(&report)
             };

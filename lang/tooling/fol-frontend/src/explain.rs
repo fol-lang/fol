@@ -135,14 +135,14 @@ fn render_json(code: &str, family: &str, _hint: &str) -> String {
         ),
         None => (None, None),
     };
-    let payload = serde_json::json!({
+    let payload = fol_json::json!({
         "code": code,
-        "family": if family_is_recognized(family) { serde_json::Value::from(family) } else { serde_json::Value::Null },
+        "family": if family_is_recognized(family) { fol_json::Value::from(family) } else { fol_json::Value::Null },
         "known": title.is_some(),
         "title": title,
         "explanation": body,
     });
-    serde_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
+    fol_json::to_string_pretty(&payload).unwrap_or_else(|_| "{}".to_string())
 }
 
 /// Library entrypoint used by `dispatch_cli`. The binary path renders `explain`
@@ -202,8 +202,8 @@ mod tests {
     #[test]
     fn json_known_code_carries_the_documented_shape() {
         let rendering = render_explain("T1003", OutputMode::Json);
-        let value: serde_json::Value =
-            serde_json::from_str(&rendering.text).expect("explain json should parse");
+        let value: fol_json::Value =
+            fol_json::from_str(&rendering.text).expect("explain json should parse");
         assert_eq!(value["code"], "T1003");
         assert_eq!(value["family"], "TYPES");
         assert_eq!(value["known"], true);
@@ -214,8 +214,8 @@ mod tests {
     #[test]
     fn json_unknown_code_reports_null_explanation() {
         let rendering = render_explain("Z9999", OutputMode::Json);
-        let value: serde_json::Value =
-            serde_json::from_str(&rendering.text).expect("explain json should parse");
+        let value: fol_json::Value =
+            fol_json::from_str(&rendering.text).expect("explain json should parse");
         assert_eq!(value["code"], "Z9999");
         assert!(value["family"].is_null());
         assert_eq!(value["known"], false);

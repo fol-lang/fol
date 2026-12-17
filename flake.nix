@@ -119,8 +119,8 @@
         ];
 
         # Release binaries link against musl so one artifact runs on any Linux.
-        # fol-editor's build script compiles the generated `parser.c`, so this
-        # needs a musl C toolchain and not only the Rust target.
+        # The musl C toolchain is the linker, so this needs more than the Rust
+        # target.
         muslTarget = {
           x86_64-linux = "x86_64-unknown-linux-musl";
           aarch64-linux = "aarch64-unknown-linux-musl";
@@ -164,8 +164,7 @@
               ./Cargo.toml
               ./Cargo.lock
               # Everything the workspace compiles, including the standard
-              # library and the tree-sitter grammar the editor's build script
-              # regenerates from.
+              # library.
               ./lang
               # `fol-editor` embeds this showcase with `include_str!`, so it is
               # a compile-time input rather than a test fixture.
@@ -178,10 +177,10 @@
             # The interop stack is pinned by git revision rather than published
             # to crates.io, so each git source needs its own fixed-output hash.
             outputHashes = {
-              "follang-asma-0.1.0" = "sha256-7ynJinrN3XGAYzqK1uUXOLLgQvCjjln4pdKQXmT9bbE=";
-              "follang-gerc-0.1.0" = "sha256-gL0RSyf8uJ8cneH0p1sjcJXOVJUWlY5NFmIMoTq2XIg=";
-              "follang-linc-0.1.0" = "sha256-Nm4YTkI7HnpwZYQ6zwgByQ5hOVAQ2nBG+kJF2wKiVA4=";
-              "follang-parc-0.16.0" = "sha256-fWOZRx/Pk/Yy4/9xys5YpCCXNHG0xlm4j+PcXO/TvPs=";
+              "follang-asma-0.1.0" = "sha256-KHSuAjs6DfHHlpVJPkggNtt4ZHFjClRg7hmlIwRCasc=";
+              "follang-gerc-0.1.0" = "sha256-0lWawOfx/m3hUCX5iDSWc5jFDrtpbq4XS+lvyKpP6w8=";
+              "follang-linc-0.1.0" = "sha256-vhBxjwis9nVIFgyqyH8Q+pC4IkugaY0U/beIH8RpjNc=";
+              "follang-parc-0.16.0" = "sha256-U95c6DrOiy/UhpF2VgcMnUbOSKAcE3p4r4u58SBOeZ0=";
             };
           };
 
@@ -194,9 +193,7 @@
           # not the place for it.
           doCheck = false;
 
-          # `fol-editor`'s build script regenerates the grammar, so the pinned
-          # tree-sitter CLI is a build dependency rather than a dev convenience.
-          nativeBuildInputs = [ pkgs.makeWrapper treeSitterCli ];
+          nativeBuildInputs = [ pkgs.makeWrapper ];
 
           postInstall = ''
             # The standard library, as the compiler's bundled-std lookup wants

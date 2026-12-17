@@ -1,7 +1,7 @@
 use super::helpers::{open_document, sample_loc_workspace_root, sample_package_root};
 use crate::lsp::{EditorLspServer, JsonRpcId, JsonRpcNotification, JsonRpcRequest};
 use crate::{EditorConfig, LspPublishDiagnosticsParams};
-use serde_json::{json, Value};
+use fol_json::{json, Value};
 use std::fs;
 
 fn notify(

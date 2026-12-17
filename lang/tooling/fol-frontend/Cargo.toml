@@ -9,9 +9,11 @@ description = "User-facing frontend crate for the FOL toolchain"
 name = "fol_frontend"
 path = "src/lib.rs"
 
+[features]
+tree-sitter = ["fol-editor/tree-sitter"]
+
 [dependencies]
-asma = { package = "follang-asma", version = "=0.1.0", git = "https://github.com/fol-lang/asma", rev = "349520255865b713cf256d4f9742639492945b02" }
-serde_json = "1"
+asma = { package = "follang-asma", version = "=0.1.0", git = "https://github.com/fol-lang/asma", rev = "08c293272049a7d0834b9d1b8691c431a1958615" }
 fol-package = { path = "../../compiler/fol-package" }
 fol-stream = { path = "../../compiler/fol-stream" }
 fol-lexer = { path = "../../compiler/fol-lexer" }
@@ -25,8 +27,10 @@ fol-backend = { path = "../../execution/fol-backend" }
 fol-build = { path = "../../execution/fol-build" }
 fol-editor = { path = "../fol-editor" }
 fol-diagnostics = { path = "../../compiler/fol-diagnostics" }
+fol-json = { path = "../../compiler/fol-json" }
 fol-types = { path = "../../compiler/fol-types" }
 fol-interop = { path = "../fol-interop" }
 
 [dev-dependencies]
+fol-editor = { path = "../fol-editor", features = ["tree-sitter"] }
 fol-testkit = { path = "../fol-testkit" }

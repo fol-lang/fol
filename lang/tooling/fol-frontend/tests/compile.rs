@@ -445,7 +445,7 @@ fn direct_file_or_folder_compilation_is_code_subcommand_owned() {
     fs::remove_dir_all(root).ok();
 }
 
-fn direct_json_check(path: &Path) -> serde_json::Value {
+fn direct_json_check(path: &Path) -> fol_json::Value {
     let mut stdout = Vec::new();
     let mut stderr = Vec::new();
     let path = path.to_string_lossy().to_string();
@@ -458,7 +458,7 @@ fn direct_json_check(path: &Path) -> serde_json::Value {
 
     assert_eq!(code, 1, "invalid direct source should fail");
     assert!(stdout.is_empty(), "JSON errors belong on stderr");
-    serde_json::from_slice(&stderr).unwrap_or_else(|error| {
+    fol_json::from_slice(&stderr).unwrap_or_else(|error| {
         panic!(
             "direct JSON diagnostic should remain valid JSON: {error}; stderr={} ",
             String::from_utf8_lossy(&stderr)

@@ -286,7 +286,7 @@ fn test_generic_routine_m1_example_opens_cleanly_and_dumps_lowered() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didOpen".to_string(),
             params: Some(
-                serde_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
+                fol_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
                     text_document: fol_editor::LspTextDocumentItem {
                         uri,
                         language_id: "fol".to_string(),
@@ -337,7 +337,7 @@ fn test_generic_routine_pair_m1_example_opens_cleanly_and_dumps_lowered() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didOpen".to_string(),
             params: Some(
-                serde_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
+                fol_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
                     text_document: fol_editor::LspTextDocumentItem {
                         uri,
                         language_id: "fol".to_string(),
@@ -383,7 +383,7 @@ fn test_generic_routine_cross_file_m1_example_opens_cleanly_and_dumps_lowered() 
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didOpen".to_string(),
             params: Some(
-                serde_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
+                fol_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
                     text_document: fol_editor::LspTextDocumentItem {
                         uri,
                         language_id: "fol".to_string(),
@@ -593,7 +593,7 @@ fn test_fail_generic_cross_file_m1_example_rejects_cleanly() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didOpen".to_string(),
             params: Some(
-                serde_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
+                fol_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
                     text_document: fol_editor::LspTextDocumentItem {
                         uri,
                         language_id: "fol".to_string(),
@@ -643,7 +643,7 @@ fn test_standards_protocol_m2_example_opens_cleanly_and_runs() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didOpen".to_string(),
             params: Some(
-                serde_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
+                fol_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
                     text_document: fol_editor::LspTextDocumentItem {
                         uri,
                         language_id: "fol".to_string(),
@@ -691,7 +691,7 @@ fn test_standards_protocol_pair_m2_example_opens_cleanly_and_runs() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didOpen".to_string(),
             params: Some(
-                serde_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
+                fol_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
                     text_document: fol_editor::LspTextDocumentItem {
                         uri,
                         language_id: "fol".to_string(),
@@ -732,7 +732,7 @@ fn test_standards_protocol_multi_m2_example_opens_cleanly_and_runs() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didOpen".to_string(),
             params: Some(
-                serde_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
+                fol_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
                     text_document: fol_editor::LspTextDocumentItem {
                         uri,
                         language_id: "fol".to_string(),
@@ -807,7 +807,7 @@ fn test_fail_standard_import_ambiguity_m2_example_rejects_cleanly() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didOpen".to_string(),
             params: Some(
-                serde_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
+                fol_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
                     text_document: fol_editor::LspTextDocumentItem {
                         uri,
                         language_id: "fol".to_string(),
@@ -882,7 +882,7 @@ fn test_fail_generic_standard_constraint_m1m2_example_rejects_cleanly() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didOpen".to_string(),
             params: Some(
-                serde_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
+                fol_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
                     text_document: fol_editor::LspTextDocumentItem {
                         uri,
                         language_id: "fol".to_string(),
@@ -2345,7 +2345,7 @@ fn test_lsp_covers_build_fol_symbols_hover_definition_and_completion() {
             id: JsonRpcId::Number(1),
             method: "textDocument/documentSymbol".to_string(),
             params: Some(
-                serde_json::to_value(LspDocumentSymbolParams {
+                fol_json::to_value(LspDocumentSymbolParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                 })
                 .expect("documentSymbol params should serialize"),
@@ -2354,7 +2354,7 @@ fn test_lsp_covers_build_fol_symbols_hover_definition_and_completion() {
         .expect("documentSymbol request should succeed")
         .expect("documentSymbol should produce a response");
     let symbols: Vec<LspDocumentSymbol> =
-        serde_json::from_value(symbols.result.expect("symbols should have a result"))
+        fol_json::from_value(symbols.result.expect("symbols should have a result"))
             .expect("document symbols should deserialize");
 
     assert!(
@@ -2372,7 +2372,7 @@ fn test_lsp_covers_build_fol_symbols_hover_definition_and_completion() {
             id: JsonRpcId::Number(2),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 1,
@@ -2385,7 +2385,7 @@ fn test_lsp_covers_build_fol_symbols_hover_definition_and_completion() {
         .expect("hover request should succeed")
         .expect("hover should produce a response");
     let _hover: Option<LspHover> =
-        serde_json::from_value(hover.result.expect("hover should have a result"))
+        fol_json::from_value(hover.result.expect("hover should have a result"))
             .expect("hover result should deserialize");
 
     let definition = server
@@ -2394,7 +2394,7 @@ fn test_lsp_covers_build_fol_symbols_hover_definition_and_completion() {
             id: JsonRpcId::Number(3),
             method: "textDocument/definition".to_string(),
             params: Some(
-                serde_json::to_value(LspDefinitionParams {
+                fol_json::to_value(LspDefinitionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 1,
@@ -2407,7 +2407,7 @@ fn test_lsp_covers_build_fol_symbols_hover_definition_and_completion() {
         .expect("definition request should succeed")
         .expect("definition should produce a response");
     let _definition: Option<LspLocation> =
-        serde_json::from_value(definition.result.expect("definition should have a result"))
+        fol_json::from_value(definition.result.expect("definition should have a result"))
             .expect("definition result should deserialize");
 
     let completion = server
@@ -2416,7 +2416,7 @@ fn test_lsp_covers_build_fol_symbols_hover_definition_and_completion() {
             id: JsonRpcId::Number(4),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -2430,7 +2430,7 @@ fn test_lsp_covers_build_fol_symbols_hover_definition_and_completion() {
         .expect("completion request should succeed")
         .expect("completion should produce a response");
     let completion: LspCompletionList =
-        serde_json::from_value(completion.result.expect("completion should have a result"))
+        fol_json::from_value(completion.result.expect("completion should have a result"))
             .expect("completion result should deserialize");
 
     assert!(
@@ -3781,7 +3781,7 @@ fn test_bundled_std_discovery_stays_coherent_across_cli_and_editor() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didOpen".to_string(),
             params: Some(
-                serde_json::to_value(LspDidOpenTextDocumentParams {
+                fol_json::to_value(LspDidOpenTextDocumentParams {
                     text_document: LspTextDocumentItem {
                         uri: uri.clone(),
                         language_id: "fol".to_string(),
@@ -3806,7 +3806,7 @@ fn test_bundled_std_discovery_stays_coherent_across_cli_and_editor() {
             id: JsonRpcId::Number(3991),
             method: "textDocument/definition".to_string(),
             params: Some(
-                serde_json::to_value(LspDefinitionParams {
+                fol_json::to_value(LspDefinitionParams {
                     text_document: LspTextDocumentIdentifier { uri },
                     position: LspPosition {
                         line: 2,
@@ -4222,7 +4222,7 @@ fn source_directory_install_publishes_and_replaces_the_owned_tree() {
         std::fs::read(source.join("readme.txt")).unwrap(),
         std::fs::read(destination.join("readme.txt")).unwrap()
     );
-    let receipt: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let receipt: fol_json::Value = fol_json::from_slice(&output.stdout).unwrap();
     assert_eq!(
         receipt["artifacts"]
             .as_array()
@@ -7007,7 +7007,7 @@ fn test_bundled_std_bootstrap_contract_matrix_stays_coherent() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didOpen".to_string(),
             params: Some(
-                serde_json::to_value(LspDidOpenTextDocumentParams {
+                fol_json::to_value(LspDidOpenTextDocumentParams {
                     text_document: LspTextDocumentItem {
                         uri: uri.clone(),
                         language_id: "fol".to_string(),
@@ -7029,7 +7029,7 @@ fn test_bundled_std_bootstrap_contract_matrix_stays_coherent() {
             id: JsonRpcId::Number(4991),
             method: "textDocument/semanticTokens/full".to_string(),
             params: Some(
-                serde_json::to_value(LspSemanticTokensParams {
+                fol_json::to_value(LspSemanticTokensParams {
                     text_document: LspTextDocumentIdentifier { uri },
                 })
                 .unwrap(),
@@ -7037,7 +7037,7 @@ fn test_bundled_std_bootstrap_contract_matrix_stays_coherent() {
         })
         .expect("semantic token request should succeed")
         .expect("semantic token response should exist");
-    let tokens: LspSemanticTokens = serde_json::from_value(semantic.result.unwrap()).unwrap();
+    let tokens: LspSemanticTokens = fol_json::from_value(semantic.result.unwrap()).unwrap();
     assert!(
         !tokens.data.is_empty(),
         "bundled std contract matrix should keep editor readability"
@@ -7962,7 +7962,7 @@ fn test_lsp_document_with_syntax_errors_returns_diagnostics() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didOpen".to_string(),
             params: Some(
-                serde_json::to_value(LspDidOpenTextDocumentParams {
+                fol_json::to_value(LspDidOpenTextDocumentParams {
                     text_document: LspTextDocumentItem {
                         uri: uri.clone(),
                         language_id: "fol".to_string(),
@@ -7997,7 +7997,7 @@ fn test_lsp_hover_on_empty_document_does_not_crash() {
         id: JsonRpcId::Number(1),
         method: "textDocument/hover".to_string(),
         params: Some(
-            serde_json::to_value(LspHoverParams {
+            fol_json::to_value(LspHoverParams {
                 text_document: LspTextDocumentIdentifier { uri },
                 position: LspPosition {
                     line: 0,

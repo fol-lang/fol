@@ -193,7 +193,7 @@ test-crates:
 
 # The editor: tree-sitter, formatter, and LSP.
 test-editor:
-	@cargo test -p fol-editor $(TEST_ARGS)
+	@cargo test -p fol-editor --features tree-sitter $(TEST_ARGS)
 
 # The `fol` package's unit tests and its C boundary lanes.
 test-fol:

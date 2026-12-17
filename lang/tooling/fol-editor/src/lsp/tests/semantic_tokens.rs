@@ -35,7 +35,7 @@ fn request_semantic_tokens(
             id: JsonRpcId::Number(id),
             method: "textDocument/semanticTokens/full".to_string(),
             params: Some(
-                serde_json::to_value(LspSemanticTokensParams {
+                fol_json::to_value(LspSemanticTokensParams {
                     text_document: LspTextDocumentIdentifier { uri },
                 })
                 .unwrap(),
@@ -43,7 +43,7 @@ fn request_semantic_tokens(
         })
         .unwrap()
         .unwrap();
-    let tokens: LspSemanticTokens = serde_json::from_value(response.result.unwrap()).unwrap();
+    let tokens: LspSemanticTokens = fol_json::from_value(response.result.unwrap()).unwrap();
     decode_semantic_tokens(&tokens.data)
 }
 
@@ -92,7 +92,7 @@ fn lsp_server_returns_semantic_tokens_for_source_files() {
             id: JsonRpcId::Number(951),
             method: "textDocument/semanticTokens/full".to_string(),
             params: Some(
-                serde_json::to_value(LspSemanticTokensParams {
+                fol_json::to_value(LspSemanticTokensParams {
                     text_document: LspTextDocumentIdentifier { uri },
                 })
                 .unwrap(),
@@ -100,7 +100,7 @@ fn lsp_server_returns_semantic_tokens_for_source_files() {
         })
         .unwrap()
         .unwrap();
-    let tokens: LspSemanticTokens = serde_json::from_value(response.result.unwrap()).unwrap();
+    let tokens: LspSemanticTokens = fol_json::from_value(response.result.unwrap()).unwrap();
     let decoded = decode_semantic_tokens(&tokens.data);
 
     // Every declaration anchors at its NAME: the type at 0:6 (`Local`, not the
@@ -249,7 +249,7 @@ fn lsp_server_returns_semantic_tokens_for_build_files() {
             id: JsonRpcId::Number(952),
             method: "textDocument/semanticTokens/full".to_string(),
             params: Some(
-                serde_json::to_value(LspSemanticTokensParams {
+                fol_json::to_value(LspSemanticTokensParams {
                     text_document: LspTextDocumentIdentifier { uri: build_uri },
                 })
                 .unwrap(),
@@ -257,7 +257,7 @@ fn lsp_server_returns_semantic_tokens_for_build_files() {
         })
         .unwrap()
         .unwrap();
-    let tokens: LspSemanticTokens = serde_json::from_value(response.result.unwrap()).unwrap();
+    let tokens: LspSemanticTokens = fol_json::from_value(response.result.unwrap()).unwrap();
     let decoded = decode_semantic_tokens(&tokens.data);
 
     // The `build` routine anchors at its name; the untyped `build`/`graph`
@@ -296,7 +296,7 @@ fn lsp_server_keeps_build_file_semantic_tokens_for_all_model_declarations() {
             id: JsonRpcId::Number(953),
             method: "textDocument/semanticTokens/full".to_string(),
             params: Some(
-                serde_json::to_value(LspSemanticTokensParams {
+                fol_json::to_value(LspSemanticTokensParams {
                     text_document: LspTextDocumentIdentifier { uri: build_uri },
                 })
                 .unwrap(),
@@ -304,7 +304,7 @@ fn lsp_server_keeps_build_file_semantic_tokens_for_all_model_declarations() {
         })
         .unwrap()
         .unwrap();
-    let tokens: LspSemanticTokens = serde_json::from_value(response.result.unwrap()).unwrap();
+    let tokens: LspSemanticTokens = fol_json::from_value(response.result.unwrap()).unwrap();
     let decoded = decode_semantic_tokens(&tokens.data);
 
     for line in [5, 6, 7] {
@@ -358,7 +358,7 @@ fn lsp_server_keeps_more_specific_semantic_tokens_for_v2_examples() {
                 id: JsonRpcId::Number(954),
                 method: "textDocument/semanticTokens/full".to_string(),
                 params: Some(
-                    serde_json::to_value(LspSemanticTokensParams {
+                    fol_json::to_value(LspSemanticTokensParams {
                         text_document: LspTextDocumentIdentifier { uri },
                     })
                     .unwrap(),
@@ -366,7 +366,7 @@ fn lsp_server_keeps_more_specific_semantic_tokens_for_v2_examples() {
             })
             .unwrap()
             .unwrap();
-        let tokens: LspSemanticTokens = serde_json::from_value(response.result.unwrap()).unwrap();
+        let tokens: LspSemanticTokens = fol_json::from_value(response.result.unwrap()).unwrap();
         let decoded = decode_semantic_tokens(&tokens.data);
 
         for expected in expected_tokens {

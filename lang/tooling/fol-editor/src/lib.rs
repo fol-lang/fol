@@ -146,7 +146,7 @@ mod tests {
     #[test]
     fn tree_sitter_assets_are_publicly_reachable() {
         // The grammar is JSON: parse it rather than matching source text.
-        let grammar: serde_json::Value = serde_json::from_str(fol_tree_sitter_grammar())
+        let grammar: fol_json::Value = fol_json::from_str(fol_tree_sitter_grammar())
             .expect("the exposed grammar should be valid JSON");
         assert_eq!(grammar["name"].as_str(), Some("fol"));
         assert!(grammar["rules"].is_object());
@@ -167,9 +167,24 @@ mod tests {
         let format_path = format_root.join("sample.fol");
         std::fs::write(&format_path, "fun[] main(): int = {\nreturn 0;\n};\n").unwrap();
         assert_eq!(editor_format_file(&format_path).unwrap().command, "format");
-        assert_eq!(editor_parse_file(&path).unwrap().command, "parse");
-        assert_eq!(editor_highlight_file(&path).unwrap().command, "highlight");
-        assert_eq!(editor_symbols_file(&path).unwrap().command, "symbols");
+        #[cfg(feature = "tree-sitter")]
+        {
+            assert_eq!(editor_parse_file(&path).unwrap().command, "parse");
+            assert_eq!(editor_highlight_file(&path).unwrap().command, "highlight");
+            assert_eq!(editor_symbols_file(&path).unwrap().command, "symbols");
+        }
+        #[cfg(not(feature = "tree-sitter"))]
+        for error in [
+            editor_parse_file(&path).unwrap_err(),
+            editor_highlight_file(&path).unwrap_err(),
+            editor_symbols_file(&path).unwrap_err(),
+        ] {
+            assert!(error.message.contains("without the tree-sitter runtime"));
+            assert!(error
+                .notes
+                .iter()
+                .any(|note| note.contains("--features tree-sitter")));
+        }
         assert_eq!(
             editor_references_file(
                 &path,
@@ -304,7 +319,7 @@ mod tests {
         let uri = format!("file://{}", file.display());
 
         let initialize = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}";
-        let did_open = serde_json::json!({
+        let did_open = fol_json::json!({
             "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
             "params": {
@@ -317,7 +332,7 @@ mod tests {
             }
         })
         .to_string();
-        let completion = serde_json::json!({
+        let completion = fol_json::json!({
             "jsonrpc": "2.0",
             "id": 2,
             "method": "textDocument/completion",

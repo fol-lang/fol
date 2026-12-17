@@ -1374,7 +1374,7 @@ fn json_mode_keeps_stdout_parseable_when_the_program_prints() {
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     assert!(
-        serde_json::from_str::<serde_json::Value>(stdout.trim()).is_ok(),
+        fol_json::from_str::<fol_json::Value>(stdout.trim()).is_ok(),
         "stdout must stay valid JSON, got:\n{stdout}"
     );
     // The program's own output is still delivered, on the other stream.

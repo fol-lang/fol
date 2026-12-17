@@ -244,6 +244,7 @@ pub enum FunOption {
 #[derive(Debug, Clone, PartialEq)]
 pub struct AsmTargetArm {
     pub arch: String,
+    pub features: Vec<String>,
     pub body: String,
     pub body_line: usize,
     pub body_col: usize,

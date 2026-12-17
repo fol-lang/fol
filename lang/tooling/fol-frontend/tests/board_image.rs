@@ -440,8 +440,8 @@ fn public_browser_build_publishes_wasm_and_owned_contract() {
     assert_eq!(wasm.parent(), receipt.parent());
     let module = fs::read(wasm).unwrap();
     assert!(module.starts_with(b"\0asm\x01\0\0\0"));
-    let abi: serde_json::Value = serde_json::from_slice(&fs::read(receipt).unwrap()).unwrap();
-    assert_eq!(abi["imports"], serde_json::json!([]));
+    let abi: fol_json::Value = fol_json::from_slice(&fs::read(receipt).unwrap()).unwrap();
+    assert_eq!(abi["imports"], fol_json::json!([]));
     assert_eq!(abi["exports"]["fol_dispatch"], "(i64,i64,i64,i64)->i64");
     assert_eq!(abi["memory"]["exported"], false);
     assert_eq!(abi["memory"]["maximum_pages"], 512);

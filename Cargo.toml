@@ -4,6 +4,8 @@
 default-members = [
     ".",
     "lang/compiler/fol-types",
+    "lang/compiler/fol-stack",
+    "lang/compiler/fol-json",
     "lang/compiler/fol-abi",
     "lang/compiler/fol-stream",
     "lang/compiler/fol-lexer",
@@ -28,6 +30,8 @@ default-members = [
 ]
 members = [
     "lang/compiler/fol-types",
+    "lang/compiler/fol-stack",
+    "lang/compiler/fol-json",
     "lang/compiler/fol-abi",
     "lang/compiler/fol-stream",
     "lang/compiler/fol-lexer",
@@ -52,7 +56,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.5.2"
+version = "0.6.0"
 
 [package]
 name = "fol"
@@ -66,6 +70,9 @@ path = "lang/tooling/fol-frontend/src/main.rs"
 
 [dependencies]
 fol-frontend = { path = "lang/tooling/fol-frontend" }
+
+[features]
+tree-sitter = ["fol-frontend/tree-sitter"]
 
 # Run by `make test` and `make test-integration`, not by `cargo test -p fol`.
 [[test]]
@@ -230,9 +237,9 @@ fol-diagnostics = { path = "lang/compiler/fol-diagnostics" }
 fol-resolver = { path = "lang/compiler/fol-resolver" }
 fol-typecheck = { path = "lang/compiler/fol-typecheck" }
 fol-intrinsics = { path = "lang/compiler/fol-intrinsics" }
-fol-editor = { path = "lang/tooling/fol-editor" }
+fol-editor = { path = "lang/tooling/fol-editor", features = ["tree-sitter"] }
 fol-runtime = { path = "lang/execution/fol-runtime" }
 fol-logic = { path = "lang/compiler/fol-logic" }
 fol-testkit = { path = "lang/tooling/fol-testkit" }
-serde_json = "1"
+fol-json = { path = "lang/compiler/fol-json" }
 

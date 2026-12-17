@@ -280,6 +280,11 @@ These three normal commands need no external `tree-sitter` executable. The
 external CLI is required only by `fol tool tree generate`, which regenerates an
 exportable parser bundle.
 
+The in-process parser is an opt-in build feature. A default `folc` build leaves
+it out and answers `parse`, `highlight`, and `symbols` with an error saying
+so; `cargo build --release --bin folc --features tree-sitter` builds a `folc`
+that includes it. Every other `fol tool` command works in both builds.
+
 The public editor surface stays under `fol tool ...`.
 There is no parallel `fol editor ...` command group.
 Future editor features are not exposed as placeholder commands.

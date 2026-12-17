@@ -103,3 +103,4 @@
   - [Tasks, Channels, and Mutexes](./900_processor/200_corutines.md)
 - [Proofs](./925_proofs/_index.md)
 - [Interop Toolchain Boundary](./950_interop/_index.md)
+- [Native Assembly](./960_asm/_index.md)

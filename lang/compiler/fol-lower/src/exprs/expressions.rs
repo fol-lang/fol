@@ -583,7 +583,7 @@ pub(crate) fn lower_expression_observed(
 ) -> Result<LoweredValue, LoweringError> {
     // Expression lowering recurses with the AST; grow the stack in segments
     // so deep (but legal) nesting cannot overflow worker-thread stacks.
-    stacker::maybe_grow(256 * 1024, 4 * 1024 * 1024, || {
+    fol_stack::maybe_grow(256 * 1024, 4 * 1024 * 1024, || {
         lower_expression_observed_inner(
             typed_package,
             type_table,

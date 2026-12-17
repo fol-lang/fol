@@ -1,8 +1,9 @@
-use serde::{Deserialize, Serialize};
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(transparent)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct DiagnosticCode(String);
+fol_json::json_struct! {
+    #[transparent]
+    DiagnosticCode(_)
+}
 
 impl DiagnosticCode {
     pub fn new(value: impl Into<String>) -> Self {

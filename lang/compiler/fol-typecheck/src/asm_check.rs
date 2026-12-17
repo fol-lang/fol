@@ -334,7 +334,10 @@ pub fn verify_asm_decl(
     let allow_unsaved = asm_options_allow_unsaved(options);
     let explicit_abi = asm_options_abi(options);
 
-    let mut seen_arches = HashSet::new();
+    let mut seen_arm_keys: HashSet<(Arch, Vec<String>)> = HashSet::new();
+    let mut arches_with_features: HashSet<Arch> = HashSet::new();
+    let mut arches_with_baseline: HashSet<Arch> = HashSet::new();
+
     for arm in arms {
         let arch = Arch::parse(&arm.arch).ok_or_else(|| {
             make_err(
@@ -346,10 +349,30 @@ pub fn verify_asm_decl(
                 origin.clone(),
             )
         })?;
-        if !seen_arches.insert(arch) {
+        for feat in &arm.features {
+            if !is_known_cpu_feature(arch, feat) {
+                return Err(make_err(
+                    "M3001",
+                    format!(
+                        "unknown CPU feature '{feat}' for arch '{arch}' in asm routine '{name}'"
+                    ),
+                    origin.clone(),
+                ));
+            }
+        }
+        let mut norm_feats = arm.features.clone();
+        norm_feats.sort();
+        norm_feats.dedup();
+        if norm_feats.is_empty() {
+            arches_with_baseline.insert(arch);
+        } else {
+            arches_with_features.insert(arch);
+        }
+        if !seen_arm_keys.insert((arch, norm_feats.clone())) {
+            let label = format_arm_label(&arm.arch, &arm.features);
             return Err(make_err(
                 "M3001",
-                format!("duplicate '{}' arm in asm routine '{name}'", arm.arch),
+                format!("duplicate '{label}' arm in asm routine '{name}'"),
                 origin.clone(),
             ));
         }
@@ -384,7 +407,79 @@ pub fn verify_asm_decl(
             .map_err(|e| map_asma_error(&e, arm, origin.as_ref()))?;
     }
 
+    if !has_fallback {
+        for arch in arches_with_features {
+            if !arches_with_baseline.contains(&arch) {
+                return Err(make_err(
+                    "M3001",
+                    format!(
+                        "asm routine '{name}' declares feature-gated '{arch}' arm(s) without a baseline '{arch}' arm or 'fallback' block"
+                    ),
+                    origin,
+                ));
+            }
+        }
+    }
+
     Ok(())
+}
+
+pub fn is_known_cpu_feature(arch: Arch, feat: &str) -> bool {
+    match arch {
+        Arch::X86_64 => matches!(
+            feat,
+            "sse3"
+                | "ssse3"
+                | "sse4.1"
+                | "sse4.2"
+                | "popcnt"
+                | "lzcnt"
+                | "abm"
+                | "avx"
+                | "avx2"
+                | "fma"
+                | "bmi1"
+                | "bmi2"
+                | "aes"
+                | "pclmulqdq"
+                | "vaes"
+                | "vpclmulqdq"
+                | "sha"
+                | "adx"
+                | "f16c"
+                | "avx512f"
+                | "avx512bw"
+                | "avx512dq"
+                | "avx512vl"
+        ),
+        Arch::Aarch64 => matches!(
+            feat,
+            "neon"
+                | "crc"
+                | "aes"
+                | "sha2"
+                | "sha3"
+                | "pmull"
+                | "dotprod"
+                | "lse"
+                | "fp16"
+                | "sve"
+                | "sve2"
+                | "i8mm"
+        ),
+        Arch::Riscv64 => matches!(
+            feat,
+            "v" | "zba" | "zbb" | "zbc" | "zbs" | "zknh" | "zkne" | "zknd"
+        ),
+    }
+}
+
+fn format_arm_label(arch: &str, features: &[String]) -> String {
+    if features.is_empty() {
+        arch.to_string()
+    } else {
+        format!("{arch}+{}", features.join("+"))
+    }
 }
 
 fn map_asma_error(
@@ -415,7 +510,11 @@ fn map_asma_diag(
         loc.column = span.column as usize;
         loc.length = span.len.max(1);
     }
-    let mut msg = format!("[{}] {}", arm.arch, diag.message);
+    let mut msg = format!(
+        "[{}] {}",
+        format_arm_label(&arm.arch, &arm.features),
+        diag.message
+    );
     if let Some(hint) = &diag.hint {
         msg.push_str(&format!(" ({hint})"));
     }

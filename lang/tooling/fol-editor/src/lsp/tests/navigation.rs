@@ -104,7 +104,7 @@ fn lsp_server_keeps_nested_document_symbols_stable() {
             id: JsonRpcId::Number(50),
             method: "textDocument/documentSymbol".to_string(),
             params: Some(
-                serde_json::to_value(LspDocumentSymbolParams {
+                fol_json::to_value(LspDocumentSymbolParams {
                     text_document: LspTextDocumentIdentifier { uri },
                 })
                 .unwrap(),
@@ -113,7 +113,7 @@ fn lsp_server_keeps_nested_document_symbols_stable() {
         .unwrap()
         .unwrap();
     let symbols: Vec<crate::LspDocumentSymbol> =
-        serde_json::from_value(symbols.result.unwrap()).unwrap();
+        fol_json::from_value(symbols.result.unwrap()).unwrap();
 
     let main = symbols
         .iter()
@@ -140,7 +140,7 @@ fn lsp_server_resolves_imported_symbol_definitions_and_namespace_symbols() {
             id: JsonRpcId::Number(6),
             method: "textDocument/definition".to_string(),
             params: Some(
-                serde_json::to_value(LspDefinitionParams {
+                fol_json::to_value(LspDefinitionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 3,
@@ -153,7 +153,7 @@ fn lsp_server_resolves_imported_symbol_definitions_and_namespace_symbols() {
         .unwrap()
         .unwrap();
     let _definition: Option<LspLocation> =
-        serde_json::from_value(definition.result.unwrap()).unwrap();
+        fol_json::from_value(definition.result.unwrap()).unwrap();
     // Definition may be None if the import syntax (string-based loc paths)
     // prevents the resolver from building a resolved workspace.
 
@@ -163,7 +163,7 @@ fn lsp_server_resolves_imported_symbol_definitions_and_namespace_symbols() {
             id: JsonRpcId::Number(7),
             method: "textDocument/documentSymbol".to_string(),
             params: Some(
-                serde_json::to_value(LspDocumentSymbolParams {
+                fol_json::to_value(LspDocumentSymbolParams {
                     text_document: LspTextDocumentIdentifier { uri },
                 })
                 .unwrap(),
@@ -172,7 +172,7 @@ fn lsp_server_resolves_imported_symbol_definitions_and_namespace_symbols() {
         .unwrap()
         .unwrap();
     let _symbols: Vec<crate::LspDocumentSymbol> =
-        serde_json::from_value(symbols.result.unwrap()).unwrap();
+        fol_json::from_value(symbols.result.unwrap()).unwrap();
 
     fs::remove_dir_all(root).ok();
 }
@@ -205,7 +205,7 @@ fn lsp_navigation_and_rename_use_utf16_after_astral_text() {
             id: JsonRpcId::Number(6001),
             method: "textDocument/definition".to_string(),
             params: Some(
-                serde_json::to_value(LspDefinitionParams {
+                fol_json::to_value(LspDefinitionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 5,
@@ -217,8 +217,7 @@ fn lsp_navigation_and_rename_use_utf16_after_astral_text() {
         })
         .unwrap()
         .unwrap();
-    let definition: Option<LspLocation> =
-        serde_json::from_value(definition.result.unwrap()).unwrap();
+    let definition: Option<LspLocation> = fol_json::from_value(definition.result.unwrap()).unwrap();
     assert!(definition.is_some(), "UTF-16 cursor should resolve helper");
 
     let references = server
@@ -227,7 +226,7 @@ fn lsp_navigation_and_rename_use_utf16_after_astral_text() {
             id: JsonRpcId::Number(6002),
             method: "textDocument/references".to_string(),
             params: Some(
-                serde_json::to_value(LspReferenceParams {
+                fol_json::to_value(LspReferenceParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 5,
@@ -242,7 +241,7 @@ fn lsp_navigation_and_rename_use_utf16_after_astral_text() {
         })
         .unwrap()
         .unwrap();
-    let references: Vec<LspLocation> = serde_json::from_value(references.result.unwrap()).unwrap();
+    let references: Vec<LspLocation> = fol_json::from_value(references.result.unwrap()).unwrap();
     assert!(references.iter().any(|location| {
         location.range.start.line == 5 && location.range.start.character == utf16_start
     }));
@@ -253,7 +252,7 @@ fn lsp_navigation_and_rename_use_utf16_after_astral_text() {
             id: JsonRpcId::Number(6003),
             method: "textDocument/rename".to_string(),
             params: Some(
-                serde_json::to_value(LspRenameParams {
+                fol_json::to_value(LspRenameParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 5,
@@ -266,7 +265,7 @@ fn lsp_navigation_and_rename_use_utf16_after_astral_text() {
         })
         .unwrap()
         .unwrap();
-    let rename: crate::LspWorkspaceEdit = serde_json::from_value(rename.result.unwrap()).unwrap();
+    let rename: crate::LspWorkspaceEdit = fol_json::from_value(rename.result.unwrap()).unwrap();
     let edits = rename.changes.get(&uri).expect("same-file rename edits");
     assert!(edits
         .iter()
@@ -298,7 +297,7 @@ fn lsp_server_handles_real_checked_in_package_fixture() {
             id: JsonRpcId::Number(8),
             method: "textDocument/documentSymbol".to_string(),
             params: Some(
-                serde_json::to_value(LspDocumentSymbolParams {
+                fol_json::to_value(LspDocumentSymbolParams {
                     text_document: LspTextDocumentIdentifier { uri },
                 })
                 .unwrap(),
@@ -307,7 +306,7 @@ fn lsp_server_handles_real_checked_in_package_fixture() {
         .unwrap()
         .unwrap();
     let _symbols: Vec<crate::LspDocumentSymbol> =
-        serde_json::from_value(symbols.result.unwrap()).unwrap();
+        fol_json::from_value(symbols.result.unwrap()).unwrap();
 }
 
 #[test]
@@ -323,7 +322,7 @@ fn lsp_server_returns_workspace_symbols_for_unopened_workspace_members_too() {
             id: JsonRpcId::Number(89),
             method: "workspace/symbol".to_string(),
             params: Some(
-                serde_json::to_value(LspWorkspaceSymbolParams {
+                fol_json::to_value(LspWorkspaceSymbolParams {
                     query: "h".to_string(),
                 })
                 .unwrap(),
@@ -331,7 +330,7 @@ fn lsp_server_returns_workspace_symbols_for_unopened_workspace_members_too() {
         })
         .unwrap()
         .unwrap();
-    let symbols: Vec<LspWorkspaceSymbol> = serde_json::from_value(symbols.result.unwrap()).unwrap();
+    let symbols: Vec<LspWorkspaceSymbol> = fol_json::from_value(symbols.result.unwrap()).unwrap();
 
     assert_eq!(symbols.len(), 1);
     assert_eq!(symbols[0].name, "helper");
@@ -363,7 +362,7 @@ fn lsp_server_workspace_symbols_pick_up_late_unopened_files() {
             id: JsonRpcId::Number(891),
             method: "workspace/symbol".to_string(),
             params: Some(
-                serde_json::to_value(LspWorkspaceSymbolParams {
+                fol_json::to_value(LspWorkspaceSymbolParams {
                     query: "late_helper".to_string(),
                 })
                 .unwrap(),
@@ -371,7 +370,7 @@ fn lsp_server_workspace_symbols_pick_up_late_unopened_files() {
         })
         .unwrap()
         .unwrap();
-    let symbols: Vec<LspWorkspaceSymbol> = serde_json::from_value(symbols.result.unwrap()).unwrap();
+    let symbols: Vec<LspWorkspaceSymbol> = fol_json::from_value(symbols.result.unwrap()).unwrap();
 
     assert_eq!(symbols.len(), 1);
     assert_eq!(symbols[0].name, "late_helper");
@@ -398,7 +397,7 @@ fn lsp_server_workspace_symbols_sort_and_qualify_results_deterministically() {
             id: JsonRpcId::Number(90),
             method: "workspace/symbol".to_string(),
             params: Some(
-                serde_json::to_value(LspWorkspaceSymbolParams {
+                fol_json::to_value(LspWorkspaceSymbolParams {
                     query: "".to_string(),
                 })
                 .unwrap(),
@@ -406,7 +405,7 @@ fn lsp_server_workspace_symbols_sort_and_qualify_results_deterministically() {
         })
         .unwrap()
         .unwrap();
-    let symbols: Vec<LspWorkspaceSymbol> = serde_json::from_value(symbols.result.unwrap()).unwrap();
+    let symbols: Vec<LspWorkspaceSymbol> = fol_json::from_value(symbols.result.unwrap()).unwrap();
     let names = symbols
         .iter()
         .map(|symbol| symbol.name.as_str())
@@ -435,7 +434,7 @@ fn lsp_server_keeps_unresolved_and_malformed_documents_out_of_symbol_results() {
             id: JsonRpcId::Number(91),
             method: "textDocument/documentSymbol".to_string(),
             params: Some(
-                serde_json::to_value(LspDocumentSymbolParams {
+                fol_json::to_value(LspDocumentSymbolParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                 })
                 .unwrap(),
@@ -444,7 +443,7 @@ fn lsp_server_keeps_unresolved_and_malformed_documents_out_of_symbol_results() {
         .unwrap()
         .unwrap();
     let document_symbols: Vec<crate::LspDocumentSymbol> =
-        serde_json::from_value(document.result.unwrap()).unwrap();
+        fol_json::from_value(document.result.unwrap()).unwrap();
     assert!(
         document_symbols.is_empty(),
         "malformed source should not invent document symbols: {document_symbols:#?}"
@@ -456,7 +455,7 @@ fn lsp_server_keeps_unresolved_and_malformed_documents_out_of_symbol_results() {
             id: JsonRpcId::Number(92),
             method: "workspace/symbol".to_string(),
             params: Some(
-                serde_json::to_value(LspWorkspaceSymbolParams {
+                fol_json::to_value(LspWorkspaceSymbolParams {
                     query: "std".to_string(),
                 })
                 .unwrap(),
@@ -465,7 +464,7 @@ fn lsp_server_keeps_unresolved_and_malformed_documents_out_of_symbol_results() {
         .unwrap()
         .unwrap();
     let workspace_symbols: Vec<LspWorkspaceSymbol> =
-        serde_json::from_value(workspace.result.unwrap()).unwrap();
+        fol_json::from_value(workspace.result.unwrap()).unwrap();
     assert!(
         workspace_symbols.is_empty(),
         "malformed source should not contribute misleading workspace symbols: {workspace_symbols:#?}"
@@ -702,7 +701,7 @@ fn lsp_server_returns_same_file_references_for_local_bindings() {
             id: JsonRpcId::Number(90),
             method: "textDocument/references".to_string(),
             params: Some(
-                serde_json::to_value(LspReferenceParams {
+                fol_json::to_value(LspReferenceParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -717,7 +716,7 @@ fn lsp_server_returns_same_file_references_for_local_bindings() {
         })
         .unwrap()
         .unwrap();
-    let references: Vec<LspLocation> = serde_json::from_value(references.result.unwrap()).unwrap();
+    let references: Vec<LspLocation> = fol_json::from_value(references.result.unwrap()).unwrap();
 
     // The resolver now records local binding declaration origins, so
     // include_declaration surfaces both the `var value` declaration (line 1)
@@ -752,7 +751,7 @@ fn lsp_server_can_exclude_declarations_from_references() {
             id: JsonRpcId::Number(91),
             method: "textDocument/references".to_string(),
             params: Some(
-                serde_json::to_value(LspReferenceParams {
+                fol_json::to_value(LspReferenceParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 4,
@@ -767,7 +766,7 @@ fn lsp_server_can_exclude_declarations_from_references() {
         })
         .unwrap()
         .unwrap();
-    let references: Vec<LspLocation> = serde_json::from_value(references.result.unwrap()).unwrap();
+    let references: Vec<LspLocation> = fol_json::from_value(references.result.unwrap()).unwrap();
 
     assert!(references.is_empty());
 
@@ -792,7 +791,7 @@ fn lsp_server_reports_signature_help_for_plain_calls() {
             id: JsonRpcId::Number(120),
             method: "textDocument/signatureHelp".to_string(),
             params: Some(
-                serde_json::to_value(LspSignatureHelpParams {
+                fol_json::to_value(LspSignatureHelpParams {
                     text_document: LspTextDocumentIdentifier { uri },
                     position: LspPosition {
                         line: 4,
@@ -804,7 +803,7 @@ fn lsp_server_reports_signature_help_for_plain_calls() {
         })
         .unwrap()
         .unwrap();
-    let help: Option<LspSignatureHelp> = serde_json::from_value(response.result.unwrap()).unwrap();
+    let help: Option<LspSignatureHelp> = fol_json::from_value(response.result.unwrap()).unwrap();
     assert!(help.is_none());
 
     fs::remove_dir_all(root).ok();
@@ -834,7 +833,7 @@ fn lsp_server_reports_signature_help_for_qualified_calls() {
             id: JsonRpcId::Number(121),
             method: "textDocument/signatureHelp".to_string(),
             params: Some(
-                serde_json::to_value(LspSignatureHelpParams {
+                fol_json::to_value(LspSignatureHelpParams {
                     text_document: LspTextDocumentIdentifier { uri },
                     position: LspPosition {
                         line: 3,
@@ -846,7 +845,7 @@ fn lsp_server_reports_signature_help_for_qualified_calls() {
         })
         .unwrap()
         .unwrap();
-    let help: Option<LspSignatureHelp> = serde_json::from_value(response.result.unwrap()).unwrap();
+    let help: Option<LspSignatureHelp> = fol_json::from_value(response.result.unwrap()).unwrap();
     assert!(help.is_none());
 
     fs::remove_dir_all(root).ok();
@@ -870,7 +869,7 @@ fn lsp_server_returns_no_signature_help_outside_calls() {
             id: JsonRpcId::Number(122),
             method: "textDocument/signatureHelp".to_string(),
             params: Some(
-                serde_json::to_value(LspSignatureHelpParams {
+                fol_json::to_value(LspSignatureHelpParams {
                     text_document: LspTextDocumentIdentifier { uri },
                     position: LspPosition {
                         line: 4,
@@ -882,7 +881,7 @@ fn lsp_server_returns_no_signature_help_outside_calls() {
         })
         .unwrap()
         .unwrap();
-    let help: Option<LspSignatureHelp> = serde_json::from_value(response.result.unwrap()).unwrap();
+    let help: Option<LspSignatureHelp> = fol_json::from_value(response.result.unwrap()).unwrap();
 
     assert!(help.is_none());
 
@@ -909,7 +908,7 @@ fn lsp_server_reports_signature_help_for_build_file_calls() {
             id: JsonRpcId::Number(222),
             method: "textDocument/signatureHelp".to_string(),
             params: Some(
-                serde_json::to_value(LspSignatureHelpParams {
+                fol_json::to_value(LspSignatureHelpParams {
                     text_document: LspTextDocumentIdentifier { uri: build_uri },
                     position: LspPosition {
                         line: 6,
@@ -921,7 +920,7 @@ fn lsp_server_reports_signature_help_for_build_file_calls() {
         })
         .unwrap()
         .unwrap();
-    let help: Option<LspSignatureHelp> = serde_json::from_value(response.result.unwrap()).unwrap();
+    let help: Option<LspSignatureHelp> = fol_json::from_value(response.result.unwrap()).unwrap();
     assert!(help.is_none());
 
     fs::remove_dir_all(root).ok();
@@ -951,7 +950,7 @@ fn lsp_server_surfaces_quick_fix_for_unresolved_names_with_suggestions() {
             id: JsonRpcId::Number(123),
             method: "textDocument/codeAction".to_string(),
             params: Some(
-                serde_json::to_value(LspCodeActionParams {
+                fol_json::to_value(LspCodeActionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     range: diagnostic.range,
                     context: LspCodeActionContext {
@@ -963,7 +962,7 @@ fn lsp_server_surfaces_quick_fix_for_unresolved_names_with_suggestions() {
         })
         .unwrap()
         .unwrap();
-    let actions: Vec<LspCodeAction> = serde_json::from_value(response.result.unwrap()).unwrap();
+    let actions: Vec<LspCodeAction> = fol_json::from_value(response.result.unwrap()).unwrap();
 
     assert!(actions.is_empty());
 
@@ -988,7 +987,7 @@ fn lsp_server_returns_no_code_actions_without_structured_suggestions() {
             id: JsonRpcId::Number(124),
             method: "textDocument/codeAction".to_string(),
             params: Some(
-                serde_json::to_value(LspCodeActionParams {
+                fol_json::to_value(LspCodeActionParams {
                     text_document: LspTextDocumentIdentifier { uri },
                     range: LspRange {
                         start: LspPosition {
@@ -1009,7 +1008,7 @@ fn lsp_server_returns_no_code_actions_without_structured_suggestions() {
         })
         .unwrap()
         .unwrap();
-    let actions: Vec<LspCodeAction> = serde_json::from_value(response.result.unwrap()).unwrap();
+    let actions: Vec<LspCodeAction> = fol_json::from_value(response.result.unwrap()).unwrap();
 
     assert!(actions.is_empty());
 
@@ -1048,7 +1047,7 @@ fn lsp_server_code_actions_follow_requested_diagnostic_context() {
             id: JsonRpcId::Number(125),
             method: "textDocument/codeAction".to_string(),
             params: Some(
-                serde_json::to_value(LspCodeActionParams {
+                fol_json::to_value(LspCodeActionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     range: unresolved.range,
                     context: LspCodeActionContext {
@@ -1060,7 +1059,7 @@ fn lsp_server_code_actions_follow_requested_diagnostic_context() {
         })
         .unwrap()
         .unwrap();
-    let actions: Vec<LspCodeAction> = serde_json::from_value(response.result.unwrap()).unwrap();
+    let actions: Vec<LspCodeAction> = fol_json::from_value(response.result.unwrap()).unwrap();
 
     assert!(actions.is_empty());
 
@@ -1070,7 +1069,7 @@ fn lsp_server_code_actions_follow_requested_diagnostic_context() {
             id: JsonRpcId::Number(126),
             method: "textDocument/codeAction".to_string(),
             params: Some(
-                serde_json::to_value(LspCodeActionParams {
+                fol_json::to_value(LspCodeActionParams {
                     text_document: LspTextDocumentIdentifier { uri },
                     range: unresolved.range,
                     context: LspCodeActionContext {
@@ -1082,7 +1081,7 @@ fn lsp_server_code_actions_follow_requested_diagnostic_context() {
         })
         .unwrap()
         .unwrap();
-    let actions: Vec<LspCodeAction> = serde_json::from_value(response.result.unwrap()).unwrap();
+    let actions: Vec<LspCodeAction> = fol_json::from_value(response.result.unwrap()).unwrap();
 
     assert!(actions.is_empty());
 
@@ -1115,7 +1114,7 @@ fn lsp_server_surfaces_quick_fix_for_build_file_unresolved_names() {
             id: JsonRpcId::Number(223),
             method: "textDocument/codeAction".to_string(),
             params: Some(
-                serde_json::to_value(LspCodeActionParams {
+                fol_json::to_value(LspCodeActionParams {
                     text_document: LspTextDocumentIdentifier {
                         uri: build_uri.clone(),
                     },
@@ -1129,7 +1128,7 @@ fn lsp_server_surfaces_quick_fix_for_build_file_unresolved_names() {
         })
         .unwrap()
         .unwrap();
-    let actions: Vec<LspCodeAction> = serde_json::from_value(response.result.unwrap()).unwrap();
+    let actions: Vec<LspCodeAction> = fol_json::from_value(response.result.unwrap()).unwrap();
 
     assert!(actions.is_empty());
 
@@ -1160,7 +1159,7 @@ fn lsp_server_returns_no_code_actions_for_parse_only_diagnostics() {
             id: JsonRpcId::Number(224),
             method: "textDocument/codeAction".to_string(),
             params: Some(
-                serde_json::to_value(LspCodeActionParams {
+                fol_json::to_value(LspCodeActionParams {
                     text_document: LspTextDocumentIdentifier { uri },
                     range: diagnostic.range,
                     context: LspCodeActionContext {
@@ -1172,7 +1171,7 @@ fn lsp_server_returns_no_code_actions_for_parse_only_diagnostics() {
         })
         .unwrap()
         .unwrap();
-    let actions: Vec<LspCodeAction> = serde_json::from_value(response.result.unwrap()).unwrap();
+    let actions: Vec<LspCodeAction> = fol_json::from_value(response.result.unwrap()).unwrap();
 
     assert!(actions.is_empty());
 
@@ -1196,7 +1195,7 @@ fn lsp_server_returns_no_code_actions_for_typecheck_diagnostics_without_exact_re
             id: JsonRpcId::Number(225),
             method: "textDocument/codeAction".to_string(),
             params: Some(
-                serde_json::to_value(LspCodeActionParams {
+                fol_json::to_value(LspCodeActionParams {
                     text_document: LspTextDocumentIdentifier { uri },
                     range: LspRange {
                         start: LspPosition {
@@ -1217,7 +1216,7 @@ fn lsp_server_returns_no_code_actions_for_typecheck_diagnostics_without_exact_re
         })
         .unwrap()
         .unwrap();
-    let actions: Vec<LspCodeAction> = serde_json::from_value(response.result.unwrap()).unwrap();
+    let actions: Vec<LspCodeAction> = fol_json::from_value(response.result.unwrap()).unwrap();
 
     assert!(actions.is_empty());
 
@@ -1257,7 +1256,7 @@ fn lsp_server_keeps_current_v1_code_actions_to_structured_replacements_only() {
             id: JsonRpcId::Number(226),
             method: "textDocument/codeAction".to_string(),
             params: Some(
-                serde_json::to_value(LspCodeActionParams {
+                fol_json::to_value(LspCodeActionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     range: LspRange {
                         start: LspPosition {
@@ -1278,7 +1277,7 @@ fn lsp_server_keeps_current_v1_code_actions_to_structured_replacements_only() {
         })
         .unwrap()
         .unwrap();
-    let actions: Vec<LspCodeAction> = serde_json::from_value(response.result.unwrap()).unwrap();
+    let actions: Vec<LspCodeAction> = fol_json::from_value(response.result.unwrap()).unwrap();
     let titles = actions
         .iter()
         .map(|action| action.title.as_str())
@@ -1331,7 +1330,7 @@ fn lsp_server_keeps_missing_std_dependency_without_quick_fix_for_now() {
             id: JsonRpcId::Number(227),
             method: "textDocument/codeAction".to_string(),
             params: Some(
-                serde_json::to_value(LspCodeActionParams {
+                fol_json::to_value(LspCodeActionParams {
                     text_document: LspTextDocumentIdentifier { uri },
                     range: diagnostic.range,
                     context: LspCodeActionContext {
@@ -1343,7 +1342,7 @@ fn lsp_server_keeps_missing_std_dependency_without_quick_fix_for_now() {
         })
         .unwrap()
         .unwrap();
-    let actions: Vec<LspCodeAction> = serde_json::from_value(response.result.unwrap()).unwrap();
+    let actions: Vec<LspCodeAction> = fol_json::from_value(response.result.unwrap()).unwrap();
 
     assert!(
         actions.is_empty(),
@@ -1377,7 +1376,7 @@ fn lsp_server_returns_same_package_namespaced_references() {
             id: JsonRpcId::Number(941),
             method: "textDocument/references".to_string(),
             params: Some(
-                serde_json::to_value(LspReferenceParams {
+                fol_json::to_value(LspReferenceParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 1,
@@ -1392,7 +1391,7 @@ fn lsp_server_returns_same_package_namespaced_references() {
         })
         .unwrap()
         .unwrap();
-    let references: Vec<LspLocation> = serde_json::from_value(references.result.unwrap()).unwrap();
+    let references: Vec<LspLocation> = fol_json::from_value(references.result.unwrap()).unwrap();
     // Qualified references anchor at their final path segment, so the
     // imported routine resolves to its declaration plus the qualified use
     // site in the importing document.
@@ -1430,7 +1429,7 @@ fn lsp_server_returns_imported_namespace_references() {
             id: JsonRpcId::Number(942),
             method: "textDocument/references".to_string(),
             params: Some(
-                serde_json::to_value(LspReferenceParams {
+                fol_json::to_value(LspReferenceParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 3,
@@ -1445,7 +1444,7 @@ fn lsp_server_returns_imported_namespace_references() {
         })
         .unwrap()
         .unwrap();
-    let references: Vec<LspLocation> = serde_json::from_value(references.result.unwrap()).unwrap();
+    let references: Vec<LspLocation> = fol_json::from_value(references.result.unwrap()).unwrap();
     // Qualified references anchor at their final path segment, so the
     // imported routine resolves to its declaration plus the qualified use
     // site in the importing document.
@@ -1491,7 +1490,7 @@ fn lsp_server_fails_navigation_cleanly_without_bundled_std_dependency() {
             id: JsonRpcId::Number(946),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -1503,7 +1502,7 @@ fn lsp_server_fails_navigation_cleanly_without_bundled_std_dependency() {
         })
         .unwrap()
         .unwrap();
-    let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
     assert!(hover.is_none());
 
     let definition = server
@@ -1512,7 +1511,7 @@ fn lsp_server_fails_navigation_cleanly_without_bundled_std_dependency() {
             id: JsonRpcId::Number(947),
             method: "textDocument/definition".to_string(),
             params: Some(
-                serde_json::to_value(LspDefinitionParams {
+                fol_json::to_value(LspDefinitionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -1524,8 +1523,7 @@ fn lsp_server_fails_navigation_cleanly_without_bundled_std_dependency() {
         })
         .unwrap()
         .unwrap();
-    let definition: Option<LspLocation> =
-        serde_json::from_value(definition.result.unwrap()).unwrap();
+    let definition: Option<LspLocation> = fol_json::from_value(definition.result.unwrap()).unwrap();
     assert!(definition.is_none());
 
     let references = server
@@ -1534,7 +1532,7 @@ fn lsp_server_fails_navigation_cleanly_without_bundled_std_dependency() {
             id: JsonRpcId::Number(948),
             method: "textDocument/references".to_string(),
             params: Some(
-                serde_json::to_value(LspReferenceParams {
+                fol_json::to_value(LspReferenceParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -1549,7 +1547,7 @@ fn lsp_server_fails_navigation_cleanly_without_bundled_std_dependency() {
         })
         .unwrap()
         .unwrap();
-    let references: Vec<LspLocation> = serde_json::from_value(references.result.unwrap()).unwrap();
+    let references: Vec<LspLocation> = fol_json::from_value(references.result.unwrap()).unwrap();
     assert!(references.is_empty());
 
     fs::remove_dir_all(root).ok();
@@ -1587,7 +1585,7 @@ fn lsp_server_fails_navigation_cleanly_for_bundled_std_alias_mismatch() {
             id: JsonRpcId::Number(949),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -1599,7 +1597,7 @@ fn lsp_server_fails_navigation_cleanly_for_bundled_std_alias_mismatch() {
         })
         .unwrap()
         .unwrap();
-    let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
     assert!(hover.is_none());
 
     fs::remove_dir_all(root).ok();
@@ -1623,7 +1621,7 @@ fn lsp_server_renames_same_file_local_bindings() {
             id: JsonRpcId::Number(92),
             method: "textDocument/rename".to_string(),
             params: Some(
-                serde_json::to_value(LspRenameParams {
+                fol_json::to_value(LspRenameParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -1639,7 +1637,7 @@ fn lsp_server_renames_same_file_local_bindings() {
     // The resolver now records the local binding declaration origin, so a
     // same-file local rename rewrites both the `var value` declaration (line 1)
     // and its `return value` use (line 2).
-    let edit: crate::LspWorkspaceEdit = serde_json::from_value(rename.result.unwrap()).unwrap();
+    let edit: crate::LspWorkspaceEdit = fol_json::from_value(rename.result.unwrap()).unwrap();
     let file_edits = edit.changes.get(&uri).expect("edits for the current file");
     assert_eq!(file_edits.len(), 2);
     assert!(file_edits.iter().all(|edit| edit.new_text == "total"));
@@ -1753,7 +1751,7 @@ fn lsp_server_renames_parameters_within_the_safe_boundary() {
             id: JsonRpcId::Number(943),
             method: "textDocument/rename".to_string(),
             params: Some(
-                serde_json::to_value(LspRenameParams {
+                fol_json::to_value(LspRenameParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 1,
@@ -1769,7 +1767,7 @@ fn lsp_server_renames_parameters_within_the_safe_boundary() {
     // Parameters now carry their own declaration origin, so a same-file
     // parameter rename rewrites both the `total` declaration in the header
     // (line 0) and its `return total` use (line 1).
-    let edit: crate::LspWorkspaceEdit = serde_json::from_value(rename.result.unwrap()).unwrap();
+    let edit: crate::LspWorkspaceEdit = fol_json::from_value(rename.result.unwrap()).unwrap();
     let file_edits = edit.changes.get(&uri).expect("edits for the current file");
     assert_eq!(file_edits.len(), 2);
     assert!(file_edits.iter().all(|edit| edit.new_text == "count"));
@@ -1821,7 +1819,7 @@ fn lsp_server_renames_borrow_bindings_and_borrow_parameters() {
                 id: JsonRpcId::Number(944),
                 method: "textDocument/rename".to_string(),
                 params: Some(
-                    serde_json::to_value(LspRenameParams {
+                    fol_json::to_value(LspRenameParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                         position,
                         new_name: "renamed".to_string(),
@@ -1832,7 +1830,7 @@ fn lsp_server_renames_borrow_bindings_and_borrow_parameters() {
             .unwrap()
             .unwrap();
         let edit: crate::LspWorkspaceEdit =
-            serde_json::from_value(rename.result.unwrap()).unwrap();
+            fol_json::from_value(rename.result.unwrap()).unwrap();
         let edits = edit.changes.get(&uri).expect("edits for current document");
         assert_eq!(edits.len(), expected_edits);
         assert!(edits.iter().all(|edit| edit.new_text == "renamed"));
@@ -1858,7 +1856,7 @@ fn lsp_server_renames_bindings_through_dfr_capture_lists() {
             id: JsonRpcId::Number(946),
             method: "textDocument/rename".to_string(),
             params: Some(
-                serde_json::to_value(LspRenameParams {
+                fol_json::to_value(LspRenameParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 1,
@@ -1871,7 +1869,7 @@ fn lsp_server_renames_bindings_through_dfr_capture_lists() {
         })
         .unwrap()
         .unwrap();
-    let edit: crate::LspWorkspaceEdit = serde_json::from_value(rename.result.unwrap()).unwrap();
+    let edit: crate::LspWorkspaceEdit = fol_json::from_value(rename.result.unwrap()).unwrap();
     let edits = edit.changes.get(&uri).expect("edits for current document");
     assert_eq!(
         edits.len(),
@@ -1925,7 +1923,7 @@ fn lsp_server_renames_closure_captured_bindings_across_the_capture_boundary() {
                 id: JsonRpcId::Number(945),
                 method: "textDocument/rename".to_string(),
                 params: Some(
-                    serde_json::to_value(LspRenameParams {
+                    fol_json::to_value(LspRenameParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                         position,
                         new_name: "anchor".to_string(),
@@ -1935,7 +1933,7 @@ fn lsp_server_renames_closure_captured_bindings_across_the_capture_boundary() {
             })
             .unwrap()
             .unwrap();
-        let edit: crate::LspWorkspaceEdit = serde_json::from_value(rename.result.unwrap()).unwrap();
+        let edit: crate::LspWorkspaceEdit = fol_json::from_value(rename.result.unwrap()).unwrap();
         let edits = edit.changes.get(&uri).expect("edits for current document");
         assert_eq!(
             edits.len(),
@@ -1975,7 +1973,7 @@ fn lsp_server_renames_same_file_top_level_routines() {
             id: JsonRpcId::Number(93),
             method: "textDocument/rename".to_string(),
             params: Some(
-                serde_json::to_value(LspRenameParams {
+                fol_json::to_value(LspRenameParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 5,
@@ -1988,7 +1986,7 @@ fn lsp_server_renames_same_file_top_level_routines() {
         })
         .unwrap()
         .unwrap();
-    let edit: crate::LspWorkspaceEdit = serde_json::from_value(rename.result.unwrap()).unwrap();
+    let edit: crate::LspWorkspaceEdit = fol_json::from_value(rename.result.unwrap()).unwrap();
     let edits = edit.changes.get(&uri).expect("edits for current document");
     assert_eq!(edits.len(), 2);
     assert!(edits.iter().all(|edit| edit.new_text == "assist"));
@@ -2013,7 +2011,7 @@ fn lsp_server_refuses_build_entry_rename_outside_the_safe_boundary() {
             id: JsonRpcId::Number(943),
             method: "textDocument/prepareRename".to_string(),
             params: Some(
-                serde_json::to_value(LspDefinitionParams {
+                fol_json::to_value(LspDefinitionParams {
                     text_document: LspTextDocumentIdentifier {
                         uri: build_uri.clone(),
                     },
@@ -2028,7 +2026,7 @@ fn lsp_server_refuses_build_entry_rename_outside_the_safe_boundary() {
         .unwrap()
         .unwrap();
     let prepare: Option<LspPrepareRenameResult> =
-        serde_json::from_value(prepare.result.unwrap()).unwrap();
+        fol_json::from_value(prepare.result.unwrap()).unwrap();
     assert!(prepare.is_none());
 
     let error = server
@@ -2037,7 +2035,7 @@ fn lsp_server_refuses_build_entry_rename_outside_the_safe_boundary() {
             id: JsonRpcId::Number(944),
             method: "textDocument/rename".to_string(),
             params: Some(
-                serde_json::to_value(LspRenameParams {
+                fol_json::to_value(LspRenameParams {
                     text_document: LspTextDocumentIdentifier { uri: build_uri },
                     position: LspPosition {
                         line: 0,
@@ -2080,7 +2078,7 @@ fn lsp_server_refuses_same_package_namespaced_rename_outside_safe_boundary() {
             id: JsonRpcId::Number(945),
             method: "textDocument/rename".to_string(),
             params: Some(
-                serde_json::to_value(LspRenameParams {
+                fol_json::to_value(LspRenameParams {
                     text_document: LspTextDocumentIdentifier {
                         uri: format!("file://{}", root.join("src/main.fol").display()),
                     },
@@ -2122,7 +2120,7 @@ fn lsp_server_refuses_imported_symbol_rename_outside_the_safe_boundary() {
             id: JsonRpcId::Number(944),
             method: "textDocument/rename".to_string(),
             params: Some(
-                serde_json::to_value(LspRenameParams {
+                fol_json::to_value(LspRenameParams {
                     text_document: LspTextDocumentIdentifier { uri },
                     position: LspPosition {
                         line: 3,

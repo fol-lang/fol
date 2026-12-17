@@ -9,10 +9,15 @@ description = "Editor tooling crate for the FOL language"
 name = "fol_editor"
 path = "src/lib.rs"
 
+[features]
+tree-sitter = []
+
 [dependencies]
+asma = { package = "follang-asma", version = "=0.1.0", git = "https://github.com/fol-lang/asma", rev = "08c293272049a7d0834b9d1b8691c431a1958615" }
 fol-abi = { path = "../../compiler/fol-abi" }
 fol-diagnostics = { path = "../../compiler/fol-diagnostics" }
 fol-intrinsics = { path = "../../compiler/fol-intrinsics" }
+fol-json = { path = "../../compiler/fol-json" }
 fol-lexer = { path = "../../compiler/fol-lexer" }
 fol-lower = { path = "../../compiler/fol-lower" }
 fol-package = { path = "../../compiler/fol-package" }
@@ -22,12 +27,6 @@ fol-resolver = { path = "../../compiler/fol-resolver" }
 fol-stream = { path = "../../compiler/fol-stream" }
 fol-typecheck = { path = "../../compiler/fol-typecheck" }
 fol-types = { path = "../../compiler/fol-types" }
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-tree-sitter = "0.26"
-
-[build-dependencies]
-cc = "1"
 
 [dev-dependencies]
 fol-interop = { path = "../fol-interop" }

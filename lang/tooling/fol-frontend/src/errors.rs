@@ -194,8 +194,8 @@ mod tests {
         })
         .render_error(&error)
         .expect("package error JSON should render");
-        let json: serde_json::Value =
-            serde_json::from_str(&rendered).expect("package error JSON should be valid");
+        let json: fol_json::Value =
+            fol_json::from_str(&rendered).expect("package error JSON should be valid");
         assert_eq!(json["diagnostics"][0]["code"], "K1001");
         assert_eq!(json["diagnostics"][0]["location"]["line"], 7);
         assert_ne!(json["diagnostics"][0]["code"], "F1003");

@@ -34,8 +34,9 @@ pub use crate::containers::{
     index_array_mut, index_array_ref, index_seq, index_set, index_vec, index_vec_mut,
     index_vec_ref, insert_map, insert_vec, keys_map, lookup_map, pop_vec, push_vec, remove_map,
     remove_vec, render_array, render_map, render_seq, render_set, render_vec, reserve_vec,
-    seq_get_ref, slice_seq, slice_vec, sort_vec, store_array, store_vec, swap_vec, truncate_vec,
-    values_map, vec_get_mut, vec_get_ref, vec_set, FolArray, FolSetWalk,
+    seq_get_ref, slice_get_mut, slice_get_ref, slice_seq, slice_set, slice_vec, sort_vec,
+    store_array, store_vec, swap_vec, truncate_vec, values_map, vec_get_mut, vec_get_ref, vec_set,
+    FolArray, FolSetWalk,
 };
 pub use crate::error::{assert_message, assert_that, require};
 pub use crate::memo::{FolMap, FolSeq, FolSet, FolStr, FolVec};

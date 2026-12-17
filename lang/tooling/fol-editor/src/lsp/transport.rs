@@ -1,6 +1,6 @@
 use super::{EditorLspServer, JsonRpcError, JsonRpcNotification, JsonRpcRequest, JsonRpcResponse};
 use crate::{EditorConfig, EditorError, EditorErrorKind, EditorResult};
-use serde::Serialize;
+use fol_json::ToJson;
 use std::io::{BufRead, Write};
 
 pub fn run_lsp_stdio(config: EditorConfig) -> EditorResult<()> {
@@ -17,7 +17,7 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write>(
     let mut server = EditorLspServer::new(config);
 
     while let Some(payload) = read_jsonrpc_payload(&mut reader)? {
-        let value: serde_json::Value = serde_json::from_slice(&payload).map_err(|error| {
+        let value: fol_json::Value = fol_json::from_slice(&payload).map_err(|error| {
             EditorError::new(
                 EditorErrorKind::InvalidInput,
                 format!("failed to decode JSON-RPC payload: {error}"),
@@ -25,7 +25,7 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write>(
         })?;
 
         if value.get("id").is_some() {
-            let request: JsonRpcRequest = serde_json::from_value(value).map_err(|error| {
+            let request: JsonRpcRequest = fol_json::from_value(value).map_err(|error| {
                 EditorError::new(
                     EditorErrorKind::InvalidInput,
                     format!("failed to decode JSON-RPC request: {error}"),
@@ -52,7 +52,7 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write>(
             }
         } else {
             let notification: JsonRpcNotification =
-                serde_json::from_value(value).map_err(|error| {
+                fol_json::from_value(value).map_err(|error| {
                     EditorError::new(
                         EditorErrorKind::InvalidInput,
                         format!("failed to decode JSON-RPC notification: {error}"),
@@ -67,7 +67,7 @@ pub(crate) fn run_lsp_stdio_with_io<R: BufRead, W: Write>(
                         jsonrpc: "2.0".to_string(),
                         method: "textDocument/publishDiagnostics".to_string(),
                         params: Some(
-                            serde_json::to_value(diagnostics)
+                            fol_json::to_value(diagnostics)
                                 .expect("publish diagnostics should serialize"),
                         ),
                     },
@@ -130,9 +130,9 @@ pub(crate) fn read_jsonrpc_payload(reader: &mut impl BufRead) -> EditorResult<Op
 
 pub(crate) fn write_jsonrpc_message(
     writer: &mut impl Write,
-    value: &impl Serialize,
+    value: &impl ToJson,
 ) -> EditorResult<()> {
-    let body = serde_json::to_vec(value).map_err(|error| {
+    let body = fol_json::to_vec(value).map_err(|error| {
         EditorError::new(
             EditorErrorKind::Internal,
             format!("failed to encode JSON-RPC payload: {error}"),
@@ -159,10 +159,10 @@ pub(crate) fn write_jsonrpc_message(
     Ok(())
 }
 
-pub(crate) fn from_params<T: serde::de::DeserializeOwned>(
-    params: Option<serde_json::Value>,
+pub(crate) fn from_params<T: fol_json::FromJson>(
+    params: Option<fol_json::Value>,
 ) -> EditorResult<T> {
-    serde_json::from_value(params.unwrap_or(serde_json::Value::Null)).map_err(|error| {
+    fol_json::from_value(params.unwrap_or(fol_json::Value::Null)).map_err(|error| {
         EditorError::new(
             EditorErrorKind::InvalidInput,
             format!("invalid LSP params: {error}"),

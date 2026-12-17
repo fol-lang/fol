@@ -798,8 +798,7 @@ struct ShardConfig {
 
 impl ShardConfig {
     fn read(path: &Path) -> Self {
-        let value: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let value: fol_json::Value = fol_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
         assert_eq!(value.as_object().unwrap().len(), 4);
         Self {
             start: value["start"].as_u64().unwrap(),
@@ -917,10 +916,10 @@ fn compiled_rule_campaign_shard() {
                     error.codes().iter().map(ToString::to_string).collect();
                 std::fs::write(
                     case.join("expected-qcodes.json"),
-                    serde_json::to_vec(&expected).unwrap(),
+                    fol_json::to_vec(&expected).unwrap(),
                 )
                 .unwrap();
-                let reported: serde_json::Value = serde_json::from_slice(&check.stderr).unwrap();
+                let reported: fol_json::Value = fol_json::from_slice(&check.stderr).unwrap();
                 let found: BTreeSet<_> = reported["diagnostics"]
                     .as_array()
                     .unwrap()
@@ -964,7 +963,7 @@ fn compiled_rule_campaign_shard() {
                     build.status.success(),
                     "seed {seed}: accepted IR must compile: {build:?}"
                 );
-                let json: serde_json::Value = serde_json::from_slice(&build.stdout).unwrap();
+                let json: fol_json::Value = fol_json::from_slice(&build.stdout).unwrap();
                 let binaries = json["artifacts"]
                     .as_array()
                     .unwrap()
@@ -1007,7 +1006,7 @@ fn compiled_rule_campaign_shard() {
                 assert_eq!(found, expected, "seed {seed}: compiled execution disagreed");
                 std::fs::write(
                     case.join("expected.json"),
-                    serde_json::to_vec(&expected).unwrap(),
+                    fol_json::to_vec(&expected).unwrap(),
                 )
                 .unwrap();
                 inventory.push_str(&format!(

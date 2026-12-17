@@ -152,7 +152,7 @@ fn hover(server: &mut EditorLspServer, uri: &str, position: LspPosition) -> Stri
             id: JsonRpcId::Number(1),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier {
                         uri: uri.to_string(),
                     },
@@ -163,7 +163,7 @@ fn hover(server: &mut EditorLspServer, uri: &str, position: LspPosition) -> Stri
         })
         .unwrap()
         .unwrap();
-    let hover: Option<LspHover> = serde_json::from_value(response.result.unwrap()).unwrap();
+    let hover: Option<LspHover> = fol_json::from_value(response.result.unwrap()).unwrap();
     hover
         .unwrap_or_else(|| panic!("hover at {position:?} should answer"))
         .contents

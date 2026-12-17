@@ -229,6 +229,7 @@ pub mod aggregate;
 pub mod builtins;
 pub mod containers;
 pub mod core;
+pub mod cpu;
 pub mod error;
 pub mod logic;
 pub mod memo;

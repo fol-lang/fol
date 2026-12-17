@@ -49,24 +49,36 @@ pub mod core {
 
     #[inline(always)]
     pub fn arr_get_ref<T, const N: usize>(values: &FolArray<T, N>, index: FolInt) -> &T {
-        match crate::portable_index::checked_index(index, N) {
-            Some(idx) => &values[idx],
+        #[cfg(target_pointer_width = "64")]
+        let found = values.get(index as usize);
+        #[cfg(not(target_pointer_width = "64"))]
+        let found = usize::try_from(index).ok().and_then(|i| values.get(i));
+        match found {
+            Some(item) => item,
             None => array_out_of_bounds(index, N),
         }
     }
 
     #[inline(always)]
     pub fn arr_get_mut<T, const N: usize>(values: &mut FolArray<T, N>, index: FolInt) -> &mut T {
-        match crate::portable_index::checked_index(index, N) {
-            Some(idx) => &mut values[idx],
+        #[cfg(target_pointer_width = "64")]
+        let found = values.get_mut(index as usize);
+        #[cfg(not(target_pointer_width = "64"))]
+        let found = usize::try_from(index).ok().and_then(|i| values.get_mut(i));
+        match found {
+            Some(item) => item,
             None => array_out_of_bounds(index, N),
         }
     }
 
     #[inline(always)]
     pub fn arr_set<T, const N: usize>(values: &mut FolArray<T, N>, index: FolInt, value: T) {
-        match crate::portable_index::checked_index(index, N) {
-            Some(idx) => values[idx] = value,
+        #[cfg(target_pointer_width = "64")]
+        let found = values.get_mut(index as usize);
+        #[cfg(not(target_pointer_width = "64"))]
+        let found = usize::try_from(index).ok().and_then(|i| values.get_mut(i));
+        match found {
+            Some(slot) => *slot = value,
             None => array_out_of_bounds(index, N),
         }
     }

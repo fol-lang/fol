@@ -1,556 +1,871 @@
 use crate::{LspDiagnostic, LspPosition, LspRange};
-use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(untagged)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JsonRpcId {
     Number(i64),
     String(String),
 }
+fol_json::json_enum! {
+    #[untagged]
+    JsonRpcId {
+        Number: "Number" (_),
+        String: "String" (_),
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JsonRpcRequest {
     pub jsonrpc: String,
     pub id: JsonRpcId,
     pub method: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub params: Option<serde_json::Value>,
+    pub params: Option<fol_json::Value>,
+}
+fol_json::json_struct! {
+    JsonRpcRequest {
+        jsonrpc: "jsonrpc",
+        id: "id",
+        method: "method",
+        params: "params" [default, skip_if = Option::is_none],
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JsonRpcNotification {
     pub jsonrpc: String,
     pub method: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub params: Option<serde_json::Value>,
+    pub params: Option<fol_json::Value>,
+}
+fol_json::json_struct! {
+    JsonRpcNotification {
+        jsonrpc: "jsonrpc",
+        method: "method",
+        params: "params" [default, skip_if = Option::is_none],
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JsonRpcResponse {
     pub jsonrpc: String,
     pub id: JsonRpcId,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub result: Option<serde_json::Value>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<fol_json::Value>,
     pub error: Option<JsonRpcError>,
 }
+fol_json::json_struct! {
+    JsonRpcResponse {
+        jsonrpc: "jsonrpc",
+        id: "id",
+        result: "result" [default, skip_if = Option::is_none],
+        error: "error" [default, skip_if = Option::is_none],
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct JsonRpcError {
     pub code: i64,
     pub message: String,
 }
+fol_json::json_struct! {
+    JsonRpcError {
+        code: "code",
+        message: "message",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspServerInfo {
     pub name: String,
     pub version: String,
 }
+fol_json::json_struct! {
+    LspServerInfo {
+        name: "name",
+        version: "version",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspTextDocumentSyncOptions {
     pub open_close: bool,
     pub change: u8,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub save: Option<bool>,
 }
+fol_json::json_struct! {
+    LspTextDocumentSyncOptions {
+        open_close: "openClose",
+        change: "change",
+        save: "save" [default, skip_if = Option::is_none],
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspServerCapabilities {
     pub position_encoding: String,
     pub text_document_sync: LspTextDocumentSyncOptions,
     pub hover_provider: bool,
     pub definition_provider: bool,
     pub document_symbol_provider: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub workspace_symbol_provider: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub formatting_provider: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub code_action_provider: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub signature_help_provider: Option<LspSignatureHelpOptions>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub references_provider: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rename_provider: Option<LspRenameOptions>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub semantic_tokens_provider: Option<LspSemanticTokensOptions>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion_provider: Option<LspCompletionOptions>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub type_definition_provider: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub implementation_provider: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub document_highlight_provider: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub folding_range_provider: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection_range_provider: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub inlay_hint_provider: Option<bool>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub experimental: Option<LspExperimentalCapabilities>,
+}
+fol_json::json_struct! {
+    LspServerCapabilities {
+        position_encoding: "positionEncoding",
+        text_document_sync: "textDocumentSync",
+        hover_provider: "hoverProvider",
+        definition_provider: "definitionProvider",
+        document_symbol_provider: "documentSymbolProvider",
+        workspace_symbol_provider: "workspaceSymbolProvider" [default, skip_if = Option::is_none],
+        formatting_provider: "formattingProvider" [default, skip_if = Option::is_none],
+        code_action_provider: "codeActionProvider" [default, skip_if = Option::is_none],
+        signature_help_provider: "signatureHelpProvider" [default, skip_if = Option::is_none],
+        references_provider: "referencesProvider" [default, skip_if = Option::is_none],
+        rename_provider: "renameProvider" [default, skip_if = Option::is_none],
+        semantic_tokens_provider: "semanticTokensProvider" [default, skip_if = Option::is_none],
+        completion_provider: "completionProvider" [default, skip_if = Option::is_none],
+        type_definition_provider: "typeDefinitionProvider" [default, skip_if = Option::is_none],
+        implementation_provider: "implementationProvider" [default, skip_if = Option::is_none],
+        document_highlight_provider: "documentHighlightProvider" [default, skip_if = Option::is_none],
+        folding_range_provider: "foldingRangeProvider" [default, skip_if = Option::is_none],
+        selection_range_provider: "selectionRangeProvider" [default, skip_if = Option::is_none],
+        inlay_hint_provider: "inlayHintProvider" [default, skip_if = Option::is_none],
+        experimental: "experimental" [default, skip_if = Option::is_none],
+    }
 }
 
 /// Server requests outside the LSP specification.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspExperimentalCapabilities {
     /// `fol/goals`: the proof goals at a position inside a theorem.
-    #[serde(default)]
     pub fol_goals: bool,
+}
+fol_json::json_struct! {
+    LspExperimentalCapabilities {
+        fol_goals: "folGoals" [default],
+    }
 }
 
 /// `fol/goals` parameters.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspProofGoalsParams {
     pub text_document: LspTextDocumentIdentifier,
     pub position: LspPosition,
 }
+fol_json::json_struct! {
+    LspProofGoalsParams {
+        text_document: "textDocument",
+        position: "position",
+    }
+}
 
 /// One hypothesis line of a proof goal: names that share a type, and the type.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspProofHypothesis {
     pub names: String,
-    #[serde(rename = "type")]
     pub ty: String,
+}
+fol_json::json_struct! {
+    LspProofHypothesis {
+        names: "names",
+        ty: "type",
+    }
 }
 
 /// One open proof goal.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspProofGoal {
     pub hypotheses: Vec<LspProofHypothesis>,
     pub target: String,
 }
+fol_json::json_struct! {
+    LspProofGoal {
+        hypotheses: "hypotheses",
+        target: "target",
+    }
+}
 
 /// The `fol/goals` result: the goals before and after the tactic at the position.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspProofGoals {
     /// The theorem's full FOL path.
     pub theorem: String,
     pub goals: Vec<LspProofGoal>,
-    #[serde(default, rename = "goalsBefore")]
     pub goals_before: Vec<LspProofGoal>,
-    #[serde(default, rename = "goalsAfter")]
     pub goals_after: Vec<LspProofGoal>,
-    #[serde(default)]
     pub status: String,
     /// The goals as `fol tool proof goals` prints them.
     pub rendered: String,
 }
+fol_json::json_struct! {
+    LspProofGoals {
+        theorem: "theorem",
+        goals: "goals",
+        goals_before: "goalsBefore" [default],
+        goals_after: "goalsAfter" [default],
+        status: "status" [default],
+        rendered: "rendered",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspCompletionOptions {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trigger_characters: Vec<String>,
-    #[serde(default)]
     pub resolve_provider: bool,
 }
+fol_json::json_struct! {
+    LspCompletionOptions {
+        trigger_characters: "triggerCharacters" [default, skip_if = Vec::is_empty],
+        resolve_provider: "resolveProvider" [default],
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspSignatureHelpOptions {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trigger_characters: Vec<String>,
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct LspSemanticTokensLegend {
-    pub token_types: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub token_modifiers: Vec<String>,
+fol_json::json_struct! {
+    LspSignatureHelpOptions {
+        trigger_characters: "triggerCharacters" [default, skip_if = Vec::is_empty],
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspSemanticTokensLegend {
+    pub token_types: Vec<String>,
+    pub token_modifiers: Vec<String>,
+}
+fol_json::json_struct! {
+    LspSemanticTokensLegend {
+        token_types: "tokenTypes",
+        token_modifiers: "tokenModifiers" [default, skip_if = Vec::is_empty],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspSemanticTokensOptions {
     pub legend: LspSemanticTokensLegend,
     pub full: bool,
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct LspInitializeParams {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub root_uri: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub root_path: Option<String>,
+fol_json::json_struct! {
+    LspSemanticTokensOptions {
+        legend: "legend",
+        full: "full",
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspInitializeParams {
+    pub root_uri: Option<String>,
+    pub root_path: Option<String>,
+}
+fol_json::json_struct! {
+    LspInitializeParams {
+        root_uri: "rootUri" [default, skip_if = Option::is_none],
+        root_path: "rootPath" [default, skip_if = Option::is_none],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspInitializeResult {
     pub capabilities: LspServerCapabilities,
     pub server_info: LspServerInfo,
 }
+fol_json::json_struct! {
+    LspInitializeResult {
+        capabilities: "capabilities",
+        server_info: "serverInfo",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspTextDocumentItem {
     pub uri: String,
     pub language_id: String,
     pub version: i32,
     pub text: String,
 }
+fol_json::json_struct! {
+    LspTextDocumentItem {
+        uri: "uri",
+        language_id: "languageId",
+        version: "version",
+        text: "text",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspVersionedTextDocumentIdentifier {
     pub uri: String,
     pub version: i32,
 }
+fol_json::json_struct! {
+    LspVersionedTextDocumentIdentifier {
+        uri: "uri",
+        version: "version",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspTextDocumentContentChangeEvent {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range: Option<LspRange>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub range_length: Option<u32>,
     pub text: String,
 }
+fol_json::json_struct! {
+    LspTextDocumentContentChangeEvent {
+        range: "range" [default, skip_if = Option::is_none],
+        range_length: "rangeLength" [default, skip_if = Option::is_none],
+        text: "text",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspDidOpenTextDocumentParams {
     pub text_document: LspTextDocumentItem,
 }
+fol_json::json_struct! {
+    LspDidOpenTextDocumentParams {
+        text_document: "textDocument",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspDidChangeTextDocumentParams {
     pub text_document: LspVersionedTextDocumentIdentifier,
     pub content_changes: Vec<LspTextDocumentContentChangeEvent>,
 }
+fol_json::json_struct! {
+    LspDidChangeTextDocumentParams {
+        text_document: "textDocument",
+        content_changes: "contentChanges",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspDidCloseTextDocumentParams {
     pub text_document: LspTextDocumentIdentifier,
 }
+fol_json::json_struct! {
+    LspDidCloseTextDocumentParams {
+        text_document: "textDocument",
+    }
+}
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 pub(super) struct LspWatchedFilesParams {
     pub(super) changes: Vec<LspWatchedFile>,
 }
+fol_json::json_struct! {
+    #[de_only]
+    LspWatchedFilesParams {
+        changes: "changes",
+    }
+}
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug)]
 pub(super) struct LspWatchedFile {
     pub(super) uri: String,
 }
+fol_json::json_struct! {
+    #[de_only]
+    LspWatchedFile {
+        uri: "uri",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspPublishDiagnosticsParams {
     pub uri: String,
     pub diagnostics: Vec<LspDiagnostic>,
 }
+fol_json::json_struct! {
+    LspPublishDiagnosticsParams {
+        uri: "uri",
+        diagnostics: "diagnostics",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspTextDocumentIdentifier {
     pub uri: String,
 }
+fol_json::json_struct! {
+    LspTextDocumentIdentifier {
+        uri: "uri",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspHoverParams {
     pub text_document: LspTextDocumentIdentifier,
     pub position: LspPosition,
 }
+fol_json::json_struct! {
+    LspHoverParams {
+        text_document: "textDocument",
+        position: "position",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspDefinitionParams {
     pub text_document: LspTextDocumentIdentifier,
     pub position: LspPosition,
 }
+fol_json::json_struct! {
+    LspDefinitionParams {
+        text_document: "textDocument",
+        position: "position",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspSignatureHelpParams {
     pub text_document: LspTextDocumentIdentifier,
     pub position: LspPosition,
 }
+fol_json::json_struct! {
+    LspSignatureHelpParams {
+        text_document: "textDocument",
+        position: "position",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspReferenceContext {
     pub include_declaration: bool,
 }
+fol_json::json_struct! {
+    LspReferenceContext {
+        include_declaration: "includeDeclaration",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspReferenceParams {
     pub text_document: LspTextDocumentIdentifier,
     pub position: LspPosition,
     pub context: LspReferenceContext,
 }
+fol_json::json_struct! {
+    LspReferenceParams {
+        text_document: "textDocument",
+        position: "position",
+        context: "context",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspRenameParams {
     pub text_document: LspTextDocumentIdentifier,
     pub position: LspPosition,
     pub new_name: String,
 }
+fol_json::json_struct! {
+    LspRenameParams {
+        text_document: "textDocument",
+        position: "position",
+        new_name: "newName",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspSemanticTokensParams {
     pub text_document: LspTextDocumentIdentifier,
 }
+fol_json::json_struct! {
+    LspSemanticTokensParams {
+        text_document: "textDocument",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspDocumentSymbolParams {
     pub text_document: LspTextDocumentIdentifier,
 }
+fol_json::json_struct! {
+    LspDocumentSymbolParams {
+        text_document: "textDocument",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspWorkspaceSymbolParams {
     pub query: String,
 }
+fol_json::json_struct! {
+    LspWorkspaceSymbolParams {
+        query: "query",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspDocumentFormattingParams {
     pub text_document: LspTextDocumentIdentifier,
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct LspCodeActionContext {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub diagnostics: Vec<LspDiagnostic>,
+fol_json::json_struct! {
+    LspDocumentFormattingParams {
+        text_document: "textDocument",
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspCodeActionContext {
+    pub diagnostics: Vec<LspDiagnostic>,
+}
+fol_json::json_struct! {
+    LspCodeActionContext {
+        diagnostics: "diagnostics" [default, skip_if = Vec::is_empty],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspCodeActionParams {
     pub text_document: LspTextDocumentIdentifier,
     pub range: LspRange,
     pub context: LspCodeActionContext,
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct LspCompletionContext {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trigger_kind: Option<u8>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub trigger_character: Option<String>,
+fol_json::json_struct! {
+    LspCodeActionParams {
+        text_document: "textDocument",
+        range: "range",
+        context: "context",
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspCompletionContext {
+    pub trigger_kind: Option<u8>,
+    pub trigger_character: Option<String>,
+}
+fol_json::json_struct! {
+    LspCompletionContext {
+        trigger_kind: "triggerKind" [default, skip_if = Option::is_none],
+        trigger_character: "triggerCharacter" [default, skip_if = Option::is_none],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspCompletionParams {
     pub text_document: LspTextDocumentIdentifier,
     pub position: LspPosition,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<LspCompletionContext>,
 }
+fol_json::json_struct! {
+    LspCompletionParams {
+        text_document: "textDocument",
+        position: "position",
+        context: "context" [default, skip_if = Option::is_none],
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspCompletionList {
     pub is_incomplete: bool,
     pub items: Vec<LspCompletionItem>,
 }
+fol_json::json_struct! {
+    LspCompletionList {
+        is_incomplete: "isIncomplete",
+        items: "items",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspCompletionItem {
     pub label: String,
     pub kind: u8,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub insert_text: Option<String>,
 }
+fol_json::json_struct! {
+    LspCompletionItem {
+        label: "label",
+        kind: "kind",
+        detail: "detail" [default, skip_if = Option::is_none],
+        insert_text: "insertText" [default, skip_if = Option::is_none],
+    }
+}
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 pub struct EditorCompletionItem {
     pub label: String,
     pub kind: u8,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub detail: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub insert_text: Option<String>,
 }
+fol_json::json_struct! {
+    EditorCompletionItem {
+        label: "label",
+        kind: "kind",
+        detail: "detail" [default, skip_if = Option::is_none],
+        insert_text: "insertText" [default, skip_if = Option::is_none],
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspSignatureHelp {
     pub signatures: Vec<LspSignatureInformation>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_signature: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub active_parameter: Option<u32>,
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct LspSignatureInformation {
-    pub label: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub parameters: Vec<LspParameterInformation>,
+fol_json::json_struct! {
+    LspSignatureHelp {
+        signatures: "signatures",
+        active_signature: "activeSignature" [default, skip_if = Option::is_none],
+        active_parameter: "activeParameter" [default, skip_if = Option::is_none],
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspSignatureInformation {
+    pub label: String,
+    pub parameters: Vec<LspParameterInformation>,
+}
+fol_json::json_struct! {
+    LspSignatureInformation {
+        label: "label",
+        parameters: "parameters" [default, skip_if = Vec::is_empty],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspParameterInformation {
     pub label: String,
 }
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct LspHover {
-    pub contents: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub range: Option<LspRange>,
+fol_json::json_struct! {
+    LspParameterInformation {
+        label: "label",
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspHover {
+    pub contents: String,
+    pub range: Option<LspRange>,
+}
+fol_json::json_struct! {
+    LspHover {
+        contents: "contents",
+        range: "range" [default, skip_if = Option::is_none],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspDocumentSymbol {
     pub name: String,
     pub kind: u8,
     pub range: LspRange,
     pub selection_range: LspRange,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub children: Vec<LspDocumentSymbol>,
 }
+fol_json::json_struct! {
+    LspDocumentSymbol {
+        name: "name",
+        kind: "kind",
+        range: "range",
+        selection_range: "selectionRange",
+        children: "children" [default, skip_if = Vec::is_empty],
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspWorkspaceSymbol {
     pub name: String,
     pub kind: u8,
     pub location: crate::LspLocation,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub container_name: Option<String>,
 }
+fol_json::json_struct! {
+    LspWorkspaceSymbol {
+        name: "name",
+        kind: "kind",
+        location: "location",
+        container_name: "containerName" [default, skip_if = Option::is_none],
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspTextEdit {
     pub range: LspRange,
     pub new_text: String,
 }
+fol_json::json_struct! {
+    LspTextEdit {
+        range: "range",
+        new_text: "newText",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspWorkspaceEdit {
     pub changes: std::collections::BTreeMap<String, Vec<LspTextEdit>>,
 }
+fol_json::json_struct! {
+    LspWorkspaceEdit {
+        changes: "changes",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspCodeAction {
     pub title: String,
     pub kind: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub diagnostics: Vec<LspDiagnostic>,
     pub edit: LspWorkspaceEdit,
 }
+fol_json::json_struct! {
+    LspCodeAction {
+        title: "title",
+        kind: "kind",
+        diagnostics: "diagnostics" [default, skip_if = Vec::is_empty],
+        edit: "edit",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspSemanticTokens {
     pub data: Vec<u32>,
+}
+fol_json::json_struct! {
+    LspSemanticTokens {
+        data: "data",
+    }
 }
 
 // ---- Tier 1/2 navigation, annotation, and structural features ----
 
 /// `textDocument/documentHighlight` result item. `kind`: 1=Text, 2=Read, 3=Write.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspDocumentHighlight {
     pub range: LspRange,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<u8>,
+}
+fol_json::json_struct! {
+    LspDocumentHighlight {
+        range: "range",
+        kind: "kind" [default, skip_if = Option::is_none],
+    }
 }
 
 /// `textDocument/prepareRename` result (range + placeholder form).
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspPrepareRenameResult {
     pub range: LspRange,
     pub placeholder: String,
 }
-
-/// `textDocument/foldingRange` result item.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct LspFoldingRange {
-    pub start_line: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub start_character: Option<u32>,
-    pub end_line: u32,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub end_character: Option<u32>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub kind: Option<String>,
+fol_json::json_struct! {
+    LspPrepareRenameResult {
+        range: "range",
+        placeholder: "placeholder",
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+/// `textDocument/foldingRange` result item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspFoldingRange {
+    pub start_line: u32,
+    pub start_character: Option<u32>,
+    pub end_line: u32,
+    pub end_character: Option<u32>,
+    pub kind: Option<String>,
+}
+fol_json::json_struct! {
+    LspFoldingRange {
+        start_line: "startLine",
+        start_character: "startCharacter" [default, skip_if = Option::is_none],
+        end_line: "endLine",
+        end_character: "endCharacter" [default, skip_if = Option::is_none],
+        kind: "kind" [default, skip_if = Option::is_none],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspFoldingRangeParams {
     pub text_document: LspTextDocumentIdentifier,
 }
-
-/// `textDocument/selectionRange` result — a range plus its enclosing parent.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
-pub struct LspSelectionRange {
-    pub range: LspRange,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent: Option<Box<LspSelectionRange>>,
+fol_json::json_struct! {
+    LspFoldingRangeParams {
+        text_document: "textDocument",
+    }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+/// `textDocument/selectionRange` result — a range plus its enclosing parent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LspSelectionRange {
+    pub range: LspRange,
+    pub parent: Option<Box<LspSelectionRange>>,
+}
+fol_json::json_struct! {
+    LspSelectionRange {
+        range: "range",
+        parent: "parent" [default, skip_if = Option::is_none],
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspSelectionRangeParams {
     pub text_document: LspTextDocumentIdentifier,
     pub positions: Vec<LspPosition>,
 }
+fol_json::json_struct! {
+    LspSelectionRangeParams {
+        text_document: "textDocument",
+        positions: "positions",
+    }
+}
 
 /// `textDocument/inlayHint` result item. `kind`: 1=Type, 2=Parameter.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspInlayHint {
     pub position: LspPosition,
     pub label: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kind: Option<u8>,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub padding_left: bool,
-    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub padding_right: bool,
 }
+fol_json::json_struct! {
+    LspInlayHint {
+        position: "position",
+        label: "label",
+        kind: "kind" [default, skip_if = Option::is_none],
+        padding_left: "paddingLeft" [default, skip_if = std::ops::Not::not],
+        padding_right: "paddingRight" [default, skip_if = std::ops::Not::not],
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspInlayHintParams {
     pub text_document: LspTextDocumentIdentifier,
     pub range: LspRange,
 }
+fol_json::json_struct! {
+    LspInlayHintParams {
+        text_document: "textDocument",
+        range: "range",
+    }
+}
 
 /// Advertised as `renameProvider: { prepareProvider: true }` so clients issue
 /// `textDocument/prepareRename` before renaming.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "camelCase")]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspRenameOptions {
     pub prepare_provider: bool,
+}
+fol_json::json_struct! {
+    LspRenameOptions {
+        prepare_provider: "prepareProvider",
+    }
 }
