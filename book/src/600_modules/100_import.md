@@ -11,6 +11,7 @@ Current source kinds are:
 - `loc` for local directory imports
 - `pkg` for formal dependency packages, including installed/fetched packages
   and a declared bundled-standard alias
+- `asm` for assembly module files
 
 ## What `use` imports
 
@@ -62,6 +63,17 @@ For a `pkg` package root:
 
 - `build.fol` is required
 - `build.fol` stores package metadata, direct dependencies, and build logic
+
+### `asm`
+
+`asm` imports one assembly module file:
+
+```fol
+use kern: asm = { "kern.asm" };
+```
+
+The module format and target dispatch are covered in
+[Native Assembly](../960_asm/_index.md).
 
 ## Package Metadata And Build Files
 

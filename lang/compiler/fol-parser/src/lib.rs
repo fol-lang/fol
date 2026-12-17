@@ -174,7 +174,7 @@ fn strip_type_syntax_ids(typ: ast::FolType) -> ast::FolType {
 }
 
 /// Source kind names used by import declarations and tree-sitter.
-pub const SOURCE_KIND_NAMES: &[&str] = &["loc", "pkg"];
+pub const SOURCE_KIND_NAMES: &[&str] = &["loc", "pkg", "asm"];
 
 /// Container type names used by syntax and tree-sitter.
 pub const CONTAINER_TYPE_NAMES: &[&str] = &["arr", "vec", "seq", "set", "map", "rel"];
