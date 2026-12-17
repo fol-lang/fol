@@ -19,7 +19,20 @@ mod abi_exports;
 
 #[panic_handler]
 fn fault(_: &core::panic::PanicInfo<'_>) -> ! {
+    #[cfg(target_arch = "x86_64")]
+    unsafe { core::arch::asm!("ud2", options(noreturn, nomem, nostack)) }
+    #[cfg(any(target_arch = "aarch64", target_arch = "arm"))]
     unsafe { core::arch::asm!("udf #0", options(noreturn, nomem, nostack)) }
+    #[cfg(any(target_arch = "riscv64", target_arch = "riscv32"))]
+    unsafe { core::arch::asm!("ebreak", options(noreturn, nomem, nostack)) }
+    #[cfg(not(any(
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        target_arch = "arm",
+        target_arch = "riscv64",
+        target_arch = "riscv32"
+    )))]
+    loop {}
 }
 "#;
 

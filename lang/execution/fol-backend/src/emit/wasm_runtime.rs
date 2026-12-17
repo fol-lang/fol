@@ -1,5 +1,5 @@
 use core::arch::wasm32::{memory_grow, memory_size};
-use core::ptr::{without_provenance_mut, write_volatile};
+use core::ptr::{addr_of, with_exposed_provenance_mut, write_volatile};
 
 const PAGE: usize = 65536;
 static mut WORDS: usize = 0;
@@ -9,11 +9,11 @@ extern "C" {
 }
 
 fn arena_base() -> usize {
-    ((&raw const __heap_base as usize) + 7) & !7
+    (addr_of!(__heap_base).expose_provenance() + 7) & !7
 }
 
 fn word_at(index: usize) -> *mut i64 {
-    without_provenance_mut(arena_base() + index * 8)
+    with_exposed_provenance_mut(arena_base() + index * 8)
 }
 
 pub(crate) fn resize(count: i64) -> bool {
