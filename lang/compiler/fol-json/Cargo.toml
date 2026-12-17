@@ -1,0 +1,8 @@
+[package]
+name = "fol-json"
+version.workspace = true
+authors = ["Trim Bresilla <trim.bresilla@gmail.com>"]
+edition = "2021"
+description = "JSON encoding and decoding for the FOL toolchain"
+
+[dependencies]
