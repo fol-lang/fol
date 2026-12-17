@@ -1654,3 +1654,150 @@ fn a_real_toolchain_installs_from_source_and_builds_a_project() {
         stdout_of(&built)
     );
 }
+
+#[test]
+fn self_list_and_which_stay_read_only_on_readonly_fol_home() {
+    let root = temp_root("readonly_home");
+    let home = root.join("home");
+    fs::create_dir_all(&home).unwrap();
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o555)).unwrap();
+
+    let listed = fol(&home, &root, &["self", "list"]);
+    assert_succeeded(&listed, "listing against a read-only FOL_HOME");
+    assert!(
+        !home.join("toolchains").exists(),
+        "list must not create toolchains/ in FOL_HOME"
+    );
+
+    let system = system_root(&root, "0.7.0");
+    let which = fol_with_system(&home, &system, &root, &["+0.7.0", "self", "which"]);
+    assert_succeeded(&which, "which against a read-only FOL_HOME");
+    assert!(
+        !home.join("toolchains").exists(),
+        "which must not create toolchains/ in FOL_HOME"
+    );
+
+    fs::set_permissions(&home, fs::Permissions::from_mode(0o755)).ok();
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn explicit_missing_toolchain_with_help_exits_nonzero() {
+    let root = temp_root("missing_help");
+    let home = root.join("home");
+    let output = fol(&home, &root, &["+missing", "--help"]);
+    assert_failed(&output, "fol +missing --help");
+    assert!(
+        stderr_of(&output).contains("is not installed"),
+        "expected missing toolchain error, got: {}",
+        stderr_of(&output)
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn self_link_rejects_repo_paths_with_quotes_or_newlines() {
+    let root = temp_root("link_quote_repo");
+    let home = root.join("home");
+    let quoted_repo = root.join("repo\"injected");
+    write(&quoted_repo.join("lang/library/std/lib.fol"), "// std\n");
+
+    let output = fol(
+        &home,
+        &root,
+        &[
+            "self",
+            "link",
+            "dev",
+            quoted_repo.to_str().expect("utf-8 repo path"),
+        ],
+    );
+    assert_failed(&output, "linking a repo path containing a quote");
+    assert!(
+        stderr_of(&output).contains("quotes"),
+        "expected quote rejection, got: {}",
+        stderr_of(&output)
+    );
+    fs::remove_dir_all(&root).ok();
+}
+
+#[test]
+fn archive_with_symlink_or_dot_slash_extra_file_is_rejected() {
+    let root = temp_root("net_symlink_and_evil");
+    let home = root.join("home");
+    let shims = shims(&root);
+    let target = format!("{}-{}", std::env::consts::ARCH, std::env::consts::OS);
+
+    let payload = payload_tree(&root, true);
+    write(&payload.join("evil"), "payload\n");
+    let archive = shims.fixtures.join("archive.tar.gz");
+    let status = Command::new(real_tool("tar"))
+        .args(["-czf"])
+        .arg(&archive)
+        .arg("-C")
+        .arg(&payload)
+        .arg(".")
+        .status()
+        .expect("tar should run");
+    assert!(status.success());
+    let digest = String::from_utf8_lossy(
+        &Command::new(real_tool("sha256sum"))
+            .arg(&archive)
+            .output()
+            .expect("sha256sum")
+            .stdout,
+    )
+    .split_whitespace()
+    .next()
+    .expect("digest")
+    .to_string();
+    write(
+        &shims.fixtures.join("sums"),
+        &format!("{digest}  fol-compiler-and-lib-v9.9.9-{target}.tar.gz\n"),
+    );
+
+    let output = shims.fetch_install(&home, &root, "9.9.9");
+    assert_failed(&output, "installing archive with ./evil");
+    assert!(
+        stderr_of(&output).contains("unexpected archive member"),
+        "got: {}",
+        stderr_of(&output)
+    );
+
+    fs::remove_file(payload.join("evil")).unwrap();
+    std::os::unix::fs::symlink("/etc/passwd", payload.join("std/escape")).unwrap();
+    let status = Command::new(real_tool("tar"))
+        .args(["-czf"])
+        .arg(&archive)
+        .arg("-C")
+        .arg(&payload)
+        .arg(".")
+        .status()
+        .expect("tar should run");
+    assert!(status.success());
+    let digest = String::from_utf8_lossy(
+        &Command::new(real_tool("sha256sum"))
+            .arg(&archive)
+            .output()
+            .expect("sha256sum")
+            .stdout,
+    )
+    .split_whitespace()
+    .next()
+    .expect("digest")
+    .to_string();
+    write(
+        &shims.fixtures.join("sums"),
+        &format!("{digest}  fol-compiler-and-lib-v9.9.9-{target}.tar.gz\n"),
+    );
+
+    let output = shims.fetch_install(&home, &root, "9.9.9");
+    assert_failed(&output, "installing archive with symlink member");
+    assert!(
+        stderr_of(&output).contains("disallowed entry type"),
+        "got: {}",
+        stderr_of(&output)
+    );
+
+    fs::remove_dir_all(&root).ok();
+}
