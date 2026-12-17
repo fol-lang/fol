@@ -26,6 +26,23 @@ pub enum Value {
     Object(Map<String, Value>),
 }
 
+impl Drop for Value {
+    fn drop(&mut self) {
+        let mut stack = match self {
+            Value::Array(items) if !items.is_empty() => mem::take(items),
+            Value::Object(map) if !map.is_empty() => mem::take(map).into_values().collect(),
+            _ => return,
+        };
+        while let Some(mut value) = stack.pop() {
+            match &mut value {
+                Value::Array(items) => stack.append(items),
+                Value::Object(map) => stack.extend(mem::take(map).into_values()),
+                _ => {}
+            }
+        }
+    }
+}
+
 /// JSON number: unsigned, negative or finite floating point.
 #[derive(Clone, PartialEq, Eq, Hash)]
 pub struct Number {
@@ -192,9 +209,9 @@ impl FromStr for Number {
     type Err = Error;
 
     fn from_str(s: &str) -> Result<Self> {
-        match super::from_str::<Value>(s)? {
-            Value::Number(n) => Ok(n),
-            _ => Err(Error::custom("invalid number")),
+        match super::from_str::<Value>(s)?.__into_number() {
+            Ok(n) => Ok(n),
+            Err(_) => Err(Error::custom("invalid number")),
         }
     }
 }
@@ -256,11 +273,11 @@ impl ToJson for Value {
 }
 
 /// Writes `value` compactly, freeing each part once it is written.
-pub(super) fn write_owned(value: Value, out: &mut Writer) {
-    match value {
+pub(super) fn write_owned(mut value: Value, out: &mut Writer) {
+    match &mut value {
         Value::Array(items) => {
             let mut state = out.begin_array();
-            for item in items {
+            for item in mem::take(items) {
                 out.begin_element(&mut state);
                 write_owned(item, out);
                 out.end_value();
@@ -269,7 +286,7 @@ pub(super) fn write_owned(value: Value, out: &mut Writer) {
         }
         Value::Object(map) => {
             let mut state = out.begin_object();
-            for (key, item) in map {
+            for (key, item) in mem::take(map) {
                 out.begin_key(&mut state);
                 out.write_str(&key);
                 out.begin_value();
@@ -287,25 +304,24 @@ impl FromJson for Value {
         input.read_value()
     }
 
-    fn from_value_owned(value: Value, content: bool) -> Result<Self> {
-        match value {
+    fn from_value_owned(mut value: Value, content: bool) -> Result<Self> {
+        match &mut value {
             Value::Array(items) => {
-                let mut grown = Vec::new();
-                for item in items {
-                    grown.push(Value::from_value_owned(item, content)?);
+                for item in items.iter_mut() {
+                    *item = Value::from_value_owned(mem::take(item), content)?;
                 }
-                Ok(Value::Array(grown))
+                Ok(value)
             }
             Value::Object(map) if map.keys().next().map(String::as_str) == Some(RAW_TOKEN) => {
-                super::__from_value_text(Value::Object(map), content, Value::from_json)
+                super::__from_value_text(value, content, Value::from_json)
             }
-            Value::Object(mut map) => {
+            Value::Object(map) => {
                 for item in map.values_mut() {
                     *item = Value::from_value_owned(mem::take(item), content)?;
                 }
-                Ok(Value::Object(map))
+                Ok(value)
             }
-            other => Ok(other),
+            _ => Ok(value),
         }
     }
 }
@@ -324,19 +340,21 @@ impl FromJson for Number {
     fn from_json(input: &mut Reader<'_>) -> Result<Self> {
         let mark = input.mark();
         match input.read_value() {
-            Ok(Value::Number(n)) => Ok(n),
-            Ok(_) => {
-                input.rewind(mark);
-                Err(input.peek_invalid_type(&"a JSON number"))
-            }
+            Ok(value) => match value.__into_number() {
+                Ok(n) => Ok(n),
+                Err(_) => {
+                    input.rewind(mark);
+                    Err(input.peek_invalid_type(&"a JSON number"))
+                }
+            },
             Err(err) => Err(err),
         }
     }
 
     fn from_value_owned(value: Value, content: bool) -> Result<Self> {
-        match value {
-            Value::Number(n) => Ok(n),
-            other => super::__from_value_text(other, content, Number::from_json),
+        match value.__into_number() {
+            Ok(n) => Ok(n),
+            Err(other) => super::__from_value_text(other, content, Number::from_json),
         }
     }
 }
@@ -513,6 +531,38 @@ impl Value {
     /// Takes the value, leaving `Null` in its place.
     pub fn take(&mut self) -> Value {
         mem::replace(self, Value::Null)
+    }
+
+    #[doc(hidden)]
+    pub fn __into_object(mut self) -> std::result::Result<Map<String, Value>, Self> {
+        match &mut self {
+            Value::Object(map) => Ok(mem::take(map)),
+            _ => Err(self),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn __into_array(mut self) -> std::result::Result<Vec<Value>, Self> {
+        match &mut self {
+            Value::Array(items) => Ok(mem::take(items)),
+            _ => Err(self),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn __into_string(mut self) -> std::result::Result<String, Self> {
+        match &mut self {
+            Value::String(s) => Ok(mem::take(s)),
+            _ => Err(self),
+        }
+    }
+
+    #[doc(hidden)]
+    pub fn __into_number(self) -> std::result::Result<Number, Self> {
+        match self {
+            Value::Number(ref n) => Ok(n.clone()),
+            other => Err(other),
+        }
     }
 }
 

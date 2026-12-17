@@ -179,6 +179,10 @@ impl ToJsonKey for char {
     fn to_json_key(&self, out: &mut Writer) {
         self.to_json(out);
     }
+
+    fn to_key_direct(&self) -> Option<String> {
+        Some(self.to_string())
+    }
 }
 
 impl ToJson for str {
@@ -479,9 +483,9 @@ impl FromJson for bool {
     }
 
     fn from_value_owned(value: Value, content: bool) -> Result<Self> {
-        match value {
-            Value::Bool(v) => Ok(v),
-            other => text(other, content),
+        match value.as_bool() {
+            Some(v) => Ok(v),
+            None => text(value, content),
         }
     }
 }
@@ -661,6 +665,28 @@ impl FromJson for char {
     }
 }
 
+impl FromJsonKey for char {
+    fn from_json_key(input: &mut Reader<'_>) -> Result<Self> {
+        let res = {
+            let s = input.string_key()?;
+            let mut chars = s.chars();
+            match (chars.next(), chars.next()) {
+                (Some(c), None) => Ok(c),
+                _ => Err(Error::invalid_value(Unexpected::Str(s), &"a character")),
+            }
+        };
+        res.map_err(|e| input.fix_position(e))
+    }
+
+    fn from_key_owned(key: String, content: bool) -> Result<Self> {
+        let mut chars = key.chars();
+        match (chars.next(), chars.next()) {
+            (Some(c), None) => Ok(c),
+            _ => super::__key_from_text(&key, content, Self::from_json_key),
+        }
+    }
+}
+
 impl FromJson for String {
     #[inline]
     fn from_json(input: &mut Reader<'_>) -> Result<Self> {
@@ -668,9 +694,9 @@ impl FromJson for String {
     }
 
     fn from_value_owned(value: Value, content: bool) -> Result<Self> {
-        match value {
-            Value::String(s) => Ok(s),
-            other => text(other, content),
+        match value.__into_string() {
+            Ok(s) => Ok(s),
+            Err(other) => text(other, content),
         }
     }
 }
@@ -692,9 +718,9 @@ impl FromJson for Box<str> {
     }
 
     fn from_value_owned(value: Value, content: bool) -> Result<Self> {
-        match value {
-            Value::String(s) => Ok(s.into_boxed_str()),
-            other => text(other, content),
+        match value.__into_string() {
+            Ok(s) => Ok(s.into_boxed_str()),
+            Err(other) => text(other, content),
         }
     }
 }
@@ -705,9 +731,9 @@ impl FromJson for PathBuf {
     }
 
     fn from_value_owned(value: Value, content: bool) -> Result<Self> {
-        match value {
-            Value::String(s) => Ok(PathBuf::from(s)),
-            other => text(other, content),
+        match value.__into_string() {
+            Ok(s) => Ok(PathBuf::from(s)),
+            Err(other) => text(other, content),
         }
     }
 }
@@ -718,10 +744,10 @@ impl FromJson for () {
     }
 
     fn from_value_owned(value: Value, content: bool) -> Result<Self> {
-        match value {
-            Value::Null => Ok(()),
-            Value::Object(map) if content && map.is_empty() => Ok(()),
-            other => text(other, content),
+        if value.is_null() || (content && matches!(&value, Value::Object(map) if map.is_empty())) {
+            Ok(())
+        } else {
+            text(value, content)
         }
     }
 }
@@ -741,9 +767,10 @@ impl<T: FromJson> FromJson for Option<T> {
     }
 
     fn from_value_owned(value: Value, content: bool) -> Result<Self> {
-        match value {
-            Value::Null => Ok(None),
-            other => T::from_value_owned(other, content).map(Some),
+        if value.is_null() {
+            Ok(None)
+        } else {
+            T::from_value_owned(value, content).map(Some)
         }
     }
 }
@@ -862,12 +889,12 @@ impl<T: FromJson> FromJson for Vec<T> {
     }
 
     fn from_value_owned(value: Value, content: bool) -> Result<Self> {
-        match value {
-            Value::Array(items) => {
+        match value.__into_array() {
+            Ok(items) => {
                 let vec = Vec::with_capacity(cautious::<T>(items.len()));
                 seq_from_value(items, content, vec, Vec::push)
             }
-            other => text(other, content),
+            Err(other) => text(other, content),
         }
     }
 }
@@ -882,9 +909,9 @@ impl<T: FromJson + Ord> FromJson for BTreeSet<T> {
     }
 
     fn from_value_owned(value: Value, content: bool) -> Result<Self> {
-        match value {
-            Value::Array(items) => seq_from_value(items, content, BTreeSet::new(), insert_set),
-            other => text(other, content),
+        match value.__into_array() {
+            Ok(items) => seq_from_value(items, content, BTreeSet::new(), insert_set),
+            Err(other) => text(other, content),
         }
     }
 }
@@ -905,15 +932,15 @@ impl<T: FromJson + Eq + Hash, S: BuildHasher + Default> FromJson for HashSet<T, 
     }
 
     fn from_value_owned(value: Value, content: bool) -> Result<Self> {
-        match value {
-            Value::Array(items) => {
+        match value.__into_array() {
+            Ok(items) => {
                 let set =
                     HashSet::with_capacity_and_hasher(cautious::<T>(items.len()), S::default());
                 seq_from_value(items, content, set, |set: &mut HashSet<T, S>, v| {
                     set.insert(v);
                 })
             }
-            other => text(other, content),
+            Err(other) => text(other, content),
         }
     }
 }
@@ -952,15 +979,15 @@ impl<T: FromJson, const N: usize> FromJson for [T; N] {
     }
 
     fn from_value_owned(value: Value, content: bool) -> Result<Self> {
-        match value {
-            Value::Array(items) if items.len() == N => {
-                let items = seq_from_value(items, content, Vec::with_capacity(N), Vec::push)?;
-                match items.try_into() {
-                    Ok(array) => Ok(array),
-                    Err(_) => unreachable!(),
-                }
+        if matches!(&value, Value::Array(items) if items.len() == N) {
+            let items = value.__into_array().unwrap_or_default();
+            let items = seq_from_value(items, content, Vec::with_capacity(N), Vec::push)?;
+            match items.try_into() {
+                Ok(array) => Ok(array),
+                Err(_) => unreachable!(),
             }
-            other => text(other, content),
+        } else {
+            text(value, content)
         }
     }
 }
@@ -993,11 +1020,9 @@ impl<K: FromJsonKey + Ord, V: FromJson> FromJson for BTreeMap<K, V> {
     }
 
     fn from_value_owned(value: Value, content: bool) -> Result<Self> {
-        match value {
-            Value::Object(entries) => {
-                map_from_value(entries, content, BTreeMap::new(), insert_btree)
-            }
-            other => text(other, content),
+        match value.__into_object() {
+            Ok(entries) => map_from_value(entries, content, BTreeMap::new(), insert_btree),
+            Err(other) => text(other, content),
         }
     }
 }
@@ -1020,8 +1045,8 @@ impl<K: FromJsonKey + Eq + Hash, V: FromJson, S: BuildHasher + Default> FromJson
     }
 
     fn from_value_owned(value: Value, content: bool) -> Result<Self> {
-        match value {
-            Value::Object(entries) => {
+        match value.__into_object() {
+            Ok(entries) => {
                 let map = HashMap::with_capacity_and_hasher(
                     cautious::<(K, V)>(entries.len()),
                     S::default(),
@@ -1030,7 +1055,7 @@ impl<K: FromJsonKey + Eq + Hash, V: FromJson, S: BuildHasher + Default> FromJson
                     map.insert(k, v);
                 })
             }
-            other => text(other, content),
+            Err(other) => text(other, content),
         }
     }
 }
@@ -1067,13 +1092,12 @@ macro_rules! from_json_tuple {
 
             #[allow(non_snake_case)]
             fn from_value_owned(value: Value, content: bool) -> Result<Self> {
-                match value {
-                    Value::Array(items) if items.len() == $len => {
-                        let mut items = items.into_iter();
-                        $(let $name = $name::from_value_owned(items.next().unwrap_or_default(), content)?;)+
-                        Ok(($($name,)+))
-                    }
-                    other => text(other, content),
+                if matches!(&value, Value::Array(items) if items.len() == $len) {
+                    let mut items = value.__into_array().unwrap_or_default().into_iter();
+                    $(let $name = $name::from_value_owned(items.next().unwrap_or_default(), content)?;)+
+                    Ok(($($name,)+))
+                } else {
+                    text(value, content)
                 }
             }
         }

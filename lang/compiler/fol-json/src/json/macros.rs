@@ -260,11 +260,11 @@ macro_rules! __json_struct {
 
                 #[allow(unused_mut, unused_variables)]
                 fn from_value_owned(value: $crate::json::Value, content: bool) -> $crate::json::Result<Self> {
-                    match value {
-                        $crate::json::Value::Object(map) => $crate::__json_value_fields!(
+                    match value.__into_object() {
+                        ::core::result::Result::Ok(map) => $crate::__json_value_fields!(
                             map, content, $name, $crate::__json_has!(@deny $($o)*), [$($field : $json [$($fopt)*]),*]
                         ),
-                        other => $crate::json::__from_value_text(other, content, <Self as $crate::json::FromJson>::from_json),
+                        ::core::result::Result::Err(other) => $crate::json::__from_value_text(other, content, <Self as $crate::json::FromJson>::from_json),
                     }
                 }
             }
@@ -329,11 +329,11 @@ macro_rules! __json_struct {
                 }
 
                 fn from_value_owned(value: $crate::json::Value, content: bool) -> $crate::json::Result<Self> {
-                    match value {
-                        $crate::json::Value::Array(items) if items.len() == [$(stringify!($t)),*].len() => {
-                            $crate::__json_value_tuple!(items, content, $name, [$($t)*])
-                        }
-                        other => $crate::json::__from_value_text(other, content, <Self as $crate::json::FromJson>::from_json),
+                    if ::core::matches!(&value, $crate::json::Value::Array(items) if items.len() == [$(stringify!($t)),*].len()) {
+                        let items = value.__into_array().unwrap_or_default();
+                        $crate::__json_value_tuple!(items, content, $name, [$($t)*])
+                    } else {
+                        $crate::json::__from_value_text(value, content, <Self as $crate::json::FromJson>::from_json)
                     }
                 }
             }
@@ -406,10 +406,7 @@ macro_rules! __json_enum {
                 }
 
                 fn to_key_direct(&self) -> ::core::option::Option<::std::string::String> {
-                    match $crate::json::ToJson::to_value_direct(self)? {
-                        $crate::json::Value::String(key) => ::core::option::Option::Some(key),
-                        _ => ::core::option::Option::None,
-                    }
+                    $crate::json::ToJson::to_value_direct(self)?.__into_string().ok()
                 }
             }
         }
@@ -508,9 +505,9 @@ macro_rules! __json_enum {
                             return $crate::json::__from_value_text(value, content, <Self as $crate::json::FromJson>::from_json);
                         }
                     };
-                    let payload = match value {
-                        $crate::json::Value::Object(map) => map.into_iter().next().map(|(_, payload)| payload),
-                        _ => ::core::option::Option::None,
+                    let payload = match value.__into_object() {
+                        ::core::result::Result::Ok(map) => map.into_iter().next().map(|(_, payload)| payload),
+                        ::core::result::Result::Err(_) => ::core::option::Option::None,
                     };
                     let mut k = 0usize;
                     $(
@@ -590,10 +587,15 @@ macro_rules! __json_enum {
                         },
                         _ => ::core::option::Option::None,
                     };
-                    let (index, mut map) = match (index, value) {
-                        (::core::option::Option::Some(index), $crate::json::Value::Object(map)) => (index, map),
-                        (_, other) => {
-                            return $crate::json::__from_value_text(other, content, <Self as $crate::json::FromJson>::from_json);
+                    let (index, mut map) = match index {
+                        ::core::option::Option::Some(index) => match value.__into_object() {
+                            ::core::result::Result::Ok(map) => (index, map),
+                            ::core::result::Result::Err(other) => {
+                                return $crate::json::__from_value_text(other, content, <Self as $crate::json::FromJson>::from_json);
+                            }
+                        },
+                        ::core::option::Option::None => {
+                            return $crate::json::__from_value_text(value, content, <Self as $crate::json::FromJson>::from_json);
                         }
                     };
                     map.remove($tag);
@@ -698,10 +700,15 @@ macro_rules! __json_enum {
                         )*
                         ::core::option::Option::None
                     };
-                    let (index, mut map) = match (index, value) {
-                        (::core::option::Option::Some(index), $crate::json::Value::Object(map)) => (index, map),
-                        (_, other) => {
-                            return $crate::json::__from_value_text(other, content, <Self as $crate::json::FromJson>::from_json);
+                    let (index, mut map) = match index {
+                        ::core::option::Option::Some(index) => match value.__into_object() {
+                            ::core::result::Result::Ok(map) => (index, map),
+                            ::core::result::Result::Err(other) => {
+                                return $crate::json::__from_value_text(other, content, <Self as $crate::json::FromJson>::from_json);
+                            }
+                        },
+                        ::core::option::Option::None => {
+                            return $crate::json::__from_value_text(value, content, <Self as $crate::json::FromJson>::from_json);
                         }
                     };
                     let body = map.remove($content);
@@ -760,6 +767,21 @@ macro_rules! __json_enum {
                         }
                     )*
                     input.untagged_fail(span, concat!("data did not match any variant of untagged enum ", stringify!($name)))
+                }
+
+                #[allow(unused_variables)]
+                fn from_value_owned(value: $crate::json::Value, _content: bool) -> $crate::json::Result<Self> {
+                    const _DENY: bool = $crate::__json_has!(@deny $($flags)*);
+                    $(
+                        $crate::__json_value_variant!(
+                            @untagged value, _DENY, $var,
+                            [__t0 __t1 __t2 __t3 __t4 __t5 __t6 __t7 __t8 __t9 __t10 __t11] $($payload)?
+                        );
+                    )*
+                    Err($crate::json::Error::custom(concat!(
+                        "data did not match any variant of untagged enum ",
+                        stringify!($name)
+                    )))
                 }
             }
         }
@@ -847,6 +869,7 @@ macro_rules! __json_ser_variant {
     }};
     (@internal $out:ident, $tag:literal, $vname:literal, [$t0:ident] ( _ $(,)? )) => {{
         let mut state = $crate::__json_ser_variant!(@tagged $out, $tag, $vname);
+        state.__reject_key($tag);
         $crate::json::ToJsonFields::to_json_fields($t0, $out, &mut state);
         $out.end_object(state);
     }};
@@ -952,13 +975,19 @@ macro_rules! __json_direct_variant {
         ::core::option::Option::Some($crate::json::Value::Object(map))
     }};
     (@internal $tag:literal, $vname:literal, [$t0:ident] ( _ $(,)? )) => {
-        match $crate::json::__value_of($t0)? {
-            $crate::json::Value::Object(mut map) => {
-                map.entry(::std::string::String::from($tag))
-                    .or_insert_with(|| $crate::json::Value::String(::std::string::String::from($vname)));
-                ::core::option::Option::Some($crate::json::Value::Object(map))
+        match $crate::json::__value_of($t0)?.__into_object() {
+            ::core::result::Result::Ok(mut map) => {
+                if map.contains_key($tag) {
+                    ::core::option::Option::None
+                } else {
+                    map.insert(
+                        ::std::string::String::from($tag),
+                        $crate::json::Value::String(::std::string::String::from($vname)),
+                    );
+                    ::core::option::Option::Some($crate::json::Value::Object(map))
+                }
             }
-            _ => ::core::option::Option::None,
+            ::core::result::Result::Err(_) => ::core::option::Option::None,
         }
     };
     (@internal $tag:literal, $vname:literal, [$($t:ident)*] { $($field:ident : $json:literal $([$($fopt:tt)*])?),* $(,)? }) => {{
@@ -1041,24 +1070,29 @@ macro_rules! __json_value_variant {
         $crate::json::FromJson::from_value_owned($p.unwrap_or_default(), $c).map(Self::$var)
     };
     (@external $p:ident, $c:ident, $deny:ident, $var:ident, [$($t:ident)*] ( $($u:tt)* )) => {
-        match $p {
-            ::core::option::Option::Some($crate::json::Value::Array(items)) =>
+        match $p.and_then(|v| v.__into_array().ok()) {
+            ::core::option::Option::Some(items) =>
                 $crate::__json_zip!([__json_value_tuple!(items, $c, Self::$var,)] [] [$($t)*] $($u)*),
-            _ => unreachable!(),
+            ::core::option::Option::None => unreachable!(),
         }
     };
     (@external $p:ident, $c:ident, $deny:ident, $var:ident, [$($t:ident)*] { $($field:ident : $json:literal $([$($fopt:tt)*])?),* $(,)? }) => {
-        match $p {
-            ::core::option::Option::Some($crate::json::Value::Object(map)) => {
+        match $p.and_then(|v| v.__into_object().ok()) {
+            ::core::option::Option::Some(map) => {
                 $crate::__json_value_fields!(map, $c, Self::$var, $deny, [$($field : $json [$($($fopt)*)?]),*])
             }
-            _ => unreachable!(),
+            ::core::option::Option::None => unreachable!(),
         }
     };
 
-    (@internal $map:ident, $deny:ident, $var:ident,) => {
+    (@internal $map:ident, $deny:ident, $var:ident,) => {{
+        if $deny {
+            if let ::core::option::Option::Some(key) = $map.keys().next() {
+                return Err($crate::json::Error::unknown_field(key, &[]));
+            }
+        }
         Ok(Self::$var)
-    };
+    }};
     (@internal $map:ident, $deny:ident, $var:ident, ( _ $(,)? )) => {
         $crate::json::FromJson::from_value_owned($crate::json::Value::Object($map), true).map(Self::$var)
     };
@@ -1089,19 +1123,57 @@ macro_rules! __json_value_variant {
         }
     };
     (@adjacent $b:ident, $mode:ident, $ckey:literal, $deny:ident, $var:ident, [$($t:ident)*] ( $($u:tt)* )) => {
-        match $b {
-            ::core::option::Option::Some($crate::json::Value::Array(items)) =>
+        match $b.and_then(|v| v.__into_array().ok()) {
+            ::core::option::Option::Some(items) =>
                 $crate::__json_zip!([__json_value_tuple!(items, $mode, Self::$var,)] [] [$($t)*] $($u)*),
-            _ => unreachable!(),
+            ::core::option::Option::None => unreachable!(),
         }
     };
     (@adjacent $b:ident, $mode:ident, $ckey:literal, $deny:ident, $var:ident, [$($t:ident)*] { $($field:ident : $json:literal $([$($fopt:tt)*])?),* $(,)? }) => {
-        match $b {
-            ::core::option::Option::Some($crate::json::Value::Object(map)) => {
+        match $b.and_then(|v| v.__into_object().ok()) {
+            ::core::option::Option::Some(map) => {
                 $crate::__json_value_fields!(map, $mode, Self::$var, $deny, [$($field : $json [$($($fopt)*)?]),*])
             }
-            _ => unreachable!(),
+            ::core::option::Option::None => unreachable!(),
         }
+    };
+
+    (@untagged $v:ident, $deny:ident, $var:ident, [$($t:ident)*]) => {
+        if $v.is_null() {
+            return Ok(Self::$var);
+        }
+    };
+    (@untagged $v:ident, $deny:ident, $var:ident, [$($t:ident)*] ( _ $(,)? )) => {
+        if let ::core::result::Result::Ok(matched) =
+            $crate::json::FromJson::from_value_owned(::core::clone::Clone::clone(&$v), true)
+        {
+            return Ok(Self::$var(matched));
+        }
+    };
+    (@untagged $v:ident, $deny:ident, $var:ident, [$($t:ident)*] ( $($u:tt)* )) => {
+        if let $crate::json::Value::Array(items) = &$v {
+            if items.len() == $crate::__json_zip!([__json_value_variant!(@count)] [] [$($t)*] $($u)*) {
+                let attempt: $crate::json::Result<Self> = (|| {
+                    $crate::__json_zip!([__json_value_tuple!(::core::clone::Clone::clone(items), true, Self::$var,)] [] [$($t)*] $($u)*)
+                })();
+                if let ::core::result::Result::Ok(matched) = attempt {
+                    return Ok(matched);
+                }
+            }
+        }
+    };
+    (@untagged $v:ident, $deny:ident, $var:ident, [$($t:ident)*] { $($field:ident : $json:literal $([$($fopt:tt)*])?),* $(,)? }) => {
+        if let $crate::json::Value::Object(map) = &$v {
+            let attempt: $crate::json::Result<Self> = (|| {
+                $crate::__json_value_fields!(::core::clone::Clone::clone(map), true, Self::$var, $deny, [$($field : $json [$($($fopt)*)?]),*])
+            })();
+            if let ::core::result::Result::Ok(matched) = attempt {
+                return Ok(matched);
+            }
+        }
+    };
+    (@count [$($t:ident)*]) => {
+        [$(stringify!($t)),*].len()
     };
 }
 
@@ -1165,7 +1237,7 @@ macro_rules! __json_de_variant {
     }};
 
     (@internal $input:ident, $body:ident, $deny:expr, $name:ident, $var:ident,) => {
-        $input.tagged_unit($body).map(|()| Self::$var)
+        $input.tagged_unit($body, $deny).map(|()| Self::$var)
     };
     (@internal $input:ident, $body:ident, $deny:expr, $name:ident, $var:ident, ( _ $(,)? )) => {{
         $input.tagged_newtype($body);

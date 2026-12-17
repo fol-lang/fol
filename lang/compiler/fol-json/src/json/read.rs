@@ -135,7 +135,12 @@ impl<'de> Reader<'de> {
     pub(super) fn for_value(slice: &'de [u8]) -> Self {
         let mut reader = Reader::new(slice, false, Mode::Value);
         reader.exact = true;
-        reader.depth = u32::MAX;
+        reader
+    }
+
+    fn with_depth(slice: &'de [u8], utf8: bool, mode: Mode, depth: u32) -> Self {
+        let mut reader = Reader::new(slice, utf8, mode);
+        reader.depth = depth;
         reader
     }
 
@@ -473,12 +478,12 @@ impl<'de> Reader<'de> {
     #[cold]
     #[inline(never)]
     fn parse_long_integer(&mut self, positive: bool, significand: u64) -> Result<f64> {
-        let mut exponent = 0;
+        let mut exponent = 0i32;
         loop {
             match self.peek_or_null() {
                 b'0'..=b'9' => {
                     self.eat_char();
-                    exponent += 1;
+                    exponent = exponent.saturating_add(1);
                 }
                 b'.' => return self.parse_decimal(positive, significand, exponent),
                 b'e' | b'E' => return self.parse_exponent(positive, significand, exponent),
@@ -487,50 +492,27 @@ impl<'de> Reader<'de> {
         }
     }
 
-    fn f64_from_parts(
-        &mut self,
-        positive: bool,
-        significand: u64,
-        mut exponent: i32,
-    ) -> Result<f64> {
-        if self.exact {
-            return Ok(self.exact_float());
+    fn f64_from_parts(&mut self, positive: bool, significand: u64, exponent: i32) -> Result<f64> {
+        if !self.exact && significand <= (1 << 53) && (-22..=22).contains(&exponent) {
+            let f = significand as f64;
+            let pow = POW10[exponent.unsigned_abs() as usize];
+            let scaled = if exponent >= 0 { f * pow } else { f / pow };
+            return Ok(if positive { scaled } else { -scaled });
         }
-        let mut f = significand as f64;
-        loop {
-            match POW10.get(exponent.wrapping_abs() as usize) {
-                Some(&pow) => {
-                    if exponent >= 0 {
-                        f *= pow;
-                        if f.is_infinite() {
-                            return Err(self.error(ErrorCode::NumberOutOfRange));
-                        }
-                    } else {
-                        f /= pow;
-                    }
-                    break;
-                }
-                None => {
-                    if f == 0.0 {
-                        break;
-                    }
-                    if exponent >= 0 {
-                        return Err(self.error(ErrorCode::NumberOutOfRange));
-                    }
-                    f /= 1e308;
-                    exponent += 308;
-                }
-            }
-        }
-        Ok(if positive { f } else { -f })
+        self.exact_float()
     }
 
     #[cold]
-    fn exact_float(&self) -> f64 {
-        str::from_utf8(&self.slice[self.num_start..self.index])
-            .ok()
-            .and_then(|text| text.parse().ok())
-            .unwrap_or(0.0)
+    fn exact_float(&self) -> Result<f64> {
+        let text = str::from_utf8(&self.slice[self.num_start..self.index])
+            .map_err(|_| self.error(ErrorCode::InvalidNumber))?;
+        let f: f64 = text
+            .parse()
+            .map_err(|_| self.error(ErrorCode::InvalidNumber))?;
+        if f.is_infinite() {
+            return Err(self.error(ErrorCode::NumberOutOfRange));
+        }
+        Ok(f)
     }
 
     fn ignore_integer(&mut self) -> Result<()> {
@@ -585,25 +567,39 @@ impl<'de> Reader<'de> {
         Ok(())
     }
 
-    fn scan_integer128(&mut self, buf: &mut String) -> Result<()> {
-        match self.next_char_or_null() {
-            b'0' => {
-                buf.push('0');
-                match self.peek_or_null() {
-                    b'0'..=b'9' => Err(self.peek_error(ErrorCode::InvalidNumber)),
-                    _ => Ok(()),
-                }
-            }
-            c @ b'1'..=b'9' => {
-                buf.push(c as char);
-                while let c @ b'0'..=b'9' = self.peek_or_null() {
-                    self.eat_char();
-                    buf.push(c as char);
-                }
-                Ok(())
-            }
-            _ => Err(self.error(ErrorCode::InvalidNumber)),
+    fn scan_int128_slice(&mut self, exp: &'static str) -> Result<(&'de str, bool)> {
+        let peek = self.peek_value()?;
+        let negative = match peek {
+            b'-' => true,
+            b'0'..=b'9' => false,
+            _ => return Err(self.peek_invalid_type(&exp)),
+        };
+        let start = self.index;
+        if negative {
+            self.eat_char();
         }
+        match self.next_char() {
+            Some(b'0') => {
+                if let b'0'..=b'9' = self.peek_or_null() {
+                    return Err(self.peek_error(ErrorCode::InvalidNumber));
+                }
+            }
+            Some(b'1'..=b'9') => {
+                while let b'0'..=b'9' = self.peek_or_null() {
+                    self.eat_char();
+                }
+            }
+            Some(_) => return Err(self.error(ErrorCode::InvalidNumber)),
+            None => return Err(self.error(ErrorCode::EofWhileParsingValue)),
+        }
+        if matches!(self.peek_or_null(), b'.' | b'e' | b'E') {
+            self.index = start;
+            let num = self.parse_number_value(&exp)?;
+            return Err(self.fix_position(Error::invalid_type(num.unexpected(), &exp)));
+        }
+        let text = str::from_utf8(&self.slice[start..self.index])
+            .map_err(|_| self.error(ErrorCode::InvalidNumber))?;
+        Ok((text, negative))
     }
 
     /* ---------------------------------------------------------------- strings */
@@ -720,13 +716,18 @@ impl<'de> Reader<'de> {
     }
 
     fn parse_unicode_escape(&mut self) -> Result<()> {
+        let code = self.decode_unicode_escape()?;
+        push_code_point(code, &mut self.scratch);
+        Ok(())
+    }
+
+    fn decode_unicode_escape(&mut self) -> Result<u32> {
         let n = self.decode_hex_escape()?;
         if (0xDC00..=0xDFFF).contains(&n) {
             return Err(self.error(ErrorCode::LoneLeadingSurrogateInHexEscape));
         }
         if !(0xD800..=0xDBFF).contains(&n) {
-            push_code_point(n as u32, &mut self.scratch);
-            return Ok(());
+            return Ok(n as u32);
         }
         match self.peek() {
             Some(b'\\') => self.eat_char(),
@@ -748,9 +749,7 @@ impl<'de> Reader<'de> {
         if !(0xDC00..=0xDFFF).contains(&n2) {
             return Err(self.error(ErrorCode::LoneLeadingSurrogateInHexEscape));
         }
-        let code = ((((n - 0xD800) as u32) << 10) | (n2 - 0xDC00) as u32) + 0x1_0000;
-        push_code_point(code, &mut self.scratch);
-        Ok(())
+        Ok(((((n - 0xD800) as u32) << 10) | (n2 - 0xDC00) as u32) + 0x1_0000)
     }
 
     fn decode_hex_escape(&mut self) -> Result<u16> {
@@ -802,7 +801,7 @@ impl<'de> Reader<'de> {
         match ch {
             b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {}
             b'u' => {
-                self.decode_hex_escape()?;
+                self.decode_unicode_escape()?;
             }
             _ => return Err(self.error(ErrorCode::InvalidEscape)),
         }
@@ -811,7 +810,7 @@ impl<'de> Reader<'de> {
 
     /* ---------------------------------------------------------------- skipping */
 
-    /// Skips one value, checking its syntax but not number ranges, UTF-8 or surrogate pairs.
+    /// Skips one value, checking syntax and surrogate pairs.
     fn ignore_value(&mut self) -> Result<()> {
         let mut stack: Vec<u8> = Vec::new();
         let mut enclosing: Option<u8> = None;
@@ -1109,7 +1108,10 @@ impl<'de> Reader<'de> {
             if let Some(tag) = it.skip {
                 let key_start = self.index;
                 self.eat_char();
-                if self.parse_str()? == tag && !it.skipped {
+                if self.parse_str()? == tag {
+                    if it.skipped {
+                        return Err(Error::duplicate_field(tag));
+                    }
                     it.skipped = true;
                     self.colon()?;
                     self.skip_value()?;
@@ -1403,14 +1405,19 @@ impl<'de> Reader<'de> {
             }
             Mode::Json => {}
         }
-        match self.parse_whitespace() {
-            Some(b'-') => return Err(self.peek_error(ErrorCode::NumberOutOfRange)),
-            Some(_) => {}
-            None => return Err(self.peek_error(ErrorCode::EofWhileParsingValue)),
+        let (text, negative) = self.scan_int128_slice("u128")?;
+        if negative {
+            if text == "-0" {
+                return Err(
+                    self.fix_position(Error::invalid_type(Unexpected::Float(-0.0), &"u128"))
+                );
+            }
+            if let Ok(v) = text.parse::<i64>() {
+                return Err(self.fix_position(Error::invalid_value(Unexpected::Signed(v), &"u128")));
+            }
+            return Err(self.error(ErrorCode::NumberOutOfRange));
         }
-        let mut buf = String::new();
-        self.scan_integer128(&mut buf)?;
-        buf.parse()
+        text.parse()
             .map_err(|_| self.error(ErrorCode::NumberOutOfRange))
     }
 
@@ -1426,17 +1433,11 @@ impl<'de> Reader<'de> {
             }
             Mode::Json => {}
         }
-        let mut buf = String::new();
-        match self.parse_whitespace() {
-            Some(b'-') => {
-                self.eat_char();
-                buf.push('-');
-            }
-            Some(_) => {}
-            None => return Err(self.peek_error(ErrorCode::EofWhileParsingValue)),
+        let (text, _) = self.scan_int128_slice("i128")?;
+        if text == "-0" {
+            return Err(self.fix_position(Error::invalid_type(Unexpected::Float(-0.0), &"i128")));
         }
-        self.scan_integer128(&mut buf)?;
-        buf.parse()
+        text.parse()
             .map_err(|_| self.error(ErrorCode::NumberOutOfRange))
     }
 
@@ -1667,7 +1668,12 @@ impl<'de> Reader<'de> {
         self.colon()?;
         if first == RAW_TOKEN {
             let text = self.read_str(&"raw value")?.to_owned();
-            return super::from_str::<Value>(&text).map_err(Error::custom);
+            let mut sub = Reader::with_depth(text.as_bytes(), false, self.mode, self.depth);
+            sub.exact = self.exact;
+            sub.fit_arrays = self.fit_arrays;
+            let value = sub.read_value()?;
+            sub.end()?;
+            return Ok(value);
         }
         let mut map = Map::new();
         map.insert(first, self.read_value()?);
@@ -2022,7 +2028,7 @@ impl<'de> Reader<'de> {
     }
 
     /// Consumes the rest of an internally tagged unit variant.
-    pub fn tagged_unit(&mut self, body: Body) -> Result<()> {
+    pub fn tagged_unit(&mut self, body: Body, deny_unknown: bool) -> Result<()> {
         let mut it = match body {
             Body::Open(it) => it,
             Body::AtMap(tag) => {
@@ -2047,7 +2053,14 @@ impl<'de> Reader<'de> {
                 };
             }
         };
-        let res = self.skip_entries(&mut it);
+        let res = if deny_unknown {
+            match self.next_key(&mut it)? {
+                Some(key) => Err(Error::unknown_field(key, &[])),
+                None => Ok(()),
+            }
+        } else {
+            self.skip_entries(&mut it)
+        };
         self.end_map(res)
     }
 
@@ -2309,29 +2322,7 @@ fn push_code_point(code: u32, scratch: &mut Vec<u8>) {
     scratch.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
 }
 
-static POW10: [f64; 309] = [
-    1e000, 1e001, 1e002, 1e003, 1e004, 1e005, 1e006, 1e007, 1e008, 1e009, 1e010, 1e011, 1e012,
-    1e013, 1e014, 1e015, 1e016, 1e017, 1e018, 1e019, 1e020, 1e021, 1e022, 1e023, 1e024, 1e025,
-    1e026, 1e027, 1e028, 1e029, 1e030, 1e031, 1e032, 1e033, 1e034, 1e035, 1e036, 1e037, 1e038,
-    1e039, 1e040, 1e041, 1e042, 1e043, 1e044, 1e045, 1e046, 1e047, 1e048, 1e049, 1e050, 1e051,
-    1e052, 1e053, 1e054, 1e055, 1e056, 1e057, 1e058, 1e059, 1e060, 1e061, 1e062, 1e063, 1e064,
-    1e065, 1e066, 1e067, 1e068, 1e069, 1e070, 1e071, 1e072, 1e073, 1e074, 1e075, 1e076, 1e077,
-    1e078, 1e079, 1e080, 1e081, 1e082, 1e083, 1e084, 1e085, 1e086, 1e087, 1e088, 1e089, 1e090,
-    1e091, 1e092, 1e093, 1e094, 1e095, 1e096, 1e097, 1e098, 1e099, 1e100, 1e101, 1e102, 1e103,
-    1e104, 1e105, 1e106, 1e107, 1e108, 1e109, 1e110, 1e111, 1e112, 1e113, 1e114, 1e115, 1e116,
-    1e117, 1e118, 1e119, 1e120, 1e121, 1e122, 1e123, 1e124, 1e125, 1e126, 1e127, 1e128, 1e129,
-    1e130, 1e131, 1e132, 1e133, 1e134, 1e135, 1e136, 1e137, 1e138, 1e139, 1e140, 1e141, 1e142,
-    1e143, 1e144, 1e145, 1e146, 1e147, 1e148, 1e149, 1e150, 1e151, 1e152, 1e153, 1e154, 1e155,
-    1e156, 1e157, 1e158, 1e159, 1e160, 1e161, 1e162, 1e163, 1e164, 1e165, 1e166, 1e167, 1e168,
-    1e169, 1e170, 1e171, 1e172, 1e173, 1e174, 1e175, 1e176, 1e177, 1e178, 1e179, 1e180, 1e181,
-    1e182, 1e183, 1e184, 1e185, 1e186, 1e187, 1e188, 1e189, 1e190, 1e191, 1e192, 1e193, 1e194,
-    1e195, 1e196, 1e197, 1e198, 1e199, 1e200, 1e201, 1e202, 1e203, 1e204, 1e205, 1e206, 1e207,
-    1e208, 1e209, 1e210, 1e211, 1e212, 1e213, 1e214, 1e215, 1e216, 1e217, 1e218, 1e219, 1e220,
-    1e221, 1e222, 1e223, 1e224, 1e225, 1e226, 1e227, 1e228, 1e229, 1e230, 1e231, 1e232, 1e233,
-    1e234, 1e235, 1e236, 1e237, 1e238, 1e239, 1e240, 1e241, 1e242, 1e243, 1e244, 1e245, 1e246,
-    1e247, 1e248, 1e249, 1e250, 1e251, 1e252, 1e253, 1e254, 1e255, 1e256, 1e257, 1e258, 1e259,
-    1e260, 1e261, 1e262, 1e263, 1e264, 1e265, 1e266, 1e267, 1e268, 1e269, 1e270, 1e271, 1e272,
-    1e273, 1e274, 1e275, 1e276, 1e277, 1e278, 1e279, 1e280, 1e281, 1e282, 1e283, 1e284, 1e285,
-    1e286, 1e287, 1e288, 1e289, 1e290, 1e291, 1e292, 1e293, 1e294, 1e295, 1e296, 1e297, 1e298,
-    1e299, 1e300, 1e301, 1e302, 1e303, 1e304, 1e305, 1e306, 1e307, 1e308,
+static POW10: [f64; 23] = [
+    1e00, 1e01, 1e02, 1e03, 1e04, 1e05, 1e06, 1e07, 1e08, 1e09, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15,
+    1e16, 1e17, 1e18, 1e19, 1e20, 1e21, 1e22,
 ];

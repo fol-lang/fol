@@ -18,6 +18,15 @@ pub struct Writer {
 #[derive(Clone, Copy)]
 pub struct Compound {
     first: bool,
+    tag: Option<&'static str>,
+}
+
+impl Compound {
+    #[doc(hidden)]
+    #[inline]
+    pub fn __reject_key(&mut self, key: &'static str) {
+        self.tag = Some(key);
+    }
 }
 
 impl Default for Writer {
@@ -169,7 +178,10 @@ impl Writer {
             self.has_value = false;
         }
         self.buf.push(b'{');
-        Compound { first: true }
+        Compound {
+            first: true,
+            tag: None,
+        }
     }
 
     /// Writes the separator before a key; the key itself follows.
@@ -202,6 +214,12 @@ impl Writer {
     /// Writes a string key followed by its separator.
     #[inline]
     pub fn key(&mut self, state: &mut Compound, key: &str) {
+        if let Some(tag) = state.tag {
+            if key == tag {
+                self.fail(Error::duplicate_field(tag));
+                return;
+            }
+        }
         self.begin_key(state);
         self.write_str(key);
         self.begin_value();
@@ -230,7 +248,10 @@ impl Writer {
             self.has_value = false;
         }
         self.buf.push(b'[');
-        Compound { first: true }
+        Compound {
+            first: true,
+            tag: None,
+        }
     }
 
     /// Writes the separator before an array element.
@@ -274,7 +295,15 @@ impl Writer {
     pub fn __key(&mut self, state: &mut Compound, plain: bool, key: &str, lit: &'static str) {
         if !plain {
             self.key(state, key);
-        } else if self.pretty {
+            return;
+        }
+        if let Some(tag) = state.tag {
+            if key == tag {
+                self.fail(Error::duplicate_field(tag));
+                return;
+            }
+        }
+        if self.pretty {
             self.begin_key(state);
             self.pretty_member(lit.as_bytes());
         } else if state.first {
@@ -302,7 +331,10 @@ impl Writer {
     pub fn __open(&mut self, plain: bool, key: &str, lit: &'static str) -> Compound {
         if plain && !self.pretty {
             self.buf.extend_from_slice(lit.as_bytes());
-            return Compound { first: false };
+            return Compound {
+                first: false,
+                tag: None,
+            };
         }
         let mut state = self.begin_object();
         if plain {
@@ -327,7 +359,10 @@ impl Writer {
     ) -> Compound {
         if plain && !self.pretty {
             self.buf.extend_from_slice(lit.as_bytes());
-            return Compound { first: false };
+            return Compound {
+                first: false,
+                tag: None,
+            };
         }
         let mut state = self.begin_object();
         if plain {
