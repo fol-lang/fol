@@ -103,11 +103,20 @@ fn c_tag_constant(entry: &str, variant: &str) -> String {
 /// are the FOL discriminants, written out rather than left to C's implicit
 /// numbering: section 12.2 requires that reordering the declaration cannot
 /// renumber a tag, and only explicit values give that.
+fn escape_c_ident(name: &str) -> String {
+    if fol_abi::compat::is_c_or_cpp_keyword(name) {
+        format!("{name}_")
+    } else {
+        name.to_string()
+    }
+}
+
 fn render_entry_definition(
     table: &AbiTypeTable,
     name: &str,
     tag: fol_types::IntWidth,
     variants: &[fol_abi::AbiVariant],
+    pointer_width: u16,
 ) -> String {
     let mut out = String::new();
     let tag_name = c_tag_name(name);
@@ -131,10 +140,11 @@ fn render_entry_definition(
         .filter(|variant| variant.payload.is_some())
         .collect();
 
-    // The tag member is the fixed-width integer the model records, not the
-    // enum type: a C enum's underlying type is the compiler's choice, and the
-    // discriminant's width is part of the ABI. The enum names the values.
-    let tag_c_type = fol_abi::AbiScalar::Int(tag).c_type();
+    let tag_c_type = match tag {
+        fol_types::IntWidth::Arch => "intptr_t".to_string(),
+        fol_types::IntWidth::UArch => "uintptr_t".to_string(),
+        other => fol_abi::AbiScalar::Int(other).c_type(),
+    };
     out.push_str(&format!(
         "typedef struct {{\n    {tag_c_type} tag; /* one of {tag_name} */\n"
     ));
@@ -148,13 +158,13 @@ fn render_entry_definition(
             out.push_str(&format!(
                 "        {} {};\n",
                 c_type(table, payload),
-                variant.name
+                escape_c_ident(&variant.name)
             ));
         }
         out.push_str("    } payload;\n");
     }
     out.push_str(&format!("}} {struct_name};\n"));
-    let tag_bytes = tag.bits().map_or(4, |bits| bits / 8);
+    let tag_bytes = tag.bits_for(pointer_width) / 8;
     out.push_str(&format!(
         "_Static_assert(sizeof((({struct_name} *)0)->tag) == {tag_bytes}, \"FOL and C disagree on the width of {struct_name}'s tag\");\n\n"
     ));
@@ -176,7 +186,7 @@ pub fn c_struct_name(record: &str) -> String {
 /// size, alignment, and every field offset against what FOL computed. A
 /// disagreement is a compile error in the consumer's own translation unit,
 /// which is the only place the question can be settled honestly.
-fn render_record_definitions(table: &AbiTypeTable) -> String {
+fn render_record_definitions(table: &AbiTypeTable, pointer_width: u16) -> String {
     let mut out = String::new();
     for (type_id, ty) in table.iter() {
         if let AbiType::Entry {
@@ -185,7 +195,13 @@ fn render_record_definitions(table: &AbiTypeTable) -> String {
             variants,
         } = ty
         {
-            out.push_str(&render_entry_definition(table, name, *tag, variants));
+            out.push_str(&render_entry_definition(
+                table,
+                name,
+                *tag,
+                variants,
+                pointer_width,
+            ));
             continue;
         }
         let AbiType::Record { name, fields, .. } = ty else {
@@ -200,7 +216,7 @@ fn render_record_definitions(table: &AbiTypeTable) -> String {
             out.push_str(&format!(
                 "    {} {};\n",
                 c_type(table, field.type_id),
-                field.name
+                escape_c_ident(&field.name)
             ));
         }
         out.push_str(&format!("}} {struct_name};\n\n"));
@@ -220,9 +236,10 @@ fn render_record_definitions(table: &AbiTypeTable) -> String {
             layout.align
         ));
         for placement in &layout.fields {
+            let escaped = escape_c_ident(&placement.name);
             out.push_str(&format!(
-                "_Static_assert(offsetof({struct_name}, {}) == {}, \"FOL and C disagree on {struct_name}.{}\");\n",
-                placement.name, placement.offset, placement.name
+                "_Static_assert(offsetof({struct_name}, {escaped}) == {}, \"FOL and C disagree on {struct_name}.{}\");\n",
+                placement.offset, placement.name
             ));
         }
         out.push('\n');
@@ -305,7 +322,10 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
     out.push('\n');
 
     out.push_str(&render_handle_definitions(table));
-    out.push_str(&render_record_definitions(table));
+    out.push_str(&render_record_definitions(
+        table,
+        surface.interface.target.pointer_width(),
+    ));
 
     out.push_str(
         "/* On any failure the success out values are left uninitialized. The caller\n \
@@ -350,19 +370,16 @@ pub fn render_header(surface: &ResolvedAbiSurface) -> String {
                         .chain(parameters.iter().map(|id| c_type(table, *id)))
                         .collect::<Vec<_>>()
                         .join(", ");
+                    let param_name = escape_c_ident(&parameter.name);
                     vec![
-                        format!(
-                            "{} (*{})({arguments})",
-                            c_type(table, *result),
-                            parameter.name
-                        ),
-                        format!("void *{}_context", parameter.name),
+                        format!("{} (*{param_name})({arguments})", c_type(table, *result),),
+                        format!("void *{param_name}_context"),
                     ]
                 }
                 _ => vec![format!(
                     "{} {}",
                     c_type(table, parameter.type_id),
-                    parameter.name
+                    escape_c_ident(&parameter.name)
                 )],
             })
             .collect();

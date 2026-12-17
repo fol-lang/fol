@@ -121,8 +121,7 @@ fn render_entry_struct(
 ) -> String {
     let struct_name = c_repr_struct_name(name);
     let union_name = c_repr_union_name(name);
-    // The same fixed width the header declares, so the two cannot disagree.
-    let tag_rust = tag.as_str();
+    let tag_rust = tag.rust_primitive();
     let payloads: Vec<&fol_abi::AbiVariant> = variants
         .iter()
         .filter(|variant| variant.payload.is_some())
@@ -169,28 +168,152 @@ fn render_entry_struct(
 ///
 /// A null pointer is refused before anything captures it: calling through one
 /// is undefined, and a caller passing null is making a mistake C cannot stop.
+fn fol_rust_type(
+    table: &AbiTypeTable,
+    id: AbiTypeId,
+    record_paths: &std::collections::BTreeMap<String, String>,
+) -> String {
+    match table.get(id) {
+        Some(AbiType::Scalar(AbiScalar::Int(width))) => width.rust_primitive().to_string(),
+        Some(AbiType::Scalar(AbiScalar::Float(width))) => width.rust_primitive().to_string(),
+        Some(AbiType::Scalar(AbiScalar::Bool)) => "bool".to_string(),
+        Some(AbiType::Scalar(AbiScalar::Char)) => "char".to_string(),
+        Some(AbiType::Void) => "()".to_string(),
+        Some(AbiType::BorrowedString) => "rt_model::FolStr".to_string(),
+        Some(AbiType::Record { name, .. })
+        | Some(AbiType::Entry { name, .. })
+        | Some(AbiType::OpaqueHandle { name }) => record_paths
+            .get(name)
+            .cloned()
+            .unwrap_or_else(|| c_repr_struct_name(name)),
+        _ => "()".to_string(),
+    }
+}
+
+fn callback_param_outbound(
+    table: &AbiTypeTable,
+    id: AbiTypeId,
+    expr: &str,
+    record_paths: &std::collections::BTreeMap<String, String>,
+) -> String {
+    if matches!(table.get(id), Some(AbiType::BorrowedString)) {
+        return format!(
+            "{STR_VIEW_STRUCT} {{ ptr: {expr}.as_str().as_ptr(), len: {expr}.as_str().len() }}"
+        );
+    }
+    outbound_conversion(table, id, expr, record_paths)
+}
+
+fn callback_return_inbound(
+    table: &AbiTypeTable,
+    id: AbiTypeId,
+    expr: &str,
+    record_paths: &std::collections::BTreeMap<String, String>,
+) -> String {
+    match table.get(id) {
+        Some(AbiType::Scalar(AbiScalar::Bool)) => {
+            format!(
+                "match {expr} {{ 0 => false, 1 => true, _ => panic!(\"invalid callback bool\") }}"
+            )
+        }
+        Some(AbiType::Scalar(AbiScalar::Char)) => {
+            format!("char::from_u32({expr}).expect(\"invalid callback char\")")
+        }
+        Some(AbiType::Record {
+            name: record,
+            fields,
+            ..
+        }) => {
+            let Some(path) = record_paths.get(record) else {
+                return expr.to_string();
+            };
+            let assignments = fields
+                .iter()
+                .map(|field| {
+                    let ident = crate::mangle::escape_rust_field_ident(&field.name);
+                    let value = callback_return_inbound(
+                        table,
+                        field.type_id,
+                        &format!("__fol_cb_ret.{ident}"),
+                        record_paths,
+                    );
+                    format!("{ident}: {value}")
+                })
+                .collect::<Vec<_>>()
+                .join(", ");
+            format!("{{ let __fol_cb_ret = {expr}; {path} {{ {assignments} }} }}")
+        }
+        Some(AbiType::Entry {
+            name: entry,
+            variants,
+            ..
+        }) => {
+            let Some(path) = record_paths.get(entry) else {
+                return expr.to_string();
+            };
+            let mut arms = String::new();
+            for variant in variants {
+                let ident = crate::mangle::escape_rust_field_ident(&variant.name);
+                let construction = match variant.payload {
+                    Some(payload) => {
+                        let value = callback_return_inbound(
+                            table,
+                            payload,
+                            &format!("unsafe {{ __fol_cb_ret.payload.{ident} }}"),
+                            record_paths,
+                        );
+                        format!("{path}::{ident}({value})")
+                    }
+                    None => format!("{path}::{ident}"),
+                };
+                arms.push_str(&format!("{} => {construction}, ", variant.discriminant));
+            }
+            format!(
+                "{{ let __fol_cb_ret = {expr}; match __fol_cb_ret.tag {{ {arms}_ => panic!(\"invalid callback entry tag\") }} }}"
+            )
+        }
+        _ => expr.to_string(),
+    }
+}
+
 fn callback_inbound_conversion(
     table: &AbiTypeTable,
     name: &str,
     parameters: &[AbiTypeId],
     result: AbiTypeId,
+    record_paths: &std::collections::BTreeMap<String, String>,
 ) -> String {
-    let arguments: Vec<String> = (0..parameters.len())
-        .map(|index| format!("__fol_a{index}"))
-        .collect();
     let typed: Vec<String> = parameters
         .iter()
         .enumerate()
-        .map(|(index, id)| format!("__fol_a{index}: {}", rust_repr(table, *id)))
+        .map(|(index, id)| {
+            format!(
+                "__fol_a{index}: {}",
+                fol_rust_type(table, *id, record_paths)
+            )
+        })
         .collect();
     let returns = match table.get(result) {
         Some(AbiType::Void) => String::new(),
-        _ => format!(" -> {}", rust_repr(table, result)),
+        _ => format!(" -> {}", fol_rust_type(table, result, record_paths)),
     };
-    let forwarded = std::iter::once(format!("{name}_context"))
-        .chain(arguments.iter().cloned())
-        .collect::<Vec<_>>()
-        .join(", ");
+    let mut conversions = String::new();
+    let mut forwarded_args = vec![format!("{name}_context")];
+    for (index, id) in parameters.iter().enumerate() {
+        let converted =
+            callback_param_outbound(table, *id, &format!("__fol_a{index}"), record_paths);
+        conversions.push_str(&format!("        let __fol_c{index} = {converted};\n"));
+        forwarded_args.push(format!("__fol_c{index}"));
+    }
+    let forwarded = forwarded_args.join(", ");
+    let raw_call = format!("unsafe {{ {name}({forwarded}) }}");
+    let body_result = match table.get(result) {
+        Some(AbiType::Void) => format!("        {raw_call};\n"),
+        _ => {
+            let converted = callback_return_inbound(table, result, "__fol_raw_ret", record_paths);
+            format!("        let __fol_raw_ret = {raw_call};\n        {converted}\n")
+        }
+    };
 
     format!(
         "    let Some({name}) = {name} else {{\n\
@@ -198,10 +321,8 @@ fn callback_inbound_conversion(
          \x20   }};\n\
          \x20   let {name}_context = {name}_context;\n\
          \x20   let {name} = std::rc::Rc::new(move |{}|{returns} {{\n\
-         \x20       // SAFETY: the pointer is non-null, and the context is the\n\
-         \x20       // one the caller paired with it. Both are valid for this\n\
-         \x20       // call, which is the only span the closure exists for.\n\
-         \x20       unsafe {{ {name}({forwarded}) }}\n\
+         {conversions}\
+         {body_result}\
          \x20   }});\n",
         typed.join(", "),
         invalid = super::status::INVALID_ARGUMENT
@@ -616,24 +737,14 @@ pub(super) fn render_wrapper_with_policy(
     // A null required out pointer is a caller error, checked before any work
     // so a failing call has no side effects.
     if has_result {
-        let alignment = if freestanding {
-            " || !out_result.is_aligned()"
-        } else {
-            ""
-        };
         out.push_str(&format!(
-            "    if out_result.is_null(){alignment} {{\n        return {};\n    }}\n",
+            "    if out_result.is_null() || !out_result.is_aligned() {{\n        return {};\n    }}\n",
             super::status::INVALID_ARGUMENT
         ));
     }
     if matches!(routine.error, AbiErrorContract::Recoverable { .. }) {
-        let alignment = if freestanding {
-            " || !out_error.is_aligned()"
-        } else {
-            ""
-        };
         out.push_str(&format!(
-            "    if out_error.is_null(){alignment} {{\n        return {};\n    }}\n",
+            "    if out_error.is_null() || !out_error.is_aligned() {{\n        return {};\n    }}\n",
             super::status::INVALID_ARGUMENT
         ));
     }
@@ -648,6 +759,7 @@ pub(super) fn render_wrapper_with_policy(
                 &parameter.name,
                 parameters,
                 *result,
+                record_paths,
             ));
             continue;
         }
@@ -662,21 +774,63 @@ pub(super) fn render_wrapper_with_policy(
             record_paths,
         ));
     }
-    // Only now, with every argument validated, are handles taken back.
     let handle_role = routine
         .handle
         .as_ref()
         .map(|use_| use_.role)
         .unwrap_or(fol_abi::HandleRole::Borrows);
+    let mut consumed_handles: Vec<(&str, &str)> = Vec::new();
     for parameter in &routine.parameters {
         if let Some(AbiType::OpaqueHandle { name }) = table.get(parameter.type_id) {
-            out.push_str(&handle_inbound_take(
-                name,
-                &parameter.name,
-                handle_role,
-                parameter.direction,
-                record_paths,
+            if handle_role == fol_abi::HandleRole::Consumes {
+                if record_paths.contains_key(name.as_str()) {
+                    consumed_handles.push((name.as_str(), parameter.name.as_str()));
+                }
+            } else {
+                out.push_str(&handle_inbound_take(
+                    name,
+                    &parameter.name,
+                    handle_role,
+                    parameter.direction,
+                    record_paths,
+                ));
+            }
+        }
+    }
+    if consumed_handles.len() > 1 {
+        let invalid = super::status::INVALID_ARGUMENT;
+        for left in 0..consumed_handles.len() {
+            for right in (left + 1)..consumed_handles.len() {
+                let lhs = consumed_handles[left].1;
+                let rhs = consumed_handles[right].1;
+                out.push_str(&format!(
+                    "    if {lhs} == {rhs} {{\n        return {invalid};\n    }}\n"
+                ));
+            }
+        }
+        out.push_str("    {\n");
+        for (domain, param_name) in &consumed_handles {
+            let registry = handle_registry_name(domain);
+            out.push_str(&format!(
+                "        let Some(__fol_valid_{param_name}) = (unsafe {{ {registry}.lend_mut({param_name}) }}) else {{\n\
+                 \x20           return {invalid};\n\
+                 \x20       }};\n\
+                 \x20       let _ = &__fol_valid_{param_name};\n"
             ));
+        }
+        out.push_str("    }\n");
+    }
+    for parameter in &routine.parameters {
+        if let Some(AbiType::OpaqueHandle { name }) = table.get(parameter.type_id) {
+            if handle_role == fol_abi::HandleRole::Consumes {
+                out.push_str(&handle_inbound_take(
+                    name,
+                    &parameter.name,
+                    handle_role,
+                    parameter.direction,
+                    record_paths,
+                ));
+            }
         }
     }
 
@@ -686,8 +840,6 @@ pub(super) fn render_wrapper_with_policy(
         .map(|parameter| parameter.name.clone())
         .collect();
 
-    // The call runs inside `catch_unwind`: a FOL panic must not unwind into C,
-    // where unwinding across an `extern "C"` frame is undefined.
     let mutable_handles: Vec<_> = routine
         .parameters
         .iter()
@@ -702,10 +854,10 @@ pub(super) fn render_wrapper_with_policy(
         .collect();
     if freestanding {
         out.push_str("    let __fol_outcome: Result<_, core::convert::Infallible> = Ok(\n");
-    } else if mutable_handles.is_empty() {
-        out.push_str("    let __fol_outcome = std::panic::catch_unwind(move || {\n");
     } else {
-        out.push_str("    let __fol_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {\n");
+        out.push_str(
+            "    let __fol_outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {\n",
+        );
     }
     out.push_str(&format!(
         "        {internal_path}({})\n",
@@ -713,14 +865,15 @@ pub(super) fn render_wrapper_with_policy(
     ));
     if freestanding {
         out.push_str("    );\n");
-    } else if mutable_handles.is_empty() {
-        out.push_str("    });\n");
     } else {
-        out.push_str("    }));\n    if __fol_outcome.is_err() {\n");
-        for name in mutable_handles {
-            out.push_str(&format!("        __fol_loan_{name}.poison();\n"));
+        out.push_str("    }));\n");
+        if !mutable_handles.is_empty() {
+            out.push_str("    if __fol_outcome.is_err() {\n");
+            for name in mutable_handles {
+                out.push_str(&format!("        __fol_loan_{name}.poison();\n"));
+            }
+            out.push_str("    }\n");
         }
-        out.push_str("    }\n");
     }
     out.push_str("    match __fol_outcome {\n");
 

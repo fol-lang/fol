@@ -85,6 +85,194 @@ fn a_scalar_export_renders_a_wrapper() {
     // The public symbol carries no internal ID; the private call does.
     assert!(rendered.contains("packages::api::fn__double__r7"));
     assert!(!rendered.contains("fn fol_demo_double__r7"));
+    assert!(rendered.contains("out_result.is_null() || !out_result.is_aligned()"));
+}
+
+#[test]
+fn hosted_wrapper_checks_alignment_and_uses_assert_unwind_safe_for_callbacks() {
+    let mut table = AbiTypeTable::new();
+    let bool_id = table.intern(AbiType::Scalar(AbiScalar::Bool));
+    let char_id = table.intern(AbiType::Scalar(AbiScalar::Char));
+    let cb_id = table.intern(AbiType::Callback {
+        parameters: vec![bool_id],
+        result: char_id,
+        context: CallbackContextSlot::First,
+        keeper_record: None,
+    });
+    let err_id = table.intern(AbiType::Scalar(AbiScalar::Int(fol_types::IntWidth::I32)));
+    let routine = ForeignRoutine {
+        handle: None,
+        fol_path: "api::apply".to_string(),
+        symbol: "fol_demo_apply".to_string(),
+        facing: AbiFacing::Export,
+        convention: AbiCallingConvention::C,
+        parameters: vec![AbiParameter {
+            name: "cb".to_string(),
+            type_id: cb_id,
+            direction: AbiDirection::In,
+        }],
+        result: char_id,
+        error: AbiErrorContract::Recoverable { error_type: err_id },
+        selection: ExportSelection {
+            package_visible: true,
+            abi_selected: true,
+        },
+        effects: AbiEffects::default(),
+        origin: AbiSourceOrigin::default(),
+    };
+
+    let rendered = wrapper::render_wrapper(&table, &routine, "internal", &no_records());
+    assert!(rendered.contains("out_result.is_null() || !out_result.is_aligned()"));
+    assert!(rendered.contains("out_error.is_null() || !out_error.is_aligned()"));
+    assert!(rendered.contains("std::panic::AssertUnwindSafe"));
+    assert!(rendered.contains("move |__fol_a0: bool| -> char"));
+    assert!(rendered.contains("if __fol_a0 { 1u8 } else { 0u8 }"));
+    assert!(rendered.contains("char::from_u32(__fol_raw_ret)"));
+}
+
+#[test]
+fn multi_handle_consumes_validates_atomically_before_taking() {
+    let mut table = AbiTypeTable::new();
+    let handle_id = table.intern(AbiType::OpaqueHandle {
+        name: "Session".to_string(),
+    });
+    let void_id = table.intern(AbiType::Void);
+    let routine = ForeignRoutine {
+        handle: Some(HandleUse {
+            domain: "Session".to_string(),
+            role: HandleRole::Consumes,
+        }),
+        fol_path: "api::merge_destroy".to_string(),
+        symbol: "fol_demo_merge_destroy".to_string(),
+        facing: AbiFacing::Export,
+        convention: AbiCallingConvention::C,
+        parameters: vec![
+            AbiParameter {
+                name: "first".to_string(),
+                type_id: handle_id,
+                direction: AbiDirection::In,
+            },
+            AbiParameter {
+                name: "second".to_string(),
+                type_id: handle_id,
+                direction: AbiDirection::In,
+            },
+        ],
+        result: void_id,
+        error: AbiErrorContract::Infallible,
+        selection: ExportSelection {
+            package_visible: true,
+            abi_selected: true,
+        },
+        effects: AbiEffects::default(),
+        origin: AbiSourceOrigin::default(),
+    };
+    let mut records = std::collections::BTreeMap::new();
+    records.insert("Session".to_string(), "crate::Session".to_string());
+
+    let rendered = wrapper::render_wrapper(&table, &routine, "internal", &records);
+    let dup_pos = rendered
+        .find("if first == second")
+        .expect("duplicate handle check");
+    let lend_first = rendered
+        .find("FOL_HANDLES_Session.lend_mut(first)")
+        .expect("atomic pre-validation of first handle");
+    let lend_second = rendered
+        .find("FOL_HANDLES_Session.lend_mut(second)")
+        .expect("atomic pre-validation of second handle");
+    let take_first = rendered
+        .find("FOL_HANDLES_Session.take_with_health(first)")
+        .expect("take first handle");
+    assert!(dup_pos < lend_first);
+    assert!(lend_first < lend_second);
+    assert!(lend_second < take_first);
+}
+
+#[test]
+fn arch_entry_tag_and_cpp_keyword_fields_render_valid_rust_and_c() {
+    let mut table = AbiTypeTable::new();
+    let i32_id = table.intern(AbiType::Scalar(AbiScalar::Int(fol_types::IntWidth::I32)));
+    let entry_id = table.intern(AbiType::Entry {
+        name: "Kind".to_string(),
+        tag: fol_types::IntWidth::Arch,
+        variants: vec![
+            AbiVariant {
+                name: "default".to_string(),
+                discriminant: 0,
+                payload: Some(i32_id),
+            },
+            AbiVariant {
+                name: "class".to_string(),
+                discriminant: 1,
+                payload: None,
+            },
+        ],
+    });
+    let record_id = table.intern(AbiType::Record {
+        name: "Item".to_string(),
+        fields: vec![
+            AbiField {
+                name: "class".to_string(),
+                type_id: i32_id,
+            },
+            AbiField {
+                name: "default".to_string(),
+                type_id: i32_id,
+            },
+        ],
+        align: None,
+    });
+    let _ = (entry_id, record_id);
+
+    let rust_structs = wrapper::render_record_structs(&table);
+    assert!(rust_structs.contains("pub tag: isize,"));
+    assert!(!rust_structs.contains("pub tag: arch,"));
+
+    let hdr = header::render_header(&surface(Vec::new(), table));
+    assert!(hdr.contains("sizeof(((fol_kind_t *)0)->tag) == 8"));
+    assert!(hdr.contains("int32_t default_;"));
+    assert!(hdr.contains("int32_t class_;"));
+    assert!(hdr.contains("offsetof(fol_item_t, class_)"));
+    assert!(hdr.contains("offsetof(fol_item_t, default_)"));
+}
+
+#[test]
+fn nested_namespace_abi_export_uses_full_module_path() {
+    let fixture = fol_testkit::TempFixture::new("fol_backend_nested_abi_export");
+    let app_root = fixture.path().join("app");
+    std::fs::create_dir_all(app_root.join("fmt/math")).expect("nested dir");
+    std::fs::write(
+        app_root.join("main.fol"),
+        "fun[] main(): int = {\n    return fmt::math::answer();\n};\n",
+    )
+    .expect("main");
+    std::fs::write(
+        app_root.join("fmt/root.fol"),
+        "fun[] answer(): int = {\n    return 1;\n};\n",
+    )
+    .expect("fmt root");
+    std::fs::write(
+        app_root.join("fmt/math/lib.fol"),
+        "fun[] answer(): int = {\n    return 9;\n};\n",
+    )
+    .expect("fmt math");
+
+    let lowered = crate::testing::lowered_workspace_from_entry_path(&app_root);
+    let session = crate::BackendSession::new(lowered);
+    let export = fol_lower::abi::AbiExportRequest {
+        routine: "fmt::math::answer".to_string(),
+        symbol: "fol_fmt_math_answer".to_string(),
+        handle: None,
+    };
+    let resolved = super::surface::resolve_surface(&session, "nested", 1, 0, &[export], target())
+        .expect("nested namespace export resolves");
+    let wrappers =
+        super::surface::emit_wrapper_module(&session, &resolved).expect("wrapper module");
+    assert!(
+        wrappers.contents.contains("::fmt::math::r__"),
+        "expected full nested module path in:\n{}",
+        wrappers.contents
+    );
 }
 
 /// A null required out pointer is refused before any work runs.
