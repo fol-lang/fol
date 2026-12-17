@@ -25,7 +25,7 @@ routing, structured diagnostics and explanations, formatter/tool commands, LSP
 diagnostics/navigation/completion/tokens, Tree-sitter grammar/queries/corpus,
 tests, docs, and the book. The exact cross-layer mapping lives in
 [Compiler Integration](../050_tooling/350_compiler_integration.md#end-to-end-feature-completeness)
-and the repository-level `docs/editor-sync.md` matrix.
+and the [Editor Sync Contract](../050_tooling/700_editor_sync.md) matrix.
 
 ## Shipped example inventory
 

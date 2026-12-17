@@ -11,6 +11,6 @@ It covers:
 At a high level:
 - files in the same package contribute to the same package surface
 - namespaces are expressed through folder structure and `::` access
-- imported sources use the public source kinds `loc` and `pkg`
+- imported sources use the public source kinds `loc`, `pkg` and `asm`
 - bundled std is reached through a declared internal dependency and a `pkg`
-  import, not through a third public source kind
+  import, not through a separate `std` source kind

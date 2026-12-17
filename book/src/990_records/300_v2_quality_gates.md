@@ -49,9 +49,9 @@ Every shipped `V2` slice must land with:
 
 The current canonical roots for the shipped `V2` contract gate are:
 
-- `docs/v2-full-contract.md`
-- `docs/v2-generics-m1.md`
-- `docs/v2-standards-m2.md`
+- [V2 Full Contract](./100_v2_full_contract.md)
+- [V2 Generics Milestone 1](./400_v2_generics_m1.md)
+- [V2 Standards Milestone 2](./500_v2_standards_m2.md)
 - `book/src/500_items/500_generics.md`
 - `book/src/500_items/400_standards.md`
 - `examples`

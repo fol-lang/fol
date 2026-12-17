@@ -1867,11 +1867,11 @@
                 },
                 {
                   "type": "STRING",
-                  "value": "mod"
+                  "value": "asm"
                 },
                 {
                   "type": "STRING",
-                  "value": "asm"
+                  "value": "mod"
                 }
               ]
             },
@@ -1909,11 +1909,11 @@
                 },
                 {
                   "type": "STRING",
-                  "value": "mod"
+                  "value": "asm"
                 },
                 {
                   "type": "STRING",
-                  "value": "asm"
+                  "value": "mod"
                 }
               ]
             },

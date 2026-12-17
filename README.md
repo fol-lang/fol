@@ -28,7 +28,7 @@ always type `fol`; it forwards `code`/`work`/`pack`/`tool` commands to the
 right engine and handles `fol self …` itself.
 
 ```console
-$ VERSION=0.6.0   # newest tag at https://github.com/fol-lang/fol/releases
+$ VERSION=0.6.1   # newest tag at https://github.com/fol-lang/fol/releases
 $ curl -fL -o ~/.local/bin/fol \
     "https://github.com/fol-lang/fol/releases/download/v$VERSION/fol-v$VERSION-x86_64-linux"
 $ chmod +x ~/.local/bin/fol
@@ -267,5 +267,5 @@ does not make a foreign target locally executable.
 
 Use the smallest mode that matches the artifact contract. The full matrix,
 the effective-tier derivation, and examples are in
-[docs/runtime-models.md](docs/runtime-models.md) and
-[docs/bundled-std.md](docs/bundled-std.md).
+[Runtime Models](book/src/055_build/800_runtime_models.md) and
+[Bundled Std](book/src/625_library/600_bundled_std.md).

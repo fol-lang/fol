@@ -100,7 +100,6 @@
 (spawn_expr "spn" @keyword)
 (spawn_expr "det" @keyword)
 __FOL_SOURCE_KIND_LINES__
-(use_decl source_kind: (source_kind "asm" @keyword.import))
 (use_decl ":" @punctuation.delimiter)
 (use_decl "=" @operator)
 (use_decl "{" @punctuation.bracket "}" @punctuation.bracket)

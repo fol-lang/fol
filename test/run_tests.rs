@@ -568,7 +568,7 @@ mod integration_tests {
         #[test]
         fn source_kind_names_are_canonical() {
             let kinds = fol_parser::SOURCE_KIND_NAMES;
-            assert_eq!(kinds, &["loc", "pkg"]);
+            assert_eq!(kinds, &["loc", "pkg", "asm"]);
         }
 
         #[test]

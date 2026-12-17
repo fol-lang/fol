@@ -1,5 +1,26 @@
 # Changelog
 
+## [0.6.1] - 2026-12-17
+
+### <!-- 1 -->🐛 Bug Fixes
+
+- Register asm as an import source kind
+
+### <!-- 3 -->📚 Documentation
+
+- Bump install snippet to 0.6.1
+- Merge docs notes into the book
+
+### <!-- 6 -->🧪 Testing
+
+- Isolate bundled std check from source
+- Make staged example dirs unique
+- Derive symbols query size
+
+### <!-- 7 -->⚙️ Miscellaneous Tasks
+
+- Stop tracking plan
+
 ## [0.6.0] - 2026-12-17
 
 ### <!-- 0 -->⛰️  Features

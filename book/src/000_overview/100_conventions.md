@@ -62,7 +62,8 @@ The book uses the following terms consistently:
 - type definition:
   a declaration form that creates a new named type
 - source kind:
-  an import/source locator family; the current public kinds are `loc` and `pkg`
+  an import/source locator family; the current public kinds are `loc`, `pkg`
+  and `asm`
 
 ## Runtime Capability Convention
 

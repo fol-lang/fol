@@ -3888,7 +3888,17 @@ fn test_bundled_std_alias_example_builds_with_materialized_alias_root() {
 #[test]
 fn test_bundled_std_package_root_checks_under_its_internal_hosted_tier() {
     let root = repo_root().join("lang/library/std");
-    let build = run_fol_in_dir(&root, &["code", "check"]);
+    let build_root = crate::fixture::TempFixture::new("bundled_std_check_build");
+    let build = Command::new(env!("CARGO_BIN_EXE_folc"))
+        .args(["code", "check"])
+        .current_dir(&root)
+        .env("FOL_BUILD_ROOT", build_root.path())
+        .output()
+        .expect("Should run fol CLI in the bundled std root");
+    assert!(
+        !root.join(".fol").exists(),
+        "checking the bundled std in place should not write into its source tree"
+    );
     assert!(
         build.status.success(),
         "bundled std package root should build: stdout=\n{}\nstderr=\n{}",
@@ -5782,8 +5792,9 @@ fn test_work_info_surfaces_model_distribution_for_mixed_model_example() {
 
 #[test]
 fn test_docs_reference_real_example_packages() {
-    let runtime_docs = std::fs::read_to_string(repo_root().join("docs/runtime-models.md"))
-        .expect("runtime model docs should exist");
+    let runtime_docs =
+        std::fs::read_to_string(repo_root().join("book/src/055_build/800_runtime_models.md"))
+            .expect("runtime model docs should exist");
     let build_docs = std::fs::read_to_string(repo_root().join("book/src/055_build/_index.md"))
         .expect("build docs index should exist");
     let runtime_examples = [
@@ -5927,10 +5938,12 @@ fn test_book_documents_the_toolchain_manager_up_front() {
 
 #[test]
 fn test_v2_current_subset_inventory_stays_honest() {
-    let generics_note = std::fs::read_to_string(repo_root().join("docs/v2-generics-m1.md"))
-        .expect("generic milestone note should load");
-    let standards_note = std::fs::read_to_string(repo_root().join("docs/v2-standards-m2.md"))
-        .expect("standards milestone note should load");
+    let generics_note =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/400_v2_generics_m1.md"))
+            .expect("generic milestone note should load");
+    let standards_note =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/500_v2_standards_m2.md"))
+            .expect("standards milestone note should load");
 
     assert!(generics_note.contains("examples/generic_routine_m1"));
     assert!(generics_note.contains("examples/generic_routine_pair_m1"));
@@ -5964,8 +5977,9 @@ fn test_v2_current_subset_inventory_stays_honest() {
 
 #[test]
 fn test_v2_full_contract_note_exists_and_freezes_the_target_scope() {
-    let contract = std::fs::read_to_string(repo_root().join("docs/v2-full-contract.md"))
-        .expect("full V2 contract note should load");
+    let contract =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/100_v2_full_contract.md"))
+            .expect("full V2 contract note should load");
 
     assert!(contract.contains("executable generic routines"));
     assert!(contract.contains("generic types"));
@@ -5978,8 +5992,10 @@ fn test_v2_full_contract_note_exists_and_freezes_the_target_scope() {
 
 #[test]
 fn test_v2_runtime_strategy_note_freezes_monomorphization() {
-    let strategy = std::fs::read_to_string(repo_root().join("docs/v2-runtime-strategy.md"))
-        .expect("V2 runtime strategy note should load");
+    let strategy = std::fs::read_to_string(
+        repo_root().join("book/src/990_records/200_v2_runtime_strategy.md"),
+    )
+    .expect("V2 runtime strategy note should load");
 
     assert!(strategy.contains("monomorphization for executable generic routines"));
     assert!(strategy.contains("monomorphization for generic type instantiations"));
@@ -5992,8 +6008,10 @@ fn test_runtime_crate_docs_align_with_the_v2_monomorphization_boundary() {
     let runtime_docs =
         std::fs::read_to_string(repo_root().join("lang/execution/fol-runtime/src/lib.rs"))
             .expect("runtime crate docs should load");
-    let strategy = std::fs::read_to_string(repo_root().join("docs/v2-runtime-strategy.md"))
-        .expect("V2 runtime strategy note should load");
+    let strategy = std::fs::read_to_string(
+        repo_root().join("book/src/990_records/200_v2_runtime_strategy.md"),
+    )
+    .expect("V2 runtime strategy note should load");
 
     assert!(runtime_docs.contains("a runtime-owned generic reification model"));
     assert!(runtime_docs.contains("object-style standards/dispatch machinery"));
@@ -6007,8 +6025,9 @@ fn test_runtime_crate_docs_align_with_the_v2_monomorphization_boundary() {
 
 #[test]
 fn test_v2_standards_docs_keep_execution_semantics_procedural() {
-    let standards_note = std::fs::read_to_string(repo_root().join("docs/v2-standards-m2.md"))
-        .expect("standards milestone note should load");
+    let standards_note =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/500_v2_standards_m2.md"))
+            .expect("standards milestone note should load");
     let standards_book =
         std::fs::read_to_string(repo_root().join("book/src/500_items/400_standards.md"))
             .expect("standards book chapter should load");
@@ -6022,8 +6041,10 @@ fn test_v2_standards_docs_keep_execution_semantics_procedural() {
 
 #[test]
 fn test_v2_standards_execution_stays_free_of_runtime_dispatch_artifacts() {
-    let strategy = std::fs::read_to_string(repo_root().join("docs/v2-runtime-strategy.md"))
-        .expect("V2 runtime strategy note should load");
+    let strategy = std::fs::read_to_string(
+        repo_root().join("book/src/990_records/200_v2_runtime_strategy.md"),
+    )
+    .expect("V2 runtime strategy note should load");
 
     for example in [
         "examples/standards_protocol_m2",
@@ -6056,8 +6077,9 @@ fn test_v2_standards_execution_stays_free_of_runtime_dispatch_artifacts() {
 
 #[test]
 fn test_editor_docs_track_the_current_shipped_v2_subset() {
-    let editor_sync = std::fs::read_to_string(repo_root().join("docs/editor-sync.md"))
-        .expect("editor sync note should load");
+    let editor_sync =
+        std::fs::read_to_string(repo_root().join("book/src/050_tooling/700_editor_sync.md"))
+            .expect("editor sync note should load");
     let lsp_book = std::fs::read_to_string(repo_root().join("book/src/050_tooling/500_lsp.md"))
         .expect("LSP book chapter should load");
 
@@ -6085,8 +6107,9 @@ fn test_editor_docs_track_the_current_shipped_v2_subset() {
 
 #[test]
 fn test_v2_generic_type_contract_is_frozen_in_docs_and_book() {
-    let contract = std::fs::read_to_string(repo_root().join("docs/v2-full-contract.md"))
-        .expect("full V2 contract note should load");
+    let contract =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/100_v2_full_contract.md"))
+            .expect("full V2 contract note should load");
     let generics_book =
         std::fs::read_to_string(repo_root().join("book/src/500_items/500_generics.md"))
             .expect("generics book chapter should load");
@@ -6102,8 +6125,9 @@ fn test_v2_generic_type_contract_is_frozen_in_docs_and_book() {
 
 #[test]
 fn test_v2_constraint_surface_is_frozen_as_standards_only() {
-    let contract = std::fs::read_to_string(repo_root().join("docs/v2-full-contract.md"))
-        .expect("full V2 contract note should load");
+    let contract =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/100_v2_full_contract.md"))
+            .expect("full V2 contract note should load");
     let generics_book =
         std::fs::read_to_string(repo_root().join("book/src/500_items/500_generics.md"))
             .expect("generics book chapter should load");
@@ -6131,8 +6155,9 @@ fn test_standards_book_keeps_standards_as_constraints_in_current_v2_contract() {
 
 #[test]
 fn test_v2_contract_ships_blueprint_standards() {
-    let contract = std::fs::read_to_string(repo_root().join("docs/v2-full-contract.md"))
-        .expect("full V2 contract note should load");
+    let contract =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/100_v2_full_contract.md"))
+            .expect("full V2 contract note should load");
     let standards_book =
         std::fs::read_to_string(repo_root().join("book/src/500_items/400_standards.md"))
             .expect("standards book chapter should load");
@@ -6144,8 +6169,9 @@ fn test_v2_contract_ships_blueprint_standards() {
 
 #[test]
 fn test_v2_contract_ships_extended_standards() {
-    let contract = std::fs::read_to_string(repo_root().join("docs/v2-full-contract.md"))
-        .expect("full V2 contract note should load");
+    let contract =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/100_v2_full_contract.md"))
+            .expect("full V2 contract note should load");
     let standards_book =
         std::fs::read_to_string(repo_root().join("book/src/500_items/400_standards.md"))
             .expect("standards book chapter should load");
@@ -6204,8 +6230,9 @@ fn test_tree_sitter_suite_tracks_all_shipped_v2_example_roots() {
 
 #[test]
 fn test_v2_contract_keeps_broader_dispatch_out_of_scope() {
-    let contract = std::fs::read_to_string(repo_root().join("docs/v2-full-contract.md"))
-        .expect("full V2 contract note should load");
+    let contract =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/100_v2_full_contract.md"))
+            .expect("full V2 contract note should load");
     let standards_book =
         std::fs::read_to_string(repo_root().join("book/src/500_items/400_standards.md"))
             .expect("standards book chapter should load");
@@ -6219,34 +6246,39 @@ fn test_v2_contract_keeps_broader_dispatch_out_of_scope() {
 
 #[test]
 fn test_v2_milestone_notes_scope_themselves_against_the_full_contract() {
-    let generics_note = std::fs::read_to_string(repo_root().join("docs/v2-generics-m1.md"))
-        .expect("generic milestone note should load");
-    let standards_note = std::fs::read_to_string(repo_root().join("docs/v2-standards-m2.md"))
-        .expect("standards milestone note should load");
+    let generics_note =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/400_v2_generics_m1.md"))
+            .expect("generic milestone note should load");
+    let standards_note =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/500_v2_standards_m2.md"))
+            .expect("standards milestone note should load");
 
     // These notes record shipped surface; they must not narrate history.
     for note in [&generics_note, &standards_note] {
         assert!(note.contains("Scope:"));
         assert!(note.contains("the examples that pin it"));
-        assert!(note.contains("docs/v2-full-contract.md"));
+        assert!(note.contains("(./100_v2_full_contract.md)"));
         assert!(!note.contains("Historical transition note"));
     }
 }
 
 #[test]
 fn test_v2_surface_freeze_is_now_explicit_across_plan_docs_and_book() {
-    let contract = std::fs::read_to_string(repo_root().join("docs/v2-full-contract.md"))
-        .expect("full V2 contract note should load");
+    let contract =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/100_v2_full_contract.md"))
+            .expect("full V2 contract note should load");
     let generics_book =
         std::fs::read_to_string(repo_root().join("book/src/500_items/500_generics.md"))
             .expect("generics book chapter should load");
     let standards_book =
         std::fs::read_to_string(repo_root().join("book/src/500_items/400_standards.md"))
             .expect("standards book chapter should load");
-    let generics_note = std::fs::read_to_string(repo_root().join("docs/v2-generics-m1.md"))
-        .expect("generic milestone note should load");
-    let standards_note = std::fs::read_to_string(repo_root().join("docs/v2-standards-m2.md"))
-        .expect("standards milestone note should load");
+    let generics_note =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/400_v2_generics_m1.md"))
+            .expect("generic milestone note should load");
+    let standards_note =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/500_v2_standards_m2.md"))
+            .expect("standards milestone note should load");
 
     assert!(contract.contains("Current full `V2` target:"));
     assert!(contract.contains("Still out of scope for this `V2` target:"));
@@ -6272,8 +6304,9 @@ fn test_v2_m1_example_matrix_stays_honest() {
     .into_iter()
     .map(|path| path.to_string())
     .collect::<std::collections::BTreeSet<_>>();
-    let docs = std::fs::read_to_string(repo_root().join("docs/v2-generics-m1.md"))
-        .expect("generic milestone note should load");
+    let docs =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/400_v2_generics_m1.md"))
+            .expect("generic milestone note should load");
 
     for example in &actual_examples {
         assert!(
@@ -6302,8 +6335,9 @@ fn test_v2_m2_example_matrix_stays_honest() {
     .into_iter()
     .map(|path| path.to_string())
     .collect::<std::collections::BTreeSet<_>>();
-    let docs = std::fs::read_to_string(repo_root().join("docs/v2-standards-m2.md"))
-        .expect("standards milestone note should load");
+    let docs =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/500_v2_standards_m2.md"))
+            .expect("standards milestone note should load");
 
     for example in &actual_examples {
         assert!(
@@ -6392,10 +6426,12 @@ fn test_v2_example_inventory_by_naming_convention_stays_visible() {
 
 #[test]
 fn test_v2_docs_and_book_track_the_current_example_matrix() {
-    let generics_note = std::fs::read_to_string(repo_root().join("docs/v2-generics-m1.md"))
-        .expect("generic milestone note should load");
-    let standards_note = std::fs::read_to_string(repo_root().join("docs/v2-standards-m2.md"))
-        .expect("standards milestone note should load");
+    let generics_note =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/400_v2_generics_m1.md"))
+            .expect("generic milestone note should load");
+    let standards_note =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/500_v2_standards_m2.md"))
+            .expect("standards milestone note should load");
     let generics_book =
         std::fs::read_to_string(repo_root().join("book/src/500_items/500_generics.md"))
             .expect("generics book chapter should load");
@@ -6445,8 +6481,9 @@ fn test_v2_docs_and_book_track_the_current_example_matrix() {
 
 #[test]
 fn test_v2_generics_docs_retag_generic_type_example_honestly() {
-    let generics_note = std::fs::read_to_string(repo_root().join("docs/v2-generics-m1.md"))
-        .expect("generic milestone note should load");
+    let generics_note =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/400_v2_generics_m1.md"))
+            .expect("generic milestone note should load");
     let generics_book =
         std::fs::read_to_string(repo_root().join("book/src/500_items/500_generics.md"))
             .expect("generics book chapter should load");
@@ -6462,8 +6499,9 @@ fn test_v2_generics_docs_retag_generic_type_example_honestly() {
 
 #[test]
 fn test_bundled_std_docs_pin_the_normal_v2_example_execution_path() {
-    let bundled_std = std::fs::read_to_string(repo_root().join("docs/bundled-std.md"))
-        .expect("bundled std docs should load");
+    let bundled_std =
+        std::fs::read_to_string(repo_root().join("book/src/625_library/600_bundled_std.md"))
+            .expect("bundled std docs should load");
 
     for example in [
         "examples/generic_type_exec_m1m2",
@@ -6486,13 +6524,15 @@ fn test_bundled_std_docs_pin_the_normal_v2_example_execution_path() {
 
 #[test]
 fn test_v2_docs_pin_remaining_narrow_boundaries_explicitly() {
-    let generics_note = std::fs::read_to_string(repo_root().join("docs/v2-generics-m1.md"))
-        .expect("generic milestone note should load");
+    let generics_note =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/400_v2_generics_m1.md"))
+            .expect("generic milestone note should load");
     let generics_book =
         std::fs::read_to_string(repo_root().join("book/src/500_items/500_generics.md"))
             .expect("generics book chapter should load");
-    let standards_note = std::fs::read_to_string(repo_root().join("docs/v2-standards-m2.md"))
-        .expect("standards milestone note should load");
+    let standards_note =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/500_v2_standards_m2.md"))
+            .expect("standards milestone note should load");
     let standards_book =
         std::fs::read_to_string(repo_root().join("book/src/500_items/400_standards.md"))
             .expect("standards book chapter should load");
@@ -6546,8 +6586,9 @@ fn test_tooling_docs_keep_workspace_symbols_root_scoped() {
 
 #[test]
 fn test_v2_quality_gate_compiler_pipeline_is_tracked_in_repo_contract() {
-    let gates = std::fs::read_to_string(repo_root().join("docs/v2-quality-gates.md"))
-        .expect("V2 quality gates note should load");
+    let gates =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/300_v2_quality_gates.md"))
+            .expect("V2 quality gates note should load");
 
     for required in [
         "## Compiler Pipeline Gate",
@@ -6589,8 +6630,9 @@ fn test_v2_quality_gate_compiler_pipeline_is_tracked_in_repo_contract() {
 
 #[test]
 fn test_v2_quality_gate_tooling_is_tracked_in_repo_contract() {
-    let gates = std::fs::read_to_string(repo_root().join("docs/v2-quality-gates.md"))
-        .expect("V2 quality gates note should load");
+    let gates =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/300_v2_quality_gates.md"))
+            .expect("V2 quality gates note should load");
     let lsp_tests = std::fs::read_to_string(
         repo_root().join("lang/tooling/fol-editor/src/lsp/tests/example_models.rs"),
     )
@@ -6653,8 +6695,9 @@ fn test_v2_quality_gate_tooling_is_tracked_in_repo_contract() {
 
 #[test]
 fn test_v2_quality_gate_contract_is_tracked_in_repo_contract() {
-    let gates = std::fs::read_to_string(repo_root().join("docs/v2-quality-gates.md"))
-        .expect("V2 quality gates note should load");
+    let gates =
+        std::fs::read_to_string(repo_root().join("book/src/990_records/300_v2_quality_gates.md"))
+            .expect("V2 quality gates note should load");
 
     for required in [
         "## Contract Gate",
@@ -6662,9 +6705,9 @@ fn test_v2_quality_gate_contract_is_tracked_in_repo_contract() {
         "docs notes updated or deleted",
         "the example matrix updated",
         "negative examples updated when the semantic boundary changes",
-        "docs/v2-full-contract.md",
-        "docs/v2-generics-m1.md",
-        "docs/v2-standards-m2.md",
+        "(./100_v2_full_contract.md)",
+        "(./400_v2_generics_m1.md)",
+        "(./500_v2_standards_m2.md)",
         "book/src/500_items/500_generics.md",
         "book/src/500_items/400_standards.md",
         "examples",
@@ -6677,9 +6720,9 @@ fn test_v2_quality_gate_contract_is_tracked_in_repo_contract() {
     }
 
     for path in [
-        "docs/v2-full-contract.md",
-        "docs/v2-generics-m1.md",
-        "docs/v2-standards-m2.md",
+        "book/src/990_records/100_v2_full_contract.md",
+        "book/src/990_records/400_v2_generics_m1.md",
+        "book/src/990_records/500_v2_standards_m2.md",
         "book/src/500_items/500_generics.md",
         "book/src/500_items/400_standards.md",
         "examples",
@@ -6694,8 +6737,9 @@ fn test_v2_quality_gate_contract_is_tracked_in_repo_contract() {
 
 #[test]
 fn test_bundled_std_docs_and_readme_keep_the_shipped_surface_honest() {
-    let bundled_std_docs = std::fs::read_to_string(repo_root().join("docs/bundled-std.md"))
-        .expect("bundled std docs should exist");
+    let bundled_std_docs =
+        std::fs::read_to_string(repo_root().join("book/src/625_library/600_bundled_std.md"))
+            .expect("bundled std docs should exist");
     let bundled_std_readme =
         std::fs::read_to_string(repo_root().join("lang/library/std/README.md"))
             .expect("bundled std readme should exist");
@@ -6786,7 +6830,6 @@ fn test_bundled_std_docs_and_readme_keep_the_shipped_surface_honest() {
 #[test]
 fn test_active_repo_surface_keeps_runtime_memo_name_and_no_stale_alloc_refs() {
     let tracked_roots = [
-        "docs",
         "book",
         "examples",
         "lang/library/std",
@@ -6822,8 +6865,9 @@ fn test_active_repo_surface_keeps_runtime_memo_name_and_no_stale_alloc_refs() {
         );
     }
 
-    let runtime_models = std::fs::read_to_string(repo_root().join("docs/runtime-models.md"))
-        .expect("runtime-model docs should exist");
+    let runtime_models =
+        std::fs::read_to_string(repo_root().join("book/src/055_build/800_runtime_models.md"))
+            .expect("runtime-model docs should exist");
     assert!(
         runtime_models.contains("fol_runtime::memo"),
         "runtime-model docs should name the internal memo seam"

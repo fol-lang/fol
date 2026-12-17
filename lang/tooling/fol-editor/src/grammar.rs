@@ -1,10 +1,10 @@
 //! Tree-sitter grammar specification and JSON generator for FOL.
 
-pub const SOURCE_KIND_NAMES: &[&str] = &["loc", "pkg"];
+pub const SOURCE_KIND_NAMES: &[&str] = &["loc", "pkg", "asm"];
 pub const CONTAINER_TYPE_NAMES: &[&str] = &["arr", "vec", "seq", "set", "map", "rel"];
 pub const SHELL_TYPE_NAMES: &[&str] = &["opt", "err"];
 
-const EXTRA_SOURCE_KINDS: &[&str] = &["mod", "asm"];
+const EXTRA_SOURCE_KINDS: &[&str] = &["mod"];
 const EXTRA_CONTAINER_TYPES: &[&str] = &["mat"];
 const SCHEMA_URL: &str =
     "https://tree-sitter.github.io/tree-sitter/assets/schemas/grammar.schema.json";
