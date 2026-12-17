@@ -1,0 +1,438 @@
+<!DOCTYPE HTML>
+<html lang="en" class="navy sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Tasks, Channels, and Mutexes - FOL Language Specification</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon-de23e50b.svg">
+        <link rel="shortcut icon" href="../favicon-8114d1fc.png">
+        <link rel="stylesheet" href="../css/variables-8adf115d.css">
+        <link rel="stylesheet" href="../css/general-0392ca55.css">
+        <link rel="stylesheet" href="../css/chrome-fc474251.css">
+        <link rel="stylesheet" href="../css/print-9e4910d8.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../fonts/fonts-9644e21d.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="../highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="../tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="../ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../";
+            const default_light_theme = "navy";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "../searchindex-e5386dbf.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../toc-5fe6d3e4.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('navy')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">FOL Language Specification</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <span class=fa-svg id="print-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M128 0C92.7 0 64 28.7 64 64v96h64V64H354.7L384 93.3V160h64V93.3c0-17-6.7-33.3-18.7-45.3L400 18.7C388 6.7 371.7 0 354.7 0H128zM384 352v32 64H128V384 368 352H384zm64 32h32c17.7 0 32-14.3 32-32V256c0-35.3-28.7-64-64-64H64c-35.3 0-64 28.7-64 64v96c0 17.7 14.3 32 32 32H64v64c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V384zm-16-88c-13.3 0-24-10.7-24-24s10.7-24 24-24s24 10.7 24 24s-10.7 24-24 24z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="tasks-channels-and-mutexes"><a class="header" href="#tasks-channels-and-mutexes">Tasks, Channels, and Mutexes</a></h1>
+<p>The processor surface is a <code>V3</code> systems feature. Every processor construct is
+<code>std</code>-only: a package must declare the bundled internal <code>standard</code> dependency.
+Choosing <code>core</code> or <code>memo</code> alone does not provide threads or hosted services.
+The artifact itself uses <code>fol_model = "memo"</code>; there is no <code>std</code> model.
+This dependency gates processor APIs, not process execution: std-free <code>core</code>
+and <code>memo</code> artifacts may still run on a compatible host.</p>
+<h2 id="spawn"><a class="header" href="#spawn">Spawn</a></h2>
+<p><code>[&gt;]call()</code> starts one operating-system thread and lets the current routine
+continue. FOL has no worker pool, scheduler settings, Rust async runtime, or
+Tokio dependency. Every spawned task is registered with the process and the
+program joins all outstanding tasks before its entry point exits.</p>
+<pre><code class="language-fol">use std: pkg = {"std"};
+
+pro[] worker(): int = {
+    return std::io::echo_int(17);
+};
+
+pro[] main(): int = {
+    [&gt;]worker();
+    return 0;
+};
+</code></pre>
+<p>A bare spawn is always fire-and-forget: <code>[&gt;]call()</code> creates no eventual and
+cannot be awaited. It must therefore call an infallible routine. To run a
+recoverable routine asynchronously, omit <code>[&gt;]</code>, write <code>call() | async</code>, then
+consume the eventual with <code>| await</code> and handle the result with <code>check(...)</code> or
+<code>||</code>.
+The call form must resolve directly to a named routine declaration. Both an
+unqualified call such as <code>[&gt;]worker()</code> and a qualified call such as
+<code>[&gt;]workers::worker()</code> are supported. Stored routine values, stored anonymous
+routines, and routine parameters remain indirect calls and are not spawn
+targets in <code>V3</code>. The explicit zero-parameter anonymous spawn form carries an
+explicit capture list: channel sender endpoints (<code>c[tx]</code>) and value operations
+(<code>data[mov]</code>, <code>amount[cpy]</code>, <code>record[cln]</code>) thread their captures into the
+task, and <code>state[bor]</code> lends the outer binding to the scoped task: the owner
+stays readable but is frozen — no mutation, no transfer — until the scope
+joins its tasks. Borrowed captures require a clone-safe, thread-safe owner. Receiver-method call
+syntax is not a named spawn-target form; use a free routine name or qualified
+path instead.</p>
+<p>The spawn boundary follows the <code>V3</code> memory rules:</p>
+<ul>
+<li>clone-safe values clone into the task</li>
+<li>thread-safe move-only values, including <code>@</code> ownership and unique pointers,
+move into the task and leave the sender moved-out</li>
+<li>borrowed values cross only as explicit <code>[bor]</code> captures of a scoped task,
+which freeze their owner until the scope joins</li>
+<li><code>ptr[shared, T]</code> values do not cross the boundary because their <code>Rc</code> backing
+is not thread-safe</li>
+<li>unresolved generic parameters do not cross until FOL has a thread-safety and
+lifetime contract for generics; concrete thread-safe instantiations can cross</li>
+<li>omitted defaults are checked as task arguments under the same rules as
+explicit arguments</li>
+</ul>
+<p>Cross-thread shared mutation belongs to <code>mux[T]</code> parameters, not <code>Rc</code>.</p>
+<p>The exact positive and negative spawn examples are maintained in the
+<a href="./_index.html#shipped-example-inventory">canonical shipped processor inventory</a>.</p>
+<h2 id="channels"><a class="header" href="#channels">Channels</a></h2>
+<p>Channels are an implemented processor surface. The contract is an unbounded
+MPSC <code>chn[T]</code> backed by Rust’s <code>std::sync::mpsc</code> — not FOL’s own <code>std::sync</code>,
+which is the atomic-counter module: <code>c[tx]</code> sends without blocking,
+<code>c[rx]</code> performs a blocking pull that yields <code>opt[T]</code> — its present branch owns
+a fresh payload and <code>nil</code> means every sender has closed — and receiver iteration
+runs until all sender handles are dropped. Unwrap the result with <code>c[rx][]</code> or
+bind it and inspect it with <code>when ... on ... *</code>. The old sequence-index spelling
+<code>c[rx][i]</code> is not part of the contract.</p>
+<p>A send <code>value | c[tx]</code> produces a must-handle <code>err[T]</code>: <code>nil</code> means the payload
+was delivered, and the present branch owns the unsent payload when every
+receiver has already closed. Bind it (<code>var sent: err[int] = value | c[tx]</code>),
+inspect it with <code>when ... on ... *</code>, or propagate it; a bare send that discards
+the result — and with it the unsent payload — is rejected.</p>
+<p>A transmitter is a first-class value. <code>c[tx]</code> has type <code>chn[tx, T]</code>, a
+clone-capable sender endpoint that may be bound, passed to another routine, or
+returned. Sending works through any sender value — <code>value | sender</code> — not only a
+direct <code>c[tx]</code> access, so a producer can accept a <code>chn[tx, T]</code> parameter and emit
+into it. The receiver endpoint is also a first-class <code>chn[rx, T]</code> value, but
+unlike the cloneable sender it is unique and move-only: it may be bound, passed,
+or returned, yet never duplicated, so a channel keeps exactly one receiver.</p>
+<p><code>T</code> may be a thread-safe move-only value. Sending consumes that value, and a
+blocking receive, receiver iteration, or selected arm transfers the payload to
+its destination without cloning it; the blocking receive delivers it inside the
+<code>opt[T]</code> shell. Unique pointers are supported this way; values containing
+<code>ptr[shared, T]</code> remain barred from OS-thread boundaries.</p>
+<p>The first <code>c[rx]</code> acquisition relinquishes that channel binding’s local
+transmitter capability. Clone or capture every needed <code>c[tx]</code> handle before
+receiving. Sender handles acquired earlier remain valid and the channel closes
+when the last of those handles is dropped; trying to acquire <code>c[tx]</code> after the
+receiver is active is an ownership error, not a runtime panic. This explicit
+endpoint lifecycle lets pull loops and <code>select</code> observe closure without keeping
+an invisible transmitter alive.</p>
+<p>Channel endpoint acquisition is not allowed inside <code>dfr</code> or <code>edf</code>, including
+endpoint captures on anonymous spawned routines in a deferred body. Acquire all
+sender handles before entering the deferred block, and keep receiver operations
+in ordinary control flow; delayed endpoint acquisition cannot be ordered safely
+against the first receiver acquisition.</p>
+<p>V3 endpoint access is restricted to a direct local, parameter, or capture
+binding owned by the current routine. Projected channel fields, channel
+container elements, and implicit references to an outer routine’s channel are
+not part of the shipped lifecycle model; keep the channel in a direct binding
+before using <code>[tx]</code>, <code>[rx]</code>, iteration, or <code>select</code>. Top-level/global channel
+bindings are also rejected; a channel belongs to the routine that owns its
+receiver.</p>
+<p>Full <code>chn[T]</code> values also cannot be embedded in records, entries, containers,
+or ownership/error/optional wrappers in V3. This keeps the single receiver and
+its endpoint lifecycle attached to one direct routine-local binding. Sender
+handles that were acquired earlier remain independently cloneable.</p>
+<p>Anonymous routines cannot declare <code>chn[T]</code> parameters in V3 because they do not
+participate in named-routine sender/receiver effect refinement. Use a named
+routine, or capture an already-existing sender explicitly with <code>c[tx]</code>.</p>
+<p>Spawned anonymous routines can clone a transmitter explicitly with
+<code>[&gt;]fun()[c[tx]] = { ... }</code>. Receiver endpoints are not cloned: MPSC retains a
+single consuming side.</p>
+<p>The exact positive, ownership-boundary, lifecycle, and tier-failure channel
+examples are maintained in the
+<a href="./_index.html#shipped-example-inventory">canonical shipped processor inventory</a>.</p>
+<h2 id="select"><a class="header" href="#select">Select</a></h2>
+<p>The chosen multiplexing form is a multi-arm statement:</p>
+<pre><code class="language-fol">select {
+    when first as value { consume(value); }
+    when second as value { consume(value); }
+};
+</code></pre>
+<p>The old single-channel <code>select(channel as name) { ... }</code> form is not retained.
+The runtime polls arms in source order with <code>try_recv()</code>. Closed arms are
+skipped and a blocking select completes, continuing after the statement, when
+all arms are closed. An optional <code>*</code> arm runs immediately when no receiver is
+ready. Simultaneously-ready arms therefore have source-order bias in V3; no
+fairness guarantee is promised.</p>
+<p>A blocking select without <code>*</code> must contain at least one channel arm.
+<code>select {}</code> is invalid and is rejected during typecheck rather than being left
+for lowering. A default-only select is non-blocking because its <code>*</code> body runs
+immediately.</p>
+<h2 id="mutex-parameters"><a class="header" href="#mutex-parameters">Mutex parameters</a></h2>
+<p>The mutex is the first-class managed type <code>mux[T]</code>. The direct handle surface
+locks and unlocks through the handle itself:</p>
+<pre><code class="language-fol">pro[] update(value: mux[Counter]): int = {
+    value.lock();
+    value.total = value.total + 1;
+    var result: int = value.total;
+    value.unlock();
+    return result;
+};
+</code></pre>
+<p><code>mux[T]</code> lowers to <code>Arc&lt;Mutex&lt;T&gt;&gt;</code>. A routine acquires the guard with <code>.lock()</code>;
+guarded fields are accessible only while that guard is active. The guard is
+released automatically at the end of the lexical scope that acquired it, or
+early with <code>.unlock()</code> in that same scope. Locking the same parameter twice is
+rejected, as is unlocking without a guard acquired in the current lexical
+scope.</p>
+<p>Mutex field access and <code>.lock()</code>/<code>.unlock()</code> are not allowed inside <code>dfr</code> or
+<code>edf</code> bodies in <code>V3</code>. Guard transitions are tracked for immediate lexical
+execution and are not replayed as delayed effects at scope exit. Forwarding a
+mutex handle from a deferred body to another <code>mux[T]</code> routine is rejected for
+the same reason.</p>
+<p>The guarded <code>T</code> cannot be copied, returned, embedded, or passed to an ordinary
+<code>T</code> parameter as a whole value. Passing the mutex handle directly to another
+<code>mux[T]</code> parameter is allowed, including through spawn; data access still
+requires that receiving routine to acquire its own guard.</p>
+<p>Wrapping an existing owner into a <code>mux[T]</code> parameter transfers it into the
+mutex and consumes the binding: the call site must state <code>[mov]owner</code>, and the
+original binding is unusable afterward. An implicit copy at that boundary
+would silently fork the state between the caller’s binding and the guarded
+value, so it is rejected even for copy-safe types. Fresh values (record
+literals or call results) pass without an operation — there is no surviving
+source to fork.</p>
+<p>For a synchronous call, the caller must unlock a handle before forwarding it
+to another <code>mux[T]</code> parameter; otherwise the callee could block trying to acquire
+the caller’s guard. One call also cannot pass the same handle to two <code>mux[T]</code>
+parameters because those aliases can self-deadlock. Spawn and async calls are
+task boundaries and may receive the cloned handle while the caller still holds
+its guard; the new task waits until the caller releases it.</p>
+<h3 id="guard-values"><a class="header" href="#guard-values">Guard values</a></h3>
+<p>Locking a borrowed handle produces a named, lifetime-scoped mutable guard
+bound with <code>var[mut, bor]</code>. Field access goes through the guard while the lock
+is held:</p>
+<pre><code class="language-fol">pro[] bump(state: mux[Counter]): int = {
+    var[mut, bor] guard: Counter = ([bor]state).lock();
+    guard.value = guard.value + 1;
+    var snapshot: int = guard.value;
+    [end]guard;
+    return snapshot;
+};
+</code></pre>
+<p>The guard releases at its last use (the same non-lexical rule as ordinary
+loans), or early and explicitly with <code>[end]guard</code>. A guard value cannot be
+moved, copied, or cloned, and it cannot be held across a spawn, an await, or a
+blocking receive — the checker rejects those boundaries rather than attempting
+static deadlock analysis. End the guard first, then cross the boundary
+(<code>examples/proc_mutex_guard_end_m3</code> shows the early-end pattern;
+<code>examples/fail_proc_mutex_guard_await_m3</code> and
+<code>examples/fail_proc_mutex_guard_move_m3</code> pin the rejections).</p>
+<p>The <code>mux[T]</code> calling convention is currently available only on named routines
+that are called directly, through either unqualified or qualified names. A
+named routine with <code>mux[T]</code> parameters cannot be stored or passed as a
+first-class routine value, and anonymous routines cannot declare <code>mux[T]</code>
+parameters. Those routine-value forms do not yet retain the mutex ABI metadata
+needed to preserve <code>Arc&lt;Mutex&lt;T&gt;&gt;</code>; use a named direct call instead.</p>
+<p>Despite this chapter’s historical filename, the shipped surface is OS-thread
+tasks, channels, select, and mutexes—not resumable coroutines or generators.
+Generator <code>yield</code> is parser-recognized but remains rejected by typecheck and
+lowering in <code>V3</code>.</p>
+<p>The exact positive, removed-syntax, deferred-effect, and tier-failure examples
+for <code>select</code> and mutexes are maintained in the
+<a href="./_index.html#shipped-example-inventory">canonical shipped processor inventory</a>.</p>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../900_processor/100_eventuals.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="../925_proofs/_index.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../900_processor/100_eventuals.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="../925_proofs/_index.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr-ef4e11c1.min.js"></script>
+        <script src="../mark-09e88c2c.min.js"></script>
+        <script src="../searcher-09f2665d.js"></script>
+
+        <script src="../clipboard-1626706a.min.js"></script>
+        <script src="../highlight-abc7f01d.js"></script>
+        <script src="../book-c22b7243.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>

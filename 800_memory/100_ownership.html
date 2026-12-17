@@ -1,0 +1,520 @@
+<!DOCTYPE HTML>
+<html lang="en" class="navy sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Ownership - FOL Language Specification</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon-de23e50b.svg">
+        <link rel="shortcut icon" href="../favicon-8114d1fc.png">
+        <link rel="stylesheet" href="../css/variables-8adf115d.css">
+        <link rel="stylesheet" href="../css/general-0392ca55.css">
+        <link rel="stylesheet" href="../css/chrome-fc474251.css">
+        <link rel="stylesheet" href="../css/print-9e4910d8.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../fonts/fonts-9644e21d.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="../highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="../tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="../ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../";
+            const default_light_theme = "navy";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "../searchindex-e5386dbf.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../toc-5fe6d3e4.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('navy')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">FOL Language Specification</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <span class=fa-svg id="print-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M128 0C92.7 0 64 28.7 64 64v96h64V64H354.7L384 93.3V160h64V93.3c0-17-6.7-33.3-18.7-45.3L400 18.7C388 6.7 371.7 0 354.7 0H128zM384 352v32 64H128V384 368 352H384zm64 32h32c17.7 0 32-14.3 32-32V256c0-35.3-28.7-64-64-64H64c-35.3 0-64 28.7-64 64v96c0 17.7 14.3 32 32 32H64v64c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V384zm-16-88c-13.3 0-24-10.7-24-24s10.7-24 24-24s24 10.7 24 24s-10.7 24-24 24z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="ownership"><a class="header" href="#ownership">Ownership</a></h1>
+<p>FOL’s V3 memory model uses compile-time ownership. It does not add a garbage
+collector, runtime ownership tags, or user-defined destructors.</p>
+<p>V3 ships unique heap ownership, move checking, lexical borrowing, and typed
+unique/shared pointers. Transfer behavior follows the value type, not merely
+the binding’s location: clone-safe values are copied by cloning, while unique
+ownership and aggregates containing unique ownership move.</p>
+<h2 id="stack-and-heap-bindings"><a class="header" href="#stack-and-heap-bindings">Stack and heap bindings</a></h2>
+<p>Bindings live on the stack unless heap allocation is explicit:</p>
+<pre><code class="language-fol">var stack_value: int = 64;
+var[new] heap_value: int = 64;
+@var other_heap_value: int = 64;
+</code></pre>
+<p><code>@var</code> is sugar for a binding with <code>[new]</code>. Heap allocation requires the
+<code>memo</code> capability model. A <code>memo</code> artifact with bundled <code>std</code> remains
+heap-capable, but allocation does not itself require hosted APIs. Ownership
+checking is a compile-time rule and is also active in <code>core</code>.</p>
+<p>There is no <code>[@]</code> binding option and no manual <code>.free()</code>. A <code>.de_alloc()</code>
+placeholder once stood here and was deleted: it named no allocator and no
+destructor provenance.
+Unique heap values lower to Rust <code>Box&lt;T&gt;</code> and are freed implicitly when their
+owning scope ends.</p>
+<h2 id="assignment-and-ownership-transfer"><a class="header" href="#assignment-and-ownership-transfer">Assignment and ownership transfer</a></h2>
+<p>Assignment and rebinding use the value’s ownership class:</p>
+<ul>
+<li>clone-safe values clone, so the source and destination remain usable</li>
+<li>heap-owned values and unique pointers move, so the source becomes
+inaccessible</li>
+<li>an aggregate is move-only when it contains a move-only value</li>
+<li>a shared pointer clones its reference count instead of moving its source</li>
+</ul>
+<pre><code class="language-fol">fun[] main(): int = {
+    var stack_a: int = 2;
+    var stack_b: int = stack_a;
+
+    @var heap_a: int = 3;
+    @var heap_b: int = [mov]heap_a;
+
+    return stack_a + stack_b;
+};
+</code></pre>
+<p>The transfer itself must state its operation. Writing <code>@var heap_b: int = heap_a;</code> is rejected with <code>O1001</code>, because a move-only value never transfers
+implicitly: <code>[mov]</code> moves it, <code>[cpy]</code> and <code>[cln]</code> produce an independent value.</p>
+<p>Adding a later read of <code>heap_a</code> to that body — say <code>return heap_a;</code> after the
+<code>[mov]</code> — is a compile error in the <code>O####</code> OWNERSHIP diagnostic family. The
+diagnostic points at both the invalid use and the transfer site.
+The backend emits clone-safe transfers with <code>.clone()</code> and unique transfers as
+ordinary Rust moves. No runtime tag decides which operation occurs.</p>
+<p>Evaluating a move-only value as a standalone expression is also a transfer even
+when its result is discarded. Lowering still evaluates that expression, so the
+source cannot be used afterward. Clone-safe scalar expression statements remain
+usable because their values clone.</p>
+<p>A whole mutable binding can be reinitialized after its old value moves:</p>
+<pre><code class="language-fol">var[mut] pointer: ptr[int] = [ref]first;
+consume(pointer);
+pointer = [ref]second;
+return [drf]pointer;
+</code></pre>
+<p>The assignment target is a storage place, not a read of the missing old value.
+The right-hand side is checked and transferred first, then a successful store
+makes the binding usable again. Ordinary mutability and active-borrow rules
+still apply. Self-assignment of a live mutable owner transfers the value through
+the assignment and leaves the same binding initialized. Assignment is a
+statement and does not yield a second copy of the stored value.</p>
+<p>Transferring a move-only record field consumes the whole source binding. V3
+does not leave a partially moved record available through its other fields.
+Any indexed read whose element or map value is move-only remains unsupported,
+including selecting a clone-safe field from that element afterward. Index access
+materializes the whole element, so these containers need an explicit removal
+operation rather than a clone-based read.</p>
+<p>Container queries are observations, not transfers. <code>.len(local)</code> and indexed
+lookup through direct locals preserve the receiver and map key, including when
+their types contain unique pointers. A move-only receiver or key reached
+through a field projection is not yet observable because V3 has no place-aware
+projection IR; such a lookup is rejected instead of partially moving its
+source. The same boundary rejects nested field access through a move-only
+intermediate.</p>
+<p>Dereferencing is a by-value operation whose ownership effect depends on the
+pointee. <code>[drf]pointer</code> clones a clone-safe pointee and leaves the pointer usable.
+If the pointee is move-only, dereferencing a direct unique <code>ptr[T]</code> transfers
+the pointee and consumes that pointer. A shared or borrowed pointer cannot
+surrender a move-only pointee, so those dereferences are rejected; their
+read-only dereference is available only when the pointee is clone-safe.</p>
+<p>Dereferencing a unique-pointer field is also a place observation, not a whole
+field transfer. Until V3 has place-aware projection IR, <code>[drf]record.pointer</code> is
+rejected even when its pointee is clone-safe; otherwise backend lowering would
+partially move the pointer just to observe its target. Direct pointer bindings
+remain available. A field containing <code>ptr[shared, T]</code> can be dereferenced when
+<code>T</code> is clone-safe.</p>
+<p>Forward slices currently create a new <code>vec[...]</code> or <code>seq[...]</code> by cloning the
+selected elements. Their element type must therefore be clone-safe. Fixed-size
+array slices need a distinct runtime-sized result contract and remain
+unsupported. Ordinary collection iteration is also index-based and clone-based,
+so a collection containing move-only elements cannot use it yet. Channel
+receiver iteration is different: it consumes each payload and may carry
+move-only values.</p>
+<p>Top-level storage is limited to clone-safe, non-borrowed values that are safe in
+the backend’s shared static cells. Move-only values, borrowed values, full
+channels, and values containing <code>ptr[shared, T]</code> must be declared inside a
+routine. This prevents global loads from duplicating unique ownership, extending
+a lexical borrow to static lifetime, or placing <code>Rc</code> in thread-safe storage.</p>
+<p>A <code>when</code> result transfers the final value of the selected branch into its join
+value. Branches are checked from the same incoming ownership state, so the same
+owner may be transferred by mutually exclusive alternatives. After the <code>when</code>,
+every owner that could have been transferred by a continuing branch is treated
+as moved.</p>
+<p>Value-matching <code>when</code> arms use the same equality contract as <code>==</code>: selector and
+case values must have the same equality-safe scalar type. Pointer, record, and
+other move-only selectors are rejected rather than being moved by an implicit
+comparison. A <code>when</code> without value arms is instead a boolean control gate, so it
+also rejects move-only selectors rather than evaluating and silently moving an
+unused owner.</p>
+<p>Loop bodies are lexical scopes that execute once per iteration. A move-only
+binding declared outside a repeating loop cannot be transferred from the loop
+body or its repeated condition: a later iteration would try to consume the
+same value again. Create the move-only value inside the loop when each
+iteration needs a fresh owner, or transfer it after the loop. A <code>return</code> that
+transfers a value is allowed because it exits the routine instead of reaching
+another iteration.</p>
+<p>Deferred bodies also participate in ownership checking. When a <code>dfr</code> or <code>edf</code>
+body references a move-only binding from an enclosing scope, that binding is
+reserved until the registration scope exits and the selected deferred work has
+run. A later transfer in the same scope is rejected with both the transfer and
+deferred-use locations. If the deferred block belongs to a nested scope, the
+reservation ends with that nested scope.</p>
+<p>Reinitializing an already-moved binding inside <code>dfr</code> or <code>edf</code> is rejected in
+V3. The assignment runs only at scope exit, so applying its ownership effect
+when the deferred body is registered would unsafely expose the binding before
+the new value exists.</p>
+<h2 id="recursive-owned-data"><a class="header" href="#recursive-owned-data">Recursive owned data</a></h2>
+<p>Owned heap indirection gives recursive types a finite runtime shape:</p>
+<pre><code class="language-fol">typ Node: rec = {
+    value: int,
+    next: opt @Node,
+};
+</code></pre>
+<p>In type position, <code>@Node</code> means an owned heap <code>Node</code>. The example above lowers
+to one nominal Rust structure whose recursive field has the shape
+<code>FolOption&lt;Box&lt;Node&gt;&gt;</code>.</p>
+<p>A recursive value edge without owned indirection is still invalid:</p>
+<pre><code class="language-fol">typ Bad: rec = {
+    next: Bad,
+};
+</code></pre>
+<p>Such a type has no finite value layout. The compiler recommends an owned edge
+such as <code>opt @Bad</code> instead.</p>
+<h2 id="borrowing"><a class="header" href="#borrowing">Borrowing</a></h2>
+<p>A borrow is an alias that does not take ownership:</p>
+<pre><code class="language-fol">var owner: Node = { value = 7, next = nil };
+var[bor] view: Node = owner;
+var value: int = view.value;
+</code></pre>
+<p><code>[bor]owner</code> borrows from an owner as an expression:</p>
+<pre><code class="language-fol">var[bor] view: Node = [bor]owner;
+</code></pre>
+<p>Borrowing is non-lexical. A borrow stays active only until its last use, not
+until the end of the lexical scope where its binding was created. Once a loan’s
+final read has passed, the owner becomes usable again in the same scope with no
+explicit give-back.</p>
+<p>While a borrow is active:</p>
+<ul>
+<li>the owner cannot be read, written, moved, or borrowed incompatibly</li>
+<li>an immutable borrower is read-only</li>
+<li>a borrowed value cannot transfer move-only data out of its owner; clone-safe
+observations remain available</li>
+<li>any mutable borrower excludes every other borrower of that owner</li>
+</ul>
+<p>Leaving the scope returns access to the owner automatically:</p>
+<pre><code class="language-fol">var owner: Node = { value = 7, next = nil };
+{
+    var[bor] view: Node = owner;
+    var value: int = view.value;
+};
+return owner.value;
+</code></pre>
+<p><code>[end]view</code> gives a borrow back before scope exit. A returned borrow cannot be used
+again; attempting to read <code>view</code> afterward reports <code>O2004</code> with the give-back
+site as related information:</p>
+<pre><code class="language-fol">var[bor] view: Node = owner;
+var value: int = view.value;
+[end]view;
+return view.value;
+</code></pre>
+<p>The <code>!</code> prefix is give-back only. It is not deletion or manual memory free.</p>
+<p>A borrow binding may be reborrowed: <code>[bor]view</code> creates a nested loan from an
+existing borrow, released like any other loan by its last use or an explicit
+<code>[end]</code>. A reborrow cannot outlive the loan it derives from.</p>
+<h2 id="mutable-borrowing"><a class="header" href="#mutable-borrowing">Mutable borrowing</a></h2>
+<p>A mutable borrow requires both an explicitly mutable owner and an explicitly
+mutable borrow binding:</p>
+<pre><code class="language-fol">var[mut] owner: Node = { value = 7, next = nil };
+var[mut, bor] view: Node = owner;
+view.value = 9;
+[end]view;
+return owner.value;
+</code></pre>
+<p><code>var[bor]</code> is immutable unless <code>mut</code> is also present. A <code>var[mut, bor]</code> binding
+may update the original owner, but it still does not own the value and cannot
+move unique data out of it. Attempting a mutable borrow from <code>var[imu]</code>, or
+creating another borrow while a mutable borrow is active, is an <code>O####</code>
+ownership diagnostic.</p>
+<h2 id="borrow-parameters"><a class="header" href="#borrow-parameters">Borrow parameters</a></h2>
+<p>Routine parameters use the same explicit option position:</p>
+<pre><code class="language-fol">fun[] inspect(item[bor]: Node): int = {
+    return item.value;
+};
+</code></pre>
+<p>The backend emits a Rust reference parameter. Passing an owner requires an
+explicit <code>[bor]owner</code>; an existing compatible borrow binding can be passed directly
+and reused by later <code>[bor]</code> calls. The call borrow ends when the call returns,
+while an existing borrow binding keeps its surrounding lexical lifetime.
+Parameter spelling or casing never changes ownership semantics;
+<code>name[bor]: T</code> is the only borrow-parameter form. A borrowed parameter can
+observe clone-safe data, but it cannot return or forward a move-only value as
+an owned argument.</p>
+<p>Borrowing is compile-time-only and legal in <code>core</code>. It does not allocate or add
+runtime reference bookkeeping.</p>
+<h2 id="named-lifetimes"><a class="header" href="#named-lifetimes">Named lifetimes</a></h2>
+<p>When a routine returns a borrow, the compiler must know which input the result
+may alias. A lifetime parameter <code>L: lif</code> names a single region and ties the
+borrowed inputs and the borrowed result together:</p>
+<pre><code class="language-fol">fun pick(L: lif)(left: Item[bor=L], right: Item[bor=L]): Item[bor=L] = {
+    return left;
+};
+</code></pre>
+<p><code>Item[bor=L]</code> is a borrow bound to region <code>L</code>. The returned borrow is valid for
+as long as every input it may alias, so the caller’s owners must outlive the
+result. A routine that borrows a single input and returns a borrow may leave the
+region implicit; naming it is required only when several borrows share one
+result region.</p>
+<h2 id="receiver-ownership"><a class="header" href="#receiver-ownership">Receiver ownership</a></h2>
+<p>A method states how it takes its receiver with the same option position; the
+receiver binds to <code>self</code>:</p>
+<pre><code class="language-fol">fun (Node[bor])inspect(): int = { return self.value; };
+pro (Node[mut, bor])update(): non = { self.value = 9; return; };
+fun (Node)consume(): int = { return self.value; };
+</code></pre>
+<p>A <code>fun</code> may take a shared <code>[bor]</code> receiver or move its receiver by value; only a
+<code>pro</code> may take a mutable <code>[mut, bor]</code> receiver or mutable <code>[mut, bor]</code> parameters
+(<code>pro step(vm[mut, bor]: Vm, argc: int): int / LuaErr</code> and first-class routine
+values <code>{pro (vm[mut, bor]: Vm, argc: int): int / LuaErr}</code>). At the call site the
+ownership operation binds the receiver directly, with no surrounding parentheses:</p>
+<pre><code class="language-fol">[bor]node.inspect();
+[mut, bor]node.update();
+[mov]node.consume();
+</code></pre>
+<p>Place paths rooted in a mutable binding or <code>[mut, bor]</code> parameter — such as
+<code>vm.tables[id].metatable = mt</code>, <code>vm.tables[id].items[k] = val</code>,
+<code>vm.tables[id].items.push(v)</code>, <code>.len(vm.tables[id].items)</code>, and
+<code>[mut, bor]vm.tables[id].update()</code> — operate directly on the place in a single
+statement without cloning intermediate records or containers. Passing two
+<code>[mut, bor]</code> arguments rooted in the same binding is rejected for aliasing.</p>
+<p><code>[op]receiver.method()</code> groups as <code>([op]receiver).method()</code>: the operation
+describes how the receiver crosses the call boundary, not the call’s result, and
+a <code>[mut, bor]</code> receiver’s field updates persist to the original binding. The
+rule is scoped to a trailing method call — a plain place chain keeps the
+operation over the place, so <code>[mov]bundle.held</code> still moves the <code>held</code> subfield
+rather than <code>bundle</code>. The same grouping applies to the bracket unary operations,
+so <code>[drf]pointer.method()</code> dereferences <code>pointer</code> and then calls the method.</p>
+<h2 id="closure-captures"><a class="header" href="#closure-captures">Closure captures</a></h2>
+<p>An anonymous routine used as a first-class value declares how outer locals
+enter its environment with the same capture list delayed blocks use. The
+routine value’s type is its visible call signature; the environment re-supplies
+the captured values on every invocation:</p>
+<pre><code class="language-fol">var base: int = 30;
+var adder: {fun (n: int): int} = fun(n: int)[base[cpy]]: int = { return n + base; };
+var first: int = adder(12);
+</code></pre>
+<p><code>[cpy]</code> and <code>[cln]</code> duplicate the outer value into the environment, leaving the
+source live. <code>[mov]</code> transfers a clone-safe value and invalidates the outer
+binding; moving a move-only value into a routine value is rejected because the
+closure may run more than once — spawn the routine directly when the value
+should transfer into exactly one execution.</p>
+<p>A local, nonescaping closure may also borrow: <code>[bor]</code> captures infer their
+lifetime as the enclosing scope. The owner stays readable but is frozen — no
+mutation, no transfer — while the closure can still run, and the closure value
+itself cannot escape that scope: returning it, passing it to a call, storing
+it, or rebinding it is rejected. The one sanctioned crossing is a parameter
+whose routine type names its environment lifetime — <code>{fun (): int}[bor=L]</code>
+with a declared <code>L: lif</code> — which receives the closure and obeys the same
+nonescaping rules inside the callee
+(<code>examples/mem_closure_env_lifetime_m2</code> and
+<code>examples/fail_mem_closure_env_leak_m2</code> pin that boundary). Channel-endpoint captures never enter routine
+values (<code>examples/mem_closure_capture_m2</code>, <code>examples/mem_closure_borrow_m2</code>,
+<code>examples/fail_mem_closure_move_only_m2</code>, and
+<code>examples/fail_mem_closure_escape_m2</code> pin the contract).</p>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../800_memory/_index.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="../800_memory/150_capabilities.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../800_memory/_index.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="../800_memory/150_capabilities.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr-ef4e11c1.min.js"></script>
+        <script src="../mark-09e88c2c.min.js"></script>
+        <script src="../searcher-09f2665d.js"></script>
+
+        <script src="../clipboard-1626706a.min.js"></script>
+        <script src="../highlight-abc7f01d.js"></script>
+        <script src="../book-c22b7243.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>

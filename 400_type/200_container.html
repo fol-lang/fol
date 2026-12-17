@@ -1,0 +1,489 @@
+<!DOCTYPE HTML>
+<html lang="en" class="navy sidebar-visible" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Container Types - FOL Language Specification</title>
+
+
+        <!-- Custom HTML head -->
+
+        <meta name="description" content="">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon-de23e50b.svg">
+        <link rel="shortcut icon" href="../favicon-8114d1fc.png">
+        <link rel="stylesheet" href="../css/variables-8adf115d.css">
+        <link rel="stylesheet" href="../css/general-0392ca55.css">
+        <link rel="stylesheet" href="../css/chrome-fc474251.css">
+        <link rel="stylesheet" href="../css/print-9e4910d8.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../fonts/fonts-9644e21d.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" id="mdbook-highlight-css" href="../highlight-493f70e1.css">
+        <link rel="stylesheet" id="mdbook-tomorrow-night-css" href="../tomorrow-night-4c0ae647.css">
+        <link rel="stylesheet" id="mdbook-ayu-highlight-css" href="../ayu-highlight-3fdfc3ac.css">
+
+        <!-- Custom theme stylesheets -->
+
+
+        <!-- Provide site root and default themes to javascript -->
+        <script>
+            const path_to_root = "../";
+            const default_light_theme = "navy";
+            const default_dark_theme = "navy";
+            window.path_to_searchindex_js = "../searchindex-e5386dbf.js";
+        </script>
+        <!-- Start loading toc.js asap -->
+        <script src="../toc-5fe6d3e4.js"></script>
+    </head>
+    <body>
+    <div id="mdbook-help-container">
+        <div id="mdbook-help-popup">
+            <h2 class="mdbook-help-title">Keyboard shortcuts</h2>
+            <div>
+                <p>Press <kbd>←</kbd> or <kbd>→</kbd> to navigate between chapters</p>
+                <p>Press <kbd>S</kbd> or <kbd>/</kbd> to search in the book</p>
+                <p>Press <kbd>?</kbd> to show this help</p>
+                <p>Press <kbd>Esc</kbd> to hide this help</p>
+            </div>
+        </div>
+    </div>
+    <div id="mdbook-body-container">
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                let theme = localStorage.getItem('mdbook-theme');
+                let sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            const default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? default_dark_theme : default_light_theme;
+            let theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            const html = document.documentElement;
+            html.classList.remove('navy')
+            html.classList.add(theme);
+            html.classList.add("js");
+        </script>
+
+        <input type="checkbox" id="mdbook-sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            let sidebar = null;
+            const sidebar_toggle = document.getElementById("mdbook-sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+                sidebar_toggle.checked = false;
+            }
+            if (sidebar === 'visible') {
+                sidebar_toggle.checked = true;
+            } else {
+                html.classList.remove('sidebar-visible');
+            }
+        </script>
+
+        <nav id="mdbook-sidebar" class="sidebar" aria-label="Table of contents">
+            <!-- populated by js -->
+            <mdbook-sidebar-scrollbox class="sidebar-scrollbox"></mdbook-sidebar-scrollbox>
+            <noscript>
+                <iframe class="sidebar-iframe-outer" src="../toc.html"></iframe>
+            </noscript>
+            <div id="mdbook-sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <div id="mdbook-page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                <div id="mdbook-menu-bar-hover-placeholder"></div>
+                <div id="mdbook-menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="mdbook-sidebar-toggle" class="icon-button" for="mdbook-sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="mdbook-sidebar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 448 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M0 96C0 78.3 14.3 64 32 64H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32C14.3 128 0 113.7 0 96zM0 256c0-17.7 14.3-32 32-32H416c17.7 0 32 14.3 32 32s-14.3 32-32 32H32c-17.7 0-32-14.3-32-32zM448 416c0 17.7-14.3 32-32 32H32c-17.7 0-32-14.3-32-32s14.3-32 32-32H416c17.7 0 32 14.3 32 32z"/></svg></span>
+                        </label>
+                        <button id="mdbook-theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="mdbook-theme-list">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M371.3 367.1c27.3-3.9 51.9-19.4 67.2-42.9L600.2 74.1c12.6-19.5 9.4-45.3-7.6-61.2S549.7-4.4 531.1 9.6L294.4 187.2c-24 18-38.2 46.1-38.4 76.1L371.3 367.1zm-19.6 25.4l-116-104.4C175.9 290.3 128 339.6 128 400c0 3.9 .2 7.8 .6 11.6c1.8 17.5-10.2 36.4-27.8 36.4H96c-17.7 0-32 14.3-32 32s14.3 32 32 32H240c61.9 0 112-50.1 112-112c0-2.5-.1-5-.2-7.5z"/></svg></span>
+                        </button>
+                        <ul id="mdbook-theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-default_theme">Auto</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="mdbook-theme-ayu">Ayu</button></li>
+                        </ul>
+                        <button id="mdbook-search-toggle" class="icon-button" type="button" title="Search (`/`)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="/ s" aria-controls="mdbook-searchbar">
+                            <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M416 208c0 45.9-14.9 88.3-40 122.7L502.6 457.4c12.5 12.5 12.5 32.8 0 45.3s-32.8 12.5-45.3 0L330.7 376c-34.4 25.2-76.8 40-122.7 40C93.1 416 0 322.9 0 208S93.1 0 208 0S416 93.1 416 208zM208 352c79.5 0 144-64.5 144-144s-64.5-144-144-144S64 128.5 64 208s64.5 144 144 144z"/></svg></span>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">FOL Language Specification</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <span class=fa-svg id="print-button"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M128 0C92.7 0 64 28.7 64 64v96h64V64H354.7L384 93.3V160h64V93.3c0-17-6.7-33.3-18.7-45.3L400 18.7C388 6.7 371.7 0 354.7 0H128zM384 352v32 64H128V384 368 352H384zm64 32h32c17.7 0 32-14.3 32-32V256c0-35.3-28.7-64-64-64H64c-35.3 0-64 28.7-64 64v96c0 17.7 14.3 32 32 32H64v64c0 35.3 28.7 64 64 64H384c35.3 0 64-28.7 64-64V384zm-16-88c-13.3 0-24-10.7-24-24s10.7-24 24-24s24 10.7 24 24s-10.7 24-24 24z"/></svg></span>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="mdbook-search-wrapper" class="hidden">
+                    <form id="mdbook-searchbar-outer" class="searchbar-outer">
+                        <div class="search-wrapper">
+                            <input type="search" id="mdbook-searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="mdbook-searchresults-outer" aria-describedby="searchresults-header">
+                            <div class="spinner-wrapper">
+                                <span class=fa-svg id="fa-spin"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M304 48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zm0 416c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM48 304c26.5 0 48-21.5 48-48s-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48zm464-48c0-26.5-21.5-48-48-48s-48 21.5-48 48s21.5 48 48 48s48-21.5 48-48zM142.9 437c18.7-18.7 18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zm0-294.2c18.7-18.7 18.7-49.1 0-67.9S93.7 56.2 75 75s-18.7 49.1 0 67.9s49.1 18.7 67.9 0zM369.1 437c18.7 18.7 49.1 18.7 67.9 0s18.7-49.1 0-67.9s-49.1-18.7-67.9 0s-18.7 49.1 0 67.9z"/></svg></span>
+                            </div>
+                        </div>
+                    </form>
+                    <div id="mdbook-searchresults-outer" class="searchresults-outer hidden">
+                        <div id="mdbook-searchresults-header" class="searchresults-header"></div>
+                        <ul id="mdbook-searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('mdbook-sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('mdbook-sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#mdbook-sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="mdbook-content" class="content">
+                    <main>
+                        <h1 id="container"><a class="header" href="#container">Container</a></h1>
+<p>Model reminder:</p>
+<ul>
+<li>examples here that call <code>.echo(...)</code> assume a <code>memo</code> artifact with bundled
+<code>std</code> support available</li>
+<li><code>arr[...]</code> is valid in <code>core</code></li>
+<li><code>vec[...]</code>, <code>seq[...]</code>, <code>set[...]</code>, and <code>map[...]</code> require <code>memo</code></li>
+</ul>
+<p>Current boundary:</p>
+<ul>
+<li>static <code>arr[...]</code>, <code>vec[...]</code>, <code>seq[...]</code>, and <code>map[...]</code> are the current
+compiler surface</li>
+<li>the <code>axi[...]</code> axiom container and <code>.add(...)</code> mutation shown later are not
+implemented; they are later design work, not current behavior</li>
+<li>element assignment (<code>c[i] = v</code>) IS implemented, for <code>arr[...]</code> and <code>vec[...]</code>
+only, on a mutable binding or on one field of a record reached through a
+<code>[mut, bor]</code> receiver. It replaces an element; it never makes one appear.
+<code>map</code> (a write would have to add a key), <code>set[...]</code> (each position has its own
+type) and <code>seq[...]</code> (a persistent linked list) each reject it with their own
+message, as do <code>fin</code> and move-only element types, whose displaced value could
+not be accounted for</li>
+<li><code>vec[...]</code> and <code>map[...]</code> DO grow, through the methods in
+<a href="#container-methods">Container methods</a> below. <code>arr[...]</code> carries its length in
+its type and <code>seq[...]</code>/<code>set[...]</code> have no method surface</li>
+<li>the <code>set[...]</code> tuple-member form typechecks, but only single-member sets are
+executable today; those homogeneous runtime sets support <code>.len(...)</code>,
+deterministic positional lookup, and ordinary iteration</li>
+</ul>
+<p>Containers are of compound types. They contain other primitive or constructed types. To access the types in container those brackets are used: <code>[]</code>, so:</p>
+<pre><code>var container: type = { element, element, element }             // declaring a container
+var varable: type = container[2]                                // accessing the last element
+</code></pre>
+<blockquote>
+<p><strong>Note</strong></p>
+<p>Containers are always zero indexed</p>
+</blockquote>
+<h3 id="static-arrays"><a class="header" href="#static-arrays">Static Arrays</a></h3>
+<h4 id="arrays"><a class="header" href="#arrays">Arrays</a></h4>
+<pre><code>arr[type,size]
+</code></pre>
+<p>Arrays are the most simple type of container. They contain homogeneous type, meaning that each element in the array has the same type. Arrays always have a fixed length specified as a constant expression <code>arr[type, size]</code>. They can be indexed by any ordinal type to acces its members.</p>
+<pre><code>pro[] main: int = {
+    var anArray: arr[int, 5] = { 0, 1, 2, 3, 4 };             // declare an array of intigers of five elements
+    var element = anArray[3];                                 // accessing the element
+    .echo(element)                                            // prints: 3
+}
+</code></pre>
+<p>To give a value unique heap ownership, use <code>var[new]</code> in a <code>memo</code> artifact. See
+<a href="../800_memory/100_ownership.html">Ownership</a>:</p>
+<pre><code>pro[] main: int = {
+    var[new] values: arr[int, 3] = { 1, 2, 3 };   // uniquely owned heap array
+}
+</code></pre>
+<h3 id="dynamic-arrays"><a class="header" href="#dynamic-arrays">Dynamic arrays</a></h3>
+<p>Dynamic are similar to arrays but of dynamic length which may change during runtime (like strings). A dynamic array <code>s</code> is always indexed by integers from <code>0</code> to <code>.len(s)-1</code> and its bounds are checked.</p>
+<p>Current <code>V1</code> intrinsic note:</p>
+<ul>
+<li><code>.len(...)</code> is implemented</li>
+<li><code>.low(...)</code>, <code>.high(...)</code>, <code>.cap(...)</code>, and <code>.is_empty(...)</code> are registry-owned
+deferred surfaces, not active <code>V1</code> intrinsics</li>
+</ul>
+<p>So the safe current query surface for containers is <code>.len(...)</code>.</p>
+<p>Current <code>V1</code> runtime note:</p>
+<ul>
+<li><code>arr[...]</code> remains the fixed-size container family</li>
+<li><code>arr[...]</code> itself is available in <code>core</code>, provided its element type is also
+legal there</li>
+<li><code>vec[...]</code>, <code>seq[...]</code>, <code>set[...]</code>, and <code>map[...]</code> are heap-backed <code>memo</code>
+families and remain available when bundled <code>std</code> layers hosted APIs on top</li>
+<li>runtime-backed <code>set[...]</code> and <code>map[...]</code> preserve deterministic ordering for
+rendering and backend-visible behavior in the current compiler</li>
+</ul>
+<blockquote>
+<p><strong>Tip</strong></p>
+<p>Dynamic containers remain heap-backed. FOL does not silently convert a
+<code>vec[...]</code> or <code>seq[...]</code> into <code>arr[...]</code> to make it legal in <code>core</code>; choose an
+explicit fixed-size array when the program needs the <code>core</code> model.</p>
+</blockquote>
+<p>There are two implementations of dynamic arrays:</p>
+<ul>
+<li>vectors <code>vec[]</code></li>
+<li>sequences <code>seq[]</code></li>
+</ul>
+<h4 id="vecotors"><a class="header" href="#vecotors">Vecotors</a></h4>
+<p>Vectors are dynamic arrays, that resizes itself up or down depending on the number of content.</p>
+<p>Advantage:</p>
+<ul>
+<li>accessing and assignment by index is very fast O(1) process, since internally index access is just [address of first member] + [offset].</li>
+<li>appending object (inserting at the end of array) is relatively fast amortized O(1). Same performance characteristic as removing objects at the end of the array. Note: appending and removing objects near the end of array is also known as push and pop.</li>
+</ul>
+<p>Disadvantage:</p>
+<ul>
+<li>inserting or removing objects in a random position in a dynamic array is very slow O(n/2), as it must shift (on average) half of the array every time. Especially poor is insertion and removal near the start of the array, as it must copy the whole array.</li>
+<li>Unpredictable performance when insertion or removal requires resizing</li>
+<li>There is a bit of unused space, since dynamic array implementation usually allocates more memory than necessary (since resize is a very slow operation)</li>
+</ul>
+<p>In FOL vectors are represented like this:</p>
+<pre><code>vec[type]
+</code></pre>
+<p>Example:</p>
+<pre><code>pro[] main: int = {
+    var[new] aVector: vec[str] = { "get", "over", "it" };     // declare a vector of three strings
+    var element = aVector[2];                                 // accessing the last element
+}
+</code></pre>
+<h4 id="sequences"><a class="header" href="#sequences">Sequences</a></h4>
+<p>Sequences are linked list, that have a general structure of [head, [tail]], head is the data, and tail is another Linked List. There are many versions of linked list: singular, double, circular etc…</p>
+<p>Advantage:</p>
+<ul>
+<li>fast O(1) insertion and removal at any position in the list, as insertion in linked list is only breaking the list, inserting, and repairing it back together (no need to copy the tails)</li>
+<li>linked list is a persistent data structure, rather hard to explain in short sentence, see: wiki-link . This advantage allow tail sharing between two linked list. Tail sharing makes it easy to use linked list as copy-on-write data structure.</li>
+</ul>
+<p>Disadvantage:</p>
+<ul>
+<li>Slow O(n) index access (random access), since accessing linked list by index means you have to recursively loop over the list.</li>
+<li>poor locality, the memory used for linked list is scattered around in a mess. In contrast with, arrays which uses a contiguous addresses in memory. Arrays (slightly) benefits from processor caching since they are all near each other</li>
+</ul>
+<p>In FOL sequneces are represented like this:</p>
+<pre><code>seq[type]
+</code></pre>
+<p>Example:</p>
+<pre><code>pro[] main: int = {
+    var[new] aSequence: seq[str] = { "get", "over", "it" };   // declare an array of intigers of five elements
+    var element = aSequence[3];                               // accessing the element
+}
+</code></pre>
+<h3 id="container-methods"><a class="header" href="#container-methods">Container methods</a></h3>
+<p>Element assignment replaces an element; these make one appear or disappear, and
+reorder what is already there. They are methods on the container — not
+<code>.dot(...)</code> intrinsics — so they are written on the binding itself, and every one
+that writes needs a binding the call can mutate: a <code>var[mut]</code> local, or one field
+of a record reached through a <code>[mut, bor]</code> receiver.</p>
+<p><code>vec[T]</code> owns nine:</p>
+<pre><code class="language-fol">var[mut] xs: vec[int] = {};
+xs.push(3);              // append
+xs.push(1);
+xs.insert_at(0, 2);      // insert before an index -&gt; {2, 3, 1}
+xs.sort();               // ascending, in place    -&gt; {1, 2, 3}
+xs.swap(0, 2);           // exchange two positions -&gt; {3, 2, 1}
+xs.reserve(16);          // room for n more; the length does not change
+var last: opt[int] = xs.pop();          // 1, leaving {3, 2}
+var head: opt[int] = xs.remove_at(0);   // 3, leaving {2}
+xs.truncate(1);          // keep the first n
+xs.clear();              // keep none
+</code></pre>
+<p><code>pop</code> and <code>remove_at</code> answer <code>opt[T]</code> because an empty vector has nothing to hand
+back. <code>sort</code> needs an element type that satisfies <code>ord</code>.</p>
+<p><code>map[K, V]</code> owns seven:</p>
+<pre><code class="language-fol">var[mut] ages: map[str, int] = {};
+var displaced: opt[int] = ages.insert("ada", 36);
+var found: opt[int] = ages.get("ada");
+var known: bol = ages.contains("ada");
+var keys: vec[str] = ages.keys();
+var values: vec[int] = ages.values();
+var dropped: opt[int] = ages.remove("ada");
+ages.clear();
+</code></pre>
+<p><code>insert</code> answers the value it displaced, so inserting over an existing key tells
+you what was there; on a fresh key the answer is nil. <code>get</code>, <code>contains</code>, <code>keys</code>
+and <code>values</code> only read, so they do not require a mutable binding.</p>
+<p><code>arr[T, N]</code> carries its length in its type, so it has none of these. <code>seq[T]</code> and
+<code>set[T]</code> have no method surface either: <code>set[...]</code> is the tuple-member form, where
+each position has its own type, and asking it to <code>.insert(...)</code> says so.</p>
+<h3 id="simd"><a class="header" href="#simd">SIMD</a></h3>
+<p>Matrixes are of type SIMD (single instruction, multiple data )</p>
+<h4 id="matrix"><a class="header" href="#matrix">Matrix</a></h4>
+<pre><code>mat[sizex]
+mat[sizex,sizey]
+mat[sizex,sizey,sizez]
+</code></pre>
+<h3 id="sets"><a class="header" href="#sets">Sets</a></h3>
+<pre><code>set[type,type,type..]
+</code></pre>
+<p>A set is a general way of grouping together a number of values with a variety of types into one compound type. Sets have a fixed length: once declared, they cannot grow or shrink in size. In other programming languages they usually are referenced as tuples.</p>
+<pre><code>pro[] main: int = {
+    var aSet: set[str, flt, arr[int, 2]] = { "go", .3, { 0, 5, 3 } };
+    var element = aSet[2][1];                                 // accessing the [1] element of the `arr` in the set
+    .echo(element)                                            // prints: 5
+}
+</code></pre>
+<h3 id="maps"><a class="header" href="#maps">Maps</a></h3>
+<pre><code>map[key,value]
+</code></pre>
+<p>A map is an unordered group of elements of one type, called the element type, indexed by a set of unique keys of another type, called the key type.</p>
+<pre><code>pro[] main: int = {
+    var aMap: map[str, int] = { {"US",45}, {"DE",82}, {"AL",54} };
+    var element = aMap["US"];                                 // accessing the "US" key
+    .echo(element)                                            // prints: 45
+}
+</code></pre>
+<p>The number of map elements is called its length. For a map <code>aMap</code>, it can be
+discovered using the intrinsic <code>.len(...)</code>.</p>
+<p>Growing a map is <strong>design work, not current behavior</strong> — the same boundary the
+top of this chapter states for <code>.add(...)</code>. Neither form below is implemented:
+<code>aMap.add(...)</code> is rejected as an unavailable method, and <code>aMap+[...]</code> parses
+but adds nothing. A map is built once from its literal.</p>
+<pre><code>.echo(.len(aMap))           // prints: 3
+aMap.add( {"IT",55} )       // NOT implemented — rejected
+aMap+[{"RU",24}]            // NOT implemented — no effect
+</code></pre>
+<p>In current <code>V1</code>, backend execution should treat <code>.len(...)</code> and runtime-visible
+container rendering as part of the <code>fol-runtime</code> contract rather than
+re-deriving container policy per backend.
+A key type must have a total order, since the map is kept sorted by key. That
+admits the scalars and any <code>rec</code> or <code>ent</code> whose fields are themselves orderable,
+and rules out <code>flt</code> (NaN compares equal to nothing), routines, and any type
+holding a weak pointer. The same rule decides what may be a <code>set[...]</code> member.</p>
+<p>A record key needs no conformance header for this — <code>ord</code> is structural — but
+note that an aggregate compares by field <strong>name</strong> order rather than declaration
+order, because structural interning normalizes the field list. That is fine for
+key identity and wrong to rely on for presentation. See the
+<a href="../800_memory/150_capabilities.html">capabilities chapter</a>.</p>
+<blockquote>
+<p><strong>Tip</strong></p>
+<p>Maps are heap-backed <code>memo</code> containers. They are not silently converted into a
+static <code>core</code> container based on their initializer.</p>
+</blockquote>
+<h3 id="axiom"><a class="header" href="#axiom">Axiom</a></h3>
+<pre><code>axi[typ, typ]
+</code></pre>
+<p>A axiom is a list of facts. A fact is a predicate expression that makes a declarative statement about the problem domain. And whenever a variable occurs in a expression, it is assumed to be universally quantified as <a href="../700_sugar/100_silents.html"><strong>silent</strong></a>.</p>
+<pre><code>var likes: axi[str, str] = { {"bob","alice"} , {"alice","bob"}, {"dan","sally"} };
+</code></pre>
+<blockquote>
+<p><strong>Info</strong></p>
+<p>Accesing any container always returns the value, but if we put an <code>:</code> before the access symbol so <code>:[]</code>, then it will return  <code>true</code> or <code>false</code> if there is data or not on the specified access.</p>
+</blockquote>
+<pre><code>likes["bob","alice"]                // will return {"bob","alice"}
+likes:["bob","alice"]               // will return true
+likes["sally","dan"]                // will return {}
+likes:["sally","dan"]               // will return false
+</code></pre>
+<p>Axioms are a data types that are meant to be used with logic programming. There are containers where facts are stated, and when we want to acces the data, they are always served as containers.</p>
+<pre><code>var parent: axi[str, str] = { {"albert","bob"}, {"alice","bob"}, {"bob","carl"}, {"bob","tom"} };
+
+parent["bob",*]                     // this gets all elements that "bob" relates to
+{"carl", "tom"}
+parent[*,"bob"]                     // this gets all elements that "bob" relates from
+{"albert", "alice"}
+</code></pre>
+<p>Adding new element can be done like in other containers:</p>
+<pre><code>var parent: axi[str, str] = { {"albert","bob"}, {"alice","bob"}, {"bob","carl"}, {"bob","tom"} };
+parent.add({"albert","betty"})
+parent.add({"albert","bill"})
+parent.add({"alice","betty"})
+parent.add({"alice","bill"})
+</code></pre>
+<p>And they can be nesetd too:</p>
+<pre><code>var line: axi[axi[int, int], axi[int, int]] = {{{4,5},{4,8}},{{8,5},{4,5}}}
+
+</code></pre>
+<p>And we can use the simplified form too, just <code>axi</code> instead of all the type. We let the compiler fill in the for us:</p>
+<pre><code>var line: axi = {{{4,5},{4,8}},{{8,5},{4,5}}}
+
+</code></pre>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../400_type/100_ordinal.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                            </a>
+
+                            <a rel="next prefetch" href="../400_type/300_complex.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../400_type/100_ordinal.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M41.4 233.4c-12.5 12.5-12.5 32.8 0 45.3l160 160c12.5 12.5 32.8 12.5 45.3 0s12.5-32.8 0-45.3L109.3 256 246.6 118.6c12.5-12.5 12.5-32.8 0-45.3s-32.8-12.5-45.3 0l-160 160z"/></svg></span>
+                    </a>
+
+                    <a rel="next prefetch" href="../400_type/300_complex.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 320 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M278.6 233.4c12.5 12.5 12.5 32.8 0 45.3l-160 160c-12.5 12.5-32.8 12.5-45.3 0s-12.5-32.8 0-45.3L210.7 256 73.4 118.6c-12.5-12.5-12.5-32.8 0-45.3s32.8-12.5 45.3 0l160 160z"/></svg></span>
+                    </a>
+            </nav>
+
+        </div>
+
+        <template id=fa-eye><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 576 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M288 32c-80.8 0-145.5 36.8-192.6 80.6C48.6 156 17.3 208 2.5 243.7c-3.3 7.9-3.3 16.7 0 24.6C17.3 304 48.6 356 95.4 399.4C142.5 443.2 207.2 480 288 480s145.5-36.8 192.6-80.6c46.8-43.5 78.1-95.4 93-131.1c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C433.5 68.8 368.8 32 288 32zM432 256c0 79.5-64.5 144-144 144s-144-64.5-144-144s64.5-144 144-144s144 64.5 144 144zM288 192c0 35.3-28.7 64-64 64c-11.5 0-22.3-3-31.6-8.4c-.2 2.8-.4 5.5-.4 8.4c0 53 43 96 96 96s96-43 96-96s-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6z"/></svg></span></template>
+        <template id=fa-eye-slash><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 640 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M38.8 5.1C28.4-3.1 13.3-1.2 5.1 9.2S-1.2 34.7 9.2 42.9l592 464c10.4 8.2 25.5 6.3 33.7-4.1s6.3-25.5-4.1-33.7L525.6 386.7c39.6-40.6 66.4-86.1 79.9-118.4c3.3-7.9 3.3-16.7 0-24.6c-14.9-35.7-46.2-87.7-93-131.1C465.5 68.8 400.8 32 320 32c-68.2 0-125 26.3-169.3 60.8L38.8 5.1zM223.1 149.5C248.6 126.2 282.7 112 320 112c79.5 0 144 64.5 144 144c0 24.9-6.3 48.3-17.4 68.7L408 294.5c5.2-11.8 8-24.8 8-38.5c0-53-43-96-96-96c-2.8 0-5.6 .1-8.4 .4c5.3 9.3 8.4 20.1 8.4 31.6c0 10.2-2.4 19.8-6.6 28.3l-90.3-70.8zm223.1 298L373 389.9c-16.4 6.5-34.3 10.1-53 10.1c-79.5 0-144-64.5-144-144c0-6.9 .5-13.6 1.4-20.2L83.1 161.5C60.3 191.2 44 220.8 34.5 243.7c-3.3 7.9-3.3 16.7 0 24.6c14.9 35.7 46.2 87.7 93 131.1C174.5 443.2 239.2 480 320 480c47.8 0 89.9-12.9 126.2-32.5z"/></svg></span></template>
+        <template id=fa-copy><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M502.6 70.63l-61.25-61.25C435.4 3.371 427.2 0 418.7 0H255.1c-35.35 0-64 28.66-64 64l.0195 256C192 355.4 220.7 384 256 384h192c35.2 0 64-28.8 64-64V93.25C512 84.77 508.6 76.63 502.6 70.63zM464 320c0 8.836-7.164 16-16 16H255.1c-8.838 0-16-7.164-16-16L239.1 64.13c0-8.836 7.164-16 16-16h128L384 96c0 17.67 14.33 32 32 32h47.1V320zM272 448c0 8.836-7.164 16-16 16H63.1c-8.838 0-16-7.164-16-16L47.98 192.1c0-8.836 7.164-16 16-16H160V128H63.99c-35.35 0-64 28.65-64 64l.0098 256C.002 483.3 28.66 512 64 512h192c35.2 0 64-28.8 64-64v-32h-47.1L272 448z"/></svg></span></template>
+        <template id=fa-play><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 384 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M73 39c-14.8-9.1-33.4-9.4-48.5-.9S0 62.6 0 80V432c0 17.4 9.4 33.4 24.5 41.9s33.7 8.1 48.5-.9L361 297c14.3-8.7 23-24.2 23-41s-8.7-32.2-23-41L73 39z"/></svg></span></template>
+        <template id=fa-clock-rotate-left><span class=fa-svg><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512"><!--! Font Awesome Free 6.2.0 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free (Icons: CC BY 4.0, Fonts: SIL OFL 1.1, Code: MIT License) Copyright 2022 Fonticons, Inc. --><path d="M75 75L41 41C25.9 25.9 0 36.6 0 57.9V168c0 13.3 10.7 24 24 24H134.1c21.4 0 32.1-25.9 17-41l-30.8-30.8C155 85.5 203 64 256 64c106 0 192 86 192 192s-86 192-192 192c-40.8 0-78.6-12.7-109.7-34.4c-14.5-10.1-34.4-6.6-44.6 7.9s-6.6 34.4 7.9 44.6C151.2 495 201.7 512 256 512c141.4 0 256-114.6 256-256S397.4 0 256 0C185.3 0 121.3 28.7 75 75zm181 53c-13.3 0-24 10.7-24 24V256c0 6.4 2.5 12.5 7 17l72 72c9.4 9.4 24.6 9.4 33.9 0s9.4-24.6 0-33.9l-65-65V152c0-13.3-10.7-24-24-24z"/></svg></span></template>
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr-ef4e11c1.min.js"></script>
+        <script src="../mark-09e88c2c.min.js"></script>
+        <script src="../searcher-09f2665d.js"></script>
+
+        <script src="../clipboard-1626706a.min.js"></script>
+        <script src="../highlight-abc7f01d.js"></script>
+        <script src="../book-c22b7243.js"></script>
+
+        <!-- Custom JS scripts -->
+
+
+
+    </div>
+    </body>
+</html>
