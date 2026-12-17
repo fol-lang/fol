@@ -895,8 +895,9 @@ fn test_docs_and_book_keep_current_v1_editor_contract() {
         "LSP book should keep the current range-formatting boundary"
     );
 
-    let editor_sync = std::fs::read_to_string(repo_root().join("book/src/050_tooling/700_editor_sync.md"))
-        .expect("editor sync docs should exist");
+    let editor_sync =
+        std::fs::read_to_string(repo_root().join("book/src/050_tooling/700_editor_sync.md"))
+            .expect("editor sync docs should exist");
     assert!(
         editor_sync.contains("Current editor non-goals"),
         "editor sync docs should state the current editor non-goals explicitly"
