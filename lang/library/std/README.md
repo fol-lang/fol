@@ -157,5 +157,5 @@ When bundled `std` gains a new public name:
 - add or update a real example package
 - add or update CLI/integration coverage
 - add or update LSP/tree-sitter coverage
-- update this README and `docs/bundled-std.md`
+- update this README and `book/src/625_library/600_bundled_std.md`
 - update the relevant book pages

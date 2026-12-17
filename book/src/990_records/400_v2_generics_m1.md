@@ -3,7 +3,7 @@
 Scope:
 
 - this note records the shipped generics surface and the examples that pin it
-- the full language contract lives in `docs/v2-full-contract.md`
+- the full language contract lives in [V2 Full Contract](./100_v2_full_contract.md)
 
 This note freezes the intended scope for the first `V2` generics milestone.
 

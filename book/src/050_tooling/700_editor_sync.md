@@ -83,7 +83,7 @@ workspace must not gain processor completion, imports, or diagnostics from a
 different artifact or an inactive dependency declaration.
 
 The exact processor directory matrix is centralized in the
-[shipped processor inventory](../book/src/900_processor/_index.md#shipped-example-inventory).
+[shipped processor inventory](../900_processor/_index.md#shipped-example-inventory).
 Compiler integration and editor consumers share the corresponding machine
 inventory in `test/v3_example_inventory.rs`; do not reintroduce independent
 hard-coded example lists in individual LSP test modules.

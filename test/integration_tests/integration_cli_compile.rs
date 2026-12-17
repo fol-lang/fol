@@ -807,7 +807,6 @@ fn test_examples_and_docs_keep_quoted_import_targets_only() {
             repo_root().join("examples"),
             repo_root().join("test/apps/fixtures"),
             repo_root().join("test/app/formal"),
-            repo_root().join("docs"),
             repo_root().join("book"),
         ],
         &[".fol", ".md"],
@@ -828,7 +827,6 @@ fn test_examples_and_docs_do_not_use_removed_std_source_kind_examples() {
             repo_root().join("examples"),
             repo_root().join("test/apps/fixtures"),
             repo_root().join("test/app/formal"),
-            repo_root().join("docs"),
             repo_root().join("book"),
         ],
         &[".fol", ".md"],
@@ -849,7 +847,6 @@ fn test_examples_fixtures_docs_and_book_do_not_use_removed_std_mode_contracts() 
             repo_root().join("examples"),
             repo_root().join("test/apps/fixtures"),
             repo_root().join("test/app/formal"),
-            repo_root().join("docs"),
             repo_root().join("book"),
         ],
         &[".fol", ".md"],
@@ -866,7 +863,7 @@ fn test_examples_fixtures_docs_and_book_do_not_use_removed_std_mode_contracts() 
 #[test]
 fn test_docs_and_book_keep_current_v1_editor_contract() {
     let offenders = collect_lines_containing_any(
-        &[repo_root().join("docs"), repo_root().join("book")],
+        &[repo_root().join("book")],
         &[".md"],
         &[
             "rangeFormattingProvider",
@@ -898,7 +895,7 @@ fn test_docs_and_book_keep_current_v1_editor_contract() {
         "LSP book should keep the current range-formatting boundary"
     );
 
-    let editor_sync = std::fs::read_to_string(repo_root().join("docs/editor-sync.md"))
+    let editor_sync = std::fs::read_to_string(repo_root().join("book/src/050_tooling/700_editor_sync.md"))
         .expect("editor sync docs should exist");
     assert!(
         editor_sync.contains("Current editor non-goals"),
