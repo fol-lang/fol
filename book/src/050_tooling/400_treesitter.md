@@ -22,8 +22,9 @@ Canonical query assets live as real files, not just embedded Rust strings:
 This is intentional because editors such as Neovim expect query files on disk in
 the standard Tree-sitter layout.
 
-With the `tree-sitter` cargo feature enabled, the generated C parser is also
-compiled into `fol-editor`. Therefore `fol tool parse`, `fol tool highlight`,
+With the `tree-sitter` cargo feature enabled, the generated C parser and the
+vendored tree-sitter C runtime (`tree-sitter/runtime/`) are also compiled into
+`fol-editor`. Therefore `fol tool parse`, `fol tool highlight`,
 and `fol tool symbols` use the same parser and query assets directly
 in-process. Their reported trees, captures, symbols, scopes, and `ERROR` nodes
 are runtime results, not grammar/query byte counts or source-text
@@ -63,7 +64,7 @@ commands remains available without that executable.
 
 The grammar rules live in **`lang/tooling/fol-editor/src/grammar.rs`** and render directly to Tree-sitter's JSON input format (`tree-sitter/src/grammar.json`). There is no `grammar.js` and no JavaScript anywhere in this pipeline: Tree-sitter's own input format is JSON, and `grammar.rs` constructs and serializes that JSON directly in pure Rust.
 
-Nothing in FOL needs Node. Not building, not testing, not the editor, not consuming a generated bundle. `src/parser.c` is not checked in: with the `tree-sitter` feature, `fol-editor`'s `build.rs` generates `$OUT_DIR/src/grammar.json` from `src/grammar.rs`, runs the pinned `tree-sitter generate` into the build's output directory, and compiles the result with `cc`, so the tree-sitter CLI (0.26, from the dev shell) is a build dependency of that feature. Without the feature the build script does nothing. `tree-sitter/src/grammar.json` stays checked in as a synced generated artifact for editors and external Tree-sitter tooling, and tests fail if it drifts from `src/grammar.rs`. Regenerating by hand is JS-free too:
+Nothing in FOL needs Node. Not building, not testing, not the editor, not consuming a generated bundle. `src/parser.c` is not checked in: with the `tree-sitter` feature, `fol-editor`'s `build.rs` generates `$OUT_DIR/src/grammar.json` from `src/grammar.rs`, runs the pinned `tree-sitter generate` into the build's output directory, and compiles the result together with the vendored tree-sitter C runtime (`tree-sitter/runtime/`, version 0.26.11, MIT) by invoking the system C compiler (`CC`, default `cc`) and `ar` directly, so the tree-sitter CLI (0.26, from the dev shell) and a C compiler are build dependencies of that feature. No crates are involved. Without the feature the build script does nothing. `tree-sitter/src/grammar.json` stays checked in as a synced generated artifact for editors and external Tree-sitter tooling, and tests fail if it drifts from `src/grammar.rs`. Regenerating by hand is JS-free too:
 
 ```text
 FOL_GRAMMAR_UPDATE=1 cargo test -p fol-editor checked_in_grammar_json_matches_generated_output

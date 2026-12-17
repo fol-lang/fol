@@ -147,8 +147,9 @@ fol tool semantic-tokens path/to/file.fol
 
 for parser/query debugging and validation.
 
-The three Tree-sitter inspection commands use the checked-in generated parser
-and execute queries in-process:
+The three Tree-sitter inspection commands use the parser generated at build
+time, linked with the vendored tree-sitter C runtime, and execute queries
+in-process:
 
 - `parse` returns the real S-expression, node counts, and recovered
   `ERROR`/missing-node ranges

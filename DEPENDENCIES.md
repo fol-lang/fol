@@ -4,12 +4,12 @@
 
 ## Status
 
-- **Default build (`folc`, `fol`, every workspace crate without features): 0 external crates.**
-  `cargo tree --workspace -e normal,build` lists only first-party packages.
+- **Every build, with any feature set: 0 external crates.**
+  `cargo tree --workspace --all-features -e all --target all` lists only first-party packages and the four sibling crates.
 - **Every sibling crate: 0 external crates** (normal, build and dev).
-- **Only remaining externals:** the opt-in `tree-sitter` feature of `fol-editor` (forwarded by `fol-frontend` and the root package as `tree-sitter`). It pulls `tree-sitter`, `cc` and their transitive crates (24 packages). The compiler never needs it; it exists for grammar/query verification and `folc tool tree` parsing commands.
-- `Cargo.lock`: 54 → 24 registry packages, all reachable only through that feature.
-- Release `folc`: 43.2 MB → 30.9 MB.
+- **`Cargo.lock`: 54 → 0 registry packages.**
+- The opt-in `tree-sitter` feature of `fol-editor` (forwarded by `fol-frontend` and the root package as `tree-sitter`) needs no crates. It compiles the vendored tree-sitter C runtime, `lang/tooling/fol-editor/tree-sitter/runtime/` (upstream tree-sitter 0.26.11, MIT, `src/` and `include/` byte-identical to the release minus `src/wasm/`), together with the generated parser, using the system C compiler. The compiler never needs the feature; it exists for grammar/query verification and the `folc tool parse|highlight|symbols` commands.
+- Release `folc`: 43.2 MB → 30.9 MB; with `--features tree-sitter`: 42.1 MB → 39.8 MB.
 
 ### Sibling pins
 
@@ -38,7 +38,7 @@ All four revisions live on each repository's `nodeps` branch.
 | `syn` | gerc | `gerc/src/rust_syntax.rs`: a std validator for the generated Rust. |
 | `serde`, `serde_json` | fol-diagnostics, fol-editor, fol-frontend, fol (dev), asma, linc, parc | One shared pure-std JSON module, a port of serde_json 1.0.145 with byte-identical output: `ToJson`/`FromJson`, `Value`, `RawValue`, `json!`, and `json_struct!`/`json_enum!` in place of the derives. It ships as the `fol-json` crate, `parc::json` (used by linc) and `asma::json`. |
 | `object` | asma, linc | In-house ELF64, Mach-O 64, COFF and `ar` readers and writers. |
-| `tree-sitter`, `cc` | fol-editor | Not removed: moved behind the opt-in `tree-sitter` feature. |
+| `tree-sitter`, `cc` (+ 22 transitive crates, among them `regex`) | fol-editor (`tree-sitter` feature) | The tree-sitter C runtime 0.26.11 vendored under `fol-editor/tree-sitter/runtime/`; `build.rs` compiles it and the generated parser by running the C compiler (`CC_<target>`, `TARGET_CC`/`HOST_CC`, `CC`, else `cc`) and `ar` directly, with the flags `cc` used. `src/tree_sitter/runtime.rs` is an in-tree FFI binding with RAII wrappers that ports the crate's query errors, predicate validation and capture iteration. `src/tree_sitter/regex.rs` is a pure-std backtracking matcher for `#match?` predicates: literals, escapes, `.`, classes with ranges and negation, groups, alternation, `^`/`$`, and greedy or lazy `*`, `+`, `?`, `{m,n}`, with the `is_match` result of `regex::bytes::Regex`. Valid patterns outside that subset (`\d`, `\w`, `\p{..}`, `\b`, flags, named groups, nested classes, class set operations) fail query compilation with `Unsupported regex`; none of the shipped queries use them. GCC- and Clang-compatible compilers only; MSVC targets are refused. |
 
 ### Maintenance tools outside the build
 
@@ -58,6 +58,7 @@ Every step compared old and new byte for byte on generated corpora, not only thr
 - **asma:** 25,249 CLI cases: 0 mismatches (key order of one `HashMap`, which already varied run to run, excepted).
 - **fol:** 908 golden cases across `--output json`, every `--json` command, `tool asm`, and LSP sessions: 0 mismatches apart from the pinned revisions recorded in C-import provenance.
 - **BLAKE3:** 650k-input differential against the crate plus the official vectors, on x86_64 and aarch64.
+- **tree-sitter:** 22,518 CLI cases (every tracked `.fol` file and error paths, `tool parse|highlight|symbols` × `human|plain|json`): 0 differing; `tool tree generate` bundles identical. In-process dumps of parse results and every capture for 2,478 sources under the shipped queries plus 48 predicate-heavy ones (229 MB, 1.69 M captures) and 33 query-compile errors: byte-identical. The regex engine against `regex` 1.13.0: 6.09 M comparisons on the shipped patterns and 2.4 M on 60,000 random patterns, 0 mismatches. The vendored runtime compiles to the same instructions as the crate's build.
 - **Test suites:** unchanged pass/fail sets against the pre-change baseline; the failures that remain predate this work.
 
 ### Performance and memory
@@ -74,6 +75,18 @@ Release `folc` before and after, five interleaved rounds per workload (minimum w
 | `tool asm` asm / check / inspect | 73 / 47 / 29 ms | 72 / 45 / 26 ms | equal or lower |
 | `tool asm disasm`, deep nesting (40 runs) | 13.3 / 5.3 ms | 12.8 / 5.0 ms | equal or lower |
 
+The `tree-sitter` feature before and after, in-process (minimum of 60 runs over four interleaved rounds) on the three largest `.fol` files (60, 46 and 42 KB) and a 2.37 MB concatenation of every tracked `.fol` file:
+
+| Operation | Before | After |
+|---|---|---|
+| parse 60 / 46 / 42 KB | 4.90 / 5.12 / 6.80 ms | 4.58 / 4.88 / 6.71 ms |
+| highlights query 60 / 46 / 42 KB | 47.3 / 48.1 / 50.5 ms | 45.9 / 46.4 / 48.8 ms |
+| locals query 60 / 46 / 42 KB | 17.1 / 17.7 / 20.1 ms | 16.3 / 16.8 / 19.3 ms |
+| symbols query 60 / 46 / 42 KB | 16.9 / 17.3 / 19.7 ms | 16.2 / 16.6 / 19.3 ms |
+| 2.37 MB: parse / highlights / locals / symbols | 402 / 645 / 521 / 498 ms | 393 / 626 / 511 / 489 ms |
+
+Through the CLI (`folc --output json tool parse|highlight|symbols`, nine interleaved rounds) wall time is equal within measurement noise and peak RSS is 0.4–0.7 MB lower on the single files and 145.7 → 141.4 MB for `tool highlight` on the 2.37 MB file. Each shipped `#match?` pattern runs in 2.4–10.7 ns per identifier against 7.5–12.5 ns for `regex`; ad-hoc patterns outside the shipped queries can be up to about 2.5× slower than `regex` per call.
+
 Inside the siblings, JSON encoding is faster than before (serialization about 2× serde_json; linc encode 8–10% and decode 4–6% faster), and parc's encode path uses 0.45× the instructions it did. BLAKE3 matches the crate's hand-written assembly at small inputs and is within 0.88–0.93× of it at 64 KiB and above, at or above the crate's own pure-Rust path everywhere.
 
 ## Verification Gates
@@ -81,8 +94,9 @@ Inside the siblings, JSON encoding is faster than before (serialization about 2�
 Run from the repo root inside `nix develop`:
 
 ```bash
-# Zero externals in the default build
-cargo tree --workspace -e normal,build --prefix none | grep -v '^fol'
+# Zero externals in every build (both print nothing / 0)
+cargo tree --workspace --all-features -e all --target all --prefix none | grep -v '^fol'
+grep -c 'source = "registry' Cargo.lock
 
 make fmt-check && make lint && make book-check && make tree-check
 make test-editor
