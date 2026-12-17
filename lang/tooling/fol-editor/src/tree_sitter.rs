@@ -636,12 +636,12 @@ mod tests {
     /// The grammar is JSON, so these assertions read its structure instead of
     /// matching source text: a rule is present because the rule table has that
     /// key, not because a substring appears somewhere in the file.
-    fn grammar_json() -> serde_json::Value {
-        serde_json::from_str(fol_tree_sitter_grammar())
+    fn grammar_json() -> fol_json::Value {
+        fol_json::from_str(fol_tree_sitter_grammar())
             .expect("the tree-sitter grammar should be valid JSON")
     }
 
-    fn grammar_rules(grammar: &serde_json::Value) -> &serde_json::Map<String, serde_json::Value> {
+    fn grammar_rules(grammar: &fol_json::Value) -> &fol_json::Map<String, fol_json::Value> {
         grammar["rules"]
             .as_object()
             .expect("a tree-sitter grammar has a rule table")
@@ -650,7 +650,7 @@ mod tests {
     /// Every payload of the given node `kind` reachable from a rule definition,
     /// read out of `key` — `("SYMBOL", "name")` for referenced rules,
     /// `("STRING", "value")` for literal tokens, `("FIELD", "name")` for fields.
-    fn payloads(node: &serde_json::Value, kind: &str, key: &str) -> BTreeSet<String> {
+    fn payloads(node: &fol_json::Value, kind: &str, key: &str) -> BTreeSet<String> {
         let mut found = BTreeSet::new();
         collect_payloads(node, kind, key, &mut found);
         found
@@ -659,8 +659,8 @@ mod tests {
     /// Rules whose names start with `_` are inlined by tree-sitter, so a query
     /// still sees through them. Follow them when asking what a rule offers.
     fn visible_symbols(
-        rules: &serde_json::Map<String, serde_json::Value>,
-        start: &serde_json::Value,
+        rules: &fol_json::Map<String, fol_json::Value>,
+        start: &fol_json::Value,
     ) -> BTreeSet<String> {
         let mut found = BTreeSet::new();
         let mut pending = vec![payloads(start, "SYMBOL", "name")];
@@ -680,15 +680,15 @@ mod tests {
     }
 
     fn collect_payloads(
-        node: &serde_json::Value,
+        node: &fol_json::Value,
         kind: &str,
         key: &str,
         found: &mut BTreeSet<String>,
     ) {
         match node {
-            serde_json::Value::Object(map) => {
-                if map.get("type").and_then(serde_json::Value::as_str) == Some(kind) {
-                    if let Some(value) = map.get(key).and_then(serde_json::Value::as_str) {
+            fol_json::Value::Object(map) => {
+                if map.get("type").and_then(fol_json::Value::as_str) == Some(kind) {
+                    if let Some(value) = map.get(key).and_then(fol_json::Value::as_str) {
                         found.insert(value.to_string());
                     }
                 }
@@ -696,7 +696,7 @@ mod tests {
                     collect_payloads(value, kind, key, found);
                 }
             }
-            serde_json::Value::Array(items) => {
+            fol_json::Value::Array(items) => {
                 for value in items {
                     collect_payloads(value, kind, key, found);
                 }

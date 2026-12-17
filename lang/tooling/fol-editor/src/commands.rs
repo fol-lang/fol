@@ -94,7 +94,7 @@ fn open_semantic_tool_document(
         jsonrpc: "2.0".to_string(),
         method: "textDocument/didOpen".to_string(),
         params: Some(
-            serde_json::to_value(LspDidOpenTextDocumentParams {
+            fol_json::to_value(LspDidOpenTextDocumentParams {
                 text_document: LspTextDocumentItem {
                     uri: uri.as_str().to_string(),
                     language_id: "fol".to_string(),
@@ -362,7 +362,7 @@ pub fn editor_semantic_tokens_file(path: &Path) -> EditorResult<EditorCommandSum
             id: JsonRpcId::Number(1),
             method: "textDocument/semanticTokens/full".to_string(),
             params: Some(
-                serde_json::to_value(LspSemanticTokensParams {
+                fol_json::to_value(LspSemanticTokensParams {
                     text_document: LspTextDocumentIdentifier {
                         uri: uri.as_str().to_string(),
                     },
@@ -376,7 +376,7 @@ pub fn editor_semantic_tokens_file(path: &Path) -> EditorResult<EditorCommandSum
                 "semantic token request produced no response",
             )
         })?;
-    let tokens: LspSemanticTokens = serde_json::from_value(response.result.ok_or_else(|| {
+    let tokens: LspSemanticTokens = fol_json::from_value(response.result.ok_or_else(|| {
         EditorError::new(
             EditorErrorKind::Internal,
             "semantic token response carried no result",
@@ -428,7 +428,7 @@ pub fn editor_references_file(
             id: JsonRpcId::Number(2),
             method: "textDocument/references".to_string(),
             params: Some(
-                serde_json::to_value(LspReferenceParams {
+                fol_json::to_value(LspReferenceParams {
                     text_document: LspTextDocumentIdentifier {
                         uri: uri.as_str().to_string(),
                     },
@@ -447,7 +447,7 @@ pub fn editor_references_file(
             )
         })?;
     let references: Vec<LspLocation> =
-        serde_json::from_value(response.result.expect("references result should exist"))
+        fol_json::from_value(response.result.expect("references result should exist"))
             .expect("references should deserialize");
     let cross_file_count = references
         .iter()
@@ -495,7 +495,7 @@ pub fn editor_rename_file(
             id: JsonRpcId::Number(3),
             method: "textDocument/rename".to_string(),
             params: Some(
-                serde_json::to_value(LspRenameParams {
+                fol_json::to_value(LspRenameParams {
                     text_document: LspTextDocumentIdentifier {
                         uri: uri.as_str().to_string(),
                     },
@@ -507,7 +507,7 @@ pub fn editor_rename_file(
         })?
         .expect("rename request should return a response");
     let edit: LspWorkspaceEdit =
-        serde_json::from_value(response.result.expect("rename result should exist"))
+        fol_json::from_value(response.result.expect("rename result should exist"))
             .expect("rename edit should deserialize");
     let change_count = edit.changes.values().map(Vec::len).sum::<usize>();
     let touched_files = edit.changes.len();
@@ -546,7 +546,7 @@ pub fn editor_completion_file(
         jsonrpc: "2.0".to_string(),
         method: "textDocument/didOpen".to_string(),
         params: Some(
-            serde_json::to_value(LspDidOpenTextDocumentParams {
+            fol_json::to_value(LspDidOpenTextDocumentParams {
                 text_document: LspTextDocumentItem {
                     uri: uri.as_str().to_string(),
                     language_id: "fol".to_string(),
@@ -563,7 +563,7 @@ pub fn editor_completion_file(
             id: JsonRpcId::Number(4),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier {
                         uri: uri.as_str().to_string(),
                     },
@@ -575,7 +575,7 @@ pub fn editor_completion_file(
         })?
         .expect("completion request should return a response");
     let completions: LspCompletionList =
-        serde_json::from_value(response.result.expect("completion result should exist"))
+        fol_json::from_value(response.result.expect("completion result should exist"))
             .expect("completions should deserialize");
     let labels: Vec<String> = completions
         .items

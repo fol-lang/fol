@@ -37,11 +37,7 @@ fn position_of(needle: &str, line: u32, nth: usize) -> LspPosition {
     }
 }
 
-fn request(
-    server: &mut EditorLspServer,
-    method: &str,
-    params: serde_json::Value,
-) -> serde_json::Value {
+fn request(server: &mut EditorLspServer, method: &str, params: fol_json::Value) -> fol_json::Value {
     server
         .handle_request(JsonRpcRequest {
             jsonrpc: "2.0".to_string(),
@@ -72,7 +68,7 @@ fn hover(server: &mut EditorLspServer, uri: &str, position: LspPosition) -> Stri
     let result = request(
         server,
         "textDocument/hover",
-        serde_json::to_value(LspHoverParams {
+        fol_json::to_value(LspHoverParams {
             text_document: LspTextDocumentIdentifier {
                 uri: uri.to_string(),
             },
@@ -80,7 +76,7 @@ fn hover(server: &mut EditorLspServer, uri: &str, position: LspPosition) -> Stri
         })
         .unwrap(),
     );
-    let hover: Option<LspHover> = serde_json::from_value(result).unwrap();
+    let hover: Option<LspHover> = fol_json::from_value(result).unwrap();
     hover.expect("hover should answer").contents
 }
 
@@ -88,7 +84,7 @@ fn definition(server: &mut EditorLspServer, uri: &str, position: LspPosition) ->
     let result = request(
         server,
         "textDocument/definition",
-        serde_json::to_value(LspDefinitionParams {
+        fol_json::to_value(LspDefinitionParams {
             text_document: LspTextDocumentIdentifier {
                 uri: uri.to_string(),
             },
@@ -96,7 +92,7 @@ fn definition(server: &mut EditorLspServer, uri: &str, position: LspPosition) ->
         })
         .unwrap(),
     );
-    let location: Option<LspLocation> = serde_json::from_value(result).unwrap();
+    let location: Option<LspLocation> = fol_json::from_value(result).unwrap();
     location.expect("definition should resolve")
 }
 
@@ -109,7 +105,7 @@ fn rename(
     let result = request(
         server,
         "textDocument/rename",
-        serde_json::to_value(LspRenameParams {
+        fol_json::to_value(LspRenameParams {
             text_document: LspTextDocumentIdentifier {
                 uri: uri.to_string(),
             },
@@ -118,7 +114,7 @@ fn rename(
         })
         .unwrap(),
     );
-    let edit: crate::LspWorkspaceEdit = serde_json::from_value(result).unwrap();
+    let edit: crate::LspWorkspaceEdit = fol_json::from_value(result).unwrap();
     edit.changes.get(uri).cloned().unwrap_or_default()
 }
 

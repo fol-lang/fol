@@ -23,14 +23,14 @@ fn position_request(
     method: &str,
     line: u32,
     character: u32,
-) -> serde_json::Value {
+) -> fol_json::Value {
     server
         .handle_request(JsonRpcRequest {
             jsonrpc: "2.0".to_string(),
             id: JsonRpcId::Number(1),
             method: method.to_string(),
             params: Some(
-                serde_json::to_value(LspDefinitionParams {
+                fol_json::to_value(LspDefinitionParams {
                     text_document: LspTextDocumentIdentifier {
                         uri: uri.to_string(),
                     },
@@ -53,7 +53,7 @@ fn lsp_server_resolves_type_definition_to_the_declaring_type() {
     );
     // `p` usage on `return p.x;` (line 6).
     let value = position_request(&mut server, &uri, "textDocument/typeDefinition", 6, 11);
-    let location: Option<LspLocation> = serde_json::from_value(value).unwrap();
+    let location: Option<LspLocation> = fol_json::from_value(value).unwrap();
     let location = location.expect("type definition should resolve to the type decl");
     assert_eq!(location.range.start.line, 0, "should jump to `typ Point`");
     fs::remove_dir_all(root).ok();
@@ -103,7 +103,7 @@ fn lsp_server_resolves_v3_wrapped_type_definitions() {
             line as u32,
             character,
         );
-        let location: Option<LspLocation> = serde_json::from_value(value).unwrap();
+        let location: Option<LspLocation> = fol_json::from_value(value).unwrap();
         assert_eq!(
             location.map(|location| location.range.start.line),
             Some(0),
@@ -144,7 +144,7 @@ fn lsp_server_resolves_type_shaped_declarations_at_their_name() {
     // Go-to-implementation is invoked on the standard's declaration in every
     // editor, so it has to answer there and not only at a conformance header.
     let value = position_request(&mut server, &uri, "textDocument/implementation", 0, 4);
-    let locations: Vec<LspLocation> = serde_json::from_value(value).unwrap();
+    let locations: Vec<LspLocation> = fol_json::from_value(value).unwrap();
     assert!(
         !locations.is_empty(),
         "implementation at the standard's declaration should list conformers"
@@ -161,7 +161,7 @@ fn lsp_server_resolves_implementations_of_a_protocol_standard() {
     );
     // `geo` reference inside the conformance header `typ Rect()(geo)` (line 4).
     let value = position_request(&mut server, &uri, "textDocument/implementation", 4, 11);
-    let locations: Vec<LspLocation> = serde_json::from_value(value).unwrap();
+    let locations: Vec<LspLocation> = fol_json::from_value(value).unwrap();
     assert!(
         !locations.is_empty(),
         "standard should resolve to its conforming type(s): {locations:?}"
@@ -177,7 +177,7 @@ fn lsp_server_highlights_symbol_occurrences_in_the_current_file() {
     );
     // `helper` call on `return helper();` (line 5); declaration is line 0.
     let value = position_request(&mut server, &uri, "textDocument/documentHighlight", 5, 12);
-    let highlights: Vec<LspDocumentHighlight> = serde_json::from_value(value).unwrap();
+    let highlights: Vec<LspDocumentHighlight> = fol_json::from_value(value).unwrap();
     assert_eq!(
         highlights.len(),
         2,
@@ -193,7 +193,7 @@ fn lsp_server_prepares_rename_with_range_and_placeholder() {
         "fun[] main(): int = {\n    var value: int = 7;\n    return value;\n};\n",
     );
     let value = position_request(&mut server, &uri, "textDocument/prepareRename", 2, 12);
-    let result: Option<LspPrepareRenameResult> = serde_json::from_value(value).unwrap();
+    let result: Option<LspPrepareRenameResult> = fol_json::from_value(value).unwrap();
     let result = result.expect("prepareRename should offer a rename range");
     assert_eq!(result.placeholder, "value");
     assert_eq!(result.range.start.line, 2);
@@ -212,7 +212,7 @@ fn lsp_server_offers_type_inlay_hints_only_for_unannotated_bindings() {
             id: JsonRpcId::Number(1),
             method: "textDocument/inlayHint".to_string(),
             params: Some(
-                serde_json::to_value(LspInlayHintParams {
+                fol_json::to_value(LspInlayHintParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     range: LspRange {
                         start: LspPosition {
@@ -232,7 +232,7 @@ fn lsp_server_offers_type_inlay_hints_only_for_unannotated_bindings() {
         .unwrap()
         .result
         .unwrap();
-    let hints: Vec<LspInlayHint> = serde_json::from_value(value).unwrap();
+    let hints: Vec<LspInlayHint> = fol_json::from_value(value).unwrap();
     // Only `inferred` (line 2) gets a hint; the annotated `typed` does not.
     assert_eq!(hints.len(), 1, "exactly the unannotated binding: {hints:?}");
     assert_eq!(hints[0].position.line, 2);
@@ -253,7 +253,7 @@ fn lsp_server_folds_multiline_brace_blocks() {
             id: JsonRpcId::Number(1),
             method: "textDocument/foldingRange".to_string(),
             params: Some(
-                serde_json::to_value(LspFoldingRangeParams {
+                fol_json::to_value(LspFoldingRangeParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                 })
                 .unwrap(),
@@ -263,7 +263,7 @@ fn lsp_server_folds_multiline_brace_blocks() {
         .unwrap()
         .result
         .unwrap();
-    let ranges: Vec<LspFoldingRange> = serde_json::from_value(value).unwrap();
+    let ranges: Vec<LspFoldingRange> = fol_json::from_value(value).unwrap();
     // The `Point` record body (0..2) and the `main` body (4..6).
     assert!(ranges.iter().any(|r| r.start_line == 0 && r.end_line == 2));
     assert!(ranges.iter().any(|r| r.start_line == 4 && r.end_line == 6));
@@ -289,7 +289,7 @@ fn lsp_server_ignores_comment_braces_for_folding_and_selection() {
             id: JsonRpcId::Number(1),
             method: "textDocument/foldingRange".to_string(),
             params: Some(
-                serde_json::to_value(LspFoldingRangeParams {
+                fol_json::to_value(LspFoldingRangeParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                 })
                 .unwrap(),
@@ -299,7 +299,7 @@ fn lsp_server_ignores_comment_braces_for_folding_and_selection() {
         .unwrap()
         .result
         .unwrap();
-    let folds: Vec<LspFoldingRange> = serde_json::from_value(folding_value).unwrap();
+    let folds: Vec<LspFoldingRange> = fol_json::from_value(folding_value).unwrap();
     assert_eq!(
         folds.len(),
         1,
@@ -313,7 +313,7 @@ fn lsp_server_ignores_comment_braces_for_folding_and_selection() {
             id: JsonRpcId::Number(2),
             method: "textDocument/selectionRange".to_string(),
             params: Some(
-                serde_json::to_value(LspSelectionRangeParams {
+                fol_json::to_value(LspSelectionRangeParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     positions: vec![LspPosition {
                         line: 5,
@@ -327,7 +327,7 @@ fn lsp_server_ignores_comment_braces_for_folding_and_selection() {
         .unwrap()
         .result
         .unwrap();
-    let ranges: Vec<LspSelectionRange> = serde_json::from_value(selection_value).unwrap();
+    let ranges: Vec<LspSelectionRange> = fol_json::from_value(selection_value).unwrap();
     let mut chain = Vec::new();
     let mut current = ranges.first();
     while let Some(range) = current {
@@ -352,7 +352,7 @@ fn lsp_server_expands_selection_from_word_to_block_to_file() {
             id: JsonRpcId::Number(1),
             method: "textDocument/selectionRange".to_string(),
             params: Some(
-                serde_json::to_value(LspSelectionRangeParams {
+                fol_json::to_value(LspSelectionRangeParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     positions: vec![LspPosition {
                         line: 1,
@@ -366,7 +366,7 @@ fn lsp_server_expands_selection_from_word_to_block_to_file() {
         .unwrap()
         .result
         .unwrap();
-    let ranges: Vec<LspSelectionRange> = serde_json::from_value(value).unwrap();
+    let ranges: Vec<LspSelectionRange> = fol_json::from_value(value).unwrap();
     assert_eq!(ranges.len(), 1);
     let mut depth = 0;
     let mut current = Some(&ranges[0]);
@@ -393,7 +393,7 @@ fn lsp_server_resolves_keyword_completion_items_with_a_category() {
             id: JsonRpcId::Number(1),
             method: "completionItem/resolve".to_string(),
             params: Some(
-                serde_json::to_value(EditorCompletionItem {
+                fol_json::to_value(EditorCompletionItem {
                     label: "fun".to_string(),
                     kind: 14,
                     detail: None,
@@ -406,6 +406,6 @@ fn lsp_server_resolves_keyword_completion_items_with_a_category() {
         .unwrap()
         .result
         .unwrap();
-    let item: EditorCompletionItem = serde_json::from_value(value).unwrap();
+    let item: EditorCompletionItem = fol_json::from_value(value).unwrap();
     assert_eq!(item.detail.as_deref(), Some("declaration keyword"));
 }

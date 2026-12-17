@@ -40,7 +40,7 @@ fn lsp_server_returns_supported_v1_dot_intrinsics() {
             id: JsonRpcId::Number(44),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 1,
@@ -57,7 +57,7 @@ fn lsp_server_returns_supported_v1_dot_intrinsics() {
         .unwrap()
         .unwrap();
 
-    let completion: LspCompletionList = serde_json::from_value(completion.result.unwrap()).unwrap();
+    let completion: LspCompletionList = fol_json::from_value(completion.result.unwrap()).unwrap();
     let labels = completion
         .items
         .iter()
@@ -89,7 +89,7 @@ fn lsp_server_uses_conservative_dot_fallback_for_incomplete_contexts() {
             id: JsonRpcId::Number(45),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 1,
@@ -103,7 +103,7 @@ fn lsp_server_uses_conservative_dot_fallback_for_incomplete_contexts() {
         .unwrap()
         .unwrap();
 
-    let completion: LspCompletionList = serde_json::from_value(completion.result.unwrap()).unwrap();
+    let completion: LspCompletionList = fol_json::from_value(completion.result.unwrap()).unwrap();
     let labels = completion
         .items
         .iter()
@@ -136,7 +136,7 @@ fn lsp_server_uses_lsp_dot_trigger_when_document_text_is_not_yet_synced() {
             id: JsonRpcId::Number(48),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 1,
@@ -153,7 +153,7 @@ fn lsp_server_uses_lsp_dot_trigger_when_document_text_is_not_yet_synced() {
         .unwrap()
         .unwrap();
 
-    let labels = serde_json::from_value::<LspCompletionList>(completion.result.unwrap())
+    let labels = fol_json::from_value::<LspCompletionList>(completion.result.unwrap())
         .unwrap()
         .items
         .into_iter()
@@ -184,7 +184,7 @@ fn lsp_server_locks_dot_intrinsic_completion_matrix() {
             id: JsonRpcId::Number(46),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 1,
@@ -201,7 +201,7 @@ fn lsp_server_locks_dot_intrinsic_completion_matrix() {
         .unwrap()
         .unwrap();
 
-    let completion: LspCompletionList = serde_json::from_value(completion.result.unwrap()).unwrap();
+    let completion: LspCompletionList = fol_json::from_value(completion.result.unwrap()).unwrap();
     let labels = completion
         .items
         .iter()
@@ -274,7 +274,7 @@ fn lsp_server_filters_echo_from_core_and_memo_without_and_with_std() {
                 id: JsonRpcId::Number(461),
                 method: "textDocument/completion".to_string(),
                 params: Some(
-                    serde_json::to_value(LspCompletionParams {
+                    fol_json::to_value(LspCompletionParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                         position: LspPosition {
                             line: 1,
@@ -291,7 +291,7 @@ fn lsp_server_filters_echo_from_core_and_memo_without_and_with_std() {
             .unwrap()
             .unwrap();
 
-        let labels = serde_json::from_value::<LspCompletionList>(completion.result.unwrap())
+        let labels = fol_json::from_value::<LspCompletionList>(completion.result.unwrap())
             .unwrap()
             .items
             .into_iter()
@@ -369,7 +369,7 @@ fn lsp_server_keeps_model_completion_context_isolated_across_workspace_members()
             id: JsonRpcId::Number(462),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier {
                         uri: app_uri.clone(),
                     },
@@ -393,7 +393,7 @@ fn lsp_server_keeps_model_completion_context_isolated_across_workspace_members()
             id: JsonRpcId::Number(463),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier {
                         uri: tool_uri.clone(),
                     },
@@ -412,13 +412,13 @@ fn lsp_server_keeps_model_completion_context_isolated_across_workspace_members()
         .unwrap()
         .unwrap();
 
-    let app_labels = serde_json::from_value::<LspCompletionList>(app_completion.result.unwrap())
+    let app_labels = fol_json::from_value::<LspCompletionList>(app_completion.result.unwrap())
         .unwrap()
         .items
         .into_iter()
         .map(|item| item.label)
         .collect::<Vec<_>>();
-    let tool_labels = serde_json::from_value::<LspCompletionList>(tool_completion.result.unwrap())
+    let tool_labels = fol_json::from_value::<LspCompletionList>(tool_completion.result.unwrap())
         .unwrap()
         .items
         .into_iter()

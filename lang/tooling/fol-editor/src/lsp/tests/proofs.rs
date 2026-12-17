@@ -59,11 +59,7 @@ fn server_with(label: &str, text: &str) -> (fol_testkit::TempFixture, String, Ed
     (root, uri, server)
 }
 
-fn request(
-    server: &mut EditorLspServer,
-    method: &str,
-    params: serde_json::Value,
-) -> serde_json::Value {
+fn request(server: &mut EditorLspServer, method: &str, params: fol_json::Value) -> fol_json::Value {
     server
         .handle_request(JsonRpcRequest {
             jsonrpc: "2.0".to_string(),
@@ -93,35 +89,35 @@ fn goals(
     character: u32,
 ) -> Option<LspProofGoals> {
     let (text_document, position) = at(uri, line, character);
-    let params = serde_json::to_value(LspProofGoalsParams {
+    let params = fol_json::to_value(LspProofGoalsParams {
         text_document,
         position,
     })
     .unwrap();
-    serde_json::from_value(request(server, "fol/goals", params)).unwrap()
+    fol_json::from_value(request(server, "fol/goals", params)).unwrap()
 }
 
 fn hover(server: &mut EditorLspServer, uri: &str, line: u32, character: u32) -> String {
     let (text_document, position) = at(uri, line, character);
-    let params = serde_json::to_value(LspHoverParams {
+    let params = fol_json::to_value(LspHoverParams {
         text_document,
         position,
     })
     .unwrap();
     let hover: Option<LspHover> =
-        serde_json::from_value(request(server, "textDocument/hover", params)).unwrap();
+        fol_json::from_value(request(server, "textDocument/hover", params)).unwrap();
     hover.expect("a hover").contents
 }
 
 fn definition(server: &mut EditorLspServer, uri: &str, line: u32, character: u32) -> LspLocation {
     let (text_document, position) = at(uri, line, character);
-    let params = serde_json::to_value(LspDefinitionParams {
+    let params = fol_json::to_value(LspDefinitionParams {
         text_document,
         position,
     })
     .unwrap();
     let location: Option<LspLocation> =
-        serde_json::from_value(request(server, "textDocument/definition", params)).unwrap();
+        fol_json::from_value(request(server, "textDocument/definition", params)).unwrap();
     location.expect("a definition")
 }
 
@@ -132,14 +128,14 @@ fn completion_labels(
     character: u32,
 ) -> Vec<(String, Option<String>)> {
     let (text_document, position) = at(uri, line, character);
-    let params = serde_json::to_value(LspCompletionParams {
+    let params = fol_json::to_value(LspCompletionParams {
         text_document,
         position,
         context: None,
     })
     .unwrap();
     let list: LspCompletionList =
-        serde_json::from_value(request(server, "textDocument/completion", params)).unwrap();
+        fol_json::from_value(request(server, "textDocument/completion", params)).unwrap();
     list.items
         .into_iter()
         .map(|item| (item.label, item.detail))
@@ -150,7 +146,7 @@ fn completion_labels(
 fn initialize_advertises_the_goals_request() {
     let mut server = EditorLspServer::new(EditorConfig::default());
     let result: LspInitializeResult =
-        serde_json::from_value(request(&mut server, "initialize", serde_json::json!({}))).unwrap();
+        fol_json::from_value(request(&mut server, "initialize", fol_json::json!({}))).unwrap();
     assert!(
         result
             .capabilities
@@ -180,7 +176,7 @@ fn goals_request_reports_the_hypotheses_and_target_before_a_tactic() {
     let raw = request(
         &mut server,
         "fol/goals",
-        serde_json::json!({ "textDocument": { "uri": uri }, "position": { "line": 10, "character": 4 } }),
+        fol_json::json!({ "textDocument": { "uri": uri }, "position": { "line": 10, "character": 4 } }),
     );
     assert!(
         raw["goals"][0]["hypotheses"][0]["type"].is_string(),
@@ -256,14 +252,14 @@ fn rename_of_a_lemma_edits_its_declaration_and_tactic_uses() {
     let (root, uri, mut server) = server_with("proof_rename", LEMMAS);
 
     let (text_document, position) = at(&uri, 4, 6);
-    let params = serde_json::to_value(LspRenameParams {
+    let params = fol_json::to_value(LspRenameParams {
         text_document,
         position,
         new_name: "lemma_b".to_string(),
     })
     .unwrap();
     let edit: LspWorkspaceEdit =
-        serde_json::from_value(request(&mut server, "textDocument/rename", params)).unwrap();
+        fol_json::from_value(request(&mut server, "textDocument/rename", params)).unwrap();
     let edits = edit.changes.get(&uri).expect("same-file edits");
     let mut lines: Vec<(u32, u32)> = edits
         .iter()

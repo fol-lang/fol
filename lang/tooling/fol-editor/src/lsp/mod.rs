@@ -37,8 +37,8 @@ use crate::{
     EditorWorkspaceRoots, LspLocation, LspPosition, LspRange,
 };
 
-fn serialize_result(value: &impl serde::Serialize) -> EditorResult<serde_json::Value> {
-    serde_json::to_value(value).map_err(|e| {
+fn serialize_result(value: &impl fol_json::ToJson) -> EditorResult<fol_json::Value> {
+    fol_json::to_value(value).map_err(|e| {
         EditorError::new(
             EditorErrorKind::Internal,
             format!("LSP response serialization failed: {e}"),
@@ -361,7 +361,7 @@ impl EditorLspServer {
                 jsonrpc: "2.0".to_string(),
                 id: request.id,
                 result: Some(
-                    serde_json::to_value(LspInitializeResult {
+                    fol_json::to_value(LspInitializeResult {
                         capabilities: LspServerCapabilities {
                             position_encoding: "utf-16".to_string(),
                             text_document_sync: LspTextDocumentSyncOptions {
@@ -424,7 +424,7 @@ impl EditorLspServer {
                 Ok(Some(JsonRpcResponse {
                     jsonrpc: "2.0".to_string(),
                     id: request.id,
-                    result: Some(serde_json::Value::Null),
+                    result: Some(fol_json::Value::Null),
                     error: None,
                 }))
             }

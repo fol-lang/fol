@@ -89,15 +89,15 @@ impl FrontendOutput {
     pub fn render_json_result(
         &self,
         result: &FrontendCommandResult,
-    ) -> Result<String, serde_json::Error> {
-        serde_json::to_string_pretty(&serde_json::json!({
+    ) -> Result<String, fol_json::Error> {
+        fol_json::to_string_pretty(&fol_json::json!({
             "command": result.command,
             "summary": result.summary,
             "payload": result.payload,
             "artifacts": result
                 .artifacts
                 .iter()
-                .map(|artifact| serde_json::json!({
+                .map(|artifact| fol_json::json!({
                     "kind": artifact.kind.as_str(),
                     "label": artifact.label,
                     "path": artifact.path.as_ref().map(|path| path.to_string_lossy().to_string()),
@@ -146,7 +146,7 @@ impl FrontendOutput {
         diagnostic
     }
 
-    pub fn render_json_error(&self, error: &FrontendError) -> Result<String, serde_json::Error> {
+    pub fn render_json_error(&self, error: &FrontendError) -> Result<String, fol_json::Error> {
         Ok(Self::report_for_error(error).output(OutputFormat::Json))
     }
 
@@ -161,7 +161,7 @@ impl FrontendOutput {
     pub fn render_command_summary(
         &self,
         result: &FrontendCommandResult,
-    ) -> Result<String, serde_json::Error> {
+    ) -> Result<String, fol_json::Error> {
         // A payload IS the command's output (a completion script, a match
         // list). Wrapping it in a status envelope would break `eval "$(...)"`
         // and every other consumer, so text modes print it verbatim.
@@ -251,7 +251,7 @@ impl FrontendOutput {
         }
     }
 
-    pub fn render_error(&self, error: &FrontendError) -> Result<String, serde_json::Error> {
+    pub fn render_error(&self, error: &FrontendError) -> Result<String, fol_json::Error> {
         match self.config.mode {
             OutputMode::Human => Ok(self.render_human_error(error)),
             OutputMode::Plain => Ok(self.render_plain_error(error)),

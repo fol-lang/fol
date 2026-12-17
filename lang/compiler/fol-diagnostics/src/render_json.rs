@@ -1,13 +1,13 @@
 use crate::DiagnosticReport;
 
 pub fn render_report(report: &DiagnosticReport) -> String {
-    serde_json::to_string_pretty(report).unwrap_or_else(|_| "{}".to_string())
+    fol_json::to_string_pretty(report).unwrap_or_else(|_| "{}".to_string())
 }
 
 #[cfg(test)]
 mod tests {
     use crate::{Diagnostic, DiagnosticLocation, DiagnosticReport, DiagnosticSuggestion, Severity};
-    use serde_json::Value;
+    use fol_json::Value;
 
     #[test]
     fn render_report_serializes_diagnostic_reports() {
@@ -65,7 +65,7 @@ mod tests {
         );
 
         let rendered = super::render_report(&report);
-        let json: Value = serde_json::from_str(&rendered).expect("JSON renderer should stay valid");
+        let json: Value = fol_json::from_str(&rendered).expect("JSON renderer should stay valid");
         let diagnostic = &json["diagnostics"][0];
 
         assert_eq!(json["error_count"], 0);
@@ -93,7 +93,7 @@ mod tests {
         report.add_diagnostic(Diagnostic::info("I5003", "json info"));
 
         let rendered = super::render_report(&report);
-        let json: Value = serde_json::from_str(&rendered).expect("JSON renderer should stay valid");
+        let json: Value = fol_json::from_str(&rendered).expect("JSON renderer should stay valid");
 
         assert_eq!(json["warning_count"], 1);
         assert_eq!(json["diagnostics"][0]["severity"], "Warning");

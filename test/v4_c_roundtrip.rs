@@ -273,12 +273,12 @@ fn the_measured_surface_matches_the_declared_export_surface() {
     let (ok, text) = bind(&consumer, &compiler, &temp);
     assert!(ok, "the bind should succeed:\n{text}");
 
-    let export: serde_json::Value = serde_json::from_str(
+    let export: fol_json::Value = fol_json::from_str(
         &std::fs::read_to_string(prefix.join("share/fol/abi/v4_c_export_scalar.folabi.json"))
             .expect("the export manifest should install"),
     )
     .expect("the export manifest should parse");
-    let import: serde_json::Value = serde_json::from_str(
+    let import: fol_json::Value = fol_json::from_str(
         &std::fs::read_to_string(consumer.join(".fol/abi/folslice.folabi.json"))
             .expect("the import manifest should be written"),
     )
@@ -291,7 +291,7 @@ fn the_measured_surface_matches_the_declared_export_surface() {
         "the two sides disagree about the target"
     );
 
-    let scalar = |types: &serde_json::Value, id: u64| -> String {
+    let scalar = |types: &fol_json::Value, id: u64| -> String {
         types
             .as_array()
             .expect("types is an array")
@@ -305,7 +305,7 @@ fn the_measured_surface_matches_the_declared_export_surface() {
             })
             .expect("every referenced type is in the table")
     };
-    let pointee = |types: &serde_json::Value, id: u64| -> u64 {
+    let pointee = |types: &fol_json::Value, id: u64| -> u64 {
         types
             .as_array()
             .expect("types is an array")
@@ -328,7 +328,7 @@ fn the_measured_surface_matches_the_declared_export_surface() {
         }
     }
 
-    let exported: std::collections::HashMap<String, &serde_json::Value> = export["routines"]
+    let exported: std::collections::HashMap<String, &fol_json::Value> = export["routines"]
         .as_array()
         .expect("routines is an array")
         .iter()

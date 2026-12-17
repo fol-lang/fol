@@ -146,7 +146,7 @@ mod tests {
     #[test]
     fn tree_sitter_assets_are_publicly_reachable() {
         // The grammar is JSON: parse it rather than matching source text.
-        let grammar: serde_json::Value = serde_json::from_str(fol_tree_sitter_grammar())
+        let grammar: fol_json::Value = fol_json::from_str(fol_tree_sitter_grammar())
             .expect("the exposed grammar should be valid JSON");
         assert_eq!(grammar["name"].as_str(), Some("fol"));
         assert!(grammar["rules"].is_object());
@@ -319,7 +319,7 @@ mod tests {
         let uri = format!("file://{}", file.display());
 
         let initialize = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}";
-        let did_open = serde_json::json!({
+        let did_open = fol_json::json!({
             "jsonrpc": "2.0",
             "method": "textDocument/didOpen",
             "params": {
@@ -332,7 +332,7 @@ mod tests {
             }
         })
         .to_string();
-        let completion = serde_json::json!({
+        let completion = fol_json::json!({
             "jsonrpc": "2.0",
             "id": 2,
             "method": "textDocument/completion",

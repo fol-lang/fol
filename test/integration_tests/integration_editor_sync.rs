@@ -117,7 +117,7 @@ fn test_editor_sync_suite_lsp_keeps_model_boundary_diagnostics() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didOpen".to_string(),
             params: Some(
-                serde_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
+                fol_json::to_value(fol_editor::LspDidOpenTextDocumentParams {
                     text_document: fol_editor::LspTextDocumentItem {
                         uri,
                         language_id: "fol".to_string(),
@@ -154,7 +154,7 @@ fn test_editor_sync_suite_lsp_completion_respects_model_examples() {
             id: JsonRpcId::Number(3401),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier {
                         uri: core_uri.clone(),
                     },
@@ -172,7 +172,7 @@ fn test_editor_sync_suite_lsp_completion_respects_model_examples() {
         })
         .unwrap()
         .unwrap();
-    let core_labels = serde_json::from_value::<LspCompletionList>(core_response.result.unwrap())
+    let core_labels = fol_json::from_value::<LspCompletionList>(core_response.result.unwrap())
         .unwrap()
         .items
         .into_iter()
@@ -189,7 +189,7 @@ fn test_editor_sync_suite_lsp_completion_respects_model_examples() {
             id: JsonRpcId::Number(3402),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier {
                         uri: std_uri.clone(),
                     },
@@ -207,7 +207,7 @@ fn test_editor_sync_suite_lsp_completion_respects_model_examples() {
         })
         .unwrap()
         .unwrap();
-    let std_labels = serde_json::from_value::<LspCompletionList>(std_response.result.unwrap())
+    let std_labels = fol_json::from_value::<LspCompletionList>(std_response.result.unwrap())
         .unwrap()
         .items
         .into_iter()
@@ -237,7 +237,7 @@ fn test_editor_sync_suite_lsp_handles_bundled_std_definition_requests_without_ov
             id: JsonRpcId::Number(3403),
             method: "textDocument/definition".to_string(),
             params: Some(
-                serde_json::to_value(LspDefinitionParams {
+                fol_json::to_value(LspDefinitionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -249,8 +249,7 @@ fn test_editor_sync_suite_lsp_handles_bundled_std_definition_requests_without_ov
         })
         .unwrap()
         .unwrap();
-    let _definition: Option<LspLocation> =
-        serde_json::from_value(response.result.unwrap()).unwrap();
+    let _definition: Option<LspLocation> = fol_json::from_value(response.result.unwrap()).unwrap();
 
     std::fs::remove_dir_all(root).ok();
 }
@@ -275,7 +274,7 @@ fn test_editor_sync_suite_lsp_handles_bundled_std_io_hover_and_definition_withou
             id: JsonRpcId::Number(3404),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -287,7 +286,7 @@ fn test_editor_sync_suite_lsp_handles_bundled_std_io_hover_and_definition_withou
         })
         .unwrap()
         .unwrap();
-    let _hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let _hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
 
     let definition = server
         .handle_request(JsonRpcRequest {
@@ -295,7 +294,7 @@ fn test_editor_sync_suite_lsp_handles_bundled_std_io_hover_and_definition_withou
             id: JsonRpcId::Number(3405),
             method: "textDocument/definition".to_string(),
             params: Some(
-                serde_json::to_value(LspDefinitionParams {
+                fol_json::to_value(LspDefinitionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -308,7 +307,7 @@ fn test_editor_sync_suite_lsp_handles_bundled_std_io_hover_and_definition_withou
         .unwrap()
         .unwrap();
     let _definition: Option<LspLocation> =
-        serde_json::from_value(definition.result.unwrap()).unwrap();
+        fol_json::from_value(definition.result.unwrap()).unwrap();
 
     std::fs::remove_dir_all(root).ok();
 }

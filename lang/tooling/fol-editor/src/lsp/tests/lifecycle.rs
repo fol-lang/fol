@@ -29,11 +29,11 @@ fn lsp_server_handles_initialize_shutdown_and_exit() {
             jsonrpc: "2.0".to_string(),
             id: JsonRpcId::Number(1),
             method: "initialize".to_string(),
-            params: Some(serde_json::json!({})),
+            params: Some(fol_json::json!({})),
         })
         .unwrap()
         .unwrap();
-    let result: LspInitializeResult = serde_json::from_value(initialize.result.unwrap()).unwrap();
+    let result: LspInitializeResult = fol_json::from_value(initialize.result.unwrap()).unwrap();
     assert!(result.capabilities.text_document_sync.open_close);
     assert_eq!(result.capabilities.text_document_sync.change, 2);
     assert!(result.capabilities.hover_provider);
@@ -121,11 +121,11 @@ fn lsp_server_can_advertise_full_document_sync_when_config_requests_it() {
             jsonrpc: "2.0".to_string(),
             id: JsonRpcId::Number(3),
             method: "initialize".to_string(),
-            params: Some(serde_json::json!({})),
+            params: Some(fol_json::json!({})),
         })
         .unwrap()
         .unwrap();
-    let result: LspInitializeResult = serde_json::from_value(initialize.result.unwrap()).unwrap();
+    let result: LspInitializeResult = fol_json::from_value(initialize.result.unwrap()).unwrap();
 
     assert_eq!(result.capabilities.text_document_sync.change, 1);
 }
@@ -139,11 +139,11 @@ fn lsp_server_initialize_surface_stays_aligned_with_shipped_capabilities() {
             jsonrpc: "2.0".to_string(),
             id: JsonRpcId::Number(4),
             method: "initialize".to_string(),
-            params: Some(serde_json::json!({})),
+            params: Some(fol_json::json!({})),
         })
         .unwrap()
         .unwrap();
-    let rendered = serde_json::to_string(
+    let rendered = fol_json::to_string(
         &initialize
             .result
             .expect("initialize should return capabilities"),
@@ -186,7 +186,7 @@ fn lsp_server_rejects_unimplemented_v1_methods_explicitly() {
             jsonrpc: "2.0".to_string(),
             id: JsonRpcId::Number(99),
             method: "textDocument/rangeFormatting".to_string(),
-            params: Some(serde_json::json!({})),
+            params: Some(fol_json::json!({})),
         })
         .expect("unimplemented requests should produce a response")
         .expect("unimplemented requests should not be silent");
@@ -212,7 +212,7 @@ fn lsp_server_formats_open_documents_with_full_document_edits() {
             id: JsonRpcId::Number(199),
             method: "textDocument/formatting".to_string(),
             params: Some(
-                serde_json::to_value(LspDocumentFormattingParams {
+                fol_json::to_value(LspDocumentFormattingParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                 })
                 .unwrap(),
@@ -220,7 +220,7 @@ fn lsp_server_formats_open_documents_with_full_document_edits() {
         })
         .unwrap()
         .unwrap();
-    let edits: Vec<LspTextEdit> = serde_json::from_value(response.result.unwrap()).unwrap();
+    let edits: Vec<LspTextEdit> = fol_json::from_value(response.result.unwrap()).unwrap();
 
     assert_eq!(edits.len(), 1);
     assert_eq!(edits[0].range.start.line, 0);
@@ -236,7 +236,7 @@ fn lsp_server_formats_open_documents_with_full_document_edits() {
             id: JsonRpcId::Number(200),
             method: "textDocument/formatting".to_string(),
             params: Some(
-                serde_json::to_value(LspDocumentFormattingParams {
+                fol_json::to_value(LspDocumentFormattingParams {
                     text_document: LspTextDocumentIdentifier { uri },
                 })
                 .unwrap(),
@@ -244,7 +244,7 @@ fn lsp_server_formats_open_documents_with_full_document_edits() {
         })
         .unwrap()
         .unwrap();
-    let second_edits: Vec<LspTextEdit> = serde_json::from_value(second.result.unwrap()).unwrap();
+    let second_edits: Vec<LspTextEdit> = fol_json::from_value(second.result.unwrap()).unwrap();
     assert_eq!(second_edits, edits);
 
     fs::remove_dir_all(root).ok();
@@ -264,7 +264,7 @@ fn lsp_server_returns_no_formatting_edits_for_already_formatted_documents() {
             id: JsonRpcId::Number(201),
             method: "textDocument/formatting".to_string(),
             params: Some(
-                serde_json::to_value(LspDocumentFormattingParams {
+                fol_json::to_value(LspDocumentFormattingParams {
                     text_document: LspTextDocumentIdentifier { uri },
                 })
                 .unwrap(),
@@ -272,7 +272,7 @@ fn lsp_server_returns_no_formatting_edits_for_already_formatted_documents() {
         })
         .unwrap()
         .unwrap();
-    let edits: Vec<LspTextEdit> = serde_json::from_value(response.result.unwrap()).unwrap();
+    let edits: Vec<LspTextEdit> = fol_json::from_value(response.result.unwrap()).unwrap();
 
     assert!(edits.is_empty());
 
@@ -295,7 +295,7 @@ fn lsp_server_formats_build_files_with_the_same_full_document_contract() {
             id: JsonRpcId::Number(202),
             method: "textDocument/formatting".to_string(),
             params: Some(
-                serde_json::to_value(LspDocumentFormattingParams {
+                fol_json::to_value(LspDocumentFormattingParams {
                     text_document: LspTextDocumentIdentifier { uri: build_uri },
                 })
                 .unwrap(),
@@ -303,7 +303,7 @@ fn lsp_server_formats_build_files_with_the_same_full_document_contract() {
         })
         .unwrap()
         .unwrap();
-    let edits: Vec<LspTextEdit> = serde_json::from_value(response.result.unwrap()).unwrap();
+    let edits: Vec<LspTextEdit> = fol_json::from_value(response.result.unwrap()).unwrap();
 
     assert_eq!(edits.len(), 1);
     assert_eq!(
@@ -330,7 +330,7 @@ fn lsp_server_returns_no_build_file_formatting_edits_when_already_formatted() {
             id: JsonRpcId::Number(203),
             method: "textDocument/formatting".to_string(),
             params: Some(
-                serde_json::to_value(LspDocumentFormattingParams {
+                fol_json::to_value(LspDocumentFormattingParams {
                     text_document: LspTextDocumentIdentifier { uri: build_uri },
                 })
                 .unwrap(),
@@ -338,7 +338,7 @@ fn lsp_server_returns_no_build_file_formatting_edits_when_already_formatted() {
         })
         .unwrap()
         .unwrap();
-    let edits: Vec<LspTextEdit> = serde_json::from_value(response.result.unwrap()).unwrap();
+    let edits: Vec<LspTextEdit> = fol_json::from_value(response.result.unwrap()).unwrap();
 
     assert!(edits.is_empty());
 
@@ -359,7 +359,7 @@ fn lsp_server_formats_parse_broken_documents_without_needing_semantic_recovery()
             id: JsonRpcId::Number(203),
             method: "textDocument/formatting".to_string(),
             params: Some(
-                serde_json::to_value(LspDocumentFormattingParams {
+                fol_json::to_value(LspDocumentFormattingParams {
                     text_document: LspTextDocumentIdentifier { uri },
                 })
                 .unwrap(),
@@ -367,7 +367,7 @@ fn lsp_server_formats_parse_broken_documents_without_needing_semantic_recovery()
         })
         .unwrap()
         .unwrap();
-    let edits: Vec<LspTextEdit> = serde_json::from_value(response.result.unwrap()).unwrap();
+    let edits: Vec<LspTextEdit> = fol_json::from_value(response.result.unwrap()).unwrap();
 
     assert_eq!(edits.len(), 1);
     assert_eq!(
@@ -407,7 +407,7 @@ fn lsp_server_formatting_does_not_build_semantic_snapshots() {
         id: JsonRpcId::Number(204),
         method: "textDocument/formatting".to_string(),
         params: Some(
-            serde_json::to_value(LspDocumentFormattingParams {
+            fol_json::to_value(LspDocumentFormattingParams {
                 text_document: LspTextDocumentIdentifier { uri: uri.clone() },
             })
             .unwrap(),
@@ -416,8 +416,8 @@ fn lsp_server_formatting_does_not_build_semantic_snapshots() {
 
     let first = server.handle_request(request()).unwrap().unwrap();
     let second = server.handle_request(request()).unwrap().unwrap();
-    let first_edits: Vec<LspTextEdit> = serde_json::from_value(first.result.unwrap()).unwrap();
-    let second_edits: Vec<LspTextEdit> = serde_json::from_value(second.result.unwrap()).unwrap();
+    let first_edits: Vec<LspTextEdit> = fol_json::from_value(first.result.unwrap()).unwrap();
+    let second_edits: Vec<LspTextEdit> = fol_json::from_value(second.result.unwrap()).unwrap();
 
     assert_eq!(analyze_document_diagnostics_call_count(), 1);
     assert_eq!(analyze_document_semantics_call_count(), 1);
@@ -528,7 +528,7 @@ fn lsp_server_tracks_open_change_and_close_document_lifecycle() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didChange".to_string(),
             params: Some(
-                serde_json::to_value(LspDidChangeTextDocumentParams {
+                fol_json::to_value(LspDidChangeTextDocumentParams {
                     text_document: LspVersionedTextDocumentIdentifier {
                         uri: uri.clone(),
                         version: 2,
@@ -559,7 +559,7 @@ fn lsp_server_tracks_open_change_and_close_document_lifecycle() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didClose".to_string(),
             params: Some(
-                serde_json::to_value(LspDidCloseTextDocumentParams {
+                fol_json::to_value(LspDidCloseTextDocumentParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                 })
                 .unwrap(),
@@ -601,7 +601,7 @@ fn lsp_server_tracks_multiple_open_documents_in_one_session() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didChange".to_string(),
             params: Some(
-                serde_json::to_value(LspDidChangeTextDocumentParams {
+                fol_json::to_value(LspDidChangeTextDocumentParams {
                     text_document: LspVersionedTextDocumentIdentifier {
                         uri: second_uri.clone(),
                         version: 2,
@@ -624,7 +624,7 @@ fn lsp_server_tracks_multiple_open_documents_in_one_session() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didClose".to_string(),
             params: Some(
-                serde_json::to_value(LspDidCloseTextDocumentParams {
+                fol_json::to_value(LspDidCloseTextDocumentParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                 })
                 .unwrap(),
@@ -693,7 +693,7 @@ fn lsp_server_keeps_active_fol_model_in_semantic_snapshots() {
             id: JsonRpcId::Number(701),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 1,
@@ -706,8 +706,7 @@ fn lsp_server_keeps_active_fol_model_in_semantic_snapshots() {
         })
         .unwrap()
         .unwrap();
-    let _completion: LspCompletionList =
-        serde_json::from_value(completion.result.unwrap()).unwrap();
+    let _completion: LspCompletionList = fol_json::from_value(completion.result.unwrap()).unwrap();
 
     let snapshot = server
         .session
@@ -755,7 +754,7 @@ fn assert_semantic_model_via_hover(
             id: JsonRpcId::Number(702),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -767,7 +766,7 @@ fn assert_semantic_model_via_hover(
         })
         .unwrap()
         .unwrap();
-    let _hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let _hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
 
     let snapshot = server
         .session
@@ -817,7 +816,7 @@ fn lsp_server_defaults_omitted_build_model_to_memo_in_hover_semantics() {
             id: JsonRpcId::Number(703),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -829,7 +828,7 @@ fn lsp_server_defaults_omitted_build_model_to_memo_in_hover_semantics() {
         })
         .unwrap()
         .unwrap();
-    let _hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let _hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
 
     let snapshot = server
         .session
@@ -891,7 +890,7 @@ fn lsp_server_keeps_model_context_isolated_across_mixed_workspace_packages() {
                 id: JsonRpcId::Number(id),
                 method: "textDocument/hover".to_string(),
                 params: Some(
-                    serde_json::to_value(LspHoverParams {
+                    fol_json::to_value(LspHoverParams {
                         text_document: LspTextDocumentIdentifier {
                             uri: uri.to_string(),
                         },
@@ -902,7 +901,7 @@ fn lsp_server_keeps_model_context_isolated_across_mixed_workspace_packages() {
             })
             .unwrap()
             .unwrap();
-        let _hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+        let _hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
 
         let snapshot = server
             .session
@@ -1016,7 +1015,7 @@ fn lsp_server_reuses_semantic_snapshots_for_unchanged_documents() {
             id: JsonRpcId::Number(70),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -1028,7 +1027,7 @@ fn lsp_server_reuses_semantic_snapshots_for_unchanged_documents() {
         })
         .unwrap()
         .unwrap();
-    let _hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let _hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
     assert_eq!(analyze_document_diagnostics_call_count(), 1);
     assert_eq!(analyze_document_semantics_call_count(), 1);
 
@@ -1038,7 +1037,7 @@ fn lsp_server_reuses_semantic_snapshots_for_unchanged_documents() {
             id: JsonRpcId::Number(71),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -1051,8 +1050,7 @@ fn lsp_server_reuses_semantic_snapshots_for_unchanged_documents() {
         })
         .unwrap()
         .unwrap();
-    let _completion: LspCompletionList =
-        serde_json::from_value(completion.result.unwrap()).unwrap();
+    let _completion: LspCompletionList = fol_json::from_value(completion.result.unwrap()).unwrap();
     assert_eq!(analyze_document_diagnostics_call_count(), 1);
     assert_eq!(analyze_document_semantics_call_count(), 1);
 
@@ -1062,7 +1060,7 @@ fn lsp_server_reuses_semantic_snapshots_for_unchanged_documents() {
             id: JsonRpcId::Number(710),
             method: "textDocument/documentSymbol".to_string(),
             params: Some(
-                serde_json::to_value(LspDocumentSymbolParams {
+                fol_json::to_value(LspDocumentSymbolParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                 })
                 .unwrap(),
@@ -1071,7 +1069,7 @@ fn lsp_server_reuses_semantic_snapshots_for_unchanged_documents() {
         .unwrap()
         .unwrap();
     let _symbols: Vec<super::super::LspDocumentSymbol> =
-        serde_json::from_value(symbols.result.unwrap()).unwrap();
+        fol_json::from_value(symbols.result.unwrap()).unwrap();
     assert_eq!(analyze_document_diagnostics_call_count(), 1);
     assert_eq!(analyze_document_semantics_call_count(), 1);
 
@@ -1080,7 +1078,7 @@ fn lsp_server_reuses_semantic_snapshots_for_unchanged_documents() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didChange".to_string(),
             params: Some(
-                serde_json::to_value(LspDidChangeTextDocumentParams {
+                fol_json::to_value(LspDidChangeTextDocumentParams {
                     text_document: LspVersionedTextDocumentIdentifier {
                         uri: uri.clone(),
                         version: 2,
@@ -1106,7 +1104,7 @@ fn lsp_server_reuses_semantic_snapshots_for_unchanged_documents() {
             id: JsonRpcId::Number(72),
             method: "textDocument/definition".to_string(),
             params: Some(
-                serde_json::to_value(LspDefinitionParams {
+                fol_json::to_value(LspDefinitionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -1119,7 +1117,7 @@ fn lsp_server_reuses_semantic_snapshots_for_unchanged_documents() {
         .unwrap()
         .unwrap();
     let _definition: Option<LspLocation> =
-        serde_json::from_value(definition.result.unwrap()).unwrap();
+        fol_json::from_value(definition.result.unwrap()).unwrap();
     assert_eq!(analyze_document_diagnostics_call_count(), 2);
     assert_eq!(analyze_document_semantics_call_count(), 2);
 
@@ -1147,7 +1145,7 @@ fn lsp_server_reuses_semantic_snapshots_for_unchanged_workspace_symbol_requests(
         id: JsonRpcId::Number(54),
         method: "workspace/symbol".to_string(),
         params: Some(
-            serde_json::to_value(LspWorkspaceSymbolParams {
+            fol_json::to_value(LspWorkspaceSymbolParams {
                 query: "helper".to_string(),
             })
             .unwrap(),
@@ -1157,9 +1155,9 @@ fn lsp_server_reuses_semantic_snapshots_for_unchanged_workspace_symbol_requests(
     let first = server.handle_request(request()).unwrap().unwrap();
     let second = server.handle_request(request()).unwrap().unwrap();
     let first_symbols: Vec<LspWorkspaceSymbol> =
-        serde_json::from_value(first.result.unwrap()).unwrap();
+        fol_json::from_value(first.result.unwrap()).unwrap();
     let second_symbols: Vec<LspWorkspaceSymbol> =
-        serde_json::from_value(second.result.unwrap()).unwrap();
+        fol_json::from_value(second.result.unwrap()).unwrap();
 
     assert_eq!(analyze_document_diagnostics_call_count(), 1);
     assert_eq!(analyze_document_semantics_call_count(), 2);
@@ -1217,7 +1215,7 @@ fn lsp_server_shares_one_analysis_between_diagnostics_and_semantics() {
             id: JsonRpcId::Number(733),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -1235,7 +1233,7 @@ fn lsp_server_shares_one_analysis_between_diagnostics_and_semantics() {
             id: JsonRpcId::Number(734),
             method: "textDocument/definition".to_string(),
             params: Some(
-                serde_json::to_value(LspDefinitionParams {
+                fol_json::to_value(LspDefinitionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -1253,7 +1251,7 @@ fn lsp_server_shares_one_analysis_between_diagnostics_and_semantics() {
             id: JsonRpcId::Number(735),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -1301,7 +1299,7 @@ fn lsp_server_reuses_changed_document_snapshot_after_diagnostics_refresh() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didChange".to_string(),
             params: Some(
-                serde_json::to_value(LspDidChangeTextDocumentParams {
+                fol_json::to_value(LspDidChangeTextDocumentParams {
                     text_document: LspVersionedTextDocumentIdentifier {
                         uri: uri.clone(),
                         version: 2,
@@ -1345,7 +1343,7 @@ fn lsp_server_reuses_changed_document_snapshot_after_diagnostics_refresh() {
             id: JsonRpcId::Number(736),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -1364,7 +1362,7 @@ fn lsp_server_reuses_changed_document_snapshot_after_diagnostics_refresh() {
             id: JsonRpcId::Number(737),
             method: "textDocument/documentSymbol".to_string(),
             params: Some(
-                serde_json::to_value(LspDocumentSymbolParams {
+                fol_json::to_value(LspDocumentSymbolParams {
                     text_document: LspTextDocumentIdentifier { uri },
                 })
                 .unwrap(),
@@ -1417,7 +1415,7 @@ fn lsp_server_keeps_other_file_snapshots_after_a_neighbor_changes() {
                 id: JsonRpcId::Number(id),
                 method: "textDocument/hover".to_string(),
                 params: Some(
-                    serde_json::to_value(LspHoverParams {
+                    fol_json::to_value(LspHoverParams {
                         text_document: LspTextDocumentIdentifier { uri },
                         position: LspPosition { line, character },
                     })
@@ -1437,7 +1435,7 @@ fn lsp_server_keeps_other_file_snapshots_after_a_neighbor_changes() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didChange".to_string(),
             params: Some(
-                serde_json::to_value(LspDidChangeTextDocumentParams {
+                fol_json::to_value(LspDidChangeTextDocumentParams {
                     text_document: LspVersionedTextDocumentIdentifier {
                         uri: uri.clone(),
                         version: 2,
@@ -1496,7 +1494,7 @@ fn lsp_server_handles_mixed_request_sequences_without_leaking_snapshots() {
             id: JsonRpcId::Number(744),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -1508,7 +1506,7 @@ fn lsp_server_handles_mixed_request_sequences_without_leaking_snapshots() {
         })
         .unwrap()
         .unwrap();
-    let _hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let _hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
     assert_eq!(analyze_document_semantics_call_count(), 1);
 
     let completion = server
@@ -1517,7 +1515,7 @@ fn lsp_server_handles_mixed_request_sequences_without_leaking_snapshots() {
             id: JsonRpcId::Number(745),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -1530,8 +1528,7 @@ fn lsp_server_handles_mixed_request_sequences_without_leaking_snapshots() {
         })
         .unwrap()
         .unwrap();
-    let _completion: LspCompletionList =
-        serde_json::from_value(completion.result.unwrap()).unwrap();
+    let _completion: LspCompletionList = fol_json::from_value(completion.result.unwrap()).unwrap();
     assert_eq!(analyze_document_semantics_call_count(), 1);
 
     let formatting = server
@@ -1540,7 +1537,7 @@ fn lsp_server_handles_mixed_request_sequences_without_leaking_snapshots() {
             id: JsonRpcId::Number(746),
             method: "textDocument/formatting".to_string(),
             params: Some(
-                serde_json::to_value(LspDocumentFormattingParams {
+                fol_json::to_value(LspDocumentFormattingParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                 })
                 .unwrap(),
@@ -1548,7 +1545,7 @@ fn lsp_server_handles_mixed_request_sequences_without_leaking_snapshots() {
         })
         .unwrap()
         .unwrap();
-    let _formatting: Vec<LspTextEdit> = serde_json::from_value(formatting.result.unwrap()).unwrap();
+    let _formatting: Vec<LspTextEdit> = fol_json::from_value(formatting.result.unwrap()).unwrap();
     assert_eq!(analyze_document_semantics_call_count(), 1);
     let live_snapshot = server.session.semantic_snapshots[uri.as_str()]
         .snapshot
@@ -1560,7 +1557,7 @@ fn lsp_server_handles_mixed_request_sequences_without_leaking_snapshots() {
             id: JsonRpcId::Number(747),
             method: "textDocument/rename".to_string(),
             params: Some(
-                serde_json::to_value(LspRenameParams {
+                fol_json::to_value(LspRenameParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -1573,7 +1570,7 @@ fn lsp_server_handles_mixed_request_sequences_without_leaking_snapshots() {
         })
         .unwrap()
         .unwrap();
-    let rename: LspWorkspaceEdit = serde_json::from_value(rename.result.unwrap()).unwrap();
+    let rename: LspWorkspaceEdit = fol_json::from_value(rename.result.unwrap()).unwrap();
     assert_eq!(rename.changes.get(uri.as_str()).unwrap().len(), 2);
     assert_eq!(analyze_document_semantics_call_count(), 2);
     assert!(std::sync::Arc::ptr_eq(
@@ -1599,7 +1596,7 @@ fn lsp_server_handles_mixed_request_sequences_without_leaking_snapshots() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didClose".to_string(),
             params: Some(
-                serde_json::to_value(LspDidCloseTextDocumentParams {
+                fol_json::to_value(LspDidCloseTextDocumentParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                 })
                 .unwrap(),
@@ -1619,7 +1616,7 @@ fn lsp_server_handles_mixed_request_sequences_without_leaking_snapshots() {
             id: JsonRpcId::Number(748),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -1632,7 +1629,7 @@ fn lsp_server_handles_mixed_request_sequences_without_leaking_snapshots() {
         .unwrap()
         .unwrap();
     let _reopened_hover: Option<LspHover> =
-        serde_json::from_value(reopened_hover.result.unwrap()).unwrap();
+        fol_json::from_value(reopened_hover.result.unwrap()).unwrap();
     assert_eq!(analyze_document_semantics_call_count(), 3);
 
     fs::remove_dir_all(root).ok();
@@ -1656,7 +1653,7 @@ fn lsp_server_did_close_clears_diagnostics_without_reanalysis() {
         .handle_notification(JsonRpcNotification {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didClose".to_string(),
-            params: Some(serde_json::json!({"textDocument":{"uri":uri}})),
+            params: Some(fol_json::json!({"textDocument":{"uri":uri}})),
         })
         .unwrap();
 
@@ -1834,7 +1831,7 @@ fn lsp_server_reuses_snapshots_for_repeated_signature_help() {
         id: JsonRpcId::Number(700),
         method: "textDocument/signatureHelp".to_string(),
         params: Some(
-            serde_json::to_value(LspSignatureHelpParams {
+            fol_json::to_value(LspSignatureHelpParams {
                 text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                 position: LspPosition {
                     line: 4,
@@ -1878,7 +1875,7 @@ fn lsp_server_reuses_snapshots_for_repeated_code_actions() {
         id: JsonRpcId::Number(701),
         method: "textDocument/codeAction".to_string(),
         params: Some(
-            serde_json::to_value(LspCodeActionParams {
+            fol_json::to_value(LspCodeActionParams {
                 text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                 range: LspRange {
                     start: LspPosition {
@@ -1934,7 +1931,7 @@ fn lsp_server_drops_semantic_snapshots_when_documents_close_and_reopen() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didClose".to_string(),
             params: Some(
-                serde_json::to_value(LspDidCloseTextDocumentParams {
+                fol_json::to_value(LspDidCloseTextDocumentParams {
                     text_document: LspTextDocumentIdentifier {
                         uri: uri.as_str().to_string(),
                     },
@@ -2006,7 +2003,7 @@ fn lsp_server_applies_incremental_text_document_changes() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didChange".to_string(),
             params: Some(
-                serde_json::to_value(LspDidChangeTextDocumentParams {
+                fol_json::to_value(LspDidChangeTextDocumentParams {
                     text_document: LspVersionedTextDocumentIdentifier {
                         uri: uri.clone(),
                         version: 2,
@@ -2061,7 +2058,7 @@ fn lsp_server_applies_multiple_incremental_changes_in_one_notification() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didChange".to_string(),
             params: Some(
-                serde_json::to_value(LspDidChangeTextDocumentParams {
+                fol_json::to_value(LspDidChangeTextDocumentParams {
                     text_document: LspVersionedTextDocumentIdentifier {
                         uri: uri.clone(),
                         version: 2,
@@ -2132,7 +2129,7 @@ fn lsp_server_tracks_incremental_edits_through_incomplete_and_recovered_text() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didChange".to_string(),
             params: Some(
-                serde_json::to_value(LspDidChangeTextDocumentParams {
+                fol_json::to_value(LspDidChangeTextDocumentParams {
                     text_document: LspVersionedTextDocumentIdentifier {
                         uri: uri.clone(),
                         version: 2,
@@ -2173,7 +2170,7 @@ fn lsp_server_tracks_incremental_edits_through_incomplete_and_recovered_text() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didChange".to_string(),
             params: Some(
-                serde_json::to_value(LspDidChangeTextDocumentParams {
+                fol_json::to_value(LspDidChangeTextDocumentParams {
                     text_document: LspVersionedTextDocumentIdentifier {
                         uri: uri.clone(),
                         version: 3,
@@ -2232,7 +2229,7 @@ fn lsp_server_serves_semantic_requests_from_incrementally_updated_text() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didChange".to_string(),
             params: Some(
-                serde_json::to_value(LspDidChangeTextDocumentParams {
+                fol_json::to_value(LspDidChangeTextDocumentParams {
                     text_document: LspVersionedTextDocumentIdentifier {
                         uri: uri.clone(),
                         version: 2,
@@ -2265,7 +2262,7 @@ fn lsp_server_serves_semantic_requests_from_incrementally_updated_text() {
             id: JsonRpcId::Number(501),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 5,
@@ -2278,7 +2275,7 @@ fn lsp_server_serves_semantic_requests_from_incrementally_updated_text() {
         })
         .unwrap()
         .unwrap();
-    let completion: LspCompletionList = serde_json::from_value(completion.result.unwrap()).unwrap();
+    let completion: LspCompletionList = fol_json::from_value(completion.result.unwrap()).unwrap();
     assert!(completion.items.iter().any(|item| item.label == "helper"));
 
     let definition = server
@@ -2287,7 +2284,7 @@ fn lsp_server_serves_semantic_requests_from_incrementally_updated_text() {
             id: JsonRpcId::Number(502),
             method: "textDocument/definition".to_string(),
             params: Some(
-                serde_json::to_value(LspDefinitionParams {
+                fol_json::to_value(LspDefinitionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 5,
@@ -2299,8 +2296,7 @@ fn lsp_server_serves_semantic_requests_from_incrementally_updated_text() {
         })
         .unwrap()
         .unwrap();
-    let definition: Option<LspLocation> =
-        serde_json::from_value(definition.result.unwrap()).unwrap();
+    let definition: Option<LspLocation> = fol_json::from_value(definition.result.unwrap()).unwrap();
     assert_eq!(
         definition.unwrap().range.start,
         LspPosition {
@@ -2329,7 +2325,7 @@ fn lsp_server_invalidates_stale_snapshots_after_symbol_boundary_edits() {
             id: JsonRpcId::Number(760),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -2342,7 +2338,7 @@ fn lsp_server_invalidates_stale_snapshots_after_symbol_boundary_edits() {
         .unwrap()
         .unwrap();
     let initial_hover: Option<LspHover> =
-        serde_json::from_value(initial_hover.result.unwrap()).unwrap();
+        fol_json::from_value(initial_hover.result.unwrap()).unwrap();
     assert!(initial_hover
         .expect("initial hover should resolve")
         .contents
@@ -2354,7 +2350,7 @@ fn lsp_server_invalidates_stale_snapshots_after_symbol_boundary_edits() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didChange".to_string(),
             params: Some(
-                serde_json::to_value(LspDidChangeTextDocumentParams {
+                fol_json::to_value(LspDidChangeTextDocumentParams {
                     text_document: LspVersionedTextDocumentIdentifier {
                         uri: uri.clone(),
                         version: 2,
@@ -2406,7 +2402,7 @@ fn lsp_server_invalidates_stale_snapshots_after_symbol_boundary_edits() {
             id: JsonRpcId::Number(761),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -2419,7 +2415,7 @@ fn lsp_server_invalidates_stale_snapshots_after_symbol_boundary_edits() {
         })
         .unwrap()
         .unwrap();
-    let completion: LspCompletionList = serde_json::from_value(completion.result.unwrap()).unwrap();
+    let completion: LspCompletionList = fol_json::from_value(completion.result.unwrap()).unwrap();
     let labels = completion
         .items
         .iter()
@@ -2435,7 +2431,7 @@ fn lsp_server_invalidates_stale_snapshots_after_symbol_boundary_edits() {
             id: JsonRpcId::Number(762),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 2,
@@ -2448,7 +2444,7 @@ fn lsp_server_invalidates_stale_snapshots_after_symbol_boundary_edits() {
         .unwrap()
         .unwrap();
     let updated_hover: Option<LspHover> =
-        serde_json::from_value(updated_hover.result.unwrap()).unwrap();
+        fol_json::from_value(updated_hover.result.unwrap()).unwrap();
     assert!(updated_hover
         .expect("updated hover should resolve")
         .contents
@@ -2474,7 +2470,7 @@ fn lsp_server_returns_safe_empty_results_for_partially_typed_declarations() {
             id: JsonRpcId::Number(763),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 3,
@@ -2486,7 +2482,7 @@ fn lsp_server_returns_safe_empty_results_for_partially_typed_declarations() {
         })
         .unwrap()
         .unwrap();
-    let hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
     assert!(hover.is_none());
 
     let definition = server
@@ -2495,7 +2491,7 @@ fn lsp_server_returns_safe_empty_results_for_partially_typed_declarations() {
             id: JsonRpcId::Number(764),
             method: "textDocument/definition".to_string(),
             params: Some(
-                serde_json::to_value(LspDefinitionParams {
+                fol_json::to_value(LspDefinitionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 3,
@@ -2507,8 +2503,7 @@ fn lsp_server_returns_safe_empty_results_for_partially_typed_declarations() {
         })
         .unwrap()
         .unwrap();
-    let definition: Option<LspLocation> =
-        serde_json::from_value(definition.result.unwrap()).unwrap();
+    let definition: Option<LspLocation> = fol_json::from_value(definition.result.unwrap()).unwrap();
     assert!(definition.is_none());
 
     fs::remove_dir_all(root).ok();
@@ -2530,7 +2525,7 @@ fn lsp_server_returns_safe_empty_results_for_broken_when_blocks() {
             id: JsonRpcId::Number(765),
             method: "textDocument/documentSymbol".to_string(),
             params: Some(
-                serde_json::to_value(LspDocumentSymbolParams {
+                fol_json::to_value(LspDocumentSymbolParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                 })
                 .unwrap(),
@@ -2539,7 +2534,7 @@ fn lsp_server_returns_safe_empty_results_for_broken_when_blocks() {
         .unwrap()
         .unwrap();
     let symbols: Vec<super::super::LspDocumentSymbol> =
-        serde_json::from_value(symbols.result.unwrap()).unwrap();
+        fol_json::from_value(symbols.result.unwrap()).unwrap();
     assert!(symbols.is_empty());
 
     let code_actions = server
@@ -2548,7 +2543,7 @@ fn lsp_server_returns_safe_empty_results_for_broken_when_blocks() {
             id: JsonRpcId::Number(766),
             method: "textDocument/codeAction".to_string(),
             params: Some(
-                serde_json::to_value(LspCodeActionParams {
+                fol_json::to_value(LspCodeActionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     range: LspRange {
                         start: LspPosition {
@@ -2570,7 +2565,7 @@ fn lsp_server_returns_safe_empty_results_for_broken_when_blocks() {
         .unwrap()
         .unwrap();
     let code_actions: Vec<crate::LspCodeAction> =
-        serde_json::from_value(code_actions.result.unwrap()).unwrap();
+        fol_json::from_value(code_actions.result.unwrap()).unwrap();
     assert!(code_actions.is_empty());
 
     fs::remove_dir_all(root).ok();
@@ -2592,7 +2587,7 @@ fn lsp_server_returns_safe_empty_results_for_incomplete_calls() {
             id: JsonRpcId::Number(767),
             method: "textDocument/signatureHelp".to_string(),
             params: Some(
-                serde_json::to_value(LspSignatureHelpParams {
+                fol_json::to_value(LspSignatureHelpParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     // Inside the incomplete call `helper(` on line 5.
                     position: LspPosition {
@@ -2606,7 +2601,7 @@ fn lsp_server_returns_safe_empty_results_for_incomplete_calls() {
         .unwrap()
         .unwrap();
     let signature_help: Option<LspSignatureHelp> =
-        serde_json::from_value(signature_help.result.unwrap()).unwrap();
+        fol_json::from_value(signature_help.result.unwrap()).unwrap();
     assert!(signature_help.is_none());
 
     let completion = server
@@ -2615,7 +2610,7 @@ fn lsp_server_returns_safe_empty_results_for_incomplete_calls() {
             id: JsonRpcId::Number(768),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     // Inside the incomplete call `helper(` on line 5.
                     position: LspPosition {
@@ -2629,7 +2624,7 @@ fn lsp_server_returns_safe_empty_results_for_incomplete_calls() {
         })
         .unwrap()
         .unwrap();
-    let completion: LspCompletionList = serde_json::from_value(completion.result.unwrap()).unwrap();
+    let completion: LspCompletionList = fol_json::from_value(completion.result.unwrap()).unwrap();
     // Inside the broken call, signature help is safely unavailable (asserted
     // above). Completion still stays authoritative: among resolver-backed
     // (non-keyword) items it only surfaces the real in-scope `helper` routine
@@ -2659,7 +2654,7 @@ fn lsp_server_recovers_semantic_results_after_incomplete_call_becomes_valid() {
             id: JsonRpcId::Number(769),
             method: "textDocument/signatureHelp".to_string(),
             params: Some(
-                serde_json::to_value(LspSignatureHelpParams {
+                fol_json::to_value(LspSignatureHelpParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     // The incomplete call `helper(` is on line 5.
                     position: LspPosition {
@@ -2672,7 +2667,7 @@ fn lsp_server_recovers_semantic_results_after_incomplete_call_becomes_valid() {
         })
         .unwrap()
         .unwrap();
-    let before: Option<LspSignatureHelp> = serde_json::from_value(before.result.unwrap()).unwrap();
+    let before: Option<LspSignatureHelp> = fol_json::from_value(before.result.unwrap()).unwrap();
     assert!(before.is_none());
 
     let recovered = "fun[] helper(left: int): int = {\n    return left;\n};\n\nfun[] main(): int = {\n    return helper(7);\n};\n";
@@ -2681,7 +2676,7 @@ fn lsp_server_recovers_semantic_results_after_incomplete_call_becomes_valid() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didChange".to_string(),
             params: Some(
-                serde_json::to_value(LspDidChangeTextDocumentParams {
+                fol_json::to_value(LspDidChangeTextDocumentParams {
                     text_document: LspVersionedTextDocumentIdentifier {
                         uri: uri.clone(),
                         version: 2,
@@ -2703,7 +2698,7 @@ fn lsp_server_recovers_semantic_results_after_incomplete_call_becomes_valid() {
             id: JsonRpcId::Number(770),
             method: "textDocument/signatureHelp".to_string(),
             params: Some(
-                serde_json::to_value(LspSignatureHelpParams {
+                fol_json::to_value(LspSignatureHelpParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     // The now-valid call `helper(7)` is on line 5.
                     position: LspPosition {
@@ -2716,7 +2711,7 @@ fn lsp_server_recovers_semantic_results_after_incomplete_call_becomes_valid() {
         })
         .unwrap()
         .unwrap();
-    let after: Option<LspSignatureHelp> = serde_json::from_value(after.result.unwrap()).unwrap();
+    let after: Option<LspSignatureHelp> = fol_json::from_value(after.result.unwrap()).unwrap();
     let after = after.expect("signature help should recover once the call becomes valid");
     assert_eq!(after.signatures[0].label, "helper(int): int");
 
@@ -2737,7 +2732,7 @@ fn lsp_server_recovers_navigation_after_partial_declaration_becomes_valid() {
             id: JsonRpcId::Number(771),
             method: "textDocument/documentSymbol".to_string(),
             params: Some(
-                serde_json::to_value(LspDocumentSymbolParams {
+                fol_json::to_value(LspDocumentSymbolParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                 })
                 .unwrap(),
@@ -2746,7 +2741,7 @@ fn lsp_server_recovers_navigation_after_partial_declaration_becomes_valid() {
         .unwrap()
         .unwrap();
     let before: Vec<super::super::LspDocumentSymbol> =
-        serde_json::from_value(before.result.unwrap()).unwrap();
+        fol_json::from_value(before.result.unwrap()).unwrap();
     assert!(before.is_empty());
 
     let recovered = "fun[] helper(): int = {\n    return 7;\n};\n\nfun[] main(): int = {\n    return helper();\n};\n";
@@ -2755,7 +2750,7 @@ fn lsp_server_recovers_navigation_after_partial_declaration_becomes_valid() {
             jsonrpc: "2.0".to_string(),
             method: "textDocument/didChange".to_string(),
             params: Some(
-                serde_json::to_value(LspDidChangeTextDocumentParams {
+                fol_json::to_value(LspDidChangeTextDocumentParams {
                     text_document: LspVersionedTextDocumentIdentifier {
                         uri: uri.clone(),
                         version: 2,
@@ -2777,7 +2772,7 @@ fn lsp_server_recovers_navigation_after_partial_declaration_becomes_valid() {
             id: JsonRpcId::Number(772),
             method: "textDocument/documentSymbol".to_string(),
             params: Some(
-                serde_json::to_value(LspDocumentSymbolParams {
+                fol_json::to_value(LspDocumentSymbolParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                 })
                 .unwrap(),
@@ -2786,7 +2781,7 @@ fn lsp_server_recovers_navigation_after_partial_declaration_becomes_valid() {
         .unwrap()
         .unwrap();
     let after: Vec<super::super::LspDocumentSymbol> =
-        serde_json::from_value(after.result.unwrap()).unwrap();
+        fol_json::from_value(after.result.unwrap()).unwrap();
     let names = after
         .iter()
         .map(|symbol| symbol.name.as_str())
@@ -2916,7 +2911,7 @@ fn lsp_server_handles_hover_definition_and_document_symbols() {
             id: JsonRpcId::Number(3),
             method: "textDocument/hover".to_string(),
             params: Some(
-                serde_json::to_value(LspHoverParams {
+                fol_json::to_value(LspHoverParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 4,
@@ -2928,7 +2923,7 @@ fn lsp_server_handles_hover_definition_and_document_symbols() {
         })
         .unwrap()
         .unwrap();
-    let _hover: Option<LspHover> = serde_json::from_value(hover.result.unwrap()).unwrap();
+    let _hover: Option<LspHover> = fol_json::from_value(hover.result.unwrap()).unwrap();
     // Hover may return None if the resolver doesn't produce a resolved
     // workspace for the current fixture syntax. The test verifies the
     // hover request completes without panicking.
@@ -2939,7 +2934,7 @@ fn lsp_server_handles_hover_definition_and_document_symbols() {
             id: JsonRpcId::Number(4),
             method: "textDocument/definition".to_string(),
             params: Some(
-                serde_json::to_value(LspDefinitionParams {
+                fol_json::to_value(LspDefinitionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 4,
@@ -2952,7 +2947,7 @@ fn lsp_server_handles_hover_definition_and_document_symbols() {
         .unwrap()
         .unwrap();
     let _definition: Option<LspLocation> =
-        serde_json::from_value(definition.result.unwrap()).unwrap();
+        fol_json::from_value(definition.result.unwrap()).unwrap();
 
     let symbols = server
         .handle_request(JsonRpcRequest {
@@ -2960,7 +2955,7 @@ fn lsp_server_handles_hover_definition_and_document_symbols() {
             id: JsonRpcId::Number(5),
             method: "textDocument/documentSymbol".to_string(),
             params: Some(
-                serde_json::to_value(LspDocumentSymbolParams {
+                fol_json::to_value(LspDocumentSymbolParams {
                     text_document: LspTextDocumentIdentifier { uri },
                 })
                 .unwrap(),
@@ -2969,7 +2964,7 @@ fn lsp_server_handles_hover_definition_and_document_symbols() {
         .unwrap()
         .unwrap();
     let _symbols: Vec<crate::LspDocumentSymbol> =
-        serde_json::from_value(symbols.result.unwrap()).unwrap();
+        fol_json::from_value(symbols.result.unwrap()).unwrap();
 
     fs::remove_dir_all(root).ok();
 }

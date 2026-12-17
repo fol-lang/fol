@@ -28,6 +28,7 @@ fol-backend = { path = "../../execution/fol-backend" }
 fol-build = { path = "../../execution/fol-build" }
 fol-editor = { path = "../fol-editor" }
 fol-diagnostics = { path = "../../compiler/fol-diagnostics" }
+fol-json = { path = "../../compiler/fol-json" }
 fol-types = { path = "../../compiler/fol-types" }
 fol-interop = { path = "../fol-interop" }
 

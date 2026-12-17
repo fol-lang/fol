@@ -26,7 +26,7 @@ fn lsp_server_returns_current_package_top_level_completions() {
             id: JsonRpcId::Number(32),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 4,
@@ -40,7 +40,7 @@ fn lsp_server_returns_current_package_top_level_completions() {
         .unwrap()
         .unwrap();
 
-    let completion: LspCompletionList = serde_json::from_value(completion.result.unwrap()).unwrap();
+    let completion: LspCompletionList = fol_json::from_value(completion.result.unwrap()).unwrap();
     assert!(completion.items.iter().any(|item| item.label == "helper"));
     assert!(
         completion
@@ -67,7 +67,7 @@ fn lsp_server_returns_import_alias_completions() {
             id: JsonRpcId::Number(33),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 3,
@@ -81,7 +81,7 @@ fn lsp_server_returns_import_alias_completions() {
         .unwrap()
         .unwrap();
 
-    let completion: LspCompletionList = serde_json::from_value(completion.result.unwrap()).unwrap();
+    let completion: LspCompletionList = fol_json::from_value(completion.result.unwrap()).unwrap();
     assert!(completion.items.iter().any(|item| item.label == "shared"));
     assert!(
         completion
@@ -113,7 +113,7 @@ fn lsp_server_prefers_nearer_symbols_when_completion_names_conflict() {
             id: JsonRpcId::Number(34),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 5,
@@ -127,7 +127,7 @@ fn lsp_server_prefers_nearer_symbols_when_completion_names_conflict() {
         .unwrap()
         .unwrap();
 
-    let completion: LspCompletionList = serde_json::from_value(completion.result.unwrap()).unwrap();
+    let completion: LspCompletionList = fol_json::from_value(completion.result.unwrap()).unwrap();
     let helpers = completion
         .items
         .iter()
@@ -157,7 +157,7 @@ fn lsp_server_locks_plain_completion_to_local_package_and_import_alias_symbols()
             id: JsonRpcId::Number(35),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 7,
@@ -171,7 +171,7 @@ fn lsp_server_locks_plain_completion_to_local_package_and_import_alias_symbols()
         .unwrap()
         .unwrap();
 
-    let completion: LspCompletionList = serde_json::from_value(completion.result.unwrap()).unwrap();
+    let completion: LspCompletionList = fol_json::from_value(completion.result.unwrap()).unwrap();
     let labels = completion
         .items
         .iter()
@@ -210,7 +210,7 @@ fn lsp_server_keeps_plain_completion_free_of_child_namespace_noise() {
             id: JsonRpcId::Number(47),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 4,
@@ -224,7 +224,7 @@ fn lsp_server_keeps_plain_completion_free_of_child_namespace_noise() {
         .unwrap()
         .unwrap();
 
-    let labels = serde_json::from_value::<LspCompletionList>(completion.result.unwrap())
+    let labels = fol_json::from_value::<LspCompletionList>(completion.result.unwrap())
         .unwrap()
         .items
         .into_iter()
@@ -259,7 +259,7 @@ fn lsp_server_locks_completion_item_labels_kinds_and_order() {
             id: JsonRpcId::Number(48),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 11,
@@ -273,7 +273,7 @@ fn lsp_server_locks_completion_item_labels_kinds_and_order() {
         .unwrap()
         .unwrap();
 
-    let completion: LspCompletionList = serde_json::from_value(completion.result.unwrap()).unwrap();
+    let completion: LspCompletionList = fol_json::from_value(completion.result.unwrap()).unwrap();
     // Language keywords (kind 14) are appended after the resolver-backed
     // symbols and are asserted separately; lock the symbol shape/order here.
     let summary = completion
@@ -323,7 +323,7 @@ fn lsp_server_prefers_authoritative_plain_completion_over_text_fallbacks() {
             id: JsonRpcId::Number(49),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 4,
@@ -337,7 +337,7 @@ fn lsp_server_prefers_authoritative_plain_completion_over_text_fallbacks() {
         .unwrap()
         .unwrap();
 
-    let items = serde_json::from_value::<LspCompletionList>(completion.result.unwrap())
+    let items = fol_json::from_value::<LspCompletionList>(completion.result.unwrap())
         .unwrap()
         .items;
     // Every non-keyword suggestion is an authoritative resolver-backed routine
@@ -385,7 +385,7 @@ fn lsp_server_offers_language_keywords_in_plain_completion() {
             id: JsonRpcId::Number(60),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 4,
@@ -399,7 +399,7 @@ fn lsp_server_offers_language_keywords_in_plain_completion() {
         .unwrap()
         .unwrap();
 
-    let items = serde_json::from_value::<LspCompletionList>(completion.result.unwrap())
+    let items = fol_json::from_value::<LspCompletionList>(completion.result.unwrap())
         .unwrap()
         .items;
     for keyword in ["fun", "var", "typ", "return", "if", "dfr", "true", "check"] {
@@ -482,7 +482,7 @@ fn lsp_server_gates_processor_keywords_by_model_and_context() {
                 id: JsonRpcId::Number(61),
                 method: "textDocument/completion".to_string(),
                 params: Some(
-                    serde_json::to_value(LspCompletionParams {
+                    fol_json::to_value(LspCompletionParams {
                         text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                         position: LspPosition {
                             line: 5,
@@ -495,7 +495,7 @@ fn lsp_server_gates_processor_keywords_by_model_and_context() {
             })
             .unwrap()
             .unwrap();
-        let items = serde_json::from_value::<LspCompletionList>(completion.result.unwrap())
+        let items = fol_json::from_value::<LspCompletionList>(completion.result.unwrap())
             .unwrap()
             .items;
 
@@ -533,7 +533,7 @@ fn lsp_server_gates_processor_keywords_by_model_and_context() {
             id: JsonRpcId::Number(62),
             method: "textDocument/completion".to_string(),
             params: Some(
-                serde_json::to_value(LspCompletionParams {
+                fol_json::to_value(LspCompletionParams {
                     text_document: LspTextDocumentIdentifier { uri: uri.clone() },
                     position: LspPosition {
                         line: 1,
@@ -546,7 +546,7 @@ fn lsp_server_gates_processor_keywords_by_model_and_context() {
         })
         .unwrap()
         .unwrap();
-    let items = serde_json::from_value::<LspCompletionList>(completion.result.unwrap())
+    let items = fol_json::from_value::<LspCompletionList>(completion.result.unwrap())
         .unwrap()
         .items;
     assert!(items.iter().any(|item| item.label == "select"));

@@ -17,19 +17,31 @@
 //!   become absolute percent-encoded file URIs
 
 use crate::{Diagnostic, DiagnosticLabelKind, DiagnosticLocation, Severity};
-use serde::{Deserialize, Serialize};
+use fol_json::{FromJson, Reader, ToJson, Writer};
 use std::path::{Component, Path, PathBuf};
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LspPosition {
     pub line: u32,
     pub character: u32,
 }
+fol_json::json_struct! {
+    LspPosition {
+        line: "line",
+        character: "character",
+    }
+}
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct LspRange {
     pub start: LspPosition,
     pub end: LspPosition,
+}
+fol_json::json_struct! {
+    LspRange {
+        start: "start",
+        end: "end",
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,47 +51,68 @@ pub enum LspDiagnosticSeverity {
     Information = 3,
 }
 
-impl Serialize for LspDiagnosticSeverity {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u8(*self as u8)
+impl ToJson for LspDiagnosticSeverity {
+    fn to_json(&self, out: &mut Writer) {
+        out.write_u64(*self as u8 as u64);
     }
 }
 
-impl<'de> Deserialize<'de> for LspDiagnosticSeverity {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = u8::deserialize(deserializer)?;
+impl FromJson for LspDiagnosticSeverity {
+    fn from_json(input: &mut Reader<'_>) -> fol_json::Result<Self> {
+        let value = u8::from_json(input)?;
         match value {
             1 => Ok(Self::Error),
             2 => Ok(Self::Warning),
             3 => Ok(Self::Information),
-            _ => Err(serde::de::Error::custom(format!(
+            _ => Err(fol_json::Error::custom(format!(
                 "invalid severity: {value}"
             ))),
         }
     }
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspDiagnosticRelatedInformation {
     pub location: LspLocation,
     pub message: String,
 }
+fol_json::json_struct! {
+    LspDiagnosticRelatedInformation {
+        location: "location",
+        message: "message",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspLocation {
     pub uri: String,
     pub range: LspRange,
 }
+fol_json::json_struct! {
+    LspLocation {
+        uri: "uri",
+        range: "range",
+    }
+}
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LspDiagnostic {
     pub range: LspRange,
     pub severity: LspDiagnosticSeverity,
     pub code: String,
     pub source: String,
     pub message: String,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub related_information: Vec<LspDiagnosticRelatedInformation>,
+}
+fol_json::json_struct! {
+    LspDiagnostic {
+        range: "range",
+        severity: "severity",
+        code: "code",
+        source: "source",
+        message: "message",
+        related_information: "related_information" [default, skip_if = Vec::is_empty],
+    }
 }
 
 pub fn location_to_range(location: &DiagnosticLocation) -> LspRange {

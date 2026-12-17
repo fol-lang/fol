@@ -119,6 +119,7 @@ dependencies = [
  "fol-editor",
  "fol-frontend",
  "fol-intrinsics",
+ "fol-json",
  "fol-lexer",
  "fol-logic",
  "fol-package",
@@ -129,7 +130,6 @@ dependencies = [
  "fol-testkit",
  "fol-typecheck",
  "fol-types",
- "serde_json",
 ]
 
 [[package]]
@@ -177,8 +177,7 @@ dependencies = [
 name = "fol-diagnostics"
 version = "0.5.2"
 dependencies = [
- "serde",
- "serde_json",
+ "fol-json",
 ]
 
 [[package]]
@@ -190,6 +189,7 @@ dependencies = [
  "fol-diagnostics",
  "fol-interop",
  "fol-intrinsics",
+ "fol-json",
  "fol-lexer",
  "fol-lower",
  "fol-package",
@@ -201,8 +201,6 @@ dependencies = [
  "fol-typecheck",
  "fol-types",
  "follang-asma",
- "serde",
- "serde_json",
  "tree-sitter",
 ]
 
@@ -216,6 +214,7 @@ dependencies = [
  "fol-diagnostics",
  "fol-editor",
  "fol-interop",
+ "fol-json",
  "fol-lexer",
  "fol-lower",
  "fol-package",
@@ -245,6 +244,10 @@ dependencies = [
 
 [[package]]
 name = "fol-intrinsics"
+version = "0.5.2"
+
+[[package]]
+name = "fol-json"
 version = "0.5.2"
 
 [[package]]

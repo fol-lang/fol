@@ -270,7 +270,7 @@ mod tests {
         );
 
         assert_eq!(diagnostic.code.as_str(), "R1001");
-        let json = serde_json::to_string(&diagnostic).expect("Diagnostic should serialize");
+        let json = fol_json::to_string(&diagnostic).expect("Diagnostic should serialize");
         assert!(json.contains("\"code\":\"R1001\""));
     }
 
@@ -434,7 +434,7 @@ mod tests {
                 }),
             });
 
-        let json = serde_json::to_string_pretty(&diagnostic)
+        let json = fol_json::to_string_pretty(&diagnostic)
             .expect("rich diagnostics should serialize to JSON");
 
         assert!(json.contains("\"labels\""));
@@ -445,7 +445,7 @@ mod tests {
         assert!(json.contains("\"help\""));
 
         let decoded: Diagnostic =
-            serde_json::from_str(&json).expect("rich diagnostics should deserialize");
+            fol_json::from_str(&json).expect("rich diagnostics should deserialize");
 
         assert_eq!(decoded.code.as_str(), "R3001");
         assert_eq!(decoded.labels.len(), 2);
