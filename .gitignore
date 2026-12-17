@@ -14,9 +14,8 @@ AGENTS.md
 # mdbook render output; the sources under book/src stay tracked.
 /book/book
 
-# plan/ is working scratch except the notes checked in deliberately.
-/plan/*
-!/plan/FINISHED/
+# Local planning notes, never tracked.
+/plan/
 
 # Generated from lang/tooling/fol-editor/tree-sitter/src/grammar.json at build
 # time; only the grammar itself is tracked.
