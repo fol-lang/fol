@@ -130,12 +130,12 @@ resolves `use std: pkg = {"std"}` exactly the way a self-installed one does.
 The version comes from `[workspace.package]` in `Cargo.toml`, so a release
 cannot ship a package whose version disagrees with the crate it built.
 
-Two pins are deliberate and load-bearing. The package is built through
+One pin is deliberate and load-bearing. The package is built through
 `makeRustPlatform` with the same Rust the contributor shell uses, because the
 interop crates require 1.89 and nixpkgs' default is older — a package built by
 a different compiler than `make verify` proves would not be the same build.
-And the `tree-sitter` CLI is a build input rather than a dev convenience,
-because `fol-editor`'s build script regenerates the grammar with it.
+The package builds without the `tree-sitter` feature, so the `tree-sitter` CLI
+is not a build input.
 
 `doCheck` is off: the suite drives `rustc`, a C toolchain, `tree-sitter`, and
 real filesystem fixtures. `make verify` inside `nix develop` is that gate.

@@ -92,7 +92,7 @@ jobs:
           workspaces: fol
 
       # The flake is the only toolchain source: pinned Rust and a musl C
-      # toolchain for the build scripts that compile C. The release shell
+      # toolchain to link with. The release shell
       # targets musl so one artifact runs on any Linux, rather than against the
       # runner's glibc.
       - name: Build folc and fol

@@ -119,8 +119,8 @@
         ];
 
         # Release binaries link against musl so one artifact runs on any Linux.
-        # Build scripts compile C, so this needs a musl C toolchain and not only
-        # the Rust target.
+        # The musl C toolchain is the linker, so this needs more than the Rust
+        # target.
         muslTarget = {
           x86_64-linux = "x86_64-unknown-linux-musl";
           aarch64-linux = "aarch64-unknown-linux-musl";
