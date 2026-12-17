@@ -100,11 +100,17 @@ impl std::fmt::Display for PkgConfigError {
 impl std::error::Error for PkgConfigError {}
 
 pub fn resolve_pkg_config(package: &str) -> Result<ResolvedPkgConfig, PkgConfigError> {
+    if package.is_empty() || package.starts_with('-') {
+        return Err(PkgConfigError::CommandFailed {
+            package: package.to_string(),
+            detail: "pkg-config package name must not be empty or start with '-'".to_string(),
+        });
+    }
     let tool = std::env::var_os("PKG_CONFIG")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("pkg-config"));
     let output = Command::new(&tool)
-        .args(["--cflags", "--libs", package])
+        .args(["--cflags", "--libs", "--", package])
         .output()
         .map_err(|error| PkgConfigError::ToolMissing(error.to_string()))?;
     if !output.status.success() {
@@ -129,6 +135,12 @@ pub fn resolve_pkg_config_for_compiler(
     package: &str,
     compiler: &Path,
 ) -> Result<ResolvedPkgConfig, PkgConfigError> {
+    if package.is_empty() || package.starts_with('-') {
+        return Err(PkgConfigError::CommandFailed {
+            package: package.to_string(),
+            detail: "pkg-config package name must not be empty or start with '-'".to_string(),
+        });
+    }
     match resolve_pkg_config(package) {
         Ok(resolved) => Ok(resolved),
         Err(err) => {
@@ -265,12 +277,10 @@ impl ResolvedPkgConfig {
         compiler: &Path,
     ) -> Result<PathBuf, PkgConfigError> {
         let lib_name = match explicit_name {
-            Some(name) => name
-                .strip_prefix("-l")
-                .unwrap_or(name)
-                .strip_prefix("lib")
-                .unwrap_or(name)
-                .to_string(),
+            Some(name) => {
+                let stem = name.strip_prefix("-l").unwrap_or(name);
+                stem.strip_prefix("lib").unwrap_or(stem).to_string()
+            }
             None => match self.libs.as_slice() {
                 [] => {
                     return Err(PkgConfigError::NoLibraries {
@@ -659,22 +669,19 @@ fn read_elf_dynamic_strings(path: &Path, target_tag: u64) -> Option<Vec<String>>
         return None;
     }
     let read_u16 = |off: usize| -> Option<u16> {
-        Some(u16::from_le_bytes(
-            bytes.get(off..off + 2)?.try_into().ok()?,
-        ))
+        let end = off.checked_add(2)?;
+        Some(u16::from_le_bytes(bytes.get(off..end)?.try_into().ok()?))
     };
     let read_u32 = |off: usize| -> Option<u32> {
-        Some(u32::from_le_bytes(
-            bytes.get(off..off + 4)?.try_into().ok()?,
-        ))
+        let end = off.checked_add(4)?;
+        Some(u32::from_le_bytes(bytes.get(off..end)?.try_into().ok()?))
     };
     let read_u64 = |off: usize| -> Option<u64> {
-        Some(u64::from_le_bytes(
-            bytes.get(off..off + 8)?.try_into().ok()?,
-        ))
+        let end = off.checked_add(8)?;
+        Some(u64::from_le_bytes(bytes.get(off..end)?.try_into().ok()?))
     };
 
-    let e_phoff = read_u64(32)? as usize;
+    let e_phoff = usize::try_from(read_u64(32)?).ok()?;
     let e_phentsize = read_u16(54)? as usize;
     let e_phnum = read_u16(56)? as usize;
     if e_phentsize < 56 {
@@ -692,13 +699,16 @@ fn read_elf_dynamic_strings(path: &Path, target_tag: u64) -> Option<Vec<String>>
     for i in 0..e_phnum {
         let base = e_phoff.checked_add(i.checked_mul(e_phentsize)?)?;
         let p_type = read_u32(base)?;
-        let p_offset = read_u64(base + 8)?;
-        let p_vaddr = read_u64(base + 16)?;
-        let p_filesz = read_u64(base + 32)?;
+        let p_offset = read_u64(base.checked_add(8)?)?;
+        let p_vaddr = read_u64(base.checked_add(16)?)?;
+        let p_filesz = read_u64(base.checked_add(32)?)?;
         if p_type == PT_LOAD {
             loads.push((p_vaddr, p_offset, p_filesz));
         } else if p_type == PT_DYNAMIC {
-            dyn_segment = Some((p_offset as usize, p_filesz as usize));
+            dyn_segment = Some((
+                usize::try_from(p_offset).ok()?,
+                usize::try_from(p_filesz).ok()?,
+            ));
         }
     }
 
@@ -708,9 +718,15 @@ fn read_elf_dynamic_strings(path: &Path, target_tag: u64) -> Option<Vec<String>>
 
     let mut pos = dyn_off;
     let end = dyn_off.checked_add(dyn_sz)?;
-    while pos + 16 <= end {
+    if end > bytes.len() {
+        return None;
+    }
+    while let Some(next_pos) = pos.checked_add(16) {
+        if next_pos > end {
+            break;
+        }
         let tag = read_u64(pos)?;
-        let val = read_u64(pos + 8)?;
+        let val = read_u64(pos.checked_add(8)?)?;
         if tag == DT_NULL {
             break;
         } else if tag == DT_STRTAB {
@@ -718,13 +734,15 @@ fn read_elf_dynamic_strings(path: &Path, target_tag: u64) -> Option<Vec<String>>
         } else if tag == target_tag {
             str_offsets.push(val);
         }
-        pos += 16;
+        pos = next_pos;
     }
 
     let strtab_vaddr = strtab_vaddr?;
     let strtab_file_off = loads.iter().find_map(|&(vaddr, offset, filesz)| {
-        if strtab_vaddr >= vaddr && strtab_vaddr < vaddr.saturating_add(filesz) {
-            Some((offset + (strtab_vaddr - vaddr)) as usize)
+        let end_vaddr = vaddr.checked_add(filesz)?;
+        if strtab_vaddr >= vaddr && strtab_vaddr < end_vaddr {
+            let delta = strtab_vaddr - vaddr;
+            usize::try_from(offset.checked_add(delta)?).ok()
         } else {
             None
         }
@@ -732,7 +750,7 @@ fn read_elf_dynamic_strings(path: &Path, target_tag: u64) -> Option<Vec<String>>
 
     let mut values = Vec::with_capacity(str_offsets.len());
     for rel in str_offsets {
-        let start = strtab_file_off.checked_add(rel as usize)?;
+        let start = strtab_file_off.checked_add(usize::try_from(rel).ok()?)?;
         let tail = bytes.get(start..)?;
         let nul = tail.iter().position(|&b| b == 0)?;
         if let Ok(name) = std::str::from_utf8(&tail[..nul]) {
@@ -840,5 +858,77 @@ mod tests {
         .expect("write linker script");
 
         assert_eq!(unwrap_linker_script(&script), Some(real_so));
+    }
+
+    #[test]
+    fn rejects_leading_dash_pkg_config_names() {
+        let err = super::resolve_pkg_config("--version").unwrap_err();
+        assert!(matches!(err, super::PkgConfigError::CommandFailed { .. }));
+        let err =
+            super::resolve_pkg_config_for_compiler("-lfoo", std::path::Path::new("/bin/false"))
+                .unwrap_err();
+        assert!(matches!(err, super::PkgConfigError::CommandFailed { .. }));
+    }
+
+    #[test]
+    fn resolve_library_strips_dash_l_and_lib_prefixes() {
+        let dir = fol_testkit::TempFixture::new("fol_pkg_lib_strip");
+        std::fs::create_dir_all(dir.path()).expect("temp dir");
+        let libm = dir.path().join("libm.a");
+        let libz = dir.path().join("libz.a");
+        let libfoo = dir.path().join("libfoo.a");
+        std::fs::write(&libm, b"!<arch>\n").expect("write libm");
+        std::fs::write(&libz, b"!<arch>\n").expect("write libz");
+        std::fs::write(&libfoo, b"!<arch>\n").expect("write libfoo");
+
+        let resolved = super::ResolvedPkgConfig {
+            package: "test".to_string(),
+            include_dirs: Vec::new(),
+            defines: Vec::new(),
+            lib_dirs: vec![dir.path().to_path_buf()],
+            libs: Vec::new(),
+        };
+        let kind = fol_build::BuildCImportProviderKind::Static;
+        let fake_cc = std::path::Path::new("/nonexistent-cc");
+        assert_eq!(
+            resolved
+                .resolve_library(Some("-lm"), kind, fake_cc)
+                .unwrap(),
+            libm.canonicalize().unwrap()
+        );
+        assert_eq!(
+            resolved
+                .resolve_library(Some("libz"), kind, fake_cc)
+                .unwrap(),
+            libz.canonicalize().unwrap()
+        );
+        assert_eq!(
+            resolved
+                .resolve_library(Some("-lfoo"), kind, fake_cc)
+                .unwrap(),
+            libfoo.canonicalize().unwrap()
+        );
+    }
+
+    #[test]
+    fn read_elf_dynamic_strings_rejects_overflowing_and_truncated_headers() {
+        let dir = fol_testkit::TempFixture::new("fol_elf_overflow");
+        std::fs::create_dir_all(dir.path()).expect("temp dir");
+        let elf_path = dir.path().join("bad.so");
+        let mut bytes = vec![0u8; 128];
+        bytes[0..4].copy_from_slice(b"\x7fELF");
+        bytes[4] = 2; // 64-bit
+        bytes[5] = 1; // little-endian
+        bytes[32..40].copy_from_slice(&64u64.to_le_bytes()); // e_phoff
+        bytes[54..56].copy_from_slice(&56u16.to_le_bytes()); // e_phentsize
+        bytes[56..58].copy_from_slice(&1u16.to_le_bytes()); // e_phnum
+                                                            // PT_DYNAMIC with huge p_filesz
+        bytes[64..68].copy_from_slice(&2u32.to_le_bytes());
+        bytes[72..80].copy_from_slice(&64u64.to_le_bytes()); // p_offset
+        bytes[96..104].copy_from_slice(&u64::MAX.to_le_bytes()); // p_filesz
+        std::fs::write(&elf_path, &bytes).expect("write malformed elf");
+
+        assert_eq!(super::read_elf_soname(&elf_path), None);
+        assert_eq!(super::read_elf_dt_needed(&elf_path), None);
     }
 }

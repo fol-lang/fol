@@ -710,6 +710,7 @@ pub fn prepare_h7_interop(request: H7InteropRequest<'_>) -> Result<H7InteropBuil
                         &loader_decls,
                         &loader_ctx,
                     )
+                    .map_err(H7InteropError::ImportRejected)?
                 } else {
                     crate::interface::RawFnSignatures::new()
                 };
@@ -1753,5 +1754,92 @@ mod tests {
             }
         ));
         assert!(fs::read_dir(&target).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn bind_c_preserves_const_through_typedef_c_string_and_unwraps_typedef_buffer() {
+        let Some(gcc) = explicit_gcc() else {
+            return;
+        };
+        let header = "typedef const char ro_char;\n\
+                      typedef const unsigned char *ro_bytes;\n\
+                      void take_str(ro_char *s);\n\
+                      int sum_buf(ro_bytes data, unsigned long len);\n";
+        let source = "typedef const char ro_char;\n\
+                      typedef const unsigned char *ro_bytes;\n\
+                      void take_str(ro_char *s) { (void)s; }\n\
+                      int sum_buf(ro_bytes data, unsigned long len) {\n\
+                          int acc = 0;\n\
+                          for (unsigned long i = 0; i < len; ++i) acc += data[i];\n\
+                          return acc;\n\
+                      }\n";
+        let fixture = H7Fixture::new("typedef_const_and_buf", header, source);
+        fixture.compile_provider(&gcc);
+
+        let mut str_spec = fol_abi::RoutineSpec {
+            error: Some("infallible".to_string()),
+            ..Default::default()
+        };
+        str_spec.strings.insert("s".to_string());
+        let buf_spec = fol_abi::RoutineSpec {
+            error: Some("infallible".to_string()),
+            buffer: Some(vec!["data".to_string()]),
+            buffer_length: Some(vec!["len".to_string()]),
+            ..Default::default()
+        };
+        let mut builder = fol_abi::AnnotationOverlayBuilder::new();
+        builder
+            .add_routine("take_str", str_spec)
+            .expect("add take_str");
+        builder
+            .add_routine("sum_buf", buf_spec)
+            .expect("add sum_buf");
+        let overlay = builder.build().expect("valid overlay");
+
+        let manifest = crate::bind_c(crate::BindCRequest {
+            alias: "typed_api",
+            target: fol_types::ResolvedTarget::resolve(crate::CERTIFIED_INTEROP_TARGETS[0])
+                .expect("certified target"),
+            package_root: &fixture.package,
+            header: &fixture.package.join("native/provider.h"),
+            provider: &fixture.package.join("native/provider.o"),
+            provider_kind: BuildCImportProviderKind::Object,
+            overlay: Some(&overlay),
+            compiler: &gcc,
+            temporary_parent: &fixture.temporary_parent,
+            model: fol_abi::CapabilityModel::Memo,
+            search: crate::HeaderSearch::default(),
+            dialect: None,
+            library_paths: &[],
+            provider_dependencies: &[],
+        })
+        .expect("typedef const char string and typedef buffer should bind");
+
+        let take_str = manifest
+            .interface
+            .routines
+            .iter()
+            .find(|r| r.symbol == "take_str")
+            .expect("take_str routine");
+        assert_eq!(
+            manifest.interface.types.get(take_str.parameters[0].type_id),
+            Some(&fol_abi::AbiType::CString {
+                mutability: fol_abi::AbiMutability::Const,
+            })
+        );
+
+        let sum_buf = manifest
+            .interface
+            .routines
+            .iter()
+            .find(|r| r.symbol == "sum_buf")
+            .expect("sum_buf routine");
+        assert!(matches!(
+            manifest.interface.types.get(sum_buf.parameters[0].type_id),
+            Some(fol_abi::AbiType::BorrowedSlice {
+                mutability: fol_abi::AbiMutability::Const,
+                ..
+            })
+        ));
     }
 }

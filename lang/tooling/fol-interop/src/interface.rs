@@ -59,7 +59,9 @@ pub(crate) fn project_imported_interface_with_loaders(
     let mut routines = Vec::new();
     let mut rejections = Vec::new();
 
-    let mut shapes = collect_shapes(bundle, overlay);
+    let char_signed = source.source().target().c_data_model().char_signedness
+        == parc::contract::CharSignedness::Signed;
+    let mut shapes = collect_shapes(bundle, overlay, char_signed);
     augment_shapes_from_loaders(&mut shapes, overlay, loader_decls, loader_ctx);
 
     let mut projected: Vec<&str> = Vec::new();
@@ -194,7 +196,7 @@ pub(crate) fn project_imported_interface_with_loaders(
             .or_insert_with(|| "core::ffi::c_void".to_string());
     }
     let type_aliases = record_type_aliases(bundle, &shapes, &types);
-    let constants = enum_constants(bundle, &mut types)?;
+    let constants = enum_constants(bundle, &mut types, char_signed)?;
     Ok((
         ImportedInterface {
             alias: alias.to_string(),
@@ -218,13 +220,14 @@ pub(crate) fn project_imported_interface_with_loaders(
 fn enum_constants(
     bundle: &GenerationBundle,
     types: &mut AbiTypeTable,
+    char_signed: bool,
 ) -> Result<std::collections::BTreeMap<String, fol_abi::ImportedConstant>, Vec<ImportRejection>> {
     let mut constants = std::collections::BTreeMap::new();
     for item in bundle.projection().items() {
         let RustItem::Enum(entry) = item else {
             continue;
         };
-        let scalar = project_scalar(entry.rust_name().as_str(), entry.storage())
+        let scalar = project_scalar(entry.rust_name().as_str(), entry.storage(), char_signed)
             .map_err(|rejection| vec![rejection])?;
         let type_id = types.intern(AbiType::Scalar(scalar));
         for variant in entry.variants() {
@@ -1732,7 +1735,7 @@ fn string_parameter(
         });
     }
     Ok(types.intern(AbiType::CString {
-        mutability: if target.qualifiers().is_const {
+        mutability: if rust_type_is_const(target, &shapes.aliases) {
             fol_abi::AbiMutability::Const
         } else {
             fol_abi::AbiMutability::Mutable
@@ -1782,12 +1785,13 @@ fn raw_bytes_parameter(
             expected: "a pointer to void or an 8-bit integer",
         });
     }
+    let target_is_const = rust_type_is_const(target, &shapes.aliases);
     let mutability = match contract.direction {
         Some(AbiDirection::In) => fol_abi::AbiMutability::Const,
-        Some(AbiDirection::Out | AbiDirection::InOut) if !target.qualifiers().is_const => {
+        Some(AbiDirection::Out | AbiDirection::InOut) if !target_is_const => {
             fol_abi::AbiMutability::Mutable
         }
-        _ if target.qualifiers().is_const => fol_abi::AbiMutability::Const,
+        _ if target_is_const => fol_abi::AbiMutability::Const,
         _ => fol_abi::AbiMutability::Mutable,
     };
     Ok(types.intern(AbiType::RawBytes { mutability }))
@@ -1974,7 +1978,9 @@ fn owned_buffer_result(
                 role,
             });
         };
-        let RustTypeKind::Pointer(target) = function.parameters()[index].ty().kind() else {
+        let RustTypeKind::Pointer(target) =
+            resolve_alias(function.parameters()[index].ty(), &shapes.aliases).kind()
+        else {
             return Err(ImportRejection::BufferShapeMismatch {
                 symbol: symbol.to_string(),
                 parameter: name.clone(),
@@ -2112,7 +2118,9 @@ fn buffer_positions(
         });
     }
 
-    let RustTypeKind::Pointer(target) = function.parameters()[parameter].ty().kind() else {
+    let RustTypeKind::Pointer(target) =
+        resolve_alias(function.parameters()[parameter].ty(), &shapes.aliases).kind()
+    else {
         return Err(ImportRejection::BufferShapeMismatch {
             symbol: symbol.to_string(),
             parameter: use_.parameter.clone(),
@@ -2173,7 +2181,7 @@ fn buffer_positions(
         projected
     };
 
-    let mutability = if target.qualifiers().is_const {
+    let mutability = if rust_type_is_const(target, &shapes.aliases) {
         fol_abi::AbiMutability::Const
     } else {
         fol_abi::AbiMutability::Mutable
@@ -2430,6 +2438,7 @@ struct Shapes<'a> {
     /// `sqlite3_exec`'s row callback live.
     handle_records: std::collections::HashMap<parc::contract::DeclarationId, String>,
     void_handle_domains: Vec<String>,
+    char_signed: bool,
 }
 
 impl Shapes<'_> {
@@ -2571,7 +2580,11 @@ fn callback_type_at(
     )
 }
 
-fn collect_shapes<'a>(bundle: &'a GenerationBundle, overlay: &AnnotationOverlay) -> Shapes<'a> {
+fn collect_shapes<'a>(
+    bundle: &'a GenerationBundle,
+    overlay: &AnnotationOverlay,
+    char_signed: bool,
+) -> Shapes<'a> {
     let mut shapes = Shapes {
         aliases: TypeAliases::new(),
         alias_names: std::collections::HashMap::new(),
@@ -2580,6 +2593,7 @@ fn collect_shapes<'a>(bundle: &'a GenerationBundle, overlay: &AnnotationOverlay)
         in_progress: std::cell::RefCell::new(Vec::new()),
         handle_records: std::collections::HashMap::new(),
         void_handle_domains: Vec::new(),
+        char_signed,
     };
     for item in bundle.projection().items() {
         match item {
@@ -2703,6 +2717,23 @@ fn resolve_alias<'a>(ty: &'a RustType, aliases: &TypeAliases<'a>) -> &'a RustTyp
     current
 }
 
+fn rust_type_is_const(ty: &RustType, aliases: &TypeAliases<'_>) -> bool {
+    let mut current = ty;
+    for _ in 0..aliases.len().saturating_add(1) {
+        if current.qualifiers().is_const {
+            return true;
+        }
+        let RustTypeKind::Named { declaration, .. } = current.kind() else {
+            break;
+        };
+        match aliases.get(declaration) {
+            Some(target) => current = target,
+            None => break,
+        }
+    }
+    false
+}
+
 /// Whether two types are pointers to the same pointee, through typedefs and
 /// regardless of `const`: `void *payload` handed back as `void *`.
 fn same_pointee<'a>(left: &'a RustType, right: &'a RustType, aliases: &TypeAliases<'a>) -> bool {
@@ -2736,7 +2767,11 @@ fn project_named(
         // A C enum is an integer with named constants, not a tagged union. It
         // crosses as the integer the target actually gave it -- projecting it
         // as a FOL entry would invent a discriminant contract C never made.
-        return Ok(types.intern(AbiType::Scalar(project_scalar(symbol, entry.storage())?)));
+        return Ok(types.intern(AbiType::Scalar(project_scalar(
+            symbol,
+            entry.storage(),
+            shapes.char_signed,
+        )?)));
     }
     Err(ImportRejection::UnsupportedDeclaration {
         symbol: symbol.to_string(),
@@ -3012,7 +3047,7 @@ fn project_record_fields(
             // the field crosses as a raw token FOL holds, compares, and hands
             // back. The mutability is the pointee's constness.
             RustTypeKind::Pointer(target) => {
-                let token = opaque_token(types, !target.qualifiers().is_const);
+                let token = opaque_token(types, !rust_type_is_const(target, &shapes.aliases));
                 types.intern(token)
             }
             // A function pointer field -- `sqlite3_vfs`'s methods -- is an address
@@ -3100,7 +3135,9 @@ fn project_type(
 
     let abi_type = match ty.kind() {
         RustTypeKind::Void => AbiType::Void,
-        RustTypeKind::Scalar(scalar) => AbiType::Scalar(project_scalar(symbol, *scalar)?),
+        RustTypeKind::Scalar(scalar) => {
+            AbiType::Scalar(project_scalar(symbol, *scalar, shapes.char_signed)?)
+        }
         RustTypeKind::Pointer(target) => {
             let target_id = match union_behind(target, shapes) {
                 Some(union) => project_union_record(symbol, union, types, shapes)?,
@@ -3108,7 +3145,7 @@ fn project_type(
             };
             AbiType::Pointer {
                 target: target_id,
-                mutability: if target.qualifiers().is_const {
+                mutability: if rust_type_is_const(target, &shapes.aliases) {
                     AbiMutability::Const
                 } else {
                     AbiMutability::Mutable
@@ -3165,17 +3202,18 @@ fn project_type(
     Ok(types.intern(abi_type))
 }
 
-fn project_scalar(symbol: &str, scalar: RustScalar) -> Result<fol_abi::AbiScalar, ImportRejection> {
-    // Signedness and width come from the measurement, never from the C
-    // spelling: `char` is signed on one target and unsigned on another, and
-    // the whole point of measuring is not to have to know which.
+fn project_scalar(
+    symbol: &str,
+    scalar: RustScalar,
+    char_signed: bool,
+) -> Result<fol_abi::AbiScalar, ImportRejection> {
     let (signed, storage_bits, alignment_bits) = match scalar {
         RustScalar::Bool => return Ok(fol_abi::AbiScalar::Bool),
         RustScalar::CChar {
             storage_bits,
             alignment_bits,
-        }
-        | RustScalar::CSignedChar {
+        } => (char_signed, storage_bits, alignment_bits),
+        RustScalar::CSignedChar {
             storage_bits,
             alignment_bits,
         } => (true, storage_bits, alignment_bits),
@@ -3229,12 +3267,10 @@ fn project_scalar(symbol: &str, scalar: RustScalar) -> Result<fol_abi::AbiScalar
         RustScalar::U16 => (false, 16, 16),
         RustScalar::I32 => (true, 32, 32),
         RustScalar::U32 => (false, 32, 32),
-        other => {
-            return Err(ImportRejection::UnsupportedDeclaration {
-                symbol: symbol.to_string(),
-                detail: format!("scalar {other:?} has no FOL counterpart"),
-            })
-        }
+        RustScalar::I64 => (true, 64, 64),
+        RustScalar::U64 => (false, 64, 64),
+        RustScalar::F32 => return scalar_for_measured_float(symbol, 32, 32),
+        RustScalar::F64 => return scalar_for_measured_float(symbol, 64, 64),
     };
     scalar_for_measured_integer(symbol, signed, storage_bits, alignment_bits)
 }
@@ -3398,56 +3434,87 @@ pub(crate) fn collect_raw_fn_signatures_with_loaders(
     raw_crate: &str,
     loader_decls: &[crate::source::LoaderFunctionDecl],
     loader_ctx: &crate::source::LoaderTypeContext,
-) -> RawFnSignatures {
-    let mut shapes = collect_shapes(bundle, overlay);
+) -> Result<RawFnSignatures, Vec<ImportRejection>> {
+    let mut shapes = collect_shapes(bundle, overlay, true);
     augment_shapes_from_loaders(&mut shapes, overlay, loader_decls, loader_ctx);
     let mut sigs = RawFnSignatures::new();
+    let mut rejections = Vec::new();
     for item in bundle.projection().items() {
         let RustItem::Function(function) = item else {
             continue;
         };
-        let params: Vec<String> = function
+        let symbol = function.link_name();
+        let selected = overlay.routine(symbol).is_some();
+        let params: Result<Vec<String>, String> = function
             .parameters()
             .iter()
             .map(|p| render_gerc_rust_type(p.ty(), raw_crate, &shapes))
             .collect();
         let ret = resolve_alias(function.return_type(), &shapes.aliases);
         let ret_str = if matches!(ret.kind(), RustTypeKind::Void) {
-            String::new()
+            Ok(String::new())
         } else {
-            format!(" -> {}", render_gerc_rust_type(ret, raw_crate, &shapes))
+            render_gerc_rust_type(ret, raw_crate, &shapes).map(|ty| format!(" -> {ty}"))
         };
-        sigs.insert(
-            function.link_name().to_string(),
-            format!("unsafe extern \"C\" fn({}){ret_str}", params.join(", ")),
-        );
+        match (params, ret_str) {
+            (Ok(params), Ok(ret_str)) => {
+                sigs.insert(
+                    symbol.to_string(),
+                    format!("unsafe extern \"C\" fn({}){ret_str}", params.join(", ")),
+                );
+            }
+            (Err(detail), _) | (_, Err(detail)) if selected => {
+                rejections.push(ImportRejection::UnsupportedDeclaration {
+                    symbol: symbol.to_string(),
+                    detail,
+                });
+            }
+            _ => {}
+        }
     }
     for decl in loader_decls {
-        let params: Vec<String> = decl
+        let selected = overlay.routine(&decl.symbol).is_some();
+        let params: Result<Vec<String>, String> = decl
             .parameters
             .iter()
             .map(|p| render_parc_c_type(&p.ty, raw_crate, &shapes, loader_ctx, true))
             .collect();
         let ret = resolve_c_alias(&decl.return_type, loader_ctx);
         let ret_str = if matches!(ret.kind, parc::contract::CTypeKind::Void) {
-            String::new()
+            Ok(String::new())
         } else {
-            format!(
-                " -> {}",
-                render_parc_c_type(&decl.return_type, raw_crate, &shapes, loader_ctx, false)
-            )
+            render_parc_c_type(&decl.return_type, raw_crate, &shapes, loader_ctx, false)
+                .map(|ty| format!(" -> {ty}"))
         };
-        sigs.insert(
-            decl.symbol.clone(),
-            format!("unsafe extern \"C\" fn({}){ret_str}", params.join(", ")),
-        );
+        match (params, ret_str) {
+            (Ok(params), Ok(ret_str)) => {
+                sigs.insert(
+                    decl.symbol.clone(),
+                    format!("unsafe extern \"C\" fn({}){ret_str}", params.join(", ")),
+                );
+            }
+            (Err(detail), _) | (_, Err(detail)) if selected => {
+                rejections.push(ImportRejection::UnsupportedDeclaration {
+                    symbol: decl.symbol.clone(),
+                    detail,
+                });
+            }
+            _ => {}
+        }
     }
-    sigs
+    if !rejections.is_empty() {
+        return Err(rejections);
+    }
+    Ok(sigs)
 }
 
-fn render_gerc_rust_type(ty: &RustType, raw_crate: &str, shapes: &Shapes<'_>) -> String {
+fn render_gerc_rust_type(
+    ty: &RustType,
+    raw_crate: &str,
+    shapes: &Shapes<'_>,
+) -> Result<String, String> {
     let ty = resolve_alias(ty, &shapes.aliases);
-    match ty.kind() {
+    Ok(match ty.kind() {
         RustTypeKind::Void => "core::ffi::c_void".to_string(),
         RustTypeKind::Scalar(scalar) => match scalar {
             RustScalar::Bool => "bool".to_string(),
@@ -3462,8 +3529,8 @@ fn render_gerc_rust_type(ty: &RustType, raw_crate: &str, shapes: &Shapes<'_>) ->
             RustScalar::CUnsignedLong { .. } => "core::ffi::c_ulong".to_string(),
             RustScalar::CLongLong { .. } => "core::ffi::c_longlong".to_string(),
             RustScalar::CUnsignedLongLong { .. } => "core::ffi::c_ulonglong".to_string(),
-            RustScalar::CFloat { .. } => "f32".to_string(),
-            RustScalar::CDouble { .. } => "f64".to_string(),
+            RustScalar::CFloat { .. } | RustScalar::F32 => "f32".to_string(),
+            RustScalar::CDouble { .. } | RustScalar::F64 => "f64".to_string(),
             RustScalar::I8 => "i8".to_string(),
             RustScalar::U8 => "u8".to_string(),
             RustScalar::I16 => "i16".to_string(),
@@ -3472,27 +3539,29 @@ fn render_gerc_rust_type(ty: &RustType, raw_crate: &str, shapes: &Shapes<'_>) ->
             RustScalar::U32 => "u32".to_string(),
             RustScalar::I64 => "i64".to_string(),
             RustScalar::U64 => "u64".to_string(),
-            _ => "usize".to_string(),
         },
         RustTypeKind::Pointer(target) => {
-            let mutability = if target.qualifiers().is_const {
+            let mutability = if rust_type_is_const(target, &shapes.aliases) {
                 "const"
             } else {
                 "mut"
             };
             format!(
                 "*{mutability} {}",
-                render_gerc_rust_type(target, raw_crate, shapes)
+                render_gerc_rust_type(target, raw_crate, shapes)?
             )
         }
         RustTypeKind::FixedArray { element, elements } => {
             format!(
                 "[{}; {elements}]",
-                render_gerc_rust_type(element, raw_crate, shapes)
+                render_gerc_rust_type(element, raw_crate, shapes)?
             )
         }
         RustTypeKind::FlexibleArray { element } => {
-            format!("[{}; 0]", render_gerc_rust_type(element, raw_crate, shapes))
+            format!(
+                "[{}; 0]",
+                render_gerc_rust_type(element, raw_crate, shapes)?
+            )
         }
         RustTypeKind::Named { declaration, .. } => {
             if let Some(record) = shapes.records.get(declaration) {
@@ -3511,19 +3580,19 @@ fn render_gerc_rust_type(ty: &RustType, raw_crate: &str, shapes: &Shapes<'_>) ->
             let params: Vec<String> = parameters
                 .iter()
                 .map(|p| render_gerc_rust_type(p, raw_crate, shapes))
-                .collect();
+                .collect::<Result<_, _>>()?;
             let ret = resolve_alias(return_type, &shapes.aliases);
             let ret_str = if matches!(ret.kind(), RustTypeKind::Void) {
                 String::new()
             } else {
-                format!(" -> {}", render_gerc_rust_type(ret, raw_crate, shapes))
+                format!(" -> {}", render_gerc_rust_type(ret, raw_crate, shapes)?)
             };
             format!(
                 "Option<unsafe extern \"C\" fn({}){ret_str}>",
                 params.join(", ")
             )
         }
-    }
+    })
 }
 
 fn resolve_c_alias<'a>(
@@ -3683,6 +3752,13 @@ fn project_loader_routine(
         return Err(ImportRejection::UnsupportedConvention {
             symbol,
             convention: format!("{:?}", decl.calling_convention),
+        });
+    }
+    if annotation.callback.is_some() || annotation.callback_table.is_some() {
+        return Err(ImportRejection::UnsupportedDeclaration {
+            symbol,
+            detail: "callback annotations are not supported on loader-resolved routines"
+                .to_string(),
         });
     }
     let target = source.source().target();
@@ -4796,7 +4872,7 @@ fn project_c_type(
                     detail: "enum type has no measured storage layout".to_string(),
                 });
             };
-            AbiType::Scalar(project_scalar(symbol, entry.storage())?)
+            AbiType::Scalar(project_scalar(symbol, entry.storage(), shapes.char_signed)?)
         }
         other => {
             return Err(ImportRejection::UnsupportedDeclaration {
@@ -4876,9 +4952,9 @@ fn render_parc_c_type(
     shapes: &Shapes<'_>,
     ctx: &crate::source::LoaderTypeContext,
     is_param: bool,
-) -> String {
+) -> Result<String, String> {
     let resolved = resolve_c_alias(ty, ctx);
-    match &resolved.kind {
+    Ok(match &resolved.kind {
         parc::contract::CTypeKind::Void => "core::ffi::c_void".to_string(),
         parc::contract::CTypeKind::Bool => "bool".to_string(),
         parc::contract::CTypeKind::Integer(int_ty) => match int_ty {
@@ -4915,7 +4991,11 @@ fn render_parc_c_type(
             parc::contract::CIntegerType::LongLong {
                 signedness: parc::contract::Signedness::Unsigned,
             } => "core::ffi::c_ulonglong".to_string(),
-            _ => "usize".to_string(),
+            other => {
+                return Err(format!(
+                    "unsupported C integer type {other:?} in raw function signature"
+                ))
+            }
         },
         parc::contract::CTypeKind::Floating(parc::contract::CFloatingType::Float) => {
             "f32".to_string()
@@ -4929,20 +5009,20 @@ fn render_parc_c_type(
                     .parameters
                     .iter()
                     .map(|p| render_parc_c_type(&p.ty, raw_crate, shapes, ctx, true))
-                    .collect();
+                    .collect::<Result<_, _>>()?;
                 let ret = resolve_c_alias(&fn_ty.return_type, ctx);
                 let ret_str = if matches!(ret.kind, parc::contract::CTypeKind::Void) {
                     String::new()
                 } else {
                     format!(
                         " -> {}",
-                        render_parc_c_type(&fn_ty.return_type, raw_crate, shapes, ctx, false)
+                        render_parc_c_type(&fn_ty.return_type, raw_crate, shapes, ctx, false)?
                     )
                 };
-                return format!(
+                return Ok(format!(
                     "Option<unsafe extern \"C\" fn({}){ret_str}>",
                     params.join(", ")
-                );
+                ));
             }
             let mutability = if c_type_is_const(target, ctx) {
                 "const"
@@ -4951,7 +5031,7 @@ fn render_parc_c_type(
             };
             format!(
                 "*{mutability} {}",
-                render_parc_c_type(target, raw_crate, shapes, ctx, false)
+                render_parc_c_type(target, raw_crate, shapes, ctx, false)?
             )
         }
         parc::contract::CTypeKind::Array { element, bound, .. } => {
@@ -4963,17 +5043,17 @@ fn render_parc_c_type(
                 };
                 format!(
                     "*{mutability} {}",
-                    render_parc_c_type(element, raw_crate, shapes, ctx, false)
+                    render_parc_c_type(element, raw_crate, shapes, ctx, false)?
                 )
             } else if let parc::contract::ArrayBound::Fixed { elements } = bound {
                 format!(
                     "[{}; {elements}]",
-                    render_parc_c_type(element, raw_crate, shapes, ctx, false)
+                    render_parc_c_type(element, raw_crate, shapes, ctx, false)?
                 )
             } else {
                 format!(
                     "[{}; 0]",
-                    render_parc_c_type(element, raw_crate, shapes, ctx, false)
+                    render_parc_c_type(element, raw_crate, shapes, ctx, false)?
                 )
             }
         }
@@ -4991,8 +5071,12 @@ fn render_parc_c_type(
                 "core::ffi::c_int".to_string()
             }
         }
-        _ => "core::ffi::c_void".to_string(),
-    }
+        other => {
+            return Err(format!(
+                "unsupported C type {other:?} in raw function signature"
+            ))
+        }
+    })
 }
 
 fn verify_nullable_result(
@@ -5058,12 +5142,11 @@ fn raw_slice_parameter(
             expected: "a pointer to a scalar or complete record",
         });
     }
+    let target_is_const = rust_type_is_const(target, &shapes.aliases);
     let mutability = match contract.direction {
         Some(AbiDirection::In) => AbiMutability::Const,
-        Some(AbiDirection::Out | AbiDirection::InOut) if !target.qualifiers().is_const => {
-            AbiMutability::Mutable
-        }
-        _ if target.qualifiers().is_const => AbiMutability::Const,
+        Some(AbiDirection::Out | AbiDirection::InOut) if !target_is_const => AbiMutability::Mutable,
+        _ if target_is_const => AbiMutability::Const,
         _ => AbiMutability::Mutable,
     };
     Ok(types.intern(AbiType::RawSlice {
@@ -5876,4 +5959,150 @@ fn loader_borrowed_array_result(
         projected
     };
     Ok(Some(types.intern(AbiType::CopiedSlice { element })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn empty_shapes(char_signed: bool) -> Shapes<'static> {
+        Shapes {
+            aliases: TypeAliases::new(),
+            alias_names: std::collections::HashMap::new(),
+            records: std::collections::HashMap::new(),
+            enums: std::collections::HashMap::new(),
+            in_progress: std::cell::RefCell::new(Vec::new()),
+            handle_records: std::collections::HashMap::new(),
+            void_handle_domains: Vec::new(),
+            char_signed,
+        }
+    }
+
+    #[test]
+    fn project_scalar_respects_target_char_signedness_and_64bit_ints() {
+        let signed = project_scalar(
+            "f",
+            RustScalar::CChar {
+                storage_bits: 8,
+                alignment_bits: 8,
+            },
+            true,
+        )
+        .unwrap();
+        assert_eq!(signed, fol_abi::AbiScalar::Int(fol_types::IntWidth::I8));
+
+        let unsigned = project_scalar(
+            "f",
+            RustScalar::CChar {
+                storage_bits: 8,
+                alignment_bits: 8,
+            },
+            false,
+        )
+        .unwrap();
+        assert_eq!(unsigned, fol_abi::AbiScalar::Int(fol_types::IntWidth::U8));
+
+        assert_eq!(
+            project_scalar("f", RustScalar::I64, true).unwrap(),
+            fol_abi::AbiScalar::Int(fol_types::IntWidth::I64)
+        );
+        assert_eq!(
+            project_scalar("f", RustScalar::U64, true).unwrap(),
+            fol_abi::AbiScalar::Int(fol_types::IntWidth::U64)
+        );
+    }
+
+    fn plain_qualifiers() -> parc::contract::TypeQualifiers {
+        parc::contract::TypeQualifiers {
+            is_const: false,
+            is_volatile: false,
+            is_restrict: false,
+            is_atomic: false,
+        }
+    }
+
+    #[test]
+    fn render_parc_c_type_rejects_unsupported_integer_and_float_types() {
+        let shapes = empty_shapes(true);
+        let ctx = crate::source::LoaderTypeContext::default();
+        let int128 = parc::contract::CType {
+            kind: parc::contract::CTypeKind::Integer(parc::contract::CIntegerType::Int128 {
+                signedness: parc::contract::Signedness::Signed,
+            }),
+            qualifiers: plain_qualifiers(),
+            nullability: parc::contract::Nullability::Unspecified,
+            support: parc::contract::SupportStatus::Supported,
+        };
+        assert!(render_parc_c_type(&int128, "fol_raw", &shapes, &ctx, false).is_err());
+
+        let long_double = parc::contract::CType {
+            kind: parc::contract::CTypeKind::Floating(parc::contract::CFloatingType::LongDouble),
+            qualifiers: plain_qualifiers(),
+            nullability: parc::contract::Nullability::Unspecified,
+            support: parc::contract::SupportStatus::Supported,
+        };
+        assert!(render_parc_c_type(&long_double, "fol_raw", &shapes, &ctx, false).is_err());
+    }
+
+    #[test]
+    fn project_loader_routine_rejects_callback_annotations() {
+        let fixture = fol_testkit::TempFixture::new("fol_loader_cb_reject");
+        std::fs::create_dir_all(fixture.path()).unwrap();
+        let header = fixture.path().join("h.h");
+        std::fs::write(&header, b"int dummy(void);\n").unwrap();
+        let source = crate::source::scan_complete_header(
+            fixture.path(),
+            &header,
+            &crate::toolchain::tests::synthetic_target(),
+            None,
+            &std::collections::BTreeSet::new(),
+            &std::collections::BTreeSet::new(),
+            &crate::source::HeaderSearch::default(),
+        )
+        .unwrap();
+
+        let decl = crate::source::LoaderFunctionDecl {
+            symbol: "gl_cb".to_string(),
+            calling_convention: parc::contract::CallingConvention::C,
+            variadic: false,
+            parameters: Vec::new(),
+            return_type: parc::contract::CType {
+                kind: parc::contract::CTypeKind::Void,
+                qualifiers: plain_qualifiers(),
+                nullability: parc::contract::Nullability::Unspecified,
+                support: parc::contract::SupportStatus::Supported,
+            },
+            occurrences: Vec::new(),
+        };
+        let spec = fol_abi::RoutineSpec {
+            fol_name: Some("cb".to_string()),
+            error: Some("infallible".to_string()),
+            callback: Some(vec!["fn_cb".to_string()]),
+            callback_context: Some("ctx".to_string()),
+            ..Default::default()
+        };
+        let mut builder = fol_abi::AnnotationOverlayBuilder::new();
+        builder.add_routine("gl_cb", spec).unwrap();
+        let overlay = builder.build().unwrap();
+        let annotation = overlay.routine("gl_cb").unwrap();
+        let ctx = crate::source::LoaderTypeContext::default();
+        let shapes = empty_shapes(true);
+        let mut types = AbiTypeTable::new();
+
+        let err = project_loader_routine(
+            &decl,
+            annotation,
+            &overlay,
+            &source,
+            &ctx,
+            &mut types,
+            CapabilityModel::Memo,
+            &shapes,
+        )
+        .unwrap_err();
+        assert!(matches!(
+            err,
+            ImportRejection::UnsupportedDeclaration { .. }
+        ));
+    }
 }

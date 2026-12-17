@@ -278,7 +278,15 @@ fn certified_target(
     if !crate::is_certified_interop_target(resolved.as_str()) {
         return Err(InteropToolchainError::UnsupportedTarget(triple.to_owned()));
     }
+    build_linux_target_spec(&resolved, compiler, dialect)
+}
 
+fn build_linux_target_spec(
+    resolved: &fol_types::ResolvedTarget,
+    compiler: CompilerIdentity,
+    dialect: Option<&str>,
+) -> Result<TargetSpec, InteropToolchainError> {
+    let triple = resolved.as_str();
     let architecture = match resolved.arch() {
         fol_types::TargetArch::X86_64 => Architecture::X86_64,
         fol_types::TargetArch::Aarch64 => Architecture::Aarch64,
@@ -317,6 +325,12 @@ fn certified_target(
         fol_types::Endianness::Little => Endian::Little,
         fol_types::Endianness::Big => Endian::Big,
     };
+    let abi_flags = match architecture {
+        Architecture::X86_64 => vec![NormalizedCompilerArg::try_new("-m64")
+            .map_err(|error| InteropToolchainError::InvalidTarget(error.to_string()))?],
+        Architecture::Aarch64 => Vec::new(),
+        _ => Vec::new(),
+    };
 
     TargetSpec::try_new(TargetSpecParts {
         triple: resolved.as_str().to_owned(),
@@ -332,13 +346,12 @@ fn certified_target(
         object_format,
         endian,
         pointer_width: resolved.pointer_width(),
-        c_data_model: lp64_data_model(),
+        c_data_model: lp64_data_model(architecture),
         language_standard: language_standard(dialect)?,
         extension_profile: ExtensionProfile::new(ExtensionFamily::Gnu, []),
         compiler,
         sysroot: None,
-        abi_flags: vec![NormalizedCompilerArg::try_new("-m64")
-            .map_err(|error| InteropToolchainError::InvalidTarget(error.to_string()))?],
+        abi_flags,
     })
     .map_err(|error| InteropToolchainError::InvalidTarget(error.to_string()))
 }
@@ -358,11 +371,23 @@ fn integer(storage_bits: u16, alignment_bits: u16, signedness: Signedness) -> In
     }
 }
 
-fn lp64_data_model() -> CDataModel {
+fn lp64_data_model(architecture: Architecture) -> CDataModel {
+    let (char_signedness, long_double_format, wchar_signedness) = match architecture {
+        Architecture::Aarch64 => (
+            CharSignedness::Unsigned,
+            FloatingFormat::IeeeBinary128,
+            Signedness::Unsigned,
+        ),
+        _ => (
+            CharSignedness::Signed,
+            FloatingFormat::X87Extended80,
+            Signedness::Signed,
+        ),
+    };
     CDataModel {
         class: CDataModelClass::LP64,
         char_bit: 8,
-        char_signedness: CharSignedness::Signed,
+        char_signedness,
         signed_integer_representation: SignedIntegerRepresentation::TwosComplement,
         bool_layout: scalar(8, 8),
         char_layout: scalar(8, 8),
@@ -382,9 +407,9 @@ fn lp64_data_model() -> CDataModel {
         },
         long_double_layout: FloatingLayout {
             scalar: scalar(128, 128),
-            format: FloatingFormat::X87Extended80,
+            format: long_double_format,
         },
-        wchar_layout: integer(32, 32, Signedness::Signed),
+        wchar_layout: integer(32, 32, wchar_signedness),
         size_t_layout: integer(64, 64, Signedness::Unsigned),
         ptrdiff_t_layout: integer(64, 64, Signedness::Signed),
     }
@@ -394,7 +419,7 @@ fn cortex_m4_target(
     target: &ResolvedTarget,
     compiler: CompilerIdentity,
 ) -> Result<TargetSpec, InteropToolchainError> {
-    let mut model = lp64_data_model();
+    let mut model = lp64_data_model(Architecture::X86_64);
     model.class = CDataModelClass::ILP32;
     model.char_signedness = CharSignedness::Unsigned;
     model.long_layout = scalar(32, 32);
@@ -539,5 +564,33 @@ pub(crate) mod tests {
             .unwrap_err();
         assert!(matches!(error, InteropToolchainError::UnknownDialect(ref d) if d == "gnu17"));
         assert!(error.to_string().contains("c17"), "{error}");
+    }
+
+    #[test]
+    fn aarch64_target_spec_omits_m64_and_uses_unsigned_char_and_binary128() {
+        let resolved = ResolvedTarget::resolve("aarch64-unknown-linux-gnu").unwrap();
+        let compiler = parc::contract::CompilerIdentity::try_new(
+            parc::contract::CompilerFamily::Gcc,
+            "toolchains/gcc/bin/gcc",
+            parc::contract::ContentFingerprint::from_content(b"test compiler"),
+            parc::contract::ContentFingerprint::from_content(b"test compiler version"),
+            "aarch64-unknown-linux-gnu",
+            "test compiler",
+        )
+        .unwrap();
+        let spec = super::build_linux_target_spec(&resolved, compiler, None).unwrap();
+        assert!(
+            spec.abi_flags().is_empty(),
+            "aarch64 must not emit -m64: {:?}",
+            spec.abi_flags()
+        );
+        assert_eq!(
+            spec.c_data_model().char_signedness,
+            parc::contract::CharSignedness::Unsigned
+        );
+        assert_eq!(
+            spec.c_data_model().long_double_layout.format,
+            parc::contract::FloatingFormat::IeeeBinary128
+        );
     }
 }
