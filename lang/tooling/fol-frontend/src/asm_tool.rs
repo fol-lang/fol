@@ -20,7 +20,7 @@ const _: () = assert!(
 /// Pretty JSON of an asma module or analysis report.
 macro_rules! asma_json {
     ($value:expr) => {
-        serde_json::to_string_pretty($value)
+        asma::json::to_string_pretty($value)
             .map_err(|e| FrontendError::new(FrontendErrorKind::Internal, e.to_string()))
     };
 }

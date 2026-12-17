@@ -17,9 +17,9 @@ fol-types = { path = "../../compiler/fol-types" }
 # build and test without four repositories checked out side by side. The parc
 # revision must match the one linc and gerc pin, or cargo resolves two distinct
 # `follang-parc` crates and every shared type stops matching.
-gerc = { package = "follang-gerc", version = "=0.1.0", git = "https://github.com/fol-lang/gerc", rev = "fedd86e77358a54cf2b72815dc69efc8305d72b0", default-features = false, features = ["pipeline-native"] }
-linc = { package = "follang-linc", version = "=0.1.0", git = "https://github.com/fol-lang/linc", rev = "1a925fa07ce32a6cffa6814ddedafebebf1f22dc", default-features = false, features = ["native-inspection"] }
-parc = { package = "follang-parc", version = "=0.16.0", git = "https://github.com/fol-lang/parc", rev = "97a2dee3453219f928738a1e7f96aad830909e17" }
+gerc = { package = "follang-gerc", version = "=0.1.0", git = "https://github.com/fol-lang/gerc", rev = "17a97d1e013d5d651ec3b0c67c4d5b4c8509e2d8", default-features = false, features = ["pipeline-native"] }
+linc = { package = "follang-linc", version = "=0.1.0", git = "https://github.com/fol-lang/linc", rev = "90c7823330c71f1e0869f6389a7a3ede59bcabe7", default-features = false, features = ["native-inspection"] }
+parc = { package = "follang-parc", version = "=0.16.0", git = "https://github.com/fol-lang/parc", rev = "dc0a82562dcf0894793fb30d410ae9cc3377af4b" }
 
 [dev-dependencies]
 fol-testkit = { path = "../fol-testkit" }
