@@ -1,201 +1,95 @@
-# FOL External Dependency Map & Zero-Dependency Roadmap
+# FOL External Dependency Map
 
-> Purpose: Prepare the FOL toolchain (`fol` + `follang-asma`, `follang-gerc`, `follang-linc`, `follang-parc`) to run on **pure Rust `std` with zero external crates** as the stepping stone to bootstrapping FOL in FOL.
+> Purpose: run the FOL toolchain (`fol` + `follang-asma`, `follang-gerc`, `follang-linc`, `follang-parc`) on **pure Rust `std` with zero external crates**, as the stepping stone to bootstrapping FOL in FOL.
 
-## Snapshot Summary
+## Status
 
-- **Total first-party crates:** `27` (`23` in this workspace + `4` sibling FOL crates)
-- **Already zero external dependencies (`std`-only):** `14` of `23` workspace crates
-- **Direct external crates (normal + build):** `11` (`5` in `fol`, `6` additional in sibling crates)
-- **Total external crates in `Cargo.lock` (direct + transitive):** `54`
-- **Core `folc` compiler (excluding `fol-editor`):** only `3` direct external crates inside `fol` (`stacker`, `serde`, `serde_json`) + `6` inside sibling crates (`thiserror`, `tempfile`, `unicode-normalization`, `blake3`, `syn`, `object`).
+- **Default build (`folc`, `fol`, every workspace crate without features): 0 external crates.**
+  `cargo tree --workspace -e normal,build` lists only first-party packages.
+- **Every sibling crate: 0 external crates** (normal, build and dev).
+- **Only remaining externals:** the opt-in `tree-sitter` feature of `fol-editor` (forwarded by `fol-frontend` and the root package as `tree-sitter`). It pulls `tree-sitter`, `cc` and their transitive crates (24 packages). The compiler never needs it; it exists for grammar/query verification and `folc tool tree` parsing commands.
+- `Cargo.lock`: 54 → 24 registry packages, all reachable only through that feature.
+- Release `folc`: 43.2 MB → 30.9 MB.
 
-### First-Party Sibling Crates (Part of FOL)
+### Sibling pins
 
 | Crate | Repository | Pinned Revision |
 |---|---|---|
-| `follang-asma` | `https://github.com/fol-lang/asma` | `94bc217785eb9cd552e6275596f5aed8ba3a86cd` |
-| `follang-gerc` | `https://github.com/fol-lang/gerc` | `fedd86e77358a54cf2b72815dc69efc8305d72b0` |
-| `follang-linc` | `https://github.com/fol-lang/linc` | `1a925fa07ce32a6cffa6814ddedafebebf1f22dc` |
-| `follang-parc` | `https://github.com/fol-lang/parc` | `97a2dee3453219f928738a1e7f96aad830909e17` |
+| `follang-asma` | `https://github.com/fol-lang/asma` | `2afdbdcc7e184aaa27b223aad99d224d7a7d4b4c` |
+| `follang-gerc` | `https://github.com/fol-lang/gerc` | `17a97d1e013d5d651ec3b0c67c4d5b4c8509e2d8` |
+| `follang-linc` | `https://github.com/fol-lang/linc` | `90c7823330c71f1e0869f6389a7a3ede59bcabe7` |
+| `follang-parc` | `https://github.com/fol-lang/parc` | `dc0a82562dcf0894793fb30d410ae9cc3377af4b` |
 
-> **Important when updating sibling pins:** update the `rev` in all referencing `Cargo.toml` files, update `cargoLock.outputHashes` in `flake.nix`, and for `parc`/`linc`/`gerc` also update the pinned revision table in `book/src/950_interop/_index.md` so `tools/verify-interop-lock.sh` passes.
+All four revisions live on each repository's `nodeps` branch.
+
+> **When updating sibling pins:** update the `rev` in every referencing `Cargo.toml`, `cargoLock.outputHashes` in `flake.nix` (`nix store prefetch-file --unpack --json https://github.com/fol-lang/<repo>/archive/<rev>.tar.gz`), and for `parc`/`linc`/`gerc` the table in `book/src/950_interop/_index.md`, then run `tools/verify-interop-lock.sh --locked`. Repin order is PARC → LINC → GERC → FOL, and every crate must name the same parc revision.
 
 ---
 
-## First-Party Crate Matrix
+## What Replaced Each Crate
 
-### Zero External Dependencies (14 Crates — Already Pure `std`)
-
-| Crate | Notes |
-|---|---|
-| `fol-abi` | Pure `std` |
-| `fol-backend` | Internal crates + `follang-asma` only |
-| `fol-build` | Pure `std` |
-| `fol-intrinsics` | Pure `std` |
-| `fol-kernel` | Pure `std` |
-| `fol-lexer` | Pure `std` |
-| `fol-logic` | Pure `std` |
-| `fol-package` | Pure `std` |
-| `fol-proof` | Pure `std` |
-| `fol-runtime` | Pure `std` (also ships its own `no_std` core + pure-`std` Unicode NFC in `src/normalize.rs` & `src/unicode_tables.rs`) |
-| `fol-self` | Pure `std` |
-| `fol-stream` | Pure `std` |
-| `fol-testkit` | Pure `std` |
-| `fol-types` | Pure `std` |
-
-### First-Party Crates With Direct External Dependencies (11 Crates)
-
-| First-Party Crate | Direct External Dependencies (normal / build) | Dev-Only External |
+| Removed crate(s) | Where | Replacement |
 |---|---|---|
-| `fol` (root package) | *(none — only `fol-frontend`)* | `serde_json` |
-| `fol-diagnostics` | `serde`, `serde_json` | — |
-| `fol-parser` | `stacker` | — |
-| `fol-resolver` | `stacker` | — |
-| `fol-typecheck` | `stacker` | — |
-| `fol-lower` | `stacker` | — |
-| `fol-frontend` | `serde_json` | — |
-| `fol-editor` | `serde`, `serde_json`, `tree-sitter`, `cc` *(build)* | — |
-| `follang-asma` | `blake3`, `object`, `serde`, `serde_json`, `thiserror` | `tempfile` |
-| `follang-parc` | `blake3`, `serde`, `serde_json`, `thiserror`, `unicode-normalization` | — |
-| `follang-linc` | `blake3`, `object`, `serde`, `serde_json`, `tempfile`, `thiserror` | — |
-| `follang-gerc` | `blake3`, `syn`, `thiserror` | — |
+| `thiserror` | asma, gerc, linc, parc | Hand-written `Display`, `std::error::Error` and `From` impls. |
+| `tempfile` | asma (dev), linc | A std temp-dir helper with RAII cleanup (`linc/src/native/tempdir.rs`). |
+| `unicode-normalization` | parc | In-tree NFC tables and composition (`parc/src/unicode/`). |
+| `stacker` (+ `psm`, `libc`, `cc`) | fol-parser, fol-resolver, fol-typecheck, fol-lower | `fol-stack`: in-tree on-demand stack growth with the same `maybe_grow(red_zone, stack_size, f)` contract, switching stacks with `asm!` on x86_64/aarch64 Linux and macOS. Other targets run the closure on the current stack, without growth. |
+| `blake3` (+ `cc` SIMD build) | asma, gerc, linc, parc | Pure-std BLAKE3 with portable, SSE4.1, AVX2 and NEON backends and runtime detection, as `parc::blake3` (used by linc and gerc) and a copy in asma. Digests are bit-identical to the crate. |
+| `syn` | gerc | `gerc/src/rust_syntax.rs`: a std validator for the generated Rust. |
+| `serde`, `serde_json` | fol-diagnostics, fol-editor, fol-frontend, fol (dev), asma, linc, parc | One shared pure-std JSON module, a port of serde_json 1.0.145 with byte-identical output: `ToJson`/`FromJson`, `Value`, `RawValue`, `json!`, and `json_struct!`/`json_enum!` in place of the derives. It ships as the `fol-json` crate, `parc::json` (used by linc) and `asma::json`. |
+| `object` | asma, linc | In-house ELF64, Mach-O 64, COFF and `ar` readers and writers. |
+| `tree-sitter`, `cc` | fol-editor | Not removed: moved behind the opt-in `tree-sitter` feature. |
+
+### Maintenance tools outside the build
+
+Two standalone programs regenerate the in-tree Unicode tables. Neither is part of any workspace or build graph, and both run only when the Unicode version changes.
+
+- `lang/execution/fol-runtime/tools/generate_unicode_tables.rs` links the `unicode-normalization` crate (see `tools/README.md`).
+- `parc/tools/generate_unicode_tables.rs` is pure std: it reads `unicode-normalization`'s `src/tables.rs` as input data.
 
 ---
 
-## Detailed Map of All 11 Direct External Crates
+## Verification
 
-### 1. `thiserror` `2.0.18`
-- **Direct dependents:** `follang-asma`, `follang-gerc`, `follang-linc`, `follang-parc`
-- **Transitive footprint:** `thiserror-impl`, `proc-macro2`, `quote`, `syn`, `unicode-ident`
-- **Usage:** `#[derive(Error)]` on error enums (`Display` + `std::error::Error` + `From` impls).
-- **Pure-`std` replacement:** Manual `impl fmt::Display`, `impl std::error::Error`, and `impl From<...>` (typically 10–30 lines per crate).
-- **Effort:** Trivial.
+Every step compared old and new byte for byte on generated corpora, not only through the test suites:
 
-### 2. `tempfile` `3.27.0`
-- **Direct dependents:** `follang-linc` (normal), `follang-asma` (dev-only)
-- **Transitive footprint:** `fastrand`, `getrandom`, `rustix`, `linux-raw-sys`, `errno`, `bitflags`, `once_cell`, `windows-sys`, `windows-link`
-- **Usage:** Creating temporary directories/files for compiler ABI probe invocations in `linc` and object tests in `asma`.
-- **Pure-`std` replacement:** ~40 LOC RAII `TempDir` helper using `std::env::temp_dir()`, `std::process::id()`, an `AtomicU64` counter, `std::fs::create_dir`, and `impl Drop` calling `let _ = std::fs::remove_dir_all(&self.path);` (same pattern already used in `fol-testkit`).
-- **Effort:** Trivial.
+- **parc:** 229 cases, 2.1 GB of dumps, 170,594 checks: 0 differing.
+- **linc:** 60 cases (22 real-library certifications, 31 native inspections), 1.13 GB: 0 differing.
+- **asma:** 25,249 CLI cases: 0 mismatches (key order of one `HashMap`, which already varied run to run, excepted).
+- **fol:** 908 golden cases across `--output json`, every `--json` command, `tool asm`, and LSP sessions: 0 mismatches apart from the pinned revisions recorded in C-import provenance.
+- **BLAKE3:** 650k-input differential against the crate plus the official vectors, on x86_64 and aarch64.
+- **Test suites:** unchanged pass/fail sets against the pre-change baseline; the failures that remain predate this work.
 
-### 3. `unicode-normalization` `0.1.25`
-- **Direct dependents:** `follang-parc`
-- **Transitive footprint:** `tinyvec`, `tinyvec_macros`
-- **Usage:** NFC normalization of C23 identifiers (UAX #31).
-- **Pure-`std` replacement:** Reuse or mirror the pure-`std` Unicode normalization tables and NFC algorithm already implemented in `lang/execution/fol-runtime/src/normalize.rs` and `lang/execution/fol-runtime/src/unicode_tables.rs`.
-- **Effort:** Trivial.
+### Performance and memory
 
-### 4. `stacker` `0.1.24`
-- **Direct dependents:** `fol-parser`, `fol-resolver`, `fol-typecheck`, `fol-lower`
-- **Transitive footprint:** `psm`, `libc`, `cfg-if`, `cc`, `windows-sys`
-- **Exact call sites (4 total across the entire codebase):**
-  1. `lang/compiler/fol-parser/src/ast/parser_parts/binary_expression_parsers.rs:13`
-  2. `lang/compiler/fol-resolver/src/traverse/node/mod.rs:68`
-  3. `lang/compiler/fol-typecheck/src/exprs/mod.rs:653`
-  4. `lang/compiler/fol-lower/src/exprs/expressions.rs:586`
-- **Usage:** `stacker::maybe_grow(256 * 1024, 4 * 1024 * 1024, || ...)` to avoid stack overflow on pathologically nested expressions (`1 + (1 + (1 + ...))`).
-- **Pure-`std` replacement:** Either convert the 4 hot recursive expression walkers to explicit heap worklists/iterative loops (best long-term and directly portable to FOL), or run the compiler front-end passes on a `std::thread::Builder::new().stack_size(32 * 1024 * 1024)` worker thread plus an explicit recursion-depth cap returning a clean diagnostic.
-- **Effort:** Easy.
+Release `folc` before and after, five interleaved rounds per workload (minimum wall time, peak RSS):
 
-### 5. `blake3` `1.8.5`
-- **Direct dependents:** `follang-asma`, `follang-gerc`, `follang-linc`, `follang-parc`
-- **Transitive footprint:** `arrayref`, `arrayvec`, `constant_time_eq`, `cpufeatures`, `cc` (build script for C/asm SIMD)
-- **Usage:** Content-addressed digests for `.o` object caches, C-import manifests, and build provenance fingerprints (`content_digest_hex`).
-- **Pure-`std` replacement:** Implement the standard ~250 LOC reference BLAKE3 compression + chunk-tree algorithm in pure Rust `std` (identical output hex digests — preserves full cache/manifest compatibility with zero format changes).
-- **Effort:** Easy.
-
-### 6. `syn` `2.0.104`
-- **Direct dependents:** `follang-gerc`
-- **Transitive footprint:** `proc-macro2`, `quote`, `unicode-ident`
-- **Usage:** Parsing/validating generated Rust code tokens/AST inside `gerc`'s FFI emitter.
-- **Pure-`std` replacement:** Replace `syn` validation with structural/balanced-delimiter emission invariants (note: `fol-backend` already validates generated Rust by compiling it with `rustc`), or drop `syn` behind a dev-only test if needed. Longer term, when FOL compiles natively without the Rust backend, `gerc` won't emit Rust at all.
-- **Effort:** Easy–Medium.
-
-### 7. `serde` `1.0.228` & 8. `serde_json` `1.0.145`
-- **Direct dependents:**
-  - `serde`: `fol-diagnostics`, `fol-editor`, `follang-asma`, `follang-linc`, `follang-parc`
-  - `serde_json`: `fol-diagnostics`, `fol-editor`, `fol-frontend`, `follang-asma`, `follang-linc`, `follang-parc`, `fol` *(dev)*
-- **Transitive footprint:** `serde_core`, `serde_derive`, `proc-macro2`, `quote`, `syn`, `unicode-ident`, `itoa`, `ryu`, `memchr`
-- **Usage:**
-  - `fol-diagnostics`: `--json` diagnostic schema and LSP diagnostic wire format.
-  - `fol-frontend`: `--json` CLI command summaries (`folc tool ... --json`, `folc code check --json`).
-  - `fol-editor`: LSP JSON-RPC 2.0 request/response/notification structs.
-  - `asma` / `linc` / `parc`: JSON serialization of inspection reports, IR dumps, and `.folabi.json` manifests.
-- **Pure-`std` replacement:**
-  - Write one tiny, zero-dependency JSON module (either a small workspace crate like `fol-json` or mirrored helper):
-    - `JsonValue` (`Null`, `Bool`, `Int(i64)`, `Float(f64)`, `Str(String)`, `Array(Vec<JsonValue>)`, `Object(BTreeMap<String, JsonValue>)`)
-    - Recursive-descent parser (~200 LOC) with proper `\uXXXX` surrogate-pair unescaping
-    - Compact & pretty writer (~120 LOC) with proper string escaping
-    - Minimal `ToJson` / `FromJson` traits implemented manually on the fixed set of DTO structs (diagnostics, LSP wire types, manifests).
-  - Removing `serde` + `serde_json` + `thiserror` + `syn` completely eliminates **all proc-macros** from the build graph, dramatically cutting clean compile times as well.
-- **Effort:** Medium (tedious but mechanical — mostly LSP DTO structs in `fol-editor/src/lsp/types.rs` and manifest DTOs in `parc`/`linc`).
-
-### 9. `object` `0.37.3`
-- **Direct dependents:** `follang-asma`, `follang-linc`
-- **Transitive footprint:** `crc32fast`, `hashbrown` (`0.15.5` + `0.17.1`), `indexmap`, `equivalent`, `foldhash`, `memchr`, `ar_archive_writer`, `r-efi`
-- **Usage:**
-  - `follang-asma`:
-    - `src/object/emit.rs`: writes relocatable ELF64 (`.text`, `.rodata`, `.data`, `.bss`, `.note.GNU-stack`, `.eh_frame`, `.rela.*`, `.symtab`, `.strtab`, `.shstrtab`), Mach-O 64, and COFF `.obj` files.
-    - `src/object/read.rs`: parses ELF/Mach-O/COFF sections, symbols, and relocations for `asma disasm` and `asma inspect`.
-  - `follang-linc`:
-    - Reads ELF/Mach-O/COFF/archive (`.a` / `.so` / `.o`) symbol tables, `DT_NEEDED` dynamic dependencies, and architecture metadata for native C provider validation.
-- **Pure-`std` replacement:**
-  - Build a dedicated, zero-dependency binary format module (inside `asma` or a shared `follang-binfmt` crate used by both `asma` and `linc`):
-    - **Stage 1 (Linux bootstrap MVP):** ELF64 relocatable `.o` writer + reader + `ar` archive reader + ELF64 shared library (`.so` `PT_DYNAMIC` / `.dynsym` / `DT_NEEDED`) reader (~700–1,000 LOC total; ELF64 headers/sections/relocs are simple fixed-size C structs).
-    - **Stage 2 (Cross-platform parity):** Mach-O 64 (`LC_SEGMENT_64`, `LC_SYMTAB`, `LC_LOAD_DYLIB`) and PE/COFF reader/writer (~800–1,200 LOC).
-- **Effort:** Hard (highest complexity, save for last).
-
-### 10. `tree-sitter` `0.26.11` & 11. `cc` `1.2.67` *(build)*
-- **Direct dependents:** `fol-editor` only
-- **Transitive footprint:** `tree-sitter-language`, `regex`, `regex-automata`, `regex-syntax`, `aho-corasick`, `streaming-iterator`, `find-msvc-tools`, `shlex`
-- **Usage:**
-  - `fol-editor/build.rs` uses `cc` to compile `tree-sitter/src/parser.c` into the `fol-editor` library.
-  - `fol-editor/src/tree_sitter.rs` links `tree-sitter` to run grammar/query/highlight verification tests and `folc tool tree` commands.
-- **Bootstrap strategy:**
-  - **Not required for a self-hosting `folc` compiler.**
-  - Gate `fol-editor`'s tree-sitter runtime behind an optional Cargo feature (or split `fol-editor` out of `folc`'s core dependency tree) so the compiler binary builds with **0** tree-sitter / `cc` / `regex` crates while keeping `fol-editor` intact for IDE/Neovim users.
-
----
-
-## Complete List of All 54 External Packages Currently in `Cargo.lock`
-
-`aho-corasick`, `ar_archive_writer`, `arrayref`, `arrayvec`, `bitflags`, `blake3`, `cc`, `cfg-if`, `constant_time_eq`, `cpufeatures`, `crc32fast`, `equivalent`, `errno`, `fastrand`, `find-msvc-tools`, `foldhash`, `getrandom`, `hashbrown` (×2), `indexmap`, `itoa`, `libc`, `linux-raw-sys`, `memchr`, `object`, `once_cell`, `proc-macro2`, `psm`, `quote`, `r-efi`, `regex`, `regex-automata`, `regex-syntax`, `rustix`, `ryu`, `serde`, `serde_core`, `serde_derive`, `serde_json`, `shlex`, `stacker`, `streaming-iterator`, `syn`, `tempfile`, `thiserror`, `thiserror-impl`, `tinyvec`, `tinyvec_macros`, `tree-sitter`, `tree-sitter-language`, `unicode-ident`, `unicode-normalization`, `windows-link`, `windows-sys`
-
----
-
-## Recommended Execution Phases
-
-Execute one phase at a time; keep all CI gates green after every phase.
-
-| Phase | Target Crates Removed | Repos Touched | External Packages Left (approx.) |
+| Workload | Before | After | Peak RSS before → after |
 |---|---|---|---|
-| **Phase 1** | `thiserror`, `tempfile`, `unicode-normalization` | `asma`, `gerc`, `linc`, `parc`, `fol` (pins) | ~41 |
-| **Phase 2** | `stacker` (4 sites) | `fol` | ~37 |
-| **Phase 3** | `blake3` (pure-`std` reference BLAKE3) | `asma`, `gerc`, `linc`, `parc`, `fol` (pins) | ~32 |
-| **Phase 4** | `syn`, `serde`, `serde_json` (shared pure-`std` JSON) | `fol`, `asma`, `gerc`, `linc`, `parc` | ~22 |
-| **Phase 5** | `object` (in-house ELF64/ar + Mach-O/COFF) | `asma`, `linc`, `fol` (pins) | ~12 *(only `fol-editor`'s `tree-sitter`+`cc`!)* |
-| **Phase 6** | Decouple `fol-editor` tree-sitter from core `folc` | `fol` | **0 in `folc` compiler** |
+| `code check` icetea | 56.78 s | 56.52 s | 133.8 → 133.5 MB |
+| `code check` luna (plain / json) | 2.914 / 2.916 s | 2.895 / 2.902 s | 343.3 → 344.0 / 343.4 → 342.8 MB |
+| LSP session replay | 4.161 s | 4.129 s | 325.0 → 323.5 MB |
+| `code check` buzz | 349 ms | 348 ms | 35.9 → 35.4 MB |
+| `tool bind c` lua / sqlite / zlib | 125 / 95 / 47 ms | 117 / 88 / 47 ms | equal |
+| `tool asm` asm / check / inspect | 73 / 47 / 29 ms | 72 / 45 / 26 ms | equal or lower |
+| `tool asm disasm`, deep nesting (40 runs) | 13.3 / 5.3 ms | 12.8 / 5.0 ms | equal or lower |
 
----
+Inside the siblings, JSON encoding is faster than before (serialization about 2× serde_json; linc encode 8–10% and decode 4–6% faster), and parc's encode path uses 0.45× the instructions it did. BLAKE3 matches the crate's hand-written assembly at small inputs and is within 0.88–0.93× of it at 64 KiB and above, at or above the crate's own pure-Rust path everywhere.
 
-## Verification Gates After Each Phase
+## Verification Gates
 
-Run from repo root (`/home/bresilla/data/code/bresilla/fol`):
+Run from the repo root inside `nix develop`:
 
 ```bash
-# Confirm external dependency count dropped as expected
-cargo tree --workspace --edges normal,build --no-dedupe | grep -v "fol"
+# Zero externals in the default build
+cargo tree --workspace -e normal,build --prefix none | grep -v '^fol'
 
-# Formatting, lint, docs, grammar
-make fmt-changed && make fmt-check && make lint && make book-check && make tree-check
-
-# Test suites
+make fmt-check && make lint && make book-check && make tree-check
 make test-editor
-make test-crates
+make test
 cargo test -p fol --test v6_asm
 make test-interop
-make test-integration
+make test-v4-sanitize
 ```
 
-For sibling crates, run `cargo test` in each modified sibling repo, push to GitHub, update pinned `rev`s + `flake.nix` SRI hashes (`nix store prefetch-file --unpack --json https://github.com/fol-lang/<repo>/archive/<rev>.tar.gz`), and verify `tools/verify-interop-lock.sh`.
+For sibling crates, run `cargo test` (and `cargo clippy --all-targets --all-features -- -D warnings`) in each modified repo, push, then repin as above.
